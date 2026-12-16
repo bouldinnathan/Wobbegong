@@ -1,0 +1,11 @@
+Origin: Wobbegong
+Label: Wobbegong
+Suite: stable
+Codename: stable
+Architectures: amd64
+Components: main
+Acquire-By-Hash: yes
+Date: Wed, 16 Dec 2026 11:36:15 GMT
+SHA256:
+ ad2fe4b21266c87197856e8132cd908ffe771623040b35d237e32c41fbf32f9a 468 main/binary-amd64/Packages
+ 72d65867c3684f0a942470fe676f299cb171a0150bdcae3f82094b27d07000e0 344 main/binary-amd64/Packages.gz
