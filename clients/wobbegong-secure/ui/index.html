@@ -179,8 +179,9 @@
           <form id="gate-create-form" class="gate-form hidden" autocomplete="off">
             <label class="field-label" for="gate-create-alias">Account name</label>
             <input type="text" id="gate-create-alias" class="field-input" maxlength="64">
-            <label class="field-label" for="gate-create-domain">Test relay (optional)</label>
-            <input type="text" id="gate-create-domain" class="field-input" placeholder="Optional test relay domain">
+            <label class="field-label" for="gate-create-domain">Relay host (optional)</label>
+            <input type="text" id="gate-create-domain" class="field-input" placeholder="Hostname or IP, optional :port" autocomplete="off">
+            <p class="muted-note relay-setup-hint hidden">Uses TCP 19410 unless you specify a port. Leave blank to start offline.</p>
             <div id="gate-handle-preview" class="handle-preview-badge">Create a local account without a relay</div>
             <label class="field-label" for="gate-create-passphrase">New vault passphrase</label>
             <input type="password" id="gate-create-passphrase" class="field-input" placeholder="At least 8 characters" minlength="8" required>
@@ -587,7 +588,7 @@
           <h4>Create Pseudonymous WBG0 Account</h4>
           <form id="modal-create-account-form" class="stack-form" autocomplete="off">
             <input type="text" id="modal-create-alias" class="field-input" aria-label="Account name" maxlength="64">
-            <input type="text" id="modal-create-domain" class="field-input" placeholder="Optional test relay domain">
+            <input type="text" id="modal-create-domain" class="field-input" aria-label="Relay host (optional)" placeholder="Optional relay host or host:port">
             <input type="password" id="modal-create-passphrase" class="field-input" placeholder="Vault passphrase (min 8 chars)" minlength="8" required>
             <button type="submit" class="btn btn-emerald btn-sm">Create WBG0 Account</button>
           </form>
@@ -608,12 +609,12 @@
       </div>
       <div class="modal-body">
         <div class="modal-section">
-          <h4>Home Server / Relay Domain</h4>
-          <p class="muted-note">Select your primary Blind Relay server domain for NAT-traversing onion tunnels. Public <code>user@domain.tld</code> discovery requires an explicit launch setting.</p>
+          <h4>Home relay</h4>
+          <p class="muted-note relay-setup-hint hidden">Enter a hostname or IP. The recommended router port is TCP 19410. For another port use host:port.</p>
           <form id="server-domain-form" class="stack-form" autocomplete="off">
-            <label class="field-label" for="server-domain-input">Server Domain or Host:Port</label>
-            <input type="text" id="server-domain-input" class="field-input" placeholder="Relay host:port" required>
-            <button type="submit" class="btn btn-emerald btn-sm">Switch / Connect Domain</button>
+            <label class="field-label" for="server-domain-input">Relay host</label>
+            <input type="text" id="server-domain-input" class="field-input" placeholder="relay.example.org" required>
+            <button type="submit" class="btn btn-emerald btn-sm">Connect to relay</button>
           </form>
         </div>
 
@@ -634,7 +635,7 @@
           <h4>Connect Additional Peer or Blind Onion Relay</h4>
           <form id="mesh-connect-form" class="stack-form" autocomplete="off">
             <label class="field-label" for="mesh-peer-addr">Peer / Relay Socket Address</label>
-            <input type="text" id="mesh-peer-addr" class="field-input" placeholder="thedead.dog:8080" required>
+            <input type="text" id="mesh-peer-addr" class="field-input" placeholder="Host or host:port" required>
             <label class="checkbox-row">
               <input type="checkbox" id="mesh-peer-relay" checked>
               <span>Use as Blind Onion Relay Hop (carries only opaque SealedEnvelopes)</span>

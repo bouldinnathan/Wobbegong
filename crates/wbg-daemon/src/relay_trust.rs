@@ -1,0 +1,102 @@
+//! First-use inspection only. Admission always follows the existing pinned path.
+
+use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use wbg_overlay::{RouteHop, node::preview_relay_key, parse_peer_spec};
+
+use crate::config::{read_saved_relays, saved_relay_at};
+use crate::{DaemonConfig, DaemonError, Result, normalize_relay_endpoint};
+
+/// Host-only onboarding follows the Linux router guide. Do not reinterpret
+/// persisted relay specs or legacy handle domains that use port 8080.
+pub const ROUTER_PORT: u16 = 19410;
+
+fn setup_endpoint(raw: &str) -> Result<String> {
+    let raw = raw.trim();
+    let endpoint = if raw.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{raw}]:{ROUTER_PORT}")
+    } else if !raw.contains('#') && (!raw.contains(':') || raw.ends_with(']')) {
+        format!("{raw}:{ROUTER_PORT}")
+    } else {
+        raw.to_owned()
+    };
+    normalize_relay_endpoint(&endpoint).map(|(spec, _)| spec)
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct RelayPreview {
+    pub address: String,
+    pub fingerprint: String,
+    pub previous_fingerprint: Option<String>,
+    // Never offer an admission token on a mismatch.
+    pub peer_spec: Option<String>,
+    pub needs_approval: bool,
+}
+
+/// Fingerprint of the relay's public hop key, shared by both ends.
+pub fn fingerprint(key: &[u8; 32]) -> String {
+    format!("SHA256:{}", STANDARD_NO_PAD.encode(Sha256::digest(key)))
+}
+
+/// Inspect the proof using a fresh ephemeral key. The caller must obtain
+/// consent before passing the returned pin to the normal connect operation.
+///
+/// # Errors
+/// Reject malformed endpoints, unreadable trust records and disabled remote
+/// access before making a network request.
+pub async fn preview(raw: &str, config: Option<&DaemonConfig>) -> Result<RelayPreview> {
+    let spec = setup_endpoint(raw)?;
+    let (address, requested) = parse_peer_spec(&spec)?;
+    let candidate = |key| RouteHop::new(&address, key).to_peer_spec();
+    if address.len() > 300
+        || address
+            .parse()
+            .is_ok_and(|addr| !wbg_overlay::node::is_relay_advertise_addr(addr))
+    {
+        return Err(DaemonError::InvalidInput("invalid relay host".into()));
+    }
+    let mut expected = requested;
+    if let Some(cfg) = config {
+        if !cfg.allow_pinned_remote_relays || cfg.relay_enabled || cfg.overlay_interface.is_some() {
+            return Err(DaemonError::RemoteTransportDisabled);
+        }
+        let saved = read_saved_relays(&cfg.data_dir)?;
+        for pins in [&saved, &cfg.bootstrap_relays] {
+            if let Some(record) = saved_relay_at(pins, &address) {
+                let (_, key) = parse_peer_spec(record)?;
+                if expected.is_some() && key.is_some() && key != expected {
+                    return Err(DaemonError::RelayKeyMismatch);
+                }
+                expected = key.or(expected);
+            }
+        }
+    }
+    let key = preview_relay_key(&address).await?;
+    let mismatch = expected.is_some_and(|stored| stored != key);
+    Ok(RelayPreview {
+        peer_spec: (!mismatch).then(|| candidate(key)),
+        fingerprint: fingerprint(&key),
+        previous_fingerprint: expected.as_ref().map(fingerprint),
+        address,
+        needs_approval: expected.is_none(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_only_uses_router_port_without_rewriting_older_ports() {
+        assert_eq!(
+            setup_endpoint("Relay.Example").unwrap(),
+            "relay.example:19410"
+        );
+        assert_eq!(setup_endpoint("10.0.0.5").unwrap(), "10.0.0.5:19410");
+        assert_eq!(setup_endpoint("::1").unwrap(), "[::1]:19410");
+        assert_eq!(setup_endpoint("[::1]:8080").unwrap(), "[::1]:8080");
+        assert!(setup_endpoint("example.org:0").is_err());
+        assert!(setup_endpoint("https://example.org").is_err());
+    }
+}

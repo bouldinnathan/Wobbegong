@@ -292,6 +292,7 @@
     homeDomain: "",
     relayAddr: "",
     relayConnections: null,
+    relayPreviewEnabled: false,
     publicHandlePublicationEnabled: false,
     peerCount: 0,
     connectedPeers: [],
@@ -538,7 +539,9 @@
       }
       let message = detail;
       if (detail === "relay_key_mismatch") {
-        message = "Relay identity verification failed. Confirm the relay's full address and key with its operator before selecting it again.";
+        message = "Relay identity verification failed. Check the fingerprint with the operator. Your saved key has been kept.";
+      } else if (detail === "remote_transport_disabled") {
+        message = "Remote relays are disabled for this launch. Open the installed Wobbegong app or start with --allow-pinned-remote-relays.";
       } else if (detail === "relay_pins_unavailable") {
         message = RELAY_PINS_UNAVAILABLE;
       } else if (detail === "relay_pin_save_failed") {
@@ -1836,6 +1839,12 @@
     copyBuild.textContent = commit ? "Build " + commit.slice(0, 12) : "";
     state.youtubeCheckConfigured = status.youtube_check_configured === true;
     state.publicHandlePublicationEnabled = status.public_handle_publication_enabled === true;
+    if (typeof status.relay_preview_enabled === "boolean") {
+      state.relayPreviewEnabled = status.relay_preview_enabled;
+      for (const hint of document.querySelectorAll(".relay-setup-hint")) {
+        hint.classList.toggle("hidden", !state.relayPreviewEnabled);
+      }
+    }
     if (typeof status.dm_send_deduplication === "boolean") {
       state.dmSendDeduplication = status.dm_send_deduplication;
     }
@@ -11904,23 +11913,88 @@
     updateSecurityInspector();
   }
 
+  // The preview performs a proof-only handshake. Admission uses the exact
+  // returned pin so a DNS or key change during the prompt cannot switch peers.
+  async function approvedRelay(raw) {
+    const host = String(raw || "").trim();
+    if (!host || !state.relayPreviewEnabled) return host;
+    const session = state.mediaSession;
+    let preview;
+    try {
+      preview = await apiRequest("POST", "/api/v1/server/preview", { domain: host });
+    } catch (error) {
+      if (error.code === "internal_error" || error.code === "invalid_input") {
+        throw new Error("Could not verify a relay at " + host.split("#")[0] +
+          ". Check the host or specify its port (default TCP 19410).");
+      }
+      throw error;
+    }
+    if (preview.peer_spec && !preview.needs_approval) return preview.peer_spec;
+    if (document.getElementById("relay-trust-dialog")) return null;
+    const dialog = makeEl("dialog", "relay-trust");
+    dialog.id = "relay-trust-dialog";
+    dialog.setAttribute("aria-labelledby", "relay-trust-title");
+    const changed = !preview.peer_spec;
+    const title = makeEl("h3", "", changed ? "Relay key changed" : "Trust this relay?");
+    title.id = "relay-trust-title";
+    dialog.append(title, makeEl("strong", "", preview.address));
+    dialog.append(makeEl("p", "", changed
+      ? "Connection stopped. Check with the operator through another channel before removing the old key in Mesh."
+      : "Compare this fingerprint with the operator if possible. Accepting trusts the relay that answered first. We’ll remember its key for future connections."));
+    if (changed) {
+      dialog.append(makeEl("p", "", "Expected fingerprint"), makeEl("code", "", preview.previous_fingerprint));
+    }
+    dialog.append(makeEl("p", "", changed ? "Received fingerprint" : "Fingerprint"),
+      makeEl("code", "", preview.fingerprint));
+    const copy = makeEl("button", "btn btn-xs btn-secondary", "Copy fingerprint");
+    copy.addEventListener("click", () => copyToClipboard(preview.fingerprint, "fingerprint"));
+    dialog.appendChild(copy);
+    const actions = makeEl("div", "relay-trust-actions");
+    const cancel = makeEl("button", "btn btn-secondary", changed ? "Close" : "Cancel");
+    cancel.addEventListener("click", () => dialog.close());
+    actions.appendChild(cancel);
+    if (!changed) {
+      const details = makeEl("details", "");
+      details.append(makeEl("summary", "", "Public key"), makeEl("code", "", preview.peer_spec.split("#")[1]));
+      dialog.appendChild(details);
+      const trust = makeEl("button", "btn btn-emerald", "Trust and connect");
+      trust.addEventListener("click", () => dialog.close("trust"));
+      actions.appendChild(trust);
+    }
+    dialog.appendChild(actions);
+    document.body.appendChild(dialog);
+    try {
+      const closed = new Promise(resolve => dialog.addEventListener("close", resolve, { once: true }));
+      dialog.showModal();
+      await closed;
+      return !changed && dialog.returnValue === "trust" && state.mediaSession === session ? preview.peer_spec : null;
+    } finally {
+      dialog.remove();
+    }
+  }
+
   /* User Actions & Mutations */
   async function createAccount(alias, passphrase, rawDomain) {
-    const homeDomain = stripDefaultRelayPort(rawDomain);
+    const relay = await approvedRelay(rawDomain);
+    if (relay === null) return;
+    const homeDomain = stripDefaultRelayPort(relay);
     const res = await apiRequest("POST", "/api/v1/account/create", {
       alias,
       passphrase,
-      ...(homeDomain ? { home_domain: homeDomain } : {}),
+      ...(relay ? { home_domain: relay } : {}),
     });
     applyVaultActivation(res);
     state.homeDomain = homeDomain;
     closeModals();
     showToast("Created account: " + (res.address || alias), "success");
     await refreshDaemonStatus();
+    if (relay && !state.relayAddr) {
+      showToast("Account created locally. Relay unavailable. Retry in Mesh.", "info");
+    }
   }
 
   async function selectServerDomain(rawDomain) {
-    const cleaned = String(rawDomain || "").trim();
+    const cleaned = await approvedRelay(rawDomain);
     if (!cleaned) {
       return;
     }
@@ -12051,6 +12125,7 @@
   }
 
   function clearBrowserVault() {
+    document.getElementById("relay-trust-dialog")?.close();
     state.vaultViewRequiresUnlock = true;
     if (!state.unlocked && !state.account) {
       return;
@@ -13052,7 +13127,9 @@
       const addr = el("mesh-peer-addr").value.trim();
       const relay = el("mesh-peer-relay").checked;
       try {
-        const res = await apiRequest("POST", "/api/v1/peers/connect", { addr, relay });
+        const target = relay ? await approvedRelay(addr) : addr;
+        if (!target) return;
+        const res = await apiRequest("POST", "/api/v1/peers/connect", { addr: target, relay });
         if (Array.isArray(res.peers)) {
           state.connectedPeers = res.peers.map(String);
           state.peerCount = state.connectedPeers.length;

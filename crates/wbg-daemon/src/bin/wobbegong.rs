@@ -337,18 +337,24 @@ fn prepare_desktop_vault(opts: &mut DesktopOptions) -> std::result::Result<bool,
     Ok(true)
 }
 
-fn try_launch_desktop_window(ui_url: &str, data_dir: &Path) -> Option<Child> {
+fn try_launch_desktop_window(
+    ui_url: &str,
+    data_dir: &Path,
+    handle: &DaemonHandle,
+) -> Option<Child> {
     if !has_graphical_session() {
         return None;
     }
 
     #[cfg(not(target_os = "linux"))]
-    let _ = data_dir;
+    let _ = (data_dir, handle);
 
     #[cfg(target_os = "linux")]
     {
         let window_profile_dir = data_dir.join("ui-window");
-        let app_arg = format!("--app={ui_url}");
+        let private_url = handle.desktop_launch_url().ok();
+        let launch_url = private_url.as_deref().unwrap_or(ui_url);
+        let app_arg = format!("--app={launch_url}");
         let profile_arg = format!("--user-data-dir={}", window_profile_dir.display());
         for candidate in [
             "chromium",
@@ -369,6 +375,16 @@ fn try_launch_desktop_window(ui_url: &str, data_dir: &Path) -> Option<Child> {
             {
                 return Some(child);
             }
+        }
+        if Command::new("firefox")
+            .args(["--new-window", launch_url])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+        {
+            return None;
         }
         let _ = Command::new("xdg-open")
             .arg(ui_url)
@@ -539,20 +555,21 @@ async fn main() -> ExitCode {
                 "Wobbegong E2EE ready at {ui_url} (profile: {}) — press Ctrl+C to lock and exit.",
                 opts.profile.as_deref().unwrap_or("default")
             );
-            if open_window
+            if !cfg!(target_os = "linux")
+                && open_window
                 && io::stdout().is_terminal()
                 && let Ok(code) = handle.issue_browser_access_code()
             {
                 println!("Browser access code: {}", code.as_str());
             } else {
                 println!(
-                    "Run wbg ui access-code in a second terminal with the same vault options to connect the browser."
+                    "If prompted, run wbg ui access-code with the same vault options in another terminal."
                 );
             }
 
             let window_closed = Arc::new(Notify::new());
             if open_window
-                && let Some(child) = try_launch_desktop_window(&ui_url, &data_dir)
+                && let Some(child) = try_launch_desktop_window(&ui_url, &data_dir, &handle)
                 && !opts.keep_alive
             {
                 spawn_window_exit_monitor(

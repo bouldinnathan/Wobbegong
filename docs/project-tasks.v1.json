@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-16T11:38:01Z",
+  "updated_at": "2026-12-17T12:32:52Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Ubuntu verified invite copy, screen-share teardown, call-roster merging and the edited-DM fix. Linux checks passed desktop install, unclaimed router reconnect and encrypted DM forwarding. One-paste curl passed from a signed HTTPS fixture. Private delivery needs an approved hosted archive. Native Windows, router ownership and verified history, broader browser/device acceptance, community features and media review remain open."
+      "note": "Linux development builds support desktop pairing, host-only relay approval on TCP 19410 and bounded first-router setup. Chrome pairing, cancel, signup, pin checks and unclaimed router restart passed locally. Public packages still need staging and signing. Router credit, automatic public joining, native platforms, media and community work remain open."
     },
     {
       "id": "B-02",

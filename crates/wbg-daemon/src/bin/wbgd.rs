@@ -210,13 +210,23 @@ where
         if !is_relay_advertise_addr(listen_addr) {
             return Err("a managed router requires an explicit numeric listen address and port");
         }
-        let [pin] = bootstrap_relays.as_slice() else {
-            return Err("a managed router requires one approved --bootstrap-relay HOST:PORT#KEY");
-        };
-        let Ok((_, Some(key))) = parse_peer_spec(pin) else {
-            return Err("a managed router requires a bootstrap relay with a key pin");
-        };
-        Some((pin.clone(), key))
+        if matches!(bootstrap_relays.as_slice(), [choice] if choice == "none") {
+            // Explicit first relay. Keep the managed resource limits, but do
+            // not dial an arbitrary upstream or discover one from gossip.
+            bootstrap_relays.clear();
+            no_relay_discovery = true;
+            None
+        } else {
+            let [pin] = bootstrap_relays.as_slice() else {
+                return Err(
+                    "a managed router needs one approved --bootstrap-relay HOST:PORT#KEY or none",
+                );
+            };
+            let Ok((_, Some(key))) = parse_peer_spec(pin) else {
+                return Err("a managed router requires a bootstrap relay with a key pin");
+            };
+            Some((pin.clone(), key))
+        }
     } else {
         None
     };
@@ -273,7 +283,7 @@ where
         cfg.relay_local_reserve_bytes = bytes;
     }
     Ok(match router_pin {
-        Some(_) if check_router => CliAction::CheckRouter,
+        _ if check_router => CliAction::CheckRouter,
         Some((pin, key)) => CliAction::RunRouter(cfg, pin, key),
         None => CliAction::Run(cfg),
     })
@@ -310,7 +320,7 @@ fn usage_text() -> &'static str {
         "  --overlay-interface <NAME>  Bind experimental Linux TCP overlay to a network interface\n",
         "  --ipc-addr <127.0.0.1:PORT>   Loopback HTTP/1.1 IPC bind address (default: 127.0.0.1:0)\n",
         "  --relay                       Enable blind onion relay, zero-knowledge DHT & BlockStore hosting\n",
-        "  --managed-router              Maintain a connection to one configured pinned relay\n",
+        "  --managed-router              Use a pinned upstream or --bootstrap-relay none for the first relay\n",
         "  --check-router-config         Validate managed router arguments without starting it\n",
         "  --relay-advertise-addr <IP:PORT>  Advertise a forwarded endpoint in an experimental relay build\n",
         "  --relay-retention-hours <N>   Expire new opaque copies after N hours (requires --relay)\n",
@@ -387,6 +397,8 @@ async fn main() -> ExitCode {
         }
         CliAction::CheckRouter => ExitCode::SUCCESS,
         CliAction::Run(config) | CliAction::RunRouter(config, _, _) => {
+            #[cfg(target_os = "linux")]
+            let managed = config.managed_router;
             if let Some(error) = config.vault_selection_error() {
                 eprintln!("wbgd error: {error}");
                 return ExitCode::from(2);
@@ -412,13 +424,15 @@ async fn main() -> ExitCode {
                     return ExitCode::from(1);
                 }
             };
+            #[cfg(target_os = "linux")]
+            if managed
+                && systemd::notify_ready("Router listening for pinned overlay traffic").is_err()
+            {
+                eprintln!("wbgd error: failed to report router readiness to systemd");
+                handle.shutdown().await;
+                return ExitCode::from(1);
+            }
             if let Some((pin, key)) = router_pin {
-                #[cfg(target_os = "linux")]
-                if systemd::notify_ready("Router listening for pinned overlay traffic").is_err() {
-                    eprintln!("wbgd error: failed to report router readiness to systemd");
-                    handle.shutdown().await;
-                    return ExitCode::from(1);
-                }
                 tokio::select! {
                     () = maintain_router_connection(&handle, &pin, key) => {},
                     () = wait_for_shutdown_signal() => {},

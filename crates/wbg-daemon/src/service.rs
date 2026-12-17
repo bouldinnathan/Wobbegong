@@ -814,6 +814,9 @@ impl DaemonCore {
         let peers: Vec<String> = peers_entries.into_iter().map(|p| p.addr).collect();
         let vault_status = self.vault_status();
         StatusResponse {
+            relay_preview_enabled: self.config.allow_pinned_remote_relays
+                && !self.config.relay_enabled
+                && self.config.overlay_interface.is_none(),
             build_version: Some(crate::BUILD_VERSION.to_owned()),
             build_source_commit: crate::BUILD_SOURCE_COMMIT.map(str::to_owned),
             public_handle_publication_enabled: self.config.publish_public_handles,
@@ -2169,7 +2172,12 @@ impl DaemonCore {
     ) -> Result<PeerEntry> {
         let saved = read_saved_relays(&self.config.data_dir)?;
         let select_relay = remember_selection && relay_override != Some(false);
-        let spec = relay_spec_with_saved_key(dial_addr, &saved, select_relay)?;
+        // Re-check under the pin lock. A second window may have saved a
+        // different key since the user opened the first-use prompt.
+        let allow_rotation = select_relay
+            && !self.config.allow_pinned_remote_relays
+            && is_loopback_peer_spec(dial_addr);
+        let spec = relay_spec_with_saved_key(dial_addr, &saved, allow_rotation)?;
         let (addr, expected_key) = parse_peer_spec(&spec)?;
         if select_relay && relay_override == Some(true) {
             require_saved_relay_slot(&saved, &addr)?;

@@ -5,15 +5,23 @@ This experimental release has not had an independent security review.
 Avoid sensitive conversations. [Security policy](https://github.com/bouldinnathan/Wobbegong/blob/main/SECURITY.md)
 
 Paste this in a terminal as your regular user. It needs `curl` and will prompt
-for administrator access and your update preference.
+for administrator access and your update preference. Installing on Arch or
+Manjaro upgrades the whole system, even if you decline scheduled upgrades.
 
 ```sh
 @INSTALL_DESKTOP@
 ```
 
-Use the browser code printed by the installer, then choose a suggested name
-and set your vault passphrase. Open **Wobbegong** from your application menu
-to start it again.
+Keep or edit the suggested name and set your vault passphrase. The desktop
+launcher pairs its window automatically on supported browsers. If asked, run
+`/usr/bin/wbg ui access-code` as the same user. Thunderbird, Signal and
+Firefox are not required packages.
+
+To connect, enter a relay hostname or IP at signup or in **Mesh**.
+Host-only setup uses **TCP 19410**. Use `host:port` for a different port.
+Compare the fingerprint with the operator before choosing **Trust and connect**.
+Wobbegong saves the key and reconnects after unlock. Verify changed keys
+independently. Leave the field blank to create a local account.
 
 ## Headless client
 
@@ -23,11 +31,11 @@ On your Linux host, paste this into a terminal.
 @INSTALL_HEADLESS@
 ```
 
-To open or unlock the account managed by the service, run
-`wbg --service-vault ui access-code` on the host. Open
-`http://127.0.0.1:28421/` and paste the code. From another computer, use SSH
-local port forwarding to that same loopback port. Create or unlock the
-service's vault in the paired browser. A vault starts locked after restart.
+For a fresh service run `/usr/bin/wbg ui url && /usr/bin/wbg ui access-code`
+on the host as the service user. If you explicitly selected a service vault,
+add `--service-vault` before `ui` in both commands. Use the printed loopback
+address and five-minute code. From another machine tunnel the browser port
+over SSH. The vault starts locked after restart.
 
 ## Router
 
@@ -41,8 +49,10 @@ At **Router listen address**, enter the host's LAN or VPN IP and the port you
 want to use, such as `192.168.1.50:19410`. For that address, allow inbound
 **TCP 19410** through the host firewall from trusted peers on your LAN or VPN.
 
-Enter the approved bootstrap relay's address and key when prompted. The
-service uses its own node identity and starts at boot.
+Enter the upstream host and approve its fingerprint, or press Enter to
+start the first router on a trusted LAN or VPN. The service uses its own
+node identity and starts at boot. Compare the public fingerprint with
+`/usr/bin/wbg --data-dir "${XDG_STATE_HOME:-$HOME/.local/state}/wobbegong-router" relay fingerprint`.
 Check it with `systemctl --user status wobbegong-router.service`.
 
 ## Updates

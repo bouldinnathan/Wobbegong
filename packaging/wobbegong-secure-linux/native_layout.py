@@ -28,6 +28,15 @@ def installed_files(payload, manifest, license_text, license_path, guide, third_
     if third_party_notices is not None:
         files[f"{doc_dir}/THIRD_PARTY_NOTICES.txt"] = (third_party_notices, 0o644)
     if package_name != NAME:
+        # Public clients may inspect an explicitly selected host and
+        # reconnect using saved pins. Private test profiles stay offline.
+        network = b"--allow-pinned-remote-relays --no-relay-discovery"
+        service = f"usr/lib/systemd/user/{unit}"
+        files[service] = (files[service][0].replace(
+            b"Environment=WBG_HEADLESS_OFFLINE_FLAG=--offline",
+            b'Environment="WBG_HEADLESS_OFFLINE_FLAG=' + network + b'"',
+        ), 0o644)
+        files[f"{doc_dir}/INSTALL.md"] = ((PACKAGE_DIR / "PUBLIC_INSTALL.md").read_bytes(), 0o644)
         router_unit = "wobbegong-router.service"
         router_data = (PACKAGE_DIR / router_unit).read_bytes()
         files[f"usr/lib/systemd/user/{router_unit}"] = (
@@ -35,5 +44,8 @@ def installed_files(payload, manifest, license_text, license_path, guide, third_
         )
         desktop, mode = files.pop(f"usr/share/applications/{DESKTOP_ENTRY}")
         desktop = desktop.replace(b"Name=Wobbegong Secure Test", b"Name=Wobbegong")
+        desktop = desktop.replace(b"--offline", network)
+        desktop = desktop.replace(b"Actions=ChooseVault;", b"Actions=ChooseVault;Offline;")
+        desktop += b"\n[Desktop Action Offline]\nName=Open offline\nExec=/usr/bin/wobbegong --offline\n"
         files["usr/share/applications/org.wobbegong.Wobbegong.desktop"] = (desktop, mode)
     return files

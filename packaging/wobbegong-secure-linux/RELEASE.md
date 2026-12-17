@@ -50,9 +50,10 @@ it on the install page and in the release README.
 For a packaging-only correction, bump `--package-release` so existing users
 receive the corrected packages through their package manager.
 
-For installer-only fixes, replace the release's single `install-linux.sh`
-asset and regenerate the README commands with its updated checksum. Users
-who copied a command earlier should copy the current command from the README.
+Keep versioned installers immutable. Publish changes with the next version
+and generate all three role commands from the same `install-linux.sh` asset.
+Check that its package feed supplies the matching CLI before publishing.
+Older one-paste commands must retain their original checksums.
 
 ## Manage updates
 

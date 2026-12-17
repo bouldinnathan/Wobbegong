@@ -6668,6 +6668,16 @@ async fn pinned_remote_relays_mode_enforces_pins_and_loopback_ipc() {
     let client = DaemonHandle::spawn(client_cfg).await.unwrap();
     let api = IpcTestClient::from_handle(&client);
 
+    // Preview never installs a tunnel or writes a pin, even when the relay
+    // advertises other peers. Closing the prompt needs no network cleanup.
+    let preview = "/api/v1/server/preview";
+    let (code, first) = api.post(preview, json!({"domain": relay_a_addr})).await;
+    assert_eq!(code, 200);
+    assert_eq!(first["needs_approval"], true);
+    assert_eq!(first["peer_spec"], relay_a_spec);
+    assert_eq!(api.get("/api/v1/status").await.1["peer_count"], 0);
+    assert!(wbg_daemon::load_saved_relays(&tmp.path().join("client")).is_empty());
+
     // Bare remote home_domain is refused before vault creation.
     let (code, body) = api
         .post(
@@ -6720,6 +6730,27 @@ async fn pinned_remote_relays_mode_enforces_pins_and_loopback_ipc() {
     assert_eq!(code, 200);
     assert_eq!(status["peer_count"], 1);
     assert_eq!(status["relay_addr"], relay_a_addr);
+
+    let (_, known) = api.post(preview, json!({"domain": relay_a_addr})).await;
+    assert_eq!(known["needs_approval"], false);
+    assert_eq!(known["fingerprint"], first["fingerprint"]);
+    let mut stale = DaemonConfig::new(tmp.path().join("stale"));
+    stale.allow_pinned_remote_relays = true;
+    std::fs::create_dir_all(&stale.data_dir).unwrap();
+    wbg_daemon::save_connected_relay(&stale.data_dir, &wrong_spec).unwrap();
+    let changed = wbg_daemon::relay_trust::preview(&relay_a_addr, Some(&stale))
+        .await
+        .unwrap();
+    assert!(changed.peer_spec.is_none());
+    assert!(!changed.needs_approval);
+    assert_ne!(
+        changed.previous_fingerprint.as_ref(),
+        Some(&changed.fingerprint)
+    );
+    assert_eq!(
+        wbg_daemon::load_saved_relays(&stale.data_dir),
+        vec![wrong_spec]
+    );
 
     client.shutdown().await;
     relay_a.shutdown().await;

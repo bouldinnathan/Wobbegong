@@ -186,6 +186,9 @@ pub struct RouterStatus {
 /// Response returned by `GET /api/v1/status` and `POST /api/v1/server/select`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusResponse {
+    /// User-selected relay fingerprint inspection is available.
+    #[serde(default)]
+    pub relay_preview_enabled: bool,
     /// Version of the running binary. Older daemons omit this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build_version: Option<String>,

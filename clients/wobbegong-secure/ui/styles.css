@@ -2463,3 +2463,18 @@ code,
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
+.relay-trust {
+  margin: auto;
+  width: min(29rem, 92vw);
+  padding: 1.5rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 1rem;
+  color: var(--text-primary);
+  background: var(--bg-elevated);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.relay-trust::backdrop { background: rgb(0 0 0 / 65%); }
+.relay-trust p, .relay-trust details { margin: .8rem 0 .25rem; color: var(--text-secondary); }
+.relay-trust code { display: block; margin-bottom: .5rem; user-select: all; }
+.relay-trust-actions { display: flex; flex-wrap: wrap; gap: .5rem; justify-content: end; margin-top: 1.3rem; }

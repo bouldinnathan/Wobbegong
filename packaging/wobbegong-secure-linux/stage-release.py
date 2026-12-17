@@ -155,7 +155,9 @@ def write_install_instructions(stage_dir, version, bootstrap):
     url = f"{REPOSITORY}/releases/download/v{version}/{bootstrap.name}"
     digest = hashlib.sha256(bootstrap.read_bytes()).hexdigest()
     download_line = (
-        '(wbg_install=$(mktemp) && trap \'rm -f "$wbg_install"\' EXIT && '
+        '(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || '
+        '{ echo "Install $tool first, then retry." >&2; exit 1; }; done; '
+        'wbg_install=$(mktemp) && trap \'rm -f "$wbg_install"\' EXIT && '
         f"curl --proto '=https' --tlsv1.2 -fsSL {url} -o \"$wbg_install\" && "
         f'printf "%s  %s\\n" {digest} "$wbg_install" | sha256sum -c - && sh "$wbg_install"'
     )

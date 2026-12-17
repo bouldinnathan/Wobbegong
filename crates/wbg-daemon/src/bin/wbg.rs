@@ -777,6 +777,35 @@ fn prompt_account_passphrase(
     Ok(passphrase)
 }
 
+fn approve_relay(preview: wbg_daemon::relay_trust::RelayPreview) -> Result<String, String> {
+    let Some(spec) = preview.peer_spec else {
+        return Err(format!(
+            "Relay key changed for {}. Expected {}, received {}. Verify with the operator before removing the saved key.",
+            preview.address,
+            preview.previous_fingerprint.unwrap_or_default(),
+            preview.fingerprint
+        ));
+    };
+    if preview.needs_approval {
+        if !io::stdin().is_terminal() {
+            return Err("Relay approval needs a terminal or a verified HOST:PORT#KEY.".into());
+        }
+        eprintln!(
+            "First connection to {}\nFingerprint {}\nCompare this with the relay operator if possible.",
+            preview.address, preview.fingerprint
+        );
+        eprint!("Trust this relay? [y/N] ");
+        let mut answer = String::new();
+        io::stdin()
+            .read_line(&mut answer)
+            .map_err(|_| "Unable to read relay approval")?;
+        if !matches!(answer.trim().to_ascii_lowercase().as_str(), "yes" | "y") {
+            return Err("Relay approval cancelled. No key saved.".into());
+        }
+    }
+    Ok(spec)
+}
+
 #[allow(clippy::too_many_lines)]
 fn execute_subcommand(
     data_dir: &Path,
@@ -953,6 +982,26 @@ fn execute_subcommand(
                         let addr = match take_opt(&mut rest, "--addr")? {
                             Some(v) => v,
                             None => pop_positional(&mut rest, "addr")?,
+                        };
+                        let addr = if relay && !addr.contains('#') && io::stdin().is_terminal() {
+                            let (status, body) = send_ipc_request(
+                                data_dir,
+                                "POST",
+                                "/api/v1/server/preview",
+                                Some(&json!({"domain": addr})),
+                            )?;
+                            if status != 200 {
+                                return Err(format!(
+                                    "Relay preview failed ({}). Check the host, port and network mode.",
+                                    body["error"]
+                                ));
+                            }
+                            approve_relay(
+                                serde_json::from_value(body)
+                                    .map_err(|_| "Invalid relay preview")?,
+                            )?
+                        } else {
+                            addr
                         };
                         let payload = if relay {
                             json!({ "addr": addr, "relay": true })
@@ -1859,6 +1908,8 @@ fn usage_text() -> &'static str {
         "  account lock\n",
         "    Create and unlock prompt in a terminal. Use --passphrase-stdin for a pipe.\n",
         "  peers connect <ADDR> [--relay]\n",
+        "  relay trust <HOST[:PORT]>  Inspect and approve an upstream relay for router setup\n",
+        "  relay fingerprint          Show this router's address and public fingerprint\n",
         "  peers save <HOST:PORT#KEY>  Save a connected relay for reconnect\n",
         "  peers forget <HOST:PORT#KEY>  Remove the matching saved relay pin\n",
         "  peers reconnect <HOST:PORT#KEY>  Retry the saved relay and keep a live primary\n",
@@ -1919,6 +1970,21 @@ fn usage_text() -> &'static str {
 }
 
 fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
+    if let [group, action, host] = args.as_slice()
+        && group == "relay"
+        && action == "trust"
+    {
+        if !io::stdin().is_terminal() && !host.contains('#') {
+            return Err("Supply a verified HOST:PORT#KEY for unattended setup.".into());
+        }
+        let preview = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build().map_err(|_| "Could not start relay inspection")?
+            .block_on(wbg_daemon::relay_trust::preview(host, None))
+            .map_err(|_| "Could not verify a Wobbegong relay. Check the host and TCP port (default 19410).")?;
+        println!("{}", approve_relay(preview)?);
+        return Ok(ExitCode::SUCCESS);
+    }
     let mut explicit = take_opt(&mut args, "--data-dir")?.map(PathBuf::from);
     let service_vault = args.first().is_some_and(|arg| arg == "--service-vault");
     if service_vault {
@@ -2043,6 +2109,23 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
         })
     {
         return Err(error.into());
+    }
+    if matches!(args.as_slice(), [group, action] if group == "relay" && action == "fingerprint") {
+        let (_, status) = send_ipc_request(&config.data_dir, "GET", "/api/v1/status", None)?;
+        let spec = status["relay_peer_spec"]
+            .as_str()
+            .ok_or("No listening relay in this profile")?;
+        let (address, Some(key)) =
+            wbg_overlay::parse_peer_spec(spec).map_err(|_| "Invalid relay address")?
+        else {
+            return Err("Missing relay key".into());
+        };
+        println!(
+            "{}  {}",
+            address,
+            wbg_daemon::relay_trust::fingerprint(&key)
+        );
+        return Ok(ExitCode::SUCCESS);
     }
     execute_subcommand(&config.data_dir, args)
 }

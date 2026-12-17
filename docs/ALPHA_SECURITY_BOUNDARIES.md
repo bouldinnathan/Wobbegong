@@ -25,6 +25,27 @@ admission; A-06 records the exact candidate review and owner decision.
 
 ## Local authority and residual limits
 
+### Development changes after v0.1.0
+
+The next public Linux packages select pinned remote mode with additional
+discovery disabled. The bare binaries and private test profile retain their
+existing defaults. A paired user may request a preview of a specific relay
+host (recommended TCP 19410) before saving a public key. This exchanges only
+the ephemeral bootstrap proof. It exposes the connecting IP and timing to the
+host. It does not bind a tunnel, import advertised relays or persist trust.
+Acceptance uses a new connection pinned to the exact previewed key. Compare
+fingerprints independently to authenticate first use. A changed saved key
+blocks admission until the operator verifies it and the user removes the old
+record. Keep public routing disabled pending the separate network review.
+
+For a local Linux desktop launch, a private temporary file hands the selected
+browser a one-use, 45-second ticket. The dedicated POST route accepts only a
+top-level file-origin navigation with that secret. The file is removed after
+redemption or expiry during normal operation. The gateway still requires a
+session cookie, the vault still needs a passphrase, and headless or additional
+browsers still require an owner-issued code. An unclean shutdown can leave an
+inert file. The trusted single-user limitation below still applies.
+
 The ordinary Rust desktop and headless UI gateway binds numeric IPv4 loopback.
 Its browser session requires owner pairing through private daemon IPC, and
 API requests also require a

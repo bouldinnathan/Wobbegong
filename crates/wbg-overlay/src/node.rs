@@ -2792,6 +2792,27 @@ async fn send_tcp_envelope(addr: &str, envelope: &SealedEnvelope, state: &NodeSt
     write_envelope_frame(&mut stream, envelope, state.io_timeout).await
 }
 
+/// Inspect one user-selected relay without binding a tunnel, advertising a
+/// client identity, retaining gossip, or adding a peer to any routing table.
+///
+/// # Errors
+/// Returns an error on timeout, invalid proof, or a non-relay endpoint.
+pub async fn preview_relay_key(addr: &str) -> Result<[u8; 32]> {
+    timeout(DEFAULT_IO_TIMEOUT, async {
+        let mut stream = TcpStream::connect(addr)
+            .await
+            .map_err(|_| OverlayError::Transport("relay connection failed"))?;
+        let reply =
+            perform_bootstrap_client_handshake_full(&mut stream, DEFAULT_IO_TIMEOUT).await?;
+        if !reply.descriptor.relay_capable {
+            return Err(OverlayError::RelayDisabled);
+        }
+        Ok(reply.descriptor.hop_x25519_pk)
+    })
+    .await
+    .map_err(|_| OverlayError::Transport("relay preview timed out"))?
+}
+
 async fn perform_bootstrap_client_handshake_full(
     stream: &mut TcpStream,
     io_timeout: Duration,

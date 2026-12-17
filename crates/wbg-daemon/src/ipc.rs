@@ -86,9 +86,8 @@ const PAIRING_FORM: &str = concat!(
     "<title>Wobbegong Secure</title><main><h1>Connect this browser</h1>",
     "<p>Run <code>wbg ui access-code</code> in a terminal on the host ",
     "as the user running Wobbegong. Use the same vault options if you set any.</p>",
-    "<p>On Linux private installs, use ",
-    "<code>~/.local/wobbegong-secure-private/bin/wbg ui access-code</code>. ",
-    "Debian packages use <code>/usr/bin/wbg ui access-code</code>.</p>",
+    "<p>Linux packages use <code>/usr/bin/wbg ui access-code</code>. ",
+    "The single-use code expires in five minutes.</p>",
     "<form method=\"post\" action=\"/pair\">",
     "<label>Browser access code <input name=\"code\" type=\"password\" ",
     "required autocomplete=\"off\" spellcheck=\"false\"></label> ",
@@ -110,6 +109,7 @@ pub(crate) struct UiPairing {
 #[derive(Default)]
 struct UiPairingState {
     pending: Option<(Zeroizing<String>, Instant)>,
+    desktop: Option<(Zeroizing<String>, Instant, tempfile::NamedTempFile)>,
     sessions: Vec<PairedBrowser>,
 }
 
@@ -161,6 +161,44 @@ fn matches_ui_token(candidate: &[u8], expected: &[u8]) -> bool {
 }
 
 impl UiPairing {
+    // Only the desktop launcher can request this handoff. Keep the ticket
+    // out of process arguments, URL history, referrers and the manual code slot.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn desktop_launch(self: &Arc<Self>, addr: SocketAddr) -> Result<String> {
+        use std::io::Write as _;
+        let code = random_ui_token()?;
+        let mut file = tempfile::Builder::new()
+            .prefix("wbg-")
+            .suffix(".html")
+            .tempfile()
+            .map_err(|_| DaemonError::Io)?;
+        let url = reqwest::Url::from_file_path(file.path()).map_err(|()| DaemonError::Io)?;
+        write!(file, r#"<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer">
+<title>Opening Wobbegong</title>
+<form method="post" autocomplete="off" action="http://{addr}/desktop-pair"><input type="hidden" name="code" value="{}"></form>
+<script>document.forms[0].submit()</script>
+<a href="http://{addr}/">Open Wobbegong manually</a>"#, code.as_str()).map_err(|_| DaemonError::Io)?;
+        let lifetime = Duration::from_secs(45);
+        let expiry = Instant::now() + lifetime;
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .desktop = Some((code, expiry, file));
+        let pairing = Arc::clone(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(lifetime).await;
+            let mut state = pairing.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state
+                .desktop
+                .as_ref()
+                .is_some_and(|(_, deadline, _)| *deadline == expiry)
+            {
+                state.desktop = None;
+            }
+        });
+        Ok(url.into())
+    }
+
     pub(crate) fn issue(&self) -> Result<Zeroizing<String>> {
         let code = random_ui_token()?;
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -181,20 +219,23 @@ impl UiPairing {
         code: &[u8],
         previous: Option<&str>,
         vault_generation: u64,
+        desktop: bool,
     ) -> Result<Option<Zeroizing<String>>> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state
-            .pending
-            .as_ref()
-            .is_some_and(|(_, expiry)| Instant::now() >= *expiry)
-        {
-            state.pending = None;
-        }
-        if !state
-            .pending
-            .as_ref()
-            .is_some_and(|(expected, _)| matches_ui_token(code, expected.as_bytes()))
-        {
+        let ticket = if desktop {
+            state
+                .desktop
+                .as_ref()
+                .map(|(secret, expiry, _)| (secret, expiry))
+        } else {
+            state
+                .pending
+                .as_ref()
+                .map(|(secret, expiry)| (secret, expiry))
+        };
+        if !ticket.is_some_and(|(expected, expiry)| {
+            Instant::now() < *expiry && matches_ui_token(code, expected.as_bytes())
+        }) {
             return Ok(None);
         }
         let replace = previous.and_then(|token| state.session_index(token.as_bytes()));
@@ -218,7 +259,11 @@ impl UiPairing {
             vault_generation,
             lifetime: watch::channel(()).0,
         });
-        state.pending = None;
+        if desktop {
+            state.desktop = None;
+        } else {
+            state.pending = None;
+        }
         Ok(Some(token))
     }
 
@@ -796,12 +841,14 @@ async fn handle_ui_gateway_connection(
         }
     };
 
+    let desktop = segments.iter().map(String::as_str).eq(["desktop-pair"]);
     if parsed.method == "POST"
-        && segments.iter().map(String::as_str).eq(["pair"])
+        && (desktop || segments.iter().map(String::as_str).eq(["pair"]))
         && let UiAccess::Pairing(pairing) = &state.access
     {
         let generation = *core.subscribe_vault_locks().borrow();
-        return redeem_browser_code(&mut stream, &state, pairing, parsed, generation).await;
+        return redeem_browser_code(&mut stream, &state, pairing, parsed, generation, desktop)
+            .await;
     }
     if parsed.method == "DELETE"
         && segments
@@ -1177,10 +1224,23 @@ async fn redeem_browser_code(
     pairing: &UiPairing,
     request: ParsedHttpRequest,
     vault_generation: u64,
+    desktop: bool,
 ) -> Result<()> {
     let headers = &request.headers;
-    if browser_loopback_port(headers).is_none()
-        || find_header(headers, "sec-fetch-site").is_some_and(|site| site != "same-origin")
+    let valid_source = if desktop {
+        // A file-origin top-level navigation carries a null origin. Its only
+        // authority is the independent, short-lived desktop secret.
+        find_header(headers, "origin") == Some("null")
+            && find_header(headers, "host")
+                .and_then(loopback_authority_port)
+                .is_some_and(|port| stream.local_addr().is_ok_and(|addr| addr.port() == port))
+            && find_header(headers, "sec-fetch-mode") == Some("navigate")
+            && find_header(headers, "sec-fetch-dest") == Some("document")
+    } else {
+        browser_loopback_port(headers).is_some()
+            && find_header(headers, "sec-fetch-site").is_none_or(|site| site == "same-origin")
+    };
+    if !valid_source
         || find_header(headers, "content-type") != Some("application/x-www-form-urlencoded")
         || !matches!(request.body_length, BodyLength::Fixed(PAIRING_BODY_BYTES))
     {
@@ -1198,7 +1258,12 @@ async fn redeem_browser_code(
     let Some(code) = body.strip_prefix(b"code=") else {
         return write_pairing_page(stream, false, Some(INVALID_PAIRING_CODE)).await;
     };
-    let token = match pairing.redeem(code, state.browser_cookie(headers), vault_generation) {
+    let token = match pairing.redeem(
+        code,
+        state.browser_cookie(headers),
+        vault_generation,
+        desktop,
+    ) {
         Ok(Some(token)) => token,
         Ok(None) => return write_pairing_page(stream, false, Some(INVALID_PAIRING_CODE)).await,
         Err(DaemonError::Conflict(_)) => {
@@ -1207,6 +1272,12 @@ async fn redeem_browser_code(
         Err(error) => return write_ui_error_response(stream, &error).await,
     };
     let cookie = state.session_cookie(&token);
+    if desktop {
+        // Start a same-site navigation so the Strict cookie is sent to /.
+        return write_ui_static_response(stream, (200, "OK"), "text/html; charset=utf-8",
+            br#"<!doctype html><meta http-equiv="refresh" content="0;url=/"><a href="/">Continue</a>"#,
+            Some(cookie.as_str()), false, (PAIRING_CSP, "no-referrer")).await;
+    }
     let response = Zeroizing::new(format!(
         "HTTP/1.1 303 See Other\r\nLocation: /\r\nSet-Cookie: {}\r\n\
          Cache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -1924,6 +1995,10 @@ async fn dispatch_json_route(
                 _ => core.save_live_relay(req).await?,
             };
             to_val(status)
+        }
+        ("POST", ["api", "v1", "server", "preview"]) => {
+            let req: SelectServerRequest = parse_json_body(body)?;
+            to_val(crate::relay_trust::preview(&req.domain, Some(&core.config)).await?)
         }
         ("POST", ["api", "v1", "server", "select"]) => {
             let req: SelectServerRequest = parse_json_body(body)?;
@@ -3083,6 +3158,60 @@ fn hex_nibble(b: u8) -> Result<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn desktop_ticket_is_private_single_use_and_separate_from_manual_pairing() {
+        use std::os::unix::fs::PermissionsExt;
+        let pairing = Arc::new(UiPairing::default());
+        let manual = pairing.issue().unwrap();
+        let url = pairing
+            .desktop_launch("127.0.0.1:18420".parse().unwrap())
+            .unwrap();
+        let path = reqwest::Url::parse(&url).unwrap().to_file_path().unwrap();
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+        let ticket = pairing
+            .state
+            .lock()
+            .unwrap()
+            .desktop
+            .as_ref()
+            .unwrap()
+            .0
+            .clone();
+        assert!(!url.contains(ticket.as_str()));
+        assert!(
+            pairing
+                .redeem(manual.as_bytes(), None, 0, true)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            pairing
+                .redeem(ticket.as_bytes(), None, 0, false)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            pairing
+                .redeem(ticket.as_bytes(), None, 0, true)
+                .unwrap()
+                .is_some()
+        );
+        assert!(!path.exists());
+        assert!(
+            pairing
+                .redeem(ticket.as_bytes(), None, 0, true)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            pairing
+                .redeem(manual.as_bytes(), None, 0, false)
+                .unwrap()
+                .is_some()
+        );
+    }
 
     #[tokio::test]
     async fn buffered_responses_share_capacity_and_leave_controls_available() {

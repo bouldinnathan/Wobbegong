@@ -5,7 +5,9 @@ This experimental release has not had an independent security review.
 Avoid sensitive conversations. [Security policy](SECURITY.md)
 
 Paste this in a terminal as your regular user. It needs `curl` and will prompt
-for administrator access and your update preference.
+for administrator access and your update preference. **Arch and Manjaro run
+a full system upgrade during installation**, even if you decline future
+automatic updates. These commands install the published **v0.1.0**.
 
 ```sh
 (wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.0/install-linux.sh -o "$wbg_install" && printf "%s  %s\n" e70d8f81fd91f885aef6f5dd8c046e8739ce17f651ba4dc4da9fff6f8a65730f "$wbg_install" | sha256sum -c - && sh "$wbg_install" --desktop)
@@ -13,7 +15,26 @@ for administrator access and your update preference.
 
 Use the browser code printed by the installer, then choose a suggested name
 and set your vault passphrase. Open **Wobbegong** from your application menu
-to start it again.
+to start it again. For a new code run `/usr/bin/wbg ui access-code` as the
+same user. Any compatible browser can display the interface. Thunderbird,
+Signal and Firefox are not required packages.
+
+**Connect from v0.1.0.** The packaged menu starts offline. Quit the app,
+then launch the installed binary in a terminal.
+
+```sh
+/usr/bin/wobbegong --allow-pinned-remote-relays --no-relay-discovery
+```
+
+Leave **Test relay** blank when creating an account. After unlocking, open
+**Mesh → Home Server / Relay Domain** and enter the verified `host:port#key`
+from your operator. To reconnect after restart, use the same launch command.
+An ordinary desktop client needs no inbound firewall rule.
+
+**Development update.** The [next Linux package](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md)
+adds automatic desktop pairing and a relay fingerprint prompt. Host-only
+setup uses the recommended router port, **TCP 19410**. Use `host:8080` for a
+relay listening on 8080. The v0.1.0 download above still needs a verified key.
 
 ## Headless client
 
@@ -23,11 +44,24 @@ On your Linux host, paste this into a terminal.
 (wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.0/install-linux.sh -o "$wbg_install" && printf "%s  %s\n" e70d8f81fd91f885aef6f5dd8c046e8739ce17f651ba4dc4da9fff6f8a65730f "$wbg_install" | sha256sum -c - && sh "$wbg_install" --headless)
 ```
 
-To open or unlock the account managed by the service, run
-`wbg --service-vault ui access-code` on the host. Open
-`http://127.0.0.1:28421/` and paste the code. From another computer, use SSH
-local port forwarding to that same loopback port. Create or unlock the
-service's vault in the paired browser. A vault starts locked after restart.
+As the service user, run this on a fresh install, even if v0.1.0 printed
+instructions with `--service-vault`.
+
+```sh
+/usr/bin/wbg ui url && /usr/bin/wbg ui access-code
+```
+
+If you explicitly selected a service vault, use
+`/usr/bin/wbg --service-vault ui url && /usr/bin/wbg --service-vault ui access-code`
+instead. Open the printed URL locally and paste the five-minute code. For a
+remote host, run this on your workstation and leave the tunnel open.
+
+```sh
+(printf 'SSH login (user@host): ' && IFS= read -r host && test -n "$host" && ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:28421:127.0.0.1:28421 -- "$host")
+```
+
+Open `http://127.0.0.1:28421/` on the workstation. Create or unlock the
+service's vault. It locks after restart. Keep the browser port private.
 
 ## Router
 
@@ -37,8 +71,8 @@ Paste this on the router host.
 (wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.0/install-linux.sh -o "$wbg_install" && printf "%s  %s\n" e70d8f81fd91f885aef6f5dd8c046e8739ce17f651ba4dc4da9fff6f8a65730f "$wbg_install" | sha256sum -c - && sh "$wbg_install" --router)
 ```
 
-At **Router listen address**, enter the host's LAN or VPN IP and the port you
-want to use, such as `192.168.1.50:19410`. For that address, allow inbound
+At **Router listen address**, enter the host's LAN or VPN IP with the
+recommended example port, such as `192.168.1.50:19410`. For that address, allow inbound
 **TCP 19410** through the host firewall from trusted peers on your LAN or VPN.
 
 Enter the approved bootstrap relay's address and key when prompted. The
@@ -55,6 +89,11 @@ Wobbegong feed to `unattended-upgrades`. Arch and Manjaro schedule
 `pacman -Syu` at about 04:00 local time when enabled. That upgrades the
 **entire host**.
 Running Wobbegong processes use the new files on their next restart.
+
+| OS or install type | Download | Install | Update |
+| --- | --- | --- | --- |
+| Ubuntu 24.04 or Debian 13, x86-64 | Included in the command | [Desktop](#wobbegong), [headless](#headless-client) or [router](#router) | `sudo apt-get update && sudo apt-get install --only-upgrade wobbegong` |
+| Arch or Manjaro, x86-64 | Included in the command | [Desktop](#wobbegong), [headless](#headless-client) or [router](#router) | `sudo pacman -Syu` |
 
 Ubuntu and Debian manual update.
 
@@ -75,7 +114,32 @@ Disable Wobbegong's automatic update setting on Ubuntu or Debian with
 [Official release downloads](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.0)
 · [Source and binary terms](LICENSE_POLICY.md)
 
+## Removal
+
+Close the desktop app. If you enabled a service, stop it first with
+`systemctl --user disable --now wobbegong-headless.service` or
+`systemctl --user disable --now wobbegong-router.service`. Disable the
+Wobbegong update setting above if you enabled it. Use
+`sudo apt-get remove wobbegong` on Ubuntu or Debian, or
+`sudo pacman -R wobbegong` on Arch or Manjaro. Keep your vault, node
+identity and configuration for reinstallation. These commands leave the
+signed package feed configured.
+
 ## Development and private testing
+
+To try the new connection flow from a development checkout with the
+[Linux build prerequisites](#linux-source-build-requirements), run this in
+the repository root. Close any running instance first. This example uses a
+separate profile so your existing account stays untouched.
+
+```sh
+cargo run --locked -p wbg-daemon --bin wobbegong -- --profile preview --allow-pinned-remote-relays --no-relay-discovery
+```
+
+Enter the relay hostname or IP. Compare the fingerprint with the operator
+and choose **Trust and connect**. If it changes, verify the replacement
+independently. Use the [development Linux guide](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md)
+for the new client and router behavior.
 
 The commands below are for private test packages and source builds.
 

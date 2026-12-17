@@ -13,6 +13,7 @@ pub mod error;
 pub mod ipc;
 mod media_inventory;
 mod media_repair;
+pub mod relay_trust;
 mod replicas;
 pub(crate) mod service;
 pub(crate) mod spaces;
@@ -239,6 +240,16 @@ impl DaemonHandle {
             DaemonError::InvalidInput("browser gateway has not been started".into())
         })?;
         ui.pairing.issue()
+    }
+
+    /// Create a short-lived owner-only desktop launch file for this gateway.
+    ///
+    /// # Errors
+    /// Returns an error if no UI is running or private file creation fails.
+    #[cfg(target_os = "linux")]
+    pub fn desktop_launch_url(&self) -> Result<String> {
+        let ui = self.ui_pairing.get().ok_or(DaemonError::Io)?;
+        ui.pairing.desktop_launch(ui.addr)
     }
 
     /// Binds the headless browser interface, which pairs through the owner CLI.

@@ -7,6 +7,33 @@ is not a production-security claim.
 
 ## Current private Alpha work order
 
+### Linux onboarding after the first public snapshot
+
+The development client now has a private desktop handoff, a **Relay host**
+field and a first-use fingerprint prompt. New host-only connections use
+TCP 19410. A specified port wins. The low-level address parser still accepts
+older port-8080 configurations. A trusted LAN or VPN can start with one
+managed relay and no upstream. The release installer and package templates
+are separate from the already published v0.1.0 assets.
+
+1. **Ship the Linux update.** Stage the new native packages, check one install
+   and upgrade per supported OS, and publish the corresponding signed feeds
+   and one-paste commands. Keep SSH-only browser access and test older
+   profiles, vault locks, restart and manual update settings.
+2. **Join without configuring a host.** Establish independent bootstrap
+   operators, a signed expiring relay list and revocation, failover and
+   abuse controls. Keep public operation separate from the LAN and VPN path.
+3. **Link and account for nodes.** Let a user claim an unlinked router with
+   a one-use code or QR invitation and revoke its limited authority. Attribute
+   eligible verified service once, including the eligible pre-claim period.
+   Show diagnostic counters separately from verified credit.
+4. **Complete the broader work.** Follow the [project plan](PROJECT_PLAN.md)
+   for authorized peer media reuse, repair and storage accounting, Discord
+   imports and recovery. Address device enrollment and revocation with real
+   GrapheneOS hardware before expanding the [supported platforms](PLATFORM_SUPPORT.md).
+
+### Existing Alpha milestones
+
 The easy-install work uses signed prebuilt packages, a suggested account name,
 and a separately selected Linux router service. The router can start before
 account creation and reconnect to an approved pinned relay after boot. The

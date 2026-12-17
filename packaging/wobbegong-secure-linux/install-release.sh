@@ -30,24 +30,60 @@ case "$ID:${VERSION_ID:-}" in
     *) die "Unsupported distribution: ${PRETTY_NAME:-$ID}. Use Ubuntu 24.04, Debian 13, Arch Linux, or Manjaro." ;;
 esac
 
-if [ "$mode" = router ]; then
-    printf 'Router listen address (IP:port): '
+for name in wobbegong wbg wbgd; do
+    path=$(command -v "$name" || true)
+    case "$path" in
+        ''|/usr/bin/*|/bin/*) ;;
+        *) printf 'An earlier %s command may take precedence. Use /usr/bin/%s for this package.\n' "$name" "$name" ;;
+    esac
+done
+if [ "$mode" != desktop ]; then
+    systemctl --user show-environment >/dev/null 2>&1 ||
+        die 'Sign in as the service user with a systemd user session, then retry.'
+fi
+config=${XDG_CONFIG_HOME:-$HOME/.config}/wobbegong
+state=${XDG_STATE_HOME:-$HOME/.local/state}/wobbegong-router
+if [ "$mode" = router ] && [ ! -e "$config/router.env" ]; then
+    printf 'Router LAN or VPN IP (optional :port, recommended TCP 19410): '
     IFS= read -r listen
-    printf 'Approved bootstrap relay (host:port#key): '
+    case "$listen" in
+        '') die 'A router listen address is required.' ;;
+        *']') listen=$listen:19410 ;;
+        *:*) ;;
+        *) listen=$listen:19410 ;;
+    esac
+    printf 'Upstream host (optional :port). Press Enter to start the first relay on this network: '
     IFS= read -r relay
     case "$listen:$relay" in
         *[!a-zA-Z0-9_.:@%#\[\]-]*) die 'Enter a listen address and a pinned relay using address characters only.' ;;
     esac
-    [ -n "$listen" ] && [ -n "$relay" ] || die 'Both router addresses are required.'
+    [ -n "$relay" ] || relay=none
 fi
 
+if [ "$manager" = pacman ]; then
+    printf '%s\n' 'Installing uses pacman -Syu and upgrades the ENTIRE system, including unrelated apps.' \
+        'This is separate from daily automatic updates. No firewall rules will be changed.'
+    printf 'Continue with the system upgrade? [y/N] '
+    IFS= read -r answer || die 'System upgrade cancelled.'
+    case "$answer" in y|Y|yes|YES) ;; *) die 'System upgrade cancelled.' ;; esac
+fi
 if [ "$automatic" = ask ]; then
+    current=off
     case "$manager" in
-        apt) printf 'Enable automatic Wobbegong package updates? [y/N] ' ;;
-        pacman) printf 'Enable daily automatic updates of the ENTIRE system? [y/N] ' ;;
+        apt)
+            if [ -f /etc/apt/apt.conf.d/52wobbegong-updates ]; then current=on; fi
+            printf 'Enable Wobbegong unattended upgrades and shared APT timers? [y/n, Enter keeps %s] ' "$current" ;;
+        pacman)
+            if systemctl is-enabled --quiet wobbegong-arch-updates.timer 2>/dev/null; then current=on; fi
+            printf 'Enable daily automatic updates of the ENTIRE system? [y/n, Enter keeps %s] ' "$current" ;;
     esac
     read -r answer || answer=
-    case "$answer" in y|Y|yes|YES) automatic=yes ;; *) automatic=no ;; esac
+    case "$answer" in
+        y|Y|yes|YES) automatic=yes ;;
+        n|N|no|NO) automatic=no ;;
+        '') automatic=keep ;;
+        *) die 'Expected y, n or Enter. No changes made.' ;;
+    esac
 fi
 if [ "$automatic" = yes ] && [ "$manager" = pacman ]; then
     printf '%s\n' 'Automatic updates run pacman -Syu for the entire host.'
@@ -56,6 +92,20 @@ fi
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 trap 'exit 1' HUP INT TERM
+# Disable only this project's obsolete source before a prerequisite refresh.
+# Keep a root-owned copy outside the package manager's active configuration.
+apt_source=/etc/apt/sources.list.d/wobbegong.sources
+pac_source=/etc/pacman.d/wobbegong.conf
+keep_apt_source=no
+keep_pac_source=no
+if [ "$manager" = apt ] && [ -f "$apt_source" ]; then
+    sudo install -D -m 0600 "$apt_source" /var/backups/wobbegong/previous.sources
+    if grep -Fq '/wobbegong-releases/' "$apt_source"; then
+        sudo mv "$apt_source" "$apt_source.disabled"
+    else
+        keep_apt_source=yes
+    fi
+fi
 if [ "$manager" = apt ] && ! command -v gpg >/dev/null; then
     sudo apt-get update
     sudo apt-get install -y gpg
@@ -70,7 +120,14 @@ if [ "$manager" = apt ]; then
     sudo install -D -m 0644 "$work/publisher.gpg" /etc/apt/keyrings/wobbegong.gpg
     printf 'Types: deb\nURIs: %s/apt\nSuites: stable\nComponents: main\nArchitectures: amd64\nSigned-By: /etc/apt/keyrings/wobbegong.gpg\n' "$feed" |
         sudo tee /etc/apt/sources.list.d/wobbegong.sources >/dev/null
-    sudo apt-get update
+    if ! sudo apt-get -o APT::Update::Error-Mode=any update; then
+        if [ "$keep_apt_source" = yes ]; then
+            sudo install -m 0644 /var/backups/wobbegong/previous.sources "$apt_source"
+        else
+            sudo mv "$apt_source" "$apt_source.disabled"
+        fi
+        die 'Could not refresh APT. Check connectivity and rerun setup.'
+    fi
     sudo apt-get install -y wobbegong
     if [ "$automatic" = yes ]; then
         sudo apt-get install -y unattended-upgrades
@@ -86,8 +143,14 @@ EOF
                 sudo tee -a /etc/apt/apt.conf.d/52wobbegong-updates >/dev/null
         fi
         sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer
+    elif [ "$automatic" = no ]; then
+        sudo rm -f /etc/apt/apt.conf.d/52wobbegong-updates
     fi
 else
+    if [ -f "$pac_source" ]; then
+        sudo install -D -m 0600 "$pac_source" /var/backups/wobbegong/previous.conf
+        if ! grep -Fq '/wobbegong-releases/' "$pac_source"; then keep_pac_source=yes; fi
+    fi
     sudo pacman-key --add "$work/publisher.gpg"
     sudo pacman-key --lsign-key "$publisher"
     printf '[wobbegong]\nSigLevel = Required DatabaseRequired TrustedOnly\nServer = %s/arch/$arch\n' "$feed" |
@@ -95,7 +158,16 @@ else
     if ! grep -Fxq 'Include = /etc/pacman.d/wobbegong.conf' /etc/pacman.conf; then
         printf '\nInclude = /etc/pacman.d/wobbegong.conf\n' | sudo tee -a /etc/pacman.conf >/dev/null
     fi
-    sudo pacman -Syu --needed wobbegong/wobbegong
+    if ! sudo pacman -Syu --needed wobbegong/wobbegong; then
+        # Keep the Include target present so the normal pacman config parses.
+        if [ "$keep_pac_source" = yes ]; then
+            sudo install -m 0644 /var/backups/wobbegong/previous.conf "$pac_source"
+        else
+            printf '%s\n' '# Wobbegong setup interrupted. Rerun its installer to enable.' |
+                sudo tee "$pac_source" >/dev/null
+        fi
+        die 'Upgrade interrupted. Finish a full system upgrade before installing packages.'
+    fi
     if [ "$automatic" = yes ]; then
         sudo tee /etc/systemd/system/wobbegong-arch-updates.service >/dev/null <<'EOF'
 [Unit]
@@ -120,32 +192,43 @@ WantedBy=timers.target
 EOF
         sudo systemctl daemon-reload
         sudo systemctl enable --now wobbegong-arch-updates.timer
+    elif [ "$automatic" = no ] && [ -f /etc/systemd/system/wobbegong-arch-updates.timer ]; then
+        sudo systemctl disable --now wobbegong-arch-updates.timer
     fi
 fi
 
 case "$mode" in
-    desktop) /usr/bin/wobbegong --offline ;;
+    desktop) /usr/bin/wobbegong --allow-pinned-remote-relays --no-relay-discovery ;;
     headless)
         sudo loginctl enable-linger "$(id -un)"
         systemctl --user daemon-reload
         systemctl --user enable --now wobbegong-headless.service
-        printf '%s\n' 'Open http://127.0.0.1:28421/ and run wbg --service-vault ui access-code for the pairing code.'
+        vault_flag=
+        if [ -e "$config/headless-vault.path" ]; then vault_flag=--service-vault; fi
+        /usr/bin/wbg $vault_flag ui url
+        printf 'As this user, run /usr/bin/wbg %sui access-code for a one-use browser code.\n' "${vault_flag:+$vault_flag }"
         ;;
     router)
-        config=${XDG_CONFIG_HOME:-$HOME/.config}/wobbegong
-        state=${XDG_STATE_HOME:-$HOME/.local/state}/wobbegong-router
-        /usr/bin/wbgd --managed-router --relay --allow-pinned-remote-relays \
-            --check-router-config --data-dir "$state" --listen-addr "$listen" --bootstrap-relay "$relay"
-        umask 077
-        mkdir -p "$config"
-        printf 'WBG_ROUTER_LISTEN=%s\nWBG_ROUTER_BOOTSTRAP=%s\n' "$listen" "$relay" >"$work/router.env"
-        if [ -e "$config/router.env" ] && ! cmp -s "$config/router.env" "$work/router.env"; then
-            die "A different router configuration exists in $config/router.env."
+        if [ ! -e "$config/router.env" ]; then
+            case "$relay" in
+                none|*'#'*) ;;
+                *) relay=$(/usr/bin/wbg relay trust "$relay") || die 'Upstream not approved. Router configuration unchanged.' ;;
+            esac
+            /usr/bin/wbgd --managed-router --relay --allow-pinned-remote-relays \
+                --check-router-config --data-dir "$state" --listen-addr "$listen" --bootstrap-relay "$relay"
+            umask 077
+            mkdir -p "$config"
+            printf 'WBG_ROUTER_LISTEN=%s\nWBG_ROUTER_BOOTSTRAP=%s\n' "$listen" "$relay" >"$work/router.env"
+            (set -C; cat "$work/router.env" >"$config/router.env") || die 'Router configuration exists. Retry to keep it.'
+        else
+            printf '%s\n' 'Keeping the existing router settings, upstream and identity.'
         fi
-        install -m 0600 "$work/router.env" "$config/router.env"
         sudo loginctl enable-linger "$(id -un)"
         systemctl --user daemon-reload
         systemctl --user enable --now wobbegong-router.service
-        printf '%s\n' 'Wobbegong Router is running. Use systemctl --user status wobbegong-router.service for its status.'
+        /usr/bin/wbg --data-dir "$state" relay fingerprint
+        printf '%s\n' 'Router listening. Allow its TCP port only from trusted LAN or VPN peers.' \
+            'Listening alone does not mean traffic has been forwarded. To see connections and forwarding counts, run:' \
+            '/usr/bin/wbg --data-dir "${XDG_STATE_HOME:-$HOME/.local/state}/wobbegong-router" status'
         ;;
 esac
