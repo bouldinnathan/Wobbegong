@@ -1,0 +1,173 @@
+{
+  "boundary_invariants": [
+    "explicit_representation_and_abi",
+    "unambiguous_ownership",
+    "no_cross_language_unwind",
+    "bounded_asynchronous_work",
+    "fail_closed_versioning",
+    "secret_confinement_with_honest_os_limits",
+    "auditable_unsafe_surface"
+  ],
+  "candidate_paths": [
+    {
+      "path_id": "flutter_generated_bridge",
+      "role": "serious_candidate_path"
+    },
+    {
+      "path_id": "gtk4_gtk_rs",
+      "role": "required_gtk_control"
+    },
+    {
+      "path_id": "native_kmp_compose",
+      "role": "serious_candidate_path"
+    },
+    {
+      "path_id": "qt_quick_cxx_qt",
+      "role": "serious_candidate_path"
+    },
+    {
+      "path_id": "slint_rust",
+      "role": "serious_candidate_path"
+    },
+    {
+      "path_id": "tauri2",
+      "role": "serious_candidate_path"
+    }
+  ],
+  "classification": "experimental_linux_desktop_candidate_vertical_slice_contract",
+  "completion_rule": {
+    "all_active_candidates_use_identical_sections": true,
+    "gtk_control_required": true,
+    "minimum_materially_different_serious_candidates": 3,
+    "omitted_path_requires": "reproducible_hard_gate_failure"
+  },
+  "contract_id": "org.wobbegong.client.linux-desktop-candidate-slice/v1",
+  "contract_version": {
+    "major": 1,
+    "minor": 0
+  },
+  "evidence_outputs": [
+    "accessibility_task_record",
+    "boundary_safety_report",
+    "build_recipe",
+    "candidate_source",
+    "dependency_and_license_inventory",
+    "dependency_lock",
+    "displayed_functional_trace",
+    "native_integration_record",
+    "package_lifecycle_record",
+    "per_architecture_abi_manifest",
+    "toolchain_manifest"
+  ],
+  "input_policy": {
+    "allowed": [
+      "fixed_local_synthetic_events",
+      "fixed_local_synthetic_media_controls",
+      "prerecorded_candidate_neutral_trace"
+    ],
+    "prohibited": [
+      "anonymous_external_jobs",
+      "external_network_peers",
+      "private_models",
+      "real_conversation_content",
+      "real_identity_keys",
+      "requester_supplied_code",
+      "token_value"
+    ]
+  },
+  "moratoria": {
+    "crypto-economic": {
+      "required_effect": "MoratoriumActive",
+      "status": "active"
+    },
+    "workload-safety": {
+      "required_effect": "MoratoriumActive",
+      "status": "active"
+    }
+  },
+  "nonclaims": [
+    "framework_selection",
+    "installable_client",
+    "linux_support",
+    "measurement_collection_readiness",
+    "production_security",
+    "stable_api_or_wire_schema"
+  ],
+  "platform": {
+    "active": "linux-desktop",
+    "delivery_order": [
+      "linux-desktop",
+      "grapheneos-no-google",
+      "android",
+      "apple"
+    ],
+    "later_platform_native_work": "prohibited_until_prior_exit_gate"
+  },
+  "sections": [
+    {
+      "required_capabilities": [
+        "audio_device_change",
+        "bounded_synthetic_video_preview",
+        "call_controls",
+        "screen_share_portal_cancel",
+        "screen_share_portal_select"
+      ],
+      "section_id": "calls_and_portal_media_controls"
+    },
+    {
+      "required_capabilities": [
+        "bandwidth_limit_explanation",
+        "compute_limit_explanation",
+        "no_live_offer_reward_wallet_bid_or_workload",
+        "storage_limit_explanation"
+      ],
+      "section_id": "contribution_explanations_with_both_moratoria"
+    },
+    {
+      "required_capabilities": [
+        "crash_recovery",
+        "local_service_status",
+        "privacy_preserving_diagnostics_export",
+        "visible_unsupported_capability"
+      ],
+      "section_id": "local_service_diagnostics_and_recovery"
+    },
+    {
+      "required_capabilities": [
+        "accessible_error_retry",
+        "attachment_cancel",
+        "attachment_picker",
+        "attachment_progress",
+        "community_navigation",
+        "composer",
+        "large_virtualized_timeline",
+        "room_navigation",
+        "search",
+        "unread_state"
+      ],
+      "section_id": "navigation_timeline_search_and_composer"
+    },
+    {
+      "required_capabilities": [
+        "core_adapter_version_mismatch",
+        "deep_link_routing",
+        "local_database_migration",
+        "notification_action",
+        "offline_restart",
+        "protocol_handler_rejection"
+      ],
+      "section_id": "notification_deep_link_offline_migration_and_mismatch"
+    },
+    {
+      "required_capabilities": [
+        "first_run_profile_creation",
+        "locked_state",
+        "recovery_warning",
+        "simulated_second_device_approval",
+        "unlocked_state"
+      ],
+      "section_id": "profile_lock_recovery_and_device_approval"
+    }
+  ],
+  "state": "fixture_contract_only"
+}

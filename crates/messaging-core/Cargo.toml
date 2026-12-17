@@ -1,0 +1,14 @@
+[package]
+name = "wobbegong-messaging-core"
+description = "Fail-closed transport-agnostic orchestration for sealed Wobbegong envelopes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+readme = "README.md"
+
+[dependencies]
+wobbegong-protocol = { path = "../protocol" }
+
+[lints]
+workspace = true

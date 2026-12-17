@@ -1,0 +1,92 @@
+{
+  "manifest_version": 1,
+  "campaign_date": "2026-09-06",
+  "scope": "Public summary of isolated custody tests. The private record retains host identifiers, version details and package inventories.",
+  "common": {
+    "architecture": "x86_64",
+    "kernel": "Shared Linux kernel",
+    "build_origin": "Locally built Rust test binaries using locked dependencies in offline mode. No target-host compilation.",
+    "transfer_archive_sha256": "4b8ec3638866d67bfac1eef58cef2a2240f1ea7cfc59da85d1e1f95445bf6e48",
+    "inputs": [
+      {
+        "name": "repository-custody-tests",
+        "sha256": "27d55dcf86676d9f296a270f02c3f5571fe2960a229bab9ce011fc8cc6714b52"
+      },
+      {
+        "name": "endpoint-custody-tests",
+        "sha256": "450e11a9688ed50982c2121d3bb495e9dc75dd9c6945893283660f30c49693dc"
+      },
+      {
+        "name": "run_native_custody_tests.py",
+        "sha256": "d2b35bf2d5d2533c985ac7fa6ae77b3750724c6b3f0d8bce327d50f7bed0856b"
+      },
+      {
+        "name": "native_secret_service_fixture.py",
+        "sha256": "12faa1df108c1c6dec90f1f4f9659d0bb88c60d1be53e98d5b7cf7b13e16d9e1"
+      },
+      {
+        "name": "Cargo.lock",
+        "sha256": "3ebbdb30022a0382aafbdb4b8c249ccec6106d6eb6cf100e396c3a0303e448db"
+      }
+    ],
+    "integrity_is_not_authorization": true,
+    "production_enabled": false,
+    "ambient_system_libraries_fully_pinned": false
+  },
+  "hosts": [
+    {
+      "distribution": "Fedora",
+      "suites": {
+        "native": {
+          "exit_code": 0,
+          "stage_ok_records": 2,
+          "run_ok": true
+        },
+        "fixture": {
+          "exit_code": 0,
+          "stage_ok_records": 2,
+          "run_ok": true
+        }
+      },
+      "cleanup": {
+        "remaining_campaign_workers": 0,
+        "remaining_custody_temp_roots": 0
+      },
+      "verification": {
+        "method": "Verified the RPM digests and signatures before extraction.",
+        "root_of_trust": "Distribution package trust on the test host."
+      }
+    },
+    {
+      "distribution": "Arch",
+      "suites": {
+        "native": {
+          "exit_code": 0,
+          "stage_ok_records": 2,
+          "run_ok": true
+        },
+        "fixture": {
+          "exit_code": 0,
+          "stage_ok_records": 2,
+          "run_ok": true
+        }
+      },
+      "cleanup": {
+        "remaining_campaign_workers": 0,
+        "remaining_custody_temp_roots": 0
+      },
+      "verification": {
+        "method": "Verified detached package signatures and checked signer revocation against the distribution keyring.",
+        "root_of_trust": "Distribution package trust on the test host."
+      }
+    }
+  ],
+  "windows": {
+    "result": "Readiness only",
+    "blockers": [
+      "Configured POSIX root absent; usable Windows file-transfer setup unestablished.",
+      "Python launcher reports no installed runtimes."
+    ],
+    "writes_or_tests_executed": false
+  }
+}

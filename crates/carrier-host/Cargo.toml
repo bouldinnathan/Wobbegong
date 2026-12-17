@@ -1,0 +1,51 @@
+[package]
+name = "wobbegong-carrier-host"
+description = "Fail-closed out-of-process carrier host state machine for Wobbegong"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+readme = "README.md"
+
+[features]
+default = []
+worker-evidence = ["dep:aes-gcm-siv", "dep:getrandom", "dep:zeroize", "dep:wobbegong-carrier-file"]
+worker-supervisor-evidence = ["worker-evidence", "dep:rustix", "rustix/process", "dep:sha2", "dep:tokio"]
+worker-supervisor-test-fixture = ["worker-supervisor-evidence"]
+
+[[bin]]
+name = "wobbegong-carrier-worker-evidence"
+path = "src/bin/carrier-worker-evidence.rs"
+required-features = ["worker-evidence"]
+
+[[bin]]
+name = "wobbegong-carrier-worker-supervisor-fixture"
+path = "src/bin/carrier-worker-supervisor-fixture.rs"
+required-features = ["worker-supervisor-test-fixture"]
+
+[[bin]]
+name = "wobbegong-carrier-worker-sandbox-fixture"
+path = "src/bin/carrier-worker-sandbox-fixture.rs"
+required-features = ["worker-supervisor-test-fixture"]
+
+[dependencies]
+wobbegong-carrier-api = { path = "../carrier-api" }
+aes-gcm-siv = { version = "=0.12.1", default-features = false, features = ["aes", "alloc", "zeroize"], optional = true }
+getrandom = { version = "=0.4.3", default-features = false, features = [], optional = true }
+zeroize = { version = "=1.9.0", default-features = false, features = ["alloc"], optional = true }
+wobbegong-carrier-file = { path = "../carrier-file", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "=1.1.6", default-features = false, features = ["std", "fs", "stdio"], optional = true }
+sha2 = { version = "=0.10.9", default-features = false, optional = true }
+tokio = { version = "=1.54.1", default-features = false, features = ["io-util", "macros", "process", "rt", "sync", "time"], optional = true }
+
+[dev-dependencies]
+wobbegong-secure-wire = { path = "../secure-wire" }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "warn"
+pedantic = "warn"

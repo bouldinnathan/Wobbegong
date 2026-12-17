@@ -1,0 +1,16 @@
+[package]
+name = "wobbegong-pickle-cleanup-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+reference = { package = "vodozemac", version = "=0.10.0", default-features = false, features = ["low-level-api"] }
+candidate = { package = "vodozemac", version = "=0.10.0", path = "../../third_party/vodozemac-0.10.0", default-features = false, features = ["low-level-api"] }
+serde_json = { version = "=1.0.150", default-features = false, features = ["std"] }
+zeroize = { version = "=1.9.0", default-features = false, features = ["alloc"] }
+
+[lints.rust]
+unsafe_code = "forbid"

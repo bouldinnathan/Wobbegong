@@ -1,0 +1,655 @@
+--- a/third_party/oo7-0.5.0/Cargo.toml
++++ b/third_party/oo7-0.5.0/Cargo.toml
+@@ -11,7 +11,7 @@
+ 
+ [package]
+ edition = "2024"
+-rust-version = "1.85"
++rust-version = "1.89"
+ name = "oo7"
+ version = "0.5.0"
+ authors = [
+@@ -59,13 +59,13 @@
+ 
+ [features]
+ async-std = [
+-    "zbus/async-io",
++    "zbus/default-rt",
+     "dep:async-fs",
+     "dep:async-io",
+     "dep:async-lock",
+     "dep:blocking",
+     "dep:futures-lite",
+-    "ashpd/async-std",
++    "ashpd/async-io",
+ ]
+ default = [
+     "local_tests",
+@@ -122,8 +122,10 @@
+ optional = true
+ 
+ [dependencies.ashpd]
+-version = "0.12"
+-default-features = false
++version = "=0.14.0"
++default-features = false
++
++features = ["secret"]
+ 
+ [dependencies.async-fs]
+ version = "2.1.3"
+@@ -230,20 +232,20 @@
+ optional = true
+ 
+ [dependencies.zbus]
+-version = "5.9"
+-default-features = false
++version = "=6.2.1"
++default-features = false
++
++features = ["proxy", "service", "object-manager", "tracing"]
+ 
+ [dependencies.zbus_macros]
+-version = "5.5"
+-features = ["gvariant"]
++version = "=6.2.1"
+ 
+ [dependencies.zeroize]
+ version = "1"
+ features = ["zeroize_derive"]
+ 
+-[dependencies.zvariant]
+-version = "5.2"
+-features = ["gvariant"]
++[dependencies.zgvariant]
++version = "=2.0.0"
+ default-features = false
+ 
+ [dev-dependencies.tempfile]
+--- a/third_party/oo7-0.5.0/src/dbus/algorithm.rs
++++ b/third_party/oo7-0.5.0/src/dbus/algorithm.rs
+@@ -1,7 +1,7 @@
+ use serde::{Deserialize, Serialize};
+ 
+-#[derive(Debug, zvariant::Type, PartialEq, Eq, Copy, Clone)]
+-#[zvariant(signature = "s")]
++#[derive(Debug, zbus::wire::Type, PartialEq, Eq, Copy, Clone)]
++#[zbus(signature = "s")]
+ /// Algorithm used to start a new session.
+ ///
+ /// The communication between the Secret Service and the application can either
+--- a/third_party/oo7-0.5.0/src/dbus/api/collection.rs
++++ b/third_party/oo7-0.5.0/src/dbus/api/collection.rs
+@@ -3,7 +3,7 @@
+ use ashpd::WindowIdentifier;
+ use futures_util::{Stream, StreamExt};
+ use serde::Serialize;
+-use zbus::zvariant::{ObjectPath, OwnedObjectPath, Type};
++use zbus::wire::{ObjectPath, OwnedObjectPath, Type};
+ 
+ use super::{DBusSecret, DESTINATION, Item, Prompt, Properties, Unlockable};
+ use crate::{
+@@ -12,7 +12,7 @@
+ };
+ 
+ #[derive(Type)]
+-#[zvariant(signature = "o")]
++#[zbus(signature = "o")]
+ #[doc(alias = "org.freedesktop.Secret.Collection")]
+ pub struct Collection<'a>(zbus::Proxy<'a>);
+ 
+@@ -52,8 +52,8 @@
+         P::Error: Into<zbus::Error>,
+     {
+         zbus::proxy::Builder::new(connection)
+-            .destination(destination)?
+-            .path(object_path)?
++            .destination(destination)
++            .path(object_path)
+             .build()
+             .await
+             .map_err(From::from)
+@@ -114,7 +114,7 @@
+     pub async fn items(&self) -> Result<Vec<Item<'a>>, Error> {
+         let item_paths = self
+             .inner()
+-            .get_property::<Vec<ObjectPath>>("Items")
++            .get_property::<Vec<OwnedObjectPath>>("Items")
+             .await?;
+         Item::from_paths(
+             self.inner().connection(),
+--- a/third_party/oo7-0.5.0/src/dbus/api/item.rs
++++ b/third_party/oo7-0.5.0/src/dbus/api/item.rs
+@@ -2,7 +2,7 @@
+ 
+ use ashpd::WindowIdentifier;
+ use serde::Serialize;
+-use zbus::zvariant::{ObjectPath, OwnedObjectPath, Type};
++use zbus::wire::{ObjectPath, OwnedObjectPath, Type};
+ 
+ use super::{DBusSecret, DESTINATION, Prompt, Session, Unlockable};
+ use crate::{
+@@ -11,7 +11,7 @@
+ };
+ 
+ #[derive(Type)]
+-#[zvariant(signature = "o")]
++#[zbus(signature = "o")]
+ #[doc(alias = "org.freedesktop.Secret.Item")]
+ pub struct Item<'a>(zbus::Proxy<'a>);
+ 
+@@ -48,8 +48,8 @@
+         P::Error: Into<zbus::Error>,
+     {
+         zbus::proxy::Builder::new(connection)
+-            .destination(destination)?
+-            .path(object_path)?
++            .destination(destination)
++            .path(object_path)
+             .build()
+             .await
+             .map_err(From::from)
+--- a/third_party/oo7-0.5.0/src/dbus/api/mod.rs
++++ b/third_party/oo7-0.5.0/src/dbus/api/mod.rs
+@@ -1,17 +1,17 @@
+ pub(crate) const DESTINATION: zbus::names::BusName<'static> = zbus::names::BusName::WellKnown(
+     zbus::names::WellKnownName::from_static_str_unchecked("org.freedesktop.secrets"),
+ );
+-pub(crate) const PATH: zbus::zvariant::ObjectPath<'static> =
+-    zbus::zvariant::ObjectPath::from_static_str_unchecked("/org/freedesktop/secrets");
++pub(crate) const PATH: zbus::wire::ObjectPath<'static> =
++    zbus::wire::ObjectPath::from_static_str_unchecked("/org/freedesktop/secrets");
+ 
+ /// A common trait implemented by objects that can be
+ /// locked or unlocked. Like [`Collection`] or [`Item`].
+-pub trait Unlockable: serde::Serialize + zbus::zvariant::Type {}
++pub trait Unlockable: serde::Serialize + zbus::wire::Type {}
+ 
+-impl Unlockable for zbus::zvariant::ObjectPath<'_> {}
+-impl Unlockable for zbus::zvariant::OwnedObjectPath {}
+-impl Unlockable for &zbus::zvariant::ObjectPath<'_> {}
+-impl Unlockable for &zbus::zvariant::OwnedObjectPath {}
++impl Unlockable for zbus::wire::ObjectPath<'_> {}
++impl Unlockable for zbus::wire::OwnedObjectPath {}
++impl Unlockable for &zbus::wire::ObjectPath<'_> {}
++impl Unlockable for &zbus::wire::OwnedObjectPath {}
+ 
+ mod collection;
+ mod item;
+--- a/third_party/oo7-0.5.0/src/dbus/api/prompt.rs
++++ b/third_party/oo7-0.5.0/src/dbus/api/prompt.rs
+@@ -3,13 +3,13 @@
+ use ashpd::WindowIdentifier;
+ use futures_util::StreamExt;
+ use serde::Serialize;
+-use zbus::zvariant::{ObjectPath, OwnedValue, Type};
++use zbus::wire::{ObjectPath, OwnedVariant as OwnedValue, Type};
+ 
+ use super::DESTINATION;
+ use crate::dbus::{Error, ServiceError};
+ 
+ #[derive(Type)]
+-#[zvariant(signature = "o")]
++#[zbus(signature = "o")]
+ #[doc(alias = "org.freedesktop.Secret.Prompt")]
+ pub struct Prompt<'a>(zbus::Proxy<'a>);
+ 
+@@ -52,8 +52,8 @@
+         if path != ObjectPath::default() {
+             Ok(Some(
+                 zbus::proxy::Builder::new(connection)
+-                    .destination(destination)?
+-                    .path(path)?
++                    .destination(destination)
++                    .path(path)
+                     .build()
+                     .await?,
+             ))
+--- a/third_party/oo7-0.5.0/src/dbus/api/properties.rs
++++ b/third_party/oo7-0.5.0/src/dbus/api/properties.rs
+@@ -4,7 +4,7 @@
+     Deserialize,
+     ser::{Serialize, SerializeMap},
+ };
+-use zbus::zvariant::{Type, Value};
++use zbus::wire::{Type, Variant as Value};
+ 
+ use crate::AsAttributes;
+ 
+@@ -14,7 +14,7 @@
+ const COLLECTION_PROPERTY_LABEL: &str = "org.freedesktop.Secret.Collection.Label";
+ 
+ #[derive(Debug, Type)]
+-#[zvariant(signature = "a{sv}")]
++#[zbus(signature = "a{sv}")]
+ pub struct Properties {
+     label: String,
+     attributes: Option<HashMap<String, String>>,
+@@ -62,7 +62,7 @@
+         } else {
+             let mut map = serializer.serialize_map(Some(2))?;
+             map.serialize_entry(ITEM_PROPERTY_LABEL, &Value::from(&self.label))?;
+-            let mut dict = zbus::zvariant::Dict::new(String::SIGNATURE, String::SIGNATURE);
++            let mut dict = zbus::wire::Dict::new(String::SIGNATURE, String::SIGNATURE);
+ 
+             if let Some(attributes) = &self.attributes {
+                 for (key, value) in attributes {
+@@ -84,10 +84,10 @@
+         let map: HashMap<&str, Value<'_>> = HashMap::deserialize(deserializer)?;
+         if map.contains_key(COLLECTION_PROPERTY_LABEL) {
+             let label =
+-                zvariant::Str::try_from(map.get(COLLECTION_PROPERTY_LABEL).unwrap()).unwrap();
++                zbus::wire::Str::try_from(map.get(COLLECTION_PROPERTY_LABEL).unwrap()).unwrap();
+             Ok(Self::for_collection(&label))
+         } else {
+-            let label = zvariant::Str::try_from(map.get(ITEM_PROPERTY_LABEL).unwrap()).unwrap();
++            let label = zbus::wire::Str::try_from(map.get(ITEM_PROPERTY_LABEL).unwrap()).unwrap();
+             let attributes = HashMap::<String, String>::try_from(
+                 map.get(ITEM_PROPERTY_ATTRIBUTES)
+                     .unwrap()
+@@ -102,7 +102,7 @@
+ 
+ #[cfg(test)]
+ mod tests {
+-    use zbus::zvariant::{Endian, Type, serialized::Context, to_bytes};
++    use zbus::wire::{Endian, Type, serialized::Context, to_bytes};
+ 
+     use super::*;
+ 
+@@ -110,7 +110,7 @@
+     fn serialize_label() {
+         let properties = Properties::for_collection("some_label");
+ 
+-        let ctxt = Context::new_dbus(Endian::Little, 0);
++        let ctxt = Context::new(Endian::Little, 0);
+         let encoded = to_bytes(ctxt, &properties).unwrap();
+         let decoded: HashMap<&str, Value<'_>> = encoded.deserialize().unwrap().0;
+ 
+@@ -128,7 +128,7 @@
+         attributes.insert("some", "attribute");
+         let properties = Properties::for_item("some_label", &attributes);
+ 
+-        let ctxt = Context::new_dbus(Endian::Little, 0);
++        let ctxt = Context::new(Endian::Little, 0);
+         let encoded = to_bytes(ctxt, &properties).unwrap();
+         let decoded: HashMap<&str, Value<'_>> = encoded.deserialize().unwrap().0;
+ 
+@@ -137,7 +137,7 @@
+         assert!(decoded.contains_key(ITEM_PROPERTY_ATTRIBUTES));
+         assert_eq!(
+             decoded[ITEM_PROPERTY_ATTRIBUTES],
+-            zvariant::Dict::from(attributes).into()
++            zbus::wire::Dict::from(attributes).into()
+         );
+     }
+ 
+--- a/third_party/oo7-0.5.0/src/dbus/api/secret.rs
++++ b/third_party/oo7-0.5.0/src/dbus/api/secret.rs
+@@ -1,14 +1,14 @@
+ use std::sync::Arc;
+ 
+ use serde::{Deserialize, Serialize, ser::SerializeTuple};
+-use zbus::zvariant::{OwnedObjectPath, Type};
++use zbus::wire::{OwnedObjectPath, Type};
+ use zeroize::{Zeroize, ZeroizeOnDrop};
+ 
+ use super::Session;
+ use crate::{Key, Secret, crypto, dbus::Error, secret::ContentType};
+ 
+ #[derive(Debug, Serialize, Deserialize, Type)]
+-#[zvariant(signature = "(oayays)")]
++#[zbus(signature = "(oayays)")]
+ /// Same as [`DBusSecret`] without tying the session path to a [`Session`] type.
+ pub struct DBusSecretInner(
+     pub OwnedObjectPath,
+@@ -18,7 +18,7 @@
+ );
+ 
+ #[derive(Debug, Type, Zeroize, ZeroizeOnDrop)]
+-#[zvariant(signature = "(oayays)")]
++#[zbus(signature = "(oayays)")]
+ pub struct DBusSecret<'a> {
+     #[zeroize(skip)]
+     pub(crate) session: Arc<Session<'a>>,
+--- a/third_party/oo7-0.5.0/src/dbus/api/service.rs
++++ b/third_party/oo7-0.5.0/src/dbus/api/service.rs
+@@ -2,7 +2,7 @@
+ 
+ use ashpd::WindowIdentifier;
+ use futures_util::{Stream, StreamExt};
+-use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Type, Value};
++use zbus::wire::{ObjectPath, OwnedObjectPath, OwnedVariant as OwnedValue, Type, Variant as Value};
+ 
+ use super::{
+     Collection, DBusSecret, DESTINATION, Item, PATH, Prompt, Properties, Session, Unlockable,
+@@ -13,7 +13,7 @@
+ };
+ 
+ #[derive(Type)]
+-#[zvariant(signature = "o")]
++#[zbus(signature = "o")]
+ #[doc(alias = "org.freedesktop.secrets")]
+ pub struct Service<'a>(zbus::Proxy<'a>);
+ 
+@@ -84,7 +84,7 @@
+     pub async fn collections(&self) -> Result<Vec<Collection<'a>>, Error> {
+         let collections_paths = self
+             .inner()
+-            .get_property::<Vec<ObjectPath>>("Collections")
++            .get_property::<Vec<OwnedObjectPath>>("Collections")
+             .await?;
+         Collection::from_paths(
+             self.inner().connection(),
+@@ -100,7 +100,7 @@
+         client_public_key: Option<Key>,
+     ) -> Result<(Option<Key>, Session<'a>), Error> {
+         let (algorithm, key): (_, Value<'_>) = match client_public_key {
+-            None => (Algorithm::Plain, zvariant::Str::default().into()),
++            None => (Algorithm::Plain, zbus::wire::Str::default().into()),
+             Some(key) => (Algorithm::Encrypted, key.into()),
+         };
+         let (service_key, session_path) = self
+--- a/third_party/oo7-0.5.0/src/dbus/api/session.rs
++++ b/third_party/oo7-0.5.0/src/dbus/api/session.rs
+@@ -1,13 +1,13 @@
+ use std::fmt;
+ 
+ use serde::Serialize;
+-use zbus::zvariant::{ObjectPath, Type};
++use zbus::wire::{ObjectPath, Type};
+ 
+ use super::DESTINATION;
+ use crate::dbus::{Error, ServiceError};
+ 
+ #[derive(Type)]
+-#[zvariant(signature = "o")]
++#[zbus(signature = "o")]
+ #[doc(alias = "org.freedesktop.Secret.Session")]
+ pub struct Session<'a>(zbus::Proxy<'a>);
+ 
+@@ -44,8 +44,8 @@
+         P::Error: Into<zbus::Error>,
+     {
+         zbus::proxy::Builder::new(connection)
+-            .destination(destination)?
+-            .path(object_path)?
++            .destination(destination)
++            .path(object_path)
+             .build()
+             .await
+             .map_err(From::from)
+--- a/third_party/oo7-0.5.0/src/dbus/collection.rs
++++ b/third_party/oo7-0.5.0/src/dbus/collection.rs
+@@ -6,7 +6,7 @@
+ use futures_util::{Stream, StreamExt};
+ #[cfg(feature = "tokio")]
+ use tokio::sync::RwLock;
+-use zbus::zvariant::{ObjectPath, OwnedObjectPath};
++use zbus::wire::{ObjectPath, OwnedObjectPath};
+ 
+ use super::{Algorithm, Error, Item, api};
+ use crate::{AsAttributes, Key, Secret};
+--- a/third_party/oo7-0.5.0/src/dbus/error.rs
++++ b/third_party/oo7-0.5.0/src/dbus/error.rs
+@@ -45,12 +45,6 @@
+     }
+ }
+ 
+-impl From<zbus::zvariant::Error> for Error {
+-    fn from(e: zbus::zvariant::Error) -> Self {
+-        Self::ZBus(zbus::Error::Variant(e))
+-    }
+-}
+-
+ impl From<ServiceError> for Error {
+     fn from(e: ServiceError) -> Self {
+         Self::Service(e)
+--- a/third_party/oo7-0.5.0/src/dbus/item.rs
++++ b/third_party/oo7-0.5.0/src/dbus/item.rs
+@@ -5,7 +5,7 @@
+ use async_lock::RwLock;
+ #[cfg(feature = "tokio")]
+ use tokio::sync::RwLock;
+-use zbus::zvariant::ObjectPath;
++use zbus::wire::ObjectPath;
+ 
+ use super::{Algorithm, Error, api};
+ use crate::{AsAttributes, Key, Secret};
+--- a/third_party/oo7-0.5.0/src/dbus/service.rs
++++ b/third_party/oo7-0.5.0/src/dbus/service.rs
+@@ -2,7 +2,7 @@
+ 
+ use ashpd::WindowIdentifier;
+ use futures_util::{Stream, StreamExt};
+-use zbus::zvariant::OwnedObjectPath;
++use zbus::wire::OwnedObjectPath;
+ 
+ use super::{Algorithm, Collection, Error, ServiceError, api};
+ use crate::Key;
+@@ -85,7 +85,7 @@
+         owner: zbus::names::OwnedUniqueName,
+     ) -> Result<Service<'a>, Error> {
+         let service: api::Service<'a> = zbus::proxy::Builder::new(connection)
+-            .destination(owner)?
++            .destination(owner)
+             .build()
+             .await?;
+         Self::with_service(Arc::new(service), Algorithm::Encrypted).await
+--- a/third_party/oo7-0.5.0/src/file/api/attribute_value.rs
++++ b/third_party/oo7-0.5.0/src/file/api/attribute_value.rs
+@@ -1,6 +1,6 @@
+ use serde::{Deserialize, Serialize};
+-use zbus::zvariant::Type;
+ use zeroize::{Zeroize, ZeroizeOnDrop};
++use zgvariant::Type;
+ 
+ use crate::{Key, Mac, crypto};
+ 
+--- a/third_party/oo7-0.5.0/src/file/api/encrypted_item.rs
++++ b/third_party/oo7-0.5.0/src/file/api/encrypted_item.rs
+@@ -1,7 +1,7 @@
+ use std::collections::HashMap;
+ 
+ use serde::{Deserialize, Serialize};
+-use zbus::zvariant::Type;
++use zgvariant::Type;
+ 
+ use super::{Error, Item};
+ use crate::{Key, Mac, crypto};
+--- a/third_party/oo7-0.5.0/src/file/api/legacy_keyring.rs
++++ b/third_party/oo7-0.5.0/src/file/api/legacy_keyring.rs
+@@ -195,7 +195,7 @@
+         if size > cursor.get_ref()[pos..].len() {
+             return Err(Error::NoData);
+         }
+-        if size % 16 != 0 {
++        if !size.is_multiple_of(16) {
+             size = (size / 16) * 16;
+         }
+         let encrypted_content = Vec::from(&cursor.get_ref()[pos..pos + size]);
+--- a/third_party/oo7-0.5.0/src/file/api/mod.rs
++++ b/third_party/oo7-0.5.0/src/file/api/mod.rs
+@@ -22,7 +22,7 @@
+ use serde::{Deserialize, Serialize};
+ #[cfg(feature = "tokio")]
+ use tokio::{fs, io, io::AsyncWriteExt};
+-use zbus::zvariant::{Endian, Type, serialized::Context};
++use zgvariant::{Endian, Type, serialized::Context};
+ 
+ /// Used for newly created [`Keyring`]s
+ const DEFAULT_ITERATION_COUNT: u32 = 100000;
+@@ -56,19 +56,19 @@
+ 
+ pub(crate) fn data_dir() -> Option<PathBuf> {
+     std::env::var_os("XDG_DATA_HOME")
+-        .and_then(|h| if h.is_empty() { None } else { Some(h) })
++        .filter(|h| !h.is_empty())
+         .map(PathBuf::from)
+-        .and_then(|p| if p.is_absolute() { Some(p) } else { None })
++        .filter(|p| p.is_absolute())
+         .or_else(|| {
+             std::env::var_os("HOME")
+-                .and_then(|h| if h.is_empty() { None } else { Some(h) })
++                .filter(|h| !h.is_empty())
+                 .map(PathBuf::from)
+                 .map(|p| p.join(".local/share"))
+         })
+ }
+ 
+ pub(crate) static GVARIANT_ENCODING: LazyLock<Context> =
+-    LazyLock::new(|| Context::new_gvariant(Endian::Little, 0));
++    LazyLock::new(|| Context::new(Endian::Little, 0));
+ 
+ /// Logical contents of a keyring file
+ #[derive(Deserialize, Serialize, Type, Debug)]
+@@ -251,7 +251,7 @@
+ 
+         blob.push(MAJOR_VERSION);
+         blob.push(MINOR_VERSION);
+-        blob.append(&mut zvariant::to_bytes(*GVARIANT_ENCODING, &self)?.to_vec());
++        blob.append(&mut zgvariant::to_bytes(*GVARIANT_ENCODING, &self)?.to_vec());
+ 
+         Ok(blob)
+     }
+@@ -310,7 +310,7 @@
+         }
+ 
+         if let Some(data) = value.get((FILE_HEADER_LEN + 2)..) {
+-            let keyring: Self = zvariant::serialized::Data::new(data, *GVARIANT_ENCODING)
++            let keyring: Self = zgvariant::serialized::Data::new(data, *GVARIANT_ENCODING)
+                 .deserialize()?
+                 .0;
+ 
+--- a/third_party/oo7-0.5.0/src/file/error.rs
++++ b/third_party/oo7-0.5.0/src/file/error.rs
+@@ -10,7 +10,7 @@
+     /// No Parent directory.
+     NoParentDir(String),
+     /// Bytes don't have the expected GVariant format.
+-    GVariantDeserialization(zvariant::Error),
++    GVariantDeserialization(zgvariant::Error),
+     /// Mismatch between array length and length explicitly stored in keyring
+     SaltSizeMismatch(usize, u32),
+     /// Key for some reason too weak to trust it for writing
+@@ -41,8 +41,8 @@
+     Crypto(crate::crypto::Error),
+ }
+ 
+-impl From<zvariant::Error> for Error {
+-    fn from(value: zvariant::Error) -> Self {
++impl From<zgvariant::Error> for Error {
++    fn from(value: zgvariant::Error) -> Self {
+         Self::GVariantDeserialization(value)
+     }
+ }
+--- a/third_party/oo7-0.5.0/src/file/item.rs
++++ b/third_party/oo7-0.5.0/src/file/item.rs
+@@ -11,7 +11,7 @@
+ 
+ /// An item stored in the file backend.
+ #[derive(
+-    Deserialize, Serialize, zvariant::Type, Clone, Debug, Zeroize, ZeroizeOnDrop, PartialEq,
++    Deserialize, Serialize, zgvariant::Type, Clone, Debug, Zeroize, ZeroizeOnDrop, PartialEq,
+ )]
+ pub struct Item {
+     #[zeroize(skip)]
+@@ -150,7 +150,7 @@
+     }
+ 
+     fn encrypt_inner(&self, key: &Key, iv: &[u8]) -> Result<EncryptedItem, Error> {
+-        let decrypted = Zeroizing::new(zvariant::to_bytes(*GVARIANT_ENCODING, &self)?.to_vec());
++        let decrypted = Zeroizing::new(zgvariant::to_bytes(*GVARIANT_ENCODING, &self)?.to_vec());
+ 
+         let mut blob = crypto::encrypt(&*decrypted, key, iv)?;
+ 
+@@ -175,7 +175,7 @@
+     type Error = Error;
+ 
+     fn try_from(value: &[u8]) -> Result<Self, Error> {
+-        let mut item: Item = zvariant::serialized::Data::new(value, *GVARIANT_ENCODING)
++        let mut item: Item = zgvariant::serialized::Data::new(value, *GVARIANT_ENCODING)
+             .deserialize()?
+             .0;
+ 
+--- a/third_party/oo7-0.5.0/src/key.rs
++++ b/third_party/oo7-0.5.0/src/key.rs
+@@ -56,33 +56,33 @@
+     }
+ }
+ 
+-impl From<Key> for zvariant::Value<'static> {
++impl From<Key> for zbus::wire::Variant<'static> {
+     fn from(key: Key) -> Self {
+         let mut key = key;
+         let inner: Vec<u8> = std::mem::take(&mut key.key);
+-        zvariant::Array::from(inner).into()
++        zbus::wire::Array::from(inner).into()
+     }
+ }
+ 
+-impl From<Key> for zvariant::OwnedValue {
++impl From<Key> for zbus::wire::OwnedVariant {
+     fn from(key: Key) -> Self {
+-        zvariant::Value::from(key).try_to_owned().unwrap()
++        zbus::wire::Variant::from(key).try_to_owned().unwrap()
+     }
+ }
+ 
+-impl TryFrom<zvariant::Value<'_>> for Key {
+-    type Error = zvariant::Error;
++impl TryFrom<zbus::wire::Variant<'_>> for Key {
++    type Error = zbus::wire::Error;
+ 
+-    fn try_from(value: zvariant::Value<'_>) -> Result<Self, Self::Error> {
++    fn try_from(value: zbus::wire::Variant<'_>) -> Result<Self, Self::Error> {
+         Ok(Key::new(value.try_into()?))
+     }
+ }
+ 
+-impl TryFrom<zvariant::OwnedValue> for Key {
+-    type Error = zvariant::Error;
++impl TryFrom<zbus::wire::OwnedVariant> for Key {
++    type Error = zbus::wire::Error;
+ 
+-    fn try_from(value: zvariant::OwnedValue) -> Result<Self, Self::Error> {
+-        Self::try_from(zvariant::Value::from(value))
++    fn try_from(value: zbus::wire::OwnedVariant) -> Result<Self, Self::Error> {
++        Self::try_from(zbus::wire::Variant::from(value))
+     }
+ }
+ 
+--- a/third_party/oo7-0.5.0/src/keyring.rs
++++ b/third_party/oo7-0.5.0/src/keyring.rs
+@@ -41,7 +41,7 @@
+     }
+ 
+     async fn new_inner(auto_delete_broken_items: bool) -> Result<Self> {
+-        let is_sandboxed = ashpd::is_sandboxed().await;
++        let is_sandboxed = ashpd::is_sandboxed();
+         if is_sandboxed {
+             #[cfg(feature = "tracing")]
+             tracing::debug!("Application is sandboxed, using the file backend");
+--- a/third_party/oo7-0.5.0/src/mac.rs
++++ b/third_party/oo7-0.5.0/src/mac.rs
+@@ -1,7 +1,7 @@
+ use serde::{Deserialize, Serialize};
+ #[cfg(feature = "native_crypto")]
+ use subtle::ConstantTimeEq;
+-use zbus::zvariant::Type;
++use zgvariant::Type;
+ 
+ // There is no constructor to avoid performing sanity checks, e.g. length.
+ /// A message authentication code. It provides constant-time comparison when
+--- a/third_party/oo7-0.5.0/src/secret.rs
++++ b/third_party/oo7-0.5.0/src/secret.rs
+@@ -3,8 +3,8 @@
+ use serde::{Deserialize, Serialize};
+ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+ 
+-#[derive(Default, PartialEq, Eq, Copy, Clone, Debug, zvariant::Type)]
+-#[zvariant(signature = "s")]
++#[derive(Default, PartialEq, Eq, Copy, Clone, Debug, zbus::wire::Type)]
++#[zbus(signature = "s")]
+ pub enum ContentType {
+     Text,
+     #[default]

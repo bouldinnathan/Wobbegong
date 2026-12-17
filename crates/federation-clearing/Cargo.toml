@@ -1,0 +1,17 @@
+[package]
+name = "wobbegong-federation-clearing"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "AGPL-3.0-or-later"
+description = "Legacy valueless M0 bearer-note clearing and finality orchestration for Wobbegong"
+
+[dependencies]
+hex = "0.4.3"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.150"
+thiserror = "2.0.18"
+
+[lints]
+workspace = true

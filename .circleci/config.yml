@@ -1,0 +1,106 @@
+version: 2.1
+
+jobs:
+  fast-gate:
+    machine:
+      image: ubuntu-2404:2026.05.1
+    resource_class: medium
+    environment:
+      CARGO_BUILD_JOBS: "1"
+      RUST_TEST_THREADS: "1"
+    steps:
+      - checkout
+      - run:
+          name: Install pinned Rust toolchain
+          command: |
+            if ! command -v rustup >/dev/null 2>&1; then
+              curl --proto '=https' --tlsv1.2 -fsSLo /tmp/rustup-init \
+                https://static.rust-lang.org/rustup/archive/1.28.2/x86_64-unknown-linux-gnu/rustup-init
+              printf '%s  %s\n' \
+                20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c \
+                /tmp/rustup-init | sha256sum --check -
+              chmod +x /tmp/rustup-init
+              /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain none
+            fi
+            export PATH="$HOME/.cargo/bin:$PATH"
+            printf 'export PATH="$HOME/.cargo/bin:$PATH"\n' >> "$BASH_ENV"
+            rustup toolchain install 1.91.0 --profile minimal --component rustfmt --no-self-update
+            rustc +1.91.0 --version
+            python3 -c 'import tomllib'
+      - run:
+          name: Progress board and focused Python checks
+          command: |
+            python3 task.py validate
+            python3 -m unittest scripts/test_progress_board.py
+            python3 -m unittest scripts.test_security_review_packet.AlphaReviewInventoryTests
+            python3 clients/wobbegong-secure/test_client_ui.py
+            python3 scripts/test_package_manifest.py
+      - run:
+          name: Rust format and current E2E packages
+          command: |
+            cargo fmt --all -- --check
+            cargo test --locked -p wbg-crypto -p wbg-dht -p wbg-vault \
+              -p wbg-overlay -p wbg-daemon
+
+  paired-linux-candidate:
+    machine:
+      image: ubuntu-2404:2026.05.1
+    resource_class: medium
+    environment:
+      CARGO_BUILD_JOBS: "2"
+      RUST_TEST_THREADS: "1"
+    steps:
+      - checkout
+      - run:
+          name: Install native build dependencies and pinned Rust toolchain
+          command: |
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends \
+              libgtk-4-dev libpam0g-dev libssl-dev pkg-config cmake clang
+            pkg-config --atleast-version=4.14 gtk4
+            if ! command -v rustup >/dev/null 2>&1; then
+              curl --proto '=https' --tlsv1.2 -fsSLo /tmp/rustup-init \
+                https://static.rust-lang.org/rustup/archive/1.28.2/x86_64-unknown-linux-gnu/rustup-init
+              printf '%s  %s\n' \
+                20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c \
+                /tmp/rustup-init | sha256sum --check -
+              chmod +x /tmp/rustup-init
+              /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain none
+            fi
+            export PATH="$HOME/.cargo/bin:$PATH"
+            printf 'export PATH="$HOME/.cargo/bin:$PATH"\n' >> "$BASH_ENV"
+            rustup toolchain install 1.91.0 --profile minimal --component rustfmt --no-self-update
+            rustc +1.91.0 --version
+            python3 -c 'import tomllib'
+      - run:
+          name: Build and smoke both Linux archives from one commit
+          command: |
+            source_commit=$(git rev-parse HEAD)
+            test "$source_commit" = "$CIRCLE_SHA1"
+            python3 scripts/build_package.py linux --output-dir target/ci-linux-package --jobs 2
+            python3 scripts/build_package.py native-profile \
+              --output-dir target/ci-native-profile-package --jobs 2
+            python3 scripts/build_package.py collect --commit "$source_commit" \
+              --output-dir target/ci-paired-linux-package \
+              target/ci-linux-package target/ci-native-profile-package
+            stage=$(mktemp -d)
+            ordinary="wobbegong-secure-private-${source_commit:0:12}-linux-x86_64"
+            native="wobbegong-native-profile-private-${source_commit:0:12}-linux-x86_64"
+            tar -xzf "target/ci-paired-linux-package/$ordinary.tar.gz" -C "$stage"
+            tar -xzf "target/ci-paired-linux-package/$native.tar.gz" -C "$stage"
+            python3 scripts/smoke_desktop_package.py "$stage/$ordinary" --commit "$source_commit"
+            python3 scripts/smoke_native_profile_package.py "$stage/$native" --commit "$source_commit"
+      - store_artifacts:
+          path: target/ci-paired-linux-package
+          destination: unsigned-paired-linux-candidate
+
+workflows:
+  alpha-development:
+    jobs:
+      - fast-gate
+      - paired-linux-candidate:
+          requires:
+            - fast-gate
+          filters:
+            branches:
+              only: testing

@@ -1,0 +1,65 @@
+; Experimental command syntax only. No admission, authentication or dispatcher.
+; Integers/lengths are shortest, maps ordered exactly, no unknown/trailing data.
+; Reference kind is the first byte, followed by a nonzero 16-byte opaque value.
+; CDDL size alone does not enforce the kind tag/nonzero/order rules: see README.
+secure-client-command-v1 = {
+  0: 'org.wobbegong.secure-client.command',
+  1: 1,
+  2: bstr .size 16, ; nonzero attachment incarnation, untrusted until admission
+  3: 1..18446744073709551615, ; attachment-local request number
+  (
+  (4 => 1, 5: {}) // ; ListProfiles
+  (4 => 2, 5: {0: profile-ref}) // ; SelectProfile
+  (4 => 3, 5: {}) // ; CreateIdentity
+  (4 => 4, 5: {}) // ; ResumeInitialization
+  (4 => 5, 5: {}) // ; Unlock
+  (4 => 6, 5: {}) // ; Lock
+  (4 => 7, 5: {}) // ; ObserveLifecycle
+  (4 => 8, 5: {}) // ; Detach
+  (4 => 9, 5: {0: bstr .size (1..512), 1: history-ref}) // ; VerifyContact
+  (4 => 10, 5: {0: intent-ref}) // ; ConfirmContact
+  (4 => 11, 5: {0: contact-ref}) // ; SelectConversation
+  (4 => 12, 5: {0: conversation-ref, 1: 1..64, ? 2: cursor-ref}) // ; ReadPage
+  (4 => 13, 5: {0: conversation-ref, 1: tstr .size (1..256), 2: 1..64, ? 3: cursor-ref}) // ; Search
+  (4 => 14, 5: {0: conversation-ref, 1: tstr .size (1..8192)}) // ; PrepareDraft
+  (4 => 15, 5: {0: draft-ref}) // ; SendDm
+  (4 => 16, 5: {0: operation-ref}) // ; ObserveDelivery
+  (4 => 17, 5: {0: request-ref}) // ; CancelPending
+  (4 => 18, 5: {0: operation-ref}) // ; Retry
+  (4 => 19, 5: {0: recovery-ref, 1: [1*32 conversation-ref], 2: range-ref}) // ; PrepareRecovery
+  (4 => 20, 5: {0: intent-ref}) // ; ConfirmRecovery
+  (4 => 21, 5: {0: device-ref}) // ; PrepareRevocation
+  (4 => 22, 5: {0: intent-ref}) // ; RevokeDevice
+  (4 => 23, 5: {0: owned-event-ref}) // ; PrepareDeletion
+  (4 => 24, 5: {0: intent-ref}) // ; DeleteOwned
+  (4 => 25, 5: {}) // ; ExportDiagnostics
+  (4 => 26, 5: {0: tstr .size (1..2048)}) // ; OpenExternalAction
+  (4 => 27, 5: {0: 1..32, ? 1: cursor-ref}) // ; ListConversations
+  (4 => 28, 5: {0: 1..147456}) // ; BeginHistoryImport
+  (4 => 29, 5: {0: history-ref, 1: 0..147455, 2: bstr .size (1..32768)}) // ; AppendHistoryImport
+  (4 => 30, 5: {0: history-ref}) // ; FinishHistoryImport
+  (4 => 31, 5: {? 0: cursor-ref}) // ; ListContactOperations
+  (4 => 32, 5: {0: contact-operation-ref}) // ; PrepareContactAbandonment
+  (4 => 33, 5: {0: intent-ref}) ; AbandonContactOperation
+  (4 => 34, 5: {0: bstr .size (1..512)}) ; RegisterRecoveryCandidate
+  (4 => 35, 5: {0: 1..2}) ; IssueContactInvitation (1 Offer, 2 Response)
+  (4 => 36, 5: {0: contact-invitation-ref, 1: 0..147987}) ; ReadContactInvitation
+  (4 => 37, 5: {0: contact-invitation-ref}) ; ReleaseContactInvitation
+  )
+}
+
+profile-ref = bstr .size 17 ; kind 1
+contact-ref = bstr .size 17 ; kind 2
+conversation-ref = bstr .size 17 ; kind 3
+cursor-ref = bstr .size 17 ; kind 4
+draft-ref = bstr .size 17 ; kind 5
+operation-ref = bstr .size 17 ; kind 6
+request-ref = bstr .size 17 ; kind 7
+intent-ref = bstr .size 17 ; kind 8
+history-ref = bstr .size 17 ; kind 9
+recovery-ref = bstr .size 17 ; kind 10
+range-ref = bstr .size 17 ; kind 11
+device-ref = bstr .size 17 ; kind 12
+owned-event-ref = bstr .size 17 ; kind 13
+contact-operation-ref = bstr .size 17 ; kind 14
+contact-invitation-ref = bstr .size 17 ; kind 15

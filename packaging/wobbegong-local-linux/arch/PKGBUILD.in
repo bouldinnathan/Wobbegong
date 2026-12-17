@@ -1,0 +1,16 @@
+# Maintainer: Wobbegong internal development
+# INTERNAL-ONLY fixture. NOASSERTION is not a selected license.
+pkgname=wobbegong-local-prototype
+pkgver=@VERSION@
+pkgrel=@RELEASE@
+pkgdesc='INTERNAL-ONLY loopback plaintext communication prototype'
+arch=('any')
+license=('NOASSERTION')
+depends=('python>=3.10')
+options=('!debug' '!strip')
+source=('@SOURCE_ARCHIVE@')
+sha256sums=('@SOURCE_SHA256@')
+
+package() {
+  /usr/bin/cp -R "$srcdir/$pkgname-$pkgver/usr" "$pkgdir/"
+}

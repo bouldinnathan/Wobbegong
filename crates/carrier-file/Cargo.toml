@@ -1,0 +1,23 @@
+[package]
+name = "wobbegong-carrier-file"
+description = "Bounded authenticated sealed file-bundle carrier for Wobbegong"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+readme = "README.md"
+
+[dependencies]
+hmac = { version = "=0.12.1", default-features = false, features = [] }
+sha2 = { version = "=0.10.9", default-features = false, features = [] }
+wobbegong-carrier-api = { path = "../carrier-api" }
+
+[dev-dependencies]
+wobbegong-secure-wire = { path = "../secure-wire" }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "warn"
+pedantic = "warn"

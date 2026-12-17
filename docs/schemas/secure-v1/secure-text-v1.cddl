@@ -1,0 +1,486 @@
+; Wobbegong Linux Secure Text v1 foundation
+; Normative canonical encoding: canonical-cbor-profile.md
+
+schema-carrier-envelope = 1
+schema-identity-root = 2
+schema-recovery-authority = 3
+schema-device-credential = 4 ; withdrawn-preproduction; meaning is immutable
+schema-device-transition = 5 ; withdrawn-preproduction; meaning is immutable
+schema-contact-invite = 6
+schema-olm-prekey-bundle = 7
+schema-mls-key-package-binding = 8
+schema-encrypted-route-bundle = 9
+schema-dm-text-event = 10
+schema-device-ack-event = 11
+schema-delete-owned-event = 12
+schema-path-fragment = 13
+schema-physical-file-bundle = 14
+schema-device-role-credential = 15
+schema-identity-genesis = 16
+schema-device-transition-v2 = 17
+schema-identity-history = 18
+schema-device-transition-v3 = 25
+schema-identity-history-v2 = 26
+schema-recovery-offer = 19
+schema-recovery-selection = 20
+schema-recovery-transfer-chunk = 21
+schema-recovery-payload = 22
+schema-path-hpke-frame = 23
+schema-olm-message-frame = 24
+schema-recovery-payload-v2 = 27
+schema-recovery-transfer-chunk-v2 = 28
+schema-encrypted-file-package = 30
+schema-file-package-payload = 31
+schema-signed-route-payload = 32
+schema-recovery-authority-offer = 33
+
+profile-path-hpke-base-x25519-hkdf-sha256-aes128gcm = 1
+profile-olm-vodozemac-0_10 = 2
+profile-openmls-0_9-suite-1 = 3
+profile-ed25519-v1 = 4
+profile-ed25519-device-and-recovery-v1 = 6
+profile-recovery-hpke-base-x25519-hkdf-sha256-aes128gcm = 5
+profile-recovery-v2-hpke-base-x25519-hkdf-sha256-aes128gcm = 7
+profile-file-hpke-base-x25519-hkdf-sha256-aes128gcm = 8
+profile-recovery-authority-approval = 9
+endpoint-profile = profile-olm-vodozemac-0_10 /
+                   profile-openmls-0_9-suite-1
+
+b16 = bstr .size 16
+nonzero-b16 = bstr .size 16 ; nonzero is a required profile semantic check
+b32 = bstr .size 32
+b64 = bstr .size 64
+nonzero-b32 = bstr .size 32 ; nonzero is a required profile semantic check
+nonzero-generation = 1..18446744073709551615
+nonzero-u64 = 1..18446744073709551615
+expiry-bucket = 1..18446744073709551615
+
+identity-root-v1 = {
+  0: schema-identity-root,
+  1: profile-ed25519-v1,
+  2: b32, ; Ed25519 identity-root public key
+  3: b32, ; recovery-authority commitment
+  4: nonzero-generation,
+  5: b64  ; identity-root signature
+}
+
+recovery-authority-v1 = {
+  0: schema-recovery-authority,
+  1: profile-ed25519-v1,
+  2: b32, ; identity-root identifier
+  3: b32, ; Ed25519 recovery-authority public key
+  4: nonzero-generation,
+  5: b64  ; identity-root signature
+}
+
+device-credential-v1 = {
+  0: schema-device-credential,
+  1: profile-ed25519-v1,
+  2: b32, ; identity-root identifier
+  3: b32, ; random device identifier
+  4: b32, ; device authorization Ed25519 public key
+  5: b32, ; Olm identity-key commitment
+  6: b32, ; MLS key-package-binding commitment
+  7: b32, ; X25519 route-prekey public key
+  8: nonzero-generation,
+  9: expiry-bucket,
+  10: 0..1, ; recovery-capable bit
+  11: b64 ; recovery-authority signature
+}
+
+device-transition-v1 = {
+  0: schema-device-transition,
+  1: profile-ed25519-v1,
+  2: b32, ; identity-root identifier
+  3: nonzero-generation, ; predecessor generation
+  4: b32, ; predecessor canonical digest
+  5: nonzero-generation, ; successor generation
+  6: 0..3, ; enroll / revoke / recovery-grant / recovery-revoke
+  7: b32, ; affected device identifier
+  8: b32, ; credential or revocation statement digest
+  9: b64  ; recovery-authority signature
+}
+
+; IDs 4 and 5 above retain their originally allocated meanings but are
+; withdrawn-preproduction. They MUST NOT be decoded as the replacement rules
+; below.
+
+device-role-credential-v1 = {
+  0: schema-device-role-credential,
+  1: profile-ed25519-v1,
+  2: nonzero-b32, ; random nonzero device identifier
+  3: b32, ; device authorization Ed25519 public key
+  4: b32, ; Olm Curve25519 identity public key
+  5: b32, ; Olm Ed25519 fingerprint public key
+  6: b32, ; MLS Ed25519 leaf-signature public key
+  7: b32, ; X25519 route-prekey public key
+  8: b64  ; device-authorization proof of possession
+}
+
+identity-genesis-v1 = {
+  0: schema-identity-genesis,
+  1: profile-ed25519-v1,
+  2: b32, ; Ed25519 identity-root public key
+  3: b32, ; Ed25519 recovery-authority public key
+  4: 1, ; fixed genesis generation
+  5: device-role-credential-v1,
+  6: b64  ; identity-root signature
+}
+
+device-transition-v2-enroll = {
+  0: 1,
+  1: device-role-credential-v1
+}
+
+device-transition-v2-revoke = {
+  0: 2,
+  1: nonzero-b32 ; affected device identifier
+}
+
+device-transition-v2-set-recovery = {
+  0: 3,
+  1: nonzero-b32, ; affected device identifier
+  2: 0..1 ; recovery-capable bit
+}
+
+device-transition-v2-action = device-transition-v2-enroll /
+                              device-transition-v2-revoke /
+                              device-transition-v2-set-recovery
+
+device-transition-v2 = {
+  0: schema-device-transition-v2,
+  1: profile-ed25519-v1,
+  2: b32, ; identity-root public key
+  3: nonzero-generation, ; predecessor generation
+  4: nonzero-b32, ; predecessor manifest hash
+  5: nonzero-generation, ; successor generation; exactly predecessor + 1
+  6: nonzero-b32, ; authorizing recovery-capable device identifier
+  7: device-transition-v2-action,
+  8: b64  ; recovery-authority signature
+}
+
+; Existing schema 17 and these action shapes are unchanged. Schema 25 binds
+; both recovery authority and the actual current author; see signing profile.
+device-transition-v3 = {
+  0: schema-device-transition-v3,
+  1: profile-ed25519-device-and-recovery-v1,
+  2: b32, ; identity-root public key
+  3: nonzero-generation, ; predecessor generation
+  4: nonzero-b32, ; predecessor manifest hash
+  5: nonzero-generation, ; successor generation; exactly predecessor + 1
+  6: nonzero-b32, ; authorizing recovery-capable device identifier
+  7: device-transition-v2-action,
+  8: b64, ; recovery-authority signature
+  9: b64  ; current device-authorization signature, also binds field 8
+}
+
+identity-history-v2 = {
+  0: schema-identity-history-v2,
+  1: profile-ed25519-device-and-recovery-v1,
+  2: identity-genesis-v1,
+  3: [*255 device-transition-v3], ; no legacy or mixed transitions
+  4: nonzero-generation, ; derived current generation
+  5: nonzero-b32 ; derived current manifest hash
+}
+
+identity-history-v1 = {
+  0: schema-identity-history,
+  1: profile-ed25519-v1,
+  2: identity-genesis-v1,
+  3: [*255 device-transition-v2], ; exact generation order
+  4: nonzero-generation, ; derived current generation
+  5: nonzero-b32 ; derived current manifest hash
+}
+
+; These byte strings contain complete exact canonical objects. Their nested
+; decoder MUST reject noncanonical, unknown, or withdrawn object bytes before
+; the containing recovery object can authenticate or mutate state.
+canonical-device-role-credential-v1 = bstr .size (1..282)
+canonical-identity-history-v1 = bstr .size (1..131072)
+optional-owned-deletion-capability = bstr .size 0 / nonzero-b32
+
+; Target-first, account-unbound QR offer. Account identity is established only
+; by the source-authenticated successor history inside the sealed payload.
+recovery-offer-v1 = {
+  0: schema-recovery-offer,
+  1: profile-recovery-hpke-base-x25519-hkdf-sha256-aes128gcm,
+  2: canonical-device-role-credential-v1,
+  3: nonzero-b32, ; one-use X25519 HPKE recipient public key
+  4: nonzero-b32, ; one-use random challenge
+  5: nonzero-b32, ; target installation/store commitment
+  6: expiry-bucket,
+  7: b64 ; pending-device authorization signature
+}
+
+recovery-selection-v1 = {
+  0: schema-recovery-selection,
+  1: profile-recovery-hpke-base-x25519-hkdf-sha256-aes128gcm,
+  2: nonzero-b32, ; SHA-256 recovery-offer claim
+  3: [1*32 nonzero-b32], ; sorted unique conversation identifiers
+  4: nonzero-u64, ; inclusive first source-local retention bucket
+  5: nonzero-u64  ; inclusive last bucket; first <= last
+}
+
+recovery-live-item-v1 = {
+  0: 1,
+  1: nonzero-b32, ; source repository content handle
+  2: nonzero-u64, ; source-local retention bucket
+  3: nonzero-b32, ; conversation identifier
+  4: nonzero-b32, ; logical event identifier
+  5: bstr .size (1..8704), ; exact canonical DM event bytes
+  6: optional-owned-deletion-capability
+}
+
+recovery-tombstone-item-v1 = {
+  0: 2,
+  1: nonzero-b32, ; source repository content handle
+  2: nonzero-u64, ; source-local retention bucket
+  3: nonzero-b32, ; conversation identifier
+  4: nonzero-b32, ; erased target event identifier
+  5: nonzero-b32, ; author identity root
+  6: nonzero-b32, ; delete event identifier
+  7: nonzero-b32, ; delete-owned-content capability commitment
+  8: optional-owned-deletion-capability
+}
+
+recovery-payload-item-v1 = recovery-live-item-v1 / recovery-tombstone-item-v1
+
+recovery-payload-v1 = {
+  0: schema-recovery-payload,
+  1: profile-recovery-hpke-base-x25519-hkdf-sha256-aes128gcm,
+  2: nonzero-b32, ; SHA-256 recovery-offer claim
+  3: bstr .size (1..1152), ; exact canonical recovery-selection-v1
+  4: canonical-identity-history-v1, ; successor history including enrollment
+  5: nonzero-b32, ; source recovery-capable authorizing device
+  6: [*32 canonical-identity-history-v1], ; sorted unique pinned contact histories
+  7: [1*96 recovery-payload-item-v1],
+  8: b64 ; source-device signature over the registered payload projection
+}
+
+; One independently HPKE-sealed deterministic slice of the canonical payload.
+; Every chunk repeats only random/ephemeral transcript metadata. Identity,
+; selection, conversation, event, and capability values stay in the ciphertext.
+recovery-transfer-chunk-v1 = {
+  0: schema-recovery-transfer-chunk,
+  1: profile-recovery-hpke-base-x25519-hkdf-sha256-aes128gcm,
+  2: nonzero-b32, ; recovery-offer claim
+  3: 0..15, ; zero-based chunk index
+  4: 1..16, ; total chunks; index < count
+  5: 1..1000000, ; complete canonical payload bytes
+  6: nonzero-b32, ; SHA-256 complete payload digest
+  7: nonzero-b32, ; one-use recipient public key
+  8: nonzero-b32, ; one-use challenge
+  9: nonzero-b32, ; target installation/store commitment
+  10: expiry-bucket,
+  11: nonzero-b32, ; per-chunk HPKE encapsulated X25519 key
+  12: bstr .size (17..65176) ; HPKE ciphertext; plaintext slice <= 65160
+}
+
+; Additive recovery version: exact device-bound histories, no legacy promotion.
+canonical-identity-history-v2 = bstr .size (1..147456)
+recovery-payload-v2 = {
+  0: schema-recovery-payload-v2,
+  1: profile-recovery-v2-hpke-base-x25519-hkdf-sha256-aes128gcm,
+  2: nonzero-b32, ; unchanged exact schema-19 offer claim
+  3: bstr .size (1..1152), ; exact canonical recovery-selection-v1
+  4: canonical-identity-history-v2, ; strong successor including offered enrollment
+  5: nonzero-b32, ; source recovery-capable authorizing device
+  6: [*32 canonical-identity-history-v2], ; sorted unique account-authenticated pins
+  7: [1*96 recovery-payload-item-v1],
+  8: b64 ; source-device signature over the new versioned projection
+}
+
+recovery-transfer-chunk-v2 = {
+  0: schema-recovery-transfer-chunk-v2,
+  1: profile-recovery-v2-hpke-base-x25519-hkdf-sha256-aes128gcm,
+  2: nonzero-b32,
+  3: 0..15,
+  4: 1..16,
+  5: 1..1000000,
+  6: nonzero-b32,
+  7: nonzero-b32,
+  8: nonzero-b32,
+  9: nonzero-b32,
+  10: expiry-bucket,
+  11: nonzero-b32,
+  12: bstr .size (17..65175) ; plaintext <= 65159; complete chunk <= 65423
+}
+
+contact-invite-v1 = {
+  0: schema-contact-invite,
+  1: profile-ed25519-v1,
+  2: b32, ; identity-root public key
+  3: b32, ; fresh random invite material (256 bits)
+  4: expiry-bucket,
+  5: 0..1, ; invite direction
+  6: b64  ; identity-root signature
+}
+
+olm-prekey-bundle-v1 = {
+  0: schema-olm-prekey-bundle,
+  1: profile-olm-vodozemac-0_10,
+  2: b32, ; device-credential digest
+  3: bstr .size (1..16384), ; opaque Vodozemac native bytes
+  4: expiry-bucket,
+  5: b64  ; device authorization signature
+}
+
+; Explicit one-time-key fields; never reinterpret schema-7 opaque native bytes.
+schema-olm-one-time-prekey = 29
+olm-one-time-prekey-v1 = {
+  0: schema-olm-one-time-prekey,
+  1: profile-olm-vodozemac-0_10,
+  2: b32, ; recipient identity root
+  3: nonzero-b32, ; recipient device
+  4: nonzero-generation,
+  5: nonzero-b32, ; current manifest hash
+  6: nonzero-b32, ; public Olm identity key
+  7: nonzero-b32, ; public one-time key, not an account pickle
+  8: expiry-bucket,
+  9: b64 ; existing device authorization signature; nonzero semantically
+}
+
+mls-key-package-binding-v1 = {
+  0: schema-mls-key-package-binding,
+  1: profile-openmls-0_9-suite-1,
+  2: b32, ; device-credential digest
+  3: bstr .size (1..16384), ; opaque MLS native TLS bytes
+  4: expiry-bucket,
+  5: b64  ; device authorization signature
+}
+
+encrypted-route-bundle-v1 = {
+  0: schema-encrypted-route-bundle,
+  1: profile-path-hpke-base-x25519-hkdf-sha256-aes128gcm,
+  2: b32, ; opaque recipient-prekey identifier
+  3: nonzero-generation, ; route epoch
+  4: 0..1, ; direction
+  5: expiry-bucket,
+  6: bstr .size (1..8192) ; HPKE sealed route bundle
+}
+
+signed-route-payload-v1 = {
+  0: schema-signed-route-payload,
+  1: profile-ed25519-v1,
+  2: b32, ; issuing identity root
+  3: nonzero-b32, ; issuing device
+  4: nonzero-generation, ; issuing manifest generation
+  5: nonzero-b32, ; issuing manifest hash
+  6: b32, ; intended recipient identity root
+  7: nonzero-b32, ; intended recipient device
+  8: nonzero-generation, ; intended recipient manifest generation
+  9: nonzero-b32, ; intended recipient manifest hash
+  10: nonzero-b32, ; issuing device's opaque return route handle
+  11: 0, ; Standard lane only
+  12: bstr .size (0..512), ; empty or complete canonical schema-29 prekey
+  13: b64 ; device authorization signature; nonzero semantically
+}
+
+dm-text-event-v1 = {
+  0: schema-dm-text-event,
+  1: endpoint-profile,
+  2: b32, ; random logical event identifier
+  3: b32, ; author identity-root identifier
+  4: b32, ; author device identifier
+  5: b32, ; random conversation identifier
+  6: nonzero-generation, ; author device-manifest generation
+  7: tstr .size (1..8192),
+  8: b64  ; device authorization signature
+}
+
+device-ack-event-v1 = {
+  0: schema-device-ack-event,
+  1: endpoint-profile,
+  2: b32, ; random acknowledgement event identifier
+  3: b32, ; target logical event identifier
+  4: b32, ; acknowledging identity-root identifier
+  5: b32, ; acknowledging device identifier
+  6: nonzero-generation,
+  7: b64  ; device authorization signature
+}
+
+delete-owned-event-v1 = {
+  0: schema-delete-owned-event,
+  1: endpoint-profile,
+  2: b32, ; random deletion event identifier
+  3: b32, ; target logical event identifier
+  4: b32, ; author identity-root identifier
+  5: b32, ; requesting device identifier
+  6: nonzero-generation,
+  7: b32, ; delete-owned-content capability commitment
+  8: b64  ; device authorization signature
+}
+
+; Schema 23 fixes profile 1; carrier profile and HPKE context also bind it.
+; Key 1 is exactly encapsulated X25519 key (32 bytes) || HPKE ciphertext/tag.
+path-hpke-frame-v1 = { 0: schema-path-hpke-frame, 1: bstr .size (49..65471) }
+
+; Native Olm bytes remain opaque. Message types 0/1 are prekey/normal.
+olm-message-frame-v1 = { 0: schema-olm-message-frame, 1: 2, 2: 0..1, 3: bstr .size (1..65411) }
+
+carrier-envelope-v1 = {
+  0: schema-carrier-envelope,
+  1: profile-path-hpke-base-x25519-hkdf-sha256-aes128gcm,
+  2: 0, ; Standard: the only v1 lane
+  3: expiry-bucket,
+  4: b32, ; random opaque route handle, semantically nonzero
+  5: bstr .size (1..65536), ; opaque sealed ciphertext
+  6: bstr ; canonical zero padding; complete map is a registered class
+}
+
+path-fragment-v1 = {
+  0: schema-path-fragment,
+  1: profile-path-hpke-base-x25519-hkdf-sha256-aes128gcm,
+  2: b32, ; random route handle
+  3: b16, ; random reassembly handle
+  4: 0..255, ; zero-based fragment index
+  5: 1..256, ; total fragments; index is less than total
+  6: expiry-bucket,
+  7: b32, ; complete sealed-envelope digest
+  8: bstr .size (1..60000) ; fragment of already sealed bytes
+}
+
+carrier-envelope-bytes = bstr .size 1024 /
+                         bstr .size 4096 /
+                         bstr .size 16384 /
+                         bstr .size 65536
+
+physical-file-bundle-v1 = {
+  0: schema-physical-file-bundle,
+  1: profile-path-hpke-base-x25519-hkdf-sha256-aes128gcm,
+  2: b16, ; random bundle handle
+  3: expiry-bucket,
+  4: [1*256 carrier-envelope-bytes],
+  5: b32, ; canonical manifest digest
+  6: b32  ; route-bundle-derived manifest authenticator
+}
+
+recovery-authority-offer-v1 = {
+  0: schema-recovery-authority-offer,
+  1: profile-recovery-authority-approval,
+  2: nonzero-b32, ; account root
+  3: nonzero-b32, ; enrolled ordinary device
+  4: nonzero-b32, ; SHA-256 of the exact schema-26 predecessor history
+  5: nonzero-b32, ; fresh X25519 public recipient key
+  6: nonzero-b32, ; one-use challenge
+  7: expiry-bucket,
+  8: b64 ; enrolled device authorization signature
+}
+
+; Physical external bytes for the new evidence composition; not schema14/WBGF.
+encrypted-file-package-v1 = {
+  0: schema-encrypted-file-package,
+  1: profile-file-hpke-base-x25519-hkdf-sha256-aes128gcm,
+  2: nonzero-b16, ; fresh random bundle handle
+  3: expiry-bucket,
+  4: nonzero-b32, ; HPKE public encapsulation
+  5: bstr .size (17..16777141) ; ciphertext with 16-byte tag
+}
+
+; Complete plaintext ceiling16777125. Nested bytes retain schema14 limits.
+file-package-payload-v1 = {
+  0: schema-file-package-payload,
+  1: profile-file-hpke-base-x25519-hkdf-sha256-aes128gcm,
+  2: bstr .cbor physical-file-bundle-v1,
+  3: [1*256 nonzero-b32] ; increasing unique operation IDs, one per envelope
+}

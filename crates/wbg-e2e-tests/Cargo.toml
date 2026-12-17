@@ -1,0 +1,32 @@
+[package]
+name = "wbg-e2e-tests"
+description = "Multi-daemon E2EE integration and adversarial test suite for Wobbegong wbg-* crates"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+readme = "README.md"
+
+[dependencies]
+base64.workspace = true
+blake3.workspace = true
+bytes.workspace = true
+ciborium.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+wbg-crypto.workspace = true
+wbg-daemon.workspace = true
+wbg-dht.workspace = true
+wbg-overlay.workspace = true
+wbg-vault.workspace = true
+wobbegong-carrier-api.workspace = true
+wobbegong-secure-wire.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

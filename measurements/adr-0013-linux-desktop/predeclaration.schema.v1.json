@@ -1,0 +1,142 @@
+{
+  "$comment": "Offline structural projection only. scripts/validate_adr0013_linux_predeclaration.py is required for canonical bytes, bounded semantic totality, external clean-HEAD and tracked-artifact verification, privacy, moratorium, matrix, and readiness checks.",
+  "$defs": {
+    "artifact": {
+      "additionalProperties": false,
+      "properties": {
+        "artifact_id": {"maxLength": 64, "pattern": "^[a-z][a-z0-9_.-]*$", "type": "string"},
+        "path": {"maxLength": 255, "minLength": 1, "type": "string"},
+        "role": {
+          "enum": [
+            "candidate_binary", "candidate_source", "dependency_lock",
+            "functional_fixture", "governing_adr", "harness",
+            "instrument_config", "maintenance_change_commitment",
+            "measurement_criterion", "performance_budgets",
+            "raw_record_schema", "reproduction_recipe",
+            "sample_size_rationale", "synthetic_input",
+            "toolchain_manifest", "vertical_slice"
+          ]
+        },
+        "sha256": {"pattern": "^[0-9a-f]{64}$", "type": "string"},
+        "size_bytes": {"maximum": 268435456, "minimum": 1, "type": "integer"}
+      },
+      "required": ["artifact_id", "path", "role", "sha256", "size_bytes"],
+      "type": "object"
+    },
+    "candidate_coverage": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "candidate_id": {"maxLength": 64, "minLength": 1, "type": "string"},
+            "path_id": {"type": "string"},
+            "status": {"const": "active"}
+          },
+          "required": ["candidate_id", "path_id", "status"],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "evidence_artifact_id": {"maxLength": 64, "minLength": 1, "type": "string"},
+            "path_id": {"type": "string"},
+            "status": {"const": "omitted_hard_gate_failure"}
+          },
+          "required": ["evidence_artifact_id", "path_id", "status"],
+          "type": "object"
+        }
+      ]
+    },
+    "result_binding": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "predeclaration_digest_algorithm": {"const": "sha256"},
+            "raw_records_must_bind_digest": {"const": true},
+            "status": {"const": "unimplemented"}
+          },
+          "required": ["predeclaration_digest_algorithm", "raw_records_must_bind_digest", "status"],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "predeclaration_digest_algorithm": {"const": "sha256"},
+            "raw_record_schema_artifact_id": {"maxLength": 64, "minLength": 1, "type": "string"},
+            "raw_records_must_bind_digest": {"const": true},
+            "raw_records_must_bind_repository_commit": {"const": true},
+            "status": {"const": "predeclared"}
+          },
+          "required": [
+            "predeclaration_digest_algorithm", "raw_record_schema_artifact_id",
+            "raw_records_must_bind_digest",
+            "raw_records_must_bind_repository_commit", "status"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "source": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {"status": {"const": "unrecorded"}},
+          "required": ["status"],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "dirty": {"type": "boolean"},
+            "object_format": {"enum": ["sha1", "sha256"]},
+            "status": {"const": "recorded"}
+          },
+          "required": ["dirty", "object_format", "status"],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "$id": "https://wobbegong.invalid/schemas/adr-0013-linux-desktop-predeclaration/v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "accessibility": {"type": "object"},
+    "artifacts": {"items": {"$ref": "#/$defs/artifact"}, "maxItems": 256, "type": "array"},
+    "candidate_coverage": {"items": {"$ref": "#/$defs/candidate_coverage"}, "maxItems": 256, "type": "array"},
+    "candidates": {"items": {"type": "object"}, "maxItems": 256, "type": "array"},
+    "classification": {"const": "experimental_linux_desktop_measurement_predeclaration"},
+    "collection_readiness": {"enum": ["collection_ready", "not_collection_ready"]},
+    "contract_id": {"const": "org.wobbegong.measurement.adr-0013-linux-desktop-predeclaration/v1"},
+    "contract_version": {
+      "additionalProperties": false,
+      "properties": {"major": {"const": 1}, "minor": {"const": 0}},
+      "required": ["major", "minor"],
+      "type": "object"
+    },
+    "decision": {"type": "object"},
+    "environments": {"items": {"type": "object"}, "maxItems": 256, "type": "array"},
+    "hard_gates": {"items": {"type": "object"}, "maxItems": 256, "type": "array"},
+    "metrics": {"items": {"type": "object"}, "maxItems": 256, "type": "array"},
+    "moratoria": {"type": "object"},
+    "nonclaims": {"items": {"type": "string"}, "maxItems": 256, "type": "array"},
+    "platform": {"type": "object"},
+    "privacy": {"type": "object"},
+    "result_binding": {"$ref": "#/$defs/result_binding"},
+    "scoring": {"type": "object"},
+    "source": {"$ref": "#/$defs/source"},
+    "state": {"enum": ["frozen", "incomplete"]},
+    "trial_plans": {"items": {"type": "object"}, "maxItems": 256, "type": "array"},
+    "workloads": {"items": {"type": "object"}, "maxItems": 256, "type": "array"}
+  },
+  "required": [
+    "accessibility", "artifacts", "candidate_coverage", "candidates",
+    "classification", "collection_readiness", "contract_id",
+    "contract_version", "decision", "environments", "hard_gates", "metrics",
+    "moratoria", "nonclaims", "platform", "privacy", "result_binding",
+    "scoring", "source", "state", "trial_plans", "workloads"
+  ],
+  "title": "ADR-0013 Linux desktop measurement predeclaration",
+  "type": "object"
+}

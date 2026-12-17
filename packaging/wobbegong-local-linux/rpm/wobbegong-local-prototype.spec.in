@@ -1,0 +1,48 @@
+Name:           wobbegong-local-prototype
+Version:        @VERSION@
+Release:        @RELEASE@
+Summary:        INTERNAL-ONLY loopback plaintext communication prototype
+
+# NOASSERTION is a nonclaim. LICENSE_POLICY.md records the unresolved policy.
+License:        NOASSERTION
+BuildArch:      noarch
+Requires:       python3 >= 3.10
+Source0:        @SOURCE_ARCHIVE@
+
+%description
+Private internal packaging fixture for the loopback-only plaintext Wobbegong
+Local prototype. This is not a supported or publicly distributable release.
+
+%prep
+%setup -q
+
+%build
+
+%install
+/usr/bin/mkdir -p "%{buildroot}"
+/usr/bin/cp -R usr "%{buildroot}/"
+
+%files
+%defattr(-,root,root,-)
+%dir /usr/lib/wobbegong-local-prototype
+%dir /usr/lib/wobbegong-local-prototype/wobbegong_local
+%dir /usr/lib/wobbegong-local-prototype/web
+%dir /usr/share/doc/wobbegong-local-prototype
+/usr/bin/wobbegong-local
+/usr/bin/wobbegong-headless
+/usr/lib/wobbegong-local-prototype/wobbegong-local
+/usr/lib/wobbegong-local-prototype/wobbegong-headless
+/usr/lib/wobbegong-local-prototype/wobbegong_local/*.py
+/usr/lib/wobbegong-local-prototype/web/app.js
+/usr/lib/wobbegong-local-prototype/web/demo-state.js
+/usr/lib/wobbegong-local-prototype/web/index.html
+/usr/lib/wobbegong-local-prototype/web/session.js
+/usr/lib/wobbegong-local-prototype/web/styles.css
+/usr/share/doc/wobbegong-local-prototype/LICENSE_POLICY.md
+/usr/share/doc/wobbegong-local-prototype/PACKAGE_STATUS.md
+/usr/share/doc/wobbegong-local-prototype/PAYLOAD-MANIFEST.v1.json
+/usr/share/doc/wobbegong-local-prototype/README.md
+
+%changelog
+* Wed Sep 02 2026 Wobbegong internal development - 0.1.0-1
+- Initial private plaintext-prototype packaging fixture.

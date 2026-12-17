@@ -1,0 +1,249 @@
+//! Error types and HTTP status mapping for `wbg-daemon`.
+
+use thiserror::Error;
+use wbg_crypto::CryptoError;
+use wbg_dht::DhtError;
+use wbg_overlay::OverlayError;
+use wbg_vault::VaultError;
+
+/// Convenience `Result` alias for `wbg-daemon` operations.
+pub type Result<T> = std::result::Result<T, DaemonError>;
+
+/// Errors returned by `wbg-daemon` library, runtime, and loopback IPC handlers.
+#[derive(Debug, Error)]
+pub enum DaemonError {
+    /// Non-loopback IPC bind address was requested (`127.0.0.1` is mandatory).
+    #[error("IPC listener must bind strictly to numeric IPv4 loopback 127.0.0.1")]
+    NonLoopbackIpcBind,
+
+    /// A default build attempted to bind or contact a non-loopback overlay peer.
+    #[error("remote overlay transport is disabled in this build")]
+    RemoteTransportDisabled,
+
+    /// A pinned relay did not confirm its expected identity.
+    #[error("relay identity verification failed")]
+    RelayKeyMismatch,
+
+    /// The persisted local transport identity could not be read safely.
+    #[error("invalid or unreadable node identity file (hop.key)")]
+    InvalidHopKey,
+
+    /// The local saved relay keys could not be read or validated.
+    #[error("saved relay keys are unavailable")]
+    SavedRelayPinsUnavailable,
+
+    /// The daemon could not persist an authenticated relay key.
+    #[error("could not save the relay key")]
+    RelayPinSaveFailed,
+
+    /// All saved relay slots are assigned to other endpoints.
+    #[error("the saved relay list is full")]
+    RelayPinsFull,
+
+    /// Another running daemon holds the local data directory.
+    #[error("another Wobbegong daemon is using this data directory")]
+    DataDirInUse,
+
+    /// The local vault lock could not be opened or did not meet the file checks.
+    #[error("invalid or unreadable vault lock file")]
+    InvalidVaultLock,
+
+    /// A contact invitation is outside its allowed time window.
+    #[error("contact invite expired; request a new code")]
+    InviteExpired,
+
+    /// An authenticated owner notice withdrew the contact invite.
+    #[error("contact invite revoked; request a new code")]
+    InviteRevoked,
+
+    /// Missing/invalid `X-Wbg-Capability` header or forbidden `?` query string.
+    #[error("unauthorized")]
+    Unauthorized,
+
+    /// Operation requires an unlocked `VaultDb`.
+    #[error("vault_locked")]
+    VaultLocked,
+
+    /// Vault has not been created yet in `data_dir`.
+    #[error("vault_not_initialized")]
+    VaultNotInitialized,
+
+    /// Vault already exists on disk.
+    #[error("vault_already_exists")]
+    VaultAlreadyExists,
+
+    /// The vault files failed a basic format or completeness check.
+    #[error("invalid_vault")]
+    InvalidVault,
+
+    /// Multiple vaults need an explicit selection.
+    #[error("vault_selection_required")]
+    VaultSelectionRequired,
+
+    /// Wrong vault or backup passphrase.
+    #[error("invalid_passphrase")]
+    InvalidPassphrase,
+
+    /// Explicit user consent is required (e.g. before link unfurling).
+    #[error("explicit_user_consent_required")]
+    ConsentRequired,
+
+    /// A configured media source could not return a valid response.
+    #[error("media_provider_unavailable")]
+    ProviderUnavailable,
+
+    /// Forbidden action (e.g. unauthorized Space admin operation or revoked member).
+    #[error("forbidden: {0}")]
+    Forbidden(String),
+
+    /// SSRF-blocked or unsafe URL target.
+    #[error("ssrf_blocked_target: {0}")]
+    SsrfBlocked(&'static str),
+
+    /// Invalid client input or malformed request parameters.
+    #[error("invalid_input: {0}")]
+    InvalidInput(String),
+
+    /// Requested entity (`contact`, `message`, `space`, `channel`, `blob`) was not found.
+    #[error("not_found: {0}")]
+    NotFound(String),
+
+    /// State conflict (e.g. one-shot invite already consumed).
+    #[error("conflict: {0}")]
+    Conflict(String),
+
+    /// Request body exceeded maximum allowed byte length.
+    #[error("payload_too_large")]
+    PayloadTooLarge,
+
+    /// Local API capacity for a large request or buffered response is occupied.
+    #[error("local_request_busy")]
+    LocalRequestBusy,
+
+    /// A local API read or write exceeded its deadline.
+    #[error("request_timeout")]
+    RequestTimeout,
+
+    /// The local encrypted attachment store has reached its byte allowance.
+    #[error("media_storage_full")]
+    MediaStorageFull,
+
+    /// Applying a lower media limit would displace active transfers.
+    #[error("the new media limit would interrupt active transfers")]
+    MediaLimitInUse,
+
+    /// Personal archives have reached their channel or byte allowance.
+    #[error("archive_storage_full")]
+    ArchiveStorageFull,
+
+    /// Cryptographic suite error (`wbg-crypto`).
+    #[error("crypto_error: {0}")]
+    Crypto(#[from] CryptoError),
+
+    /// Zero-knowledge DHT error (`wbg-dht`).
+    #[error("dht_error: {0}")]
+    Dht(#[from] DhtError),
+
+    /// Encrypted `VaultDb` or `BlockStore` error (`wbg-vault`).
+    #[error("vault_error: {0}")]
+    Vault(VaultError),
+
+    /// Sealed overlay transport error (`wbg-overlay`).
+    #[error("overlay_error: {0}")]
+    Overlay(#[from] OverlayError),
+
+    /// Local filesystem or socket I/O failure (without leaking state paths).
+    #[error("io_error")]
+    Io,
+
+    /// JSON serialization or deserialization failure.
+    #[error("json_error")]
+    Json,
+
+    /// CBOR serialization or deserialization failure.
+    #[error("cbor_error")]
+    Cbor,
+}
+
+impl From<std::io::Error> for DaemonError {
+    fn from(_err: std::io::Error) -> Self {
+        Self::Io
+    }
+}
+
+impl From<serde_json::Error> for DaemonError {
+    fn from(_err: serde_json::Error) -> Self {
+        Self::Json
+    }
+}
+
+impl From<VaultError> for DaemonError {
+    fn from(err: VaultError) -> Self {
+        match err {
+            VaultError::InvalidPassphrase => Self::InvalidPassphrase,
+            VaultError::NotInitialized | VaultError::NoLocalAccount => Self::VaultNotInitialized,
+            VaultError::AlreadyExists => Self::VaultAlreadyExists,
+            VaultError::NotFound(item) => Self::NotFound(item),
+            VaultError::InvalidInput(msg) => Self::InvalidInput(msg),
+            VaultError::Tombstoned(id) => Self::Conflict(format!("message {id} is tombstoned")),
+            VaultError::QuotaExceeded => Self::MediaStorageFull,
+            VaultError::QuotaInUse => Self::MediaLimitInUse,
+            VaultError::ArchiveStorageFull => Self::ArchiveStorageFull,
+            VaultError::ChunkTooLarge => Self::PayloadTooLarge,
+            other => Self::Vault(other),
+        }
+    }
+}
+
+impl DaemonError {
+    /// Maps this error to an HTTP/1.1 `(status_code, reason_phrase, error_code)` tuple.
+    #[must_use]
+    pub const fn http_status(&self) -> (u16, &'static str, &'static str) {
+        match self {
+            Self::Unauthorized => (401, "Unauthorized", "unauthorized"),
+            Self::ConsentRequired => (403, "Forbidden", "explicit_user_consent_required"),
+            Self::ProviderUnavailable => (502, "Bad Gateway", "media_provider_unavailable"),
+            Self::InvalidPassphrase => (403, "Forbidden", "invalid_passphrase"),
+            Self::VaultLocked => (403, "Forbidden", "vault_locked"),
+            Self::Forbidden(_) => (403, "Forbidden", "forbidden"),
+            Self::RemoteTransportDisabled => (403, "Forbidden", "remote_transport_disabled"),
+            Self::RelayKeyMismatch => (409, "Conflict", "relay_key_mismatch"),
+            Self::InvalidHopKey => (422, "Unprocessable Content", "invalid_hop_key"),
+            Self::SavedRelayPinsUnavailable => {
+                (503, "Service Unavailable", "relay_pins_unavailable")
+            }
+            Self::RelayPinSaveFailed => (500, "Internal Server Error", "relay_pin_save_failed"),
+            Self::RelayPinsFull => (409, "Conflict", "relay_pins_full"),
+            Self::Overlay(OverlayError::RelayUpgradeRequired) => {
+                (409, "Conflict", "relay_upgrade_required")
+            }
+            Self::Overlay(OverlayError::OutboundRelayLimit) => {
+                (409, "Conflict", "relay_connection_limit")
+            }
+            Self::NotFound(_) | Self::VaultNotInitialized => (404, "Not Found", "not_found"),
+            Self::VaultAlreadyExists | Self::Conflict(_) => (409, "Conflict", "conflict"),
+            Self::DataDirInUse => (409, "Conflict", "data_dir_in_use"),
+            Self::InvalidVaultLock => (422, "Unprocessable Content", "invalid_vault_lock"),
+            Self::RequestTimeout => (408, "Request Timeout", "request_timeout"),
+            Self::InviteExpired => (410, "Gone", "invite_expired"),
+            Self::InviteRevoked => (410, "Gone", "invite_revoked"),
+            Self::VaultSelectionRequired => (409, "Conflict", "vault_selection_required"),
+            Self::InvalidVault => (422, "Unprocessable Content", "invalid_vault"),
+            Self::PayloadTooLarge => (413, "Payload Too Large", "payload_too_large"),
+            Self::LocalRequestBusy => (503, "Service Unavailable", "local_request_busy"),
+            Self::MediaStorageFull => (507, "Insufficient Storage", "media_storage_full"),
+            Self::MediaLimitInUse => (409, "Conflict", "media_limit_in_use"),
+            Self::ArchiveStorageFull => (507, "Insufficient Storage", "archive_storage_full"),
+            Self::SsrfBlocked(_) => (400, "Bad Request", "ssrf_blocked_target"),
+            Self::InvalidInput(_) | Self::Json | Self::Cbor | Self::NonLoopbackIpcBind => {
+                (400, "Bad Request", "bad_request")
+            }
+            Self::Crypto(CryptoError::MemberNotAuthorized) => {
+                (403, "Forbidden", "member_not_authorized")
+            }
+            Self::Crypto(_) | Self::Dht(_) | Self::Vault(_) | Self::Overlay(_) | Self::Io => {
+                (500, "Internal Server Error", "internal_error")
+            }
+        }
+    }
+}

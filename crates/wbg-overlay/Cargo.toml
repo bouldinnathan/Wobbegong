@@ -1,0 +1,42 @@
+[package]
+name = "wbg-overlay"
+description = "Veilid-inspired QUIC/TCP opaque sealed-envelope transport, safety/private onion routes, blind relay, and AppMessage/AppCall RPC"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+readme = "README.md"
+
+[dependencies]
+base64.workspace = true
+blake3.workspace = true
+bytes.workspace = true
+chacha20poly1305.workspace = true
+ciborium.workspace = true
+ed25519-dalek.workspace = true
+futures-util.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+quinn.workspace = true
+rand.workspace = true
+rand_core.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+wbg-crypto.workspace = true
+wbg-dht.workspace = true
+wobbegong-carrier-api.workspace = true
+wobbegong-secure-wire.workspace = true
+x25519-dalek.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

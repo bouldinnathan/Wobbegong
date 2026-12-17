@@ -1,0 +1,16 @@
+[package]
+name = "wobbegong-parser-fuzz-harnesses"
+description = "Engine-agnostic parser fuzz entry points and deterministic smoke corpora"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+readme = "README.md"
+
+[dependencies]
+wobbegong-federation-recycling = { path = "../federation-recycling" }
+wobbegong-relay-pool = { path = "../relay-pool" }
+wobbegong-resource-ledger = { path = "../resource-ledger" }
+
+[lints]
+workspace = true

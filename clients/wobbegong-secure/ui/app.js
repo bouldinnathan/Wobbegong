@@ -1,0 +1,13681 @@
+"use strict";
+
+(() => {
+  const QUERY_DELIMITER = String.fromCharCode(63);
+  const URL_DETECT_RE = /(https|http):\/\/[^\s<>()"']+/g;
+  const QUICK_EMOJIS = ["👍", "🔒", "⚡", "🎉"];
+  const ALL_REACTION_EMOJIS = [
+    "👍", "🔒", "⚡", "🎉", "❤️", "🔥", "👀", "🚀",
+    "✅", "😂", "🎯", "🛡️", "🌊", "🦈", "💯", "🙏",
+  ];
+
+  const BASE_DOC_TITLE = "Wobbegong Secure — WBG0 Signal-Grade E2EE Client";
+  // Keep this breakpoint aligned with the single-pane workspace in styles.css.
+  const phoneLayout = window.matchMedia?.("(max-width: 720px)");
+  const SCREEN_IDLE_MS = 4000;
+  const SCREEN_FRAME_MS = 350;
+  const SCREEN_SURFACE_LABELS = new Map([
+    ["browser", "a browser tab"],
+    ["window", "a window"],
+    ["monitor", "a monitor"],
+  ]);
+  const CAMERA_FRAME_MS = 250;
+  const CAMERA_BASE64_LIMIT = 64 * 1024;
+  const MAX_RELAY_COPY_REPORTS = 16;
+  const RELAY_COPY_LABELS = {
+    complete: "Reported complete",
+    partial: "Reported incomplete",
+    expired: "Reported expired",
+    missing: "Reported missing",
+    unchecked: "Unchecked",
+  };
+  const WATCH_REQUEST_WAIT_MS = [2000, 4000, 4000];
+  const WATCH_PLAYBACK_REFRESH_MS = 8000;
+  const WATCH_PLAYBACK_TIMEOUT_MS = 3 * WATCH_PLAYBACK_REFRESH_MS;
+  const HAVE_FUTURE_DATA = 3;
+  const WATCH_MIN_RATE_MILLI = 250;
+  const WATCH_MAX_RATE_MILLI = 4000;
+  const WATCH_SHARING_NOTE = "Sharing play, pause, and seek with your contact.";
+  const WATCH_DISCONNECTED_NOTE = "Connection lost. Playback paused while Wobbegong reconnects.";
+  const PREF_KEY_THEME = "wbg_ui_pref_theme";
+  const PREF_KEY_NOTIFY = "wbg_ui_pref_notify";
+  const PREF_KEY_MEDIA_CACHE = "wbg_ui_pref_media_cache";
+  const PREF_KEY_SAVE_DM_VIDEOS = "wbg_ui_pref_save_dm_videos";
+  const PREF_KEY_DISABLE_YOUTUBE = "wbg_ui_pref_disable_youtube";
+  const TYPING_THROTTLE_MS = 2500;
+  const TYPING_EXPIRY_MS = 4000;
+  const VOICE_NOTE_SECONDS = 60;
+  const MAX_VOICE_NOTE_BYTES = 1024 * 1024;
+  const VOICE_NOTE_FORMATS = [
+    ["audio/webm", "webm"],
+    ["audio/ogg", "ogg"],
+    ["audio/mp4", "m4a"],
+  ];
+  let voiceNote = null;
+  let mediaFileSelection = null;
+  const GIFS = [
+    { name: "Jumping with a dog", tags: "dog pet happy jump", path: "/gif-doggie.gif" },
+    { name: "Coffee hug", tags: "coffee drink tired morning", path: "/gif-coffee.gif" },
+    { name: "Sprinting", tags: "run running fast hurry", path: "/gif-sprinting.gif" },
+  ];
+  const bundledGifFrames = new Map();
+  const MAX_SHARED_GIF_RESULTS = 48;
+  const RELAY_PINS_UNAVAILABLE = "Saved relay keys are unavailable. Restore a valid relays.json in this vault's directory to allow new connections.";
+  let commonsMediaSearch = null;
+  let composerMediaKind = "gif";
+  const COMMONS_PICKER_FORMATS = {
+    gif: { name: "GIF", mime: "image/gif", endpoint: "/api/v1/media/commons" },
+    video: { name: "video", mime: "video/webm", endpoint: "/api/v1/media/commons/video" },
+    image: { name: "image", endpoint: "/api/v1/media/commons/images" },
+  };
+  let commonsLinkPreview = null;
+  let savedCommonsLink = null;
+  let youtubeReview = null;
+  let attachmentShare = null;
+  let relayRepairView = null;
+  let localMediaInventory = null;
+  let savedMediaSearch = null;
+  let savedMediaSearchTimer = null;
+  let savedVideoPreview = null;
+  let savedImagePreview = null;
+  const DISCORD_CHANNEL_TYPES = new Set([
+    "GuildTextChat", "GuildNews", "GuildNewsThread", "GuildPublicThread",
+  ]);
+  const MAX_DISCORD_ARCHIVE_BYTES = 16 * 1024 * 1024;
+  const MAX_DISCORD_BUNDLE_BYTES = 64 * 1024 * 1024;
+  const MAX_DISCORD_SNAPSHOT_FILE_BYTES = 64 * 1024 * 1024;
+  const DISCORD_SNAPSHOT_FORMAT = "wobbegong.discord-channel";
+  const androidArchiveExport = /\bWobbegongAndroidTest\b/.test(window.navigator?.userAgent || "");
+  const MAX_DISCORD_MESSAGES = 20_000;
+  const MAX_DISCORD_MESSAGE_VERSIONS = 16;
+  const MAX_DISCORD_EXPORT_PARTS = 64;
+  const MAX_DISCRUB_PAGES = 64;
+  const MAX_DISCRUB_GROUPS = 2048;
+  const MAX_PACKAGE_DIRECTORY_BYTES = 8 * 1024 * 1024;
+  const MAX_PACKAGE_DESCRIPTORS = 2048;
+  const MAX_CHANNEL_DESCRIPTOR_BYTES = 16 * 1024;
+  const PACKAGE_CHANNEL_TYPES = new Map([
+    ["0", "GuildTextChat"], ["GUILD_TEXT", "GuildTextChat"],
+    ["5", "GuildNews"], ["GUILD_ANNOUNCEMENT", "GuildNews"], ["GUILD_NEWS", "GuildNews"],
+    ["10", "GuildNewsThread"], ["ANNOUNCEMENT_THREAD", "GuildNewsThread"], ["GUILD_NEWS_THREAD", "GuildNewsThread"],
+    ["11", "GuildPublicThread"], ["PUBLIC_THREAD", "GuildPublicThread"], ["GUILD_PUBLIC_THREAD", "GuildPublicThread"],
+  ]);
+  let discordBundle = null;
+  let discrubZip = null;
+  let discordArchive = null;
+  let discordArchiveSource = null;
+  let discordArchiveLoad = 0;
+  let discordArchiveRead = null;
+  let discordSavedChannelsLoad = 0;
+  let discordSavedSearch = null;
+  let discordArchiveMessageId = null;
+  let manualCodeCopy = null;
+  let generatedInvite = null;
+  const DISCORD_ARCHIVE_API = "/api/v1/archives/discord";
+  const DISCORD_SEARCH_FILTERS = [
+    "discord-search-phrase", "discord-search-exclude",
+    "discord-search-channel", "discord-search-author", "discord-search-from", "discord-search-through",
+    "discord-search-attachment", "discord-search-message",
+  ];
+
+  const THEMES = [
+    { id: "abyssal-slate", short: "Slate", label: "Abyssal Slate" },
+    { id: "midnight-oled", short: "OLED", label: "Midnight OLED" },
+    { id: "bioluminescent-reef", short: "Reef", label: "Bioluminescent Reef" },
+  ];
+
+  const RECEIPT_STAGES = {
+    QueuedLocal: {
+      label: "1/4 Queued Local",
+      hint: "Saved on this device. Sending will retry when a route is available.",
+    },
+    AcceptedByCarrier: {
+      label: "2/4 Carrier Hop",
+      hint: "Opaque SealedEnvelope accepted by blind carrier/relay (not yet decrypted by recipient)",
+    },
+    DeliveredToRecipient: {
+      label: "3/4 Delivered",
+      hint: "Recipient proved it opened this encrypted message",
+    },
+    ReadByRecipient: {
+      label: "4/4 Read",
+      hint: "Cryptographic read receipt verified from recipient endpoint",
+    },
+  };
+
+  const RECEIPT_ALIASES = {
+    queuedlocal: "QueuedLocal",
+    queued_local: "QueuedLocal",
+    acceptedbycarrier: "AcceptedByCarrier",
+    accepted_by_carrier: "AcceptedByCarrier",
+    deliveredtorecipient: "DeliveredToRecipient",
+    delivered_to_recipient: "DeliveredToRecipient",
+    readbyrecipient: "ReadByRecipient",
+    read_by_recipient: "ReadByRecipient",
+  };
+
+  const RECEIPT_RANK = {
+    QueuedLocal: 0,
+    AcceptedByCarrier: 1,
+    DeliveredToRecipient: 2,
+    ReadByRecipient: 3,
+  };
+
+  function normalizeReceiptState(raw) {
+    if (!raw) {
+      return "QueuedLocal";
+    }
+    const cleaned = String(raw).trim().toLowerCase();
+    return RECEIPT_ALIASES[cleaned] || "QueuedLocal";
+  }
+
+  function maxReceiptState(existingRaw, incomingRaw) {
+    const existing = normalizeReceiptState(existingRaw);
+    const incoming = normalizeReceiptState(incomingRaw);
+    const existingRank = RECEIPT_RANK[existing] || 0;
+    const incomingRank = RECEIPT_RANK[incoming] || 0;
+    return choose(incomingRank >= existingRank, incoming, existing);
+  }
+
+  function choose(condition, whenTrue, whenFalse) {
+    if (condition) {
+      return whenTrue;
+    }
+    return whenFalse;
+  }
+
+  function bytesToBase64(bytes) {
+    const chunks = [];
+    const step = 0x8000;
+    for (let offset = 0; offset < bytes.length; offset += step) {
+      const slice = bytes.subarray(offset, Math.min(offset + step, bytes.length));
+      chunks.push(String.fromCharCode.apply(null, slice));
+    }
+    return window.btoa(chunks.join(""));
+  }
+
+  function base64ToBytes(b64) {
+    const cleaned = String(b64 || "").replace(/\s+/g, "");
+    const bin = window.atob(cleaned);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return out;
+  }
+
+  function shortId(id) {
+    if (!id || typeof id !== "string") {
+      return "unknown";
+    }
+    if (id.length <= 20) {
+      return id;
+    }
+    return id.slice(0, 13) + "…" + id.slice(-6);
+  }
+
+  function formatTimestamp(ms) {
+    if (!ms || Number.isNaN(Number(ms))) {
+      return "now";
+    }
+    const d = new Date(Number(ms));
+    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  }
+
+  function formatByteSize(bytes) {
+    const n = Number(bytes || 0);
+    if (n < 1024) {
+      return n + " B";
+    }
+    if (n < 1024 * 1024) {
+      return (n / 1024).toFixed(1) + " KiB";
+    }
+    return (n / (1024 * 1024)).toFixed(2) + " MiB";
+  }
+
+  function extractFirstUrl(text) {
+    if (!text || typeof text !== "string") {
+      return null;
+    }
+    URL_DETECT_RE.lastIndex = 0;
+    const match = URL_DETECT_RE.exec(text);
+    if (!match) {
+      return null;
+    }
+    return match[0].replace(/[.,;:!]+$/, "");
+  }
+
+  function readUiPref(key, fallback) {
+    try {
+      if (window.localStorage && typeof window.localStorage.getItem === "function") {
+        const val = window.localStorage.getItem(key);
+        if (val !== null && val !== undefined && val !== "") {
+          return String(val);
+        }
+      }
+    } catch (_err) {
+      // Ignore storage restrictions in private/headless contexts
+    }
+    return fallback;
+  }
+
+  function writeUiPref(key, val) {
+    try {
+      if (window.localStorage && typeof window.localStorage.setItem === "function") {
+        window.localStorage.setItem(key, String(val));
+      }
+    } catch (_err) {
+      // Ignore storage restrictions
+    }
+  }
+
+  function stripDefaultRelayPort(endpointRaw) {
+    const cleaned = String(endpointRaw || "").trim();
+    if (!cleaned) {
+      return "";
+    }
+    const hashIdx = cleaned.indexOf("#");
+    const hostPort = choose(hashIdx >= 0, cleaned.slice(0, hashIdx), cleaned);
+    return hostPort.replace(/:8080$/, "");
+  }
+
+  const state = {
+    volatileCapability: "",
+    pairedBrowser: false,
+    browserSessionId: "",
+    vaultLockGeneration: null,
+    vaultViewRequiresUnlock: false,
+    unlocked: false,
+    vaultStatus: "checking",
+    vaultUnlockError: "",
+    listenAddr: "127.0.0.1:0",
+    homeDomain: "",
+    relayAddr: "",
+    relayConnections: null,
+    publicHandlePublicationEnabled: false,
+    peerCount: 0,
+    connectedPeers: [],
+    account: null,
+    youtubeCheckConfigured: false,
+    dmSendDeduplication: false,
+    dmShareDeduplication: false,
+
+    themeId: "abyssal-slate",
+    notificationsEnabled: false,
+
+    navMode: "dm", // "dm" | "space"
+    activeContactId: null,
+    activeSpaceId: null,
+    activeChannelId: null,
+    activeThreadRootId: null,
+    inspectorOpen: true,
+    inspectorTab: "security",
+    spaceInviteScope: null,
+    watchSession: null,
+    sharedVideoActivity: null,
+
+    contacts: [],
+    dmAlerts: null,
+    dmAlertUpdate: null,
+    spaces: [],
+    channelKindsCache: new Map(),
+    spaceRemovalRevision: 0,
+    channelRemovalRevisions: new Map(),
+    messagesByScope: new Map(), // key: "dm:<id>" | "channel:<id>" -> Array<MessageView>
+    dmHistory: null,
+    pendingReceipts: new Map(), // message_id -> monotonic ReceiptState
+    unreadScopes: new Set(),
+    unreadCounts: new Map(), // scopeKey -> count
+    dmUnreadCounts: new Map(), // contact ID -> saved count
+    dmUnreadRefresh: null,
+    readAckSent: new Set(),
+
+    typingByScope: new Map(), // scopeKey -> Map<senderId, { alias, expiresAt, timer }>
+    lastTypingSentAt: 0,
+    typingEndpointUnsupported: false,
+
+    editingMessageId: null,
+    editingDraftText: "",
+    openEmojiPickerMsgId: null,
+    highlightedMessageId: null,
+
+    composeDrafts: new Map(),
+    composeDraftKey: null,
+    stagedAttachments: [],
+    consentedMessageEmbeds: new Map(), // message_id -> EmbedPreview
+
+    activeObjectUrls: new Set(),
+    decryptedMediaCache: new Map(), // cidKey -> { url, mime, filename, totalBytes }
+    mediaFetchInFlight: new Set(),
+    localMediaPreviewAttempts: new WeakSet(),
+    relayRestoreInFlight: new Set(),
+    relayCheckInFlight: new Set(),
+    relayCopyReports: new Map(),
+    mediaSession: 0,
+
+    eventAbortController: null,
+    eventReconnectTimer: null,
+    eventBackoffMs: 500,
+    streamConnected: false,
+
+    call: {
+      deckOpen: false,
+      joinedRoomId: null,
+      activeRooms: [],
+      participants: [],
+      rosterObservation: 0,
+      rosterRequest: 0,
+      audioActive: false,
+      deafened: false,
+      screenActive: false,
+      audioTimer: null,
+      screenTimer: null,
+      audioCtx: null,
+      micCapture: null,
+      pushToTalk: null,
+      micSource: null,
+      micProcessor: null,
+      micZeroGain: null,
+      playbackCtx: null,
+      playbackGain: null,
+      participantAudio: new Map(),
+      audioInputId: "",
+      audioOutputId: "",
+      devicesQuery: null,
+      audioOutputSwitch: null,
+      audioOutputBlocked: false,
+      mediaStream: null,
+      screenStream: null,
+      screenCapture: null,
+      screenSend: null,
+      screenStop: null,
+      screenView: null,
+      screenIdleTimer: null,
+      screenLightbox: false,
+      screenSequences: new Map(),
+      cameraInputId: "",
+      cameraInputAvailable: true,
+      cameraCapture: null,
+      cameraStop: null,
+      cameraView: null,
+      lastCameraSequence: 0,
+      txAudioFrames: 0,
+      txScreenFrames: 0,
+      rxAudioFrames: 0,
+      rxScreenFrames: 0,
+    },
+  };
+
+  function el(id) {
+    return document.getElementById(id);
+  }
+
+  function makeEl(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) {
+      node.className = className;
+    }
+    if (text !== undefined && text !== null) {
+      node.textContent = String(text);
+    }
+    return node;
+  }
+
+  function showToast(message, level) {
+    const container = el("toast-container");
+    if (!container) {
+      return;
+    }
+    const kind = level || "info";
+    const toast = makeEl("div", "toast toast-" + kind, message);
+    container.appendChild(toast);
+    window.setTimeout(() => {
+      if (toast.parentNode) {
+        toast.parentNode.removeChild(toast);
+      }
+    }, 4200);
+  }
+
+  function showMediaQuotaNotice(message = "Not enough local storage for this encrypted copy.") {
+    if (state.unlocked) {
+      el("media-quota-message").textContent = message;
+      el("media-quota-notice").classList.remove("hidden");
+    }
+    return message;
+  }
+
+  function dismissMediaQuotaNotice() {
+    el("media-quota-notice").classList.add("hidden");
+    el("media-quota-message").textContent = "";
+  }
+
+  async function manageLocalCopiesFromNotice() {
+    if (!state.unlocked || el("media-quota-notice").classList.contains("hidden")) {
+      return;
+    }
+    dismissMediaQuotaNotice();
+    const usage = openModal("modal-vault");
+    const copies = localMediaInventory ? null : toggleLocalMediaInventory();
+    el("btn-review-unused-media").focus();
+    await Promise.all([usage, copies]);
+  }
+
+  function registerObjectUrl(blobUrl) {
+    state.activeObjectUrls.add(blobUrl);
+    updateSecurityInspector();
+    return blobUrl;
+  }
+
+  function revokeAllObjectUrls() {
+    for (const url of state.activeObjectUrls) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch (_err) {
+        // Ignore already-revoked URLs
+      }
+    }
+    state.activeObjectUrls.clear();
+    state.decryptedMediaCache.clear();
+    state.mediaFetchInFlight.clear();
+    state.localMediaPreviewAttempts = new WeakSet();
+    state.relayRestoreInFlight.clear();
+    state.relayCheckInFlight.clear();
+    state.relayCopyReports.clear();
+    updateSecurityInspector();
+  }
+
+  function assertCleanApiPath(path) {
+    if (typeof path !== "string" || !path.startsWith("/api/v1/")) {
+      throw new Error("Invalid loopback IPC endpoint path");
+    }
+    if (path.indexOf(QUERY_DELIMITER) !== -1) {
+      throw new Error("URL query strings are strictly forbidden on /api/v1/*");
+    }
+  }
+
+  function buildApiHeaders(isStream) {
+    const headers = {
+      "X-Wbg-Ui-Request": "1",
+      Accept: choose(isStream, "application/x-ndjson", "application/json"),
+    };
+    if (state.volatileCapability) {
+      headers["X-Wbg-Capability"] = state.volatileCapability;
+    }
+    return headers;
+  }
+
+  async function apiRequest(method, path, bodyObj, signal) {
+    assertCleanApiPath(path);
+    const session = state.mediaSession;
+    const headers = buildApiHeaders(false);
+    const init = {
+      method,
+      headers,
+      credentials: "same-origin",
+      signal,
+    };
+    if (method === "POST") {
+      headers["Content-Type"] = "application/json";
+      init.body = JSON.stringify(bodyObj || {});
+    }
+    const response = await window.fetch(path, init);
+    let parsed = null;
+    const rawText = await response.text();
+    if (signal?.aborted) {
+      throw new Error("request_aborted");
+    }
+    if (rawText) {
+      try {
+        parsed = JSON.parse(rawText);
+      } catch (_err) {
+        parsed = { raw: rawText };
+      }
+    }
+    if (!response.ok) {
+      const detail = (parsed && (parsed.error || parsed.message)) || ("HTTP " + response.status);
+      if (response.status === 401 && detail === "browser_access_required") {
+        returnToBrowserPairing();
+      }
+      let message = detail;
+      if (detail === "relay_key_mismatch") {
+        message = "Relay identity verification failed. Confirm the relay's full address and key with its operator before selecting it again.";
+      } else if (detail === "relay_pins_unavailable") {
+        message = RELAY_PINS_UNAVAILABLE;
+      } else if (detail === "relay_pin_save_failed") {
+        message = "Could not save the relay key. Check that the vault directory is writable and try again.";
+      } else if (detail === "relay_pins_full") {
+        message = "The saved relay list is full. Remove an old entry in Mesh to make room.";
+      } else if (detail === "relay_connection_limit") {
+        message = "This node has reached its outgoing relay limit. Restart with automatic discovery off, then select the relays you need.";
+      } else if (detail === "relay_upgrade_required") {
+        message = "This relay needs an update before it can accept a connection from this client.";
+      } else if (detail === "local_request_busy") {
+        message = "The local daemon is handling other large requests. Try again when they finish.";
+      }
+      const err = new Error(message);
+      err.status = response.status;
+      err.code = detail;
+      throw err;
+    }
+    if (state.mediaSession !== session && path !== "/api/v1/account/lock" &&
+        path !== "/api/v1/ui/disconnect-browser") {
+      throw new Error("vault_session_changed");
+    }
+    return parsed || {};
+  }
+
+  /* Data Normalizers */
+  function normalizeContact(raw) {
+    if (!raw || typeof raw !== "object") {
+      return null;
+    }
+    const id = raw.contact_id || raw.account_id;
+    if (!id) {
+      return null;
+    }
+    return {
+      contact_id: String(id),
+      alias: String(raw.alias || shortId(String(id))),
+      safety_code: String(raw.safety_code || ""),
+      verified: Boolean(raw.verified),
+      identity_pk: raw.identity_pk || null,
+    };
+  }
+
+  function upsertContact(contact) {
+    const index = state.contacts.findIndex((item) => item.contact_id === contact.contact_id);
+    if (index >= 0) {
+      state.contacts[index] = Object.assign({}, state.contacts[index], contact);
+    } else {
+      state.contacts.push(contact);
+    }
+  }
+
+  function normalizeChannel(raw, fallbackSpaceId) {
+    if (!raw || typeof raw !== "object") {
+      return null;
+    }
+    const channelId = raw.channel_id || raw.id;
+    if (!channelId) {
+      return null;
+    }
+    const idStr = String(channelId);
+    const cachedKind = state.channelKindsCache.get(idStr);
+    const kind = String(raw.kind || cachedKind || "text").toLowerCase();
+    state.channelKindsCache.set(idStr, kind);
+    return {
+      channel_id: idStr,
+      space_id: String(raw.space_id || fallbackSpaceId || ""),
+      name: String(raw.name || "general"),
+      kind,
+    };
+  }
+
+  function normalizeSpace(raw) {
+    if (!raw || typeof raw !== "object") {
+      return null;
+    }
+    const spaceId = raw.space_id || raw.id;
+    if (!spaceId) {
+      return null;
+    }
+    const idStr = String(spaceId);
+    const existing = state.spaces.find((s) => s.space_id === idStr);
+    let rawChannels = [];
+    if (Array.isArray(raw.channels)) {
+      rawChannels = raw.channels;
+    } else if (existing && Array.isArray(existing.channels)) {
+      rawChannels = existing.channels;
+    }
+    const channels = rawChannels
+      .map((ch) => normalizeChannel(ch, idStr))
+      .filter(Boolean);
+    let epochVal = 1;
+    if (raw.epoch !== undefined && raw.epoch !== null) {
+      epochVal = Number(raw.epoch);
+    } else if (existing && existing.epoch !== undefined) {
+      epochVal = Number(existing.epoch);
+    }
+    let members = [];
+    if (Array.isArray(raw.members)) {
+      members = raw.members;
+    } else if (existing && Array.isArray(existing.members)) {
+      members = existing.members;
+    }
+    return {
+      space_id: idStr,
+      name: String(raw.name || (existing && existing.name) || "Space"),
+      epoch: epochVal,
+      owner_id: raw.owner_id || (existing && existing.owner_id) || null,
+      members,
+      channels,
+    };
+  }
+
+  function normalizeReactions(rawReactions) {
+    const myId = state.account && state.account.account_id;
+    const summary = [];
+    if (!rawReactions) {
+      return summary;
+    }
+    if (Array.isArray(rawReactions)) {
+      const grouped = new Map();
+      for (const item of rawReactions) {
+        if (item && typeof item === "object" && item.emoji) {
+          const emoji = String(item.emoji);
+          if (!grouped.has(emoji)) {
+            grouped.set(emoji, { emoji, count: 0, actors: [] });
+          }
+          const entry = grouped.get(emoji);
+          if (Array.isArray(item.actors)) {
+            entry.actors.push(...item.actors);
+            entry.count = Math.max(entry.count, entry.actors.length);
+          } else if (typeof item.count === "number") {
+            entry.count += item.count;
+          } else {
+            entry.count += 1;
+            if (item.sender_id || item.account_id) {
+              entry.actors.push(String(item.sender_id || item.account_id));
+            }
+          }
+        }
+      }
+      for (const entry of grouped.values()) {
+        if (entry.count > 0) {
+          summary.push({
+            emoji: entry.emoji,
+            count: entry.count,
+            reactedByMe: Boolean(myId && entry.actors.includes(myId)),
+          });
+        }
+      }
+      return summary;
+    }
+    if (typeof rawReactions === "object") {
+      for (const [emoji, val] of Object.entries(rawReactions)) {
+        if (Array.isArray(val) && val.length > 0) {
+          summary.push({
+            emoji,
+            count: val.length,
+            reactedByMe: Boolean(myId && val.includes(myId)),
+          });
+        } else if (typeof val === "number" && val > 0) {
+          summary.push({ emoji, count: val, reactedByMe: false });
+        }
+      }
+    }
+    return summary;
+  }
+
+  function normalizeMessage(raw, defaultScopeKind, defaultScopeId) {
+    if (!raw || typeof raw !== "object") {
+      return null;
+    }
+    const msgId = raw.message_id || raw.id;
+    if (!msgId) {
+      return null;
+    }
+    let attachments = [];
+    if (Array.isArray(raw.attachments)) {
+      attachments = raw.attachments;
+    } else if (typeof raw.attachments_json === "string" && raw.attachments_json) {
+      try {
+        const parsed = JSON.parse(raw.attachments_json);
+        if (Array.isArray(parsed)) {
+          attachments = parsed;
+        }
+      } catch (_err) {
+        attachments = [];
+      }
+    }
+    let embed = raw.embed || null;
+    if (!embed && typeof raw.embed_json === "string" && raw.embed_json) {
+      try {
+        embed = JSON.parse(raw.embed_json);
+      } catch (_err) {
+        embed = null;
+      }
+    }
+    const deleted = Boolean(raw.deleted || raw.tombstoned);
+    let editedAtMs = null;
+    if (raw.edited_at_ms !== undefined && raw.edited_at_ms !== null) {
+      editedAtMs = Number(raw.edited_at_ms);
+    }
+    return {
+      message_id: String(msgId),
+      scope_kind: String(raw.scope_kind || defaultScopeKind || "dm").toLowerCase(),
+      scope_id: String(raw.scope_id || raw.contact_id || raw.channel_id || defaultScopeId || ""),
+      thread_root_id: raw.thread_root_id || null,
+      reply_to_id: raw.reply_to_id || null,
+      sender_id: String(raw.sender_id || raw.author_id || "unknown"),
+      sender_alias: String(raw.sender_alias || ""),
+      body: choose(deleted, "", String(raw.body || "")),
+      attachments: choose(deleted, [], attachments),
+      embed: choose(deleted, null, embed),
+      receipt_state: normalizeReceiptState(raw.receipt_state),
+      retry_pending: typeof raw.retry_pending === "boolean" ? raw.retry_pending : null,
+      reactions: raw.reactions || {},
+      deleted,
+      edited_at_ms: choose(deleted, null, editedAtMs),
+      created_at_ms: Number(raw.created_at_ms || raw.timestamp_ms || Date.now()),
+    };
+  }
+
+  function scopeKey(kind, id) {
+    return kind + ":" + id;
+  }
+
+  function currentScope() {
+    if (state.navMode === "dm" && state.activeContactId) {
+      return { kind: "dm", id: state.activeContactId };
+    }
+    if (state.navMode === "space" && state.activeChannelId) {
+      return { kind: "channel", id: state.activeChannelId };
+    }
+    return null;
+  }
+
+  function activeComposeDraft() {
+    const scope = state.unlocked && currentScope();
+    const key = scope ? scopeKey(scope.kind, scope.id) : null;
+    if (state.composeDraftKey !== key) {
+      const input = el("compose-input");
+      const previous = state.composeDrafts.get(state.composeDraftKey);
+      if (previous) {
+        previous.text = input.value;
+      }
+      state.composeDraftKey = key;
+      if (key !== null && !state.composeDrafts.has(key)) {
+        state.composeDrafts.set(key, {
+          text: "", revision: 0, reply: null, embed: null, dismissedUrl: null, sending: false, dmSendAttempt: null,
+        });
+      }
+      input.value = state.composeDrafts.get(key)?.text || "";
+    }
+    return state.composeDrafts.get(key);
+  }
+
+  function viewedScope() {
+    if (!state.unlocked || document.hidden ||
+        (phoneLayout?.matches && el("workspace-grid").dataset.phonePane !== "conversation")) {
+      return null;
+    }
+    return currentScope();
+  }
+
+  function showPhonePane(pane) {
+    el("workspace-grid").dataset.phonePane = pane;
+    const chats = el("btn-phone-chats");
+    chats.setAttribute("aria-expanded", String(pane === "list"));
+    if (!state.unlocked || !phoneLayout?.matches) {
+      return;
+    }
+    if (pane === "conversation") {
+      el("conv-title").focus();
+      void markVisibleConversationRead();
+    } else if (pane === "inspector") {
+      el("btn-close-inspector").focus();
+    } else {
+      chats.focus();
+    }
+  }
+
+  function closeEmojiPicker() {
+    if (!state.openEmojiPickerMsgId) {
+      return false;
+    }
+    state.openEmojiPickerMsgId = null;
+    renderTimeline();
+    renderThreadDrawer();
+    return true;
+  }
+
+  function backWithinWorkspace() {
+    if (!el("modal-backdrop").classList.contains("hidden")) {
+      closeModals();
+      return true;
+    }
+    if (closeEmojiPicker()) {
+      return true;
+    }
+    const pane = el("workspace-grid").dataset.phonePane;
+    if (!state.unlocked || !phoneLayout?.matches || !["inspector", "conversation"].includes(pane)) {
+      return false;
+    }
+    showPhonePane(pane === "inspector" ? "conversation" : "list");
+    return true;
+  }
+
+  async function markVisibleConversationRead() {
+    const scope = viewedScope();
+    if (!scope) {
+      return;
+    }
+    const history = state.dmHistory;
+    if (scope.kind === "dm" && (!history || history.loading || history.failed)) {
+      return;
+    }
+    const key = scopeKey(scope.kind, scope.id);
+    if (scope.kind === "channel" && state.unreadScopes.has(key)) {
+      clearUnreadForScope(key);
+      renderSpaceRail();
+      renderSidebar();
+    }
+    renderTimeline();
+    if (scope.kind === "dm") {
+      await acknowledgeUnreadDmMessages(scope.id, state.messagesByScope.get(key) || []);
+    }
+  }
+
+  function upsertMessageInState(msg, fromHistory = false) {
+    if (!msg || !msg.scope_id ||
+        (msg.scope_kind === "channel" && !hasSpaceChannel(msg.scope_id))) {
+      return false;
+    }
+    const pendingReceipt = state.pendingReceipts.get(msg.message_id);
+    if (pendingReceipt) {
+      msg.receipt_state = maxReceiptState(msg.receipt_state, pendingReceipt);
+    }
+    const key = scopeKey(msg.scope_kind, msg.scope_id);
+    const history = state.dmHistory;
+    if (!fromHistory && msg.scope_kind === "dm" && history?.contactId === msg.scope_id && !history.anchor) {
+      history.messageIds.add(msg.message_id);
+    }
+    const list = state.messagesByScope.get(key) || [];
+    const idx = list.findIndex((m) => m.message_id === msg.message_id);
+    let isBrandNew = false;
+    if (idx >= 0) {
+      const prev = list[idx];
+      const mergedDeleted = Boolean(prev.deleted || msg.deleted);
+      const previousEdit = Number(prev.edited_at_ms) || 0;
+      const incomingEdit = Number(msg.edited_at_ms) || 0;
+      const preserveEdit = previousEdit > incomingEdit
+        || (fromHistory && previousEdit > 0 && previousEdit === incomingEdit);
+      const mergedEdited = Math.max(previousEdit, incomingEdit) || null;
+      list[idx] = Object.assign({}, prev, msg, {
+        receipt_state: maxReceiptState(prev.receipt_state, msg.receipt_state),
+        deleted: mergedDeleted,
+        edited_at_ms: choose(mergedDeleted, null, mergedEdited),
+        body: choose(mergedDeleted, "", choose(preserveEdit, prev.body, msg.body)),
+        attachments: choose(mergedDeleted, [], msg.attachments),
+        embed: choose(mergedDeleted, null, msg.embed),
+      });
+    } else {
+      isBrandNew = true;
+      list.push(msg);
+      list.sort((a, b) => a.created_at_ms - b.created_at_ms ||
+        (a.message_id < b.message_id ? -1 : Number(a.message_id > b.message_id)));
+    }
+    state.messagesByScope.set(key, list);
+    if (msg.scope_kind === "dm" && savedImagePreview?.entry.message_id === msg.message_id) {
+      const source = idx >= 0 ? list[idx] : msg;
+      const { attachment_index, blob_cid } = savedImagePreview.entry;
+      if (source.deleted ||
+          canonicalMediaCid(source.attachments[attachment_index]?.blob_cid) !== canonicalMediaCid(blob_cid)) {
+        clearSavedImagePreview();
+      }
+    }
+    return isBrandNew;
+  }
+
+  function findMessageById(messageId) {
+    for (const list of state.messagesByScope.values()) {
+      const found = list.find((m) => m.message_id === messageId);
+      if (found) {
+        return found;
+      }
+    }
+    return null;
+  }
+
+  function resolveAuthorLabel(senderId, fallbackAlias) {
+    if (state.account && senderId === state.account.account_id) {
+      return (state.account.alias || "You") + " (you)";
+    }
+    const contact = state.contacts.find((c) => c.contact_id === senderId);
+    if (contact) {
+      return contact.alias;
+    }
+    if (fallbackAlias && typeof fallbackAlias === "string") {
+      return fallbackAlias;
+    }
+    return shortId(senderId);
+  }
+
+  function computeActiveDomainLabel() {
+    if (state.homeDomain) {
+      return state.homeDomain;
+    }
+    if (state.relayAddr) {
+      return stripDefaultRelayPort(state.relayAddr);
+    }
+    if (state.connectedPeers.length > 0) {
+      return stripDefaultRelayPort(state.connectedPeers[0]);
+    }
+    return "";
+  }
+
+  function computeLocalHandleAddress() {
+    if (!state.unlocked || !state.account) {
+      return "";
+    }
+    return typeof state.account.address === "string" ? state.account.address.trim() : "";
+  }
+
+  function applyTheme(themeId) {
+    const found = THEMES.find((t) => t.id === themeId) || THEMES[0];
+    state.themeId = found.id;
+    writeUiPref(PREF_KEY_THEME, found.id);
+    const rootEl = document.documentElement;
+    if (rootEl) {
+      if (typeof rootEl.setAttribute === "function") {
+        rootEl.setAttribute("data-theme", found.id);
+      }
+      if (rootEl.dataset) {
+        rootEl.dataset.theme = found.id;
+      }
+    }
+    const btn = el("btn-cycle-theme");
+    if (btn) {
+      btn.textContent = "Theme: " + found.short;
+      btn.title = "Theme: " + found.label + " (click to switch)";
+    }
+  }
+
+  function cycleTheme() {
+    const idx = THEMES.findIndex((t) => t.id === state.themeId);
+    const next = THEMES[(idx + 1) % THEMES.length];
+    applyTheme(next.id);
+    showToast("Switched theme to " + next.label + ".", "info");
+  }
+
+  function renderNotifyToggleButton() {
+    const btn = el("btn-toggle-notify");
+    if (!btn) {
+      return;
+    }
+    btn.textContent = choose(state.notificationsEnabled, "Alerts: On", "Alerts: Off");
+    btn.setAttribute("aria-pressed", String(state.notificationsEnabled));
+    btn.className =
+      "ribbon-btn" + choose(state.notificationsEnabled, " btn-emerald", "");
+  }
+
+  function playNotificationChime() {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) {
+      return;
+    }
+    try {
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime || 0;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(523.25, now);
+      osc.frequency.setValueAtTime(659.25, now + 0.065);
+      gain.gain.setValueAtTime(0.045, now);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.16);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.17);
+      window.setTimeout(() => {
+        try {
+          ctx.close();
+        } catch (_err) {
+          // Ignore close error
+        }
+      }, 260);
+    } catch (_err) {
+      // Ignore audio policy block
+    }
+  }
+
+  function toggleNotificationsPreference() {
+    state.notificationsEnabled = !state.notificationsEnabled;
+    writeUiPref(PREF_KEY_NOTIFY, choose(state.notificationsEnabled, "1", "0"));
+    renderNotifyToggleButton();
+    if (state.notificationsEnabled) {
+      playNotificationChime();
+      if (
+        typeof window.Notification === "function" &&
+        window.Notification.permission === "default" &&
+        typeof window.Notification.requestPermission === "function"
+      ) {
+        try {
+          window.Notification.requestPermission();
+        } catch (_err) {
+          // Ignore permission error
+        }
+      }
+      showToast("Enabled sound and private desktop alerts.", "info");
+    } else {
+      showToast("Muted background notification alerts.", "info");
+    }
+  }
+
+  function sumUnreadCounts(counts) {
+    let total = 0;
+    for (const count of counts.values()) {
+      total += count;
+    }
+    return total;
+  }
+
+  function updateDocumentTitleBadge() {
+    const count = sumUnreadCounts(state.unreadCounts) + sumUnreadCounts(state.dmUnreadCounts);
+    el("btn-phone-chats").textContent = count > 0 ? "Chats (" + count + ")" : "Chats";
+    if (count > 0) {
+      document.title = "(" + count + ") Wobbegong Secure";
+    } else {
+      document.title = BASE_DOC_TITLE;
+    }
+  }
+
+  function clearUnreadForScope(key) {
+    state.unreadScopes.delete(key);
+    state.unreadCounts.delete(key);
+    updateDocumentTitleBadge();
+  }
+
+  function incrementUnreadForScope(key) {
+    state.unreadScopes.add(key);
+    const next = (state.unreadCounts.get(key) || 0) + 1;
+    state.unreadCounts.set(key, next);
+    updateDocumentTitleBadge();
+  }
+
+  function applyDmUnreadCounts(counts) {
+    const next = new Map(Object.entries(counts));
+    if (next.size === state.dmUnreadCounts.size &&
+        Array.from(next).every(([id, count]) => state.dmUnreadCounts.get(id) === count)) {
+      return;
+    }
+    state.dmUnreadCounts = next;
+    updateDocumentTitleBadge();
+    renderSpaceRail();
+    renderSidebar();
+    renderDmHistoryControls(currentScope()?.kind === "dm" ? state.dmHistory : null);
+  }
+
+  async function refreshDmUnreadCounts() {
+    if (!state.unlocked) {
+      return;
+    }
+    if (state.dmUnreadRefresh) {
+      state.dmUnreadRefresh.dirty = true;
+      return;
+    }
+    const refresh = { dirty: true };
+    state.dmUnreadRefresh = refresh;
+    try {
+      while (refresh.dirty && state.dmUnreadRefresh === refresh) {
+        refresh.dirty = false;
+        const res = await apiRequest("GET", "/api/v1/dms/unread").catch(() => null);
+        if (state.dmUnreadRefresh === refresh && res?.unread_counts) {
+          applyDmUnreadCounts(res.unread_counts);
+        }
+      }
+    } finally {
+      if (state.dmUnreadRefresh === refresh) {
+        state.dmUnreadRefresh = null;
+      }
+    }
+  }
+
+  function maybeNotifyIncomingMessage(msg, isCurrentActiveScope) {
+    const myId = state.account && state.account.account_id;
+    if (!msg || msg.deleted || (myId && msg.sender_id === myId)) {
+      return;
+    }
+    if (!state.notificationsEnabled) {
+      return;
+    }
+    if (msg.scope_kind === "dm" && (!state.dmAlerts || state.dmAlerts.mutedContacts.has(msg.scope_id))) {
+      return;
+    }
+    const isHidden = Boolean(document.hidden);
+    if (!isCurrentActiveScope || isHidden) {
+      playNotificationChime();
+      if (
+        typeof window.Notification === "function" &&
+        window.Notification.permission === "granted"
+      ) {
+        try {
+          new window.Notification("Wobbegong Secure", {
+            body: "New message",
+          });
+        } catch (_err) {
+          // Ignore Notification constructor errors
+        }
+      }
+    }
+  }
+
+  function clearAllTypingTimers() {
+    for (const scopeMap of state.typingByScope.values()) {
+      for (const entry of scopeMap.values()) {
+        if (entry.timer) {
+          window.clearTimeout(entry.timer);
+        }
+      }
+    }
+    state.typingByScope.clear();
+  }
+
+  function clearSenderTyping(scopeKind, scopeId, senderId) {
+    const key = scopeKey(scopeKind, scopeId);
+    const scopeMap = state.typingByScope.get(key);
+    if (!scopeMap || !senderId) {
+      return;
+    }
+    const entry = scopeMap.get(senderId);
+    if (entry && entry.timer) {
+      window.clearTimeout(entry.timer);
+    }
+    scopeMap.delete(senderId);
+    if (scopeMap.size === 0) {
+      state.typingByScope.delete(key);
+    }
+    renderTypingIndicatorBar();
+  }
+
+  function recordIncomingTyping(data) {
+    if (!data || typeof data !== "object") {
+      return;
+    }
+    const senderId = String(data.sender_id || "");
+    if (!senderId) {
+      return;
+    }
+    if (state.account && senderId === state.account.account_id) {
+      return;
+    }
+    const scopeKind = String(data.scope_kind || "dm").toLowerCase();
+    let scopeId = String(data.scope_id || "");
+    if (scopeKind === "dm") {
+      if (!scopeId || (state.account && scopeId === state.account.account_id)) {
+        scopeId = senderId;
+      }
+    } else if (!scopeId && data.channel_id) {
+      scopeId = String(data.channel_id);
+    }
+    if (!scopeId) {
+      return;
+    }
+    const key = scopeKey(scopeKind, scopeId);
+    let scopeMap = state.typingByScope.get(key);
+    if (!scopeMap) {
+      scopeMap = new Map();
+      state.typingByScope.set(key, scopeMap);
+    }
+    const existing = scopeMap.get(senderId);
+    if (existing && existing.timer) {
+      window.clearTimeout(existing.timer);
+    }
+    const alias = resolveAuthorLabel(senderId, data.sender_alias);
+    const expiresAt = Date.now() + TYPING_EXPIRY_MS;
+    const timer = window.setTimeout(() => {
+      const m = state.typingByScope.get(key);
+      if (m) {
+        m.delete(senderId);
+        if (m.size === 0) {
+          state.typingByScope.delete(key);
+        }
+      }
+      renderTypingIndicatorBar();
+    }, TYPING_EXPIRY_MS + 50);
+    scopeMap.set(senderId, { alias, expiresAt, timer });
+    renderTypingIndicatorBar();
+  }
+
+  function renderTypingIndicatorBar() {
+    const bar = el("typing-indicator-bar");
+    if (!bar) {
+      return;
+    }
+    const scope = currentScope();
+    if (!scope) {
+      bar.classList.add("hidden");
+      bar.textContent = "";
+      return;
+    }
+    const key = scopeKey(scope.kind, scope.id);
+    const scopeMap = state.typingByScope.get(key);
+    if (!scopeMap || scopeMap.size === 0) {
+      bar.classList.add("hidden");
+      bar.textContent = "";
+      return;
+    }
+    const now = Date.now();
+    const names = [];
+    for (const [sid, entry] of scopeMap.entries()) {
+      if (entry.expiresAt <= now) {
+        scopeMap.delete(sid);
+      } else {
+        names.push(entry.alias);
+      }
+    }
+    if (names.length === 0) {
+      bar.classList.add("hidden");
+      bar.textContent = "";
+      return;
+    }
+    if (names.length === 1) {
+      bar.textContent = names[0] + " is typing...";
+    } else if (names.length === 2) {
+      bar.textContent = names[0] + " and " + names[1] + " are typing...";
+    } else {
+      bar.textContent = names.length + " participants are typing...";
+    }
+    bar.classList.remove("hidden");
+  }
+
+  function maybeEmitTypingNotification() {
+    if (!state.unlocked || state.typingEndpointUnsupported) {
+      return;
+    }
+    const scope = currentScope();
+    if (!scope) {
+      return;
+    }
+    const text = el("compose-input").value.trim();
+    if (!text) {
+      return;
+    }
+    const now = Date.now();
+    if (now - state.lastTypingSentAt < TYPING_THROTTLE_MS) {
+      return;
+    }
+    state.lastTypingSentAt = now;
+    apiRequest("POST", "/api/v1/typing", {
+      scope_kind: scope.kind,
+      scope_id: scope.id,
+    }).catch((err) => {
+      if (err && err.status === 404) {
+        state.typingEndpointUnsupported = true;
+      }
+    });
+  }
+
+  /* Modal Helpers */
+  const MODAL_IDS = [
+    "modal-vault",
+    "modal-mesh",
+    "modal-invites",
+    "modal-verify",
+    "modal-spaces",
+    "modal-capability",
+    "modal-search",
+    "modal-pending-dms",
+    "modal-gifs",
+    "modal-voice-note",
+    "modal-discord-archive",
+    "modal-attachment-share",
+    "modal-relay-repairs",
+    "modal-youtube",
+    "modal-watch",
+    "modal-lightbox",
+  ];
+
+  function openModal(modalId) {
+    clearManualCodeCopy(el("btn-copy-space-invite"));
+    if (modalId !== "modal-invites") {
+      clearManualCodeCopy(el("btn-copy-invite-code"));
+    }
+    stopPushToTalk();
+    if (modalId !== "modal-discord-archive") {
+      clearDiscordExcerptCopy();
+    }
+    if (modalId !== "modal-search") {
+      clearTimelineSearch();
+    }
+    if (modalId !== "modal-pending-dms") {
+      clearPendingDms();
+    }
+    if (modalId !== "modal-vault") {
+      clearLocalMediaInventory();
+    }
+    if (modalId !== "modal-voice-note") {
+      clearVoiceNote();
+    }
+    if (modalId !== "modal-attachment-share") {
+      clearAttachmentShare();
+    }
+    if (modalId !== "modal-relay-repairs") {
+      clearRelayRepairView();
+    }
+    if (modalId !== "modal-youtube") {
+      clearYouTubeReview();
+    }
+    if (modalId !== "modal-gifs") {
+      clearComposerMediaPicker();
+    }
+    if (modalId !== "modal-lightbox") {
+      clearImageLightbox();
+    }
+    if (modalId !== "modal-verify") {
+      clearContactVerification();
+    }
+    if (modalId !== "modal-watch") {
+      clearWatchSession();
+    }
+    const backdrop = el("modal-backdrop");
+    backdrop.classList.remove("hidden");
+    renderScreenSharingControl();
+    if (modalId === "modal-mesh") {
+      el("server-domain-input").value = computeActiveDomainLabel();
+    }
+    for (const id of MODAL_IDS) {
+      const card = el(id);
+      if (id === modalId) {
+        card.classList.remove("hidden");
+      } else {
+        card.classList.add("hidden");
+      }
+    }
+    if (modalId === "modal-vault") {
+      return refreshMediaStorageUsage();
+    }
+    if (modalId === "modal-mesh") {
+      return refreshMeshRelayStatus();
+    }
+  }
+
+  async function refreshMeshRelayStatus() {
+    const previous = state.relayConnections;
+    try {
+      const { relay_connections: relayConnections } = await apiRequest("GET", "/api/v1/status");
+      if (relayConnections && state.relayConnections === previous) {
+        state.relayConnections = relayConnections;
+        renderMeshModalList();
+      }
+    } catch (_err) {
+      // Keep the most recent status delivered by the daemon.
+    }
+  }
+
+  async function refreshMediaStorageUsage() {
+    const label = el("media-storage-usage");
+    const configuration = el("media-storage-configuration");
+    label.textContent = "Checking encrypted block storage…";
+    configuration.textContent = "";
+    configuration.classList.add("hidden");
+    try {
+      const { media_storage: usage } = await apiRequest("GET", "/api/v1/status");
+      if (usage && Number.isSafeInteger(usage.used_bytes) && Number.isSafeInteger(usage.quota_bytes)) {
+        const configurationNotes = [];
+        label.textContent = formatByteSize(usage.used_bytes) + " of " +
+          formatByteSize(usage.quota_bytes) + " used for encrypted blocks";
+        if (usage.used_bytes >= usage.quota_bytes) {
+          const overLimit = usage.over_quota_bytes ?? usage.used_bytes - usage.quota_bytes;
+          label.textContent += overLimit > 0 ? " · " + formatByteSize(overLimit) + " over the limit" : " · storage full";
+          configurationNotes.push("Existing copies remain readable. Free space to upload or keep another copy offline. The host owner can also raise the media limit.");
+        } else if (usage.available_bytes === 0) {
+          label.textContent += " · remaining space reserved by active transfers";
+          configurationNotes.push("Check again when the current transfers finish or free space now.");
+        }
+        if (Number.isSafeInteger(usage.relay_reserved_bytes) && usage.relay_reserved_bytes > 0) {
+          label.textContent += " · " + formatByteSize(usage.relay_reserved_bytes) + " reserved for relay uploads";
+        }
+        if (Number.isSafeInteger(usage.attachment_reserved_bytes) && usage.attachment_reserved_bytes > 0) {
+          label.textContent += " · " + formatByteSize(usage.attachment_reserved_bytes) + " reserved for attachment copies";
+        }
+        if (Number.isSafeInteger(usage.available_bytes) && usage.available_bytes >= 0) {
+          label.textContent += " · " + formatByteSize(usage.available_bytes) + " available";
+        }
+        if (Number.isSafeInteger(usage.relay_local_reserve_bytes) && usage.relay_local_reserve_bytes > 0 &&
+            Number.isSafeInteger(usage.relay_available_bytes)) {
+          const capacityLabel = usage.relay_uploads_paused === true ? " relay capacity" : " available to relay uploads";
+          label.textContent += " · " + formatByteSize(usage.relay_available_bytes) + capacityLabel +
+            " (" + formatByteSize(usage.relay_local_reserve_bytes) + " local reserve)";
+        }
+        if (usage.relay_uploads_paused === true) {
+          label.textContent += " · new relay uploads paused";
+        }
+        if (Number.isSafeInteger(usage.relay_free_upload_slots)) {
+          const slots = usage.relay_free_upload_slots;
+          label.textContent += slots ? " · " + slots + (slots === 1 ? " relay upload slot free" : " relay upload slots free") :
+            " · all relay upload slots busy";
+        }
+        if (Number.isSafeInteger(usage.relay_new_copy_limit_bytes) && usage.relay_uploads_paused !== true) {
+          const limit = usage.relay_new_copy_limit_bytes;
+          if (limit > 0) {
+            label.textContent += " · up to " + formatByteSize(limit) + " per new relay copy";
+          } else if (usage.relay_free_upload_slots !== 0) {
+            label.textContent += " · no room for new relay copies";
+          }
+        }
+        if (Number.isSafeInteger(usage.relay_retention_hours) && usage.relay_retention_hours > 0) {
+          const hours = usage.relay_retention_hours;
+          label.textContent += " · new relay copies expire after " + hours + (hours === 1 ? " hour" : " hours");
+        }
+        if (Number.isSafeInteger(usage.relay_active_copies) && Number.isSafeInteger(usage.relay_active_bytes)) {
+          const count = usage.relay_active_copies;
+          label.textContent += " · " + count + (count === 1 ? " tracked live relay copy" : " tracked live relay copies") +
+            " (" + formatByteSize(usage.relay_active_bytes) + ")";
+        }
+        if (Number.isSafeInteger(usage.relay_expired_bytes) && usage.relay_expired_bytes > 0) {
+          label.textContent += " · " + formatByteSize(usage.relay_expired_bytes) + " awaiting expired relay cleanup";
+        }
+        if (Number.isSafeInteger(usage.relay_next_expiry_ms)) {
+          const nextExpiry = new Date(usage.relay_next_expiry_ms);
+          if (Number.isFinite(nextExpiry.getTime())) {
+            label.textContent += " · next relay expiry " + nextExpiry.toLocaleString();
+          }
+        }
+        if (usage.relay_copy_limit === 0) {
+          label.textContent += " · automatic attachment relay copies off";
+        } else if (Number.isSafeInteger(usage.relay_copy_limit) && usage.relay_copy_limit > 0) {
+          const limit = usage.relay_copy_limit;
+          label.textContent += " · new attachments try up to " + limit + (limit === 1 ? " relay" : " relays");
+        }
+        if (usage.configured_quota_unavailable === true) {
+          configurationNotes.push("The saved media limit is unreadable. Set a new limit on this host or run wbg media limit default before restarting.");
+        } else if (Number.isSafeInteger(usage.configured_quota_bytes) &&
+            usage.configured_quota_bytes !== usage.quota_bytes) {
+          configurationNotes.push("The host is configured for " + formatByteSize(usage.configured_quota_bytes) +
+            ". Run wbg media limit apply on the host, or restart Wobbegong without a media quota override.");
+        }
+        if (usage.configured_relay_copy_limit_unavailable === true) {
+          configurationNotes.push("The saved attachment relay limit is unreadable. Automatic relay copies will be off after restarting without an override.");
+        } else {
+          const savedRelayLimit = usage.configured_relay_copy_limit ?? null;
+          if (savedRelayLimit !== (usage.relay_copy_limit ?? null)) {
+            let policy = "try every connected relay";
+            if (savedRelayLimit === 0) {
+              policy = "stay on this device";
+            } else if (Number.isSafeInteger(savedRelayLimit) && savedRelayLimit > 0) {
+              policy = "try up to " + savedRelayLimit + (savedRelayLimit === 1 ? " relay" : " relays");
+            }
+            configurationNotes.push("New attachments will " + policy + " after restarting without a relay limit override.");
+          }
+        }
+        configuration.textContent = configurationNotes.join(" ");
+        configuration.classList.toggle("hidden", !configuration.textContent);
+        return;
+      }
+    } catch (_err) {
+      // Usage is unavailable when the local daemon cannot report its blockstore.
+    }
+    label.textContent = "Encrypted block storage usage unavailable.";
+  }
+
+  function clearLocalMediaInventory() {
+    if (!localMediaInventory) {
+      return;
+    }
+    localMediaInventory = null;
+    el("btn-manage-local-media").setAttribute("aria-expanded", "false");
+    el("local-media-inventory").classList.add("hidden");
+    el("local-media-filename").value = "";
+    el("local-media-inventory-results").replaceChildren();
+    el("local-media-inventory-status").textContent = "";
+    el("unused-media-status").textContent = "";
+    el("btn-review-unused-media").disabled = false;
+    el("btn-remove-unused-media").classList.add("hidden");
+  }
+
+  function toggleLocalMediaInventory() {
+    if (localMediaInventory) {
+      clearLocalMediaInventory();
+      return;
+    }
+    el("btn-manage-local-media").setAttribute("aria-expanded", "true");
+    el("local-media-inventory").classList.remove("hidden");
+    localMediaInventory = { busy: false, next: null, filename: "" };
+    return loadLocalMediaPage(null);
+  }
+
+  async function loadLocalMediaPage(after) {
+    const view = localMediaInventory;
+    if (!view || view.busy) {
+      return;
+    }
+    view.busy = true;
+    view.next = null;
+    const status = el("local-media-inventory-status");
+    const results = el("local-media-inventory-results");
+    const newest = el("btn-local-media-newest");
+    const older = el("btn-local-media-older");
+    const search = el("btn-search-local-media");
+    newest.disabled = true;
+    older.disabled = true;
+    search.disabled = true;
+    status.textContent = "Checking encrypted local copies…";
+    results.replaceChildren();
+    try {
+      const page = await apiRequest("POST", "/api/v1/media/list-local", { after, filename: view.filename || null });
+      if (view !== localMediaInventory) {
+        return;
+      }
+      view.next = page.next;
+      const emptyMessage = page.next ? "No local copies matched in these messages. Choose Older messages to keep looking." :
+        view.filename ? "No matching local copies." : "No local copies.";
+      for (const copy of page.entries) {
+        const card = makeEl("div", "attachment-card");
+        card.appendChild(makeEl("div", "attachment-filename", copy.filename || "Attachment"));
+        card.appendChild(makeEl("div", "muted-note", copy.conversation + " · " +
+          formatByteSize(copy.stored_bytes) + " encrypted" + (copy.damaged ? " · Damaged copy" : "")));
+        card.appendChild(renderLocalCopyRemoval(copy.message_id, copy.attachment_index, copy.blob_cid, () => {
+          if (view === localMediaInventory) {
+            card.remove();
+            if (!results.children.length) {
+              status.textContent = emptyMessage;
+            }
+            return refreshMediaStorageUsage();
+          }
+        }));
+        results.appendChild(card);
+      }
+      status.textContent = page.entries.length ? "" : emptyMessage;
+    } catch (err) {
+      if (view === localMediaInventory) {
+        status.textContent = err.status === 403
+          ? "Unlock the vault to see your saved copies."
+          : "Could not load local copies.";
+      }
+    } finally {
+      if (view === localMediaInventory) {
+        view.busy = false;
+        newest.disabled = false;
+        older.disabled = !view.next;
+        search.disabled = false;
+      }
+    }
+  }
+
+  async function reviewUnusedLocalMedia(remove = false) {
+    const view = localMediaInventory;
+    if (!view || view.cleaning || (remove && !view.cleanupPreview?.copies)) {
+      return;
+    }
+    const input = remove ? { preview_id: view.cleanupPreview.preview_id, user_consented: true } : {};
+    view.cleanupPreview = null;
+    view.cleaning = true;
+    const review = el("btn-review-unused-media");
+    const confirm = el("btn-remove-unused-media");
+    const status = el("unused-media-status");
+    review.disabled = true;
+    confirm.classList.add("hidden");
+    status.textContent = remove ? "Removing reviewed copies…" : "Checking for unused copies…";
+    try {
+      const path = remove ? "/api/v1/media/cleanup" : "/api/v1/media/cleanup-preview";
+      const result = await apiRequest("POST", path, input);
+      if (view !== localMediaInventory) {
+        return;
+      }
+      const copies = result.copies + (result.copies === 1 ? " copy" : " copies");
+      const size = formatByteSize(result.ciphertext_bytes);
+      if (remove) {
+        status.textContent = "Freed " + size + " from " + copies + ".";
+        await refreshMediaStorageUsage();
+      } else if (result.copies) {
+        view.cleanupPreview = result;
+        status.textContent = copies + " without a saved message " +
+          (result.copies === 1 ? "uses " : "use ") + size +
+          ". This can include older drafts and standalone uploads.";
+        confirm.classList.remove("hidden");
+      } else {
+        status.textContent = "No unused copies are ready to remove. Drafts from this unlock session are protected.";
+      }
+    } catch (err) {
+      if (view === localMediaInventory) {
+        status.textContent = err.status === 409 ? "Available copies changed. Review again." :
+          err.status === 403 ? "Unlock the vault to review unused copies." : "Could not manage unused copies.";
+      }
+    } finally {
+      if (view === localMediaInventory) {
+        view.cleaning = false;
+        review.disabled = false;
+      }
+    }
+  }
+
+  function closeModals() {
+    const mediaPickerButton = el("modal-gifs").classList.contains("hidden") ? null : {
+      gif: "btn-open-gifs", video: "btn-open-commons-videos", image: "btn-open-images",
+    }[composerMediaKind];
+    const voiceNoteWasOpen = !el("modal-voice-note").classList.contains("hidden");
+    const pendingDmsOpener = pendingDmsView?.opener;
+    clearTimelineSearch();
+    clearPendingDms();
+    clearComposerMediaPicker();
+    clearVoiceNote();
+    clearLocalMediaInventory();
+    clearYouTubeReview();
+    clearAttachmentShare();
+    clearRelayRepairView();
+    clearImageLightbox();
+    clearContactVerification();
+    clearManualCodeCopy(el("btn-copy-invite-code"));
+    clearDiscordExcerptCopy();
+    clearWatchSession();
+    el("modal-backdrop").classList.add("hidden");
+    renderScreenSharingControl();
+    for (const id of MODAL_IDS) {
+      el(id).classList.add("hidden");
+    }
+    if (mediaPickerButton && state.unlocked) {
+      el(mediaPickerButton).focus();
+    }
+    if (voiceNoteWasOpen && state.unlocked && currentScope()?.kind === "dm") {
+      el("btn-open-voice-note").focus();
+    }
+    if (pendingDmsOpener && state.unlocked) {
+      (pendingDmsOpener.classList.contains("hidden") ? el("compose-input") : pendingDmsOpener).focus();
+    }
+  }
+
+  function clearImageLightbox() {
+    const image = el("lightbox-img");
+    image.removeAttribute("src");
+    image.alt = "Decrypted full-size preview";
+    el("lightbox-download").removeAttribute("href");
+    state.call.screenLightbox = false;
+  }
+
+  function openImageLightbox(imgUrl, titleText, screenShare = false, description = titleText) {
+    if (!imgUrl) {
+      return;
+    }
+    el("lightbox-title").textContent = String(titleText || "Decrypted Media Preview");
+    el("lightbox-img").alt = description || "Decrypted full-size preview";
+    el("lightbox-img").src = imgUrl;
+    el("lightbox-download").href = imgUrl;
+    el("lightbox-download").download = String(titleText || "decrypted-image.png");
+    openModal("modal-lightbox");
+    state.call.screenLightbox = screenShare;
+  }
+
+  /* Vault Lock & Full Ephemeral Cleanup */
+  let returningToBrowserPairing = false;
+  let disconnectBrowserPending = false;
+  const DISCONNECT_BROWSER_BUTTONS = ["btn-gate-disconnect-browser", "btn-vault-disconnect-browser"];
+
+  function renderBrowserSessionControls() {
+    for (const id of DISCONNECT_BROWSER_BUTTONS) {
+      const button = el(id);
+      button.classList.toggle("hidden", !state.pairedBrowser);
+      button.disabled = disconnectBrowserPending;
+    }
+    for (const id of ["gate-browser-session", "vault-browser-session"]) {
+      const label = el(id);
+      label.classList.toggle("hidden", !state.browserSessionId);
+      label.textContent = state.browserSessionId ? "Browser session " + state.browserSessionId : "";
+    }
+    el("btn-open-cap-modal").classList.toggle("hidden", state.pairedBrowser);
+  }
+
+  async function disconnectBrowser() {
+    if (!state.pairedBrowser || disconnectBrowserPending) {
+      return;
+    }
+    disconnectBrowserPending = true;
+    renderBrowserSessionControls();
+    try {
+      await apiRequest("DELETE", "/api/v1/ui/disconnect-browser");
+      returnToBrowserPairing();
+    } catch (_err) {
+      if (!returningToBrowserPairing) {
+        showToast("Could not disconnect this browser. Try again.", "error");
+      }
+    } finally {
+      disconnectBrowserPending = false;
+      renderBrowserSessionControls();
+    }
+  }
+
+  function returnToBrowserPairing() {
+    if (returningToBrowserPairing) {
+      return;
+    }
+    returningToBrowserPairing = true;
+    state.pairedBrowser = false;
+    state.browserSessionId = "";
+    state.unlocked = false;
+    state.account = null;
+    closeModals();
+    purgeUnlockedClientState();
+    renderAll();
+    window.location.replace("/");
+  }
+
+  function purgeUnlockedClientState() {
+    showPhonePane("list");
+    state.mediaSession += 1;
+    mediaFileSelection = null;
+    clearManualCodeCopy();
+    clearTimelineSearch();
+    clearPendingDms();
+    dismissMediaQuotaNotice();
+    clearLocalMediaInventory();
+    if (!el("modal-voice-note").classList.contains("hidden")) {
+      closeModals();
+    }
+    commonsLinkPreview = null;
+    clearYouTubeReview();
+    clearAttachmentShare();
+    clearGeneratedInvite();
+    el("btn-generate-invite").disabled = false;
+    el("active-invites-list").replaceChildren();
+    el("active-invites-status").textContent = "";
+    el("accept-invite-code").value = "";
+    el("accept-invite-alias").value = "";
+    el("accept-invite-status").textContent = "";
+    setInviteAcceptanceBusy(false);
+    clearContactVerification();
+    clearWatchSession(false);
+    clearSpaceInviteForm();
+    clearComposerMediaPicker();
+    clearDiscordArchive();
+    setSavedDiscordChannels([]);
+    stopAllCallMedia();
+    stopEventStream();
+    clearAllTypingTimers();
+    clearImageLightbox();
+    revokeAllObjectUrls();
+    state.contacts = [];
+    state.dmAlerts = null;
+    state.dmAlertUpdate = null;
+    state.spaces = [];
+    state.channelKindsCache.clear();
+    state.channelRemovalRevisions.clear();
+    state.messagesByScope.clear();
+    state.dmHistory = null;
+    state.pendingReceipts.clear();
+    state.unreadScopes.clear();
+    state.unreadCounts.clear();
+    state.dmUnreadCounts.clear();
+    state.dmUnreadRefresh = null;
+    state.readAckSent.clear();
+    state.consentedMessageEmbeds.clear();
+    state.activeContactId = null;
+    state.activeSpaceId = null;
+    state.activeChannelId = null;
+    state.activeThreadRootId = null;
+    state.editingMessageId = null;
+    state.editingDraftText = "";
+    state.openEmojiPickerMsgId = null;
+    state.highlightedMessageId = null;
+    state.composeDrafts.clear();
+    state.composeDraftKey = null;
+    state.stagedAttachments = [];
+    el("compose-input").value = "";
+    el("thread-compose-input").value = "";
+    renderCommonsLinkPreview();
+    updateDocumentTitleBadge();
+    renderTypingIndicatorBar();
+  }
+
+  function applyStatusFields(status) {
+    if (!status || typeof status !== "object") {
+      return false;
+    }
+    if (!observeVaultLock(status.vault_lock_generation)) {
+      return false;
+    }
+    if (state.unlocked && !status.unlocked) {
+      clearBrowserVault();
+    }
+    if (typeof status.paired_browser === "boolean") {
+      state.pairedBrowser = status.paired_browser;
+      const id = status.browser_session_id;
+      state.browserSessionId = state.pairedBrowser && typeof id === "string" && /^[0-9a-f]{16}$/.test(id) ? id : "";
+    }
+    state.unlocked = Boolean(status.unlocked) && !state.vaultViewRequiresUnlock;
+    const version = typeof status.build_version === "string" ? status.build_version : "";
+    const commit = typeof status.build_source_commit === "string" &&
+      /^[0-9a-f]{40}$/.test(status.build_source_commit) ? status.build_source_commit : "";
+    el("vault-build-info").classList.toggle("hidden", !version);
+    el("vault-build-version").textContent = version ?
+      "Version " + version + (commit ? "" : " · Source commit unavailable") : "";
+    const copyBuild = el("vault-build-copy");
+    copyBuild.classList.toggle("hidden", !commit);
+    copyBuild.dataset.commit = commit;
+    copyBuild.textContent = commit ? "Build " + commit.slice(0, 12) : "";
+    state.youtubeCheckConfigured = status.youtube_check_configured === true;
+    state.publicHandlePublicationEnabled = status.public_handle_publication_enabled === true;
+    if (typeof status.dm_send_deduplication === "boolean") {
+      state.dmSendDeduplication = status.dm_send_deduplication;
+    }
+    if (typeof status.dm_share_deduplication === "boolean") {
+      state.dmShareDeduplication = status.dm_share_deduplication;
+    }
+    const vaultStatus = status.vault_status ??
+      (status.vault_exists === undefined ? state.vaultStatus : status.vault_exists ? "found" : "missing");
+    if (vaultStatus !== state.vaultStatus || state.unlocked) {
+      state.vaultUnlockError = "";
+    }
+    state.vaultStatus = vaultStatus;
+    if (status.listen_addr) {
+      state.listenAddr = String(status.listen_addr);
+    }
+    if (status.peer_count !== undefined) {
+      state.peerCount = Number(status.peer_count || 0);
+    }
+    if (Array.isArray(status.peers)) {
+      state.connectedPeers = status.peers.map(String);
+    }
+    if (status.home_domain !== undefined && status.home_domain !== null && String(status.home_domain).trim()) {
+      state.homeDomain = String(status.home_domain).trim();
+    }
+    if (status.relay_addr !== undefined) {
+      state.relayAddr = String(status.relay_addr ?? "").trim();
+    }
+    if (status.relay_connections !== undefined) {
+      state.relayConnections = status.relay_connections;
+    }
+    if (status.account !== undefined) {
+      state.account = state.unlocked ? status.account || null : null;
+    }
+    const hasQolStatus =
+      Object.prototype.hasOwnProperty.call(status, "home_domain") ||
+      Object.prototype.hasOwnProperty.call(status, "relay_addr") ||
+      Boolean(status.account && Object.prototype.hasOwnProperty.call(status.account, "address"));
+    if (hasQolStatus) {
+      state.typingEndpointUnsupported = false;
+    } else if (status.unlocked) {
+      state.typingEndpointUnsupported = true;
+    }
+    return true;
+  }
+
+  /* Daemon State Refresh */
+  async function refreshDaemonStatus() {
+    try {
+      const status = await apiRequest("GET", "/api/v1/status");
+      const previousVaultStatus = state.vaultStatus;
+      if (!applyStatusFields(status)) {
+        return;
+      }
+
+      if (!state.unlocked && state.vaultStatus !== "checking" &&
+          state.vaultStatus !== previousVaultStatus) {
+        setGateTab(state.vaultStatus === "missing" ? "create" : "unlock");
+      }
+
+      renderTopRibbon();
+      renderMeshModalList();
+      renderLocalAccountFooter();
+      renderVaultStageVisibility();
+      updateSecurityInspector();
+      updateGateHandlePreview();
+
+      if (state.unlocked) {
+        if (state.gateRelayPollTimer) {
+          window.clearTimeout(state.gateRelayPollTimer);
+          state.gateRelayPollTimer = null;
+        }
+        ensureEventStream();
+        await Promise.all([refreshContacts(), refreshSpaces(), refreshDmUnreadCounts()]);
+      } else {
+        if (state.peerCount === 0 && !state.gateRelayPollTimer) {
+          const tries = state.gateRelayPollCount || 0;
+          if (tries < 10) {
+            state.gateRelayPollCount = tries + 1;
+            state.gateRelayPollTimer = window.setTimeout(() => {
+              state.gateRelayPollTimer = null;
+              if (!state.unlocked && state.peerCount === 0) {
+                refreshDaemonStatus();
+              }
+            }, 750);
+          }
+        }
+      }
+    } catch (err) {
+      if (["browser_access_required", "vault_session_changed"].includes(err?.message)) {
+        return;
+      }
+      if (err && err.status === 401) {
+        showToast("Loopback IPC requires capability authentication.", "error");
+        openModal("modal-capability");
+      } else {
+        showToast("Unable to reach local wbgd daemon: " + err.message, "error");
+      }
+    }
+  }
+
+  function applyDmAlerts(snapshot) {
+    if (!state.unlocked || !Number.isSafeInteger(snapshot?.revision) || snapshot.revision < 0 ||
+        snapshot.revision <= (state.dmAlerts?.revision ?? -1) || !Array.isArray(snapshot.muted_contacts)) {
+      return;
+    }
+    state.dmAlerts = {
+      revision: snapshot.revision,
+      mutedContacts: new Set(snapshot.muted_contacts),
+    };
+  }
+
+  async function toggleDmAlerts() {
+    const scope = currentScope();
+    if (!state.unlocked || scope?.kind !== "dm" || !state.dmAlerts || state.dmAlertUpdate) {
+      return;
+    }
+    const update = {
+      contact_id: scope.id,
+      muted: !state.dmAlerts.mutedContacts.has(scope.id),
+    };
+    state.dmAlertUpdate = update;
+    renderConversationHeader();
+    try {
+      const snapshot = await apiRequest("POST", "/api/v1/contacts/dm-alerts", update);
+      if (state.dmAlertUpdate === update) {
+        applyDmAlerts(snapshot);
+      }
+    } catch (_err) {
+      if (state.dmAlertUpdate === update) {
+        showToast("Could not change alerts for this conversation. Try again.", "error");
+      }
+    } finally {
+      if (state.dmAlertUpdate === update) {
+        state.dmAlertUpdate = null;
+        renderConversationHeader();
+      }
+    }
+  }
+
+  async function refreshContacts() {
+    const session = state.mediaSession;
+    const res = await apiRequest("GET", "/api/v1/contacts");
+    if (!state.unlocked || state.mediaSession !== session) {
+      return;
+    }
+    const rawList = choose(Array.isArray(res.contacts), res.contacts, []);
+    state.contacts = rawList.map(normalizeContact).filter(Boolean);
+    applyDmAlerts(res.dm_alerts);
+    if (state.navMode === "dm" && !state.activeContactId && state.contacts.length > 0) {
+      await selectDmContact(state.contacts[0].contact_id, false);
+      return;
+    }
+    renderSidebar();
+    renderConversationHeader();
+    renderInspectorMembersPane();
+    updateSecurityInspector();
+  }
+
+  async function refreshSpaces(signal) {
+    const session = state.mediaSession;
+    const revision = state.spaceRemovalRevision;
+    const res = await apiRequest("GET", "/api/v1/spaces", null, signal);
+    if (!state.unlocked || state.mediaSession !== session || state.spaceRemovalRevision !== revision) {
+      return;
+    }
+    let rawSpaces = [];
+    if (Array.isArray(res.spaces)) {
+      rawSpaces = res.spaces;
+    } else if (res.space) {
+      rawSpaces = [res.space];
+    }
+    const spaces = rawSpaces.map(normalizeSpace).filter(Boolean);
+    const visibleSpaceIds = new Set(spaces.map((space) => space.space_id));
+    for (const space of state.spaces) {
+      if (!visibleSpaceIds.has(space.space_id)) {
+        evictRemovedSpace(space.space_id);
+      }
+    }
+    state.spaces = spaces;
+    renderSpaceRail();
+    renderSidebar();
+    renderConversationHeader();
+    renderInspectorMembersPane();
+    updateSecurityInspector();
+  }
+
+  function evictRemovedSpace(spaceId, channelIds = []) {
+    const space = state.spaces.find((item) => item.space_id === spaceId);
+    const removedChannelIds = new Set([
+      ...channelIds,
+      ...(space?.channels || []).map((channel) => channel.channel_id),
+    ]);
+    const evictedAttachmentKeys = new Set();
+    state.spaceRemovalRevision += 1;
+    state.spaces = state.spaces.filter((item) => item.space_id !== spaceId);
+    for (const channelId of removedChannelIds) {
+      const key = scopeKey("channel", channelId);
+      state.channelRemovalRevisions.set(channelId, state.spaceRemovalRevision);
+      for (const message of state.messagesByScope.get(key) || []) {
+        state.consentedMessageEmbeds.delete(message.message_id);
+        for (const attachment of message.attachments) {
+          evictedAttachmentKeys.add(attachmentKey(attachment));
+        }
+      }
+      state.messagesByScope.delete(key);
+      state.composeDrafts.delete(key);
+      state.channelKindsCache.delete(channelId);
+      for (const entry of state.typingByScope.get(key)?.values() || []) {
+        window.clearTimeout(entry.timer);
+      }
+      state.typingByScope.delete(key);
+      clearUnreadForScope(key);
+    }
+    state.stagedAttachments = state.stagedAttachments.filter(({ draftScope }) =>
+      draftScope?.kind !== "channel" || !removedChannelIds.has(draftScope.id));
+    if (evictedAttachmentKeys.size) {
+      for (const messages of state.messagesByScope.values()) {
+        for (const { attachments } of messages) {
+          for (const attachment of attachments) {
+            evictedAttachmentKeys.delete(attachmentKey(attachment));
+          }
+        }
+      }
+      for (const key of evictedAttachmentKeys) {
+        const entry = state.decryptedMediaCache.get(key);
+        if (entry) {
+          if (el("lightbox-img").src === entry.url) {
+            closeModals();
+          }
+          URL.revokeObjectURL(entry.url);
+          state.activeObjectUrls.delete(entry.url);
+          state.decryptedMediaCache.delete(key);
+        }
+      }
+    }
+    const isRemovedRoom = (room) => room === spaceId || removedChannelIds.has(room) ||
+      (typeof room === "string" && room.startsWith("channel-") && removedChannelIds.has(room.slice(8)));
+    state.call.activeRooms = state.call.activeRooms.filter((room) => !isRemovedRoom(room.room_id));
+    if (isRemovedRoom(state.call.joinedRoomId)) {
+      stopAllCallMedia();
+      renderCallDeck();
+    }
+    const roomInput = el("call-custom-room-input");
+    if (isRemovedRoom(roomInput.value.trim())) {
+      roomInput.value = "";
+    }
+    const wasViewing = state.navMode === "space" && state.activeSpaceId === spaceId;
+    if (state.activeSpaceId === spaceId) {
+      state.activeSpaceId = null;
+      state.activeChannelId = null;
+      el("space-header-title").textContent = "";
+      el("space-epoch-badge").textContent = "";
+      el("channels-list").replaceChildren();
+    }
+    if (wasViewing) {
+      closeModals();
+      state.navMode = "dm";
+      state.activeThreadRootId = null;
+      state.editingMessageId = null;
+      state.editingDraftText = "";
+      state.openEmojiPickerMsgId = null;
+      el("thread-compose-input").value = "";
+      if (currentScope()?.kind === "dm" && state.dmHistory?.contactId !== state.activeContactId) {
+        void refreshDmHistory(state.activeContactId);
+      }
+      renderComposeStaging();
+      renderTimeline();
+      renderThreadDrawer();
+      renderTypingIndicatorBar();
+    } else if (!el("modal-search").classList.contains("hidden")) {
+      const matches = timelineSearchMatches.filter((item) => item.spaceId !== spaceId &&
+        !removedChannelIds.has(item.channelId) &&
+        (item.scopeKind !== "channel" || !removedChannelIds.has(item.scopeId)));
+      if (matches.length !== timelineSearchMatches.length) {
+        renderSearchResults(matches);
+      }
+    }
+    return Boolean(space || wasViewing);
+  }
+
+  function hasSpaceChannel(channelId) {
+    return state.spaces.some((space) => space.channels.some((channel) =>
+      channel.channel_id === channelId));
+  }
+
+  async function selectDmContact(contactId, showOnPhone = true, anchor = null) {
+    if ((savedImagePreview && savedImagePreview.search.contactId !== contactId) ||
+        [state.watchSession, youtubeReview?.watch].some((watch) => watch && watch.contactId !== contactId)) {
+      closeModals();
+    }
+    state.navMode = "dm";
+    state.activeContactId = contactId;
+    state.dmHistory = null;
+    state.activeThreadRootId = null;
+    renderComposeStaging();
+    renderSpaceRail();
+    renderSidebar();
+    renderConversationHeader();
+    renderInspectorMembersPane();
+    renderThreadDrawer();
+    renderTypingIndicatorBar();
+    updateSecurityInspector();
+
+    const loading = refreshDmHistory(contactId, { anchor });
+    if (showOnPhone) {
+      showPhonePane("conversation");
+    }
+    await loading;
+  }
+
+  async function openFirstUnreadDm() {
+    const history = state.dmHistory;
+    const session = state.mediaSession;
+    const isCurrent = () => state.unlocked && state.mediaSession === session &&
+      state.dmHistory === history && currentScope()?.kind === "dm";
+    if (!isCurrent() || !history || history.loading || history.firstUnreadLoading) {
+      return;
+    }
+    history.firstUnreadLoading = true;
+    renderDmHistoryControls(history);
+    try {
+      const page = await apiRequest("GET", "/api/v1/dms/" + encodeURIComponent(history.contactId) + "/first-unread");
+      if (!isCurrent()) {
+        return;
+      }
+      if (page.start_message_id === null) {
+        showToast("You’re caught up in this conversation.", "info");
+        void refreshDmUnreadCounts();
+        return;
+      }
+      const opened = await refreshDmHistory(history.contactId, {
+        anchor: page.start_message_id, startAt: true, page,
+      });
+      if (state.unlocked && state.mediaSession === session && opened &&
+          opened === state.dmHistory && viewedScope()?.kind === "dm") {
+        focusTimelineMessage(page.start_message_id);
+      }
+    } catch (_err) {
+      if (isCurrent()) {
+        showToast("Could not open the first unread message. Try again.", "error");
+      }
+    } finally {
+      history.firstUnreadLoading = false;
+      if (isCurrent()) {
+        renderDmHistoryControls(history);
+      }
+    }
+  }
+
+  async function refreshDmHistory(contactId, {
+    anchor = state.dmHistory?.anchor ?? null,
+    startAt = anchor !== null && anchor === state.dmHistory?.anchor && state.dmHistory?.startAt === true,
+    before = null,
+    page = null,
+  } = {}) {
+    const scope = currentScope();
+    if (!state.unlocked || scope?.kind !== "dm" || scope.id !== contactId) {
+      return;
+    }
+    const history = before === null
+      ? { contactId, anchor, startAt, messageIds: new Set(), next: null, loading: false, failed: false }
+      : state.dmHistory;
+    if (!history || history.contactId !== contactId || history.loading ||
+        (before !== null && history.next !== before)) {
+      return;
+    }
+    state.dmHistory = history;
+    const session = state.mediaSession;
+    const isCurrent = () => state.unlocked && state.mediaSession === session && state.dmHistory === history;
+    const inConversation = () => state.navMode === "dm" && state.activeContactId === contactId;
+    history.loading = true;
+    if (before === null) {
+      state.messagesByScope.delete(scopeKey("dm", contactId));
+      renderTimeline();
+    } else {
+      renderDmHistoryControls(history);
+    }
+    try {
+      const res = page ?? await apiRequest(
+        "POST",
+        "/api/v1/dms/" + encodeURIComponent(contactId) + "/messages",
+        before === null && startAt ? { start_at: anchor } : { before, message_id: before === null ? anchor : null }
+      );
+      if (!isCurrent()) {
+        return;
+      }
+      const messages = choose(Array.isArray(res.messages), res.messages, [])
+        .map((m) => normalizeMessage(m, "dm", contactId))
+        .filter(Boolean);
+      for (const message of messages) {
+        history.messageIds.add(message.message_id);
+        upsertMessageInState(message, true);
+      }
+      history.next = res.next_before ?? null;
+      history.failed = false;
+      history.loading = false;
+      if (!inConversation()) {
+        return;
+      }
+      renderCommonsLinkPreview();
+      renderTimeline(before !== null);
+      if (before === null && startAt) {
+        el("message-timeline").scrollTop = 0;
+      }
+      if (before === null && !anchor) {
+        await markVisibleConversationRead();
+      } else {
+        await acknowledgeUnreadDmMessages(contactId, messages);
+      }
+      return history;
+    } catch (err) {
+      if (isCurrent()) {
+        history.loading = false;
+        history.failed = before === null;
+        if (inConversation()) {
+          renderTimeline();
+          showToast(err.status === 404 ? "This saved message could not be opened." :
+            "Could not load DM history. Try again.", "error");
+        }
+      }
+    }
+  }
+
+  async function acknowledgeUnreadDmMessages(contactId, messages) {
+    const myId = state.account && state.account.account_id;
+    const history = state.dmHistory;
+    const session = state.mediaSession;
+    let updated = false;
+    for (const msg of messages) {
+      const scope = viewedScope();
+      if (scope?.kind !== "dm" || scope.id !== contactId ||
+          state.dmHistory !== history || state.mediaSession !== session) {
+        break;
+      }
+      const fromPeer = !myId || msg.sender_id !== myId;
+      if (
+        history?.messageIds.has(msg.message_id) && fromPeer &&
+        !msg.deleted &&
+        msg.receipt_state !== "ReadByRecipient" &&
+        !state.readAckSent.has(msg.message_id)
+      ) {
+        state.readAckSent.add(msg.message_id);
+        try {
+          await apiRequest(
+            "POST",
+            "/api/v1/dms/" + encodeURIComponent(contactId) + "/read",
+            { message_id: msg.message_id }
+          );
+          if (state.mediaSession === session) {
+            updated = true;
+            const saved = findMessageById(msg.message_id);
+            if (saved) {
+              saved.receipt_state = "ReadByRecipient";
+            }
+          }
+        } catch (_err) {
+          if (state.mediaSession === session) {
+            state.readAckSent.delete(msg.message_id);
+          }
+        }
+      }
+    }
+    if (updated && state.mediaSession === session) {
+      void refreshDmUnreadCounts();
+      if (state.dmHistory === history && state.navMode === "dm" && state.activeContactId === contactId) {
+        renderTimeline();
+      }
+    }
+  }
+
+  async function selectSpace(spaceId) {
+    if (state.watchSession || youtubeReview?.watch || savedImagePreview) {
+      closeModals();
+    }
+    state.navMode = "space";
+    state.activeSpaceId = spaceId;
+    state.activeThreadRootId = null;
+    const space = state.spaces.find((s) => s.space_id === spaceId);
+    if (space && space.channels.length > 0) {
+      const hasCurrent = space.channels.some((c) => c.channel_id === state.activeChannelId);
+      if (!hasCurrent) {
+        state.activeChannelId = space.channels[0].channel_id;
+      }
+    } else {
+      state.activeChannelId = null;
+    }
+    renderSpaceRail();
+    renderSidebar();
+    if (state.activeChannelId) {
+      await selectChannel(state.activeChannelId, false);
+    } else {
+      renderComposeStaging();
+      renderInspectorMembersPane();
+      renderConversationHeader();
+      renderTimeline();
+      renderTypingIndicatorBar();
+      updateSecurityInspector();
+    }
+  }
+
+  async function selectChannel(channelId, showOnPhone = true) {
+    if (!hasSpaceChannel(channelId)) {
+      return;
+    }
+    if (state.watchSession || youtubeReview?.watch) {
+      closeModals();
+    }
+    state.navMode = "space";
+    state.activeChannelId = channelId;
+    state.activeThreadRootId = null;
+    renderComposeStaging();
+    if (viewedScope()) {
+      clearUnreadForScope(scopeKey("channel", channelId));
+    }
+
+    const space = state.spaces.find((s) => s.space_id === state.activeSpaceId);
+    const channel = space && space.channels.find((c) => c.channel_id === channelId);
+    if (channel && channel.kind === "voice") {
+      state.call.deckOpen = true;
+      el("call-custom-room-input").value = channelId;
+      renderCallDeck();
+    }
+
+    renderSpaceRail();
+    renderSidebar();
+    renderConversationHeader();
+    renderInspectorMembersPane();
+    renderThreadDrawer();
+    renderTypingIndicatorBar();
+    updateSecurityInspector();
+
+    if (showOnPhone) {
+      showPhonePane("conversation");
+    }
+
+    await refreshChannelHistory(channelId).catch((err) => {
+      showToast("Failed loading channel messages: " + err.message, "error");
+    });
+  }
+
+  async function refreshChannelHistory(channelId, signal) {
+    const session = state.mediaSession;
+    const revision = state.channelRemovalRevisions.get(channelId);
+    const isCurrent = () => state.unlocked && state.mediaSession === session && !signal?.aborted &&
+      state.channelRemovalRevisions.get(channelId) === revision && hasSpaceChannel(channelId);
+    if (!isCurrent()) {
+      return;
+    }
+    let res;
+    try {
+      const path = "/api/v1/channels/" + encodeURIComponent(channelId) + "/messages";
+      res = await apiRequest("GET", path, null, signal);
+    } catch (err) {
+      if (isCurrent()) {
+        throw err;
+      }
+      return;
+    }
+    if (!isCurrent()) {
+      return;
+    }
+    for (const item of (Array.isArray(res.messages) ? res.messages : [])) {
+      upsertMessageInState(normalizeMessage(item, "channel", channelId));
+    }
+    if (state.navMode === "space" && state.activeChannelId === channelId) {
+      renderTimeline();
+      renderThreadDrawer();
+    }
+  }
+
+  /* Real-Time Streaming NDJSON (/api/v1/events) */
+  function stopEventStream() {
+    if (state.eventReconnectTimer) {
+      window.clearTimeout(state.eventReconnectTimer);
+      state.eventReconnectTimer = null;
+    }
+    if (state.eventAbortController) {
+      state.eventAbortController.abort();
+      state.eventAbortController = null;
+    }
+    state.streamConnected = false;
+    clearSharedVideoActivity();
+    renderTopRibbon();
+  }
+
+  function scheduleEventReconnect() {
+    if (!state.unlocked || state.eventReconnectTimer) {
+      return;
+    }
+    const waitMs = state.eventBackoffMs;
+    state.eventBackoffMs = Math.min(state.eventBackoffMs * 2, 10000);
+    state.eventReconnectTimer = window.setTimeout(() => {
+      state.eventReconnectTimer = null;
+      if (state.unlocked) {
+        ensureEventStream();
+      }
+    }, waitMs);
+  }
+
+  function ensureEventStream() {
+    if (!state.unlocked || state.eventAbortController) {
+      return;
+    }
+    const controller = new AbortController();
+    state.eventAbortController = controller;
+
+    (async () => {
+      try {
+        assertCleanApiPath("/api/v1/events");
+        const headers = buildApiHeaders(true);
+        headers["Content-Type"] = "application/json";
+        const resp = await window.fetch("/api/v1/events", {
+          method: "POST",
+          headers,
+          body: "{}",
+          credentials: "same-origin",
+          signal: controller.signal,
+        });
+        if (resp.status === 401) {
+          const error = await resp.json().catch(() => null);
+          if (state.eventAbortController === controller && error?.error === "browser_access_required") {
+            returnToBrowserPairing();
+            return;
+          }
+        }
+        if (!resp.ok || !resp.body) {
+          throw new Error("Events HTTP " + resp.status);
+        }
+        // The daemon has subscribed by now. Reload local snapshots before
+        // applying queued messages, while reading vault lock notices immediately.
+        const current = () => state.eventAbortController === controller && state.unlocked;
+        const pendingEvents = [];
+        const scope = currentScope();
+        const snapshots = [refreshContacts(), refreshDmUnreadCounts()];
+        const spaceSnapshot = refreshSpaces(controller.signal).then(() => {
+          if (current() && scope?.kind === "channel" &&
+              currentScope()?.kind === "channel" && currentScope().id === scope.id) {
+            return refreshChannelHistory(scope.id, controller.signal);
+          }
+        });
+        if (state.call.joinedRoomId) {
+          snapshots.push(refreshActiveCalls());
+        }
+        if (!el("modal-discord-archive").classList.contains("hidden")) {
+          snapshots.push(refreshSavedDiscordChannels());
+        }
+        if (scope?.kind === "dm") {
+          snapshots.push(refreshDmHistory(scope.id));
+        }
+        void Promise.all([spaceSnapshot, Promise.allSettled(snapshots)]).then(() => {
+          if (current()) {
+            state.streamConnected = true;
+            state.eventBackoffMs = 500;
+            renderTopRibbon();
+            renderCallCamera();
+            refreshFollowingPlayback();
+            for (const event of pendingEvents) {
+              handleNdjsonEvent(event);
+            }
+            refreshPendingDms();
+          }
+          pendingEvents.length = 0;
+        }).catch(() => controller.abort());
+
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder("utf-8");
+        let lineBuffer = "";
+
+        while (true) {
+          const chunk = await reader.read();
+          if (chunk.done || !current()) {
+            break;
+          }
+          lineBuffer += decoder.decode(chunk.value, { stream: true });
+          let newlineIdx = lineBuffer.indexOf("\n");
+          while (newlineIdx !== -1) {
+            const rawLine = lineBuffer.slice(0, newlineIdx).trim();
+            lineBuffer = lineBuffer.slice(newlineIdx + 1);
+            if (rawLine) {
+              const event = parseNdjsonEvent(rawLine);
+              if (event) {
+                if (event.event === "vault_locked" || event.event === "peer_status") {
+                  observeVaultLock(event.data?.vault_lock_generation);
+                  if (!current()) {
+                    return;
+                  }
+                }
+                if (event.event !== "vault_locked") {
+                  if (state.streamConnected) {
+                    handleNdjsonEvent(event);
+                  } else if (event.event !== "call_frame" && event.event !== "watch_sync") {
+                    // Call media and playback snapshots are applied only to the live view.
+                    if (pendingEvents.length >= 128) {
+                      throw new Error("Too many events while loading the conversation");
+                    }
+                    pendingEvents.push(event);
+                  }
+                }
+              }
+            }
+            newlineIdx = lineBuffer.indexOf("\n");
+          }
+        }
+      } catch (_err) {
+        // Expected on lock abort or transient reconnect
+      } finally {
+        controller.abort();
+        if (state.eventAbortController === controller) {
+          state.eventAbortController = null;
+          state.streamConnected = false;
+          clearStaleSavedDiscordView();
+          clearSharedVideoActivity();
+          for (const watch of [state.watchSession, youtubeReview?.watch]) {
+            if (holdWatchFollower(watch)) {
+              setWatchSyncStatus(watch, WATCH_DISCONNECTED_NOTE);
+            }
+          }
+          stopPushToTalk();
+          stopScreenSharingOnDisconnect();
+          void stopCallCamera();
+          clearCallCameraView();
+          renderTopRibbon();
+          scheduleEventReconnect();
+        }
+      }
+    })();
+  }
+
+  function parseNdjsonEvent(line) {
+    try {
+      const parsed = JSON.parse(line);
+      return typeof parsed?.event === "string" ? parsed : null;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  function handleNdjsonEvent(parsed) {
+    const eventName = parsed.event;
+    const data = parsed.data || {};
+
+    if (eventName === "discord_archive_removed") {
+      const guildId = discordSourceId(data.guild_id);
+      const channelId = discordSourceId(data.channel_id);
+      if (state.unlocked && guildId && channelId) {
+        void handleSavedDiscordRemoval(guildId + "/" + channelId);
+      }
+    } else if (eventName === "discord_archive_message_erased") {
+      const guildId = discordSourceId(data.guild_id);
+      const channelId = discordSourceId(data.channel_id);
+      const messageId = discordSourceId(data.message_id);
+      if (state.unlocked && guildId && channelId && messageId) {
+        discardErasedDiscordMessage(guildId + "/" + channelId, messageId);
+      }
+    } else if (eventName === "dm_message") {
+      const peerId = data.contact_id || data.scope_id || data.sender_id;
+      const msg = normalizeMessage(data.message || data, "dm", peerId);
+      if (msg) {
+        clearSenderTyping("dm", msg.scope_id, msg.sender_id);
+        const isBrandNew = upsertMessageInState(msg);
+        const scope = viewedScope();
+        const isActiveScope = scope?.kind === "dm" && scope.id === msg.scope_id &&
+          state.dmHistory?.messageIds.has(msg.message_id);
+        if (isActiveScope) {
+          renderCommonsLinkPreview();
+          renderTimeline();
+          acknowledgeUnreadDmMessages(msg.scope_id, [msg]);
+        }
+        if (isBrandNew) {
+          if (msg.sender_id !== state.account?.account_id && !msg.deleted) {
+            void refreshDmUnreadCounts();
+          } else if (!msg.deleted && pendingDmsView?.before === null) {
+            refreshPendingDms();
+          }
+          maybeNotifyIncomingMessage(msg, isActiveScope);
+        }
+      }
+    } else if (eventName === "dm_receipt") {
+      if (data.local_read === true) {
+        void refreshDmUnreadCounts();
+      }
+      const rawReceipt = data.state || data.receipt_state;
+      if (data.message_id && rawReceipt) {
+        const msgIdStr = String(data.message_id);
+        const promoted = maxReceiptState(state.pendingReceipts.get(msgIdStr), rawReceipt);
+        state.pendingReceipts.set(msgIdStr, promoted);
+        if (data.local_read !== true && promoted !== "QueuedLocal") {
+          refreshPendingDms(msgIdStr, promoted);
+        }
+        const target = findMessageById(msgIdStr);
+        if (target) {
+          const receipt = maxReceiptState(target.receipt_state, promoted);
+          if (receipt !== target.receipt_state) {
+            target.receipt_state = receipt;
+            renderTimeline();
+          }
+        }
+      }
+    } else if (eventName === "channel_message") {
+      const chId = data.channel_id || data.scope_id;
+      const msg = normalizeMessage(data.message || data, "channel", chId);
+      if (msg && hasSpaceChannel(msg.scope_id)) {
+        clearSenderTyping("channel", msg.scope_id, msg.sender_id);
+        const isBrandNew = upsertMessageInState(msg);
+        const scope = viewedScope();
+        const isActiveScope = scope?.kind === "channel" && scope.id === msg.scope_id;
+        if (isActiveScope) {
+          renderTimeline();
+          renderThreadDrawer();
+        } else if (isBrandNew && msg.sender_id !== state.account?.account_id) {
+          incrementUnreadForScope(scopeKey("channel", msg.scope_id));
+          renderSpaceRail();
+          renderSidebar();
+        }
+        if (isBrandNew) {
+          maybeNotifyIncomingMessage(msg, isActiveScope);
+        }
+      }
+    } else if (eventName === "message_edited") {
+      if (state.sharedVideoActivity?.videoId && state.sharedVideoActivity.messageId === data.message_id) {
+        hideSharedVideo();
+      }
+      if (youtubeReview?.watch?.messageId === data.message_id) {
+        closeModals();
+      }
+      const target = findMessageById(String(data.message_id || ""));
+      if (target && !target.deleted) {
+        if (data.body !== undefined) {
+          target.body = String(data.body);
+        }
+        target.edited_at_ms = Number(data.edited_at_ms || Date.now());
+        renderTimeline();
+        renderThreadDrawer();
+      }
+    } else if (eventName === "watch_sync") {
+      recordSharedVideoActivity(data);
+      handleWatchSignal(data);
+    } else if (eventName === "typing") {
+      recordIncomingTyping(data);
+    } else if (eventName === "reaction_update") {
+      const target = findMessageById(data.message_id);
+      if (target) {
+        target.reactions = data.reactions || {};
+        renderTimeline();
+        renderThreadDrawer();
+      }
+    } else if (eventName === "message_deleted") {
+      if (data.message_id) {
+        refreshPendingDms(String(data.message_id));
+      }
+      if (savedImagePreview?.entry.message_id === data.message_id) {
+        clearSavedImagePreview();
+      }
+      if (savedVideoPreview?.messageId === data.message_id) {
+        clearSavedVideoPreview();
+      }
+      if (state.sharedVideoActivity?.messageId === data.message_id) {
+        hideSharedVideo();
+      }
+      if (state.watchSession?.messageId === data.message_id || youtubeReview?.watch?.messageId === data.message_id) {
+        closeModals();
+      }
+      const target = findMessageById(data.message_id);
+      if (data.scope_kind === "dm" || target?.scope_kind === "dm") {
+        void refreshDmUnreadCounts();
+      }
+      if (target) {
+        target.deleted = true;
+        target.body = "";
+        target.attachments = [];
+        target.embed = null;
+        target.edited_at_ms = null;
+        renderComposeStaging();
+        renderTimeline();
+        renderThreadDrawer();
+      }
+    } else if (eventName === "dm_alerts_updated") {
+      applyDmAlerts(data);
+      renderConversationHeader();
+    } else if (eventName === "contact_updated") {
+      const updated = normalizeContact(data.contact || data);
+      if (updated) {
+        upsertContact(updated);
+        renderSidebar();
+        renderConversationHeader();
+        updateSecurityInspector();
+      }
+    } else if (eventName === "space_removed") {
+      if (typeof data.space_id === "string") {
+        const channelIds = Array.isArray(data.channel_ids) ? data.channel_ids : [];
+        if (evictRemovedSpace(data.space_id, channelIds)) {
+          showToast("Your access to this Space ended.", "info");
+        }
+        renderSpaceRail();
+        renderSidebar();
+        renderConversationHeader();
+        renderInspectorMembersPane();
+        updateSecurityInspector();
+      }
+    } else if (eventName === "space_updated") {
+      const updatedSpace = normalizeSpace(data.space || data);
+      if (updatedSpace) {
+        const idx = state.spaces.findIndex((s) => s.space_id === updatedSpace.space_id);
+        if (idx >= 0) {
+          state.spaces[idx] = updatedSpace;
+        } else {
+          state.spaces.push(updatedSpace);
+        }
+        renderSpaceRail();
+        renderSidebar();
+        renderConversationHeader();
+        renderInspectorMembersPane();
+        updateSecurityInspector();
+      } else {
+        refreshSpaces();
+      }
+    } else if (eventName === "peer_status") {
+      const previousCount = state.peerCount;
+      const previousRelay = state.relayAddr;
+      if (data.peer_count !== undefined) {
+        state.peerCount = Number(data.peer_count);
+      }
+      if (Array.isArray(data.peers)) {
+        state.connectedPeers = data.peers.map(String);
+      }
+      if (data.listen_addr) {
+        state.listenAddr = String(data.listen_addr);
+      }
+      if (data.home_domain) {
+        state.homeDomain = String(data.home_domain);
+      }
+      if (data.relay_addr !== undefined) {
+        state.relayAddr = String(data.relay_addr ?? "");
+      }
+      if (data.relay_connections !== undefined) {
+        state.relayConnections = data.relay_connections;
+      }
+      renderTopRibbon();
+      renderMeshModalList();
+      updateSecurityInspector();
+      if (previousCount > 0 && state.peerCount === 0) {
+        stopScreenSharingOnDisconnect();
+        void stopCallCamera();
+        clearCallCameraView();
+      }
+      if (state.peerCount > 0 && (previousCount === 0 || state.relayAddr !== previousRelay)) {
+        refreshFollowingPlayback();
+      }
+    } else if (eventName === "call_state") {
+      if (state.call.joinedRoomId && data.room_id !== state.call.joinedRoomId) {
+        return;
+      }
+      if (state.call.joinedRoomId && Array.isArray(data.participants)) {
+        setCallParticipants(data.participants);
+        const sender = state.call.screenView?.sender;
+        if (sender && !state.call.participants.includes(sender)) {
+          clearScreenView();
+        }
+      }
+      if (Array.isArray(data.calls)) {
+        state.call.activeRooms = data.calls;
+      }
+      renderCallDeck();
+    } else if (eventName === "call_frame") {
+      handleIncomingCallFrame(data);
+    }
+  }
+
+  /* Media Upload & Blob Decryption */
+  function attachmentKey(att) {
+    if (!att || typeof att !== "object") {
+      return "";
+    }
+    if (att.blob_cid && att.media_key) {
+      return JSON.stringify([att.blob_cid, att.media_key]);
+    }
+    return String(att.blob_cid || att.cid || att.sha256_or_b3 || att.filename || JSON.stringify(att));
+  }
+
+  function dmAttachmentIsCurrent(scope, source, attachment) {
+    if (scope?.kind !== "dm" || scope.id !== source.contactId) {
+      return false;
+    }
+    const messages = state.messagesByScope.get(scopeKey(scope.kind, scope.id)) || [];
+    const message = messages.find((item) => item.message_id === source.messageId && !item.deleted);
+    return Boolean(message?.attachments.some((item) =>
+      item.blob_cid === attachment.blob_cid && item.media_key === attachment.media_key));
+  }
+
+  function stagedAttachmentsForScope(scope) {
+    return state.stagedAttachments.filter(({ attachment, source, draftScope }) => {
+      if (draftScope && (scope?.kind !== draftScope.kind || scope.id !== draftScope.id)) {
+        return false;
+      }
+      return !source || dmAttachmentIsCurrent(scope, source, attachment);
+    });
+  }
+
+  function stageDmAttachment(attachment, source) {
+    const scope = currentScope();
+    if (!state.unlocked || !dmAttachmentIsCurrent(scope, source, attachment)) {
+      return false;
+    }
+    if (!stagedAttachmentsForScope(scope).some((entry) =>
+      attachmentKey(entry.attachment) === attachmentKey(attachment))) {
+      state.stagedAttachments.push({ attachment, source });
+      renderComposeStaging();
+    }
+    return true;
+  }
+
+  function stageUploadedAttachment(response, scope, attachment = response.attachment) {
+    state.stagedAttachments.push({
+      attachment,
+      draftScope: scope,
+      draftReleaseToken: response.draft_release_token,
+      relayNotice: relayCopyNotice(response),
+    });
+  }
+
+  function stageSavedDmReference(entry, scope, commonsLink) {
+    if (!stagedAttachmentsForScope(scope).some(({ attachment }) =>
+      canonicalMediaCid(attachment.blob_cid) === entry.blob_cid)) {
+      const kind = commonsLink ? "commons" : entry.uploaded_video ? "video" : entry.mime ? "image" : "gif";
+      state.stagedAttachments.push({
+        attachment: {
+          blob_cid: entry.blob_cid, filename: entry.filename || COMMONS_PICKER_FORMATS[kind]?.name || "Attachment",
+          total_bytes: entry.total_bytes,
+          mime: commonsLink?.mime || entry.mime || (kind === "gif" ? "image/gif" : undefined),
+          alt_text: entry.alt_text,
+          ...(commonsLink && { commons_source: entry.commons_source }),
+        },
+        draftScope: scope,
+        reusedAttachmentKind: kind,
+        reusedAttachment: {
+          message_id: entry.message_id, attachment_index: entry.attachment_index, blob_cid: entry.blob_cid,
+          ...(commonsLink && { url: commonsLink.url }),
+        },
+      });
+    }
+  }
+
+  async function removeDraftAttachment(entry) {
+    if (entry.sending || !state.stagedAttachments.includes(entry)) {
+      return;
+    }
+    state.stagedAttachments = state.stagedAttachments.filter((item) => item !== entry);
+    renderComposeStaging();
+    await releaseDraftCopy(entry.attachment.blob_cid, entry.draftReleaseToken);
+  }
+
+  async function releaseDraftCopy(blobCid, token) {
+    if (!token) {
+      return;
+    }
+    const session = state.mediaSession;
+    try {
+      await apiRequest("POST", "/api/v1/media/release-draft", {
+        blob_cid: blobCid,
+        draft_release_token: token,
+      });
+    } catch (_err) {
+      if (session === state.mediaSession) {
+        showToast("Lock and unlock the vault to review the unused attachment copy.", "info");
+      }
+    }
+  }
+
+  function clearAttachmentShare() {
+    if (!attachmentShare) {
+      return;
+    }
+    attachmentShare = null;
+    el("attachment-share-contact").disabled = false;
+    el("attachment-share-consent").disabled = false;
+    el("attachment-share-consent").checked = false;
+    el("attachment-share-contact").replaceChildren();
+    el("attachment-share-contact").value = "";
+    el("attachment-share-filename").textContent = "";
+    el("attachment-share-status").textContent = "";
+  }
+
+  function updateAttachmentShareButton() {
+    el("btn-attachment-share").disabled = !attachmentShare || attachmentShare.sending ||
+      !el("attachment-share-contact").value || !el("attachment-share-consent").checked;
+  }
+
+  function openAttachmentShare(message, index, filename) {
+    if (!state.unlocked || message.scope_kind !== "dm" || message.deleted) {
+      return;
+    }
+    clearAttachmentShare();
+    attachmentShare = { messageId: message.message_id, index, session: state.mediaSession, operationIds: new Map() };
+    const select = el("attachment-share-contact");
+    const prompt = makeEl("option", "", "Choose a contact");
+    prompt.value = "";
+    select.replaceChildren(prompt);
+    for (const contact of state.contacts) {
+      if (contact.contact_id !== message.scope_id) {
+        const option = makeEl("option", "", contact.alias + " · " + shortId(contact.contact_id));
+        option.value = contact.contact_id;
+        select.appendChild(option);
+      }
+    }
+    select.value = "";
+    el("attachment-share-consent").checked = false;
+    el("attachment-share-filename").textContent = filename;
+    updateAttachmentShareButton();
+    openModal("modal-attachment-share");
+  }
+
+  async function sendAttachmentShare(event) {
+    event.preventDefault();
+    const share = attachmentShare;
+    const select = el("attachment-share-contact");
+    const consent = el("attachment-share-consent");
+    const contactId = select.value;
+    if (!share || share.sending || !state.unlocked || !contactId || !consent.checked) {
+      return;
+    }
+    share.sending = true;
+    select.disabled = true;
+    consent.disabled = true;
+    updateAttachmentShareButton();
+    const status = el("attachment-share-status");
+    status.textContent = "Encrypting and sending a new copy…";
+    try {
+      const retryable = state.dmShareDeduplication || share.operationIds.has(contactId);
+      const request = { contact_id: contactId, user_consented: true };
+      if (retryable) {
+        if (!share.operationIds.has(contactId)) {
+          share.operationIds.set(contactId, newDmOperationId());
+        }
+        request.operation_id = share.operationIds.get(contactId);
+      }
+      const path = "/api/v1/messages/" + encodeURIComponent(share.messageId) +
+        "/attachments/" + share.index + (retryable ? "/share-to-dm-once" : "/share-to-dm");
+      const res = await apiRequest("POST", path, request);
+      if (retryable && !res.message?.message_id) {
+        throw new Error("attachment_share_result_unknown");
+      }
+      if (!state.unlocked || share.session !== state.mediaSession) {
+        return;
+      }
+      const message = normalizeMessage(res.message, "dm", contactId);
+      upsertMessageInState(message);
+      renderTimeline();
+      if (attachmentShare === share) {
+        closeModals();
+      }
+      const availability = res.replayed ? "" : relayCopyUnavailable(res);
+      const expiry = res.replayed ? "" : relayExpiryNotice(res);
+      const pause = res.replayed || availability ? "" : relayUploadPauseNotice(res);
+      const delivered = RECEIPT_RANK[message?.receipt_state] >= RECEIPT_RANK.DeliveredToRecipient;
+      const delivery = delivered ? "Encrypted copy delivered." : "Encrypted copy queued in the selected DM.";
+      showToast([delivery, availability ? availability + "." : "", pause && pause + ".", expiry]
+        .filter(Boolean).join(" "),
+        delivered && !availability ? "success" : "info");
+    } catch (err) {
+      if (attachmentShare === share) {
+        status.textContent = err.status === 507 ? showMediaQuotaNotice() :
+          err.status === 404 ? "A complete attachment copy or the destination DM is unavailable." :
+          err.status === 409 ? "Another attachment transfer is running or the source changed." :
+          "Could not share the attachment.";
+      }
+    } finally {
+      if (!attachmentShare || attachmentShare === share) {
+        share.sending = false;
+        select.disabled = false;
+        consent.disabled = false;
+        updateAttachmentShareButton();
+      }
+    }
+  }
+
+  async function encryptAndStageFiles(fileList, expectedScope = currentScope(), draftIsCurrent = null) {
+    if (!fileList?.length || !expectedScope) {
+      return false;
+    }
+    let staged = false;
+    const mediaSession = state.mediaSession;
+    const canStage = () => {
+      const scope = currentScope();
+      return state.unlocked && state.mediaSession === mediaSession &&
+        scope?.kind === expectedScope.kind && scope.id === expectedScope.id && (!draftIsCurrent || draftIsCurrent());
+    };
+    for (const file of Array.from(fileList)) {
+      if (!canStage()) {
+        return staged;
+      }
+      try {
+        const buf = await file.arrayBuffer();
+        if (!canStage()) {
+          return staged;
+        }
+        const bytes = new Uint8Array(buf);
+        const dataB64 = bytesToBase64(bytes);
+        const mime = file.type || "application/octet-stream";
+        let fileName = file.name;
+        if (!fileName) {
+          const slashIdx = mime.indexOf("/");
+          const ext = choose(slashIdx >= 0, mime.slice(slashIdx + 1), "bin");
+          fileName = "clipboard-" + Date.now() + "." + ext;
+        }
+        const res = await apiRequest("POST", "/api/v1/media/upload", {
+          filename: fileName,
+          mime,
+          data_b64: dataB64,
+        });
+        const att = res.attachment || res;
+        if (!canStage()) {
+          if (state.mediaSession === mediaSession) {
+            await releaseDraftCopy(att.blob_cid, res.draft_release_token);
+          }
+          return staged;
+        }
+        if (!att.filename) {
+          att.filename = fileName;
+        }
+        if (!att.mime) {
+          att.mime = mime;
+        }
+        if (att.total_bytes === undefined) {
+          att.total_bytes = bytes.length;
+        }
+        stageUploadedAttachment(res, expectedScope, att);
+        staged = true;
+        renderComposeStaging();
+        showToast("Encrypted " + fileName + " into 64 KiB XChaCha20-Poly1305 chunks.", "success");
+      } catch (err) {
+        if (canStage()) {
+          if (err.status === 507) {
+            showMediaQuotaNotice();
+          } else {
+            showToast("Media encryption upload failed: " + err.message, "error");
+          }
+        }
+      }
+    }
+    return staged;
+  }
+
+  function voiceNoteIsCurrent(note) {
+    const scope = currentScope();
+    return voiceNote === note && state.unlocked && scope?.kind === "dm" && scope.id === note.scope.id;
+  }
+
+  function renderVoiceNote(status) {
+    el("voice-note-status").textContent = status;
+    el("btn-stop-voice-note").classList.toggle("hidden", voiceNote?.phase !== "recording");
+    el("voice-note-preview").classList.toggle("hidden", !voiceNote?.file);
+    const attach = el("btn-attach-voice-note");
+    attach.classList.toggle("hidden", !voiceNote?.file);
+    attach.disabled = voiceNote?.phase !== "review";
+  }
+
+  function releaseVoiceNoteMic(note) {
+    window.clearTimeout(note.timer);
+    note.stream?.getTracks().forEach((track) => track.stop());
+    note.stream = null;
+  }
+
+  function clearVoiceNote() {
+    const note = voiceNote;
+    if (!note) {
+      return;
+    }
+    voiceNote = null;
+    if (note.recorder?.state === "recording") {
+      note.recorder.stop();
+    }
+    releaseVoiceNoteMic(note);
+    note.chunks.length = 0;
+    note.file = null;
+    if (note.previewUrl) {
+      const player = el("voice-note-preview");
+      player.removeAttribute("src");
+      player.load();
+      window.URL.revokeObjectURL(note.previewUrl);
+    }
+    renderVoiceNote("");
+  }
+
+  function failVoiceNote(note, message) {
+    if (voiceNote === note) {
+      clearVoiceNote();
+      renderVoiceNote(message);
+      el("btn-discard-voice-note").focus();
+    }
+  }
+
+  function stopVoiceNote(note) {
+    if (!voiceNoteIsCurrent(note) || note.phase !== "recording") {
+      return;
+    }
+    note.phase = "finishing";
+    renderVoiceNote("Preparing your preview…");
+    if (note.recorder.state === "recording") {
+      note.recorder.stop();
+    }
+    releaseVoiceNoteMic(note);
+  }
+
+  async function recordVoiceNote() {
+    const scope = currentScope();
+    if (!state.unlocked || scope?.kind !== "dm" || voiceNote) {
+      return;
+    }
+    openModal("modal-voice-note");
+    el("btn-discard-voice-note").focus();
+    const Recorder = window.MediaRecorder;
+    const format = VOICE_NOTE_FORMATS.find(([mime]) => Recorder?.isTypeSupported?.(mime));
+    if (!format || !navigator.mediaDevices?.getUserMedia) {
+      renderVoiceNote("Microphone recording is unavailable in this browser. You can attach an audio file.");
+      return;
+    }
+
+    const [mime, extension] = format;
+    const note = { scope, phase: "opening", chunks: [], bytes: 0 };
+    voiceNote = note;
+    renderVoiceNote("Waiting for microphone permission…");
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      if (!voiceNoteIsCurrent(note)) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      note.stream = stream;
+      const recorder = new Recorder(stream, { mimeType: mime, audioBitsPerSecond: 64_000 });
+      note.recorder = recorder;
+      recorder.addEventListener("dataavailable", ({ data }) => {
+        if (!voiceNoteIsCurrent(note) || !data.size) {
+          return;
+        }
+        note.bytes += data.size;
+        if (note.bytes > MAX_VOICE_NOTE_BYTES) {
+          failVoiceNote(note, "Voice note exceeded 1 MiB. Try a shorter recording.");
+          return;
+        }
+        note.chunks.push(data);
+      });
+      recorder.addEventListener("error", () => failVoiceNote(note, "Could not record audio from the microphone."));
+      recorder.addEventListener("stop", () => {
+        if (!voiceNoteIsCurrent(note)) {
+          return;
+        }
+        releaseVoiceNoteMic(note);
+        if (!note.bytes) {
+          failVoiceNote(note, "No audio was captured. Try recording again.");
+          return;
+        }
+        note.file = new File(note.chunks, "voice-note." + extension, { type: mime });
+        note.chunks.length = 0;
+        note.previewUrl = window.URL.createObjectURL(note.file);
+        el("voice-note-preview").src = note.previewUrl;
+        note.phase = "review";
+        renderVoiceNote("Listen to your recording before attaching it.");
+        el("voice-note-preview").focus();
+      });
+      recorder.start(250);
+      note.phase = "recording";
+      note.timer = window.setTimeout(() => stopVoiceNote(note), VOICE_NOTE_SECONDS * 1000);
+      renderVoiceNote("Recording microphone audio. Stops after " + VOICE_NOTE_SECONDS + " seconds.");
+      el("btn-stop-voice-note").focus();
+    } catch (err) {
+      failVoiceNote(note, err.name === "NotAllowedError" ?
+        "Microphone access was denied. Allow microphone access to record a voice note." :
+        "Could not start recording. Check your microphone and try again.");
+    }
+  }
+
+  async function attachVoiceNote() {
+    const note = voiceNote;
+    if (!note || !voiceNoteIsCurrent(note) || note.phase !== "review") {
+      return;
+    }
+    note.phase = "attaching";
+    renderVoiceNote("Encrypting voice note…");
+    const attached = await encryptAndStageFiles([note.file], note.scope, () => voiceNoteIsCurrent(note));
+    if (voiceNoteIsCurrent(note)) {
+      if (attached) {
+        closeModals();
+        el("compose-input").focus();
+      } else {
+        note.phase = "review";
+        renderVoiceNote("Could not attach the recording. Try again or discard it.");
+      }
+    }
+  }
+
+  function canonicalMediaCid(cid) {
+    if (/^[0-9a-f]{64}$/i.test(cid || "")) {
+      const bytes = Uint8Array.from(cid.match(/../g), (pair) => parseInt(pair, 16));
+      return "WBG0:" + bytesToBase64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    }
+    return cid || "";
+  }
+
+  function rememberDecryptedAttachment(att, res) {
+    const key = attachmentKey(att);
+    const cached = state.decryptedMediaCache.get(key);
+    if (cached) {
+      cached.availableOffline ||= res.available_offline === true || res.cache_saved === true;
+      return cached;
+    }
+    const mime = String(res.mime || att.mime || "application/octet-stream");
+    const filename = String(res.filename || att.filename || "decrypted.bin");
+    const bytes = base64ToBytes(res.data_b64 || "");
+    const blob = new Blob([bytes], { type: mime });
+    const entry = {
+      url: registerObjectUrl(URL.createObjectURL(blob)),
+      blob,
+      blobCid: canonicalMediaCid(att.blob_cid),
+      mime,
+      filename,
+      totalBytes: bytes.length,
+      availableOffline: res.available_offline === true || res.cache_saved === true,
+    };
+    state.decryptedMediaCache.set(key, entry);
+    return entry;
+  }
+
+  async function fetchDecryptedAttachment(att, {
+    keepOffline = false,
+    localOnly = false,
+    isCurrent = () => true,
+  } = {}) {
+    const key = attachmentKey(att);
+    if (!key || !isCurrent()) {
+      return null;
+    }
+    const cached = state.decryptedMediaCache.get(key);
+    if (cached && (localOnly || !keepOffline || cached.availableOffline)) {
+      return cached;
+    }
+    if (state.mediaFetchInFlight.has(key)) {
+      return null;
+    }
+    if (!localOnly) {
+      state.mediaFetchInFlight.add(key);
+    }
+    const mediaSession = state.mediaSession;
+    try {
+      const path = localOnly ? "/api/v1/media/local-preview" : "/api/v1/media/download";
+      const res = await apiRequest("POST", path, {
+        attachment: att,
+        cache_on_disk: !localOnly && keepOffline,
+      });
+      if (state.mediaSession !== mediaSession || !isCurrent() || (localOnly && !res.available_offline)) {
+        return null;
+      }
+      const entry = rememberDecryptedAttachment(att, res);
+      if (res.cache_failure === "quota") {
+        showMediaQuotaNotice("Opened for this session. There is too little local storage to keep the copy offline.");
+      } else if (res.cache_saved === false) {
+        showToast("Opened for this session. The encrypted offline copy could not be saved.", "info");
+      }
+      renderTimeline();
+      renderThreadDrawer();
+      return entry;
+    } catch (err) {
+      if (!localOnly && state.mediaSession === mediaSession && isCurrent()) {
+        if (err.code === "local_request_busy") {
+          showToast(err.message, "info");
+        } else {
+          showToast("Could not open the attachment. " + err.message, "error");
+        }
+      }
+      return null;
+    } finally {
+      if (!localOnly && state.mediaSession === mediaSession) {
+        state.mediaFetchInFlight.delete(key);
+      }
+    }
+  }
+
+  /* Consent-Gated Link Unfurling */
+  function setLinkPreviewAction(button, url, youtube) {
+    if (youtube) {
+      button.textContent = "YouTube options";
+      button.title = "";
+    } else if (/^https:/i.test(url)) {
+      button.textContent = "Preview from website";
+      button.title = "The website receives the URL and sees this host’s IP address.";
+    } else {
+      button.textContent = "Add local link card";
+      button.title = "Create a card on this device without contacting the website.";
+    }
+  }
+
+  function youtubeLink(raw) {
+    let url;
+    try {
+      url = new URL(raw);
+    } catch (_err) {
+      return null;
+    }
+    const host = url.hostname.replace(/\.+$/, "");
+    const recognized = ["youtube.com", "youtu.be", "youtube-nocookie.com"].includes(host) ||
+      host.endsWith(".youtube.com") || host.endsWith(".youtube-nocookie.com");
+    if (!recognized) {
+      return null;
+    }
+    const safeAuthority = ["http:", "https:"].includes(url.protocol) &&
+      !url.username && !url.password && !url.port;
+    let videoId;
+    if (safeAuthority && host === "youtu.be") {
+      videoId = /^\/([A-Za-z0-9_-]{11})\/?$/.exec(url.pathname)?.[1];
+    } else if (safeAuthority && ["youtube.com", "www.youtube.com", "m.youtube.com", "www.youtube-nocookie.com"].includes(host)) {
+      if (url.pathname === "/watch" && !host.endsWith("youtube-nocookie.com")) {
+        const ids = url.searchParams.getAll("v");
+        if (ids.length === 1) {
+          videoId = ids[0];
+        }
+      } else {
+        videoId = /^\/(?:shorts|live|embed)\/([A-Za-z0-9_-]{11})\/?$/.exec(url.pathname)?.[1];
+      }
+    }
+    return { videoId: /^[A-Za-z0-9_-]{11}$/.test(videoId || "") ? videoId : null };
+  }
+
+  function clearYouTubeReview() {
+    unloadYouTubePlayer(youtubeReview);
+    youtubeReview = null;
+    el("youtube-eligibility-status").textContent = "";
+  }
+
+  function youtubePlayerConfig() {
+    const origin = document.querySelector('meta[name="wbg-youtube-origin"]')?.content;
+    const proof = document.querySelector('meta[name="wbg-youtube-proof"]')?.content;
+    return /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(origin || "") &&
+      origin !== location.origin && /^[0-9a-f]{64}$/.test(proof || "") ? { origin, proof } : null;
+  }
+
+  function updateYouTubeButton(review) {
+    const button = el("btn-check-youtube");
+    const available = state.youtubeCheckConfigured && !el("youtube-player-disabled").checked;
+    el("youtube-eligibility").classList.toggle("hidden", !available);
+    button.textContent = review.config ? "Load YouTube player" : "Check player eligibility";
+    button.disabled = !available || Boolean(review.busy || review.frame);
+  }
+
+  function unloadYouTubePlayer(review) {
+    if (!review?.frame) {
+      return;
+    }
+    stopYouTubeWatch(review);
+    review.playerReady = false;
+    updateYouTubeWatchControls(review);
+    clearTimeout(review.timeout);
+    window.removeEventListener("message", review.onMessage);
+    review.frame.remove();
+    review.frame = null;
+    el("youtube-player-view").classList.add("hidden");
+    el("btn-stop-youtube").classList.add("hidden");
+    updateYouTubeButton(review);
+  }
+
+  function loadYouTubePlayer(review) {
+    const view = el("youtube-player-view");
+    const status = el("youtube-eligibility-status");
+    if (document.hidden) {
+      status.textContent = "Return to this tab and choose Load YouTube player again.";
+      return;
+    }
+    view.classList.remove("hidden");
+    if (view.clientWidth < 200) {
+      view.classList.add("hidden");
+      status.textContent = "Widen the window to load the YouTube player here.";
+      return;
+    }
+    const frame = document.createElement("iframe");
+    frame.title = "YouTube player";
+    frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-presentation allow-popups allow-popups-to-escape-sandbox");
+    frame.allow = "fullscreen; encrypted-media";
+    frame.allowFullscreen = true;
+    frame.referrerPolicy = "no-referrer";
+    const { origin, proof } = review.config;
+    const failed = (code) => {
+      unloadYouTubePlayer(review);
+      if (code === 101 || code === 150) {
+        status.textContent = "The video owner has disabled embedded playback. Open it on YouTube.";
+      } else if (code === 153) {
+        status.textContent = "YouTube did not accept this player’s referrer. Open the video on YouTube.";
+      } else {
+        status.textContent = "The player is unavailable here. Open the video on YouTube.";
+      }
+    };
+    review.frame = frame;
+    review.onMessage = (event) => {
+      if (review !== youtubeReview || event.source !== frame.contentWindow ||
+          event.origin !== origin || event.data?.playerProof !== proof) {
+        return;
+      }
+      if (event.data.type === "wbg-youtube-ready") {
+        frame.contentWindow.postMessage({ type: "wbg-youtube-load", videoId: review.videoId, playerProof: proof }, origin);
+      } else if (event.data.type === "wbg-youtube-loaded") {
+        clearTimeout(review.timeout);
+        review.playerReady = true;
+        updateYouTubeWatchControls(review, "Share or follow playback with your DM contact.");
+        status.textContent = "YouTube player loaded. Use its controls to play.";
+      } else if (event.data.type === "wbg-youtube-failed") {
+        failed(event.data.code);
+      } else {
+        handleYouTubePlayerWatchEvent(review, event.data);
+      }
+    };
+    window.addEventListener("message", review.onMessage);
+    review.timeout = setTimeout(failed, 15000);
+    status.textContent = "Loading the YouTube player…";
+    el("btn-stop-youtube").classList.remove("hidden");
+    frame.src = origin + "/";
+    view.appendChild(frame);
+  }
+
+  function openYouTubeReview(videoId, messageId) {
+    if (!state.unlocked || !videoId) {
+      showToast("Copy the link to open this YouTube page in your browser.", "info");
+      return;
+    }
+    clearYouTubeReview();
+    const config = state.youtubeCheckConfigured ? youtubePlayerConfig() : null;
+    const message = messageId ? findMessageById(messageId) : null;
+    const watch = message?.scope_kind === "dm" && !message.deleted
+      ? newWatchSession(message, { videoId }) : null;
+    youtubeReview = { videoId, url: "https://www.youtube.com/watch?v=" + videoId, config, watch };
+    el("youtube-player-preference").classList.toggle("hidden", !state.youtubeCheckConfigured);
+    updateYouTubeButton(youtubeReview);
+    openModal("modal-youtube");
+  }
+
+  async function checkYouTubeReview() {
+    const review = youtubeReview;
+    const button = el("btn-check-youtube");
+    const status = el("youtube-eligibility-status");
+    if (!review || !state.unlocked || !state.youtubeCheckConfigured || button.disabled) {
+      return;
+    }
+    const shouldLoad = review.config && !el("youtube-player-disabled").checked;
+    review.busy = true;
+    updateYouTubeButton(review);
+    status.textContent = "Checking with YouTube…";
+    try {
+      const { eligibility } = await apiRequest("POST", "/api/v1/media/youtube/check", {
+        video_id: review.videoId, user_consented: true,
+      });
+      if (youtubeReview !== review || !state.unlocked) {
+        return;
+      }
+      if (eligibility === "eligible" && shouldLoad && !el("youtube-player-disabled").checked) {
+        loadYouTubePlayer(review);
+        return;
+      }
+      const notes = {
+        eligible: "YouTube reports that embedding is permitted. You can open the video on YouTube.",
+        made_for_kids: "YouTube marks the video Made for Kids. Open it on YouTube.",
+        restricted: "YouTube reports playback restrictions. Open the video on YouTube.",
+        unconfigured: "The YouTube check is unavailable on this installation.",
+      };
+      status.textContent = notes[eligibility] || "YouTube did not return enough information to approve embedding.";
+    } catch (_err) {
+      if (youtubeReview === review && state.unlocked) {
+        status.textContent = "YouTube could not verify the playback rules for this video.";
+      }
+    } finally {
+      if (youtubeReview === review) {
+        review.busy = false;
+        updateYouTubeButton(review);
+      }
+    }
+  }
+
+  async function consentAndUnfurlUrl(url, targetMessageId) {
+    if (!state.unlocked) {
+      return;
+    }
+    const youtube = youtubeLink(url);
+    if (youtube) {
+      openYouTubeReview(youtube.videoId, targetMessageId);
+      return;
+    }
+    const draft = targetMessageId ? null : activeComposeDraft();
+    if (!targetMessageId && !draft) {
+      return;
+    }
+    const session = state.mediaSession;
+    try {
+      const res = await apiRequest("POST", "/api/v1/embeds/unfurl", {
+        url,
+        user_consented: true,
+      });
+      if (state.mediaSession !== session) {
+        return;
+      }
+      const embed = res.embed || res;
+      if (targetMessageId) {
+        state.consentedMessageEmbeds.set(targetMessageId, embed);
+        renderTimeline();
+        renderThreadDrawer();
+      } else {
+        const active = activeComposeDraft() === draft;
+        const text = active ? el("compose-input").value : draft.text;
+        if (extractFirstUrl(text) !== url || draft.dismissedUrl === url) {
+          return;
+        }
+        draft.embed = embed;
+        if (active) {
+          renderComposeStaging();
+        }
+      }
+      showToast("Link preview added.", "info");
+    } catch (err) {
+      if (state.mediaSession === session) {
+        showToast("Unfurl failed: " + err.message, "error");
+      }
+    }
+  }
+
+  /* Encrypted Voice (WBGPCM1 Codec + Gapless Speaker Playback) & Screen-Share Calls */
+  const WBG_PCM_MAGIC = [0x57, 0x42, 0x47, 0x50, 0x43, 0x4d, 0x31]; // "WBGPCM1"
+  const WBG_CODEC_PCM16 = 1;
+  const WBG_CODEC_MULAW = 2;
+  const MULAW_BIAS = 0x84;
+  const MULAW_CLIP = 32635;
+  const CALL_TARGET_SAMPLE_RATE = 12000;
+  const CALL_PACKET_SAMPLES = 2048; // ~170.6 ms at 12000 Hz
+
+  function encodeMuLawSample(floatSample) {
+    let pcm = Math.round(Math.max(-1, Math.min(1, floatSample)) * 32767);
+    let sign = 0;
+    if (pcm < 0) {
+      pcm = -pcm;
+      sign = 0x80;
+    }
+    if (pcm > MULAW_CLIP) {
+      pcm = MULAW_CLIP;
+    }
+    pcm += MULAW_BIAS;
+    let exponent = 7;
+    for (let expMask = 0x4000; (pcm & expMask) === 0 && exponent > 0; expMask >>= 1) {
+      exponent -= 1;
+    }
+    const mantissa = (pcm >> (exponent + 3)) & 0x0f;
+    return ~(sign | (exponent << 4) | mantissa) & 0xff;
+  }
+
+  function decodeMuLawByte(ulawByte) {
+    const u = (~ulawByte) & 0xff;
+    const sign = u & 0x80;
+    const exponent = (u >> 4) & 0x07;
+    const mantissa = u & 0x0f;
+    let sample = ((mantissa << 3) + MULAW_BIAS) << exponent;
+    sample -= MULAW_BIAS;
+    const signed = choose(sign !== 0, -sample, sample);
+    return Math.max(-1, Math.min(1, signed / 32768));
+  }
+
+  function resampleFloat32Mono(input, inRate, outRate) {
+    if (!input || input.length === 0) {
+      return new Float32Array(0);
+    }
+    if (!inRate || !outRate || inRate === outRate) {
+      return input;
+    }
+    const ratio = inRate / outRate;
+    const outLen = Math.max(1, Math.round(input.length / ratio));
+    const out = new Float32Array(outLen);
+    for (let i = 0; i < outLen; i += 1) {
+      const srcPos = i * ratio;
+      const idx0 = Math.min(input.length - 1, Math.floor(srcPos));
+      const idx1 = Math.min(input.length - 1, idx0 + 1);
+      const frac = srcPos - idx0;
+      out[i] = input[idx0] * (1 - frac) + input[idx1] * frac;
+    }
+    return out;
+  }
+
+  function encodeWbgPcmPacket(floatSamples, sampleRate, codec) {
+    const rate = Math.max(4000, Math.min(48000, Math.round(sampleRate || CALL_TARGET_SAMPLE_RATE)));
+    const useMuLaw = codec === WBG_CODEC_MULAW;
+    const headerLen = 10;
+    const payloadLen = choose(useMuLaw, floatSamples.length, floatSamples.length * 2);
+    const out = new Uint8Array(headerLen + payloadLen);
+    for (let i = 0; i < 7; i += 1) {
+      out[i] = WBG_PCM_MAGIC[i];
+    }
+    out[7] = rate & 0xff;
+    out[8] = (rate >> 8) & 0xff;
+    out[9] = choose(useMuLaw, WBG_CODEC_MULAW, WBG_CODEC_PCM16);
+
+    let sumSq = 0;
+    if (useMuLaw) {
+      for (let i = 0; i < floatSamples.length; i += 1) {
+        const s = Math.max(-1, Math.min(1, floatSamples[i] || 0));
+        sumSq += s * s;
+        out[headerLen + i] = encodeMuLawSample(s);
+      }
+    } else {
+      for (let i = 0; i < floatSamples.length; i += 1) {
+        const s = Math.max(-1, Math.min(1, floatSamples[i] || 0));
+        sumSq += s * s;
+        const pcm16 = Math.round(s * 32767);
+        const offset = headerLen + i * 2;
+        out[offset] = pcm16 & 0xff;
+        out[offset + 1] = (pcm16 >> 8) & 0xff;
+      }
+    }
+    const rmsNorm = Math.sqrt(sumSq / Math.max(1, floatSamples.length));
+    const levelPct = Math.min(100, Math.round(rmsNorm * 220));
+    return { bytes: out, levelPct };
+  }
+
+  function hasWbgPcmMagic(bytes) {
+    if (!bytes || bytes.length < 9) {
+      return false;
+    }
+    for (let i = 0; i < 7; i += 1) {
+      if (bytes[i] !== WBG_PCM_MAGIC[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function decodeWbgPcmPacket(bytes) {
+    if (!bytes || bytes.length === 0) {
+      return { samples: new Float32Array(0), sampleRate: 8000, levelPct: 0 };
+    }
+    let sampleRate = 8000;
+    let samples = null;
+
+    if (hasWbgPcmMagic(bytes)) {
+      sampleRate = (bytes[7] | (bytes[8] << 8)) || CALL_TARGET_SAMPLE_RATE;
+      sampleRate = Math.max(4000, Math.min(48000, sampleRate));
+      const codecByte = bytes[9];
+      if (bytes.length >= 10 && codecByte === WBG_CODEC_MULAW) {
+        const count = bytes.length - 10;
+        samples = new Float32Array(count);
+        for (let i = 0; i < count; i += 1) {
+          samples[i] = decodeMuLawByte(bytes[10 + i]);
+        }
+      } else if (bytes.length >= 10 && codecByte === WBG_CODEC_PCM16 && (bytes.length - 10) % 2 === 0) {
+        const count = Math.floor((bytes.length - 10) / 2);
+        samples = new Float32Array(count);
+        for (let i = 0; i < count; i += 1) {
+          const lo = bytes[10 + i * 2];
+          const hi = bytes[10 + i * 2 + 1];
+          let val = lo | (hi << 8);
+          if (val >= 0x8000) {
+            val -= 0x10000;
+          }
+          samples[i] = Math.max(-1, Math.min(1, val / 32768));
+        }
+      } else {
+        // 9-byte header ("WBGPCM1" + uint16 sampleRate) + raw Int16LE
+        const count = Math.floor((bytes.length - 9) / 2);
+        samples = new Float32Array(Math.max(0, count));
+        for (let i = 0; i < samples.length; i += 1) {
+          const lo = bytes[9 + i * 2];
+          const hi = bytes[9 + i * 2 + 1];
+          let val = lo | (hi << 8);
+          if (val >= 0x8000) {
+            val -= 0x10000;
+          }
+          samples[i] = Math.max(-1, Math.min(1, val / 32768));
+        }
+      }
+    } else {
+      // Raw Int16LE PCM fallback
+      const count = Math.floor(bytes.length / 2);
+      samples = new Float32Array(count);
+      for (let i = 0; i < count; i += 1) {
+        const lo = bytes[i * 2];
+        const hi = bytes[i * 2 + 1];
+        let val = lo | (hi << 8);
+        if (val >= 0x8000) {
+          val -= 0x10000;
+        }
+        samples[i] = Math.max(-1, Math.min(1, val / 32768));
+      }
+    }
+
+    let sumSq = 0;
+    for (let i = 0; i < samples.length; i += 1) {
+      sumSq += samples[i] * samples[i];
+    }
+    const rmsNorm = Math.sqrt(sumSq / Math.max(1, samples.length));
+    const levelPct = Math.min(100, Math.round(rmsNorm * 220));
+    return { samples, sampleRate, levelPct };
+  }
+
+  function ensurePlaybackAudioContext() {
+    if (state.call.playbackCtx) {
+      if (
+        state.call.playbackCtx.state === "suspended" &&
+        typeof state.call.playbackCtx.resume === "function"
+      ) {
+        try {
+          state.call.playbackCtx.resume();
+        } catch (_err) {
+          // Ignore autoplay resume rejection
+        }
+      }
+      return state.call.playbackCtx;
+    }
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) {
+      return null;
+    }
+    try {
+      const ctx = new AudioCtx();
+      const gain = ctx.createGain();
+      gain.connect(ctx.destination);
+      state.call.playbackCtx = ctx;
+      state.call.playbackGain = gain;
+      updateCallPlaybackGain();
+      ctx.addEventListener?.("error", () => {
+        if (state.call.playbackCtx === ctx && state.call.audioOutputId) {
+          blockCallAudioOutput();
+        }
+      });
+      if (ctx.state === "suspended" && typeof ctx.resume === "function") {
+        try {
+          ctx.resume();
+        } catch (_err) {
+          // Ignore resume rejection
+        }
+      }
+      return ctx;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  function callParticipantPlayback(sender) {
+    const participants = state.call.participantAudio;
+    if (!participants.has(sender)) {
+      participants.set(sender, { volume: 1, muted: false, gainNode: null, nextPlayTime: 0 });
+    }
+    return participants.get(sender);
+  }
+
+  function clearParticipantPlayback(participant) {
+    participant.gainNode?.disconnect();
+    participant.gainNode = null;
+    participant.nextPlayTime = 0;
+  }
+
+  function scheduleGaplessPcmPlayback(sender, samples, sampleRate) {
+    const call = state.call;
+    if (!samples || samples.length === 0 || call.deafened || call.audioOutputSwitch || call.audioOutputBlocked) {
+      return;
+    }
+    const participant = callParticipantPlayback(sender);
+    if (participant.muted || participant.volume === 0) {
+      return;
+    }
+    const ctx = ensurePlaybackAudioContext();
+    if (
+      !ctx ||
+      typeof ctx.createBuffer !== "function" ||
+      typeof ctx.createBufferSource !== "function"
+    ) {
+      return;
+    }
+    try {
+      const audioBuffer = ctx.createBuffer(1, samples.length, sampleRate);
+      if (typeof audioBuffer.copyToChannel === "function") {
+        audioBuffer.copyToChannel(samples, 0);
+      } else {
+        const ch0 = audioBuffer.getChannelData(0);
+        ch0.set(samples);
+      }
+      const source = ctx.createBufferSource();
+      source.buffer = audioBuffer;
+      if (!participant.gainNode) {
+        participant.gainNode = ctx.createGain();
+        participant.gainNode.gain.value = participant.volume;
+        participant.gainNode.connect(call.playbackGain);
+      }
+      source.connect(participant.gainNode);
+      const now = Number(ctx.currentTime || 0);
+      const startAt = Math.max(now + 0.04, participant.nextPlayTime);
+      source.start(startAt);
+      const durationSec = audioBuffer.duration || (samples.length / sampleRate);
+      participant.nextPlayTime = startAt + durationSec;
+    } catch (_err) {
+      // Ignore headless WebAudio device absence
+    }
+  }
+
+  function renderCallParticipantVolume() {
+    const sender = el("call-audio-participant").value;
+    const participant = state.call.participantAudio.get(sender);
+    const volume = el("call-participant-volume");
+    volume.value = String(Math.round((participant?.volume ?? 1) * 100));
+    volume.setAttribute("aria-valuetext", volume.value + "%");
+    const mute = el("btn-mute-call-participant");
+    mute.setAttribute("aria-pressed", String(Boolean(participant?.muted)));
+    mute.className = "btn btn-xs " + choose(participant?.muted, "btn-amber", "btn-secondary");
+  }
+
+  function setCallParticipants(participants) {
+    const call = state.call;
+    call.rosterObservation += 1;
+    call.participants = participants.map(String);
+    if (!cameraContact()) {
+      void stopCallCamera();
+      clearCallCameraView();
+    }
+    for (const [sender, playback] of call.participantAudio) {
+      if (!call.participants.includes(sender)) {
+        clearParticipantPlayback(playback);
+      }
+    }
+    const peers = call.participants.filter((sender) => sender && sender !== state.account?.account_id);
+    const select = el("call-audio-participant");
+    const previous = select.value;
+    select.replaceChildren(...peers.map((sender) => {
+      const option = makeEl("option", "", resolveAuthorLabel(sender));
+      option.value = sender;
+      return option;
+    }));
+    select.value = peers.includes(previous) ? previous : (peers[0] || "");
+    el("call-participant-audio").classList.toggle("hidden", peers.length === 0 || !call.playbackCtx);
+    renderCallParticipantVolume();
+  }
+
+  function changeCallParticipantAudio(toggleMute) {
+    const sender = el("call-audio-participant").value;
+    if (!state.call.joinedRoomId || !sender || !state.call.participants.includes(sender)) {
+      return;
+    }
+    const participant = callParticipantPlayback(sender);
+    if (toggleMute) {
+      participant.muted = !participant.muted;
+    } else {
+      participant.volume = Number(el("call-participant-volume").value) / 100;
+    }
+    if (participant.muted || participant.volume === 0) {
+      clearParticipantPlayback(participant);
+    } else if (participant.gainNode) {
+      participant.gainNode.gain.value = participant.volume;
+    }
+    renderCallParticipantVolume();
+  }
+
+  function updateCallPlaybackGain() {
+    const call = state.call;
+    if (call.playbackGain) {
+      call.playbackGain.gain.value = call.deafened || call.audioOutputSwitch || call.audioOutputBlocked ? 0 : 1;
+    }
+  }
+
+  function blockCallAudioOutput() {
+    state.call.audioOutputBlocked = true;
+    updateCallPlaybackGain();
+    el("call-audio-output").selectedIndex = -1;
+    el("call-audio-device-status").textContent = "Speaker unavailable. Choose an output to resume call audio.";
+  }
+
+  function setCallDeviceOptions(select, devices, kind, selectedId, deviceName) {
+    const fallback = makeEl("option", "", "System default");
+    fallback.value = "";
+    select.replaceChildren(fallback);
+    const ids = new Set(["", "default"]);
+    let number = 1;
+    for (const device of devices) {
+      if (device.kind !== kind || ids.has(device.deviceId)) {
+        continue;
+      }
+      const option = makeEl("option", "", device.label || `${deviceName} ${number}`);
+      option.value = device.deviceId;
+      select.appendChild(option);
+      ids.add(device.deviceId);
+      number += 1;
+    }
+    if (selectedId && !ids.has(selectedId)) {
+      const unavailable = makeEl("option", "", `Selected ${deviceName.toLowerCase()} unavailable`);
+      unavailable.value = selectedId;
+      unavailable.disabled = true;
+      select.appendChild(unavailable);
+    }
+    select.value = selectedId;
+    return ids.has(selectedId);
+  }
+
+  async function refreshCallDevices() {
+    const call = state.call;
+    const details = el("call-devices");
+    if (!state.unlocked || !call.joinedRoomId ||
+        (!details.open && !call.audioInputId && !call.audioOutputId && !call.cameraInputId) ||
+        typeof navigator.mediaDevices?.enumerateDevices !== "function") {
+      return;
+    }
+    const query = {};
+    call.devicesQuery = query;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      if (call.devicesQuery !== query) {
+        return;
+      }
+      const input = el("call-audio-input");
+      if (!setCallDeviceOptions(input, devices, "audioinput", call.audioInputId, "Microphone") && call.micCapture) {
+        stopMicCaptureNodes();
+        renderCallDeck();
+        showToast("Selected microphone unavailable. Audio is off.", "info");
+      }
+      const output = el("call-audio-output");
+      const selected = call.audioOutputSwitch?.deviceId ?? call.audioOutputId;
+      const present = setCallDeviceOptions(output, devices, "audiooutput", selected, "Speaker");
+      if (!call.audioOutputSwitch && !present) {
+        blockCallAudioOutput();
+      }
+      if (call.audioOutputBlocked && !call.audioOutputSwitch) {
+        output.selectedIndex = -1;
+      }
+      const camera = el("call-camera-input");
+      const previouslyAvailable = call.cameraInputAvailable;
+      call.cameraInputAvailable = setCallDeviceOptions(camera, devices, "videoinput", call.cameraInputId, "Camera");
+      if (!call.cameraInputAvailable && call.cameraCapture) {
+        void stopCallCamera();
+        showToast("Selected camera unavailable. Camera sharing stopped.", "info");
+      } else if (call.cameraInputAvailable !== previouslyAvailable) {
+        renderCallCamera();
+      }
+    } catch (_err) {
+      if (call.devicesQuery === query && !call.audioOutputBlocked) {
+        el("call-audio-device-status").textContent = "Could not refresh call devices.";
+      }
+    }
+  }
+
+  async function changeCallAudioInput() {
+    const call = state.call;
+    const selected = el("call-audio-input").value;
+    if (!state.unlocked || !call.joinedRoomId || selected === call.audioInputId) {
+      return;
+    }
+    call.audioInputId = selected;
+    if (call.micCapture) {
+      const restart = call.audioActive && call.pushToTalk === null;
+      stopMicCaptureNodes();
+      if (restart) {
+        await startCallMicrophone();
+      } else {
+        renderCallDeck();
+      }
+    }
+  }
+
+  async function changeCallAudioOutput() {
+    const call = state.call;
+    const output = el("call-audio-output");
+    const status = el("call-audio-device-status");
+    const ctx = call.playbackCtx;
+    const deviceId = output.value;
+    if (!state.unlocked || !call.joinedRoomId || call.audioOutputSwitch ||
+        typeof ctx?.setSinkId !== "function" || (deviceId === call.audioOutputId && !call.audioOutputBlocked)) {
+      return;
+    }
+    const change = { deviceId };
+    call.audioOutputSwitch = change;
+    output.disabled = true;
+    status.textContent = "Switching speaker…";
+    updateCallPlaybackGain();
+    try {
+      await ctx.setSinkId(deviceId);
+      if (call.audioOutputSwitch === change) {
+        call.audioOutputId = deviceId;
+        call.audioOutputBlocked = false;
+        status.textContent = "Speaker selected.";
+      }
+    } catch (_err) {
+      if (call.audioOutputSwitch === change) {
+        status.textContent = call.audioOutputBlocked ? "Speaker unavailable. Choose an output to resume call audio." :
+          "Could not switch speakers. Call audio uses the previous output.";
+      }
+    } finally {
+      if (call.audioOutputSwitch === change) {
+        call.audioOutputSwitch = null;
+        output.disabled = false;
+        output.value = call.audioOutputId;
+        if (call.audioOutputBlocked) {
+          output.selectedIndex = -1;
+        }
+        updateCallPlaybackGain();
+      }
+    }
+  }
+
+  function resolvedCallRoomId() {
+    const custom = el("call-custom-room-input").value.trim();
+    if (custom) {
+      return custom;
+    }
+    const scope = currentScope();
+    if (scope) {
+      return scope.kind + "-" + scope.id;
+    }
+    return "lobby";
+  }
+
+  async function refreshActiveCalls() {
+    const call = state.call;
+    const roomId = call.joinedRoomId;
+    const session = state.mediaSession;
+    const observation = call.rosterObservation;
+    const request = ++call.rosterRequest;
+    const isCurrent = () => state.unlocked && state.mediaSession === session &&
+      call.joinedRoomId === roomId && call.rosterRequest === request &&
+      call.rosterObservation === observation;
+    try {
+      const res = await apiRequest("GET", "/api/v1/calls/active");
+      if (!isCurrent()) {
+        return;
+      }
+      const list = res.calls || res.rooms || [];
+      call.activeRooms = choose(Array.isArray(list), list, []);
+      if (roomId) {
+        const room = call.activeRooms.find((entry) => entry?.room_id === roomId);
+        if (Array.isArray(room?.participants)) {
+          setCallParticipants(room.participants);
+        }
+      }
+      renderCallDeck();
+    } catch (err) {
+      if (isCurrent()) {
+        showToast("Could not query active calls: " + err.message, "error");
+      }
+    }
+  }
+
+  async function joinCallRoom() {
+    const roomId = resolvedCallRoomId();
+    try {
+      ensurePlaybackAudioContext();
+      const res = await apiRequest("POST", "/api/v1/calls/join", { room_id: roomId });
+      state.call.joinedRoomId = roomId;
+      if (Array.isArray(res.participants)) {
+        setCallParticipants(res.participants);
+      } else if (state.account && state.account.account_id) {
+        setCallParticipants([state.account.account_id]);
+      }
+      await refreshActiveCalls();
+      renderCallDeck();
+      showToast("Joined encrypted call room: " + roomId, "success");
+    } catch (err) {
+      showToast("Failed joining call room: " + err.message, "error");
+    }
+  }
+
+  function stopMicCaptureNodes() {
+    const call = state.call;
+    call.micCapture = null;
+    call.pushToTalk = null;
+    call.audioActive = false;
+    if (call.audioTimer) {
+      window.clearInterval(call.audioTimer);
+      call.audioTimer = null;
+    }
+    const stream = call.mediaStream;
+    call.mediaStream = null;
+    stream?.getTracks().forEach((track) => track.stop());
+    const meter = el("call-audio-meter");
+    if (meter) {
+      meter.style.width = "0%";
+    }
+    if (call.micProcessor) {
+      try {
+        call.micProcessor.onaudioprocess = null;
+        call.micProcessor.disconnect();
+      } catch (_err) {
+        // Ignore disconnect error
+      }
+      call.micProcessor = null;
+    }
+    if (call.micSource) {
+      try {
+        call.micSource.disconnect();
+      } catch (_err) {
+        // Ignore disconnect error
+      }
+      call.micSource = null;
+    }
+    if (call.micZeroGain) {
+      try {
+        call.micZeroGain.disconnect();
+      } catch (_err) {
+        // Ignore disconnect error
+      }
+      call.micZeroGain = null;
+    }
+    if (call.audioCtx) {
+      try {
+        void call.audioCtx.close().catch(() => {});
+      } catch (_err) {
+        // Ignore close error
+      }
+      call.audioCtx = null;
+    }
+  }
+
+  function stopAllCallMedia() {
+    stopMicCaptureNodes();
+    stopScreenCapture();
+    stopCallCamera(false);
+    clearCallCameraView();
+    state.call.lastCameraSequence = 0;
+    clearScreenView();
+    state.call.screenSequences.clear();
+    if (state.call.playbackCtx) {
+      try {
+        void state.call.playbackCtx.close().catch(() => {});
+      } catch (_err) {
+        // Ignore close error
+      }
+      state.call.playbackCtx = null;
+    }
+    state.call.playbackGain = null;
+    setCallParticipants([]);
+    state.call.participantAudio.clear();
+    el("call-participant-audio").open = false;
+    state.call.deafened = false;
+    state.call.joinedRoomId = null;
+    state.call.audioInputId = "";
+    state.call.audioOutputId = "";
+    state.call.devicesQuery = null;
+    state.call.audioOutputSwitch = null;
+    state.call.audioOutputBlocked = false;
+    state.call.cameraInputId = "";
+    state.call.cameraInputAvailable = true;
+    el("call-devices").open = false;
+    setCallDeviceOptions(el("call-audio-input"), [], "audioinput", "", "Microphone");
+    setCallDeviceOptions(el("call-audio-output"), [], "audiooutput", "", "Speaker");
+    setCallDeviceOptions(el("call-camera-input"), [], "videoinput", "", "Camera");
+    el("call-audio-device-status").textContent = "";
+  }
+
+  async function leaveCallRoom() {
+    const roomId = state.call.joinedRoomId;
+    const screenStopped = stopSharingScreen();
+    const cameraStopped = stopCallCamera();
+    stopAllCallMedia();
+    renderCallDeck();
+    if (roomId) {
+      try {
+        await Promise.all([screenStopped, cameraStopped]);
+        await apiRequest("POST", "/api/v1/calls/leave", { room_id: roomId });
+      } catch (_err) {
+        // Best-effort leave notification
+      }
+    }
+    renderCallDeck();
+    showToast("Left encrypted call room.", "info");
+  }
+
+  function buildSyntheticWbgPcmTone(phaseSeed) {
+    const sampleRate = 8000;
+    const count = 1360; // 170 ms at 8000 Hz
+    const samples = new Float32Array(count);
+    for (let i = 0; i < count; i += 1) {
+      const angle = ((phaseSeed + i) * 2 * Math.PI * 440) / sampleRate;
+      samples[i] = Math.sin(angle) * 0.28;
+    }
+    return encodeWbgPcmPacket(samples, sampleRate, WBG_CODEC_MULAW);
+  }
+
+  async function transmitAudioPacket(encodedPacket) {
+    if (!state.unlocked || !state.call.joinedRoomId || !state.call.audioActive) {
+      return;
+    }
+    el("call-audio-meter").style.width = encodedPacket.levelPct + "%";
+    try {
+      await apiRequest("POST", "/api/v1/calls/frame", {
+        room_id: state.call.joinedRoomId,
+        kind: "audio",
+        data_b64: bytesToBase64(encodedPacket.bytes),
+      });
+      state.call.txAudioFrames += 1;
+      renderCallTelemetry();
+    } catch (_err) {
+      // Ignore transient frame drop
+    }
+  }
+
+  async function toggleCallAudio() {
+    const call = state.call;
+    if (!state.unlocked || !call.joinedRoomId) {
+      return;
+    }
+    if (call.audioActive || call.micCapture) {
+      stopMicCaptureNodes();
+      renderCallDeck();
+      return;
+    }
+
+    if (typeof navigator.mediaDevices?.getUserMedia !== "function") {
+      call.audioActive = true;
+      let tick = 0;
+      call.audioTimer = window.setInterval(() => {
+        tick += 1360;
+        transmitAudioPacket(buildSyntheticWbgPcmTone(tick));
+      }, 170);
+      renderCallDeck();
+      return;
+    }
+    await startCallMicrophone();
+  }
+
+  async function startPushToTalk(trigger) {
+    const call = state.call;
+    if (!state.unlocked || !call.joinedRoomId || !call.deckOpen || document.hidden ||
+        !el("modal-backdrop").classList.contains("hidden") || call.audioActive || call.micCapture ||
+        typeof navigator.mediaDevices?.getUserMedia !== "function") {
+      return;
+    }
+    call.pushToTalk = trigger;
+    await startCallMicrophone();
+  }
+
+  function stopPushToTalk() {
+    if (state.call.pushToTalk !== null) {
+      stopMicCaptureNodes();
+      renderCallDeck();
+    }
+  }
+
+  async function startCallMicrophone() {
+    const call = state.call;
+    const capture = {};
+    call.micCapture = capture;
+    renderCallDeck();
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+          ...(call.audioInputId ? { deviceId: { exact: call.audioInputId } } : {}),
+        },
+      });
+      // Browser permission can resolve even after the user has canceled or left.
+      if (call.micCapture !== capture) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      call.mediaStream = stream;
+      const tracks = stream.getAudioTracks();
+      if (!tracks.some((track) => track.readyState === "live")) {
+        throw new Error("Microphone stream has no live audio");
+      }
+      for (const track of tracks) {
+        track.addEventListener("ended", () => {
+          if (call.micCapture === capture) {
+            stopMicCaptureNodes();
+            renderCallDeck();
+          }
+        }, { once: true });
+      }
+
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      let ctx;
+      try {
+        ctx = new AudioCtx({ sampleRate: CALL_TARGET_SAMPLE_RATE });
+      } catch (_rateErr) {
+        ctx = new AudioCtx();
+      }
+      call.audioCtx = ctx;
+      if (ctx.state === "suspended") {
+        await ctx.resume();
+      }
+      if (call.micCapture !== capture) {
+        return;
+      }
+
+      const src = ctx.createMediaStreamSource(stream);
+      const processor = ctx.createScriptProcessor(CALL_PACKET_SAMPLES, 1, 1);
+      const zeroGain = ctx.createGain();
+      call.micSource = src;
+      call.micProcessor = processor;
+      call.micZeroGain = zeroGain;
+      zeroGain.gain.value = 0;
+
+      let sampleQueue = [];
+      let inFlightCount = 0;
+      processor.onaudioprocess = (ev) => {
+        if (call.micCapture !== capture || !call.audioActive) {
+          return;
+        }
+        const inputData = ev.inputBuffer.getChannelData(0);
+        const resampled = resampleFloat32Mono(
+          inputData,
+          ctx.sampleRate || CALL_TARGET_SAMPLE_RATE,
+          CALL_TARGET_SAMPLE_RATE
+        );
+        for (let i = 0; i < resampled.length; i += 1) {
+          sampleQueue.push(resampled[i]);
+        }
+        while (sampleQueue.length >= CALL_PACKET_SAMPLES) {
+          const chunk = Float32Array.from(sampleQueue.slice(0, CALL_PACKET_SAMPLES));
+          sampleQueue = sampleQueue.slice(CALL_PACKET_SAMPLES);
+          if (inFlightCount < 2) {
+            inFlightCount += 1;
+            const pkt = encodeWbgPcmPacket(chunk, CALL_TARGET_SAMPLE_RATE, WBG_CODEC_MULAW);
+            transmitAudioPacket(pkt).finally(() => {
+              inFlightCount = Math.max(0, inFlightCount - 1);
+            });
+          }
+        }
+      };
+
+      src.connect(processor);
+      processor.connect(zeroGain);
+      zeroGain.connect(ctx.destination);
+      call.audioActive = true;
+      void refreshCallDevices();
+    } catch (_err) {
+      if (call.micCapture !== capture) {
+        return;
+      }
+      stopMicCaptureNodes();
+      showToast("Microphone unavailable. Audio is off.", "info");
+    }
+
+    renderCallDeck();
+  }
+
+  function toggleCallDeafen() {
+    if (!state.call.joinedRoomId) {
+      return;
+    }
+    state.call.deafened = !state.call.deafened;
+    updateCallPlaybackGain();
+    if (state.call.deafened) {
+      for (const participant of state.call.participantAudio.values()) {
+        clearParticipantPlayback(participant);
+      }
+      showToast("Speaker output deafened for this call.", "info");
+    } else {
+      ensurePlaybackAudioContext();
+      showToast("Speaker output restored.", "info");
+    }
+    renderCallDeck();
+  }
+
+  function drawTestCardToCanvas(canvas, labelText, counter) {
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      return;
+    }
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.fillStyle = "#09101c";
+    ctx.fillRect(0, 0, w, h);
+
+    const palette = ["#10b981", "#3b82f6", "#6366f1", "#f59e0b"];
+    for (let i = 0; i < palette.length; i += 1) {
+      ctx.fillStyle = palette[i];
+      const barX = ((counter * 28 + i * 150) % w);
+      ctx.fillRect(barX, 24 + i * 26, 110, 14);
+    }
+
+    ctx.strokeStyle = "#10b981";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(14, 14, w - 28, h - 28);
+
+    ctx.fillStyle = "#e2e8f0";
+    ctx.font = "bold 16px monospace";
+    ctx.fillText("WBG0 ENCRYPTED SCREEN FRAME", 28, h - 68);
+    ctx.fillStyle = "#6ee7b7";
+    ctx.font = "13px monospace";
+    ctx.fillText(labelText, 28, h - 42);
+    ctx.fillStyle = "#94a3b8";
+    ctx.fillText("Timestamp: " + new Date().toISOString(), 28, h - 22);
+  }
+
+  function releaseScreenDecode(view) {
+    if (view?.releaseDecode) {
+      const release = view.releaseDecode;
+      view.releaseDecode = null;
+      release();
+    }
+  }
+
+  function clearRemoteScreenView() {
+    if (state.call.screenView?.sender) {
+      clearScreenView();
+    }
+  }
+
+  function stopScreenSharingOnDisconnect() {
+    if (state.call.screenCapture) {
+      void stopSharingScreen();
+      showToast("Screen sharing ended when the connection was lost.", "info");
+    }
+    clearRemoteScreenView();
+    renderScreenSharingControl();
+  }
+
+  function clearScreenView() {
+    window.clearTimeout(state.call.screenIdleTimer);
+    state.call.screenIdleTimer = null;
+    releaseScreenDecode(state.call.screenView);
+    state.call.screenView = null;
+    const canvas = el("screen-share-canvas");
+    canvas.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
+    canvas.classList.add("hidden");
+    el("screen-canvas-overlay").classList.remove("hidden");
+    if (state.call.screenLightbox) {
+      closeModals();
+    }
+  }
+
+  function showScreenView(sender, expires) {
+    window.clearTimeout(state.call.screenIdleTimer);
+    releaseScreenDecode(state.call.screenView);
+    const view = { sender, releaseDecode: null };
+    state.call.screenView = view;
+    el("screen-share-canvas").classList.remove("hidden");
+    el("screen-canvas-overlay").classList.add("hidden");
+    if (expires) {
+      state.call.screenIdleTimer = window.setTimeout(clearScreenView, SCREEN_IDLE_MS);
+    }
+    return view;
+  }
+
+  function screenPictureRect(canvas, width, height) {
+    if (!width || !height) {
+      return null;
+    }
+    const scale = Math.min(canvas.width / width, canvas.height / height);
+    const w = Math.max(1, Math.round(width * scale));
+    const h = Math.max(1, Math.round(height * scale));
+    return [Math.floor((canvas.width - w) / 2), Math.floor((canvas.height - h) / 2), w, h];
+  }
+
+  function drawScreenPicture(canvas, ctx, image, rect) {
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(image, ...rect);
+  }
+
+  function renderScreenSharingControl() {
+    const control = el("screen-sharing-control");
+    const active = state.call.screenActive;
+    const capture = state.call.screenCapture;
+    const pending = Boolean(capture) && !active;
+    const camera = state.call.cameraCapture;
+    const toggle = el("btn-call-screen-toggle");
+    toggle.disabled = !state.call.joinedRoomId || Boolean(state.call.screenStop) ||
+      (!state.streamConnected && !capture);
+    toggle.textContent = active ? "Stop Screen" : pending ? "Cancel screen request" : "Share Screen";
+    el("screen-sharing-actions").classList.toggle("hidden", !active && !pending);
+    el("camera-sharing-actions").classList.toggle("hidden", !camera);
+    control.classList.toggle("hidden", !active && !pending && !camera);
+    const status = el("screen-sharing-status");
+    let label = pending ? "Choosing a screen" : "";
+    if (active) {
+      label = "Sharing " + capture.surface + " · Screen audio off";
+      if (capture.picture) {
+        label += " · " + capture.picture[2] + " × " + capture.picture[3] +
+          " · Up to " + Math.ceil(1000 / SCREEN_FRAME_MS) + " fps";
+      }
+    }
+    if (status.textContent !== label) {
+      status.textContent = label;
+    }
+    if (!active && !pending && !camera) {
+      return;
+    }
+    el("btn-stop-screen-sharing").textContent = active ? "Stop screen sharing" : "Cancel screen request";
+    el("camera-sharing-status").textContent = camera?.live ? "Camera is on" : "Waiting for camera permission";
+    el("btn-stop-camera-sharing").textContent = camera?.live ? "Stop camera" : "Cancel camera request";
+    // Keep the stop button inside any active modal for assistive technology.
+    const backdrop = el("modal-backdrop");
+    const parent = backdrop.classList.contains("hidden") ? el("screen-sharing-dock") : backdrop;
+    if (control.parentNode !== parent) {
+      parent.appendChild(control);
+    }
+  }
+
+  function stopScreenCapture() {
+    const call = state.call;
+    call.screenCapture = null;
+    call.screenActive = false;
+    window.clearInterval(call.screenTimer);
+    call.screenTimer = null;
+    const stream = call.screenStream;
+    call.screenStream = null;
+    stream?.getTracks().forEach((track) => track.stop());
+    renderScreenSharingControl();
+  }
+
+  function stopSharingScreen() {
+    const call = state.call;
+    const roomId = call.joinedRoomId;
+    const wasSharing = call.screenActive;
+    stopScreenCapture();
+    if (call.screenView && !call.screenView.sender) {
+      clearScreenView();
+    }
+    if (!wasSharing || !roomId) {
+      renderCallDeck();
+      return call.screenStop;
+    }
+    const session = state.mediaSession;
+    const showIncompleteStop = () => {
+      if (state.unlocked && state.mediaSession === session) {
+        showToast("Screen capture stopped. Some viewers may briefly see the last picture.", "info");
+      }
+    };
+    // The authenticated empty screen frame ends sharing. Queue it after the last picture.
+    call.screenStop = Promise.resolve(call.screenSend)
+      .then(async () => {
+        if (!state.unlocked || state.mediaSession !== session) {
+          return;
+        }
+        const { screen_stop: notice } = await apiRequest("POST", "/api/v1/calls/frame", {
+          room_id: roomId,
+          kind: "screen",
+          data_b64: "",
+        });
+        if (notice && notice.submitted_routes < notice.recipient_count) {
+          showIncompleteStop();
+        }
+      })
+      .catch(showIncompleteStop)
+      .finally(() => {
+        call.screenStop = null;
+        renderScreenSharingControl();
+      });
+    renderCallDeck();
+    return call.screenStop;
+  }
+
+  async function sendTestScreenFrame() {
+    if (!state.call.joinedRoomId) {
+      return;
+    }
+    const canvas = el("screen-share-canvas");
+    const nextIdx = state.call.txScreenFrames + 1;
+    drawTestCardToCanvas(
+      canvas,
+      "Room: " + state.call.joinedRoomId + " · TX Frame #" + nextIdx,
+      nextIdx
+    );
+    showScreenView(null, !state.call.screenActive);
+
+    const dataUrl = canvas.toDataURL("image/png");
+    const commaPos = dataUrl.indexOf(",");
+    let dataB64 = "";
+    if (commaPos >= 0) {
+      dataB64 = dataUrl.slice(commaPos + 1);
+    }
+    try {
+      await apiRequest("POST", "/api/v1/calls/frame", {
+        room_id: state.call.joinedRoomId,
+        kind: "screen",
+        data_b64: dataB64,
+      });
+      state.call.txScreenFrames += 1;
+      renderCallTelemetry();
+    } catch (err) {
+      showToast("Screen frame send failed: " + err.message, "error");
+    }
+  }
+
+  async function toggleScreenShare() {
+    const call = state.call;
+    const roomId = call.joinedRoomId;
+    if (!roomId || call.screenStop) {
+      return;
+    }
+    if (call.screenActive || call.screenCapture) {
+      await stopSharingScreen();
+      return;
+    }
+    if (!state.streamConnected) {
+      return;
+    }
+    if (typeof navigator.mediaDevices?.getDisplayMedia !== "function") {
+      showToast("Screen capture is unavailable in this browser.", "error");
+      return;
+    }
+    const capture = {};
+    call.screenCapture = capture;
+    renderScreenSharingControl();
+    renderCallDeck();
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      if (call.screenCapture !== capture) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      call.screenStream = stream;
+      const track = stream.getVideoTracks()[0];
+      capture.surface = SCREEN_SURFACE_LABELS.get(track.getSettings?.().displaySurface) || "your selected screen";
+      track.addEventListener("ended", () => {
+        if (call.screenCapture === capture) {
+          void stopSharingScreen();
+        }
+      }, { once: true });
+      const video = document.createElement("video");
+      video.muted = true;
+      video.srcObject = stream;
+      await video.play();
+      if (call.screenCapture !== capture) {
+        return;
+      }
+      const canvas = el("screen-share-canvas");
+      const ctx = canvas.getContext("2d");
+      capture.picture = screenPictureRect(canvas, video.videoWidth, video.videoHeight);
+      call.screenActive = true;
+      renderScreenSharingControl();
+      clearScreenView();
+      showScreenView(null, false);
+      call.screenTimer = window.setInterval(() => {
+        if (call.screenCapture !== capture || call.screenSend || !ctx) {
+          return;
+        }
+        const rect = screenPictureRect(canvas, video.videoWidth, video.videoHeight);
+        if (!rect) {
+          return;
+        }
+        if (capture.picture?.[2] !== rect[2] || capture.picture?.[3] !== rect[3]) {
+          capture.picture = rect;
+          renderScreenSharingControl();
+        }
+        drawScreenPicture(canvas, ctx, video, rect);
+        const url = canvas.toDataURL("image/jpeg", 0.68);
+        call.screenSend = apiRequest("POST", "/api/v1/calls/frame", {
+          room_id: roomId,
+          kind: "screen",
+          data_b64: url.slice(url.indexOf(",") + 1),
+        }).then(() => {
+          call.txScreenFrames += 1;
+          renderCallTelemetry();
+        }).catch(() => {
+          // The next interval retries with a fresh picture.
+        }).finally(() => { call.screenSend = null; });
+      }, SCREEN_FRAME_MS);
+      renderCallDeck();
+    } catch (_err) {
+      if (call.screenCapture === capture) {
+        stopScreenCapture();
+        renderCallDeck();
+        showToast("Screen capture could not start.", "error");
+      }
+    }
+  }
+
+  function cameraContact() {
+    const { joinedRoomId, participants } = state.call;
+    if (!joinedRoomId?.startsWith("dm-")) {
+      return null;
+    }
+    const peer = joinedRoomId.slice(3);
+    return participants.includes(peer) && state.contacts.find((contact) =>
+      contact.contact_id === peer && contact.verified) || null;
+  }
+
+  function renderCallCamera() {
+    const { cameraCapture, cameraStop, cameraView, cameraInputAvailable } = state.call;
+    const local = Boolean(cameraCapture?.live);
+    const button = el("btn-call-camera-toggle");
+    const canCapture = typeof navigator.mediaDevices?.getUserMedia === "function";
+    const verifiedCall = Boolean(cameraContact());
+    el("call-camera-device").classList.toggle("hidden", !canCapture || !verifiedCall);
+    button.disabled = Boolean(cameraStop || (!cameraCapture &&
+      (!state.unlocked || document.hidden || !canCapture || !state.streamConnected || !verifiedCall ||
+        !cameraInputAvailable)));
+    button.title = !canCapture ? "Camera capture is unavailable in this browser." :
+      !cameraInputAvailable ? "Select an available camera in Call devices." :
+      "Camera requires both people to join a verified DM call.";
+    button.textContent = cameraCapture ? (local ? "Stop camera" : "Cancel camera request") : "Start camera";
+    button.setAttribute("aria-pressed", String(local));
+    el("call-local-camera-tile").classList.toggle("hidden", !local);
+    el("call-remote-camera-tile").classList.toggle("hidden", !cameraView);
+    el("call-camera-panel").classList.toggle("hidden", !local && !cameraView);
+    renderScreenSharingControl();
+  }
+
+  function clearCallCameraView() {
+    const view = state.call.cameraView;
+    if (view) {
+      state.call.cameraView = null;
+      window.clearTimeout(view.timer);
+      el("call-remote-camera").removeAttribute("src");
+      URL.revokeObjectURL(view.url);
+      renderCallCamera();
+    }
+  }
+
+  function stopCallCamera(notify = true) {
+    const call = state.call;
+    const capture = call.cameraCapture;
+    if (!capture) {
+      return call.cameraStop;
+    }
+    call.cameraCapture = null;
+    window.clearInterval(capture.timer);
+    el("call-local-camera").srcObject = null;
+    capture.stream?.getTracks().forEach((track) => track.stop());
+    if (notify && capture.live) {
+      const session = state.mediaSession;
+      const incomplete = () => {
+        if (state.unlocked && state.mediaSession === session) {
+          showToast("Camera stopped. Your contact may briefly see the last picture.", "info");
+        }
+      };
+      call.cameraStop = Promise.resolve(capture.send).then(async () => {
+        if (!state.unlocked || state.mediaSession !== session) {
+          return;
+        }
+        const { camera_stop: receipt } = await apiRequest("POST", "/api/v1/calls/frame", {
+          room_id: capture.roomId, kind: "camera", data_b64: "",
+        });
+        if (receipt && receipt.submitted_routes < receipt.recipient_count) {
+          incomplete();
+        }
+      }).catch(incomplete).finally(() => {
+        call.cameraStop = null;
+        renderCallCamera();
+      });
+    }
+    renderCallCamera();
+    return call.cameraStop;
+  }
+
+  function changeCallCameraInput() {
+    const call = state.call;
+    const selected = el("call-camera-input").value;
+    if (!state.unlocked || !cameraContact() || selected === call.cameraInputId) {
+      return;
+    }
+    call.cameraInputId = selected;
+    call.cameraInputAvailable = true;
+    if (call.cameraCapture) {
+      showToast("Camera stopped. Choose Start camera to share the selected camera.", "info");
+      return stopCallCamera();
+    }
+    renderCallCamera();
+  }
+
+  async function toggleCallCamera() {
+    const call = state.call;
+    if (call.cameraCapture) {
+      return stopCallCamera();
+    }
+    if (!state.unlocked || document.hidden || call.cameraStop || !call.cameraInputAvailable ||
+        !state.streamConnected || !cameraContact() ||
+        typeof navigator.mediaDevices?.getUserMedia !== "function") {
+      return;
+    }
+    const capture = { roomId: call.joinedRoomId, live: false };
+    const video = el("call-local-camera");
+    call.cameraCapture = capture;
+    renderCallCamera();
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: {
+          width: { ideal: 320 },
+          height: { ideal: 240 },
+          frameRate: { max: 6 },
+          ...(call.cameraInputId ? { deviceId: { exact: call.cameraInputId } } : {}),
+        },
+      });
+      if (call.cameraCapture !== capture) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      capture.stream = stream;
+      const track = stream.getVideoTracks()[0];
+      track.addEventListener("ended", () => {
+        if (call.cameraCapture === capture) {
+          void stopCallCamera();
+        }
+      }, { once: true });
+      video.srcObject = stream;
+      await video.play();
+      if (call.cameraCapture !== capture) {
+        return;
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = 320;
+      canvas.height = 240;
+      const context = canvas.getContext("2d");
+      if (!context) {
+        throw new Error("Camera encoding unavailable");
+      }
+      capture.live = true;
+      renderCallCamera();
+      void refreshCallDevices();
+      capture.timer = window.setInterval(() => {
+        if (call.cameraCapture !== capture || capture.send || !video.videoWidth || !video.videoHeight) {
+          return;
+        }
+        const scale = Math.min(canvas.width / video.videoWidth, canvas.height / video.videoHeight);
+        const width = video.videoWidth * scale;
+        const height = video.videoHeight * scale;
+        context.clearRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(video, (canvas.width - width) / 2, (canvas.height - height) / 2, width, height);
+        const jpeg = canvas.toDataURL("image/jpeg", 0.62);
+        const data = jpeg.slice(jpeg.indexOf(",") + 1);
+        if (!jpeg.startsWith("data:image/jpeg;base64,") || !data || data.length > CAMERA_BASE64_LIMIT) {
+          return;
+        }
+        capture.send = apiRequest("POST", "/api/v1/calls/frame", {
+          room_id: capture.roomId, kind: "camera", data_b64: data,
+        }).catch((error) => {
+          if (call.cameraCapture === capture && (error.status === 400 || error.status === 403)) {
+            stopCallCamera(false);
+            showToast("Camera sharing needs an updated build and both people in the verified DM call.", "info");
+          }
+        }).finally(() => { capture.send = null; });
+      }, CAMERA_FRAME_MS);
+    } catch (_err) {
+      if (call.cameraCapture === capture) {
+        stopCallCamera(false);
+        showToast("Camera could not start. Check camera access for this browser.", "error");
+      }
+    }
+  }
+
+  function showCallCamera(data, rawB64) {
+    const call = state.call;
+    const contact = cameraContact();
+    const seq = Number(data.seq);
+    if (!contact || data.sender_id !== contact.contact_id || !Number.isSafeInteger(seq) ||
+        seq <= call.lastCameraSequence) {
+      return;
+    }
+    call.lastCameraSequence = seq;
+    if (!rawB64) {
+      clearCallCameraView();
+      return;
+    }
+    if (document.hidden || !state.streamConnected || rawB64.length > CAMERA_BASE64_LIMIT) {
+      return;
+    }
+    const bytes = base64ToBytes(rawB64);
+    if (bytes[0] !== 0xff || bytes[1] !== 0xd8) {
+      return;
+    }
+    const old = call.cameraView;
+    const view = { url: URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" })) };
+    view.timer = window.setTimeout(() => {
+      if (call.cameraView === view) {
+        clearCallCameraView();
+      }
+    }, SCREEN_IDLE_MS);
+    call.cameraView = view;
+    el("call-remote-camera").src = view.url;
+    el("call-remote-camera-label").textContent = contact.alias + "’s camera";
+    if (old) {
+      window.clearTimeout(old.timer);
+      URL.revokeObjectURL(old.url);
+    }
+    renderCallCamera();
+  }
+
+  function handleIncomingCallFrame(data) {
+    if (!state.call.joinedRoomId || data.room_id !== state.call.joinedRoomId) {
+      return;
+    }
+    const kind = String(data.kind || "audio");
+    const rawB64 = String(data.data_b64 || "");
+    if (kind === "screen") {
+      const sender = String(data.sender_id || "");
+      if (!sender || sender === state.account?.account_id) {
+        return;
+      }
+      const seq = Number(data.seq);
+      const last = state.call.screenSequences.get(sender) || 0;
+      if (!Number.isSafeInteger(seq) || seq <= last) {
+        return;
+      }
+      state.call.screenSequences.set(sender, seq);
+      if (!rawB64) {
+        if (state.call.screenView?.sender === sender) {
+          clearScreenView();
+        }
+        return;
+      }
+      if (document.hidden || state.call.screenActive) {
+        return;
+      }
+      const bytes = base64ToBytes(rawB64);
+      if (state.call.screenView && state.call.screenView.sender !== sender) {
+        clearScreenView();
+      }
+      state.call.rxScreenFrames += 1;
+      state.call.deckOpen = true;
+      renderCallDeck();
+      const canvas = el("screen-share-canvas");
+      const view = showScreenView(sender, true);
+
+      const isPng = bytes.length > 4 && bytes[0] === 0x89 && bytes[1] === 0x50;
+      const isJpeg = bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8;
+      if (isPng || isJpeg) {
+        const mime = choose(isPng, "image/png", "image/jpeg");
+        const blob = new Blob([bytes], { type: mime });
+        const tempUrl = URL.createObjectURL(blob);
+        const img = new Image();
+        view.releaseDecode = () => {
+          img.onload = null;
+          img.onerror = null;
+          img.removeAttribute("src");
+          URL.revokeObjectURL(tempUrl);
+        };
+        img.onload = () => {
+          const ctx = canvas.getContext("2d");
+          const rect = screenPictureRect(canvas, img.naturalWidth, img.naturalHeight);
+          if (ctx && rect && state.call.screenView === view && !document.hidden) {
+            drawScreenPicture(canvas, ctx, img, rect);
+          }
+          releaseScreenDecode(view);
+        };
+        img.onerror = () => {
+          if (state.call.screenView === view) {
+            clearScreenView();
+          }
+        };
+        img.src = tempUrl;
+      } else {
+        drawTestCardToCanvas(
+          canvas,
+          "RX Decrypted Screen Frame (" + bytes.length + " B) from " + shortId(data.sender_id || "peer"),
+          state.call.rxScreenFrames
+        );
+      }
+    } else if (kind === "camera") {
+      showCallCamera(data, rawB64);
+    } else if (kind === "audio" && rawB64) {
+      const sender = String(data.sender_id || "");
+      if (!sender) {
+        return;
+      }
+      state.call.rxAudioFrames += 1;
+      const decoded = decodeWbgPcmPacket(base64ToBytes(rawB64));
+      el("call-audio-meter").style.width = decoded.levelPct + "%";
+      if (!state.call.participants.includes(sender)) {
+        setCallParticipants([...state.call.participants, sender]);
+        renderCallDeck();
+      }
+      scheduleGaplessPcmPlayback(sender, decoded.samples, decoded.sampleRate);
+      renderCallTelemetry();
+    }
+  }
+
+  /* Rendering Functions */
+  function renderTopRibbon() {
+    renderComposeConnection();
+    const vaultDot = el("vault-status-dot");
+    const vaultLabel = el("vault-status-label");
+    const lockBtn = el("btn-quick-lock");
+    if (state.unlocked) {
+      vaultDot.className = "status-dot dot-emerald";
+      vaultLabel.textContent = "SQLCipher Unlocked";
+      lockBtn.classList.remove("hidden");
+    } else {
+      vaultDot.className = "status-dot dot-amber";
+      vaultLabel.textContent = "Vault Locked";
+      lockBtn.classList.add("hidden");
+    }
+
+    const activeDomain = computeActiveDomainLabel();
+    if (state.relayAddr) {
+      const firstPeer = state.relayAddr;
+      const domainPrefix = choose(
+        state.homeDomain && firstPeer.indexOf(state.homeDomain) !== 0,
+        state.homeDomain + " · " + firstPeer,
+        firstPeer
+      );
+      el("mesh-status-label").textContent =
+        "Blind Relay · " +
+        domainPrefix +
+        " (" +
+        state.peerCount +
+        choose(state.peerCount === 1, " hop)", " hops)");
+    } else if (state.homeDomain) {
+      el("mesh-status-label").textContent =
+        "SealedEnvelope Onion · " +
+        state.homeDomain +
+        " · " +
+        state.peerCount +
+        " Peers · " +
+        state.listenAddr;
+    } else {
+      el("mesh-status-label").textContent =
+        "SealedEnvelope Onion · " + state.peerCount + " Peers · " + state.listenAddr;
+    }
+    el("mesh-modal-domain").textContent = activeDomain;
+    el("mesh-modal-listen").textContent = state.listenAddr;
+    el("mesh-modal-peer-count").textContent = String(state.peerCount);
+    renderNotifyToggleButton();
+
+    const streamDot = el("stream-status-dot");
+    const streamLabel = el("stream-status-label");
+    if (state.streamConnected) {
+      streamDot.className = "status-dot dot-emerald";
+      streamLabel.textContent = "NDJSON Live";
+    } else if (state.unlocked) {
+      streamDot.className = "status-dot dot-amber";
+      streamLabel.textContent = "Reconnecting";
+    } else {
+      streamDot.className = "status-dot dot-muted";
+      streamLabel.textContent = "Events Idle";
+    }
+  }
+
+  function renderLocalAccountFooter() {
+    const avatar = el("local-account-avatar");
+    const alias = el("local-account-alias");
+    const addrBtn = el("local-account-address");
+    const idBtn = el("local-account-id");
+    if (state.unlocked && state.account) {
+      const handle = state.account.alias || "WBG0 Endpoint";
+      const handleAddr = computeLocalHandleAddress();
+      avatar.textContent = handle.slice(0, 2).toUpperCase();
+      alias.textContent = handle;
+      if (handleAddr) {
+        addrBtn.classList.remove("hidden");
+        addrBtn.textContent = handleAddr;
+        addrBtn.title = "Click to copy handle address: " + handleAddr;
+      } else {
+        addrBtn.classList.add("hidden");
+        addrBtn.textContent = "";
+      }
+      idBtn.textContent = shortId(state.account.account_id);
+      idBtn.title = "Copy account ID";
+    } else {
+      avatar.textContent = "W";
+      alias.textContent = "Locked Endpoint";
+      addrBtn.classList.add("hidden");
+      addrBtn.textContent = "";
+      idBtn.textContent = "Unlock vault to load keys";
+      idBtn.title = "";
+    }
+  }
+
+  function renderVaultStageVisibility() {
+    const gate = el("vault-gate-panel");
+    const conv = el("conversation-panel");
+    document.body.classList.toggle("vault-locked", !state.unlocked);
+    renderBrowserSessionControls();
+    if (state.unlocked) {
+      gate.classList.add("hidden");
+      conv.classList.remove("hidden");
+    } else {
+      gate.classList.remove("hidden");
+      conv.classList.add("hidden");
+      renderVaultDiscovery();
+    }
+  }
+
+  function renderVaultDiscovery() {
+    const feedback = {
+      checking: "Checking for a vault…",
+      found: "Vault files found. Enter your passphrase to verify and unlock them.",
+      missing: "No vault found here. If you already have an account, find your original vault below.",
+      invalid: "Invalid or incomplete vault. Select a folder with the original vault.db and matching vault.salt.",
+      selection_required: "Multiple vaults found. Use the steps below to choose the vault for your account.",
+      remembered_unavailable: "Your remembered vault is unavailable. Reconnect its drive or locate the original vault files, then restart.",
+    };
+    const status = el("gate-vault-discovery");
+    const canUnlock = state.vaultStatus === "found";
+    const hasProblem = Boolean(state.vaultUnlockError) ||
+      ["missing", "invalid", "selection_required", "remembered_unavailable"].includes(state.vaultStatus);
+    status.textContent = state.vaultUnlockError || feedback[state.vaultStatus] || feedback.checking;
+    status.classList.toggle("found", canUnlock && !state.vaultUnlockError);
+    status.classList.toggle("problem", hasProblem);
+    el("gate-vault-help").classList.toggle("hidden", !hasProblem);
+    const canRecheck = ["checking", "missing", "invalid"].includes(state.vaultStatus) ||
+      (canUnlock && Boolean(state.vaultUnlockError));
+    el("gate-recheck-vault").classList.toggle("hidden", !canRecheck);
+    el("gate-unlock-passphrase").disabled = !canUnlock;
+    el("gate-unlock-button").disabled = !canUnlock;
+    el("gate-create-button").disabled = state.vaultStatus !== "missing";
+  }
+
+  function renderSpaceRail() {
+    const dmBtn = el("rail-dm-home");
+    if (state.navMode === "dm") {
+      dmBtn.classList.add("rail-item-active");
+    } else {
+      dmBtn.classList.remove("rail-item-active");
+    }
+    const dmChildren = Array.from(dmBtn.children || []);
+    for (const b of dmChildren) {
+      if (b && b.classList && b.classList.contains("rail-unread-badge") && b.parentNode) {
+        b.parentNode.removeChild(b);
+      }
+    }
+    const dmUnreadTotal = sumUnreadCounts(state.dmUnreadCounts);
+    if (dmUnreadTotal > 0) {
+      dmBtn.appendChild(makeEl("span", "rail-unread-badge", String(dmUnreadTotal)));
+    }
+
+    const list = el("rail-spaces-list");
+    list.replaceChildren();
+    for (const space of state.spaces) {
+      const isActive = state.navMode === "space" && state.activeSpaceId === space.space_id;
+      const btn = makeEl(
+        "button",
+        "rail-item" + choose(isActive, " rail-item-active", "")
+      );
+      btn.type = "button";
+      btn.title = space.name + " (Epoch #" + space.epoch + ")";
+      const initials = space.name
+        .split(/\s+/)
+        .map((w) => w.charAt(0))
+        .join("")
+        .slice(0, 2)
+        .toUpperCase();
+      btn.appendChild(makeEl("span", "rail-glyph", initials || "SP"));
+      btn.appendChild(makeEl("span", "rail-epoch-tag", "E" + space.epoch));
+
+      let spaceUnread = 0;
+      for (const ch of space.channels) {
+        spaceUnread += Number(state.unreadCounts.get(scopeKey("channel", ch.channel_id)) || 0);
+      }
+      if (spaceUnread > 0) {
+        btn.appendChild(makeEl("span", "rail-unread-badge", String(spaceUnread)));
+      }
+
+      btn.addEventListener("click", () => {
+        selectSpace(space.space_id);
+      });
+      list.appendChild(btn);
+    }
+  }
+
+  function renderSidebar() {
+    const dmPane = el("sidebar-dm-view");
+    const spacePane = el("sidebar-space-view");
+    el("btn-open-pending-dms").disabled = !state.unlocked;
+
+    if (state.navMode === "dm") {
+      dmPane.classList.remove("hidden");
+      spacePane.classList.add("hidden");
+      const contactsContainer = el("contacts-list");
+      contactsContainer.replaceChildren();
+
+      if (state.contacts.length === 0) {
+        contactsContainer.appendChild(
+          makeEl(
+            "p",
+            "muted-note",
+            "No contacts yet. Connect via user@domain.tld handle or a 1-shot X3DH invite above."
+          )
+        );
+        return;
+      }
+
+      for (const c of state.contacts) {
+        const isCurrent = state.activeContactId === c.contact_id;
+        const item = makeEl("button", "nav-item" + choose(isCurrent, " active", ""));
+        item.type = "button";
+
+        const main = makeEl("div", "nav-item-main");
+        main.appendChild(makeEl("div", "nav-item-title", c.alias));
+        main.appendChild(makeEl("div", "nav-item-sub", shortId(c.contact_id)));
+        item.appendChild(main);
+
+        const badge = makeEl(
+          "span",
+          "trust-pill " + choose(c.verified, "trust-verified", "trust-unverified"),
+          choose(c.verified, "✓ Verified", "! Unverified")
+        );
+        item.appendChild(badge);
+
+        const dmCount = state.dmUnreadCounts.get(c.contact_id) || 0;
+        if (dmCount > 0) {
+          item.appendChild(makeEl("span", "unread-badge", String(dmCount)));
+        }
+
+        item.addEventListener("click", () => selectDmContact(c.contact_id));
+        contactsContainer.appendChild(item);
+      }
+    } else {
+      dmPane.classList.add("hidden");
+      spacePane.classList.remove("hidden");
+      const space = state.spaces.find((s) => s.space_id === state.activeSpaceId);
+      const container = el("channels-list");
+      container.replaceChildren();
+
+      if (!space) {
+        el("space-header-title").textContent = "Space";
+        el("space-epoch-badge").textContent = "Epoch #1";
+        return;
+      }
+
+      el("space-header-title").textContent = space.name;
+      el("space-epoch-badge").textContent = "Epoch #" + space.epoch;
+
+      const groups = [
+        { kind: "text", label: "Text Channels", prefix: "#" },
+        { kind: "media", label: "Media Vaults", prefix: "◈" },
+        { kind: "voice", label: "Encrypted Voice & Screen", prefix: "🔊" },
+      ];
+
+      if (space.channels.length === 0) {
+        container.appendChild(
+          makeEl("p", "muted-note", "No channels yet. Click + Channel above to create #text, #media, or voice.")
+        );
+        return;
+      }
+
+      for (const grp of groups) {
+        const matching = space.channels.filter((c) => c.kind === grp.kind);
+        if (matching.length > 0) {
+          container.appendChild(makeEl("div", "channel-group-header", grp.label));
+          for (const ch of matching) {
+            const active = state.activeChannelId === ch.channel_id;
+            const btn = makeEl("button", "nav-item" + choose(active, " active", ""));
+            btn.type = "button";
+            const main = makeEl("div", "nav-item-main");
+            const titleRow = makeEl("div", "nav-item-title");
+            titleRow.appendChild(makeEl("span", "channel-prefix", grp.prefix));
+            titleRow.appendChild(document.createTextNode(ch.name));
+            main.appendChild(titleRow);
+            btn.appendChild(main);
+
+            const chKey = scopeKey("channel", ch.channel_id);
+            const chCount =
+              state.unreadCounts.get(chKey) || choose(state.unreadScopes.has(chKey), 1, 0);
+            if (chCount > 0) {
+              btn.appendChild(makeEl("span", "unread-badge", String(chCount)));
+            }
+            btn.addEventListener("click", () => {
+              selectChannel(ch.channel_id);
+            });
+            container.appendChild(btn);
+          }
+        }
+      }
+    }
+  }
+
+  function renderConversationHeader() {
+    const scope = currentScope();
+    if (state.sharedVideoActivity && (scope?.kind !== "dm" || scope.id !== state.sharedVideoActivity.contactId)) {
+      clearSharedVideoActivity();
+    }
+    if (voiceNote && !voiceNoteIsCurrent(voiceNote)) {
+      closeModals();
+    }
+    el("btn-open-voice-note").classList.toggle("hidden", scope?.kind !== "dm");
+    el("btn-open-commons-videos").classList.toggle("hidden", scope?.kind !== "dm");
+    el("btn-open-images").classList.toggle("hidden", scope?.kind !== "dm");
+    const prefix = el("conv-scope-prefix");
+    const title = el("conv-title");
+    const subtitle = el("conv-subtitle");
+    const copyId = el("conv-contact-id");
+    const epochChip = el("conv-epoch-chip");
+    const verifyBtn = el("btn-verify-contact");
+    const contact = state.unlocked && scope?.kind === "dm"
+      ? state.contacts.find((item) => item.contact_id === scope.id)
+      : null;
+    const alertButton = el("btn-toggle-dm-alerts");
+    alertButton.classList.toggle("hidden", !contact || !state.dmAlerts);
+    alertButton.disabled = Boolean(state.dmAlertUpdate);
+    alertButton.textContent = state.dmAlerts?.mutedContacts.has(contact?.contact_id)
+      ? "Unmute alerts" : "Mute alerts";
+    copyId.classList.toggle("hidden", !contact);
+    copyId.textContent = contact ? shortId(contact.contact_id) : "";
+
+    if (state.navMode === "dm") {
+      epochChip.classList.add("hidden");
+      if (!contact) {
+        prefix.textContent = "@";
+        title.textContent = "Direct Messages";
+        subtitle.textContent =
+          "Connect via user@domain.tld handle or a 1-shot X3DH cryptographic invite to start chatting";
+        verifyBtn.classList.add("hidden");
+        return;
+      }
+      prefix.textContent = "@";
+      title.textContent = contact.alias;
+      subtitle.textContent = "";
+      verifyBtn.classList.remove("hidden");
+      if (contact.verified) {
+        verifyBtn.className = "btn btn-sm btn-emerald";
+        verifyBtn.textContent = "✓ Verified Shield (60-Digit Match)";
+        verifyBtn.setAttribute("aria-label", "Contact verified. View safety code");
+      } else {
+        verifyBtn.className = "btn btn-sm btn-amber";
+        verifyBtn.textContent = "! Unverified — Verify 60-Digit Code";
+        verifyBtn.setAttribute("aria-label", "Unverified contact. Verify 60-digit safety code");
+      }
+    } else {
+      verifyBtn.classList.add("hidden");
+      const space = state.spaces.find((s) => s.space_id === state.activeSpaceId);
+      const channel = space && space.channels.find((c) => c.channel_id === state.activeChannelId);
+      if (!space) {
+        prefix.textContent = "#";
+        title.textContent = "Select a Space";
+        subtitle.textContent = "Serverless DHT & SenderKey group encryption";
+        epochChip.classList.add("hidden");
+        return;
+      }
+      epochChip.classList.remove("hidden");
+      epochChip.textContent = "Epoch #" + space.epoch;
+      if (channel) {
+        prefix.textContent = choose(channel.kind === "voice", "🔊", choose(channel.kind === "media", "◈", "#"));
+        title.textContent = channel.name;
+        subtitle.textContent = space.name + " · SenderKey AEAD · Kind: " + channel.kind;
+      } else {
+        prefix.textContent = "#";
+        title.textContent = space.name;
+        subtitle.textContent = "Create or select a channel to begin";
+      }
+    }
+  }
+
+  function renderCallTelemetry() {
+    const c = state.call;
+    const statusWord = choose(c.joinedRoomId, "Joined", "Idle");
+    el("call-telemetry").textContent =
+      statusWord +
+      " · XChaCha20-Poly1305 E2EE Frames · TX " +
+      c.txAudioFrames +
+      " audio / " +
+      c.txScreenFrames +
+      " screen · RX " +
+      c.rxAudioFrames +
+      " audio / " +
+      c.rxScreenFrames +
+      " screen";
+  }
+
+  function renderCallDeck() {
+    renderCallCamera();
+    const deck = el("call-deck");
+    if (!state.call.deckOpen) {
+      deck.classList.add("hidden");
+      return;
+    }
+    deck.classList.remove("hidden");
+
+    const joined = Boolean(state.call.joinedRoomId);
+    const roomLabel = state.call.joinedRoomId || resolvedCallRoomId();
+    el("call-room-id").textContent = roomLabel;
+
+    const dot = el("call-live-dot");
+    dot.className = "call-live-dot" + choose(joined, " live", "");
+
+    const joinBtn = el("btn-call-join");
+    const leaveBtn = el("btn-call-leave");
+    const audioBtn = el("btn-call-audio-toggle");
+    const talkBtn = el("btn-call-push-to-talk");
+    const deafenBtn = el("btn-call-deafen-toggle");
+    const testFrameBtn = el("btn-call-send-test-frame");
+
+    if (joined) {
+      joinBtn.classList.add("hidden");
+      leaveBtn.classList.remove("hidden");
+      audioBtn.disabled = false;
+      deafenBtn.disabled = false;
+      testFrameBtn.disabled = false;
+    } else {
+      joinBtn.classList.remove("hidden");
+      leaveBtn.classList.add("hidden");
+      audioBtn.disabled = true;
+      deafenBtn.disabled = true;
+      testFrameBtn.disabled = true;
+    }
+
+    audioBtn.textContent = state.call.micCapture && !state.call.audioActive
+      ? "Cancel microphone request"
+      : choose(state.call.audioActive, "Mic / Tone Live", "Mic / Tone Off");
+    audioBtn.className = "btn btn-xs " + choose(state.call.audioActive, "btn-emerald", "btn-secondary");
+    const holdingTalk = state.call.pushToTalk !== null;
+    talkBtn.disabled = !joined || typeof navigator.mediaDevices?.getUserMedia !== "function" ||
+      (!holdingTalk && Boolean(state.call.micCapture || state.call.audioActive));
+    talkBtn.className = "btn btn-xs " + choose(holdingTalk && state.call.audioActive, "btn-emerald", "btn-secondary");
+    el("call-devices").classList.toggle("hidden", !joined ||
+      typeof navigator.mediaDevices?.enumerateDevices !== "function");
+    el("call-audio-input").disabled = !joined || typeof navigator.mediaDevices?.getUserMedia !== "function";
+    el("call-audio-output").disabled = !joined || Boolean(state.call.audioOutputSwitch) ||
+      typeof state.call.playbackCtx?.setSinkId !== "function";
+    deafenBtn.textContent = choose(state.call.deafened, "Deafened", "Deafen Off");
+    deafenBtn.className = "btn btn-xs " + choose(state.call.deafened, "btn-amber", "btn-secondary");
+
+    const partWrap = el("call-participants");
+    partWrap.replaceChildren();
+    if (!joined && state.call.activeRooms.length === 0) {
+      partWrap.appendChild(makeEl("span", "muted-note", "Not joined to an active call room."));
+    } else {
+      for (const p of state.call.participants) {
+        partWrap.appendChild(makeEl("span", "participant-chip", resolveAuthorLabel(p)));
+      }
+      for (const r of state.call.activeRooms) {
+        let rid = "room";
+        if (typeof r === "string") {
+          rid = r;
+        } else if (r && r.room_id) {
+          rid = r.room_id;
+        }
+        partWrap.appendChild(makeEl("span", "participant-chip", "Active: " + rid));
+      }
+    }
+
+    renderCallTelemetry();
+  }
+
+  function renderAttachmentOpenControls(att, openRangePlayer = null, isCurrent = () => true, autoSave = false) {
+    const controls = makeEl("div", "attachment-actions");
+    const defaultKeep = el("cache-downloaded-media").checked;
+    const isVideo = att.mime?.startsWith("video/");
+    const sessionLabel = autoSave ? "Play and save as you watch" :
+      isVideo ? "Open video for this session" : "Open for this session";
+    for (const [keepOffline, label] of [[false, sessionLabel], [true, "Open and keep offline"]]) {
+      const style = keepOffline === defaultKeep ? "btn-primary" : "btn-secondary";
+      const button = makeEl("button", "btn btn-xs " + style, label);
+      button.type = "button";
+      button.addEventListener("click", async () => {
+        if (!state.unlocked || !isCurrent() || state.mediaFetchInFlight.has(attachmentKey(att))) {
+          return;
+        }
+        for (const action of controls.children) {
+          action.disabled = true;
+        }
+        button.textContent = isVideo ? "Opening video…" : "Opening attachment…";
+        if (!keepOffline && openRangePlayer) {
+          await openRangePlayer();
+        } else {
+          await fetchDecryptedAttachment(att, { keepOffline, isCurrent });
+        }
+        button.textContent = label;
+        for (const action of controls.children) {
+          action.disabled = false;
+        }
+      });
+      controls.appendChild(button);
+    }
+    return controls;
+  }
+
+  function supportsVideoRanges(attachment) {
+    return ["video/webm", "video/mp4", "video/ogg"].includes(attachment?.mime);
+  }
+
+  function videoRangeUrl(messageId, attachmentIndex) {
+    return "/media/video/" + encodeURIComponent(messageId) + "/" + attachmentIndex;
+  }
+
+  function renderVideoOpenControls(att, message, attachmentIndex, isCurrent) {
+    const supportsRanges = supportsVideoRanges(att);
+    const canSaveWhilePlaying = supportsRanges && message.scope_kind === "dm";
+    const autoSave = canSaveWhilePlaying && el("save-dm-videos").checked;
+    const openRangePlayer = async (copyStatus = null) => {
+      const session = state.mediaSession;
+      const canOpen = () => state.unlocked && session === state.mediaSession && isCurrent() &&
+        (!canSaveWhilePlaying || (state.navMode === "dm" && state.activeContactId === message.scope_id));
+      if (!canOpen()) {
+        return;
+      }
+      if (autoSave) {
+        copyStatus = await startAutomaticVideoSave(message.message_id, attachmentIndex, canOpen);
+        if (!canOpen()) {
+          return;
+        }
+      }
+      const url = videoRangeUrl(message.message_id, attachmentIndex);
+      openWatchSession(message, attachmentIndex, { url, filename: att.filename, attachment: att, copyStatus });
+    };
+    const controls = renderAttachmentOpenControls(att, supportsRanges ? openRangePlayer : null, isCurrent, autoSave);
+    if (canSaveWhilePlaying && !autoSave) {
+      const save = makeEl("button", "btn btn-xs btn-secondary", "Save as you watch");
+      save.type = "button";
+      save.addEventListener("click", async () => {
+        const session = state.mediaSession;
+        for (const action of controls.children) {
+          action.disabled = true;
+        }
+        try {
+          const status = await postVideoCopyAction(message.message_id, attachmentIndex,
+            "video-save-while-playing", { enabled: true });
+          if (session === state.mediaSession && state.unlocked &&
+              state.navMode === "dm" && state.activeContactId === message.scope_id) {
+            await openRangePlayer(status);
+          }
+        } catch (_err) {
+          if (session === state.mediaSession && state.unlocked) {
+            showToast("Could not start save as you watch for this video.", "error");
+          }
+        } finally {
+          for (const action of controls.children) {
+            action.disabled = false;
+          }
+        }
+      });
+      controls.appendChild(save);
+    }
+    return controls;
+  }
+
+  function newWatchSession(message, media) {
+    return {
+      contactId: message.scope_id,
+      messageId: message.message_id,
+      ...media,
+      vaultSession: state.mediaSession,
+      mode: null,
+      modeRevision: 0,
+      followRequest: null,
+      playbackTimeout: null,
+      lastSequence: 0,
+      lastReplyAt: 0,
+      pendingPlayback: null,
+      updateTimer: null,
+      refreshTimer: null,
+      queuedPlayback: null,
+      outbound: Promise.resolve(),
+    };
+  }
+
+  function openWatchSession(message, attachmentIndex, entry, inlinePlayer = null) {
+    clearWatchSession();
+    inlinePlayer?.pause();
+    const player = el("watch-video");
+    const copyStatus = entry.copyStatus ?? null;
+    player.src = entry.url;
+    player.currentTime = inlinePlayer?.currentTime ?? 0;
+    setWatchPlaybackRate(player, inlinePlayer?.playbackRate ?? 1);
+    player.setAttribute("aria-label", entry.filename);
+    el("watch-title").textContent = inlinePlayer ? "Watch together" : "Video playback";
+    state.watchSession = newWatchSession(message, {
+      attachmentIndex,
+      allowSync: message.scope_kind === "dm",
+      attachment: entry.attachment ?? null,
+      streamFailed: false,
+      savedOffline: entry.availableOffline === true || (copyStatus !== null && copyStatus.saved_chunks === copyStatus.total_chunks),
+      fullSessionFile: Boolean(inlinePlayer) || entry.fullSessionFile === true,
+      fileSwitch: null,
+      copyStatus,
+      copyStatusError: false,
+      copyCheck: 0,
+      retentionPending: false,
+      relayStatus: "",
+      relayDetails: null,
+      checkingRelays: false,
+    });
+    renderWatchCopyStatus(state.watchSession);
+    refreshWatchCopyStatus(state.watchSession);
+    setWatchControls(inlinePlayer ? "One person shares playback. The other can follow from this video." : "");
+    openModal("modal-watch");
+  }
+
+  function setWatchControls(status) {
+    const watch = state.watchSession;
+    const mode = watch?.mode;
+    el("watch-status").textContent = status;
+    el("btn-watch-share").classList.toggle("hidden", !watch?.allowSync || Boolean(mode));
+    el("btn-watch-follow").classList.toggle("hidden", !watch?.allowSync || Boolean(mode));
+    el("btn-watch-resync").classList.toggle("hidden", mode !== "follow");
+    el("btn-watch-stop").classList.toggle("hidden", !mode);
+    el("btn-watch-open-full").classList.toggle("hidden", !watch?.streamFailed);
+  }
+
+  function renderWatchCopyStatus(watch) {
+    const note = el("watch-copy-status");
+    const { attachment, copyStatus, savedOffline } = watch;
+    const complete = savedOffline || watch.fullSessionFile ||
+      (copyStatus && copyStatus.available_chunks === copyStatus.total_chunks);
+    const showRelays = attachment && !complete;
+    const checkRelays = el("btn-watch-check-relays");
+    checkRelays.classList.toggle("hidden", !showRelays);
+    checkRelays.disabled = watch.checkingRelays;
+    const relayNote = el("watch-relay-status");
+    relayNote.classList.toggle("hidden", !showRelays || !watch.relayStatus);
+    relayNote.textContent = showRelays ? watch.relayStatus : "";
+    renderRelayProbeDetails(el("watch-relay-details"), showRelays ? watch.relayDetails : null);
+    note.classList.toggle("hidden", !attachment);
+    const saveOffline = el("btn-watch-save-offline");
+    saveOffline.classList.toggle("hidden", !attachment || savedOffline);
+    saveOffline.disabled = watch.retentionPending;
+    saveOffline.textContent = copyStatus?.save_failure ? "Retry saving offline" : "Keep offline";
+    const saveProgress = el("btn-watch-save-progress");
+    const saving = copyStatus?.saving_while_playing === true;
+    saveProgress.classList.toggle("hidden", !attachment || !watch.allowSync || (watch.fullSessionFile && !saving) || savedOffline);
+    saveProgress.disabled = watch.retentionPending;
+    saveProgress.textContent = saving ? "Cancel save as you watch" : "Save as you watch";
+    if (!attachment) {
+      note.textContent = "";
+    } else if (savedOffline) {
+      note.textContent = "Available offline on this device.";
+    } else if (saving && copyStatus.save_failure === "quota") {
+      note.textContent = "Available for this session. Free up local storage and choose Retry saving offline.";
+    } else if (saving && copyStatus.save_failure) {
+      note.textContent = "Could not verify or write the offline copy. Playback can continue.";
+    } else if (saving) {
+      note.textContent = "Saving as you watch. " + copyStatus.available_chunks + " of " +
+        copyStatus.total_chunks + " parts available.";
+    } else if (complete) {
+      note.textContent = "Complete copy available for this session.";
+    } else if (copyStatus?.available_chunks) {
+      note.textContent = copyStatus.available_chunks + " of " + copyStatus.total_chunks +
+        " parts available on this device. Playback can fetch the rest from connected relays.";
+    } else if (copyStatus) {
+      note.textContent = "No local copy. Playback needs a connected relay with the video.";
+    } else {
+      note.textContent = watch.copyStatusError ? "Copy status unavailable." : "Checking local copy…";
+    }
+  }
+
+  function describeRelayCopies(status) {
+    if (status.complete) {
+      return "A connected relay reports a complete copy.";
+    }
+    const descriptions = [];
+    if (status.partial) {
+      descriptions.push("A connected relay reports an incomplete copy.");
+    }
+    if (status.expired) {
+      descriptions.push("A connected relay reports an expired copy.");
+    }
+    if (!descriptions.length && status.missing) {
+      descriptions.push("The checked relays report no copy.");
+    }
+    if (status.unchecked) {
+      descriptions.push("Some connected relays could not be checked.");
+    }
+    return descriptions.join(" ") || "No relays connected.";
+  }
+
+  function relayAttachmentPath(messageId, attachmentIndex) {
+    return "/api/v1/messages/" + encodeURIComponent(messageId) + "/attachments/" + attachmentIndex;
+  }
+
+  function relayDisplayName(spec) {
+    const [address, key] = spec.split("#");
+    return address + " · " + shortId(key);
+  }
+
+  function rememberRelayProbeDetails(path, relays) {
+    const reports = state.relayCopyReports;
+    reports.delete(path);
+    if (Array.isArray(relays) && relays.length) {
+      if (reports.size >= MAX_RELAY_COPY_REPORTS) {
+        reports.delete(reports.keys().next().value);
+      }
+      reports.set(path, relays);
+    }
+  }
+
+  function renderRelayProbeDetails(list, relays) {
+    const entries = (relays || []).map(({ relay_spec: spec, status }) => {
+      return makeEl("li", "", relayDisplayName(spec) + " · " +
+        (RELAY_COPY_LABELS[status] ?? "Unchecked"));
+    });
+    list.replaceChildren(...entries);
+    list.classList.toggle("hidden", !entries.length);
+  }
+
+  async function checkWatchRelayCopies() {
+    const watch = state.watchSession;
+    if (!watch?.attachment || watch.checkingRelays) {
+      return;
+    }
+    watch.checkingRelays = true;
+    watch.relayStatus = "Checking connected relays…";
+    watch.relayDetails = null;
+    renderWatchCopyStatus(watch);
+    const path = relayAttachmentPath(watch.messageId, watch.attachmentIndex);
+    try {
+      const status = await apiRequest("POST", path + "/check-video-relays", { include_details: true });
+      if (watch === state.watchSession) {
+        watch.relayStatus = describeRelayCopies(status);
+        watch.relayDetails = status.relays;
+        rememberRelayProbeDetails(path, status.relays);
+      }
+    } catch (_err) {
+      watch.relayStatus = "Could not check relay copies.";
+    } finally {
+      watch.checkingRelays = false;
+      if (watch === state.watchSession) {
+        renderWatchCopyStatus(watch);
+      }
+    }
+  }
+
+  async function refreshWatchCopyStatus(watch, { includeFullFile = false } = {}) {
+    if (!watch?.attachment || (watch.fullSessionFile && !includeFullFile) || watch.retentionPending) {
+      return;
+    }
+    const check = ++watch.copyCheck;
+    const isCurrent = () => watch === state.watchSession && check === watch.copyCheck;
+    const path = "/api/v1/messages/" + encodeURIComponent(watch.messageId) +
+      "/attachments/" + watch.attachmentIndex + "/video-copy-status";
+    try {
+      const status = await apiRequest("GET", path);
+      if (isCurrent()) {
+        watch.copyStatus = status;
+        watch.copyStatusError = false;
+        watch.savedOffline = status.saved_chunks === status.total_chunks;
+        renderWatchCopyStatus(watch);
+      }
+    } catch (_err) {
+      if (isCurrent() && !watch.copyStatus) {
+        watch.copyStatusError = true;
+        renderWatchCopyStatus(watch);
+      }
+    }
+  }
+
+  async function toggleWatchVideoRetention() {
+    const watch = state.watchSession;
+    const saving = watch?.copyStatus?.saving_while_playing === true;
+    if (!watch?.attachment || !watch.allowSync || (watch.fullSessionFile && !saving) || watch.retentionPending) {
+      return;
+    }
+    return updateWatchVideoRetention(watch, "video-save-while-playing", { enabled: !saving });
+  }
+
+  async function updateWatchVideoRetention(watch, action, body) {
+    watch.retentionPending = true;
+    watch.copyCheck += 1;
+    renderWatchCopyStatus(watch);
+    try {
+      const status = await postVideoCopyAction(watch.messageId, watch.attachmentIndex, action, body);
+      if (watch === state.watchSession) {
+        watch.copyStatus = status;
+        watch.copyStatusError = false;
+        watch.savedOffline = status.saved_chunks === status.total_chunks;
+        const cached = state.decryptedMediaCache.get(attachmentKey(watch.attachment));
+        if (cached && watch.savedOffline) {
+          cached.availableOffline = true;
+        }
+      }
+    } catch (_err) {
+      if (watch === state.watchSession) {
+        showToast("Could not update offline saving for this video.", "error");
+      }
+    } finally {
+      watch.retentionPending = false;
+      if (watch === state.watchSession) {
+        renderWatchCopyStatus(watch);
+      }
+    }
+  }
+
+  function postVideoCopyAction(messageId, attachmentIndex, action, body = {}) {
+    const path = "/api/v1/messages/" + encodeURIComponent(messageId) +
+      "/attachments/" + attachmentIndex + "/" + action;
+    return apiRequest("POST", path, body);
+  }
+
+  async function startAutomaticVideoSave(messageId, attachmentIndex, isCurrent) {
+    try {
+      return await postVideoCopyAction(messageId, attachmentIndex, "start-video-save-if-idle");
+    } catch (err) {
+      if (isCurrent()) {
+        if (err.status === 409) {
+          showToast("Another video is already saving. Playing this one for this session.", "info");
+        } else {
+          showToast("Could not start the offline save. Playing for this session.", "error");
+        }
+      }
+      return null;
+    }
+  }
+
+  async function openCompleteWatchFile(keepOffline) {
+    const watch = state.watchSession;
+    if (!watch?.attachment || watch.retentionPending ||
+        state.mediaFetchInFlight.has(attachmentKey(watch.attachment))) {
+      return;
+    }
+    if (keepOffline && watch.copyStatus?.save_failure) {
+      return updateWatchVideoRetention(watch, "retry-video-save");
+    }
+    const result = await fetchDecryptedAttachment(watch.attachment, { keepOffline });
+    if (!result || watch !== state.watchSession) {
+      return;
+    }
+    watch.copyCheck += 1;
+    watch.savedOffline = result.availableOffline;
+    if (!watch.fullSessionFile) {
+      const player = el("watch-video");
+      watch.fileSwitch = {
+        position: player.currentTime,
+        playing: !player.paused && !player.ended,
+        rate: player.playbackRate,
+      };
+      watch.fullSessionFile = true;
+      player.src = result.url;
+    }
+    if (watch.streamFailed) {
+      watch.streamFailed = false;
+      setWatchControls("");
+    }
+    renderWatchCopyStatus(watch);
+    if (watch.copyStatus?.saving_while_playing) {
+      await refreshWatchCopyStatus(watch, { includeFullFile: true });
+    }
+  }
+
+  async function restoreWatchPlayback() {
+    const watch = state.watchSession;
+    const resume = watch?.fileSwitch;
+    if (resume) {
+      const player = el("watch-video");
+      const end = Number.isFinite(player.duration) ? player.duration : Infinity;
+      player.currentTime = Math.min(resume.position, end);
+      setWatchPlaybackRate(player, resume.rate);
+      if (resume.playing && !watch.pendingPlayback) {
+        try {
+          await player.play();
+        } catch (_err) {
+          if (watch === state.watchSession && watch.fileSwitch === resume && resume.playing) {
+            setWatchControls("Press Play to continue.");
+          }
+        }
+      }
+      if (watch !== state.watchSession || watch.fileSwitch !== resume) {
+        return;
+      }
+      watch.fileSwitch = null;
+      scheduleWatchPlayback();
+    }
+    return applyWatchPlayback();
+  }
+
+  function sendWatchSignal(watch, signal) {
+    const isCurrent = () => watch === state.watchSession || watch === youtubeReview?.watch;
+    const { modeRevision, followRequest } = watch;
+    const { action } = signal;
+    const isActive = () => isCurrent() && watch.mode && watch.modeRevision === modeRevision &&
+      (action !== "request" || watch.followRequest === followRequest);
+    let playback = null;
+    if (action === "playback") {
+      if (watch.queuedPlayback?.modeRevision === modeRevision) {
+        watch.queuedPlayback.signal = signal;
+        watch.queuedPlayback.observedAt = performance.now();
+        return watch.outbound;
+      }
+      playback = { modeRevision, signal, observedAt: performance.now() };
+      watch.queuedPlayback = playback;
+    }
+    watch.outbound = watch.outbound.then(async () => {
+      if (playback && watch.queuedPlayback === playback) {
+        watch.queuedPlayback = null;
+      }
+      if (!state.unlocked || watch.vaultSession !== state.mediaSession ||
+          (action !== "stop" && !isActive())) {
+        return;
+      }
+      let update = signal;
+      if (playback) {
+        if (watch.fileSwitch) {
+          return;
+        }
+        if (watch.videoId && performance.now() - playback.observedAt > WATCH_PLAYBACK_REFRESH_MS) {
+          return;
+        }
+        update = watch.videoId ? playback.signal : attachmentPlaybackSignal();
+        if (!update) {
+          setWatchSyncStatus(watch, "Choose a playback speed from 0.25× to 4× to share it.");
+          return;
+        }
+      }
+      await apiRequest("POST", "/api/v1/dms/" + encodeURIComponent(watch.contactId) + "/watch-sync", {
+        message_id: watch.messageId,
+        ...(watch.videoId ? { youtube_video_id: watch.videoId } : { attachment_index: watch.attachmentIndex }),
+        signal: update,
+      });
+      if (action === "playback" && isActive() && !watch.streamFailed) {
+        setWatchSyncStatus(watch, WATCH_SHARING_NOTE);
+      }
+    }).catch(() => {
+      if (action === "playback" && isActive()) {
+        setWatchSyncStatus(watch, "Playback sync could not reach your contact. Try again when connected.");
+      }
+    });
+    return watch.outbound;
+  }
+
+  function setWatchSyncStatus(watch, status) {
+    if (watch === state.watchSession) {
+      setWatchControls(status);
+    } else if (watch === youtubeReview?.watch) {
+      updateYouTubeWatchControls(youtubeReview, status);
+    }
+  }
+
+  function clearWatchRequest(watch) {
+    if (watch.followRequest) {
+      window.clearTimeout(watch.followRequest.timer);
+      watch.followRequest = null;
+    }
+  }
+
+  function clearWatchPlaybackTimeout(watch) {
+    if (watch.playbackTimeout !== null) {
+      window.clearTimeout(watch.playbackTimeout);
+      watch.playbackTimeout = null;
+    }
+  }
+
+  function watchPlaybackReceived(watch) {
+    clearWatchRequest(watch);
+    clearWatchPlaybackTimeout(watch);
+    const timeout = window.setTimeout(() => {
+      if (watch.playbackTimeout === timeout) {
+        return requestWatchPlayback(watch, "Playback updates stopped. Paused while resyncing…");
+      }
+    }, WATCH_PLAYBACK_TIMEOUT_MS);
+    watch.playbackTimeout = timeout;
+  }
+
+  function holdWatchFollower(watch) {
+    if (watch?.mode !== "follow") {
+      return false;
+    }
+    clearWatchRequest(watch);
+    clearWatchPlaybackTimeout(watch);
+    watch.pendingPlayback = null;
+    if (watch === state.watchSession) {
+      if (watch.fileSwitch) {
+        watch.fileSwitch.playing = false;
+      }
+      el("watch-video").pause();
+    } else if (watch === youtubeReview?.watch) {
+      postYouTubeWatch(youtubeReview, "wbg-youtube-watch-hold");
+    }
+    return true;
+  }
+
+  function requestWatchPlayback(watch, status = "Waiting for your contact’s playback state.") {
+    if (!holdWatchFollower(watch)) {
+      return;
+    }
+    if (!state.streamConnected) {
+      setWatchSyncStatus(watch, WATCH_DISCONNECTED_NOTE);
+      return;
+    }
+    const round = { timer: null };
+    watch.followRequest = round;
+    setWatchSyncStatus(watch, status);
+
+    async function attempt(index) {
+      if (watch.followRequest !== round) {
+        return;
+      }
+      if (index === WATCH_REQUEST_WAIT_MS.length) {
+        clearWatchRequest(watch);
+        setWatchSyncStatus(watch, "No playback update received. Choose Sync now to try again.");
+        return;
+      }
+      await sendWatchSignal(watch, { action: "request" });
+      if (watch.followRequest === round) {
+        round.timer = window.setTimeout(() => attempt(index + 1), WATCH_REQUEST_WAIT_MS[index]);
+      }
+    }
+
+    return attempt(0);
+  }
+
+  function refreshFollowingPlayback() {
+    for (const watch of [state.watchSession, youtubeReview?.watch]) {
+      if (watch?.mode === "follow" && !watch.followRequest) {
+        requestWatchPlayback(watch);
+      }
+    }
+  }
+
+  function attachmentPlaybackSignal() {
+    const player = el("watch-video");
+    const rate = Math.round(player.playbackRate * 1000);
+    if (!Number.isSafeInteger(rate) || rate < WATCH_MIN_RATE_MILLI || rate > WATCH_MAX_RATE_MILLI) {
+      return null;
+    }
+    return {
+      action: "playback",
+      position_ms: Math.min(86400000, Math.round(player.currentTime * 1000)),
+      playing: !player.paused && !player.ended && !player.seeking &&
+        player.readyState >= HAVE_FUTURE_DATA,
+      ...(rate === 1000 ? {} : { rate_milli: rate }),
+    };
+  }
+
+  function shareWatchSnapshot(watch) {
+    if (watch.mode !== "share" || !state.unlocked || watch.vaultSession !== state.mediaSession) {
+      return;
+    }
+    if (watch.videoId && watch === youtubeReview?.watch) {
+      postYouTubeWatch(youtubeReview, "wbg-youtube-watch-snapshot");
+    } else if (watch === state.watchSession) {
+      return sendWatchSignal(watch, { action: "playback" });
+    }
+  }
+
+  function startSharingPlayback(watch) {
+    watch.mode = "share";
+    watch.refreshTimer = window.setInterval(() => shareWatchSnapshot(watch), WATCH_PLAYBACK_REFRESH_MS);
+  }
+
+  function followWatchPlayback() {
+    const watch = state.watchSession;
+    if (watch?.allowSync && !watch.mode) {
+      watch.mode = "follow";
+      return requestWatchPlayback(watch);
+    }
+  }
+
+  function scheduleWatchPlayback() {
+    const watch = state.watchSession;
+    if (watch?.mode !== "share" || watch.updateTimer !== null) {
+      return;
+    }
+    watch.updateTimer = window.setTimeout(() => {
+      watch.updateTimer = null;
+      shareWatchSnapshot(watch);
+    }, 150);
+  }
+
+  function stopWatchSync(watch, notify) {
+    clearWatchRequest(watch);
+    clearWatchPlaybackTimeout(watch);
+    if (watch.updateTimer !== null) {
+      window.clearTimeout(watch.updateTimer);
+      watch.updateTimer = null;
+    }
+    if (watch.refreshTimer !== null) {
+      window.clearInterval(watch.refreshTimer);
+      watch.refreshTimer = null;
+    }
+    if (watch.mode === "share" && notify) {
+      sendWatchSignal(watch, { action: "stop" });
+    }
+    watch.mode = null;
+    watch.modeRevision += 1;
+    watch.pendingPlayback = null;
+    watch.queuedPlayback = null;
+  }
+
+  function clearWatchSession(notify = true) {
+    const watch = state.watchSession;
+    if (!watch) {
+      return;
+    }
+    stopWatchSync(watch, notify);
+    state.watchSession = null;
+    renderRelayProbeDetails(el("watch-relay-details"), null);
+    const player = el("watch-video");
+    player.pause();
+    player.removeAttribute("src");
+    player.load();
+    setWatchControls("");
+  }
+
+  function hideSharedVideo() {
+    const activity = state.sharedVideoActivity;
+    if (activity) {
+      window.clearTimeout(activity.timer);
+      activity.timer = null;
+    }
+    el("btn-find-shared-video").classList.add("hidden");
+    el("btn-follow-shared-video").classList.add("hidden");
+  }
+
+  function clearSharedVideoActivity() {
+    hideSharedVideo();
+    state.sharedVideoActivity = null;
+  }
+
+  function recordSharedVideoActivity(data) {
+    const scope = currentScope();
+    const request = data.request;
+    const action = request?.signal?.action;
+    if (!state.unlocked || !state.streamConnected || scope?.kind !== "dm" || scope.id !== data.contact_id ||
+        !["playback", "stop"].includes(action) || !request.message_id ||
+        !Number.isSafeInteger(data.sequence) || data.sequence <= 0) {
+      return;
+    }
+
+    const activity = state.sharedVideoActivity;
+    if (activity && data.sequence <= activity.sequence) {
+      return;
+    }
+    const messageId = request.message_id;
+    const videoId = request.youtube_video_id || null;
+    const attachmentIndex = videoId ? null : request.attachment_index;
+    if ((!videoId && (!Number.isInteger(attachmentIndex) || attachmentIndex < 0)) ||
+        findMessageById(messageId)?.deleted ||
+        (action === "stop" && activity && (activity.messageId !== messageId ||
+          activity.videoId !== videoId || activity.attachmentIndex !== attachmentIndex))) {
+      return;
+    }
+
+    if (activity) {
+      window.clearTimeout(activity.timer);
+    }
+    const next = { contactId: scope.id, messageId, videoId, attachmentIndex, sequence: data.sequence, timer: null };
+    state.sharedVideoActivity = next;
+    if (action === "playback") {
+      next.timer = window.setTimeout(function expireSharedVideo() {
+        if (state.sharedVideoActivity === next) {
+          hideSharedVideo();
+        }
+      }, WATCH_PLAYBACK_TIMEOUT_MS);
+    }
+    el("btn-find-shared-video").classList.toggle("hidden", action !== "playback");
+    el("btn-follow-shared-video").classList.toggle("hidden", action !== "playback" || Boolean(videoId));
+  }
+
+  function activeSharedVideo() {
+    const activity = state.sharedVideoActivity;
+    const scope = currentScope();
+    if (activity && activity.timer !== null && state.unlocked && state.streamConnected &&
+        scope?.kind === "dm" && scope.id === activity.contactId) {
+      return activity;
+    }
+    return null;
+  }
+
+  function findSharedVideo() {
+    const activity = activeSharedVideo();
+    if (activity) {
+      return jumpToSearchResult({
+        kind: "message", scopeKind: "dm", scopeId: activity.contactId,
+        messageId: activity.messageId, attachmentIndex: activity.attachmentIndex,
+      });
+    }
+  }
+
+  async function followSharedVideo() {
+    const activity = activeSharedVideo();
+    const button = el("btn-follow-shared-video");
+    if (!activity || activity.videoId || button.disabled) {
+      return;
+    }
+    const { contactId, messageId, attachmentIndex } = activity;
+    const session = state.mediaSession;
+    const isCurrent = () => {
+      const current = activeSharedVideo();
+      return session === state.mediaSession && current?.contactId === contactId &&
+        current.messageId === messageId && current.attachmentIndex === attachmentIndex;
+    };
+    button.disabled = true;
+    try {
+      const page = await apiRequest("POST", "/api/v1/dms/" + encodeURIComponent(contactId) + "/messages",
+        { message_id: messageId });
+      if (!isCurrent()) {
+        return;
+      }
+      const raw = Array.isArray(page.messages) ? page.messages.find((message) => message?.message_id === messageId) : null;
+      const message = normalizeMessage(raw, "dm", contactId);
+      const attachment = message?.attachments[attachmentIndex];
+      if (!attachment?.mime?.startsWith("video/") || message.deleted ||
+          message.scope_kind !== "dm" || message.scope_id !== contactId) {
+        showToast("The shared attachment is no longer available in this DM.", "info");
+        return;
+      }
+      const cached = state.decryptedMediaCache.get(attachmentKey(attachment));
+      if (!cached && !supportsVideoRanges(attachment)) {
+        showToast("Open the shared message to play this video.", "info");
+        return;
+      }
+      const entry = { ...cached, attachment, filename: attachment.filename || "Video attachment" };
+      if (cached) {
+        entry.fullSessionFile = true;
+      } else {
+        entry.url = videoRangeUrl(messageId, attachmentIndex);
+        if (el("save-dm-videos").checked) {
+          entry.copyStatus = await startAutomaticVideoSave(messageId, attachmentIndex, isCurrent);
+          if (!isCurrent()) {
+            return;
+          }
+        }
+      }
+      openWatchSession(message, attachmentIndex, entry);
+      return followWatchPlayback();
+    } catch (err) {
+      if (isCurrent()) {
+        showToast(err.status === 404 ? "The shared message is no longer available in this DM." :
+          "Could not open the shared video. Try again.", "error");
+      }
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  function handleWatchSignal(data) {
+    const request = data.request;
+    const watch = request?.youtube_video_id ? youtubeReview?.watch : state.watchSession;
+    const sameMedia = watch?.videoId ? watch.videoId === request?.youtube_video_id :
+      watch?.attachmentIndex === request?.attachment_index;
+    if (!watch?.mode || watch.contactId !== data.contact_id || watch.messageId !== request?.message_id ||
+        !request.signal || !sameMedia || !Number.isSafeInteger(data.sequence) ||
+        data.sequence <= watch.lastSequence) {
+      return;
+    }
+    watch.lastSequence = data.sequence;
+    const signal = request.signal;
+    if (watch.mode === "share" && signal.action === "request" && Date.now() - watch.lastReplyAt >= 1000) {
+      watch.lastReplyAt = Date.now();
+      shareWatchSnapshot(watch);
+    } else if (watch.mode === "follow" && signal.action === "stop") {
+      const note = "Your contact stopped sharing playback.";
+      holdWatchFollower(watch);
+      if (watch.videoId) {
+        stopYouTubeWatch(youtubeReview, false);
+        updateYouTubeWatchControls(youtubeReview, note);
+      } else {
+        stopWatchSync(watch, false);
+        setWatchControls(note);
+      }
+    } else if (watch.mode === "follow" && signal.action === "playback") {
+      watchPlaybackReceived(watch);
+      if (watch.videoId) {
+        postYouTubeWatch(youtubeReview, "wbg-youtube-watch-apply", {
+          positionMs: playbackPositionMs(signal, data.sent_at_ms), playing: signal.playing,
+        });
+      } else {
+        watch.pendingPlayback = { signal, sentAtMs: data.sent_at_ms };
+        applyWatchPlayback();
+      }
+    }
+  }
+
+  function playbackPositionMs(signal, sentAtMs, rate = 1) {
+    const elapsed = signal.playing && Number.isSafeInteger(sentAtMs)
+      ? Math.min(3000, Math.max(0, Date.now() - sentAtMs)) : 0;
+    return Math.min(86400000, signal.position_ms + elapsed * rate);
+  }
+
+  function postYouTubeWatch(review, type, fields) {
+    if (review?.playerReady && review.frame?.contentWindow) {
+      review.frame.contentWindow.postMessage({
+        type, playerProof: review.config.proof, ...fields,
+      }, review.config.origin);
+    }
+  }
+
+  function updateYouTubeWatchControls(review, status = "") {
+    const mode = review.watch?.mode;
+    el("youtube-watch-controls").classList.toggle("hidden", !review.watch || !review.playerReady);
+    el("btn-youtube-watch-share").classList.toggle("hidden", Boolean(mode));
+    el("btn-youtube-watch-follow").classList.toggle("hidden", Boolean(mode));
+    el("btn-youtube-watch-resync").classList.toggle("hidden", mode !== "follow");
+    el("btn-youtube-watch-stop").classList.toggle("hidden", !mode);
+    el("youtube-watch-status").textContent = status;
+  }
+
+  function startYouTubeWatch(mode) {
+    const review = youtubeReview;
+    if (!review?.watch || !review.playerReady || review.watch.mode) {
+      return;
+    }
+    if (mode === "share") {
+      startSharingPlayback(review.watch);
+    } else {
+      review.watch.mode = mode;
+    }
+    postYouTubeWatch(review, "wbg-youtube-watch-mode", { mode });
+    if (mode === "share") {
+      updateYouTubeWatchControls(review, WATCH_SHARING_NOTE);
+    } else {
+      requestWatchPlayback(review.watch);
+    }
+  }
+
+  function stopYouTubeWatch(review, notify = true) {
+    if (review?.watch?.mode) {
+      stopWatchSync(review.watch, notify);
+      postYouTubeWatch(review, "wbg-youtube-watch-mode", { mode: null });
+      updateYouTubeWatchControls(review, "Playback controls are local.");
+    }
+  }
+
+  function handleYouTubePlayerWatchEvent(review, data) {
+    const watch = review.watch;
+    if (!review.playerReady || !watch?.mode) {
+      return;
+    }
+    if (data.type === "wbg-youtube-playback" && watch.mode === "share" &&
+        Number.isSafeInteger(data.positionMs) && data.positionMs >= 0 && data.positionMs <= 86400000 &&
+        typeof data.playing === "boolean") {
+      watch.pendingPlayback = { action: "playback", position_ms: data.positionMs, playing: data.playing };
+      if (watch.updateTimer === null) {
+        watch.updateTimer = window.setTimeout(() => {
+          watch.updateTimer = null;
+          const signal = watch.pendingPlayback;
+          watch.pendingPlayback = null;
+          if (signal && review === youtubeReview && watch.mode === "share") {
+            sendWatchSignal(watch, signal);
+          }
+        }, 250);
+      }
+    } else if (data.type === "wbg-youtube-local-play-needed" && watch.mode === "follow" &&
+        watch.playbackTimeout !== null) {
+      updateYouTubeWatchControls(review, "Press Play in YouTube to follow your contact.");
+    } else if (data.type === "wbg-youtube-following" && watch.mode === "follow" && watch.playbackTimeout !== null) {
+      updateYouTubeWatchControls(review, "Following your contact’s playback.");
+    } else if (data.type === "wbg-youtube-watch-update-needed" && watch.mode === "follow") {
+      requestWatchPlayback(watch);
+    } else if (data.type === "wbg-youtube-video-changed") {
+      stopYouTubeWatch(review);
+      review.watch = null;
+      updateYouTubeWatchControls(review);
+      el("youtube-eligibility-status").textContent = "Reopen the YouTube link from the DM to resume sync.";
+    }
+  }
+
+  function setWatchPlaybackRate(player, rate) {
+    try {
+      if (player.playbackRate !== rate) {
+        player.playbackRate = rate;
+      }
+      return player.playbackRate === rate;
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  async function applyWatchPlayback() {
+    const watch = state.watchSession;
+    const player = el("watch-video");
+    if (watch?.mode !== "follow" || watch.fileSwitch || !watch.pendingPlayback || player.readyState < 1) {
+      return;
+    }
+    const { signal, sentAtMs } = watch.pendingPlayback;
+    const sequence = watch.lastSequence;
+    const isCurrent = () => watch === state.watchSession && watch.mode === "follow" &&
+      watch.lastSequence === sequence && watch.playbackTimeout !== null;
+    watch.pendingPlayback = null;
+    const end = Number.isFinite(player.duration) ? player.duration : Infinity;
+    const rate = (signal.rate_milli ?? 1000) / 1000;
+    const matchedRate = setWatchPlaybackRate(player, rate);
+    const target = Math.min(end, playbackPositionMs(signal, sentAtMs, rate) / 1000);
+    const seekTolerance = signal.playing ? 0.35 : 0.01;
+    if (Math.abs(player.currentTime - target) > seekTolerance) {
+      player.currentTime = target;
+    }
+    const status = matchedRate ? "Following your contact’s playback." :
+      "Following position. This browser could not match your contact’s speed.";
+    if (!signal.playing) {
+      player.pause();
+      setWatchControls(status);
+      return;
+    }
+    try {
+      await player.play();
+      if (isCurrent()) {
+        setWatchControls(status);
+      }
+    } catch (_err) {
+      if (isCurrent()) {
+        setWatchControls("Press Play to start following your contact.");
+      }
+    }
+  }
+
+  function renderLocalCopyRemoval(messageId, attachmentIndex, blobCid, onRemoved) {
+    const details = makeEl("details", "attachment-local-copy");
+    details.appendChild(makeEl("summary", "btn btn-xs btn-secondary", "Remove local copy"));
+    details.appendChild(makeEl("p", "muted-note",
+      "Every message using this file will lose its offline copy. You may lose access if this is the only copy."));
+    const button = makeEl("button", "btn btn-xs btn-danger-outline", "Remove from this device");
+    button.type = "button";
+    button.addEventListener("click", async () => {
+      const session = state.mediaSession;
+      button.disabled = true;
+      try {
+        const path = "/api/v1/messages/" + encodeURIComponent(messageId) +
+          "/attachments/" + attachmentIndex + "/remove-local";
+        await apiRequest("POST", path, {});
+        if (session !== state.mediaSession) {
+          return;
+        }
+        let openCopy = false;
+        for (const entry of state.decryptedMediaCache.values()) {
+          if (entry.blobCid === blobCid) {
+            entry.availableOffline = false;
+            openCopy = true;
+          }
+        }
+        if (openCopy) {
+          renderTimeline();
+          renderThreadDrawer();
+        }
+        showToast(openCopy ? "Local copy removed. The open file is available for this session." :
+          "Local copy removed.", "success");
+        onRemoved?.();
+      } catch (err) {
+        if (session === state.mediaSession) {
+          button.disabled = false;
+          showToast("Could not remove the local copy: " + err.message, "error");
+        }
+      }
+    });
+    details.appendChild(button);
+    return details;
+  }
+
+  function relayCopyUnavailable(report) {
+    if (report.replicas_stored !== 0) {
+      return "";
+    }
+    if (report.relay_copy_limit === 0) {
+      return "Saved on this device. Automatic relay copies are off";
+    }
+    if (report.relays_attempted === 0) {
+      return "No relay connected";
+    }
+    if (report.relays_paused > 0) {
+      const pause = relayUploadPauseNotice(report);
+      const space = report.relays_without_space > 0 ? ". Some relays lacked space" : "";
+      return "No relay confirmed this copy. " + pause + space;
+    }
+    if (report.relays_without_space > 0) {
+      return report.relays_without_space === report.relays_attempted
+        ? "Relay storage limit reached"
+        : "No relay copy. Some relays lacked space";
+    }
+    return "No relay copy";
+  }
+
+  function relayUploadPauseNotice(report) {
+    const paused = report.relays_paused;
+    return paused > 0 ? paused + (paused === 1 ? " relay paused uploads" : " relays paused uploads") : "";
+  }
+
+  function relayExpiryNotice(report) {
+    const deadline = report.earliest_relay_expiry_ms;
+    if (!Number.isSafeInteger(deadline) || deadline <= 0) {
+      return "";
+    }
+    const date = new Date(deadline);
+    return Number.isFinite(date.getTime()) ? "Earliest stated relay expiry " + date.toLocaleString() + "." : "";
+  }
+
+  function relayCopyNotice(report) {
+    return relayCopyUnavailable(report) || [relayUploadPauseNotice(report), relayExpiryNotice(report)]
+      .filter(Boolean).join(" · ");
+  }
+
+  function renderRelayCopyCheck(messageId, attachmentIndex, filename) {
+    const attachment = relayAttachmentPath(messageId, attachmentIndex);
+    const path = attachment + "/check-relays";
+    const label = "Check relay copies";
+    const checking = "Checking relay copies…";
+    const pending = state.relayCheckInFlight.has(path);
+    const button = makeEl("button", "btn btn-xs btn-secondary", pending ? checking : label);
+    const report = makeEl("div", "attachment-local-copy");
+    const list = makeEl("ul", "relay-copy-details muted-note");
+    list.setAttribute("aria-label", "Last relay check");
+    renderRelayProbeDetails(list, state.relayCopyReports.get(attachment));
+    report.appendChild(button);
+    report.appendChild(list);
+    button.type = "button";
+    button.setAttribute("aria-label", label + " for " + filename);
+    button.disabled = pending;
+    button.addEventListener("click", async () => {
+      if (!state.unlocked || state.relayCheckInFlight.has(path)) {
+        return;
+      }
+      const session = state.mediaSession;
+      state.relayCheckInFlight.add(path);
+      button.disabled = true;
+      button.textContent = checking;
+      try {
+        const status = await apiRequest("POST", path, { include_details: true });
+        if (state.mediaSession === session) {
+          rememberRelayProbeDetails(attachment, status.relays);
+          renderRelayProbeDetails(list, status.relays);
+          showToast(describeRelayCopies(status));
+        }
+      } catch (_err) {
+        if (state.mediaSession === session) {
+          showToast("Could not check relay copies.", "error");
+        }
+      } finally {
+        if (state.mediaSession === session) {
+          state.relayCheckInFlight.delete(path);
+          button.disabled = false;
+          button.textContent = label;
+          if (!button.isConnected) {
+            renderTimeline();
+            renderThreadDrawer();
+          }
+        }
+      }
+    });
+    return report;
+  }
+
+  const RELAY_REPAIR_PATH = "/api/v1/media/relay-repairs";
+  const RELAY_REPAIR_OUTCOMES = {
+    scheduled: "Scheduled",
+    checking: "Checking",
+    reported_complete: "Reported complete",
+    confirmed: "Upload confirmed",
+    destination_unavailable: "Relay disconnected or key changed",
+    destination_unchecked: "Could not check relay",
+    destination_paused: "Relay uploads paused",
+    destination_full: "Relay storage full",
+    source_unavailable: "No verified source copy",
+    transfer_busy: "Busy with another transfer",
+    interrupted: "Interrupted",
+    unconfirmed: "Upload unconfirmed",
+  };
+
+  function clearRelayRepairView() {
+    if (!relayRepairView) {
+      return;
+    }
+    relayRepairView.controller.abort();
+    relayRepairView = null;
+    el("relay-repair-list").replaceChildren();
+    el("relay-repair-destination").replaceChildren();
+    el("relay-repair-filename").textContent = "";
+    el("relay-repair-status").textContent = "";
+    el("relay-repair-form").classList.add("hidden");
+  }
+
+  function currentRelayRepairView(view) {
+    return state.unlocked && view === relayRepairView && view.session === state.mediaSession;
+  }
+
+  function renderRelayRepairControls(view) {
+    const destination = el("relay-repair-destination");
+    destination.disabled = view.busy;
+    el("btn-schedule-relay-repair").disabled = view.busy || !destination.value;
+    el("btn-refresh-relay-repairs").disabled = view.busy;
+    for (const button of el("relay-repair-list").querySelectorAll("button")) {
+      button.disabled = view.busy;
+    }
+  }
+
+  function renderRelayRepairTargets() {
+    const destination = el("relay-repair-destination");
+    const selected = destination.value;
+    const relays = state.relayConnections?.restore_targets || [];
+    const placeholder = makeEl("option", "", relays.length ? "Choose a connected relay" : "No relay connected");
+    placeholder.value = "";
+    destination.replaceChildren(placeholder);
+    for (const spec of relays) {
+      const option = makeEl("option", "", relayDisplayName(spec));
+      option.value = spec;
+      destination.appendChild(option);
+    }
+    destination.value = relays.includes(selected) ? selected : "";
+  }
+
+  function renderRelayRepairs(view, jobs) {
+    const list = el("relay-repair-list");
+    list.replaceChildren();
+    for (const job of jobs) {
+      const message = findMessageById(job.message_id);
+      const name = message?.attachments[job.attachment_index]?.filename ||
+        "Attachment " + (job.attachment_index + 1) + " · " + shortId(job.message_id);
+      const relay = relayDisplayName(job.relay_spec);
+      const row = makeEl("div", "inspector-card");
+      row.appendChild(makeEl("strong", "", name));
+      row.appendChild(makeEl("p", "muted-note", relay));
+      const next = job.next_check_ms > Date.now() ? " · Next check after " + formatTimestamp(job.next_check_ms) : "";
+      row.appendChild(makeEl("p", "muted-note", (RELAY_REPAIR_OUTCOMES[job.last_result] ?? "Unknown status") + next));
+      const cancel = makeEl("button", "btn btn-secondary btn-sm", "Cancel repair");
+      cancel.type = "button";
+      cancel.setAttribute("aria-label", "Cancel repair for " + name + " on " + relay);
+      cancel.addEventListener("click", () => requestRelayRepairChange(view,
+        "/api/v1/media/cancel-relay-repair", { id: job.id }, "Repair cancelled.", "Could not cancel the repair."));
+      row.appendChild(cancel);
+      list.appendChild(row);
+    }
+  }
+
+  async function loadRelayRepairs(view, feedback = "") {
+    if (!currentRelayRepairView(view) || view.busy) {
+      return;
+    }
+    view.busy = true;
+    renderRelayRepairControls(view);
+    const status = el("relay-repair-status");
+    status.textContent = feedback || "Loading schedules…";
+    try {
+      const { jobs } = await apiRequest("GET", RELAY_REPAIR_PATH, null, view.controller.signal);
+      if (!currentRelayRepairView(view)) {
+        return;
+      }
+      const visible = view.target ? jobs.filter((job) => job.message_id === view.target.messageId &&
+        job.attachment_index === view.target.attachmentIndex) : jobs;
+      renderRelayRepairs(view, visible);
+      status.textContent = feedback || (visible.length ? "" : "No scheduled repairs.");
+    } catch (_error) {
+      if (currentRelayRepairView(view)) {
+        status.textContent = [feedback, "Could not load schedules. Refresh to try again."].filter(Boolean).join(" ");
+      }
+    } finally {
+      if (currentRelayRepairView(view)) {
+        view.busy = false;
+        renderRelayRepairControls(view);
+      }
+    }
+  }
+
+  async function requestRelayRepairChange(view, path, request, success, failure) {
+    if (!currentRelayRepairView(view) || view.busy) {
+      return;
+    }
+    view.busy = true;
+    renderRelayRepairControls(view);
+    try {
+      await apiRequest("POST", path, request, view.controller.signal);
+    } catch (error) {
+      if (currentRelayRepairView(view)) {
+        el("relay-repair-status").textContent = error.code === "relay_key_mismatch" ?
+          "The selected relay disconnected or its key changed. Choose a connected relay." :
+          error.status === 404 ? "That attachment or schedule is unavailable. Refresh to check." :
+            error.status === 409 && path.endsWith("/schedule-relay-repair") ?
+              "The vault already has 16 repair schedules." : failure;
+      }
+      return;
+    } finally {
+      if (currentRelayRepairView(view)) {
+        view.busy = false;
+        renderRelayRepairControls(view);
+      }
+    }
+    return loadRelayRepairs(view, success);
+  }
+
+  function openRelayRepairView(target = null) {
+    if (!state.unlocked) {
+      showToast("Unlock the vault to manage relay repairs.", "info");
+      return;
+    }
+    clearRelayRepairView();
+    openModal("modal-relay-repairs");
+    const view = { target, session: state.mediaSession, controller: new AbortController(), busy: false };
+    relayRepairView = view;
+    if (target) {
+      el("relay-repair-form").classList.remove("hidden");
+      el("relay-repair-filename").textContent = target.filename;
+      renderRelayRepairTargets();
+    }
+    el("btn-close-relay-repairs").focus();
+    return loadRelayRepairs(view);
+  }
+
+  function scheduleRelayRepair(ev) {
+    ev.preventDefault();
+    const view = relayRepairView;
+    const target = view?.target;
+    const destination = el("relay-repair-destination").value;
+    if (target && (state.relayConnections?.restore_targets || []).includes(destination)) {
+      return requestRelayRepairChange(view, relayAttachmentPath(target.messageId, target.attachmentIndex) +
+        "/schedule-relay-repair", { relay_spec: destination, user_consented: true },
+        "Repair scheduled.", "Could not schedule the repair.");
+    }
+  }
+
+  function renderRelayCopyRestore(messageId, attachmentIndex, hasDeviceCopy, filename) {
+    const attachment = relayAttachmentPath(messageId, attachmentIndex);
+    const path = attachment + "/";
+    const details = makeEl("details", "attachment-local-copy");
+    details.appendChild(makeEl("summary", "btn btn-xs btn-secondary", "Relay copy"));
+    const source = makeEl("select", "field-input field-input-sm");
+    source.setAttribute("aria-label", "Copy source");
+    details.appendChild(source);
+    const destination = makeEl("select", "field-input field-input-sm");
+    destination.setAttribute("aria-label", "Relay destination");
+    details.appendChild(destination);
+    const button = makeEl("button", "btn btn-xs btn-secondary",
+      hasDeviceCopy ? "Restore relay copy" : "Copy between relays");
+    button.type = "button";
+    button.disabled = true;
+    const addOption = (select, value, label) => {
+      const option = makeEl("option", "", label);
+      option.value = value;
+      select.appendChild(option);
+    };
+    const addRelayOption = (select, spec) => {
+      const report = state.relayCopyReports.get(attachment)?.find((relay) => relay.relay_spec === spec);
+      const availability = report ? " · " + (RELAY_COPY_LABELS[report.status] ?? "Unchecked") : "";
+      addOption(select, spec, relayDisplayName(spec) + availability);
+    };
+    const updateSources = () => {
+      const chosen = source.value;
+      source.replaceChildren();
+      if (hasDeviceCopy) {
+        addOption(source, "device", "This device");
+      }
+      addOption(source, "auto", "Find a copy on this device or connected relays");
+      for (const spec of state.relayConnections?.restore_targets || []) {
+        addRelayOption(source, spec);
+      }
+      source.value = Array.from(source.children).some((option) => option.value === chosen)
+        ? chosen : hasDeviceCopy ? "device" : "auto";
+    };
+    const updateDestinations = () => {
+      const chosen = destination.value;
+      const sourceKey = source.value.split("#")[1];
+      destination.replaceChildren();
+      addOption(destination, "", "Choose relay destination");
+      if (source.value === "device") {
+        addOption(destination, "all", "All connected relays");
+      }
+      if (source.value) {
+        for (const spec of state.relayConnections?.restore_targets || []) {
+          if (spec.split("#")[1] !== sourceKey) {
+            addRelayOption(destination, spec);
+          }
+        }
+      }
+      destination.value = Array.from(destination.children).some((option) => option.value === chosen) ? chosen : "";
+    };
+    const updateRestoreButton = () => {
+      const busy = state.relayRestoreInFlight.has(path);
+      source.disabled = busy;
+      destination.disabled = busy || !source.value;
+      button.disabled = busy || !source.value || !destination.value;
+      button.textContent = busy ? "Copying encrypted attachment…" :
+        source.value === "device" ? "Restore relay copy" :
+          source.value === "auto" ? "Repair relay copy" : "Copy between relays";
+    };
+    details.addEventListener("toggle", () => {
+      if (details.open) {
+        updateSources();
+        updateDestinations();
+        updateRestoreButton();
+      }
+    });
+    source.addEventListener("change", () => {
+      updateDestinations();
+      updateRestoreButton();
+    });
+    destination.addEventListener("change", updateRestoreButton);
+    button.addEventListener("click", async () => {
+      const selectedSource = source.value;
+      const selected = destination.value;
+      if (!state.unlocked || button.disabled || state.relayRestoreInFlight.has(path)) {
+        return;
+      }
+      const autoSource = selectedSource === "auto";
+      const handoff = !autoSource && selectedSource !== "device";
+      const action = autoSource ? "repair-relay-copy" : handoff ? "handoff-relay-copy" :
+        selected === "all" ? "restore-relay-copy" : "restore-relay-copy-to";
+      const request = { user_consented: true };
+      if (handoff) {
+        request.source_relay = selectedSource;
+        request.destination_relay = selected;
+      } else if (selected !== "all") {
+        request.relay_spec = selected;
+      }
+      const session = state.mediaSession;
+      state.relayRestoreInFlight.add(path);
+      updateRestoreButton();
+      try {
+        const report = await apiRequest("POST", path + action, request);
+        if (state.mediaSession === session) {
+          const stored = report.replicas_stored;
+          if (stored > 0) {
+            const confirmation = `Relay copy confirmed by ${stored} ${stored === 1 ? "relay" : "relays"}.`;
+            const pause = relayUploadPauseNotice(report);
+            showToast([confirmation, pause && pause + ".", relayExpiryNotice(report)].filter(Boolean).join(" "), "success");
+          } else {
+            showToast(relayCopyUnavailable(report) || "No relay confirmed the copy.", "info");
+          }
+        }
+      } catch (err) {
+        if (state.mediaSession === session) {
+          showToast(err.code === "relay_key_mismatch" ? "A selected relay is unavailable or its key changed. Choose a connected relay." :
+            err.status === 404 && autoSource ? "No complete, verified copy was available on this device or another relay." :
+            err.status === 404 && handoff ? "The source relay did not provide a complete, verified copy." :
+            err.status === 404 ? "A complete local copy is required to restore this attachment." :
+            err.status === 409 ? "Another attachment transfer is running or the attachment changed." :
+            "Could not copy the attachment to the relay.", "error");
+        }
+      } finally {
+        if (state.mediaSession === session) {
+          state.relayRestoreInFlight.delete(path);
+          updateRestoreButton();
+          if (!button.isConnected) {
+            renderTimeline();
+            renderThreadDrawer();
+          }
+        }
+      }
+    });
+    details.appendChild(button);
+    const schedule = makeEl("button", "btn btn-xs btn-secondary", "Schedule repair…");
+    schedule.type = "button";
+    schedule.addEventListener("click", () => openRelayRepairView({ messageId, attachmentIndex, filename }));
+    details.appendChild(schedule);
+    return details;
+  }
+
+  function renderAttachmentElement(att, message, attachmentIndex) {
+    const card = makeEl("div", "attachment-card");
+    const revision = state.channelRemovalRevisions.get(message.scope_id);
+    const isCurrent = () => message.scope_kind !== "channel" ||
+      (state.channelRemovalRevisions.get(message.scope_id) === revision && hasSpaceChannel(message.scope_id));
+    const key = attachmentKey(att);
+    const decrypted = state.decryptedMediaCache.get(key);
+    const filename = String(att.filename || (decrypted && decrypted.filename) || "encrypted-blob");
+    const mime = String(att.mime || (decrypted && decrypted.mime) || "application/octet-stream");
+    const totalBytes = att.total_bytes || (decrypted && decrypted.totalBytes) || 0;
+
+    const metaRow = makeEl("div", "attachment-meta-row");
+    metaRow.appendChild(
+      makeEl("span", "attachment-filename", filename + " (" + formatByteSize(totalBytes) + ")")
+    );
+    metaRow.appendChild(makeEl("span", "attachment-cid", shortId(String(att.blob_cid || "64KiB-AEAD"))));
+    card.appendChild(metaRow);
+    if (state.unlocked && message.message_id && att.blob_cid && att.media_key) {
+      card.appendChild(renderRelayCopyCheck(message.message_id, attachmentIndex, filename));
+    }
+    if (att.commons_source) {
+      const provenance = commonsAttribution(att.commons_source);
+      if (provenance) {
+        card.appendChild(provenance);
+      }
+    }
+    if (message.scope_kind === "dm" && att.blob_cid && att.media_key) {
+      const reuse = makeEl("button", "btn btn-xs btn-secondary", "Reuse in this DM");
+      reuse.type = "button";
+      reuse.addEventListener("click", () => {
+        stageDmAttachment(att, { contactId: message.scope_id, messageId: message.message_id });
+      });
+      card.appendChild(reuse);
+      if (state.contacts.some((contact) => contact.contact_id !== message.scope_id)) {
+        const share = makeEl("button", "btn btn-xs btn-secondary", "Share to another DM");
+        share.type = "button";
+        share.addEventListener("click", () => openAttachmentShare(message, attachmentIndex, filename));
+        card.appendChild(share);
+      }
+      const hasDeviceCopy = message.sender_id === state.account?.account_id || decrypted?.availableOffline;
+      card.appendChild(renderRelayCopyRestore(message.message_id, attachmentIndex, hasDeviceCopy, filename));
+    }
+
+    if (decrypted) {
+      if (mime.startsWith("image/")) {
+        const description = att.alt_text?.trim();
+        const img = document.createElement("img");
+        img.className = "attachment-media-img";
+        img.alt = description || filename;
+        img.title = "Click to zoom in full-viewport lightbox";
+        img.addEventListener("click", () => {
+          openImageLightbox(decrypted.url, filename, false, img.alt);
+        });
+        if (mime === "image/gif") {
+          card.appendChild(gifPreview(decrypted.url, {
+            image: img, blob: decrypted.blob, name: filename, description,
+          }));
+        } else {
+          img.src = decrypted.url;
+          card.appendChild(img);
+        }
+      } else if (mime.startsWith("video/")) {
+        const video = document.createElement("video");
+        video.className = "attachment-media-video";
+        video.controls = true;
+        video.preload = "metadata";
+        video.playsInline = true;
+        video.src = decrypted.url;
+        video.setAttribute("aria-label", filename);
+        card.appendChild(video);
+        if (message.scope_kind === "dm") {
+          const watch = makeEl("button", "btn btn-xs btn-secondary", "Watch together");
+          watch.type = "button";
+          watch.addEventListener("click", () =>
+            openWatchSession(message, attachmentIndex, { ...decrypted, attachment: att }, video));
+          card.appendChild(watch);
+        }
+      } else if (mime.startsWith("audio/")) {
+        const audio = document.createElement("audio");
+        audio.className = "attachment-media-audio";
+        audio.controls = true;
+        audio.src = decrypted.url;
+        card.appendChild(audio);
+      }
+      card.appendChild(makeEl("div", "muted-note",
+        decrypted.availableOffline ? "Available offline on this device" : "Open for this session"));
+      if (!decrypted.availableOffline) {
+        const keep = makeEl("button", "btn btn-xs btn-secondary", "Keep offline");
+        keep.type = "button";
+        keep.addEventListener("click", async () => {
+          keep.disabled = true;
+          await fetchDecryptedAttachment(att, { keepOffline: true, isCurrent });
+          keep.disabled = false;
+        });
+        card.appendChild(keep);
+      }
+      const dlLink = makeEl("a", "btn btn-xs btn-secondary", "Save Decrypted File");
+      dlLink.href = decrypted.url;
+      dlLink.download = filename;
+      dlLink.style.marginTop = "6px";
+      card.appendChild(dlLink);
+      if (decrypted.availableOffline) {
+        card.appendChild(renderLocalCopyRemoval(message.message_id, attachmentIndex, decrypted.blobCid));
+      }
+    } else if (mime.startsWith("video/")) {
+      card.appendChild(renderVideoOpenControls(att, message, attachmentIndex, isCurrent));
+    } else {
+      const isAutoInline = mime.startsWith("image/") || mime.startsWith("audio/");
+      if (isAutoInline && state.unlocked && !state.mediaFetchInFlight.has(key) &&
+          !state.localMediaPreviewAttempts.has(att)) {
+        state.localMediaPreviewAttempts.add(att);
+        fetchDecryptedAttachment(att, { localOnly: true, isCurrent });
+      }
+      card.appendChild(renderAttachmentOpenControls(att, null, isCurrent));
+    }
+    return card;
+  }
+
+  function renderEmbedElement(embed) {
+    const box = makeEl("div", "embed-card");
+    if (embed.site_name) {
+      box.appendChild(makeEl("div", "embed-site", embed.site_name));
+    }
+    box.appendChild(makeEl("div", "embed-title", embed.title || embed.url || "Link Preview"));
+    if (embed.description) {
+      box.appendChild(makeEl("div", "embed-desc", embed.description));
+    }
+    if (embed.url) {
+      box.appendChild(makeEl("div", "attachment-cid", embed.url));
+    }
+    return box;
+  }
+
+  /* Safe Pure-DOM Rich Markdown & Fenced Code Block Renderer (textContent + createElement only) */
+  const WBG_CODE_START = /^WBG0:[A-Za-z0-9_-]{32,}/;
+
+  function compactWbgCode(code) {
+    const button = makeEl("button", "compact-code code-copy", shortId(code));
+    button.type = "button";
+    button.title = "Copy WBG0 code";
+    button.setAttribute("aria-label", "Copy WBG0 code");
+    button.addEventListener("click", () => copyCompactCode(button, code, "WBG0 code"));
+    return button;
+  }
+
+  function isUrlStopChar(ch) {
+    return (
+      ch === " " ||
+      ch === "\t" ||
+      ch === "\n" ||
+      ch === "\r" ||
+      ch === "<" ||
+      ch === ">" ||
+      ch === "\"" ||
+      ch === "'" ||
+      ch === "(" ||
+      ch === ")"
+    );
+  }
+
+  function appendInlineFormatted(parent, lineText, messageId) {
+    const text = String(lineText || "");
+    let pos = 0;
+    let plainBuf = "";
+
+    function flushPlain() {
+      if (plainBuf) {
+        parent.appendChild(document.createTextNode(plainBuf));
+        plainBuf = "";
+      }
+    }
+
+    while (pos < text.length) {
+      const ch = text.charAt(pos);
+
+      if (text.startsWith("WBG0:", pos)) {
+        const code = WBG_CODE_START.exec(text.slice(pos))?.[0];
+        if (code) {
+          flushPlain();
+          parent.appendChild(compactWbgCode(code));
+          pos += code.length;
+          continue;
+        }
+      }
+
+      // 1. Inline code `...`
+      if (ch === "`") {
+        const closeTick = text.indexOf("`", pos + 1);
+        if (closeTick > pos + 1) {
+          flushPlain();
+          const content = text.slice(pos + 1, closeTick);
+          const token = content.trim();
+          parent.appendChild(WBG_CODE_START.exec(token)?.[0] === token
+            ? compactWbgCode(token) : makeEl("code", "md-inline-code", content));
+          pos = closeTick + 1;
+          continue;
+        }
+      }
+
+      // 2. Explicit http:// or https:// URL (consent-gated unfurl or safe copy; never auto-fetched)
+      if (text.startsWith("https://", pos) || text.startsWith("http://", pos)) {
+        let endIdx = pos;
+        while (endIdx < text.length && !isUrlStopChar(text.charAt(endIdx))) {
+          endIdx += 1;
+        }
+        let rawUrl = text.slice(pos, endIdx);
+        let trimmedSuffix = "";
+        while (
+          rawUrl.length > 8 &&
+          ".,;:!".indexOf(rawUrl.charAt(rawUrl.length - 1)) !== -1
+        ) {
+          trimmedSuffix = rawUrl.charAt(rawUrl.length - 1) + trimmedSuffix;
+          rawUrl = rawUrl.slice(0, rawUrl.length - 1);
+        }
+        if (rawUrl.length > 8) {
+          flushPlain();
+          const youtube = youtubeLink(rawUrl);
+          const linkSpan = makeEl("span", "md-safe-link", rawUrl);
+          if (typeof linkSpan.setAttribute === "function") {
+            linkSpan.setAttribute("role", "button");
+          }
+          linkSpan.tabIndex = 0;
+          linkSpan.title = youtube ? "YouTube link options. Wobbegong has not contacted YouTube." :
+            "Click for consent-gated unfurl or safe copy (never auto-fetched)";
+          let actionTray = null;
+          linkSpan.addEventListener("click", () => {
+            if (actionTray && actionTray.parentNode) {
+              actionTray.parentNode.removeChild(actionTray);
+              actionTray = null;
+              return;
+            }
+            actionTray = makeEl("span", "inline-row");
+            actionTray.style.display = "inline-flex";
+            actionTray.style.marginLeft = "6px";
+            const unfurlBtn = makeEl("button", "btn btn-xs btn-primary");
+            setLinkPreviewAction(unfurlBtn, rawUrl, youtube);
+            unfurlBtn.type = "button";
+            unfurlBtn.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              consentAndUnfurlUrl(rawUrl, messageId || null);
+            });
+            const copyBtn = makeEl("button", "btn btn-xs btn-secondary", "Copy URL");
+            copyBtn.type = "button";
+            copyBtn.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              copyToClipboard(rawUrl, "URL");
+            });
+            if (!youtube || youtube.videoId) {
+              actionTray.appendChild(unfurlBtn);
+            }
+            actionTray.appendChild(copyBtn);
+            if (linkSpan.nextSibling) {
+              parent.insertBefore(actionTray, linkSpan.nextSibling);
+            } else {
+              parent.appendChild(actionTray);
+            }
+          });
+          parent.appendChild(linkSpan);
+          linkSpan.addEventListener("keydown", (ev) => {
+            if (ev.key === "Enter" || ev.key === " ") {
+              ev.preventDefault();
+              linkSpan.click();
+            }
+          });
+          if (trimmedSuffix) {
+            plainBuf += trimmedSuffix;
+          }
+          pos = endIdx;
+          continue;
+        }
+      }
+
+      // 3. Bold **...**
+      if (text.startsWith("**", pos)) {
+        const closeBold = text.indexOf("**", pos + 2);
+        if (closeBold > pos + 2) {
+          flushPlain();
+          const strong = makeEl("strong", "md-bold");
+          appendInlineFormatted(strong, text.slice(pos + 2, closeBold), messageId);
+          parent.appendChild(strong);
+          pos = closeBold + 2;
+          continue;
+        }
+      }
+
+      // 4. Italic *...*
+      if (ch === "*" && text.charAt(pos + 1) !== "*" && text.charAt(pos + 1) !== " ") {
+        const closeItal = text.indexOf("*", pos + 1);
+        if (closeItal > pos + 1 && text.charAt(closeItal - 1) !== " ") {
+          flushPlain();
+          const content = text.slice(pos + 1, closeItal);
+          parent.appendChild(WBG_CODE_START.exec(content)?.[0] === content
+            ? compactWbgCode(content) : makeEl("em", "md-italic", content));
+          pos = closeItal + 1;
+          continue;
+        }
+      }
+
+      plainBuf += ch;
+      pos += 1;
+    }
+
+    flushPlain();
+  }
+
+  function renderFormattedBody(container, rawText, messageId) {
+    container.replaceChildren();
+    const source = String(rawText || "");
+    if (!source) {
+      return;
+    }
+
+    const lines = source.split("\n");
+    let idx = 0;
+
+    while (idx < lines.length) {
+      const line = lines[idx];
+      const trimmed = line.trim();
+
+      // Fenced code block ```lang
+      if (trimmed.startsWith("```")) {
+        const afterTicks = trimmed.slice(3).trim();
+        // Single-line ```code``` fence check
+        if (afterTicks.endsWith("```") && afterTicks.length > 3) {
+          const singleCode = afterTicks.slice(0, afterTicks.length - 3).trim();
+          container.appendChild(buildCodeBlockElement("code", singleCode));
+          idx += 1;
+          continue;
+        }
+        const lang = afterTicks || "code";
+        idx += 1;
+        const codeLines = [];
+        while (idx < lines.length && !lines[idx].trim().startsWith("```")) {
+          codeLines.push(lines[idx]);
+          idx += 1;
+        }
+        if (idx < lines.length && lines[idx].trim().startsWith("```")) {
+          idx += 1;
+        }
+        container.appendChild(buildCodeBlockElement(lang, codeLines.join("\n")));
+        continue;
+      }
+
+      // Blockquote > ...
+      if (line.startsWith("> ") || line === ">") {
+        const quoteEl = makeEl("blockquote", "md-blockquote");
+        let firstQuoteLine = true;
+        while (
+          idx < lines.length &&
+          (lines[idx].startsWith("> ") || lines[idx] === ">")
+        ) {
+          if (!firstQuoteLine) {
+            quoteEl.appendChild(document.createElement("br"));
+          }
+          const qContent = choose(
+            lines[idx].startsWith("> "),
+            lines[idx].slice(2),
+            ""
+          );
+          appendInlineFormatted(quoteEl, qContent, messageId);
+          firstQuoteLine = false;
+          idx += 1;
+        }
+        container.appendChild(quoteEl);
+        continue;
+      }
+
+      // Empty separator line
+      if (!trimmed) {
+        idx += 1;
+        continue;
+      }
+
+      // Paragraph of consecutive normal lines
+      const para = makeEl("div", "md-paragraph");
+      let firstLine = true;
+      while (
+        idx < lines.length &&
+        lines[idx].trim() !== "" &&
+        !lines[idx].trim().startsWith("```") &&
+        !lines[idx].startsWith("> ") &&
+        lines[idx] !== ">"
+      ) {
+        if (!firstLine) {
+          para.appendChild(document.createElement("br"));
+        }
+        appendInlineFormatted(para, lines[idx], messageId);
+        firstLine = false;
+        idx += 1;
+      }
+      container.appendChild(para);
+    }
+  }
+
+  function buildCodeBlockElement(lang, codeText) {
+    const token = codeText.trim();
+    if (WBG_CODE_START.exec(token)?.[0] === token) {
+      const line = makeEl("div", "md-paragraph");
+      line.appendChild(compactWbgCode(token));
+      return line;
+    }
+    const wrap = makeEl("div", "md-code-block");
+    const header = makeEl("div", "md-code-header");
+    header.appendChild(makeEl("span", "md-code-lang", lang || "code"));
+    const copyBtn = makeEl("button", "md-copy-code-btn", "Copy Code");
+    copyBtn.type = "button";
+    copyBtn.addEventListener("click", () => {
+      copyToClipboard(codeText, "code block");
+      copyBtn.textContent = "Copied!";
+      window.setTimeout(() => {
+        copyBtn.textContent = "Copy Code";
+      }, 1500);
+    });
+    header.appendChild(copyBtn);
+    wrap.appendChild(header);
+
+    const pre = makeEl("pre", "md-code-pre");
+    const codeNode = document.createElement("code");
+    codeNode.textContent = codeText;
+    pre.appendChild(codeNode);
+    wrap.appendChild(pre);
+    return wrap;
+  }
+
+  let pendingDmsView = null;
+
+  function clearPendingDms() {
+    pendingDmsView?.controller.abort();
+    pendingDmsView = null;
+    el("pending-dms-list").replaceChildren();
+    el("pending-dms-status").textContent = "";
+    el("btn-older-pending-dms").classList.add("hidden");
+  }
+
+  async function openPendingDms(opener) {
+    if (!state.unlocked) {
+      return;
+    }
+    clearPendingDms();
+    const view = {
+      opener,
+      controller: new AbortController(),
+      before: null,
+      next: null,
+      receipts: new Map(),
+      loading: false,
+      refreshRequested: false,
+    };
+    pendingDmsView = view;
+    openModal("modal-pending-dms");
+    el("btn-close-pending-dms").focus();
+    await loadPendingDms(view, null);
+  }
+
+  function refreshPendingDms(messageId = null, receipt = null) {
+    const view = pendingDmsView;
+    if (!view || !state.unlocked) {
+      return;
+    }
+    if (messageId !== null) {
+      const displayed = view.receipts.get(messageId);
+      if ((!displayed && !view.loading) ||
+          (displayed && receipt && maxReceiptState(displayed, receipt) === displayed)) {
+        return;
+      }
+    }
+    if (view.loading) {
+      view.refreshRequested = true;
+    } else {
+      void loadPendingDms(view, view.before);
+    }
+  }
+
+  async function loadPendingDms(view, before) {
+    const isCurrent = () => state.unlocked && pendingDmsView === view;
+    if (!view || !isCurrent() || view.loading) {
+      return;
+    }
+    const list = el("pending-dms-list");
+    const status = el("pending-dms-status");
+    const refresh = el("btn-refresh-pending-dms");
+    const older = el("btn-older-pending-dms");
+    const previousFocus = document.activeElement;
+    const restoreFocus = previousFocus === refresh || previousFocus === older || list.contains(previousFocus);
+    view.before = before;
+    view.loading = true;
+    refresh.disabled = true;
+    older.disabled = true;
+    status.textContent = "Checking pending delivery…";
+    try {
+      const page = await apiRequest("POST", "/api/v1/dms/pending", { before }, view.controller.signal);
+      if (!isCurrent() || view.refreshRequested) {
+        return;
+      }
+      if (!Array.isArray(page.messages)) {
+        throw new Error("Invalid pending delivery page");
+      }
+      view.receipts = new Map(page.messages.map(({ message_id, receipt_state }) =>
+        [message_id, normalizeReceiptState(receipt_state)]));
+      list.replaceChildren(...page.messages.map((message) => buildPendingDmRow(message, view, before)));
+      view.next = page.next_before || null;
+      older.classList.toggle("hidden", !view.next);
+      status.textContent = "";
+      if (!page.messages.length) {
+        status.textContent = before ? "No older messages are awaiting confirmation."
+          : "No messages are awaiting confirmation.";
+      }
+    } catch (_err) {
+      if (isCurrent()) {
+        status.textContent = "Could not check pending delivery. Try again.";
+      }
+    } finally {
+      if (isCurrent()) {
+        view.loading = false;
+        if (view.refreshRequested) {
+          view.refreshRequested = false;
+          void loadPendingDms(view, before);
+        } else {
+          refresh.disabled = false;
+          older.disabled = false;
+          if (restoreFocus && (document.activeElement === previousFocus || document.activeElement === document.body)) {
+            const focus = previousFocus === older && view.next ? older : refresh;
+            focus.focus();
+          }
+        }
+      }
+    }
+  }
+
+  function buildPendingDmRow(message, view, before) {
+    const row = makeEl("li", "pending-dm-item");
+    const label = resolveAuthorLabel(message.contact_id);
+    const sent = new Date(message.created_at_ms).toLocaleString();
+    row.appendChild(makeEl("div", "", label + " · " + sent));
+    const receipt = normalizeReceiptState(message.receipt_state);
+    const detail = receipt === "AcceptedByCarrier" ? "Awaiting recipient confirmation" : "Queued on this device";
+    row.appendChild(makeEl("p", "muted-note", detail +
+      (message.retry ? "" : " · No saved retry copy")));
+
+    const actions = makeEl("div", "inline-row");
+    const open = makeEl("button", "btn btn-xs btn-secondary", "Open message");
+    open.type = "button";
+    open.addEventListener("click", () => jumpToSearchResult({
+      kind: "message", scopeKind: "dm", scopeId: message.contact_id, messageId: message.message_id,
+    }));
+    actions.appendChild(open);
+    if (message.retry) {
+      const retry = makeEl("button", "btn btn-xs btn-secondary", "Retry delivery");
+      retry.type = "button";
+      retry.addEventListener("click", () => requestDmRetry(message.message_id, retry, () => {
+        if (pendingDmsView === view && el("pending-dms-list").contains(retry)) {
+          return loadPendingDms(view, before);
+        }
+      }));
+      actions.appendChild(retry);
+    }
+    row.appendChild(actions);
+    return row;
+  }
+
+  async function requestDmRetry(messageId, button, refreshAfterRetry) {
+    if (!state.unlocked || button.disabled) {
+      return;
+    }
+    const session = state.mediaSession;
+    const isCurrent = () => state.unlocked && state.mediaSession === session;
+    button.disabled = true;
+    try {
+      const path = "/api/v1/messages/" + encodeURIComponent(messageId) + "/retry";
+      const result = await apiRequest("POST", path, {});
+      if (!isCurrent()) {
+        return;
+      }
+      if (result.retry_scheduled) {
+        showToast("Delivery retry requested. Waiting for the recipient to confirm.");
+      }
+      await refreshAfterRetry(result.retry_scheduled);
+      if (isCurrent() && !result.retry_scheduled) {
+        showToast("There is no pending retry for this message.");
+      }
+    } catch (err) {
+      if (isCurrent()) {
+        showToast(err.status === 409 ? "A delivery retry was just requested." : "Could not request a delivery retry.", "info");
+      }
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  function buildMessageCard(msg, allMessages, options) {
+    const inThreadDrawer = Boolean(options && options.inThreadDrawer);
+    const myId = state.account && state.account.account_id;
+    const isMine = Boolean(myId && msg.sender_id === myId);
+    const isHighlighted = state.highlightedMessageId === msg.message_id;
+
+    const card = makeEl(
+      "article",
+      "msg-card" +
+        choose(isMine, " msg-card-mine", "") +
+        choose(msg.deleted, " msg-card-tombstone", "") +
+        choose(isHighlighted, " msg-highlight-flash", "")
+    );
+    card.dataset.messageId = msg.message_id;
+
+    if (msg.reply_to_id) {
+      const parent = allMessages.find((m) => m.message_id === msg.reply_to_id);
+      let snippet = "Reply to " + shortId(msg.reply_to_id);
+      if (parent) {
+        snippet =
+          resolveAuthorLabel(parent.sender_id, parent.sender_alias) +
+          ": " +
+          (parent.body || "[attachment]").slice(0, 60);
+      }
+      const reference = makeEl("div", "msg-reply-ref", "↳ " + snippet);
+      if (msg.scope_kind === "dm") {
+        const open = makeEl("button", "btn btn-xs btn-secondary", "Open reply target");
+        open.type = "button";
+        open.addEventListener("click", () => jumpToSearchResult({
+          kind: "message", scopeKind: "dm", scopeId: msg.scope_id, messageId: msg.reply_to_id,
+        }));
+        reference.appendChild(open);
+      }
+      card.appendChild(reference);
+    }
+
+    const header = makeEl("div", "msg-header");
+    const authorRow = makeEl("div", "msg-author-row");
+    authorRow.appendChild(
+      makeEl("span", "msg-author", resolveAuthorLabel(msg.sender_id, msg.sender_alias))
+    );
+    authorRow.appendChild(makeEl("span", "msg-time", formatTimestamp(msg.created_at_ms)));
+
+    if (msg.edited_at_ms && !msg.deleted) {
+      const editedBadge = makeEl("span", "msg-edited-badge", "(edited)");
+      editedBadge.title = "Edited at " + formatTimestamp(msg.edited_at_ms);
+      authorRow.appendChild(editedBadge);
+    }
+
+    if (msg.scope_kind === "dm" && !msg.deleted) {
+      const stage = RECEIPT_STAGES[msg.receipt_state] || RECEIPT_STAGES.QueuedLocal;
+      const unconfirmed = isMine && RECEIPT_RANK[msg.receipt_state] < RECEIPT_RANK.DeliveredToRecipient;
+      const retryUnavailable = unconfirmed && msg.retry_pending === false;
+      const badge = retryUnavailable
+        ? makeEl("span", "receipt-badge receipt-RetryUnavailable", "Delivery unconfirmed")
+        : makeEl("span", "receipt-badge receipt-" + msg.receipt_state, stage.label);
+      badge.title = retryUnavailable ? "The local retry copy is unavailable." : stage.hint;
+      authorRow.appendChild(badge);
+      if (unconfirmed && msg.retry_pending === true) {
+        const retry = makeEl("button", "btn btn-xs btn-secondary", "Retry delivery");
+        retry.type = "button";
+        retry.addEventListener("click", () => requestDmRetry(msg.message_id, retry, (scheduled) => {
+          if (!scheduled) {
+            return refreshDmHistory(msg.scope_id);
+          }
+        }));
+        authorRow.appendChild(retry);
+      }
+    }
+    header.appendChild(authorRow);
+
+    if (!msg.deleted) {
+      const actions = makeEl("div", "msg-actions");
+      const replyBtn = makeEl("button", "msg-action-btn", "Reply");
+      replyBtn.type = "button";
+      replyBtn.addEventListener("click", () => {
+        const scope = currentScope();
+        const draft = activeComposeDraft();
+        if (!draft || msg.scope_kind !== scope?.kind || msg.scope_id !== scope.id) {
+          return;
+        }
+        draft.reply = msg;
+        renderComposeStaging();
+        el("compose-input").focus();
+      });
+      actions.appendChild(replyBtn);
+
+      if (msg.scope_kind === "channel" && !inThreadDrawer) {
+        const threadBtn = makeEl("button", "msg-action-btn", "Thread");
+        threadBtn.type = "button";
+        threadBtn.addEventListener("click", () => {
+          openThread(msg.thread_root_id || msg.message_id);
+        });
+        actions.appendChild(threadBtn);
+      }
+
+      if (isMine) {
+        const editBtn = makeEl("button", "msg-action-btn", "Edit");
+        editBtn.type = "button";
+        editBtn.addEventListener("click", () => {
+          state.editingMessageId = msg.message_id;
+          state.editingDraftText = msg.body || "";
+          renderTimeline();
+          renderThreadDrawer();
+        });
+        actions.appendChild(editBtn);
+      }
+
+      const delBtn = makeEl("button", "msg-action-btn msg-action-danger", "Delete");
+      delBtn.type = "button";
+      delBtn.title = "Issue cryptographic delete tombstone";
+      delBtn.addEventListener("click", () => {
+        deleteMessage(msg.message_id);
+      });
+      actions.appendChild(delBtn);
+
+      header.appendChild(actions);
+    }
+    card.appendChild(header);
+
+    if (msg.deleted) {
+      card.appendChild(
+        makeEl("div", "msg-tombstone-text", "[Cryptographic Tombstone — Message Purged]")
+      );
+      return card;
+    }
+
+    if (isMine && state.editingMessageId === msg.message_id) {
+      const editBox = makeEl("div", "msg-edit-box");
+      const editArea = makeEl("textarea", "field-textarea msg-edit-textarea");
+      editArea.rows = 2;
+      editArea.value = state.editingDraftText;
+      editArea.addEventListener("input", () => {
+        state.editingDraftText = editArea.value;
+      });
+      editArea.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" && !ev.shiftKey) {
+          ev.preventDefault();
+          submitMessageEdit(msg.message_id, editArea.value);
+        } else if (ev.key === "Escape") {
+          ev.stopPropagation();
+          state.editingMessageId = null;
+          state.editingDraftText = "";
+          renderTimeline();
+          renderThreadDrawer();
+        }
+      });
+      editBox.appendChild(editArea);
+
+      const editActions = makeEl("div", "msg-edit-actions");
+      const saveBtn = makeEl("button", "btn btn-xs btn-emerald", "Save");
+      saveBtn.type = "button";
+      saveBtn.addEventListener("click", () => {
+        submitMessageEdit(msg.message_id, editArea.value);
+      });
+      const cancelBtn = makeEl("button", "btn btn-xs btn-secondary", "Cancel");
+      cancelBtn.type = "button";
+      cancelBtn.addEventListener("click", () => {
+        state.editingMessageId = null;
+        state.editingDraftText = "";
+        renderTimeline();
+        renderThreadDrawer();
+      });
+      editActions.appendChild(saveBtn);
+      editActions.appendChild(cancelBtn);
+      editBox.appendChild(editActions);
+      card.appendChild(editBox);
+    } else if (msg.body) {
+      const bodyEl = makeEl("div", "msg-body");
+      renderFormattedBody(bodyEl, msg.body, msg.message_id);
+      card.appendChild(bodyEl);
+    }
+
+    const activeEmbed = msg.embed || state.consentedMessageEmbeds.get(msg.message_id);
+    if (activeEmbed) {
+      card.appendChild(renderEmbedElement(activeEmbed));
+    } else {
+      const detectedUrl = extractFirstUrl(msg.body);
+      if (detectedUrl) {
+        const consentBar = makeEl("div", "consent-unfurl-box");
+        consentBar.appendChild(
+          makeEl("span", "", "Link detected (" + detectedUrl.slice(0, 48) + ") — never auto-fetched.")
+        );
+        const unfurlBtn = makeEl("button", "btn btn-xs btn-primary");
+        setLinkPreviewAction(unfurlBtn, detectedUrl, youtubeLink(detectedUrl));
+        unfurlBtn.type = "button";
+        unfurlBtn.addEventListener("click", () => {
+          consentAndUnfurlUrl(detectedUrl, msg.message_id);
+        });
+        consentBar.appendChild(unfurlBtn);
+        card.appendChild(consentBar);
+      }
+    }
+
+    if (Array.isArray(msg.attachments) && msg.attachments.length > 0) {
+      const attWrap = makeEl("div", "msg-attachments");
+      for (const [index, att] of msg.attachments.entries()) {
+        attWrap.appendChild(renderAttachmentElement(att, msg, index));
+      }
+      card.appendChild(attWrap);
+    }
+
+    const footer = makeEl("div", "msg-footer-bar");
+    const reactions = normalizeReactions(msg.reactions);
+    for (const r of reactions) {
+      const chip = makeEl(
+        "button",
+        "reaction-chip" + choose(r.reactedByMe, " active", ""),
+        r.emoji + " " + r.count
+      );
+      chip.type = "button";
+      chip.addEventListener("click", () => {
+        toggleReaction(msg.message_id, r.emoji, r.reactedByMe);
+      });
+      footer.appendChild(chip);
+    }
+
+    for (const emoji of QUICK_EMOJIS) {
+      const alreadyShown = reactions.some((r) => r.emoji === emoji);
+      if (!alreadyShown) {
+        const addChip = makeEl("button", "reaction-chip", "+ " + emoji);
+        addChip.type = "button";
+        addChip.title = "React with " + emoji;
+        addChip.addEventListener("click", () => {
+          toggleReaction(msg.message_id, emoji, false);
+        });
+        footer.appendChild(addChip);
+      }
+    }
+
+    const pickerAnchor = makeEl("div", "emoji-picker-anchor");
+    const pickerBtn = makeEl("button", "reaction-picker-btn", "+");
+    pickerBtn.type = "button";
+    pickerBtn.title = "Open 16-emoji reaction picker";
+    pickerBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      state.openEmojiPickerMsgId = choose(
+        state.openEmojiPickerMsgId === msg.message_id,
+        null,
+        msg.message_id
+      );
+      renderTimeline();
+      renderThreadDrawer();
+    });
+    pickerAnchor.appendChild(pickerBtn);
+
+    if (state.openEmojiPickerMsgId === msg.message_id) {
+      const popover = makeEl("div", "emoji-picker-popover");
+      for (const emoji of ALL_REACTION_EMOJIS) {
+        const existingReaction = reactions.find((r) => r.emoji === emoji);
+        const reactedByMe = Boolean(existingReaction && existingReaction.reactedByMe);
+        const emojiBtn = makeEl("button", "emoji-option-btn", emoji);
+        emojiBtn.type = "button";
+        emojiBtn.title = "Toggle " + emoji;
+        emojiBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          state.openEmojiPickerMsgId = null;
+          toggleReaction(msg.message_id, emoji, reactedByMe);
+        });
+        popover.appendChild(emojiBtn);
+      }
+      pickerAnchor.appendChild(popover);
+    }
+    footer.appendChild(pickerAnchor);
+
+    if (msg.scope_kind === "channel" && !inThreadDrawer) {
+      const threadReplies = allMessages.filter((m) => m.thread_root_id === msg.message_id);
+      if (threadReplies.length > 0) {
+        const pill = makeEl(
+          "button",
+          "thread-open-pill",
+          threadReplies.length + " thread " + choose(threadReplies.length === 1, "reply", "replies") + " →"
+        );
+        pill.type = "button";
+        pill.addEventListener("click", () => {
+          openThread(msg.message_id);
+        });
+        footer.appendChild(pill);
+      }
+    }
+
+    card.appendChild(footer);
+    return card;
+  }
+
+  function renderDmHistoryControls(history) {
+    const older = el("btn-dm-history-older");
+    const latest = el("btn-dm-history-latest");
+    const unread = el("btn-dm-history-unread");
+    const canLoadOlder = Boolean(history?.next);
+    const canLoadLatest = Boolean(history?.anchor || history?.failed);
+    const canOpenUnread = Boolean(history && state.dmUnreadCounts.get(history.contactId));
+    el("dm-history-controls").classList.toggle("hidden", !canLoadOlder && !canLoadLatest && !canOpenUnread);
+    older.classList.toggle("hidden", !canLoadOlder);
+    latest.classList.toggle("hidden", !canLoadLatest);
+    unread.classList.toggle("hidden", !canOpenUnread);
+    unread.disabled = Boolean(history?.loading || history?.firstUnreadLoading);
+    latest.textContent = history?.failed && !history.anchor ? "Reload history" : "Go to latest";
+    older.disabled = latest.disabled = Boolean(history?.loading);
+  }
+
+  function renderTimeline(prepending = false) {
+    const timeline = el("message-timeline");
+    const height = timeline.scrollHeight;
+    const top = timeline.scrollTop;
+    const nearBottom = height - top - (timeline.clientHeight || 0) < 32;
+    const scope = currentScope();
+    const history = scope?.kind === "dm" ? state.dmHistory : null;
+    const view = scope ? JSON.stringify([scope.kind, scope.id, history?.anchor ?? null]) : "";
+    const sameView = scope?.kind === "dm" && timeline.dataset.view === view;
+    timeline.dataset.view = view;
+    renderDmHistoryControls(history);
+    timeline.replaceChildren();
+
+    if (!scope) {
+      timeline.appendChild(
+        makeEl(
+          "div",
+          "empty-timeline-card",
+          "Choose a contact or channel to start a conversation."
+        )
+      );
+      return;
+    }
+
+    const allMsgs = state.messagesByScope.get(scopeKey(scope.kind, scope.id)) || [];
+    const visibleMsgs = allMsgs.filter((m) => !m.thread_root_id &&
+      (scope.kind !== "dm" || history?.messageIds.has(m.message_id)));
+
+    if (visibleMsgs.length === 0) {
+      const empty = history?.loading ? "Loading saved messages…" :
+        history?.failed ? "Could not open saved messages." : "No messages yet.";
+      timeline.appendChild(makeEl("div", "empty-timeline-card", empty));
+      return;
+    }
+
+    for (const msg of visibleMsgs) {
+      timeline.appendChild(buildMessageCard(msg, allMsgs, { inThreadDrawer: false }));
+    }
+    if (prepending && sameView) {
+      timeline.scrollTop = top + timeline.scrollHeight - height;
+    } else {
+      timeline.scrollTop = sameView && !nearBottom ? top : timeline.scrollHeight;
+    }
+  }
+
+  function renderComposeConnection() {
+    const direct = state.unlocked && currentScope()?.kind === "dm";
+    const noPeers = direct && state.streamConnected && state.peerCount === 0;
+    const reconnecting = direct && !state.streamConnected;
+    const message = noPeers ? "No peers connected. Encrypted DMs queue here and retry when a route is available."
+      : reconnecting ? "Live updates are reconnecting. Delivery status may be delayed." : "";
+    el("compose-connection").classList.toggle("hidden", !message);
+    el("btn-compose-pending-dms").classList.toggle("hidden", !noPeers);
+    const status = el("compose-connection-status");
+    if (status.textContent !== message) {
+      status.textContent = message;
+    }
+  }
+
+  function renderComposeStaging() {
+    renderComposeConnection();
+    const draft = activeComposeDraft();
+    el("btn-send-message").disabled = Boolean(draft?.sending);
+    const replyBanner = el("compose-reply-banner");
+    if (draft?.reply) {
+      replyBanner.classList.remove("hidden");
+      el("compose-reply-text").textContent =
+        "Replying to " +
+        resolveAuthorLabel(draft.reply.sender_id) +
+        ": " +
+        (draft.reply.body || "[encrypted media]").slice(0, 64);
+    } else {
+      replyBanner.classList.add("hidden");
+      el("compose-reply-text").textContent = "";
+    }
+
+    const attWrap = el("compose-attachments-list");
+    attWrap.replaceChildren();
+    const staged = stagedAttachmentsForScope(currentScope());
+    if (staged.length === 0) {
+      attWrap.classList.add("hidden");
+    } else {
+      attWrap.classList.remove("hidden");
+      staged.forEach((entry) => {
+        const att = entry.attachment;
+        const pill = makeEl("span", "staged-attachment-pill");
+        pill.appendChild(
+          document.createTextNode(
+            "🔒 " + (att.filename || "media") + " (" + formatByteSize(att.total_bytes) + ")"
+          )
+        );
+        if (entry.relayNotice) {
+          const availability = makeEl("span", "muted-note", " · " + entry.relayNotice);
+          pill.appendChild(availability);
+        }
+        const rmBtn = makeEl("button", "banner-close", "×");
+        rmBtn.type = "button";
+        rmBtn.disabled = Boolean(entry.sending);
+        rmBtn.setAttribute("aria-label", "Remove " + (att.filename || "attachment") + " from draft");
+        rmBtn.addEventListener("click", () => removeDraftAttachment(entry));
+        pill.appendChild(rmBtn);
+        if (att.mime?.startsWith("image/")) {
+          const item = makeEl("div", "staged-image");
+          const label = makeEl("label", "staged-image-alt");
+          const alt = makeEl("input", "field-input");
+          alt.type = "text";
+          alt.maxLength = 256;
+          alt.value = entry.altText ?? att.alt_text ?? "";
+          alt.disabled = Boolean(entry.sending);
+          alt.setAttribute("aria-label", "Alt text for " + (att.filename || "image"));
+          alt.addEventListener("input", () => {
+            entry.altText = alt.value;
+          });
+          label.appendChild(makeEl("span", "", "Alt text (optional)"));
+          label.appendChild(alt);
+          item.appendChild(pill);
+          item.appendChild(label);
+          attWrap.appendChild(item);
+        } else {
+          attWrap.appendChild(pill);
+        }
+      });
+    }
+
+    const embedWrap = el("compose-embed-preview");
+    embedWrap.replaceChildren();
+    if (draft?.embed) {
+      embedWrap.classList.remove("hidden");
+      const card = renderEmbedElement(draft.embed);
+      const rmEmbed = makeEl("button", "btn btn-xs btn-secondary", "Remove Preview");
+      rmEmbed.type = "button";
+      rmEmbed.style.marginTop = "6px";
+      rmEmbed.addEventListener("click", () => {
+        draft.embed = null;
+        renderComposeStaging();
+      });
+      card.appendChild(rmEmbed);
+      embedWrap.appendChild(card);
+    } else {
+      embedWrap.classList.add("hidden");
+    }
+
+    updateComposeUrlDetection();
+  }
+
+  function updateComposeUrlDetection() {
+    const draft = activeComposeDraft();
+    const bar = el("compose-unfurl-bar");
+    const text = el("compose-input").value;
+    const foundUrl = extractFirstUrl(text);
+    if (draft && foundUrl && !draft.embed && draft.dismissedUrl !== foundUrl) {
+      bar.classList.remove("hidden");
+      el("compose-detected-url").textContent = foundUrl;
+      const youtube = youtubeLink(foundUrl);
+      const action = el("btn-consent-compose-unfurl");
+      action.classList.toggle("hidden", Boolean(youtube && !youtube.videoId));
+      setLinkPreviewAction(action, foundUrl, youtube);
+    } else {
+      bar.classList.add("hidden");
+      el("compose-detected-url").textContent = "";
+    }
+    renderCommonsLinkPreview();
+  }
+
+  function commonsFileTitle(url) {
+    try {
+      const title = decodeURIComponent(url.pathname.slice("/wiki/File:".length));
+      return /[/\\|?#\p{Cc}]/u.test(title) ? "" : title.replace(/_/g, " ").normalize("NFC");
+    } catch (_err) {
+      return "";
+    }
+  }
+
+  function commonsFileFormat(title) {
+    const extension = /\.(gif|webm|png|jpe?g)$/i.exec(title)?.[1].toLowerCase();
+    const type = {
+      gif: ["image/gif", "", "GIF"], webm: ["video/webm", "/video", "video"],
+      png: ["image/png", "/png", "image"], jpg: ["image/jpeg", "/jpeg", "image"],
+      jpeg: ["image/jpeg", "/jpeg", "image"],
+    }[extension];
+    if (!type) {
+      return null;
+    }
+    const [mime, path, label] = type;
+    return { mime, label, endpoint: "/api/v1/media/commons" + path };
+  }
+
+  function commonsComposerLink() {
+    const scope = currentScope();
+    const draft = activeComposeDraft();
+    const raw = extractFirstUrl(el("compose-input").value);
+    if (scope?.kind !== "dm" || !draft || !raw || raw === draft.dismissedUrl) {
+      return null;
+    }
+    const url = commonsFileUrl(raw);
+    const title = url ? commonsFileTitle(url) : "";
+    const format = commonsFileFormat(title);
+    if (!format) {
+      return null;
+    }
+    return { url: url.href, title, ...format,
+      contactId: scope.id, session: state.mediaSession };
+  }
+
+  function commonsLinkIsCurrent(preview, link = commonsComposerLink()) {
+    return commonsLinkPreview === preview && sameCommonsLink(preview, link);
+  }
+
+  function sameCommonsLink(left, right) {
+    return Boolean(left && right && left.url === right.url &&
+      left.contactId === right.contactId && left.session === right.session);
+  }
+
+  function savedCommonsLinkIsCurrent(lookup) {
+    return savedCommonsLink === lookup && sameCommonsLink(lookup, commonsComposerLink());
+  }
+
+  function sameCommonsRevision(left, right) {
+    return Boolean(left && right && left.page_id === right.page_id && left.revision === right.revision);
+  }
+
+  async function findSavedCommonsCopy(link, currentDm, isCurrent, {
+    source = null, includeRelayCandidates = true,
+  } = {}) {
+    const filter = currentDm ? { current_contact_id: link.contactId } : {
+      exclude_contact_id: link.contactId, include_relay_candidates: includeRelayCandidates,
+    };
+    let after = null;
+    let relayCandidate = null;
+    while (isCurrent()) {
+      const page = await apiRequest("POST", "/api/v1/media/list-local", {
+        after, commons_filter: { url: link.url, ...filter },
+      });
+      if (!isCurrent()) {
+        return null;
+      }
+      const entries = (page.entries || []).filter((entry) =>
+        !source || sameCommonsRevision(entry.commons_source, source));
+      const match = currentDm ? entries.find((entry) => entry.from_current_dm === true) :
+        entries.find((entry) => entry.stored_bytes > 0);
+      if (match) {
+        return match;
+      }
+      if (!currentDm && includeRelayCandidates) {
+        relayCandidate ||= entries[0] || null;
+      }
+      if (!page.next || (after?.row_id === page.next.row_id && after?.index === page.next.index)) {
+        return relayCandidate;
+      }
+      after = page.next;
+    }
+    return null;
+  }
+
+  async function lookupSavedCommonsLink(lookup) {
+    const isCurrent = () => savedCommonsLinkIsCurrent(lookup);
+    try {
+      lookup.entry = await findSavedCommonsCopy(lookup, true, isCurrent) ||
+        await findSavedCommonsCopy(lookup, false, isCurrent);
+    } catch (_err) {
+      lookup.entry = null;
+    } finally {
+      if (isCurrent()) {
+        renderCommonsLinkPreview();
+      }
+    }
+  }
+
+  function updateSavedCommonsLookup(link, existing) {
+    if (sameCommonsLink(savedCommonsLink, link)) {
+      return savedCommonsLink;
+    }
+    savedCommonsLink = null;
+    if (!link || existing) {
+      return null;
+    }
+    const lookup = { ...link, entry: null, review: false, busy: false, note: "" };
+    savedCommonsLink = lookup;
+    window.setTimeout(() => lookupSavedCommonsLink(lookup), 250);
+    return lookup;
+  }
+
+  function usableSavedCommonsLink(lookup, choice) {
+    const source = lookup?.entry?.commons_source;
+    return source && (!choice || sameCommonsRevision(source, choice.source)) ? lookup : null;
+  }
+
+  function findCommonsLinkInDm(link, choice) {
+    if (choice) {
+      return findCommonsInDm(link.contactId, choice.source, link.mime);
+    }
+    const messages = state.messagesByScope.get(scopeKey("dm", link.contactId)) || [];
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const message = messages[index];
+      if (message.deleted) {
+        continue;
+      }
+      const attachment = message.attachments.find((item) => {
+        if (item.mime !== link.mime || !item.commons_source) {
+          return false;
+        }
+        const url = commonsFileUrl(item.commons_source.page_url);
+        return url && commonsFileTitle(url) === link.title;
+      });
+      if (attachment) {
+        return { attachment, messageId: message.message_id };
+      }
+    }
+    return null;
+  }
+
+  function renderCommonsLinkPreview() {
+    const link = commonsComposerLink();
+    if (commonsLinkPreview && !commonsLinkIsCurrent(commonsLinkPreview, link)) {
+      commonsLinkPreview = null;
+    }
+    const active = commonsLinkPreview;
+    const choice = active?.choice;
+    const existing = link && findCommonsLinkInDm(link, choice);
+    const saved = usableSavedCommonsLink(updateSavedCommonsLookup(link, existing), choice);
+    const sameDm = existing || saved?.entry.from_current_dm;
+    const relayCopy = saved?.entry.stored_bytes === 0;
+    const source = choice?.source || existing?.attachment.commons_source || saved?.entry.commons_source;
+    const staged = source && stagedAttachmentsForScope(currentScope()).some(({ attachment }) =>
+      matchesCommonsSource(attachment, source, link.mime));
+    const details = el("commons-file-details");
+    const sourceRow = el("commons-file-source");
+    sourceRow.replaceChildren();
+    el("compose-commons-file").classList.toggle("hidden", !link || Boolean(staged));
+    if (!link || staged) {
+      details.textContent = "";
+      return;
+    }
+    const duration = Number.isFinite(choice?.duration) ? " · " + Math.ceil(choice.duration) + " sec" : "";
+    details.textContent = active?.note || savedCommonsLink?.note || (sameDm ?
+      "Reuse the original attachment. Playback needs an available encrypted copy." :
+      saved ? (saved.review ?
+        (relayCopy ? "Try connected relays for the saved file and add a new encrypted copy to this draft." :
+          "Add a new encrypted copy to this DM's draft.") :
+        (relayCopy ? "A file shared in " + saved.entry.conversation + " may still be on a relay." :
+          "Saved copy from " + saved.entry.conversation + ".")) :
+      choice ? `${choice.title} · ${formatByteSize(choice.size)}${duration}` :
+        "Checking the file size and reuse label sends the file page and your IP address to Wikimedia Commons.");
+    const attribution = source && commonsAttribution(source);
+    if (attribution) {
+      sourceRow.appendChild(attribution);
+    }
+    const check = el("btn-check-commons-file");
+    check.classList.toggle("hidden", Boolean(choice));
+    check.disabled = Boolean(active?.busy || saved?.busy);
+    check.textContent = sameDm || saved ? "Check current Commons revision" :
+      "Check Commons " + link.label;
+    const attach = el("btn-attach-commons-file");
+    attach.classList.toggle("hidden", !choice && !existing && !saved);
+    attach.disabled = Boolean(active?.busy || saved?.busy);
+    attach.textContent = sameDm ? "Reuse from this DM" :
+      saved ? (relayCopy ? (saved.review ? "I have permission. Try relay" : "Try relay copy") :
+        (saved.review ? "I have permission. Add copy" : "Add saved copy")) : "Attach selected version";
+  }
+
+  async function checkCommonsLink() {
+    const link = commonsComposerLink();
+    if (!link || commonsLinkPreview?.busy) {
+      return;
+    }
+    const preview = { ...link, busy: true, note: "Checking the Commons file…" };
+    commonsLinkPreview = preview;
+    renderCommonsLinkPreview();
+    try {
+      const { choice } = await apiRequest("POST", preview.endpoint + "/preview", {
+        contact_id: preview.contactId, url: preview.url, user_consented: true,
+      });
+      preview.choice = choice;
+      preview.note = "";
+    } catch (err) {
+      preview.note = err.status === 403 ? "This file is outside the import limits or has no supported reuse label." :
+        "Could not check this Commons file.";
+    } finally {
+      preview.busy = false;
+      if (commonsLinkIsCurrent(preview)) {
+        renderCommonsLinkPreview();
+      }
+    }
+  }
+
+  async function attachCommonsLink() {
+    const link = commonsComposerLink();
+    const preview = commonsLinkPreview;
+    if (!link || (preview && (preview.busy || !commonsLinkIsCurrent(preview, link)))) {
+      return;
+    }
+    const existing = findCommonsLinkInDm(link, preview?.choice);
+    if (existing) {
+      stageDmAttachment(existing.attachment, { contactId: link.contactId, messageId: existing.messageId });
+      el("compose-input").focus();
+      return;
+    }
+    const saved = sameCommonsLink(savedCommonsLink, link) &&
+      usableSavedCommonsLink(savedCommonsLink, preview?.choice);
+    if (saved?.entry.from_current_dm) {
+      stageSavedDmReference(saved.entry, currentScope(), link);
+      renderComposeStaging();
+      el("compose-input").focus();
+      return;
+    }
+    if (saved) {
+      await attachSavedCommonsLink(saved);
+      return;
+    }
+    if (!preview?.choice) {
+      return;
+    }
+    const source = preview.choice.source;
+    preview.busy = true;
+    preview.note = "Adding and encrypting the selected file…";
+    renderCommonsLinkPreview();
+    try {
+      const res = await apiRequest("POST", preview.endpoint + "/acquire", {
+        contact_id: preview.contactId, page_id: source.page_id, revision: source.revision, user_consented: true,
+      });
+      if (commonsLinkIsCurrent(preview)) {
+        stageUploadedAttachment(res, currentScope());
+        renderComposeStaging();
+        el("compose-input").focus();
+      } else if (state.mediaSession === preview.session) {
+        await releaseDraftCopy(res.attachment.blob_cid, res.draft_release_token);
+      }
+      preview.note = "";
+    } catch (err) {
+      if (err.status === 409) {
+        preview.choice = null;
+        preview.note = "The Commons file changed. Check its current version.";
+      } else {
+        preview.note = err.status === 507 && commonsLinkIsCurrent(preview) ? showMediaQuotaNotice() :
+          "Could not attach this Commons file.";
+      }
+    } finally {
+      preview.busy = false;
+      if (commonsLinkIsCurrent(preview)) {
+        renderCommonsLinkPreview();
+      }
+    }
+  }
+
+  async function attachSavedCommonsLink(lookup) {
+    if (lookup.busy || !savedCommonsLinkIsCurrent(lookup)) {
+      return;
+    }
+    if (!lookup.review) {
+      lookup.review = true;
+      renderCommonsLinkPreview();
+      el("btn-attach-commons-file").focus();
+      return;
+    }
+    lookup.busy = true;
+    const entry = lookup.entry;
+    const allowRelay = entry.stored_bytes === 0;
+    lookup.note = allowRelay ? "Looking for a verified copy on connected relays…" :
+      "Encrypting a copy from this device…";
+    renderCommonsLinkPreview();
+    try {
+      const res = await requestSavedCommonsCopy(lookup, entry);
+      if (savedCommonsLinkIsCurrent(lookup)) {
+        stageUploadedAttachment(res, currentScope());
+        lookup.note = "";
+        renderComposeStaging();
+        el("compose-input").focus();
+      } else if (state.mediaSession === lookup.session) {
+        await releaseDraftCopy(res.attachment.blob_cid, res.draft_release_token);
+      }
+    } catch (err) {
+      if (err.status === 404 && allowRelay) {
+        lookup.review = false;
+        lookup.note = "No verified relay copy is available. Try again or check the current Commons revision.";
+      } else if (err.status === 404 || err.status === 409) {
+        lookup.entry = null;
+        lookup.note = "This saved copy is unavailable. Check Commons for the current version.";
+      } else {
+        lookup.note = err.status === 507 && savedCommonsLinkIsCurrent(lookup) ? showMediaQuotaNotice() :
+          "Could not add the saved copy.";
+      }
+    } finally {
+      lookup.busy = false;
+      if (savedCommonsLinkIsCurrent(lookup)) {
+        renderCommonsLinkPreview();
+      }
+    }
+  }
+
+  function requestSavedCommonsCopy(link, entry, allowRelay = entry.stored_bytes === 0) {
+    const path = "/api/v1/messages/" + encodeURIComponent(entry.message_id) +
+      "/attachments/" + entry.attachment_index + "/stage-saved-commons";
+    const { page_id, revision } = entry.commons_source;
+    return apiRequest("POST", path, {
+      url: link.url, contact_id: link.contactId, user_consented: true,
+      allow_relay: allowRelay, expected_revision: { page_id, revision },
+    });
+  }
+
+  /* Composer media picker */
+  function clearComposerMediaPicker() {
+    commonsMediaSearch = null;
+    composerMediaKind = "gif";
+    resetSavedMediaSearch();
+    el("gif-query").value = "";
+    el("gif-offline-only").checked = false;
+    el("gif-include-relays").checked = false;
+    el("gif-results").replaceChildren();
+    el("gif-status").textContent = "";
+  }
+
+  function openComposerMediaPicker(kind) {
+    const scope = currentScope();
+    if (!state.unlocked || !scope || (kind !== "gif" && scope.kind !== "dm")) {
+      return;
+    }
+    clearComposerMediaPicker();
+    composerMediaKind = kind;
+    const name = COMMONS_PICKER_FORMATS[kind].name;
+    el("gif-picker-title").textContent = "Find " + (kind === "image" ? "an " : "a ") + name;
+    el("gif-query").setAttribute("aria-label", "Search " + name + "s");
+    openModal("modal-gifs");
+    updateComposerMediaQuery();
+    el("gif-query").focus();
+  }
+
+  function resetSavedMediaSearch() {
+    if (savedMediaSearchTimer !== null) {
+      window.clearTimeout(savedMediaSearchTimer);
+      savedMediaSearchTimer = null;
+    }
+    savedMediaSearch = null;
+    clearSavedImagePreview();
+    clearSavedVideoPreview();
+  }
+
+  function clearSavedVideoPreview(restoreFocus = false) {
+    const preview = savedVideoPreview;
+    if (!preview) {
+      return;
+    }
+    savedVideoPreview = null;
+    window.clearInterval(preview.storageTimer);
+    preview.player.pause();
+    preview.player.removeAttribute("src");
+    preview.player.load();
+    el("saved-video-player").replaceChildren();
+    el("saved-video-title").textContent = "";
+    el("saved-video-status").textContent = "";
+    el("saved-video-storage-status").textContent = "";
+    el("saved-video-preview").classList.add("hidden");
+    if (restoreFocus) {
+      const results = el("gif-results");
+      const button = Array.from(results.querySelectorAll("[data-gif-focus]"))
+        .find((control) => control.dataset.gifFocus === preview.buttonKey);
+      (button || el("gif-query")).focus();
+    }
+  }
+
+  async function playSavedVideo(entry, search, name, buttonKey, stored) {
+    clearSavedVideoPreview();
+    const player = makeEl("video", "attachment-media-video");
+    player.controls = true;
+    player.playsInline = true;
+    player.preload = "metadata";
+    player.tabIndex = 0;
+    player.setAttribute("aria-label", name);
+    const note = el("saved-video-status");
+    const autoSave = !stored && el("save-dm-videos").checked;
+    const preview = {
+      player, search, entry, messageId: entry.message_id, buttonKey, offline: stored,
+      storage: null, storagePending: autoSave, storageChecking: false, storageRevision: 0,
+      storageTimer: null, storageNote: "",
+    };
+    savedVideoPreview = preview;
+    player.addEventListener("error", () => {
+      if (savedVideoPreview === preview) {
+        note.textContent = stored ? "Could not play the stored video." : "Could not play the video from connected relays.";
+      }
+    });
+    note.textContent = "";
+    el("saved-video-title").textContent = name;
+    el("saved-video-player").replaceChildren(player);
+    el("saved-video-preview").classList.remove("hidden");
+    renderSavedVideoStorage(preview);
+    if (autoSave) {
+      const isCurrent = () => savedVideoPreview === preview && state.unlocked;
+      const storage = await startAutomaticVideoSave(entry.message_id, entry.attachment_index, isCurrent);
+      if (!isCurrent()) {
+        return;
+      }
+      preview.storagePending = false;
+      if (storage) {
+        applySavedVideoStorage(preview, storage);
+      }
+      renderSavedVideoStorage(preview);
+    }
+    player.src = videoRangeUrl(entry.message_id, entry.attachment_index) + (stored ? "/local" : "");
+    player.focus();
+    void player.play().catch((err) => {
+      if (savedVideoPreview === preview && err.name === "NotAllowedError") {
+        note.textContent = "Press Play on the video to start.";
+      }
+    });
+    void refreshSavedVideoStorage(preview);
+  }
+
+  function renderSavedVideoStorage(preview) {
+    const { storage, offline, storagePending, storageNote } = preview;
+    const saving = storage?.saving_while_playing === true;
+    const failed = storage?.save_failure;
+    const progress = el("btn-saved-video-retain");
+    const keep = el("btn-saved-video-keep");
+    progress.classList.toggle("hidden", offline);
+    progress.disabled = storagePending;
+    progress.textContent = saving ? "Cancel save as you watch" : "Save as you watch";
+    keep.classList.toggle("hidden", offline);
+    keep.disabled = storagePending;
+    keep.textContent = failed ? "Retry saving offline" : "Keep offline";
+    el("saved-video-storage-status").textContent = offline ? "Available offline on this device." :
+      storagePending ? "Updating the encrypted copy…" :
+      storageNote || (failed === "quota" ? "Free up space, then retry saving offline." :
+        failed ? "Could not verify or save the offline copy." :
+        saving ? "Saving as you watch. " + storage.available_chunks + " of " + storage.total_chunks + " parts available." : "");
+    if (saving && !offline && !failed) {
+      preview.storageTimer ??= window.setInterval(() => refreshSavedVideoStorage(preview), 2000);
+    } else if (preview.storageTimer !== null) {
+      window.clearInterval(preview.storageTimer);
+      preview.storageTimer = null;
+    }
+  }
+
+  function markSavedVideoOffline(preview) {
+    if (preview.offline) {
+      return;
+    }
+    preview.offline = true;
+    if (savedMediaSearchIsCurrent(preview.search)) {
+      preview.search.offlineCids.add(preview.entry.blob_cid);
+      renderMediaPickerResults();
+    }
+    if ([el("btn-saved-video-keep"), el("btn-saved-video-retain")].includes(document.activeElement)) {
+      preview.player.focus();
+    }
+  }
+
+  function applySavedVideoStorage(preview, storage) {
+    preview.storage = storage;
+    if (storage.total_chunks > 0 && storage.saved_chunks === storage.total_chunks) {
+      markSavedVideoOffline(preview);
+    }
+  }
+
+  async function refreshSavedVideoStorage(preview) {
+    if (savedVideoPreview !== preview || preview.offline || preview.storagePending || preview.storageChecking) {
+      return;
+    }
+    const revision = preview.storageRevision;
+    preview.storageChecking = true;
+    try {
+      const path = "/api/v1/messages/" + encodeURIComponent(preview.messageId) +
+        "/attachments/" + preview.entry.attachment_index + "/video-copy-status";
+      const storage = await apiRequest("GET", path);
+      if (savedVideoPreview === preview && revision === preview.storageRevision) {
+        applySavedVideoStorage(preview, storage);
+        renderSavedVideoStorage(preview);
+      }
+    } catch (_err) {
+      // Playback can continue while the local save status is unavailable.
+    } finally {
+      preview.storageChecking = false;
+    }
+  }
+
+  async function updateSavedVideoStorage(keepOffline) {
+    const preview = savedVideoPreview;
+    if (!preview || preview.offline || preview.storagePending) {
+      return;
+    }
+    const action = !keepOffline ? "video-save-while-playing" :
+      preview.storage?.save_failure ? "retry-video-save" : "keep-offline";
+    const body = action === "keep-offline" ? { user_consented: true } :
+      action === "video-save-while-playing" ? { enabled: preview.storage?.saving_while_playing !== true } : {};
+    preview.storageRevision += 1;
+    preview.storagePending = true;
+    preview.storageNote = "";
+    renderSavedVideoStorage(preview);
+    try {
+      const result = await postVideoCopyAction(preview.messageId, preview.entry.attachment_index, action, body);
+      if (savedVideoPreview !== preview) {
+        return;
+      }
+      if (action === "keep-offline") {
+        if (result.available_offline !== true) {
+          throw new Error("Could not confirm offline copy");
+        }
+        markSavedVideoOffline(preview);
+      } else {
+        applySavedVideoStorage(preview, result);
+      }
+    } catch (err) {
+      if (savedVideoPreview === preview) {
+        preview.storageNote = err.status === 507 ? showMediaQuotaNotice() :
+          "Could not update the offline copy. Try again.";
+      }
+    } finally {
+      preview.storagePending = false;
+      if (savedVideoPreview === preview) {
+        renderSavedVideoStorage(preview);
+      }
+    }
+  }
+
+  function clearSavedImagePreview() {
+    const preview = savedImagePreview;
+    savedImagePreview = null;
+    if (preview) {
+      if (preview.url) {
+        URL.revokeObjectURL(preview.url);
+      }
+      preview.hide();
+    }
+  }
+
+  function savedImagePreviewIsCurrent(preview) {
+    return savedImagePreview === preview && savedMediaSearchIsCurrent(preview.search) &&
+      el("gif-results").contains(preview.card);
+  }
+
+  function savedMediaSearchIsCurrent(search) {
+    const scope = currentScope();
+    const offlineOnly = el("gif-offline-only").checked;
+    return state.unlocked && savedMediaSearch === search && composerMediaKind === search.kind &&
+      scope?.kind === "dm" && scope.id === search.contactId &&
+      el("gif-query").value.trim() === search.query &&
+      offlineOnly === search.offlineOnly &&
+      (!offlineOnly && el("gif-include-relays").checked) === search.includeRelayCandidates;
+  }
+
+  function updateComposerMediaQuery() {
+    if (commonsMediaSearch && !commonsSearchIsCurrent(commonsMediaSearch)) {
+      commonsMediaSearch = null;
+    }
+    searchSavedMedia();
+  }
+
+  function searchSavedMedia() {
+    resetSavedMediaSearch();
+    const scope = currentScope();
+    if (state.unlocked && scope?.kind === "dm") {
+      const offlineOnly = el("gif-offline-only").checked;
+      const search = {
+        kind: composerMediaKind, contactId: scope.id, query: el("gif-query").value.trim(),
+        offlineOnly, includeRelayCandidates: !offlineOnly && el("gif-include-relays").checked,
+        entries: [], offlineCids: new Set(), next: null, busy: true, note: "",
+      };
+      savedMediaSearch = search;
+      savedMediaSearchTimer = window.setTimeout(() => {
+        savedMediaSearchTimer = null;
+        return loadSavedMediaPage(search);
+      }, 250);
+    }
+    renderMediaPickerResults();
+  }
+
+  async function loadSavedMediaPage(search) {
+    if (!savedMediaSearchIsCurrent(search)) {
+      return;
+    }
+    search.busy = true;
+    search.note = "";
+    renderMediaPickerResults();
+    try {
+      const page = await apiRequest("POST", "/api/v1/media/list-local", {
+        after: search.next,
+        [search.kind + "_filter"]: {
+          query: search.query,
+          current_contact_id: search.contactId,
+          include_relay_candidates: search.includeRelayCandidates,
+          offline_only: search.offlineOnly,
+        },
+      });
+      if (savedMediaSearchIsCurrent(search)) {
+        const resultKey = (entry) => JSON.stringify([Boolean(entry.from_current_dm), entry.blob_cid]);
+        const seen = new Set(search.entries.map(resultKey));
+        for (const entry of page.entries || []) {
+          const key = resultKey(entry);
+          if (!seen.has(key)) {
+            seen.add(key);
+            search.entries.push(entry);
+          }
+        }
+        search.next = page.next || null;
+      }
+    } catch (_err) {
+      search.note = "Could not search saved " + COMMONS_PICKER_FORMATS[search.kind].name + "s.";
+    } finally {
+      search.busy = false;
+      if (savedMediaSearchIsCurrent(search)) {
+        renderMediaPickerResults();
+      }
+    }
+  }
+
+  function keepImageOfflineButton(path, name, focusKey, status, isCurrent, onSaved, type = "GIF") {
+    const keep = makeEl("button", "btn btn-xs btn-secondary", "Keep offline");
+    keep.type = "button";
+    keep.dataset.gifFocus = focusKey + ":keep";
+    keep.setAttribute("aria-label", "Keep " + name + " offline");
+    let saving = false;
+    keep.addEventListener("click", async () => {
+      if (saving || keep.disabled || !isCurrent()) {
+        return;
+      }
+      saving = true;
+      keep.setAttribute("aria-disabled", "true");
+      status.textContent = "Saving an encrypted copy…";
+      try {
+        const result = await apiRequest("POST", path + "/keep-offline", { user_consented: true });
+        if (result.available_offline !== true) {
+          throw new Error("The daemon did not confirm the saved copy");
+        }
+        onSaved();
+      } catch (err) {
+        if (isCurrent()) {
+          if (err.status === 507) {
+            status.textContent = showMediaQuotaNotice(
+              "Not enough local storage. Open Vault → Manage local copies to free space.");
+          } else if (err.status === 404) {
+            status.textContent = "No verified " + type + " copy is available.";
+          } else {
+            status.textContent = "Could not keep this " + type + " offline. Try again.";
+          }
+        }
+      } finally {
+        saving = false;
+        keep.removeAttribute("aria-disabled");
+      }
+    });
+    return keep;
+  }
+
+  function savedImageControls(card, entry, search, { name, path, focusKey, status, hasLocalCopy }) {
+    const gif = search.kind === "gif";
+    const type = gif ? "GIF" : "image";
+    const mime = gif ? "image/gif" : entry.mime;
+    const relayPreview = !hasLocalCopy && search.includeRelayCandidates;
+    const canPreview = hasLocalCopy || relayPreview || (gif && entry.from_current_dm === true);
+    const active = () => savedMediaSearchIsCurrent(search) && el("gif-results").contains(card);
+    const keep = keepImageOfflineButton(path, name, focusKey, status, () => active() && !search.offlineOnly, () => {
+      if (savedMediaSearchIsCurrent(search)) {
+        search.offlineCids.add(entry.blob_cid);
+        renderMediaPickerResults(document.activeElement === keep ? focusKey + ":preview" : null);
+      }
+    }, type);
+    keep.classList.toggle("hidden", hasLocalCopy || search.offlineOnly);
+    keep.disabled = hasLocalCopy || search.offlineOnly;
+    if (!canPreview) {
+      return { keep };
+    }
+    const previewText = relayPreview ? "Preview from relay" : "Preview";
+    const previewLabel = relayPreview ? "Preview " + name + " from relay" : "Preview saved " + name;
+    const preview = makeEl("button", "btn btn-xs btn-secondary", previewText);
+    preview.type = "button";
+    preview.dataset.gifFocus = focusKey + ":preview";
+    preview.setAttribute("aria-label", previewLabel);
+    const imageArea = makeEl("div");
+    const bindPreview = (opened) => {
+      opened.card = card;
+      opened.show = () => {
+        preview.disabled = !opened.image;
+        if (!opened.image) {
+          return;
+        }
+        imageArea.replaceChildren(opened.image);
+        preview.textContent = "Hide preview";
+        preview.setAttribute("aria-label", "Hide preview of " + name);
+        if (!hasLocalCopy && opened.fromRelay) {
+          status.textContent = opened.availableOffline ? "Available offline" : "Open for this session";
+        }
+      };
+      opened.hide = () => {
+        imageArea.replaceChildren();
+        preview.disabled = false;
+        preview.textContent = previewText;
+        preview.setAttribute("aria-label", previewLabel);
+      };
+      opened.reportError = (err) => {
+        if (err.status === 404) {
+          status.textContent = relayPreview ? "No verified " + type + " copy is available from connected relays." :
+            "No offline copy on this device.";
+          if (!search.offlineOnly) {
+            keep.classList.remove("hidden");
+            keep.disabled = false;
+          }
+        } else {
+          status.textContent = "This " + type + " could not be opened. Try again.";
+        }
+      };
+      opened.show();
+    };
+    if (savedImagePreview?.search === search && savedImagePreview.entry === entry) {
+      bindPreview(savedImagePreview);
+    }
+    preview.addEventListener("click", async () => {
+      if (!active() || preview.disabled) {
+        return;
+      }
+      const alreadyOpen = imageArea.children.length;
+      clearSavedImagePreview();
+      if (alreadyOpen) {
+        return;
+      }
+      const opened = {
+        search, entry, fromRelay: relayPreview, url: null, image: null, availableOffline: false,
+      };
+      savedImagePreview = opened;
+      bindPreview(opened);
+      const suffix = gif ? (relayPreview ? "/preview-relay-gif" : "/preview-saved-gif") : "/preview-image";
+      const request = gif ? (relayPreview ? { user_consented: true } : undefined) : {
+        blob_cid: entry.blob_cid, allow_relay: relayPreview, user_consented: relayPreview,
+      };
+      try {
+        const res = await apiRequest("POST", path + suffix, request);
+        if (savedImagePreviewIsCurrent(opened)) {
+          if (res.mime !== mime) {
+            throw new Error("The attachment type changed");
+          }
+          const blob = new Blob([base64ToBytes(res.data_b64)], { type: mime });
+          opened.url = URL.createObjectURL(blob);
+          const description = entry.alt_text?.trim();
+          opened.image = gif ? gifPreview(opened.url, { blob, name, focusKey, description }) :
+            previewImage(opened.url, description);
+          opened.availableOffline = res.available_offline === true;
+          opened.show();
+        }
+      } catch (err) {
+        if (savedImagePreviewIsCurrent(opened)) {
+          clearSavedImagePreview();
+          opened.reportError(err);
+        }
+      }
+    });
+    return { preview, keep, imageArea };
+  }
+
+  function savedGifResult(entry, search, hasLocalCopy) {
+    const card = makeEl("div", "gif-result");
+    const name = entry.filename || "GIF";
+    const sameDm = entry.from_current_dm === true;
+    const relayCopy = !sameDm && !hasLocalCopy;
+    const relayPreview = !hasLocalCopy && search.includeRelayCandidates;
+    const focusKey = `saved:${entry.message_id}:${entry.attachment_index}`;
+    const path = "/api/v1/messages/" + encodeURIComponent(entry.message_id) +
+      "/attachments/" + entry.attachment_index;
+    const add = makeEl("button", "btn btn-secondary", name);
+    add.type = "button";
+    add.dataset.gifFocus = focusKey + ":add";
+    const action = relayCopy ? "Try relay copy of " : "Add saved ";
+    add.setAttribute("aria-label", sameDm ? "Add " + name + " from this DM" :
+      action + name + " from " + entry.conversation);
+    const status = makeEl("small", "muted-note", sameDm ? "From this DM" : "From " + entry.conversation);
+    if (hasLocalCopy) {
+      status.textContent += " · Available offline";
+    } else if (relayPreview) {
+      status.textContent += " · May be on a relay";
+    }
+    status.setAttribute("role", "status");
+    const review = makeEl("div", "stack-form hidden");
+    const confirm = makeEl("button", "btn btn-xs btn-primary",
+      relayCopy ? "I have permission. Try relay" : "I have permission. Add copy");
+    confirm.type = "button";
+    confirm.dataset.gifFocus = focusKey + ":confirm";
+    confirm.disabled = true;
+    review.appendChild(makeEl("p", "muted-note", relayCopy ?
+      "Try connected relays and add a new encrypted copy to this DM's draft." :
+      "Add a new encrypted copy to this DM's draft."));
+    review.appendChild(confirm);
+    const active = () => savedMediaSearchIsCurrent(search) && el("gif-results").contains(card);
+
+    add.addEventListener("click", () => {
+      if (!active()) {
+        return;
+      }
+      if (sameDm) {
+        stageSavedDmReference(entry, currentScope());
+        closeModals();
+        renderComposeStaging();
+        el("compose-input").focus();
+      } else if (review.classList.contains("hidden")) {
+        review.classList.remove("hidden");
+        confirm.disabled = false;
+        confirm.focus();
+      }
+    });
+    confirm.addEventListener("click", async () => {
+      if (!active() || confirm.disabled) {
+        return;
+      }
+      confirm.disabled = true;
+      const session = state.mediaSession;
+      status.textContent = relayCopy ? "Looking for a verified relay copy…" : "Encrypting a new copy…";
+      try {
+        const res = await apiRequest("POST", path + "/stage-saved-gif", {
+          contact_id: search.contactId, user_consented: true, allow_relay: relayCopy,
+        });
+        if (active()) {
+          stageUploadedAttachment(res, currentScope());
+          closeModals();
+          renderComposeStaging();
+          el("compose-input").focus();
+        } else if (state.mediaSession === session) {
+          await releaseDraftCopy(res.attachment.blob_cid, res.draft_release_token);
+        }
+      } catch (err) {
+        if (active()) {
+          if (err.status === 507) {
+            status.textContent = showMediaQuotaNotice();
+          } else if (err.status === 404) {
+            status.textContent = relayCopy ? "No verified copy was found on connected relays." :
+              "This saved copy is no longer available.";
+          } else {
+            status.textContent = "Could not add this saved GIF.";
+          }
+          confirm.disabled = false;
+        }
+      }
+    });
+    const { preview, keep, imageArea } = savedImageControls(card, entry, search, {
+      name, path, focusKey, status, hasLocalCopy,
+    });
+    const children = !preview ? [add, status, keep, review]
+      : [add, status, preview, keep, review, imageArea];
+    for (const child of children) {
+      card.appendChild(child);
+    }
+    return card;
+  }
+
+  function commonsFileUrl(raw) {
+    let url;
+    try {
+      url = new URL(raw);
+    } catch (_err) {
+      return null;
+    }
+    if (url.origin !== "https://commons.wikimedia.org" || !url.pathname.startsWith("/wiki/File:") ||
+        url.username || url.password || url.search || url.hash) {
+      return null;
+    }
+    return url;
+  }
+
+  function commonsAttribution(source) {
+    if (!["CC0", "Public domain"].includes(source?.license)) {
+      return null;
+    }
+    const url = commonsFileUrl(source.page_url);
+    if (!url) {
+      return null;
+    }
+    const row = makeEl("div", "muted-note");
+    const link = makeEl("a", "", "Wikimedia Commons");
+    link.href = url.href;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    row.appendChild(link);
+    row.appendChild(makeEl("span", "", " · " + source.license + (source.creator ? " · " + source.creator : "")));
+    return row;
+  }
+
+  function commonsSearchIsCurrent(search) {
+    const scope = currentScope();
+    return state.unlocked && commonsMediaSearch === search && composerMediaKind === search.kind &&
+      scope?.kind === "dm" && scope.id === search.contactId && !el("gif-offline-only").checked &&
+      el("gif-query").value.trim() === search.query;
+  }
+
+  async function searchCommonsMedia(provider) {
+    const scope = currentScope();
+    const query = el("gif-query").value.trim();
+    const openverse = provider === "openverse";
+    const button = el(openverse ? "btn-search-openverse" : "btn-search-commons-gifs");
+    if (!state.unlocked || scope?.kind !== "dm" || !query || el("gif-offline-only").checked ||
+        button.disabled || (openverse && composerMediaKind === "video")) {
+      return;
+    }
+    const search = {
+      kind: composerMediaKind, query, contactId: scope.id, provider,
+      providerLabel: openverse ? "Openverse" : "Wikimedia",
+      choices: [], nextOffset: null, busy: false, note: "",
+    };
+    commonsMediaSearch = search;
+    await loadCommonsSearchPage(search, 0);
+  }
+
+  async function loadCommonsSearchPage(search, offset) {
+    if (!commonsSearchIsCurrent(search) || search.busy || search.adding) {
+      return;
+    }
+    const format = COMMONS_PICKER_FORMATS[search.kind];
+    search.busy = true;
+    search.note = offset ? "Loading more " + search.providerLabel + " results…" :
+      "Searching " + (search.provider === "openverse" ? "Openverse" : "Wikimedia Commons") + "…";
+    renderMediaPickerResults();
+    try {
+      const result = await apiRequest("POST", format.endpoint + "/search", {
+        query: search.query, offset, provider: search.provider, user_consented: true,
+      });
+      if (commonsSearchIsCurrent(search)) {
+        const seen = new Set(search.choices.map((choice) => choice.source.page_id));
+        const count = search.choices.length;
+        for (const choice of Array.isArray(result.choices) ? result.choices : []) {
+          if (choice?.source && !seen.has(choice.source.page_id)) {
+            seen.add(choice.source.page_id);
+            search.choices.push(choice);
+          }
+        }
+        search.nextOffset = Number.isSafeInteger(result.next_offset) && result.next_offset > offset
+          ? result.next_offset : null;
+        if (search.choices.length > count) {
+          search.note = search.provider === "openverse" ? "Openverse matches verified by Wikimedia Commons." :
+            "Commons matches marked for reuse.";
+        } else {
+          search.note = "No new eligible Commons " + format.name + "s on this page.";
+        }
+      }
+    } catch (_err) {
+      search.note = offset ? "Could not load more " + search.providerLabel + " results. Try again." :
+        search.providerLabel + " search is unavailable.";
+    } finally {
+      search.busy = false;
+      if (commonsSearchIsCurrent(search)) {
+        renderMediaPickerResults();
+      }
+    }
+  }
+
+  function matchesCommonsSource(attachment, source, mime) {
+    return attachment.mime === mime && sameCommonsRevision(attachment.commons_source, source);
+  }
+
+  function findCommonsInDm(contactId, source, mime) {
+    const messages = state.messagesByScope.get(scopeKey("dm", contactId)) || [];
+    for (const message of messages) {
+      if (message.deleted) {
+        continue;
+      }
+      const attachment = message.attachments.find((att) => matchesCommonsSource(att, source, mime));
+      if (attachment) {
+        return { attachment, messageId: message.message_id };
+      }
+    }
+    return null;
+  }
+
+  function commonsPickerFile(choice, kind) {
+    const url = commonsFileUrl(choice.source.page_url);
+    if (!url) {
+      return null;
+    }
+    const format = kind === "image" ? commonsFileFormat(commonsFileTitle(url)) : COMMONS_PICKER_FORMATS[kind];
+    if (!format || (kind === "image" && !["image/jpeg", "image/png"].includes(format.mime))) {
+      return null;
+    }
+    return { url: url.href, mime: format.mime, endpoint: format.endpoint };
+  }
+
+  async function addCommonsMedia(choice, search, { copy = null, checkProvider = false } = {}) {
+    const isCurrent = () => commonsSearchIsCurrent(search);
+    if (!isCurrent() || search.busy || search.adding) {
+      return;
+    }
+    const format = COMMONS_PICKER_FORMATS[search.kind];
+    const selected = commonsPickerFile(choice, search.kind);
+    if (!selected) {
+      return;
+    }
+    const link = { ...selected, contactId: search.contactId };
+    if (!copy && !checkProvider) {
+      search.reuse = null;
+      const existing = findCommonsInDm(search.contactId, choice.source, link.mime);
+      if (existing) {
+        if (stageDmAttachment(existing.attachment, { contactId: search.contactId, messageId: existing.messageId })) {
+          closeModals();
+          el("compose-input").focus();
+        } else {
+          el("gif-status").textContent = "This DM copy is unavailable. Search again to choose an available result.";
+        }
+        return;
+      }
+    }
+    search.adding = true;
+    const session = state.mediaSession;
+    const source = choice.source;
+    search.note = copy ? "Verifying and encrypting the saved " + format.name + "…" : checkProvider ?
+      "Checking Wikimedia for the selected revision…" : "Checking saved copies for the selected revision…";
+    renderMediaPickerResults();
+    try {
+      if (!copy && !checkProvider) {
+        const saved = await findSavedCommonsCopy(link, true, isCurrent, { source });
+        if (!isCurrent()) {
+          return;
+        }
+        if (saved) {
+          stageSavedDmReference(saved, currentScope(), link);
+          closeModals();
+          renderComposeStaging();
+          el("compose-input").focus();
+          return;
+        }
+        const includeRelayCandidates = el("gif-include-relays").checked;
+        const other = await findSavedCommonsCopy(link, false, isCurrent, { source, includeRelayCandidates });
+        if (!isCurrent()) {
+          return;
+        }
+        if (other && (other.stored_bytes > 0 || el("gif-include-relays").checked)) {
+          search.reuse = { choice, copy: other };
+          search.note = "Choose how to add the selected " + format.name + ".";
+          return;
+        }
+        search.note = "Adding the selected " + format.name + "…";
+        el("gif-status").textContent = search.note;
+      }
+      const res = copy ? await requestSavedCommonsCopy(link, copy) :
+        await apiRequest("POST", link.endpoint + "/acquire", {
+          contact_id: search.contactId,
+          page_id: source.page_id,
+          revision: source.revision,
+          user_consented: true,
+        });
+      await finishComposerMediaPick(res, isCurrent, session);
+    } catch (err) {
+      if (isCurrent()) {
+        if (err.status === 507) {
+          search.note = showMediaQuotaNotice();
+        } else if (copy) {
+          search.note = "Could not add the saved " + format.name + ". Retry or choose Check Wikimedia and add.";
+        } else if (err.status === 409) {
+          search.note = "The Commons file changed. Search again to select its current version.";
+        } else {
+          search.note = "Could not add this " + format.name + ". You can open its Commons page.";
+        }
+      }
+    } finally {
+      search.adding = false;
+      if (isCurrent()) {
+        renderMediaPickerResults();
+      }
+    }
+  }
+
+  function commonsMediaResult(choice, search) {
+    const card = makeEl("div", "gif-result");
+    const provenance = commonsAttribution(choice.source);
+    const file = commonsPickerFile(choice, search.kind);
+    if (!provenance || !file) {
+      return null;
+    }
+    const existing = findCommonsInDm(search.contactId, choice.source, file.mime);
+    const copy = search.reuse?.choice === choice ? search.reuse.copy : null;
+    const showReview = copy && (copy.stored_bytes > 0 || el("gif-include-relays").checked);
+    const focusKey = `commons:${choice.source.page_id}:${choice.source.revision}`;
+    const pending = search.busy || search.adding;
+    const add = makeEl("button", "btn btn-secondary", choice.title);
+    add.type = "button";
+    add.dataset.gifFocus = focusKey + ":add";
+    add.setAttribute("aria-label", (existing ? "Reuse " : "Add ") + choice.title);
+    add.disabled = Boolean(pending || showReview);
+    add.addEventListener("click", () => addCommonsMedia(choice, search));
+    card.appendChild(add);
+    if (search.kind === "video" && Number.isFinite(choice.duration) && Number.isFinite(choice.size)) {
+      card.appendChild(makeEl("small", "muted-note", Math.round(choice.duration) + " s · " + formatByteSize(choice.size)));
+    } else if (search.kind === "image" && Number.isFinite(choice.width) &&
+        Number.isFinite(choice.height) && Number.isFinite(choice.size)) {
+      card.appendChild(makeEl("small", "muted-note",
+        choice.width + " × " + choice.height + " · " + formatByteSize(choice.size)));
+    }
+    if (showReview) {
+      const fromRelay = copy.stored_bytes === 0;
+      const note = fromRelay ? "The copy shared in " + copy.conversation + " may still be on a relay." :
+        "Use the saved copy from " + copy.conversation + ".";
+      card.appendChild(makeEl("small", "muted-note", note));
+      const review = makeEl("button", "btn btn-xs btn-primary",
+        fromRelay ? "I have permission. Try relay" : "I have permission. Add copy");
+      review.type = "button";
+      review.dataset.gifFocus = focusKey + ":confirm";
+      review.disabled = Boolean(pending);
+      review.addEventListener("click", () => addCommonsMedia(choice, search, { copy }));
+      const provider = makeEl("button", "btn btn-xs btn-secondary", "Check Wikimedia and add");
+      provider.type = "button";
+      provider.dataset.gifFocus = focusKey + ":provider";
+      provider.disabled = Boolean(pending);
+      provider.addEventListener("click", () => addCommonsMedia(choice, search, { checkProvider: true }));
+      card.appendChild(review);
+      card.appendChild(provider);
+    } else {
+      card.appendChild(makeEl("small", "muted-note", existing ? "Reuse from this DM" : "Looks for a saved copy first"));
+    }
+    provenance.children[0].dataset.gifFocus = focusKey + ":source";
+    card.appendChild(provenance);
+    return card;
+  }
+
+  async function finishComposerMediaPick(res, isCurrent, session) {
+    if (isCurrent()) {
+      stageUploadedAttachment(res, currentScope());
+      closeModals();
+      renderComposeStaging();
+      el("compose-input").focus();
+    } else if (state.mediaSession === session) {
+      await releaseDraftCopy(res.attachment.blob_cid, res.draft_release_token);
+    }
+  }
+
+  function savedVisualMediaResult(entry, search) {
+    const image = search.kind === "image";
+    const type = image ? "image" : "video";
+    const provenance = commonsAttribution(entry.commons_source);
+    const name = entry.filename || "Saved " + type;
+    const sameDm = entry.from_current_dm === true;
+    const storedLocally = entry.stored_bytes > 0 || search.offlineCids.has(entry.blob_cid);
+    const card = makeEl("div", "gif-result");
+    const focusKey = "saved:" + entry.message_id + ":" + entry.attachment_index;
+    const canAdd = provenance || (image ? ["image/png", "image/jpeg", "image/webp"].includes(entry.mime) :
+      entry.uploaded_video === true);
+    const pick = makeEl("button", "btn btn-secondary", provenance ? name : "Add to draft");
+    pick.type = "button";
+    pick.dataset.gifFocus = focusKey + ":add";
+    pick.setAttribute("aria-label", "Add " + name + (sameDm ? " from this DM" : " from " + entry.conversation));
+    const status = makeEl("small", "muted-note", (sameDm ? "From this DM" : "From " + entry.conversation) +
+      (storedLocally ? " · Stored on this device" : " · Bytes may be on a relay"));
+    status.setAttribute("role", "status");
+    const active = () => savedMediaSearchIsCurrent(search) && el("gif-results").contains(card);
+    pick.addEventListener("click", () => {
+      if (!active() || search.adding) {
+        return;
+      }
+      if (sameDm) {
+        stageSavedDmReference(entry, currentScope(), provenance ? {
+          url: entry.commons_source.page_url, mime: image ? entry.mime : "video/webm",
+        } : undefined);
+        closeModals();
+        renderComposeStaging();
+        el("compose-input").focus();
+      } else {
+        confirm.classList.remove("hidden");
+        confirm.focus();
+      }
+    });
+    const confirm = makeEl("button", "btn btn-xs btn-primary hidden",
+      storedLocally ? "I have permission. Add copy" : "I have permission. Try relay");
+    confirm.type = "button";
+    confirm.dataset.gifFocus = focusKey + ":confirm";
+    confirm.addEventListener("click", async () => {
+      if (!active() || search.adding) {
+        return;
+      }
+      search.adding = true;
+      confirm.disabled = true;
+      const session = state.mediaSession;
+      status.textContent = storedLocally ? "Verifying the saved " + type + "…" : "Looking for a verified relay copy…";
+      try {
+        const res = provenance
+          ? await requestSavedCommonsCopy({
+            url: entry.commons_source.page_url, contactId: search.contactId,
+          }, entry, !storedLocally)
+          : await requestSavedUploadCopy(entry, search.contactId, !storedLocally, type);
+        await finishComposerMediaPick(res, active, session);
+      } catch (err) {
+        if (active()) {
+          status.textContent = err.status === 507 ? showMediaQuotaNotice() :
+            "Could not add the saved " + type + ". Try another copy.";
+        }
+      } finally {
+        search.adding = false;
+        confirm.disabled = false;
+      }
+    });
+    if (provenance) {
+      provenance.children[0].dataset.gifFocus = focusKey + ":source";
+    } else {
+      card.appendChild(makeEl("strong", "", name));
+    }
+    if (canAdd) {
+      card.appendChild(pick);
+      if (!sameDm) {
+        card.appendChild(confirm);
+      }
+    }
+    card.appendChild(status);
+    if (!image && (storedLocally || search.includeRelayCandidates)) {
+      const play = makeEl("button", "btn btn-xs btn-secondary",
+        storedLocally ? "Play saved video" : "Play from relay");
+      play.type = "button";
+      play.dataset.gifFocus = focusKey + ":play";
+      play.setAttribute("aria-label", "Play " + name + (storedLocally ? " from this device" : " from relay"));
+      play.addEventListener("click", async () => {
+        if (active()) {
+          await playSavedVideo(entry, search, name, play.dataset.gifFocus, storedLocally);
+        }
+      });
+      card.appendChild(play);
+    }
+    if (image) {
+      const path = "/api/v1/messages/" + encodeURIComponent(entry.message_id) +
+        "/attachments/" + entry.attachment_index;
+      const { preview, keep, imageArea } = savedImageControls(card, entry, search, {
+        name, path, focusKey, status, hasLocalCopy: storedLocally,
+      });
+      if (preview) {
+        card.appendChild(preview);
+        card.appendChild(imageArea);
+      }
+      card.appendChild(keep);
+    }
+    if (provenance) {
+      card.appendChild(provenance);
+    }
+    if (entry.contact_id && (image || !provenance)) {
+      const original = makeEl("button", "btn btn-xs btn-secondary", "Open original message");
+      original.type = "button";
+      original.dataset.gifFocus = focusKey + ":open";
+      original.setAttribute("aria-label", "Open original message for " + name);
+      original.addEventListener("click", () => {
+        if (active() && !search.adding) {
+          return jumpToSearchResult({
+            kind: "message", scopeKind: "dm", scopeId: entry.contact_id,
+            messageId: entry.message_id, attachmentIndex: entry.attachment_index,
+          });
+        }
+      });
+      card.appendChild(original);
+    }
+    return card;
+  }
+
+  function requestSavedUploadCopy(entry, contactId, allowRelay, type) {
+    const path = "/api/v1/messages/" + encodeURIComponent(entry.message_id) +
+      "/attachments/" + entry.attachment_index + "/stage-saved-" + type;
+    return apiRequest("POST", path, {
+      blob_cid: entry.blob_cid, contact_id: contactId, user_consented: true, allow_relay: allowRelay,
+    });
+  }
+
+  function previewImage(url, description = "") {
+    const image = makeEl("img");
+    if (url) {
+      image.src = url;
+    }
+    image.alt = description;
+    image.loading = "lazy";
+    return image;
+  }
+
+  function bundledGifFrame(url) {
+    let frame = bundledGifFrames.get(url);
+    if (!frame) {
+      frame = window.fetch(url).then(async (response) => {
+        if (!response.ok) {
+          throw new Error("GIF unavailable");
+        }
+        return window.createImageBitmap(await response.blob(), { resizeWidth: 160 });
+      }).catch((err) => {
+        bundledGifFrames.delete(url);
+        throw err;
+      });
+      bundledGifFrames.set(url, frame);
+    }
+    return frame;
+  }
+
+  function gifPreview(url, { image = previewImage(), blob, name, focusKey, description } = {}) {
+    if (description) {
+      image.alt = description;
+    }
+    if (!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      image.src = url;
+      return image;
+    }
+
+    const panel = makeEl("span", "gif-motion-preview");
+    const frame = makeEl("canvas", "gif-still-frame hidden");
+    const status = makeEl("small", "muted-note hidden");
+    const session = state.mediaSession;
+    const isCurrent = () => panel.isConnected && state.mediaSession === session;
+    let frameReady = false;
+    let playing = false;
+    image.classList.add("hidden");
+    panel.append(frame, image, status);
+    const button = name ? makeEl("button", "btn btn-xs btn-secondary") : null;
+    function updatePlayback() {
+      frame.classList.toggle("hidden", playing || !frameReady);
+      image.classList.toggle("hidden", !playing);
+      status.classList.toggle("hidden", playing || !status.textContent);
+      if (button) {
+        button.textContent = playing ? "Stop animation" : "Play animation";
+        button.setAttribute("aria-label", button.textContent + " for " + name);
+      }
+    }
+    if (button) {
+      frame.setAttribute("role", "img");
+      frame.setAttribute("aria-label", description || "Still frame of " + name);
+      button.type = "button";
+      if (focusKey) {
+        button.dataset.gifFocus = focusKey + ":animation";
+      }
+      button.addEventListener("click", () => {
+        playing = !playing;
+        if (playing) {
+          image.src = url;
+        } else {
+          image.removeAttribute("src");
+        }
+        updatePlayback();
+      });
+      panel.appendChild(button);
+      updatePlayback();
+    } else {
+      frame.setAttribute("aria-hidden", "true");
+      image.setAttribute("aria-hidden", "true");
+    }
+
+    async function drawStillFrame() {
+      let bitmap;
+      try {
+        await Promise.resolve();
+        if (!isCurrent()) {
+          return;
+        }
+        bitmap = blob ? await window.createImageBitmap(blob) : await bundledGifFrame(url);
+        if (isCurrent()) {
+          const scale = Math.min(1, 640 / Math.max(bitmap.width, bitmap.height));
+          frame.width = Math.max(1, Math.round(bitmap.width * scale));
+          frame.height = Math.max(1, Math.round(bitmap.height * scale));
+          frame.getContext("2d").drawImage(bitmap, 0, 0, frame.width, frame.height);
+          frameReady = true;
+          updatePlayback();
+        }
+      } catch (_err) {
+        if (name && isCurrent()) {
+          status.textContent = "Still preview unavailable.";
+          updatePlayback();
+        }
+      } finally {
+        if (blob) {
+          bitmap?.close();
+        }
+      }
+    }
+    void drawStillFrame();
+    return panel;
+  }
+
+  async function stageBundledGif(gif, scope) {
+    const session = state.mediaSession;
+    closeModals();
+    el("compose-input").focus();
+    try {
+      const response = await window.fetch(gif.path);
+      if (!response.ok) {
+        throw new Error("GIF is unavailable");
+      }
+      const gifData = await response.blob();
+      if (state.mediaSession === session) {
+        await encryptAndStageFiles([new File([gifData], gif.path.slice(1), { type: "image/gif" })], scope);
+      }
+    } catch (_err) {
+      if (state.mediaSession === session) {
+        showToast("Could not load the bundled GIF.", "error");
+      }
+    }
+  }
+
+  function sharedGifResult(attachment, source, name, search, hasLocalCopy) {
+    const card = makeEl("div", "gif-result");
+    const offlineOnly = search?.offlineOnly === true;
+    const focusKey = `shared:${source.messageId}:${attachment.blob_cid}`;
+    const add = makeEl("button", "btn btn-secondary", name);
+    add.type = "button";
+    add.dataset.gifFocus = focusKey + ":add";
+    add.setAttribute("aria-label", "Add " + name + " from this DM");
+    add.addEventListener("click", () => {
+      if (stageDmAttachment(attachment, source)) {
+        closeModals();
+        el("compose-input").focus();
+      }
+    });
+
+    const preview = makeEl("button", "btn btn-xs btn-secondary", "Preview");
+    preview.type = "button";
+    preview.dataset.gifFocus = focusKey + ":preview";
+    preview.setAttribute("aria-label", "Preview " + name + " from this device");
+    const imageArea = makeEl("div");
+    const status = makeEl("small", "muted-note", "From this DM");
+    status.setAttribute("role", "status");
+    const session = state.mediaSession;
+    let loading = false;
+    const canPreview = () => state.unlocked && state.mediaSession === session &&
+      dmAttachmentIsCurrent(currentScope(), source, attachment) && el("gif-results").contains(card);
+    const path = "/api/v1/messages/" + encodeURIComponent(source.messageId) +
+      "/attachments/" + source.attachmentIndex;
+    const markOffline = () => {
+      status.textContent = "From this DM · Available offline";
+      keep.classList.add("hidden");
+      keep.disabled = true;
+    };
+    const keep = keepImageOfflineButton(path, name, focusKey, status, () => !offlineOnly && canPreview(), () => {
+      if (!search || !savedMediaSearchIsCurrent(search)) {
+        return;
+      }
+      search.offlineCids.add(canonicalMediaCid(attachment.blob_cid));
+      const cached = state.decryptedMediaCache.get(attachmentKey(attachment));
+      if (cached) {
+        cached.availableOffline = true;
+      }
+      if (canPreview()) {
+        if (document.activeElement === keep) {
+          preview.focus();
+        }
+        markOffline();
+      } else {
+        renderMediaPickerResults();
+      }
+    });
+    if (hasLocalCopy || state.decryptedMediaCache.get(attachmentKey(attachment))?.availableOffline) {
+      markOffline();
+    }
+    preview.addEventListener("click", async () => {
+      if (loading || !canPreview()) {
+        return;
+      }
+      if (imageArea.children.length) {
+        imageArea.replaceChildren();
+        preview.textContent = "Preview";
+        preview.setAttribute("aria-label", "Preview " + name + " from this device");
+        return;
+      }
+      loading = true;
+      try {
+        let entry = state.decryptedMediaCache.get(attachmentKey(attachment));
+        if (!entry) {
+          const res = await apiRequest("POST", "/api/v1/media/download", {
+            attachment,
+            local_only: true,
+            cache_on_disk: false,
+          });
+          if (!canPreview()) {
+            return;
+          }
+          entry = rememberDecryptedAttachment(attachment, res);
+        }
+        imageArea.replaceChildren(gifPreview(entry.url, {
+          blob: entry.blob, name, focusKey, description: attachment.alt_text?.trim(),
+        }));
+        if (entry.availableOffline) {
+          markOffline();
+        }
+        preview.textContent = "Hide preview";
+        preview.setAttribute("aria-label", "Hide preview of " + name);
+      } catch (err) {
+        if (canPreview()) {
+          status.textContent = err.status === 404 ? "No offline copy on this device." : "Could not open GIF.";
+          if (err.status === 404 && !offlineOnly) {
+            keep.classList.remove("hidden");
+            keep.disabled = false;
+          }
+        }
+      } finally {
+        loading = false;
+      }
+    });
+    card.appendChild(add);
+    card.appendChild(status);
+    card.appendChild(preview);
+    card.appendChild(keep);
+    card.appendChild(imageArea);
+    return card;
+  }
+
+  function renderCommonsMediaChoices(results) {
+    const search = commonsMediaSearch;
+    if (!search || !commonsSearchIsCurrent(search)) {
+      return false;
+    }
+    for (const choice of search.choices) {
+      const card = commonsMediaResult(choice, search);
+      if (card) {
+        results.appendChild(card);
+      }
+    }
+    if (search.nextOffset !== null) {
+      const more = makeEl("button", "btn btn-secondary", "More " + search.providerLabel + " results");
+      more.type = "button";
+      more.dataset.gifFocus = "commons:more";
+      more.setAttribute("aria-disabled", String(search.busy || Boolean(search.adding)));
+      more.addEventListener("click", () => {
+        if (results.contains(more)) {
+          return loadCommonsSearchPage(search, search.nextOffset);
+        }
+      });
+      results.appendChild(more);
+    }
+    el("gif-status").textContent = search.note;
+    return true;
+  }
+
+  function finishMediaPickerRender(results, focusKey) {
+    if (savedImagePreview && !results.contains(savedImagePreview.card)) {
+      clearSavedImagePreview();
+    }
+    if (focusKey) {
+      const restored = Array.from(results.querySelectorAll("[data-gif-focus]"))
+        .find((control) => control.dataset.gifFocus === focusKey && !control.disabled);
+      (restored || el("gif-query")).focus();
+    }
+  }
+
+  function appendMoreSavedMedia(results, saved) {
+    if (!saved?.next) {
+      return;
+    }
+    const more = makeEl("button", "btn btn-secondary", "More " + COMMONS_PICKER_FORMATS[saved.kind].name + "s");
+    more.type = "button";
+    more.dataset.gifFocus = "more";
+    more.setAttribute("aria-disabled", String(saved.busy));
+    more.addEventListener("click", () => {
+      if (!saved.busy) {
+        return loadSavedMediaPage(saved);
+      }
+    });
+    results.appendChild(more);
+  }
+
+  function renderMediaPickerResults(replacementFocusKey) {
+    const scope = currentScope();
+    const inDm = scope?.kind === "dm";
+    const gif = composerMediaKind === "gif";
+    const offlineOnly = inDm && el("gif-offline-only").checked;
+    const query = el("gif-query").value.trim().toLowerCase();
+    const results = el("gif-results");
+    const focused = document.activeElement;
+    const focusKey = results.contains(focused) ? (replacementFocusKey || focused.dataset.gifFocus) : null;
+    const status = el("gif-status");
+    results.replaceChildren();
+    el("gif-offline-filter").classList.toggle("hidden", !inDm);
+    el("gif-relay-filter").classList.toggle("hidden", !inDm || offlineOnly);
+    el("commons-gif-search").classList.toggle("hidden", !inDm || offlineOnly);
+    const openverseAllowed = composerMediaKind !== "video";
+    el("openverse-media-search").classList.toggle("hidden", !openverseAllowed);
+    const searchingCommons = commonsMediaSearch && commonsSearchIsCurrent(commonsMediaSearch) &&
+      (commonsMediaSearch.busy || commonsMediaSearch.adding);
+    const providerDisabled = !inDm || offlineOnly || !query || Boolean(searchingCommons);
+    el("btn-search-commons-gifs").disabled = providerDisabled;
+    el("btn-search-openverse").disabled = providerDisabled || !openverseAllowed;
+    const saved = savedMediaSearch && savedMediaSearchIsCurrent(savedMediaSearch) ? savedMediaSearch : null;
+    if (!gif) {
+      for (const entry of saved?.entries || []) {
+        results.appendChild(savedVisualMediaResult(entry, saved));
+      }
+      appendMoreSavedMedia(results, saved);
+      if (!renderCommonsMediaChoices(results)) {
+        const name = COMMONS_PICKER_FORMATS[composerMediaKind].name;
+        status.textContent = saved?.busy ? "Searching saved " + name + "s…" :
+          saved?.note || (!results.children.length ? "No saved " + name + "s match." : "");
+      }
+      finishMediaPickerRender(results, focusKey);
+      return;
+    }
+    const localCids = new Set(saved?.offlineCids);
+    for (const entry of saved?.entries || []) {
+      if (entry.stored_bytes > 0) {
+        localCids.add(entry.blob_cid);
+      }
+    }
+    const sharedCids = new Set();
+    let sharedLimitReached = false;
+    if (inDm) {
+      const messages = state.messagesByScope.get(scopeKey(scope.kind, scope.id)) || [];
+      const seen = new Set();
+      sharedMessages:
+      for (let index = messages.length - 1; index >= 0; index -= 1) {
+        const message = messages[index];
+        if (message.deleted) {
+          continue;
+        }
+        for (const [attachmentIndex, attachment] of message.attachments.entries()) {
+          if (attachment?.mime !== "image/gif" || !attachment.blob_cid || !attachment.media_key) {
+            continue;
+          }
+          const name = String(attachment.filename || "GIF");
+          const key = attachmentKey(attachment);
+          if (!name.toLowerCase().includes(query) || seen.has(key)) {
+            continue;
+          }
+          const cid = canonicalMediaCid(attachment.blob_cid);
+          if (offlineOnly && !localCids.has(cid)) {
+            continue;
+          }
+          if (seen.size === MAX_SHARED_GIF_RESULTS) {
+            sharedLimitReached = true;
+            break sharedMessages;
+          }
+          results.appendChild(sharedGifResult(attachment, {
+            contactId: scope.id,
+            messageId: message.message_id,
+            attachmentIndex,
+          }, name, saved, localCids.has(cid)));
+          seen.add(key);
+          sharedCids.add(cid);
+        }
+      }
+    }
+    const relayCandidates = [];
+    if (saved) {
+      for (const entry of saved.entries) {
+        const hasLocalCopy = localCids.has(entry.blob_cid);
+        if (offlineOnly && !hasLocalCopy) {
+          continue;
+        }
+        if (!entry.from_current_dm && !hasLocalCopy) {
+          relayCandidates.push(entry);
+        } else if (!entry.from_current_dm || !sharedCids.has(entry.blob_cid)) {
+          results.appendChild(savedGifResult(entry, saved, hasLocalCopy));
+        }
+      }
+    }
+    for (const gif of GIFS.filter(({ name, tags }) => (name.toLowerCase() + " " + tags).includes(query))) {
+      const pick = makeEl("button", "btn btn-secondary");
+      pick.type = "button";
+      pick.dataset.gifFocus = "bundled:" + gif.path;
+      pick.appendChild(gifPreview(gif.path));
+      pick.appendChild(makeEl("span", "", gif.name));
+      pick.appendChild(makeEl("small", "muted-note", "Bundled"));
+      pick.addEventListener("click", () => {
+        if (state.unlocked && scope) {
+          return stageBundledGif(gif, scope);
+        }
+      });
+      results.appendChild(pick);
+    }
+    for (const entry of relayCandidates) {
+      results.appendChild(savedGifResult(entry, saved, false));
+    }
+    appendMoreSavedMedia(results, saved);
+    if (!renderCommonsMediaChoices(results)) {
+      if (saved?.busy) {
+        status.textContent = "Searching saved GIFs…";
+      } else if (saved?.note) {
+        status.textContent = saved.note;
+      } else if (!results.children.length) {
+        status.textContent = offlineOnly ? "No offline GIFs match your search." : "No GIFs match your search.";
+      } else if (sharedLimitReached) {
+        status.textContent = "Showing the latest shared matches. Search by name to find older GIFs.";
+      } else {
+        status.textContent = "";
+      }
+    }
+    finishMediaPickerRender(results, focusKey);
+  }
+
+  function navigateMediaPickerResults(ev) {
+    const query = el("gif-query");
+    const buttons = Array.from(el("gif-results").querySelectorAll("button:enabled"));
+    const current = buttons.indexOf(ev.target);
+    let next;
+    if (ev.key === "ArrowDown" || (ev.key === "ArrowRight" && current >= 0)) {
+      next = current + 1;
+    } else if (ev.key === "ArrowUp" || (ev.key === "ArrowLeft" && current >= 0)) {
+      next = current < 0 ? buttons.length - 1 : current - 1;
+    } else if (current >= 0 && ev.key === "Home") {
+      next = 0;
+    } else if (current >= 0 && ev.key === "End") {
+      next = buttons.length - 1;
+    } else {
+      return;
+    }
+    ev.preventDefault();
+    (buttons[next] || query).focus();
+  }
+
+  /* Personal Discord archives */
+  const ZIP_END = 0x06054b50;
+  const ZIP64_END = 0x06064b50;
+  const ZIP64_LOCATOR = 0x07064b50;
+  const ZIP_DIRECTORY_ENTRY = 0x02014b50;
+  const ZIP_LOCAL_HEADER = 0x04034b50;
+  const ZIP_32_LIMIT = 0xffffffff;
+  const ZIP_CRC_TABLE = Uint32Array.from({ length: 256 }, (_, index) => {
+    let crc = index;
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+    return crc;
+  });
+
+  async function zipView(file, offset, length) {
+    if (!Number.isSafeInteger(offset) || offset < 0 || length > file.size - offset) {
+      throw new Error("The Discord ZIP has invalid file boundaries.");
+    }
+    return new DataView(await file.slice(offset, offset + length).arrayBuffer());
+  }
+
+  function zipNumber(view, offset) {
+    const value = Number(view.getBigUint64(offset, true));
+    if (!Number.isSafeInteger(value)) {
+      throw new Error("The Discord ZIP exceeds supported file sizes.");
+    }
+    return value;
+  }
+
+  async function zipDirectory(file) {
+    let tailStart = Math.max(0, file.size - 22);
+    let tail = await zipView(file, tailStart, file.size - tailStart);
+    if (tail.byteLength === 22 && (tail.getUint32(0, true) !== ZIP_END || tail.getUint16(20, true))) {
+      tailStart = Math.max(0, file.size - (22 + 65535));
+      tail = await zipView(file, tailStart, file.size - tailStart);
+    }
+    let end = tail.byteLength - 22;
+    while (end >= 0 && (tail.getUint32(end, true) !== ZIP_END ||
+      tail.getUint16(end + 20, true) !== tail.byteLength - end - 22)) {
+      end -= 1;
+    }
+    if (end < 0 || tail.getUint16(end + 4, true) || tail.getUint16(end + 6, true)) {
+      throw new Error("Choose a complete, single-file Discord ZIP.");
+    }
+    let boundary = tailStart + end;
+    let count = tail.getUint16(end + 10, true);
+    let size = tail.getUint32(end + 12, true);
+    let offset = tail.getUint32(end + 16, true);
+    // Some ZIP64 writers also put the actual small values in the legacy record.
+    if (count === 0xffff || size === ZIP_32_LIMIT || offset === ZIP_32_LIMIT || offset + size !== boundary) {
+      const locator = await zipView(file, boundary - 20, 20);
+      if (locator.getUint32(0, true) !== ZIP64_LOCATOR ||
+          locator.getUint32(4, true) || locator.getUint32(16, true) !== 1) {
+        throw new Error("The Discord ZIP has an unsupported directory.");
+      }
+      const locatorOffset = boundary - 20;
+      boundary = zipNumber(locator, 8);
+      const record = await zipView(file, boundary, 56);
+      if (record.getUint32(0, true) !== ZIP64_END || record.getUint32(16, true) ||
+          record.getUint32(20, true) || zipNumber(record, 4) < 44 ||
+          boundary + 12 + zipNumber(record, 4) !== locatorOffset ||
+          zipNumber(record, 24) !== zipNumber(record, 32)) {
+        throw new Error("The Discord ZIP has an unsupported directory.");
+      }
+      count = zipNumber(record, 32);
+      size = zipNumber(record, 40);
+      offset = zipNumber(record, 48);
+    } else if (tail.getUint16(end + 8, true) !== count) {
+      throw new Error("Choose a complete, single-file Discord ZIP.");
+    }
+    if (size > MAX_PACKAGE_DIRECTORY_BYTES || offset + size !== boundary || count * 46 > size) {
+      throw new Error("The Discord ZIP directory is too large or invalid.");
+    }
+    return { bytes: await zipView(file, offset, size), count, offset };
+  }
+
+  function zipEntrySizes(bytes, first, end, values) {
+    if (!values.includes(ZIP_32_LIMIT)) {
+      return values;
+    }
+    for (let pos = first; pos + 4 <= end;) {
+      const kind = bytes.getUint16(pos, true);
+      const length = bytes.getUint16(pos + 2, true);
+      const next = pos + 4 + length;
+      if (next > end) {
+        break;
+      }
+      if (kind === 1 && length >= 8 * values.filter((value) => value === ZIP_32_LIMIT).length) {
+        let offset = pos + 4;
+        return values.map((value) => {
+          if (value !== ZIP_32_LIMIT) {
+            return value;
+          }
+          const expanded = zipNumber(bytes, offset);
+          offset += 8;
+          return expanded;
+        });
+      }
+      pos = next;
+    }
+    throw new Error("The Discord ZIP has an invalid large-file entry.");
+  }
+
+  function zipName(view, offset, length) {
+    return new TextDecoder().decode(new Uint8Array(view.buffer, view.byteOffset + offset, length));
+  }
+
+  async function selectDiscordZipEntries(file, identify) {
+    const { bytes, count, offset } = await zipDirectory(file);
+    const files = new Map();
+    let pos = 0;
+    for (let i = 0; i < count; i += 1) {
+      if (pos + 46 > bytes.byteLength || bytes.getUint32(pos, true) !== ZIP_DIRECTORY_ENTRY) {
+        throw new Error("The Discord ZIP directory is invalid.");
+      }
+      const length = bytes.getUint16(pos + 28, true);
+      const nameEnd = pos + 46 + length;
+      const extraEnd = nameEnd + bytes.getUint16(pos + 30, true);
+      const next = extraEnd + bytes.getUint16(pos + 32, true);
+      if (next > bytes.byteLength) {
+        throw new Error("The Discord ZIP directory is truncated.");
+      }
+      const name = zipName(bytes, pos + 46, length);
+      const selected = identify(name);
+      if (selected) {
+        const { key, ...metadata } = selected;
+        if (files.has(key) || bytes.getUint16(pos + 34, true) !== 0) {
+          throw new Error("The Discord ZIP has duplicate or split entries.");
+        }
+        const [size, compressed, start] = zipEntrySizes(bytes, nameEnd, extraEnd, [
+          bytes.getUint32(pos + 24, true), bytes.getUint32(pos + 20, true), bytes.getUint32(pos + 42, true),
+        ]);
+        files.set(key, { ...metadata, name, size, compressed, start,
+          boundary: offset, flags: bytes.getUint16(pos + 8, true), method: bytes.getUint16(pos + 10, true),
+          crc: bytes.getUint32(pos + 16, true) });
+      }
+      pos = next;
+    }
+    if (pos !== bytes.byteLength) {
+      throw new Error("The Discord ZIP directory is inconsistent.");
+    }
+    return files;
+  }
+
+  function discordPackageEntry(name) {
+    const match = /^(?:(?!\.{1,2}\/)[^/\\]+\/)?messages\/c?([1-9][0-9]{0,19})\/(channel|messages)\.json$/i.exec(name);
+    if (!match) {
+      return null;
+    }
+    const folder = name.slice(0, name.lastIndexOf("/"));
+    const kind = match[2].toLowerCase();
+    return { key: folder + "/" + kind, channelId: match[1], folder, kind };
+  }
+
+  function discordZipPath(name) {
+    const path = name.split("/");
+    if (name.length > 512 || name.includes("\\") || name.includes("\0") ||
+        path.some((part) => !part || part === "." || part === "..")) {
+      return null;
+    }
+    return path;
+  }
+
+  function discrubZipEntry(name) {
+    const path = discordZipPath(name);
+    if (!path || path.length < 2) {
+      return null;
+    }
+    const filename = path.pop();
+    const match = /^(.+?)(?:-page-([1-9][0-9]{0,8}))?\.json$/i.exec(filename);
+    if (!match || (!match[2] && path.at(-1) !== "threads")) {
+      return null;
+    }
+    return { key: name, group: [...path, match[1]].join("/"), page: Number(match[2] || 1) };
+  }
+
+  async function readDiscordZipEntry(file, entry, maxBytes) {
+    if (entry.size > maxBytes || entry.compressed > maxBytes + 65536 ||
+        (entry.method === 0 && entry.compressed !== entry.size)) {
+      throw new Error("This Discord ZIP entry exceeds the import size limit.");
+    }
+    if ((entry.flags & ~0x080e) !== 0 || ![0, 8].includes(entry.method)) {
+      throw new Error("Choose an unencrypted Discord ZIP with standard compression.");
+    }
+    const header = await zipView(file, entry.start, 30);
+    if (header.getUint32(0, true) !== ZIP_LOCAL_HEADER ||
+        header.getUint16(6, true) !== entry.flags || header.getUint16(8, true) !== entry.method) {
+      throw new Error("The Discord ZIP entry header does not match the directory.");
+    }
+    const length = header.getUint16(26, true);
+    const start = entry.start + 30 + length + header.getUint16(28, true);
+    if (length !== new TextEncoder().encode(entry.name).byteLength || start + entry.compressed > entry.boundary ||
+        zipName(await zipView(file, entry.start + 30, length), 0, length) !== entry.name) {
+      throw new Error("The Discord ZIP entry does not match its path.");
+    }
+    let stream = file.slice(start, start + entry.compressed).stream();
+    if (entry.method === 8) {
+      try {
+        stream = stream.pipeThrough(new DecompressionStream("deflate-raw"));
+      } catch (_err) {
+        throw new Error("This browser cannot read compressed Discord ZIP entries.");
+      }
+    }
+    const reader = stream.getReader();
+    const output = new Uint8Array(entry.size);
+    let count = 0;
+    let crc = 0xffffffff;
+    try {
+      for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+        if (count + chunk.value.length > output.length) {
+          throw new Error("The Discord ZIP entry expands past its declared size.");
+        }
+        for (const byte of chunk.value) {
+          crc = (crc >>> 8) ^ ZIP_CRC_TABLE[(crc ^ byte) & 0xff];
+        }
+        output.set(chunk.value, count);
+        count += chunk.value.length;
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+    if (count !== output.length || ((crc ^ 0xffffffff) >>> 0) !== entry.crc) {
+      throw new Error("The Discord ZIP entry failed its size or checksum check.");
+    }
+    return new TextDecoder("utf-8", { fatal: true }).decode(output);
+  }
+
+  function discordSourceId(id) {
+    const text = Number.isSafeInteger(id) ? String(id) : id;
+    return typeof text === "string" && /^[1-9][0-9]{0,19}$/.test(text) &&
+      BigInt(text) <= 0xffffffffffffffffn ? text : null;
+  }
+
+  function parseDiscordExportJson(raw) {
+    return JSON.parse(raw, (key, value, context) =>
+      ["id", "ID", "guild_id", "channel_id", "message_id"].includes(key) && typeof value === "number" &&
+      /^[0-9]+$/.test(context?.source || "") ? context.source : value);
+  }
+
+  async function inspectDiscordPackage(file, isCurrent) {
+    const entries = await selectDiscordZipEntries(file, discordPackageEntry);
+    if (entries.size === 0) {
+      return null;
+    }
+    const descriptors = Array.from(entries.values()).filter((entry) => entry.kind === "channel" &&
+      entries.has(entry.folder + "/messages"));
+    if (descriptors.length > MAX_PACKAGE_DESCRIPTORS) {
+      throw new Error("The Discord ZIP exceeds 2,048 channel descriptors.");
+    }
+    const channels = new Map();
+    for (const entry of descriptors) {
+      if (!isCurrent()) {
+        return null;
+      }
+      const descriptor = parseDiscordExportJson(await readDiscordZipEntry(file, entry, MAX_CHANNEL_DESCRIPTOR_BYTES));
+      const id = discordSourceId(descriptor?.id);
+      const guild = descriptor?.guild;
+      const guildId = discordSourceId(guild?.id ?? (typeof guild === "string" ? guild : descriptor?.guild_id));
+      const type = PACKAGE_CHANNEL_TYPES.get(String(descriptor?.type));
+      if (id !== entry.channelId || !guildId || !type || descriptor?.recipients?.length) {
+        continue;
+      }
+      if (channels.has(id)) {
+        throw new Error("The Discord ZIP has duplicate server channels.");
+      }
+      channels.set(id, {
+        guild: { id: guildId, name: typeof guild?.name === "string" ? guild.name.slice(0, 100) : undefined },
+        channel: { id, type, name: typeof descriptor.name === "string" ? descriptor.name.slice(0, 100) : undefined },
+        entry: entries.get(entry.folder + "/messages"),
+      });
+    }
+    return { kind: "package", file, channels };
+  }
+
+  function discordChannelZipEntry(name) {
+    if (discordZipPath(name) && /\.json$/i.test(name)) {
+      return { key: name };
+    }
+    return null;
+  }
+
+  function packageAttachmentReferences(value) {
+    const urls = typeof value === "string" ? value.trim().split(/\s+/) : value;
+    return Array.isArray(urls) ? urls.slice(0, 16).flatMap((item) => {
+      const url = discordAttachmentUrl(typeof item === "string" ? item : item?.url);
+      return url ? [{ url }] : [];
+    }) : [];
+  }
+
+  function discordAttachmentUrl(url) {
+    return typeof url === "string" && url.startsWith("https://") && url.length <= 2048 && !/\s/.test(url)
+      ? url : undefined;
+  }
+
+  function setDiscrubZip(zip) {
+    discrubZip = zip;
+    el("discord-discrub-zip-picker").classList.toggle("hidden", !zip);
+    const select = el("discord-discrub-zip-group");
+    const prompt = makeEl("option", "", "Choose a page group");
+    prompt.value = "";
+    prompt.disabled = true;
+    select.replaceChildren(prompt);
+    for (const [group, pages] of zip?.groups || []) {
+      const option = makeEl("option", "", `${group} (${pages.length} ${pages.length === 1 ? "page" : "pages"})`);
+      option.value = group;
+      select.appendChild(option);
+    }
+    select.value = "";
+  }
+
+  async function openDiscrubFiles(files) {
+    if (!state.unlocked || !discordArchive?.channel_type || !files.length) {
+      return;
+    }
+    setDiscrubZip(null);
+    const zips = files.filter((file) => /\.zip$/i.test(file.name));
+    if (!zips.length) {
+      await addDiscrubPages(files);
+      return;
+    }
+    const load = ++discordArchiveLoad;
+    const status = el("discord-archive-status");
+    el("discord-archive-consent").checked = false;
+    el("btn-save-discord-archive").disabled = true;
+    if (files.length !== 1) {
+      status.textContent = "Choose one Discrub ZIP or select JSON pages separately.";
+      return;
+    }
+    status.textContent = "Finding page groups in the Discrub ZIP…";
+    const file = zips[0];
+    const isCurrent = () => state.unlocked && discordArchiveLoad === load;
+    try {
+      const entries = await selectDiscordZipEntries(file, discrubZipEntry);
+      if (!isCurrent()) {
+        return;
+      }
+      const groups = new Map();
+      for (const entry of entries.values()) {
+        if (!groups.has(entry.group)) {
+          groups.set(entry.group, []);
+        }
+        groups.get(entry.group).push(entry);
+      }
+      if (!groups.size) {
+        throw new Error("The ZIP has no supported Discrub JSON page groups. You can choose extracted JSON pages instead.");
+      }
+      if (groups.size > MAX_DISCRUB_GROUPS) {
+        throw new Error("The Discrub ZIP exceeds 2,048 page groups.");
+      }
+      setDiscrubZip({ file, groups });
+      status.textContent = "Choose the page group for the open server channel.";
+    } catch (err) {
+      if (isCurrent()) {
+        status.textContent = err.message;
+      }
+    }
+  }
+
+  async function previewDiscrubZipGroup() {
+    const zip = discrubZip;
+    const group = zip?.groups.get(el("discord-discrub-zip-group").value);
+    if (!group) {
+      return;
+    }
+    const pages = group.slice().sort((first, second) => first.page - second.page);
+    if (new Set(pages.map((entry) => entry.page)).size !== pages.length) {
+      el("discord-archive-consent").checked = false;
+      el("btn-save-discord-archive").disabled = true;
+      el("discord-archive-status").textContent = "This Discrub ZIP group has duplicate page numbers.";
+      return;
+    }
+    await addDiscrubPages(pages.map((entry) => ({
+      size: entry.size,
+      text: () => readDiscordZipEntry(zip.file, entry, MAX_DISCORD_ARCHIVE_BYTES),
+    })));
+  }
+
+  async function addDiscrubPages(files) {
+    const selected = discordArchive;
+    if (!state.unlocked || !selected?.channel_type || !files.length) {
+      return;
+    }
+    const previousSource = discordArchiveSource;
+    const messageId = discordArchiveMessageId;
+    const load = ++discordArchiveLoad;
+    const isCurrent = () => state.unlocked && discordArchiveLoad === load;
+    const status = el("discord-archive-status");
+    setDiscordArchive(null, null, { keepQuery: true, keepDiscrubZip: true });
+    status.textContent = "Reading Discrub JSON pages…";
+    try {
+      if (files.length > MAX_DISCRUB_PAGES ||
+          files.reduce((bytes, file) => bytes + file.size, 0) > MAX_DISCORD_ARCHIVE_BYTES) {
+        throw new Error("Choose at most 64 Discrub JSON pages totaling up to 16 MiB.");
+      }
+      const messages = new Map();
+      let rowCount = 0;
+      for (const file of files) {
+        const raw = await file.text();
+        if (!isCurrent()) {
+          return;
+        }
+        const rows = parseDiscordExportJson(raw);
+        if (!Array.isArray(rows) || !rows.length) {
+          throw new Error("Choose nonempty message JSON pages from the Discrub export.");
+        }
+        rowCount += rows.length;
+        if (rowCount > MAX_DISCORD_MESSAGES) {
+          throw new Error("Choose Discrub pages with at most 20,000 total messages.");
+        }
+        for (const row of rows) {
+          const message = discrubMessage(row, selected);
+          const previous = messages.get(message.id);
+          if (previous && JSON.stringify(previous) !== JSON.stringify(message)) {
+            throw new Error("These pages contain different versions of the same message. Import the versions separately.");
+          }
+          messages.set(message.id, message);
+        }
+      }
+      const normalized = JSON.stringify({
+        wobbegong_source: "discrub_json",
+        guild: { id: selected.guild_id, name: selected.server },
+        channel: {
+          id: selected.channel_id, type: selected.channel_type, name: selected.channel,
+          categoryId: selected.parent_id, category: selected.parent,
+        },
+        messages: Array.from(messages.values()),
+      });
+      if (new TextEncoder().encode(normalized).length > MAX_DISCORD_ARCHIVE_BYTES) {
+        throw new Error("The selected transcript exceeds the 16 MiB import limit.");
+      }
+      setDiscordArchive(parseDiscordArchive(JSON.parse(normalized)), normalized, { keepDiscrubZip: true });
+    } catch (err) {
+      if (isCurrent()) {
+        setDiscordArchive(selected, previousSource, { keepQuery: true, messageId, keepDiscrubZip: true });
+        status.textContent = err instanceof SyntaxError ? "A Discrub page is not valid JSON." : err.message;
+      }
+    }
+  }
+
+  function discrubMessage(row, selected) {
+    const id = discordSourceId(row?.id);
+    if (!id || typeof row.content !== "string" || typeof row.timestamp !== "string") {
+      throw new Error("A Discrub page contains an unsupported message.");
+    }
+    const channelId = discordSourceId(row.channel_id);
+    const guildId = discordSourceId(row.guild_id);
+    if (channelId !== selected.channel_id || (row.guild_id != null && guildId !== selected.guild_id)) {
+      throw new Error("Every Discrub message must belong to the open server channel.");
+    }
+    const name = row.author?.global_name || row.author?.username;
+    const nickname = row.member?.nick;
+    const sourceReference = row.message_reference;
+    const messageId = discordSourceId(sourceReference?.message_id);
+    const referenceChannel = discordSourceId(sourceReference?.channel_id);
+    const referenceGuild = discordSourceId(sourceReference?.guild_id);
+    const reference = messageId && (sourceReference.channel_id == null || referenceChannel) &&
+      (sourceReference.guild_id == null || referenceGuild)
+      ? { messageId, channelId: referenceChannel, guildId: referenceGuild || undefined } : undefined;
+    const attachments = Array.isArray(row.attachments) ? row.attachments.slice(0, 16).map((item) => ({
+      fileName: typeof item?.filename === "string" ? item.filename.slice(0, 200) : undefined,
+      url: discordAttachmentUrl(item?.url),
+    })).filter((item) => item.fileName || item.url) : [];
+    return {
+      id, channel_id: channelId, guild_id: guildId, content: row.content, timestamp: row.timestamp,
+      timestampEdited: typeof row.edited_timestamp === "string" ? row.edited_timestamp : undefined,
+      author: { name: typeof name === "string" ? name.slice(0, 100) : undefined,
+        nickname: typeof nickname === "string" ? nickname.slice(0, 100) : undefined },
+      reference,
+      attachments,
+    };
+  }
+
+  async function packageChannelSource(file, { guild, channel, entry }) {
+    const raw = await readDiscordZipEntry(file, entry, MAX_DISCORD_ARCHIVE_BYTES);
+    const rows = parseDiscordExportJson(raw);
+    if (!Array.isArray(rows) || rows.length > MAX_DISCORD_MESSAGES) {
+      throw new Error("Choose a Discord channel transcript with at most 20,000 messages.");
+    }
+    const messages = rows.map((row) => ({
+      id: discordSourceId(row?.ID),
+      timestamp: row?.Timestamp,
+      content: row?.Contents,
+      attachments: packageAttachmentReferences(row?.Attachments),
+    }));
+    const normalized = JSON.stringify({ guild, channel, messages, wobbegong_source: "discord_data_package" });
+    if (new TextEncoder().encode(normalized).length > MAX_DISCORD_ARCHIVE_BYTES) {
+      throw new Error("The selected channel exceeds the 16 MiB import limit.");
+    }
+    return normalized;
+  }
+
+  function isDiscordServerChannelExport(archive) {
+    const { guild, channel, messages } = archive || {};
+    return typeof guild?.id === "string" && discordSourceId(guild.id) !== null &&
+      typeof channel?.id === "string" && discordSourceId(channel.id) !== null &&
+      DISCORD_CHANNEL_TYPES.has(channel.type) && !channel.recipients?.length && Array.isArray(messages);
+  }
+
+  function parseDiscordArchive(archive, split = false) {
+    if (Array.isArray(archive)) {
+      throw new Error("For Discrub JSON pages, first open the matching server channel, then add the pages there.");
+    }
+    const { guild, channel, messages } = archive || {};
+    const validId = (id) => typeof id === "string" && discordSourceId(id);
+    if (!isDiscordServerChannelExport(archive)) {
+      throw new Error("Choose a Discord server text-channel JSON export.");
+    }
+    if (messages.length > MAX_DISCORD_MESSAGES) {
+      throw new Error("This archive exceeds 20,000 messages. Choose a smaller date range.");
+    }
+    const entries = [];
+    const sourceFormat = archive.wobbegong_source;
+    if (split && sourceFormat !== undefined && sourceFormat !== "channel_json") {
+      throw new Error("Choose JSON parts from a single Discord channel export.");
+    }
+    const fromPackage = sourceFormat === "discord_data_package";
+    const fromDiscrub = sourceFormat === "discrub_json";
+    if (fromDiscrub && !messages.length) {
+      throw new Error("Choose Discrub pages with messages from the selected server channel.");
+    }
+    for (const message of messages) {
+      if (!validId(message?.id) || typeof message.content !== "string" ||
+          typeof message.timestamp !== "string") {
+        throw new Error("This archive has an unsupported message format.");
+      }
+      if ((message.guild_id != null && message.guild_id !== guild.id) ||
+          ((fromDiscrub || message.channel_id != null) && message.channel_id !== channel.id)) {
+        throw new Error("Every message must belong to the selected Discord server channel.");
+      }
+      const author = message.author?.nickname || message.author?.name;
+      const reference = message.reference;
+      const hasReference = !fromPackage && validId(reference?.messageId) &&
+        (reference.channelId == null || validId(reference.channelId)) &&
+        (reference.guildId == null || validId(reference.guildId));
+      const attachments = Array.isArray(message.attachments)
+        ? message.attachments.slice(0, 16).map((item) => ({
+            fileName: typeof item?.fileName === "string" ? Array.from(item.fileName).slice(0, 200).join("") : undefined,
+            url: discordAttachmentUrl(item?.url),
+          })).filter((item) => item.fileName !== undefined || item.url)
+        : [];
+      entries.push({
+        id: message.id,
+        author: fromPackage ? "Package owner" :
+          typeof author === "string" && author.trim() ? Array.from(author).slice(0, 100).join("") : "Unknown author",
+        timestamp: message.timestamp,
+        text: message.content,
+        source_format: fromPackage || fromDiscrub ? sourceFormat : undefined,
+        edited_at: !fromPackage && typeof message.timestampEdited === "string" ? message.timestampEdited : undefined,
+        reference: hasReference ? {
+          messageId: reference.messageId, channelId: reference.channelId ?? undefined, guildId: reference.guildId ?? undefined,
+        } : undefined,
+        attachments,
+      });
+    }
+    return {
+      guild_id: guild.id,
+      channel_id: channel.id,
+      channel_type: channel.type,
+      server: typeof guild.name === "string" ? guild.name.slice(0, 100) : "Discord server",
+      channel: typeof channel.name === "string" ? channel.name.slice(0, 100) : "Imported channel",
+      parent: typeof channel.category === "string" ? channel.category.slice(0, 100) : null,
+      parent_id: validId(channel.categoryId) ? channel.categoryId : null,
+      sourceMessageCount: messages.length,
+      entries: split ? entries : groupDiscordPreviewVersions(entries),
+    };
+  }
+
+  function parseDiscordSnapshot(snapshot) {
+    const archive = snapshot.archive;
+    const validId = (id) => typeof id === "string" && discordSourceId(id);
+    if (snapshot.version !== 1 || !validId(archive?.guild_id) || !validId(archive.channel_id) ||
+        !DISCORD_CHANNEL_TYPES.has(archive.channel_type) || typeof archive.server !== "string" ||
+        typeof archive.channel !== "string" || (archive.parent != null && typeof archive.parent !== "string") ||
+        (archive.parent_id != null && !validId(archive.parent_id)) ||
+        !Array.isArray(archive.entries) || archive.entries.length > MAX_DISCORD_MESSAGES) {
+      throw new Error("Choose a Wobbegong version 1 server channel export with at most 20,000 messages.");
+    }
+    const contents = (message) => {
+      if (typeof message?.author !== "string" || typeof message.timestamp !== "string" ||
+          typeof message.text !== "string" || !Array.isArray(message.attachments) ||
+          message.attachments.length > 16 || message.attachments.some((item) => !item || typeof item !== "object")) {
+        throw new Error("This Wobbegong export has an unsupported message format.");
+      }
+      const { author, timestamp, text, source_format } = message;
+      const optionalString = (value) => typeof value === "string" ? value : null;
+      const reference = message.reference && {
+        messageId: optionalString(message.reference.messageId),
+        channelId: optionalString(message.reference.channelId),
+        guildId: optionalString(message.reference.guildId),
+      };
+      return {
+        author, timestamp, text, source_format: optionalString(source_format) ?? undefined,
+        edited_at: optionalString(message.edited_at), reference: reference || null,
+        attachments: message.attachments.map(({ fileName, url }) => ({
+          fileName: optionalString(fileName),
+          url: optionalString(url),
+        })),
+      };
+    };
+    const ids = new Set();
+    const entries = archive.entries.map((entry) => {
+      if (!validId(entry?.id) || ids.has(entry.id) ||
+          !Array.isArray(entry.previous_versions) || entry.previous_versions.length >= MAX_DISCORD_MESSAGE_VERSIONS) {
+        throw new Error("This Wobbegong export has an invalid message ID or version history.");
+      }
+      ids.add(entry.id);
+      return { id: entry.id, ...contents(entry), previous_versions: entry.previous_versions.map(contents) };
+    });
+    const { guild_id, channel_id, channel_type, server, channel, parent_id, parent } = archive;
+    return { guild_id, channel_id, channel_type, server, channel, parent_id, parent, entries };
+  }
+
+  function groupDiscordPreviewVersions(entries) {
+    const groups = new Map();
+    for (const entry of entries) {
+      if (!groups.has(entry.id)) {
+        groups.set(entry.id, { seen: new Set(), versions: [] });
+      }
+      const { seen, versions } = groups.get(entry.id);
+      const content = JSON.stringify(entry);
+      if (seen.has(content)) {
+        continue;
+      }
+      if (versions.length >= MAX_DISCORD_MESSAGE_VERSIONS) {
+        throw new Error("A Discord message has more than 16 versions in this selection.");
+      }
+      seen.add(content);
+      versions.push(entry);
+    }
+    return Array.from(groups.values(), ({ versions }) =>
+      ({ ...versions.at(-1), previous_versions: versions.slice(0, -1) }));
+  }
+
+  function clearDiscordArchive() {
+    discordArchiveLoad += 1;
+    discordArchiveRead = null;
+    setDiscordBundle(null);
+    el("discord-archive-file").value = "";
+    setDiscordArchive(null);
+  }
+
+  function clearDiscordSearchFields() {
+    el("discord-archive-query").value = "";
+    for (const id of DISCORD_SEARCH_FILTERS) {
+      el(id).value = "";
+    }
+    el("discord-search-latest").checked = false;
+    el("discord-search-filters").open = false;
+  }
+
+  function discordSearchRequest() {
+    const [guildId, channelId] = el("discord-search-channel").value.split("/");
+    return {
+      query: el("discord-archive-query").value.trim(),
+      exact_phrase: el("discord-search-phrase").value.trim() || undefined,
+      exclude_terms: el("discord-search-exclude").value.trim() || undefined,
+      author: el("discord-search-author").value.trim() || undefined,
+      attachment_name: el("discord-search-attachment").value.trim() || undefined,
+      message_ref: el("discord-search-message").value.trim() || undefined,
+      channel: guildId && channelId ? { guild_id: guildId, channel_id: channelId } : undefined,
+      sent_from: el("discord-search-from").value || undefined,
+      sent_through: el("discord-search-through").value || undefined,
+      latest_only: el("discord-search-latest").checked,
+    };
+  }
+
+  function hasDiscordSearchCriteria(criteria) {
+    return Boolean(criteria.query || criteria.exact_phrase || criteria.exclude_terms || criteria.author ||
+      criteria.channel || criteria.attachment_name || criteria.message_ref || criteria.sent_from || criteria.sent_through);
+  }
+
+  function setDiscordArchive(archive, source = null,
+    { keepQuery = false, messageId = null, keepDiscrubZip = false } = {}) {
+    if (!keepDiscrubZip) {
+      setDiscrubZip(null);
+    }
+    discordArchive = archive;
+    discordArchiveSource = source;
+    discordSavedSearch = null;
+    discordArchiveMessageId = messageId;
+    if (!keepQuery) {
+      clearDiscordSearchFields();
+    }
+    el("discord-archive-consent").checked = false;
+    el("discord-archive-consent").disabled = false;
+    el("discord-archive-export").open = false;
+    el("discord-archive-remove").open = false;
+    renderDiscordArchive();
+  }
+
+  function discordArchiveIsOpen(archive) {
+    return state.unlocked && discordArchive === archive &&
+      !el("modal-discord-archive").classList.contains("hidden");
+  }
+
+  function discordReferenceControl(reference, navigation) {
+    const fallback = makeEl("p", "muted-note", "References message " + reference.messageId);
+    if (!navigation) {
+      return fallback;
+    }
+    const { archive, messageIds, savedKeys } = navigation;
+    const guildId = discordSourceId(reference.guildId ?? archive.guild_id);
+    const channelId = discordSourceId(reference.channelId ??
+      (guildId === archive.guild_id ? archive.channel_id : null));
+    const messageId = discordSourceId(reference.messageId);
+    const key = guildId + "/" + channelId;
+    const sameChannel = guildId === archive.guild_id && channelId === archive.channel_id;
+    const canOpen = sameChannel ? (archive.focused_message || messageIds.has(messageId)) : savedKeys.has(key);
+    if (!guildId || !channelId || !messageId || !canOpen) {
+      fallback.textContent += " · unavailable in saved archives";
+      return fallback;
+    }
+    const open = makeEl("button", "btn btn-xs btn-secondary", "Open referenced message");
+    open.type = "button";
+    open.addEventListener("click", () => {
+      if (!discordArchiveIsOpen(archive)) {
+        return;
+      }
+      if (!sameChannel || archive.focused_message) {
+        return openSavedDiscordArchive(key, messageId, archive);
+      }
+      discordArchiveLoad += 1;
+      discordArchiveMessageId = messageId;
+      renderDiscordArchive();
+      focusDiscordArchiveMessage();
+    });
+    return open;
+  }
+
+  function focusDiscordArchiveMessage() {
+    const rows = el("discord-archive-results").children;
+    const row = Array.from(rows).find((entry) => entry.dataset.discordFocus) || rows[0];
+    if (row) {
+      row.tabIndex = -1;
+      row.focus();
+    }
+  }
+
+  function discordMessageRow(message, showVersions = false, navigation = null,
+    { skipVersion = null, versionLabel = null } = {}) {
+    const row = makeEl("article");
+    if (versionLabel) {
+      row.appendChild(makeEl("p", "muted-note", versionLabel));
+    }
+    row.appendChild(makeEl("strong", "", message.author + " · " + message.timestamp));
+    if (message.source_format === "discord_data_package") {
+      row.appendChild(makeEl("p", "muted-note", "Discord Data Package"));
+    } else if (message.source_format === "discrub_json") {
+      row.appendChild(makeEl("p", "muted-note", "Discrub JSON"));
+    }
+    row.appendChild(makeEl("div", "", message.text || "(No message text)"));
+    if (message.edited_at) {
+      row.appendChild(makeEl("p", "muted-note", "Source edit time " + message.edited_at));
+    }
+    if (message.reference?.messageId) {
+      row.appendChild(discordReferenceControl(message.reference, navigation));
+    }
+    if (message.attachments?.length) {
+      const details = makeEl("details");
+      details.appendChild(makeEl("summary", "", "Attachment references"));
+      for (const item of message.attachments) {
+        details.appendChild(makeEl("p", "code-break", [item.fileName, item.url].filter(Boolean).join(" · ")));
+      }
+      row.appendChild(details);
+    }
+    const otherVersions = message.previous_versions?.filter((_version, index) => index !== skipVersion) || [];
+    if (otherVersions.length) {
+      const details = makeEl("details");
+      details.open = showVersions;
+      details.appendChild(makeEl("summary", "", "Earlier observed versions"));
+      for (const version of otherVersions) {
+        details.appendChild(discordMessageRow(version, false, navigation));
+      }
+      row.appendChild(details);
+    }
+    return row;
+  }
+
+  function renderDiscordArchive() {
+    const results = el("discord-archive-results");
+    const status = el("discord-archive-status");
+    clearDiscordExcerptCopy();
+    const excerptActions = el("discord-excerpt-actions");
+    excerptActions.replaceChildren();
+    excerptActions.classList.add("hidden");
+    results.replaceChildren();
+    status.textContent = "";
+    const criteria = discordSearchRequest();
+    el("btn-search-saved-discord").disabled = !state.unlocked || !hasDiscordSearchCriteria(criteria) ||
+      Boolean(discordSavedSearch?.busy);
+    const { before, next_cursor: next, busy } = discordSavedSearch || {};
+    el("discord-search-pages").classList.toggle("hidden", !state.unlocked || !(before || next));
+    el("btn-discord-newest-matches").disabled = !before || busy;
+    el("btn-discord-older-matches").disabled = !next || busy;
+    el("discord-archive-save").classList.toggle("hidden", discordArchiveSource === null || Boolean(discordSavedSearch));
+    const consent = el("discord-archive-consent");
+    el("btn-save-discord-archive").disabled = !consent.checked || consent.disabled;
+    const showSavedChannelActions = Boolean(state.unlocked && discordArchive?.guild_id &&
+      discordArchiveSource === null && !discordSavedSearch);
+    el("btn-show-discord-channel").classList.toggle("hidden", !showSavedChannelActions || !discordArchiveMessageId);
+    const focused = discordArchive?.focused_message;
+    const showingContext = Boolean(discordArchiveMessageId && focused?.context);
+    const contextButton = el("btn-show-discord-context");
+    contextButton.classList.toggle("hidden", !showSavedChannelActions || !discordArchiveMessageId ||
+      !focused?.context_limit || (!showingContext && focused.channel_message_count <= 1));
+    contextButton.textContent = showingContext ? "Show only this message" : "Show nearby messages";
+    const parent = el("btn-open-discord-parent");
+    parent.classList.add("hidden");
+    el("discord-archive-export").classList.toggle("hidden", !showSavedChannelActions);
+    if (androidArchiveExport && showSavedChannelActions) {
+      el("btn-export-discord-archive").textContent = "Save channel JSON in Android";
+    }
+    el("discord-archive-remove").classList.toggle("hidden", !showSavedChannelActions);
+    const canAddDiscrub = Boolean(discordArchive?.channel_type && !discordSavedSearch);
+    el("discord-discrub-picker").classList.toggle("hidden", !canAddDiscrub);
+    el("discord-discrub-help").textContent = canAddDiscrub
+      ? "Choose a ZIP or JSON pages for #" + discordArchive.channel + "." : "";
+    if (discordSavedSearch) {
+      renderSavedDiscordSearch(status, results, discordSavedSearch);
+      return;
+    }
+    if (!discordArchive) {
+      return;
+    }
+    const terms = criteria.query.toLowerCase().split(/\s+/);
+    const entries = discordArchive.entries;
+    let navigation = null;
+    if (showSavedChannelActions) {
+      const savedKeys = new Set(Array.from(el("discord-saved-channel").children, (option) => option.value));
+      navigation = { archive: discordArchive, messageIds: new Set(entries.map(({ id }) => id)), savedKeys };
+      const parentId = discordSourceId(discordArchive.parent_id);
+      const parentKey = discordArchive.guild_id + "/" + parentId;
+      if (parentId && parentId !== discordArchive.channel_id && savedKeys.has(parentKey) &&
+          ["GuildPublicThread", "GuildNewsThread"].includes(discordArchive.channel_type)) {
+        parent.classList.remove("hidden");
+      }
+    }
+    const matches = showingContext ? entries :
+      discordArchiveMessageId ? entries.filter((message) => message.id === discordArchiveMessageId) :
+      entries.filter((message) => [message, ...(message.previous_versions || [])].some(({ author, text }) => {
+        const searchable = (author + " " + text).toLowerCase();
+        return terms.every((term) => searchable.includes(term));
+      }));
+    let first = null;
+    let last = null;
+    for (const message of entries) {
+      const date = /^\d{4}-\d{2}-\d{2}/.exec(message.timestamp)?.[0];
+      if (date) {
+        first = !first || date < first ? date : first;
+        last = !last || date > last ? date : last;
+      }
+    }
+    const dates = first ? " · " + first + " to " + last : "";
+    const channelPath = [discordArchive.server, discordArchive.parent, "#" + discordArchive.channel].filter(Boolean);
+    const parts = Array.isArray(discordArchiveSource) ? " · " + discordArchiveSource.length + " JSON parts" : "";
+    const summary = discordArchive.import_summary;
+    const importNote = summary ?
+      ` · ${summary.new_messages} new message${summary.new_messages === 1 ? "" : "s"}, ` +
+      `${summary.new_versions} additional version${summary.new_versions === 1 ? "" : "s"}, ` +
+      `${summary.unchanged_messages} already saved` +
+      (summary.erased_messages_skipped ? ` · ${summary.erased_messages_skipped} previously erased` : "") : "";
+    status.textContent = channelPath.join(" / ") + dates + parts + " · " +
+      (showingContext ? "Showing " + matches.length + " saved messages around the selection" :
+        discordArchiveMessageId && !matches.length ? "Message is no longer in this saved channel." :
+        matches.length + " of " + (focused?.channel_message_count ?? entries.length) +
+        " messages" + (matches.length > 50 ? " · showing 50" : "")) +
+      importNote;
+    for (const message of matches.slice(-50).reverse()) {
+      const anchor = message.id === discordArchiveMessageId;
+      const index = anchor ? focused?.matched_previous_index : null;
+      const earlier = Number.isInteger(index) ? message.previous_versions?.[index] : null;
+      if (earlier) {
+        const earlierRow = discordMessageRow(earlier, false, navigation, {
+          versionLabel: "Matched earlier observed version",
+        });
+        earlierRow.dataset.discordFocus = "true";
+        results.appendChild(earlierRow);
+      }
+      const row = discordMessageRow(message, anchor, navigation, {
+        skipVersion: index, versionLabel: earlier ? "Latest observed version" :
+          showingContext && anchor ? "Selected message" : null,
+      });
+      if (anchor && !earlier) {
+        row.dataset.discordFocus = "true";
+      }
+      if (showSavedChannelActions) {
+        row.appendChild(discordMessageErasureControl(discordArchive, message.id));
+      }
+      results.appendChild(row);
+    }
+  }
+
+  function renderSavedDiscordSearch(status, results, search) {
+    if (!search.hits) {
+      status.textContent = search.note;
+      return;
+    }
+    const matchLabel = search.total === 1 ? "match" : "matches";
+    const channelLabel = search.channels_searched === 1 ? "channel" : "channels";
+    status.textContent = search.note ||
+      `${search.total} ${matchLabel} across ${search.channels_searched} saved ${channelLabel}` +
+      (search.before || search.next_cursor ? ` · ${search.hits.length} on this page` : "");
+    const canSelect = state.unlocked && !search.busy && !search.note && search.hits.length > 0;
+    const selected = new Set();
+    const copy = makeEl("button", "btn btn-sm btn-secondary", "Copy selected excerpts as JSON");
+    copy.type = "button";
+    copy.disabled = true;
+    for (const hit of search.hits) {
+      const row = makeEl("article");
+      row.appendChild(makeEl("strong", "", hit.channel_label));
+      row.appendChild(makeEl("p", "muted-note", hit.author + " · " + hit.timestamp +
+        (hit.previous_version ? " · Earlier observed version" : "")));
+      row.appendChild(makeEl("div", "", hit.excerpt || "(No message text)"));
+      if (hit.attachment_file_name) {
+        row.appendChild(makeEl("p", "code-break", hit.attachment_file_name));
+      }
+      const open = makeEl("button", "btn btn-xs btn-secondary", "Open message");
+      open.type = "button";
+      open.addEventListener("click", () => openSavedDiscordArchive(
+        hit.guild_id + "/" + hit.channel_id, hit.message_id, null, { observationId: hit.observation_id }));
+      row.appendChild(open);
+      if (canSelect) {
+        const label = makeEl("label", "inline-row");
+        const checkbox = makeEl("input");
+        checkbox.type = "checkbox";
+        checkbox.addEventListener("change", () => {
+          clearDiscordExcerptCopy();
+          if (checkbox.checked) {
+            selected.add(hit);
+          } else {
+            selected.delete(hit);
+          }
+          copy.disabled = selected.size === 0;
+        });
+        label.appendChild(checkbox);
+        label.appendChild(makeEl("span", "", "Select excerpt"));
+        row.appendChild(label);
+      }
+      results.appendChild(row);
+    }
+    if (canSelect) {
+      const actions = el("discord-excerpt-actions");
+      copy.addEventListener("click", () => {
+        if (!state.unlocked || discordSavedSearch !== search || !actions.contains(copy) || copy.disabled ||
+            el("modal-discord-archive").classList.contains("hidden")) {
+          return;
+        }
+        const excerpts = search.hits.filter((hit) => selected.has(hit)).map(({
+          guild_id, channel_id, message_id, observation_id, channel_label,
+          author, timestamp, excerpt, previous_version,
+        }) => ({
+          guild_id, channel_id, message_id, observation_id, channel_label,
+          author, timestamp, excerpt, previous_version,
+        }));
+        return copyCompactCode(copy, JSON.stringify({
+          format: "wobbegong.discord-search-excerpts",
+          version: 1,
+          excerpts,
+        }), "archive excerpts");
+      });
+      actions.appendChild(copy);
+      actions.classList.remove("hidden");
+    }
+  }
+
+  function clearDiscordExcerptCopy() {
+    const button = manualCodeCopy?.button;
+    if (button && el("discord-excerpt-actions").contains(button)) {
+      clearManualCodeCopy();
+    }
+  }
+
+  async function searchSavedDiscordArchives(before = null) {
+    const criteria = discordSearchRequest();
+    if (!state.unlocked || !hasDiscordSearchCriteria(criteria) || discordSavedSearch?.busy) {
+      return;
+    }
+    if (criteria.sent_from && criteria.sent_through && criteria.sent_from > criteria.sent_through) {
+      el("discord-archive-status").textContent = "The starting date must be on or before the ending date.";
+      return;
+    }
+    const load = ++discordArchiveLoad;
+    const paging = Boolean(before || discordSavedSearch?.before);
+    const search = { ...discordSavedSearch, busy: true, note: "Searching saved channels…" };
+    discordSavedSearch = search;
+    renderDiscordArchive();
+    try {
+      const request = before ? { ...criteria, before } : criteria;
+      Object.assign(search, await apiRequest("POST", DISCORD_ARCHIVE_API + "/search", request), { before, note: "" });
+    } catch (err) {
+      search.note = err.status === 409 ? "Saved channels changed or a search is already running. Search again." :
+        err.status === 400 && criteria.message_ref ? "Check the Discord server message link or ID and the other filters." :
+        err.status === 400 ? "Check the filters. Search and exclusion fields each allow up to 12 terms in 200 characters." :
+        "Could not search saved channels.";
+    } finally {
+      search.busy = false;
+      if (state.unlocked && load === discordArchiveLoad && discordSavedSearch === search) {
+        renderDiscordArchive();
+        if (paging && !search.note && !el("modal-discord-archive").classList.contains("hidden")) {
+          el("discord-archive-status").focus();
+        }
+      }
+    }
+  }
+
+  async function inspectDiscordChannelFiles(files, isCurrent) {
+    if (files.length > MAX_DISCORD_EXPORT_PARTS ||
+        files.reduce((bytes, file) => bytes + file.size, 0) > MAX_DISCORD_BUNDLE_BYTES) {
+      throw new Error("Choose up to 64 JSON files totaling up to 64 MiB.");
+    }
+    const channels = new Map();
+    let skipped = 0;
+    for (const file of files) {
+      if (!isCurrent()) {
+        return null;
+      }
+      let parsed;
+      if (file.size <= MAX_DISCORD_ARCHIVE_BYTES) {
+        try {
+          parsed = JSON.parse(await file.text());
+        } catch (_err) {
+          // A damaged or unrelated file must not hide the eligible channels.
+        }
+      }
+      if (!isCurrent()) {
+        return null;
+      }
+      if (parsed?.format === DISCORD_SNAPSHOT_FORMAT) {
+        throw new Error("Choose one Wobbegong channel export on its own.");
+      }
+      if (!isDiscordServerChannelExport(parsed) ||
+          (parsed.wobbegong_source !== undefined && parsed.wobbegong_source !== "channel_json")) {
+        skipped += 1;
+        continue;
+      }
+      const { guild, channel } = parsed;
+      const key = guild.id + "/" + channel.id;
+      const group = channels.get(key);
+      if (group) {
+        if (group.channel.type !== channel.type) {
+          throw new Error("JSON parts disagree on the type of a Discord server channel.");
+        }
+        group.files.push(file);
+      } else {
+        channels.set(key, {
+          guild: { id: guild.id, name: typeof guild.name === "string" ? guild.name.slice(0, 100) : undefined },
+          channel: { id: channel.id, type: channel.type,
+            name: typeof channel.name === "string" ? channel.name.slice(0, 100) : undefined },
+          files: [file],
+        });
+      }
+    }
+    return { kind: "channels", channels, skipped };
+  }
+
+  async function readDiscordChannelFiles(files, isCurrent, selected = null) {
+    const split = files.length > 1;
+    const collectParts = split || selected !== null;
+    if (split && files.reduce((bytes, file) => bytes + file.size, 0) > MAX_DISCORD_ARCHIVE_BYTES) {
+      throw new Error("Choose JSON parts totaling up to 16 MiB per channel.");
+    }
+    if (!split && files[0].size > MAX_DISCORD_SNAPSHOT_FILE_BYTES) {
+      throw new Error("Choose a Discord JSON file up to 16 MiB or a Wobbegong export up to 64 MiB.");
+    }
+    const rawParts = [];
+    const entries = [];
+    let preview = null;
+    let messageCount = 0;
+    for (const file of files) {
+      const raw = await file.text();
+      if (!isCurrent()) {
+        return null;
+      }
+      const parsed = JSON.parse(raw);
+      if (parsed?.format === DISCORD_SNAPSHOT_FORMAT && !split && !selected) {
+        const archive = parseDiscordSnapshot(parsed);
+        return { archive, source: { format: DISCORD_SNAPSHOT_FORMAT, version: 1, archive } };
+      }
+      if (file.size > MAX_DISCORD_ARCHIVE_BYTES) {
+        throw new Error("Choose a Discord JSON file up to 16 MiB.");
+      }
+      const part = parseDiscordArchive(parsed, collectParts);
+      preview ??= part;
+      const guildId = selected?.guild.id ?? preview.guild_id;
+      const channelId = selected?.channel.id ?? preview.channel_id;
+      const type = selected?.channel.type ?? preview.channel_type;
+      if (guildId !== part.guild_id || channelId !== part.channel_id || type !== part.channel_type) {
+        throw new Error("JSON parts must belong to the selected Discord server channel.");
+      }
+      messageCount += part.sourceMessageCount;
+      if (messageCount > MAX_DISCORD_MESSAGES) {
+        throw new Error("Choose JSON parts with at most 20,000 total messages.");
+      }
+      rawParts.push(raw);
+      if (collectParts) {
+        entries.push(...part.entries);
+      }
+    }
+    if (collectParts) {
+      preview.entries = groupDiscordPreviewVersions(entries);
+    }
+    return { archive: preview, source: split ? rawParts : rawParts[0] };
+  }
+
+  async function openDiscordArchive(files) {
+    if (!files.length || !state.unlocked) {
+      return;
+    }
+    const load = ++discordArchiveLoad;
+    setDiscordBundle(null);
+    setDiscordArchive(null);
+    const [first] = files;
+    const isZip = files.length === 1 && /\.zip$/i.test(first.name || "");
+    const isCurrent = () => load === discordArchiveLoad && state.unlocked;
+    const status = el("discord-archive-status");
+    try {
+      if (isZip || files.length > 1) {
+        if (!isZip && files.some((file) => /\.zip$/i.test(file.name || ""))) {
+          throw new Error("Choose a single ZIP or select JSON files.");
+        }
+        status.textContent = "Finding server channels in the selected files…";
+        let bundle = isZip ? await inspectDiscordPackage(first, isCurrent) : null;
+        if (isZip && !bundle && isCurrent()) {
+          const entries = await selectDiscordZipEntries(first, discordChannelZipEntry);
+          files = Array.from(entries.values(), (entry) => ({
+            size: entry.size,
+            text: () => readDiscordZipEntry(first, entry, MAX_DISCORD_ARCHIVE_BYTES),
+          }));
+        }
+        bundle ??= isCurrent() ? await inspectDiscordChannelFiles(files, isCurrent) : null;
+        if (!bundle || !isCurrent()) {
+          return;
+        }
+        if (!bundle.channels.size) {
+          status.textContent = "No supported server channels were found.";
+          return;
+        }
+        if (isZip || bundle.channels.size > 1 || bundle.skipped) {
+          setDiscordBundle(bundle);
+          status.textContent = "Choose a server channel to preview.";
+          return;
+        }
+      }
+      const selected = await readDiscordChannelFiles(files, isCurrent);
+      if (selected && isCurrent()) {
+        setDiscordArchive(selected.archive, selected.source);
+      }
+    } catch (err) {
+      if (isCurrent()) {
+        clearDiscordArchive();
+        status.textContent = err instanceof SyntaxError
+          ? (isZip ? "The Discord ZIP has invalid channel data." : "A selected file is not valid JSON.") : err.message;
+      }
+    }
+  }
+
+  function setDiscordBundle(bundle) {
+    discordBundle = bundle;
+    el("discord-package-picker").classList.toggle("hidden", !bundle);
+    const isPackage = bundle?.kind === "package";
+    el("discord-package-label").textContent = isPackage
+      ? "Server channel in the Discord package" : "Server channel in this export";
+    const help = el("discord-package-help");
+    const skipped = bundle?.skipped || 0;
+    help.textContent = "";
+    if (isPackage) {
+      help.textContent = "The package contains messages sent by its owner.";
+    } else if (skipped) {
+      help.textContent = skipped + (skipped === 1 ? " unsupported file was skipped." : " unsupported files were skipped.");
+    }
+    help.classList.toggle("hidden", !help.textContent);
+    const select = el("discord-package-channel");
+    const prompt = makeEl("option", "", "Choose a server channel");
+    prompt.value = "";
+    select.replaceChildren(prompt);
+    for (const [id, { guild, channel, files }] of bundle?.channels || []) {
+      const label = `${guild.name || "Discord server " + guild.id} / #${channel.name || channel.id}`;
+      const option = makeEl("option", "", label + (files?.length > 1 ? " (" + files.length + " parts)" : ""));
+      option.value = id;
+      select.appendChild(option);
+    }
+    select.value = "";
+  }
+
+  async function previewDiscordBundleChannel() {
+    const bundle = discordBundle;
+    const channel = bundle?.channels.get(el("discord-package-channel").value);
+    const load = ++discordArchiveLoad;
+    const isCurrent = () => load === discordArchiveLoad && state.unlocked;
+    setDiscordArchive(null);
+    if (!channel || !state.unlocked) {
+      return;
+    }
+    const status = el("discord-archive-status");
+    status.textContent = "Reading the selected server channel…";
+    try {
+      let selected;
+      if (bundle.kind === "package") {
+        const source = await packageChannelSource(bundle.file, channel);
+        if (isCurrent()) {
+          selected = { archive: parseDiscordArchive(JSON.parse(source)), source };
+        }
+      } else {
+        selected = await readDiscordChannelFiles(channel.files, isCurrent, channel);
+      }
+      if (selected && isCurrent()) {
+        setDiscordArchive(selected.archive, selected.source);
+      }
+    } catch (err) {
+      if (isCurrent()) {
+        status.textContent = err instanceof SyntaxError ? "The selected transcript is not valid JSON." : err.message;
+      }
+    }
+  }
+
+  function setSavedDiscordChannels(channels, usage) {
+    const select = el("discord-saved-channel");
+    const filter = el("discord-search-channel");
+    const quota = el("discord-archive-usage");
+    quota.textContent = usage ? `${formatByteSize(usage.used_bytes)} of ${formatByteSize(usage.quota_bytes)} used · ` +
+      `${usage.channels_used} of ${usage.channel_limit} saved channels` : "";
+    quota.classList.toggle("hidden", !usage);
+    const previousFilter = filter.value;
+    select.replaceChildren();
+    filter.replaceChildren();
+    const selectPrompt = makeEl("option", "", channels.length ? "Choose a saved channel" : "No saved channels");
+    selectPrompt.value = "";
+    select.appendChild(selectPrompt);
+    const all = makeEl("option", "", "All saved channels");
+    all.value = "";
+    filter.appendChild(all);
+    for (const channel of channels) {
+      const option = makeEl("option", "", channel.label);
+      option.value = channel.guild_id + "/" + channel.channel_id;
+      select.appendChild(option);
+      const filterOption = makeEl("option", "", channel.label);
+      filterOption.value = option.value;
+      filter.appendChild(filterOption);
+    }
+    select.value = "";
+    filter.value = Array.from(filter.children).some((option) => option.value === previousFilter) ? previousFilter : "";
+    el("btn-open-saved-discord").disabled = true;
+    if (discordArchive && !el("modal-discord-archive").classList.contains("hidden")) {
+      renderDiscordArchive();
+    }
+  }
+
+  function discordArchiveKey(archive) {
+    return archive?.guild_id && archive?.channel_id ? archive.guild_id + "/" + archive.channel_id : null;
+  }
+
+  function discardRemovedDiscordViews(key) {
+    if (discordArchiveRead?.key === key) {
+      discordArchiveRead = null;
+    }
+    if (discordArchiveSource === null && discordArchiveKey(discordArchive) === key) {
+      setDiscordArchive(null, null, { keepQuery: true });
+    } else if (discordSavedSearch) {
+      discordSavedSearch = null;
+      renderDiscordArchive();
+    } else {
+      return;
+    }
+    el("discord-archive-status").textContent = "A saved channel was removed from this vault.";
+  }
+
+  function handleSavedDiscordRemoval(key) {
+    discardRemovedDiscordViews(key);
+    return refreshSavedDiscordChannels();
+  }
+
+  function discardErasedDiscordMessage(key, messageId) {
+    const pendingRead = discordArchiveRead?.key === key;
+    const openChannel = discordArchiveKey(discordArchive) === key;
+    if (pendingRead) {
+      discordArchiveRead = null;
+    }
+    if (pendingRead || openChannel) {
+      // Ignore any pre-erasure read, import response, or export of this channel.
+      discordArchiveLoad += 1;
+    }
+    if (openChannel && discordArchive.entries.some((message) => message.id === messageId)) {
+      const entries = discordArchive.entries.filter((message) => message.id !== messageId);
+      const archive = discordArchiveSource !== null || discordArchiveMessageId === messageId
+        ? null : { ...discordArchive, entries };
+      const anchor = archive?.focused_message?.context ? discordArchiveMessageId : null;
+      setDiscordArchive(archive, null, { keepQuery: true, messageId: anchor });
+    } else if (discordSavedSearch) {
+      discordSavedSearch = null;
+      renderDiscordArchive();
+    } else {
+      return;
+    }
+    el("discord-archive-status").textContent = "A saved message was erased from this vault.";
+  }
+
+  function clearStaleSavedDiscordView() {
+    const hasSavedView = discordSavedSearch || (discordArchive && discordArchiveSource === null);
+    if (!discordArchiveRead && !hasSavedView) {
+      return;
+    }
+    discordArchiveRead = null;
+    discordArchiveLoad += 1;
+    if (hasSavedView) {
+      setDiscordArchive(null, null, { keepQuery: true });
+      el("discord-archive-status").textContent = "Reopen the saved channel or search again after reconnecting.";
+    }
+  }
+
+  function discordMessageErasureControl(archive, messageId) {
+    const details = makeEl("details");
+    details.appendChild(makeEl("summary", "", "Erase saved message"));
+    details.appendChild(makeEl("p", "muted-note",
+      "Remove this message and its earlier versions from this vault. Future imports skip it. Previously exported files keep their copies."));
+    const button = makeEl("button", "btn btn-sm btn-danger-outline", "Erase all saved versions");
+    button.type = "button";
+    button.addEventListener("click", async () => {
+      if (!discordArchiveIsOpen(archive) || discordArchiveSource !== null || button.disabled) {
+        return;
+      }
+      const session = state.mediaSession;
+      const key = discordArchiveKey(archive);
+      button.disabled = true;
+      try {
+        await apiRequest("POST", DISCORD_ARCHIVE_API + "/" + key + "/messages/" +
+          encodeURIComponent(messageId) + "/erase", { authorized_to_erase: true });
+        if (state.unlocked && state.mediaSession === session) {
+          discardErasedDiscordMessage(key, messageId);
+          showToast("Message erased from this vault.", "success");
+          await refreshSavedDiscordChannels();
+        }
+      } catch (_err) {
+        if (state.unlocked && state.mediaSession === session) {
+          showToast("Could not erase this saved message.", "error");
+        }
+      } finally {
+        button.disabled = false;
+      }
+    });
+    details.appendChild(button);
+    return details;
+  }
+
+  async function refreshSavedDiscordChannels() {
+    const session = state.mediaSession;
+    const request = ++discordSavedChannelsLoad;
+    const previousKeys = new Set([
+      ...Array.from(el("discord-saved-channel").children, (option) => option.value),
+      ...(discordSavedSearch?.hits || []).map(discordArchiveKey),
+      discordArchiveRead?.key,
+      discordArchiveSource === null ? discordArchiveKey(discordArchive) : null,
+    ]);
+    try {
+      const { channels, usage } = await apiRequest("GET", DISCORD_ARCHIVE_API);
+      if (state.unlocked && session === state.mediaSession && request === discordSavedChannelsLoad) {
+        setSavedDiscordChannels(channels, usage);
+        const savedKeys = new Set(channels.map(discordArchiveKey));
+        for (const key of previousKeys) {
+          if (key && !savedKeys.has(key)) {
+            discardRemovedDiscordViews(key);
+          }
+        }
+      }
+    } catch (_err) {
+      if (state.unlocked && session === state.mediaSession && request === discordSavedChannelsLoad) {
+        setSavedDiscordChannels([]);
+        showToast("Could not list saved Discord channels.", "error");
+      }
+    }
+  }
+
+  async function saveDiscordArchive() {
+    const consent = el("discord-archive-consent");
+    const button = el("btn-save-discord-archive");
+    if (!state.unlocked || !discordArchiveSource || !consent.checked || button.disabled) {
+      return;
+    }
+    const load = ++discordArchiveLoad;
+    consent.disabled = true;
+    button.disabled = true;
+    let source;
+    if (typeof discordArchiveSource === "string") {
+      source = { source_json: discordArchiveSource };
+    } else if (Array.isArray(discordArchiveSource)) {
+      source = { source_parts: discordArchiveSource };
+    } else {
+      source = { snapshot: discordArchiveSource };
+    }
+    try {
+      const saved = await apiRequest("POST", DISCORD_ARCHIVE_API, {
+        ...source,
+        authorized_to_retain: true,
+      });
+      if (state.unlocked && load === discordArchiveLoad) {
+        setDiscordArchive(saved, null, { keepQuery: true });
+        await refreshSavedDiscordChannels();
+      }
+    } catch (err) {
+      if (state.unlocked && load === discordArchiveLoad) {
+        consent.disabled = false;
+        button.disabled = !consent.checked;
+        showToast(err.code === "archive_storage_full" ? "Archive storage is full. Remove a saved channel and retry." :
+          err.status === 413 ? "This channel archive is too large to save." :
+          err.status === 409 && source.source_parts ? "The parts contain conflicting message versions or differ from the saved channel." :
+          err.status === 409 && source.snapshot ? "The export differs from the saved channel type." :
+          "Could not save this archive.", "error");
+      }
+    }
+  }
+
+  async function openSavedDiscordArchive(key, messageId = null, fromArchive = null,
+    { observationId = null, context = 0, keepQuery = !fromArchive } = {}) {
+    if (!state.unlocked || !key || (fromArchive && !discordArchiveIsOpen(fromArchive))) {
+      return;
+    }
+    const load = ++discordArchiveLoad;
+    const read = { key };
+    discordArchiveRead = read;
+    const isCurrent = () => discordArchiveRead === read && load === discordArchiveLoad &&
+      discordArchiveIsOpen(fromArchive ?? discordArchive);
+    if (!messageId && !fromArchive) {
+      clearDiscordSearchFields();
+      renderDiscordArchive();
+    }
+    try {
+      const [guildId, channelId] = key.split("/");
+      const saved = messageId ? await apiRequest("POST", DISCORD_ARCHIVE_API + "/open-message", {
+        guild_id: guildId, channel_id: channelId, message_id: messageId, observation_id: observationId,
+        context,
+      }) : await apiRequest("GET", DISCORD_ARCHIVE_API + "/" + key);
+      if (isCurrent()) {
+        setDiscordArchive(saved, null, { keepQuery, messageId });
+        if (messageId) {
+          focusDiscordArchiveMessage();
+        } else if (fromArchive) {
+          el("discord-archive-query").focus();
+        }
+      }
+    } catch (err) {
+      if (isCurrent()) {
+        if (err.code === "local_request_busy") {
+          showToast(err.message, "info");
+        } else if (messageId && err.status === 404) {
+          showToast(fromArchive ? "The referenced message was not captured in that saved channel." :
+            "This search match is no longer saved. Search again.", "info");
+        } else {
+          showToast("Could not open this saved archive.", "error");
+        }
+      }
+    } finally {
+      if (discordArchiveRead === read) {
+        discordArchiveRead = null;
+      }
+    }
+  }
+
+  async function exportSavedDiscordArchive() {
+    const button = el("btn-export-discord-archive");
+    const channel = discordArchive;
+    if (!state.unlocked || !channel?.guild_id || discordArchiveSource !== null ||
+        discordSavedSearch || button.disabled) {
+      return;
+    }
+    const key = channel.guild_id + "/" + channel.channel_id;
+    if (androidArchiveExport) {
+      window.location.assign("/android/archive-export/" + key);
+      return;
+    }
+    const load = discordArchiveLoad;
+    const isCurrent = () => state.unlocked && load === discordArchiveLoad &&
+      discordArchive === channel && !el("modal-discord-archive").classList.contains("hidden");
+    button.disabled = true;
+    try {
+      const saved = await apiRequest("GET", DISCORD_ARCHIVE_API + "/" + key);
+      if (!isCurrent()) {
+        return;
+      }
+      const archive = { format: DISCORD_SNAPSHOT_FORMAT, version: 1, archive: saved };
+      const link = makeEl("a", "hidden");
+      const url = URL.createObjectURL(new Blob([JSON.stringify(archive, null, 2) + "\n"],
+        { type: "application/json" }));
+      try {
+        link.href = url;
+        link.download = "wobbegong-discord-" + saved.guild_id + "-" + saved.channel_id + ".json";
+        document.body.appendChild(link);
+        link.click();
+      } finally {
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+    } catch (err) {
+      if (isCurrent()) {
+        const busy = err.code === "local_request_busy";
+        showToast(busy ? err.message : "Could not export this saved channel.", busy ? "info" : "error");
+      }
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function deleteSavedDiscordArchive() {
+    const key = discordArchiveKey(discordArchive);
+    const button = el("btn-remove-discord-archive");
+    if (!state.unlocked || !key || discordArchiveSource !== null || discordSavedSearch || button.disabled) {
+      return;
+    }
+    const session = state.mediaSession;
+    button.disabled = true;
+    try {
+      await apiRequest("POST", DISCORD_ARCHIVE_API + "/" + key + "/delete", {});
+      if (state.unlocked && session === state.mediaSession) {
+        await handleSavedDiscordRemoval(key);
+      }
+    } catch (_err) {
+      if (state.unlocked && session === state.mediaSession) {
+        showToast("Could not remove this saved archive.", "error");
+      }
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  function collectSearchResults(rawQuery, contactId = "") {
+    const q = String(rawQuery || "").trim().toLowerCase();
+    const results = [];
+
+    for (const c of state.contacts) {
+      const hay = (c.alias + " " + c.contact_id).toLowerCase();
+      if (!q || hay.indexOf(q) !== -1) {
+        results.push({
+          kind: "contact",
+          badge: "DM",
+          title: "@" + c.alias,
+          snippet: shortId(c.contact_id) + choose(c.verified, " · Verified Shield", " · Unverified"),
+          contactId: c.contact_id,
+        });
+      }
+    }
+
+    for (const s of state.spaces) {
+      if (!q || (s.name + " " + s.space_id).toLowerCase().indexOf(q) !== -1) {
+        results.push({
+          kind: "space",
+          badge: "SPACE",
+          title: s.name,
+          snippet: "Epoch #" + s.epoch + " · " + s.channels.length + " channels",
+          spaceId: s.space_id,
+        });
+      }
+      for (const ch of s.channels) {
+        const chHay = (ch.name + " " + s.name + " " + ch.kind).toLowerCase();
+        if (!q || chHay.indexOf(q) !== -1) {
+          results.push({
+            kind: "channel",
+            badge: "#" + ch.kind.toUpperCase(),
+            title: "#" + ch.name + " — " + s.name,
+            snippet: "Encrypted Space channel",
+            spaceId: s.space_id,
+            channelId: ch.channel_id,
+          });
+        }
+      }
+    }
+
+    for (const list of state.messagesByScope.values()) {
+      for (const m of list) {
+        if (m.deleted || !m.body) {
+          continue;
+        }
+        const author = resolveAuthorLabel(m.sender_id, m.sender_alias);
+        const hay = (m.body + " " + author).toLowerCase();
+        if (!q || hay.indexOf(q) !== -1) {
+          results.push({
+            kind: "message",
+            badge: choose(m.scope_kind === "dm", "DM MSG", "CH MSG"),
+            title: author + " · " + formatTimestamp(m.created_at_ms),
+            snippet: m.body.slice(0, 110),
+            scopeKind: m.scope_kind,
+            scopeId: m.scope_id,
+            messageId: m.message_id,
+            threadRootId: m.thread_root_id || null,
+          });
+        }
+      }
+    }
+
+    const scoped = contactId ? results.filter((item) => item.scopeKind === "dm" && item.scopeId === contactId) : results;
+    return scoped.slice(0, 32);
+  }
+
+  async function jumpToSearchResult(item) {
+    if (!item) {
+      return;
+    }
+    closeModals();
+    if (item.kind === "contact") {
+      await selectDmContact(item.contactId);
+      return;
+    }
+    if (item.kind === "space") {
+      showPhonePane("list");
+      await selectSpace(item.spaceId);
+      return;
+    }
+    if (item.kind === "channel") {
+      state.navMode = "space";
+      state.activeSpaceId = item.spaceId;
+      renderSpaceRail();
+      await selectChannel(item.channelId);
+      return;
+    }
+    if (item.kind === "message") {
+      const session = state.mediaSession;
+      if (item.scopeKind === "dm") {
+        await selectDmContact(item.scopeId, true, item.messageId);
+      } else {
+        if (item.spaceId && !hasSpaceChannel(item.scopeId)) {
+          await refreshSpaces().catch(() => {});
+          if (!state.unlocked || state.mediaSession !== session) {
+            return;
+          }
+        }
+        const ownerSpace = state.spaces.find((s) =>
+          s.channels.some((ch) => ch.channel_id === item.scopeId)
+        );
+        if (!ownerSpace || (item.spaceId && ownerSpace.space_id !== item.spaceId)) {
+          showToast("This channel is no longer available.", "info");
+          return;
+        }
+        state.activeSpaceId = ownerSpace.space_id;
+        await selectChannel(item.scopeId);
+      }
+      const scope = currentScope();
+      if (!state.unlocked || state.mediaSession !== session ||
+          scope?.kind !== item.scopeKind || scope.id !== item.scopeId) {
+        return;
+      }
+      if (scope.kind === "dm" && (state.dmHistory?.anchor !== item.messageId ||
+          !state.dmHistory.messageIds.has(item.messageId))) {
+        return;
+      }
+      focusTimelineMessage(item.messageId, item);
+    }
+  }
+
+  function focusTimelineMessage(messageId, { threadRootId, attachmentIndex } = {}) {
+    state.highlightedMessageId = messageId;
+    if (threadRootId) {
+      openThread(threadRootId);
+    }
+    renderTimeline();
+    const list = el(threadRootId ? "thread-replies-list" : "message-timeline");
+    const findCard = () => Array.from(list.children).find((card) => card.dataset.messageId === messageId);
+    const domCard = findCard();
+    let destination = domCard;
+    if (Number.isInteger(attachmentIndex)) {
+      const attachments = Array.from(domCard?.children || []).find((part) => part.classList.contains("msg-attachments"));
+      const attachment = attachments?.children[attachmentIndex];
+      if (attachment) {
+        destination = attachment;
+      } else {
+        showToast("This attachment is no longer available in the conversation.", "info");
+      }
+    }
+    if (destination) {
+      destination.tabIndex = -1;
+      destination.focus({ preventScroll: true });
+      destination.scrollIntoView?.({ block: "center" });
+    }
+    window.setTimeout(() => {
+      if (state.highlightedMessageId === messageId) {
+        state.highlightedMessageId = null;
+        findCard()?.classList.remove("msg-highlight-flash");
+      }
+    }, 2200);
+  }
+
+  let timelineSearchRevision = 0;
+  let timelineSearchMatches = [];
+  let timelineSearchNext = null;
+  let timelineSearchOnOlderPage = false;
+  let timelineSearchKind = null;
+
+  function clearTimelineSearch() {
+    timelineSearchRevision += 1;
+    timelineSearchMatches = [];
+    el("search-query-input").value = "";
+    el("search-results-list").replaceChildren();
+    el("timeline-search-status").textContent = "";
+    const all = makeEl("option", "", "All DM conversations");
+    all.value = "";
+    el("search-dm-contact").replaceChildren(all);
+    el("search-dm-contact").value = "";
+    resetTimelineSearchPager();
+  }
+
+  function resetTimelineSearchPager() {
+    timelineSearchNext = null;
+    timelineSearchOnOlderPage = false;
+    timelineSearchKind = null;
+    renderTimelineSearchControls();
+  }
+
+  function activeSearchSpace() {
+    return state.navMode === "space" ? state.spaces.find((space) => space.space_id === state.activeSpaceId) : null;
+  }
+
+  function renderTimelineSearchControls(busy = false) {
+    const hasQuery = Boolean(el("search-query-input").value.trim());
+    el("btn-search-saved-dms").disabled = busy || !hasQuery;
+    el("btn-search-dm-attachments").disabled = busy;
+    const channel = el("btn-search-saved-channel");
+    const canSearchChannel = currentScope()?.kind === "channel" && hasSpaceChannel(state.activeChannelId);
+    channel.classList.toggle("hidden", !canSearchChannel);
+    channel.disabled = busy || !hasQuery || !canSearchChannel;
+    const space = el("btn-search-saved-space");
+    const canSearchSpace = Boolean(activeSearchSpace()?.channels.length);
+    space.classList.toggle("hidden", !canSearchSpace);
+    space.disabled = busy || !hasQuery || !canSearchSpace;
+    const older = el("btn-search-dms-older");
+    older.classList.toggle("hidden", !timelineSearchNext);
+    older.disabled = busy;
+    const newest = el("btn-search-dms-newest");
+    newest.classList.toggle("hidden", !timelineSearchOnOlderPage);
+    newest.disabled = busy;
+  }
+
+  function renderSearchResults(matches, emptyMessage = "No matching conversations or messages.") {
+    timelineSearchMatches = matches;
+    const container = el("search-results-list");
+    container.replaceChildren();
+    container.scrollTop = 0;
+    if (matches.length === 0 && emptyMessage) {
+      container.appendChild(makeEl("p", "muted-note", emptyMessage));
+    }
+    for (const item of matches) {
+      const btn = makeEl("button", "search-result-item");
+      btn.type = "button";
+      const top = makeEl("div", "search-result-top");
+      top.appendChild(makeEl("span", "search-result-badge", item.badge));
+      top.appendChild(makeEl("span", "search-result-title", item.title));
+      btn.appendChild(top);
+      btn.appendChild(makeEl("div", "search-result-snippet", item.snippet));
+      btn.addEventListener("click", () => jumpToSearchResult(item));
+      container.appendChild(btn);
+    }
+  }
+
+  function updateTimelineSearch(rawQuery) {
+    timelineSearchRevision += 1;
+    el("timeline-search-status").textContent = "";
+    resetTimelineSearchPager();
+    const contact = el("search-dm-contact").value;
+    renderSearchResults(collectSearchResults(rawQuery, contact));
+  }
+
+  async function readSavedAttachmentMatches(contactId, filename, after) {
+    const path = contactId ? "/api/v1/dms/" + encodeURIComponent(contactId) + "/attachments" : "/api/v1/dms/attachments";
+    const { entries, next } = await apiRequest(
+      "POST", path, { filename: filename || null, after },
+    );
+    const matches = entries.map((attachment) => ({
+      kind: "message",
+      badge: "FILE",
+      title: attachment.filename || "Attachment",
+      snippet: [
+        contactId ? null : resolveAuthorLabel(attachment.contact_id),
+        attachment.mime,
+        formatByteSize(attachment.total_bytes),
+      ].filter(Boolean).join(" · "),
+      scopeKind: "dm",
+      scopeId: contactId || attachment.contact_id,
+      messageId: attachment.message_id,
+      attachmentIndex: attachment.attachment_index,
+    }));
+    const count = matches.length;
+    return {
+      matches, next,
+      summary: count ? count + (count === 1 ? " saved attachment." : " saved attachments.") :
+        "No matching saved attachments.",
+    };
+  }
+
+  async function readSavedMessageMatches(contactId, query, before) {
+    const { matches, next } = await apiRequest("POST", "/api/v1/dms/search", {
+      query, contact_id: contactId || null, before,
+    });
+    const savedDms = matches.map((message) => ({
+      kind: "message",
+      badge: "DM MSG",
+      title: resolveAuthorLabel(message.sender_id, message.sender_alias) +
+        " · " + formatTimestamp(message.created_at_ms),
+      snippet: message.excerpt,
+      scopeKind: "dm",
+      scopeId: message.contact_id,
+      messageId: message.message_id,
+    }));
+    const otherMatches = before || contactId ? [] : collectSearchResults(query).filter((item) => item.scopeKind !== "dm");
+    const count = savedDms.length;
+    return {
+      matches: [...savedDms, ...otherMatches], next,
+      summary: count ? count + (count === 1 ? " saved DM match." : " saved DM matches.") :
+        "No matching saved DMs.",
+    };
+  }
+
+  async function readSavedChannelMatches(channelId, query, before, space) {
+    const path = "/api/v1/" + (space ? "spaces/" : "channels/") +
+      encodeURIComponent(space ? space.space_id : channelId) + "/search";
+    const { matches, next } = await apiRequest("POST", path, { query, before });
+    const channelNames = new Map(space?.channels.map((channel) => [channel.channel_id, channel.name]));
+    const entries = matches.map((message) => ({
+      kind: "message",
+      badge: space ? channelNames.get(message.channel_id) || "Channel" : "CH MSG",
+      title: resolveAuthorLabel(message.sender_id, message.sender_alias) +
+        " · " + formatTimestamp(message.created_at_ms),
+      snippet: message.excerpt,
+      scopeKind: "channel",
+      scopeId: space ? message.channel_id : channelId,
+      spaceId: space?.space_id,
+      messageId: message.message_id,
+      threadRootId: message.thread_root_id || null,
+    }));
+    const label = space ? "Space" : "channel";
+    return { matches: entries, next, summary: entries.length
+      ? entries.length + " saved " + label + (entries.length === 1 ? " match." : " matches.")
+      : "No matching saved " + label + " messages." };
+  }
+
+  async function searchSavedTimeline(kind, before = null) {
+    const query = el("search-query-input").value.trim();
+    const contactId = el("search-dm-contact").value;
+    const attachments = kind === "attachments";
+    const channel = kind === "channel";
+    const space = kind === "space" ? activeSearchSpace() : null;
+    const channelId = channel ? state.activeChannelId : null;
+    const channelRevision = state.channelRemovalRevisions.get(channelId);
+    const button = el(attachments ? "btn-search-dm-attachments" :
+      channel ? "btn-search-saved-channel" : kind === "space" ? "btn-search-saved-space" : "btn-search-saved-dms");
+    if (!state.unlocked || button.disabled || (!attachments && !query)) {
+      return;
+    }
+    if (timelineSearchKind !== kind) {
+      resetTimelineSearchPager();
+      renderSearchResults([], "");
+    }
+    timelineSearchKind = kind;
+    const revision = ++timelineSearchRevision;
+    const isLatest = () => state.unlocked && revision === timelineSearchRevision;
+    const isCurrent = () => isLatest() &&
+      (!channel || (hasSpaceChannel(channelId) && state.channelRemovalRevisions.get(channelId) === channelRevision)) &&
+      (!space || activeSearchSpace()?.space_id === space.space_id);
+    const status = el("timeline-search-status");
+    renderTimelineSearchControls(true);
+    status.textContent = attachments ? "Finding saved attachments…" :
+      channel ? "Searching this channel…" : space ? "Searching this Space…" : "Searching saved DMs…";
+    try {
+      const { matches, next, summary } = attachments
+        ? await readSavedAttachmentMatches(contactId, query, before)
+        : channel || space ? await readSavedChannelMatches(channelId, query, before, space)
+          : await readSavedMessageMatches(contactId, query, before);
+      if (!isCurrent()) {
+        return;
+      }
+      renderSearchResults(matches, "");
+      timelineSearchNext = next ?? null;
+      timelineSearchOnOlderPage = Boolean(before);
+      status.textContent = summary;
+    } catch (error) {
+      if (isCurrent()) {
+        status.textContent = error.status === 409 ? "Search could not finish. Try again." :
+          attachments ? "Could not find saved attachments." :
+            channel ? "Could not search this channel." : space ? "Could not search this Space." : "Could not search saved DMs.";
+      }
+    } finally {
+      if (isLatest()) {
+        renderTimelineSearchControls();
+      }
+    }
+  }
+
+  function openSearchModal() {
+    if (!state.unlocked) {
+      showToast("Unlock your local SQLCipher vault to search conversations.", "info");
+      return;
+    }
+    openModal("modal-search");
+    const input = el("search-query-input");
+    clearTimelineSearch();
+    for (const contact of state.contacts) {
+      const option = makeEl("option", "", contact.alias);
+      option.value = contact.contact_id;
+      el("search-dm-contact").appendChild(option);
+    }
+    updateTimelineSearch("");
+    input.focus();
+  }
+
+  /* Inspector Tabs: Thread, Members & Epoch, Security */
+  function setInspectorTab(tabName) {
+    state.inspectorTab = tabName;
+    state.inspectorOpen = true;
+    el("workspace-grid").classList.remove("inspector-collapsed");
+    if (phoneLayout?.matches && el("workspace-grid").dataset.phonePane !== "inspector") {
+      showPhonePane("inspector");
+    }
+
+    const tabs = ["thread", "members", "security"];
+    for (const t of tabs) {
+      const btn = el("tab-btn-" + t);
+      const pane = el("inspector-" + t + "-pane");
+      if (t === tabName) {
+        btn.classList.add("active");
+        pane.classList.remove("hidden");
+      } else {
+        btn.classList.remove("active");
+        pane.classList.add("hidden");
+      }
+    }
+  }
+
+  function openThread(rootMessageId) {
+    state.activeThreadRootId = rootMessageId;
+    setInspectorTab("thread");
+    renderThreadDrawer();
+  }
+
+  function renderThreadDrawer() {
+    const emptyState = el("thread-empty-state");
+    const activeWrap = el("thread-active-wrap");
+    if (!state.activeThreadRootId || state.navMode !== "space" || !state.activeChannelId) {
+      emptyState.classList.remove("hidden");
+      activeWrap.classList.add("hidden");
+      return;
+    }
+
+    const msgs = state.messagesByScope.get(scopeKey("channel", state.activeChannelId)) || [];
+    const rootMsg = msgs.find((m) => m.message_id === state.activeThreadRootId);
+    if (!rootMsg) {
+      emptyState.classList.remove("hidden");
+      activeWrap.classList.add("hidden");
+      return;
+    }
+
+    emptyState.classList.add("hidden");
+    activeWrap.classList.remove("hidden");
+
+    const rootWrap = el("thread-root-container");
+    rootWrap.replaceChildren(buildMessageCard(rootMsg, msgs, { inThreadDrawer: true }));
+
+    const repliesWrap = el("thread-replies-list");
+    repliesWrap.replaceChildren();
+    const replies = msgs.filter((m) => m.thread_root_id === rootMsg.message_id);
+    if (replies.length === 0) {
+      repliesWrap.appendChild(makeEl("p", "muted-note", "No thread replies yet."));
+    } else {
+      for (const reply of replies) {
+        repliesWrap.appendChild(buildMessageCard(reply, msgs, { inThreadDrawer: true }));
+      }
+    }
+  }
+
+  function renderInspectorMembersPane() {
+    const summary = el("inspector-epoch-summary");
+    const controls = el("inspector-space-controls");
+    const space = state.navMode === "space"
+      ? state.spaces.find((s) => s.space_id === state.activeSpaceId)
+      : undefined;
+    if (state.spaceInviteScope?.spaceId !== space?.space_id) {
+      clearSpaceInviteForm();
+      if (space) {
+        state.spaceInviteScope = { spaceId: space.space_id };
+      }
+    }
+
+    if (!space) {
+      summary.textContent = "Switch to a Space to inspect members, issue Space invites, or revoke members and rotate SenderKey epochs.";
+      controls.classList.add("hidden");
+      return;
+    }
+
+    controls.classList.remove("hidden");
+    summary.textContent =
+      space.name +
+      " · Active Epoch #" +
+      space.epoch +
+      " (X25519 KEM SpaceEpochBundle)";
+
+    const select = el("space-invite-contact-select");
+    const selectedContact = select.value;
+    select.replaceChildren();
+    const defaultOpt = makeEl("option", "", "— Select Contact —");
+    defaultOpt.value = "";
+    select.appendChild(defaultOpt);
+    for (const c of state.contacts) {
+      const opt = makeEl(
+        "option",
+        "",
+        c.alias + " (" + choose(c.verified, "Verified", "Unverified") + ")"
+      );
+      opt.value = c.contact_id;
+      select.appendChild(opt);
+    }
+    select.value = state.contacts.some((contact) => contact.contact_id === selectedContact)
+      ? selectedContact
+      : "";
+
+    const rosterWrap = el("space-members-list");
+    rosterWrap.replaceChildren();
+    if (!Array.isArray(space.members) || space.members.length === 0) {
+      rosterWrap.appendChild(
+        makeEl("p", "muted-note", "Use member ID below to revoke & advance Space Epoch.")
+      );
+    } else {
+      for (const m of space.members) {
+        let memberId = "";
+        if (typeof m === "string") {
+          memberId = m;
+        } else if (m) {
+          memberId = String(m.member_id || m.account_id || "");
+        }
+        if (memberId) {
+          const row = makeEl("div", "member-row");
+          row.appendChild(makeEl("span", "mono-sm", resolveAuthorLabel(memberId)));
+          const isSelf = state.account && memberId === state.account.account_id;
+          if (!isSelf) {
+            const revBtn = makeEl("button", "btn btn-xs btn-danger-outline", "Revoke");
+            revBtn.type = "button";
+            revBtn.addEventListener("click", () => {
+              revokeSpaceMember(space.space_id, memberId);
+            });
+            row.appendChild(revBtn);
+          }
+          rosterWrap.appendChild(row);
+        }
+      }
+    }
+  }
+
+  function clearSpaceInviteForm() {
+    state.spaceInviteScope = null;
+    clearManualCodeCopy(el("btn-copy-space-invite"));
+    el("space-invite-contact-select").value = "";
+    el("space-invite-contact-manual").value = "";
+    el("space-invite-code-out").textContent = "";
+    el("space-invite-output-wrap").classList.add("hidden");
+  }
+
+  function updateSecurityInspector() {
+    const addrEl = el("sec-local-address");
+    const domEl = el("sec-home-domain");
+    const idEl = el("sec-local-account-id");
+    const pkEl = el("sec-local-identity-pk");
+    const vaultEl = el("sec-vault-state");
+    domEl.textContent = computeActiveDomainLabel() || "Offline";
+    if (state.unlocked && state.account) {
+      addrEl.textContent = computeLocalHandleAddress() || "—";
+      idEl.textContent = state.account.account_id ? shortId(state.account.account_id) : "—";
+      pkEl.textContent = state.account.identity_pk ? shortId(state.account.identity_pk) : "—";
+      vaultEl.textContent = "Unlocked (SQLCipher 4 · Argon2id)";
+    } else {
+      addrEl.textContent = "Locked";
+      idEl.textContent = "Locked";
+      pkEl.textContent = "—";
+      vaultEl.textContent = "Locked at rest (SQLCipher 4)";
+    }
+
+    const modeEl = el("sec-conv-mode");
+    const detailEl = el("sec-conv-detail");
+    const epochEl = el("sec-conv-epoch");
+    const trustEl = el("sec-conv-trust");
+    const conversationId = securityInspectorConversationId();
+    detailEl.textContent = conversationId ? shortId(conversationId) : "—";
+    detailEl.disabled = !conversationId;
+    idEl.disabled = !state.unlocked || !state.account?.account_id;
+    pkEl.disabled = !state.unlocked || !state.account?.identity_pk;
+    epochEl.textContent = "";
+
+    if (conversationId && state.navMode === "dm") {
+      const contact = state.contacts.find((c) => c.contact_id === state.activeContactId);
+      modeEl.textContent = "1:1 X3DH + Double Ratchet";
+      trustEl.textContent = choose(
+        contact && contact.verified,
+        "Verified Shield (60-digit safety code confirmed)",
+        "Unverified — compare 60-digit safety code out-of-band"
+      );
+    } else if (conversationId && state.navMode === "space") {
+      const space = state.spaces.find((s) => s.space_id === state.activeSpaceId);
+      modeEl.textContent = "Serverless Space · SenderKey AEAD";
+      epochEl.textContent = space ? ` · Epoch #${space.epoch}` : "";
+      trustEl.textContent = "Ed25519 per-author signatures + KEM epoch rotation";
+    } else {
+      modeEl.textContent = "None selected";
+      trustEl.textContent = "—";
+    }
+
+    const blobCountEl = el("sec-blob-count");
+    if (blobCountEl) {
+      blobCountEl.textContent = String(state.activeObjectUrls.size);
+    }
+  }
+
+  function securityInspectorConversationId() {
+    if (!state.unlocked) {
+      return null;
+    }
+    return state.navMode === "space" ? state.activeSpaceId : state.activeContactId;
+  }
+
+  function renderMeshModalList() {
+    const ul = el("mesh-peers-list");
+    ul.replaceChildren();
+    const relayConnections = state.relayConnections;
+    const entries = relayConnections?.entries || [];
+    const reconnect = relayConnections?.reconnect_saved_after_unlock;
+    const discovery = relayConnections?.discovery_enabled;
+    const pinsUnavailable = relayConnections?.saved_pins_unavailable === true;
+    const note = el("mesh-relay-reconnect-note");
+    note.classList.toggle("hidden", !pinsUnavailable && typeof reconnect !== "boolean");
+    note.textContent = pinsUnavailable ? RELAY_PINS_UNAVAILABLE :
+      "Saved relay reconnection after unlock is " + (reconnect ? "on." : "off.");
+    if (typeof discovery === "boolean") {
+      note.textContent += " Additional relay discovery is " + (discovery ? "on." : "off.");
+    }
+    const labels = { primary: "Primary relay", standby: "Standby relay", unavailable: "Unavailable relay" };
+    const listedRelays = new Set(entries.map(({ address }) => address));
+    for (const entry of entries) {
+      const row = makeEl("li", "", entry.address + " · " + labels[entry.role] + (entry.saved ? " · Saved" : ""));
+      const key = entry.save_spec?.split("#")[1];
+      if (state.unlocked && !entry.saved && key) {
+        row.classList.add("relay-save-candidate");
+        row.appendChild(relaySaveControls(entry.save_spec, key));
+      } else if (state.unlocked && entry.saved && entry.saved_spec) {
+        row.classList.add("relay-save-candidate");
+        if (entry.role === "unavailable") {
+          row.appendChild(relayConnectionControl(entry.address, "reconnect", entry.saved_spec, {
+            label: "Reconnect saved relay", pending: "Reconnecting…", failure: "Could not reconnect to the saved relay.",
+          }));
+        }
+        row.appendChild(relayForgetControls(entry.saved_spec));
+      }
+      if (state.unlocked && entry.role === "standby" && entry.prefer_spec) {
+        row.classList.add("relay-save-candidate");
+        row.appendChild(relayConnectionControl(entry.address, "prefer", entry.prefer_spec, {
+          label: "Make primary", pending: "Switching…", failure: "Could not switch to the selected relay.",
+        }));
+      }
+      ul.appendChild(row);
+    }
+    for (const p of state.connectedPeers) {
+      if (!listedRelays.has(p)) {
+        ul.appendChild(makeEl("li", "", p));
+      }
+    }
+    if (ul.children.length === 0) {
+      ul.appendChild(makeEl("li", "muted-note", "No relay or peer connections."));
+    }
+  }
+
+  function relayConnectionControl(address, action, peerSpec, { label, pending, failure }) {
+    const button = makeEl("button", "btn btn-xs btn-secondary", label);
+    button.type = "button";
+    button.setAttribute("aria-label", label + " at " + address);
+    button.addEventListener("click", async () => {
+      if (!state.unlocked || button.disabled) {
+        return;
+      }
+      const session = state.mediaSession;
+      button.disabled = true;
+      button.textContent = pending;
+      try {
+        const status = await apiRequest("POST", "/api/v1/peers/" + action, { peer_spec: peerSpec });
+        if (session === state.mediaSession && state.unlocked && applyStatusFields(status)) {
+          renderTopRibbon();
+          renderMeshModalList();
+        }
+      } catch (err) {
+        if (session === state.mediaSession && state.unlocked) {
+          const message = action === "prefer" && err.status === 409 ?
+            "The relay connection changed. Refresh Mesh and choose a connected standby." :
+            err.code === "internal_error" ? failure : err.message;
+          showToast(message, "error");
+        }
+      } finally {
+        button.disabled = false;
+        button.textContent = label;
+      }
+    });
+    return button;
+  }
+
+  function relaySaveControls(spec, key) {
+    const details = makeEl("details");
+    details.appendChild(makeEl("summary", "", "Save for reconnect"));
+    details.appendChild(makeEl("p", "muted-note", "Compare the key with the relay operator before saving."));
+    const actions = makeEl("div", "inline-row");
+    const copy = makeEl("button", "compact-code code-copy", shortId(key));
+    copy.type = "button";
+    copy.setAttribute("aria-label", "Copy relay key");
+    copy.addEventListener("click", () => copyCompactCode(copy, key, "relay key"));
+    const save = makeEl("button", "btn btn-xs btn-secondary", "Save pinned relay");
+    save.type = "button";
+    save.addEventListener("click", async () => {
+      const session = state.mediaSession;
+      save.disabled = true;
+      try {
+        const updated = await apiRequest("POST", "/api/v1/peers/save", { peer_spec: spec });
+        if (session === state.mediaSession && state.unlocked) {
+          state.relayConnections = updated.relay_connections;
+          renderMeshModalList();
+          showToast("Relay saved for reconnect.", "success");
+        }
+      } catch (err) {
+        if (session === state.mediaSession && state.unlocked) {
+          save.disabled = false;
+          const message = err.message === "conflict" ? "The relay disconnected before it could be saved." :
+            err.status === 500 ? "Could not update the saved relay list on this device." : err.message;
+          showToast(message, "error");
+        }
+      }
+    });
+    actions.appendChild(copy);
+    actions.appendChild(save);
+    details.appendChild(actions);
+    return details;
+  }
+
+  function relayForgetControls(spec) {
+    const details = makeEl("details");
+    details.appendChild(makeEl("summary", "", "Remove saved relay"));
+    details.appendChild(makeEl("p", "muted-note",
+      "This frees a saved slot. A live connection keeps its verified key. Automatic discovery can find this relay again."));
+    const actions = makeEl("div", "inline-row");
+    const copy = makeEl("button", "compact-code code-copy", shortId(spec.split("#")[1]));
+    copy.type = "button";
+    copy.setAttribute("aria-label", "Copy saved relay address and key");
+    copy.addEventListener("click", () => copyCompactCode(copy, spec, "saved relay address and key"));
+    const remove = makeEl("button", "btn btn-xs btn-danger-outline", "Remove saved entry");
+    remove.type = "button";
+    remove.addEventListener("click", async () => {
+      const session = state.mediaSession;
+      remove.disabled = true;
+      try {
+        const updated = await apiRequest("POST", "/api/v1/peers/forget", { peer_spec: spec });
+        if (session === state.mediaSession && state.unlocked) {
+          state.relayConnections = updated.relay_connections;
+          renderMeshModalList();
+          showToast("Relay removed from the saved reconnect list.", "success");
+        }
+      } catch (err) {
+        if (session === state.mediaSession && state.unlocked) {
+          remove.disabled = false;
+          showToast(err.status === 409 ? "The saved relay key changed. Reopen Mesh and review it again." : err.message, "error");
+        }
+      }
+    });
+    actions.appendChild(copy);
+    actions.appendChild(remove);
+    details.appendChild(actions);
+    return details;
+  }
+
+  function suggestAccountName() {
+    const adjectives = ["bright", "calm", "clear", "gentle", "quiet", "silver", "soft", "sunny"];
+    const places = ["bay", "cove", "dune", "harbor", "inlet", "lagoon", "reef", "shore"];
+    const [style, place, number] = crypto.getRandomValues(new Uint16Array(3));
+    return `${adjectives[style % adjectives.length]}-${places[place % places.length]}-${1000 + number % 9000}`;
+  }
+
+  function accountName(field) {
+    return field.value.trim() || field.placeholder;
+  }
+
+  function updateGateHandlePreview() {
+    const aliasVal = accountName(el("gate-create-alias"));
+    const domainVal = stripDefaultRelayPort(el("gate-create-domain").value.trim());
+    el("gate-handle-preview").textContent =
+      domainVal
+        ? state.publicHandlePublicationEnabled
+          ? "Handle address: " + aliasVal.toLowerCase() + "@" + domainVal.toLowerCase()
+          : "Public handle lookup is off; share an invite to add contacts"
+        : "Create a local account without a relay";
+  }
+
+  function renderAll() {
+    renderTopRibbon();
+    renderLocalAccountFooter();
+    renderVaultStageVisibility();
+    renderSpaceRail();
+    renderSidebar();
+    renderConversationHeader();
+    renderCallDeck();
+    renderTimeline();
+    renderTypingIndicatorBar();
+    renderComposeStaging();
+    renderThreadDrawer();
+    renderInspectorMembersPane();
+    updateSecurityInspector();
+  }
+
+  /* User Actions & Mutations */
+  async function createAccount(alias, passphrase, rawDomain) {
+    const homeDomain = stripDefaultRelayPort(rawDomain);
+    const res = await apiRequest("POST", "/api/v1/account/create", {
+      alias,
+      passphrase,
+      ...(homeDomain ? { home_domain: homeDomain } : {}),
+    });
+    applyVaultActivation(res);
+    state.homeDomain = homeDomain;
+    closeModals();
+    showToast("Created account: " + (res.address || alias), "success");
+    await refreshDaemonStatus();
+  }
+
+  async function selectServerDomain(rawDomain) {
+    const cleaned = String(rawDomain || "").trim();
+    if (!cleaned) {
+      return;
+    }
+    try {
+      const res = await apiRequest("POST", "/api/v1/server/select", { domain: cleaned });
+      if (!applyStatusFields(res)) {
+        return;
+      }
+      if (!state.homeDomain) {
+        state.homeDomain = stripDefaultRelayPort(cleaned);
+      }
+      renderTopRibbon();
+      renderMeshModalList();
+      renderLocalAccountFooter();
+      updateSecurityInspector();
+      showToast("Switched active server domain to " + computeActiveDomainLabel(), "success");
+    } catch (err) {
+      if (err && err.status === 404) {
+        const sockAddr = choose(cleaned.indexOf(":") >= 0, cleaned, cleaned + ":8080");
+        const fallbackRes = await apiRequest("POST", "/api/v1/peers/connect", {
+          addr: sockAddr,
+          relay: true,
+        });
+        state.homeDomain = stripDefaultRelayPort(cleaned);
+        if (Array.isArray(fallbackRes.peers)) {
+          state.connectedPeers = fallbackRes.peers.map(String);
+          state.peerCount = state.connectedPeers.length;
+        } else {
+          state.connectedPeers.push(sockAddr);
+          state.peerCount += 1;
+        }
+        renderTopRibbon();
+        renderMeshModalList();
+        renderLocalAccountFooter();
+        updateSecurityInspector();
+        showToast("Connected relay domain: " + state.homeDomain, "success");
+        return;
+      }
+      throw err;
+    }
+  }
+
+  async function resolveContactByHandle(rawAddress, rawAlias) {
+    const address = String(rawAddress || "").trim();
+    const alias = String(rawAlias || "").trim();
+    if (!address) {
+      return;
+    }
+    const res = await apiRequest("POST", "/api/v1/contacts/resolve", {
+      address,
+      alias: alias || null,
+    });
+    const normalized = normalizeContact(res.contact || res);
+    closeModals();
+    await refreshContacts();
+    const cid = (normalized && normalized.contact_id) || res.contact_id;
+    if (cid) {
+      await selectDmContact(cid);
+    }
+    showToast("Connected via handle: " + address, "success");
+  }
+
+  async function submitMessageEdit(messageId, rawBody) {
+    const body = String(rawBody || "").trim();
+    if (!body) {
+      showToast("Edited message cannot be empty; use Delete for tombstones.", "error");
+      return;
+    }
+    try {
+      const res = await apiRequest(
+        "POST",
+        "/api/v1/messages/" + encodeURIComponent(messageId) + "/edit",
+        { body }
+      );
+      const updated = res.message || res;
+      const target = findMessageById(messageId);
+      if (target) {
+        if (updated && updated.body !== undefined) {
+          target.body = String(updated.body);
+        } else {
+          target.body = body;
+        }
+        if (updated && updated.edited_at_ms !== undefined && updated.edited_at_ms !== null) {
+          target.edited_at_ms = Number(updated.edited_at_ms);
+        } else {
+          target.edited_at_ms = Date.now();
+        }
+      }
+      state.editingMessageId = null;
+      state.editingDraftText = "";
+      renderTimeline();
+      renderThreadDrawer();
+      showToast("Updated encrypted message.", "success");
+    } catch (err) {
+      showToast("Message edit failed: " + err.message, "error");
+    }
+  }
+
+  async function unlockVault(passphrase) {
+    let res;
+    try {
+      res = await apiRequest("POST", "/api/v1/account/unlock", { passphrase });
+    } catch (err) {
+      const feedback = {
+        invalid_passphrase: "Vault could not be unlocked. Check the passphrase and that both files belong to the same vault.",
+        invalid_vault: "Invalid Wobbegong vault. Choose the folder with your original vault.db and matching vault.salt.",
+        not_found: "No account was found in the selected vault. Check the folder you used with your account.",
+      };
+      state.vaultUnlockError = feedback[err.message] || "Vault could not be unlocked. Check the selected vault folder.";
+      renderVaultDiscovery();
+      throw err;
+    }
+    applyVaultActivation(res);
+    state.vaultUnlockError = "";
+    closeModals();
+    showToast("Unlocked SQLCipher vault.", "success");
+    await refreshDaemonStatus();
+  }
+
+  function setGateTab(target) {
+    document.querySelectorAll("[data-gate-tab]").forEach((b) => {
+      const selected = b.dataset.gateTab === target;
+      b.classList.toggle("active", selected);
+      b.setAttribute("aria-pressed", String(selected));
+    });
+    el("gate-unlock-form").classList.toggle("hidden", target !== "unlock");
+    el("gate-create-form").classList.toggle("hidden", target !== "create");
+  }
+
+  function clearBrowserVault() {
+    state.vaultViewRequiresUnlock = true;
+    if (!state.unlocked && !state.account) {
+      return;
+    }
+    state.unlocked = false;
+    state.account = null;
+    purgeUnlockedClientState();
+    setGateTab("unlock");
+    closeModals();
+    renderAll();
+  }
+
+  function observeVaultLock(generation) {
+    if (!Number.isSafeInteger(generation) || generation < 0) {
+      return true;
+    }
+    const previous = state.vaultLockGeneration;
+    if (previous !== null && generation < previous) {
+      return false;
+    }
+    state.vaultLockGeneration = generation;
+    if (previous !== null && generation > previous) {
+      clearBrowserVault();
+    }
+    return true;
+  }
+
+  function applyVaultActivation(account) {
+    if (!observeVaultLock(account.vault_lock_generation)) {
+      throw new Error("Vault was locked while this request was in progress. Unlock it again.");
+    }
+    // Ignore status responses requested before this browser opened the vault.
+    state.mediaSession += 1;
+    state.vaultViewRequiresUnlock = false;
+    state.account = account;
+    state.unlocked = true;
+  }
+
+  async function lockVault() {
+    const session = state.mediaSession;
+    if (voiceNote) {
+      closeModals();
+    }
+    void stopSharingScreen();
+    void stopCallCamera();
+    clearCallCameraView();
+    try {
+      const locked = await apiRequest("POST", "/api/v1/account/lock", {});
+      if (locked.locked !== true) {
+        throw new Error("vault_lock_unconfirmed");
+      }
+      if (observeVaultLock(locked.vault_lock_generation) && (state.mediaSession === session || !state.unlocked)) {
+        clearBrowserVault();
+        showToast("Vault locked.", "info");
+      }
+    } catch (_err) {
+      if (state.mediaSession === session) {
+        clearBrowserVault();
+      }
+      if (!returningToBrowserPairing && !state.unlocked) {
+        showToast("This browser cleared its vault view. The daemon did not confirm the lock.", "error");
+      }
+    }
+  }
+
+  function newDmOperationId() {
+    return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+      byte.toString(16).padStart(2, "0")).join("");
+  }
+
+  async function sendPrimaryMessage() {
+    const scope = currentScope();
+    const draft = activeComposeDraft();
+    if (!draft) {
+      showToast("Select a DM contact or Space channel first.", "error");
+      return;
+    }
+    const bodyInput = el("compose-input");
+    const text = bodyInput.value;
+    const body = text.trim();
+    const staged = stagedAttachmentsForScope(scope);
+    if (draft.sending || (!body && staged.length === 0 && !draft.embed)) {
+      return;
+    }
+
+    const { revision, reply, embed } = draft;
+    const replyToId = reply?.message_id || null;
+    const attachments = staged.filter(({ reusedAttachment }) => !reusedAttachment)
+      .map(({ attachment, altText }) => altText === undefined ? attachment :
+        { ...attachment, alt_text: altText.trim() || undefined });
+    const references = { gif: [], video: [], image: [], commons: [] };
+    for (const { reusedAttachment, reusedAttachmentKind, altText } of staged) {
+      if (reusedAttachment) {
+        references[reusedAttachmentKind].push(altText === undefined ? reusedAttachment :
+          { ...reusedAttachment, alt_text: altText.trim() });
+      }
+    }
+    const session = state.mediaSession;
+    const history = scope.kind === "dm" ? state.dmHistory : null;
+    draft.sending = true;
+    for (const entry of staged) {
+      entry.sending = true;
+    }
+    renderComposeStaging();
+
+    try {
+      let res = null;
+      if (scope.kind === "dm") {
+        const request = {
+          body,
+          reply_to_id: replyToId,
+          attachments,
+          ...(references.gif.length ? { reused_gifs: references.gif } : {}),
+          ...(references.video.length ? { reused_videos: references.video } : {}),
+          ...(references.image.length ? { reused_images: references.image } : {}),
+          ...(references.commons.length ? { reused_commons: references.commons } : {}),
+          embed,
+        };
+        const sendOnce = state.dmSendDeduplication || Boolean(draft.dmSendAttempt);
+        if (sendOnce) {
+          const payload = JSON.stringify(request);
+          if (draft.dmSendAttempt?.payload !== payload) {
+            draft.dmSendAttempt = { payload, operationId: newDmOperationId() };
+          }
+          request.operation_id = draft.dmSendAttempt.operationId;
+        }
+        const action = sendOnce ? "/send-once" : "/send";
+        res = await apiRequest("POST", "/api/v1/dms/" + encodeURIComponent(scope.id) + action, request);
+        if (request.operation_id && !res.message?.message_id) {
+          throw new Error("direct_send_result_unknown");
+        }
+      } else {
+        res = await apiRequest(
+          "POST",
+          "/api/v1/channels/" + encodeURIComponent(scope.id) + "/send",
+          {
+            body,
+            thread_root_id: null,
+            reply_to_id: replyToId,
+            attachments,
+            embed,
+          }
+        );
+      }
+
+      if (session !== state.mediaSession) {
+        return;
+      }
+      draft.dmSendAttempt = null;
+      const sent = normalizeMessage(res.message || res, scope.kind, scope.id);
+      if (sent) {
+        upsertMessageInState(sent);
+      }
+      const active = activeComposeDraft() === draft;
+      if (draft.revision === revision && (active ? bodyInput.value : draft.text) === text) {
+        draft.text = "";
+        draft.dismissedUrl = null;
+        if (active) {
+          bodyInput.value = "";
+        }
+      }
+      if (draft.reply === reply) {
+        draft.reply = null;
+      }
+      if (draft.embed === embed) {
+        draft.embed = null;
+      }
+      state.stagedAttachments = state.stagedAttachments.filter((item) => !staged.includes(item));
+      if (active && history?.anchor && state.dmHistory === history) {
+        void refreshDmHistory(scope.id, { anchor: null });
+      } else {
+        renderTimeline();
+        if (active && scope.kind === "dm" && !state.dmHistory?.anchor) {
+          const timeline = el("message-timeline");
+          timeline.scrollTop = timeline.scrollHeight;
+        }
+      }
+    } catch (err) {
+      if (session === state.mediaSession) {
+        const resultUnknown = !Number.isInteger(err.status) ||
+          (err.status >= 500 && err.status !== 507 && err.code !== "local_request_busy");
+        if (resultUnknown) {
+          const canRetry = scope.kind === "dm" && draft.dmSendAttempt;
+          showToast(canRetry ? "The send result is unknown. Send this draft unchanged to retry the same DM." :
+            "The send result is unknown. Check the conversation before sending again.", "error");
+        } else {
+          showToast(references.length && [404, 409].includes(err.status)
+            ? "Could not reuse the saved attachment. Remove it and select a result again."
+            : "Send failed: " + err.message, "error");
+        }
+      }
+    } finally {
+      draft.sending = false;
+      for (const entry of staged) {
+        entry.sending = false;
+      }
+      if (session === state.mediaSession) {
+        renderComposeStaging();
+      }
+    }
+  }
+
+  async function sendThreadReply(bodyText) {
+    if (!state.activeChannelId || !state.activeThreadRootId) {
+      return;
+    }
+    const res = await apiRequest(
+      "POST",
+      "/api/v1/channels/" + encodeURIComponent(state.activeChannelId) + "/send",
+      {
+        body: bodyText,
+        thread_root_id: state.activeThreadRootId,
+        reply_to_id: state.activeThreadRootId,
+        attachments: [],
+        embed: null,
+      }
+    );
+    const sent = normalizeMessage(res.message || res, "channel", state.activeChannelId);
+    if (sent) {
+      upsertMessageInState(sent);
+    }
+    renderTimeline();
+    renderThreadDrawer();
+  }
+
+  async function toggleReaction(messageId, emoji, remove) {
+    try {
+      const res = await apiRequest(
+        "POST",
+        "/api/v1/messages/" + encodeURIComponent(messageId) + "/react",
+        { emoji, remove: Boolean(remove) }
+      );
+      const target = findMessageById(messageId);
+      if (target && res.reactions !== undefined) {
+        target.reactions = res.reactions;
+      }
+      renderTimeline();
+      renderThreadDrawer();
+    } catch (err) {
+      showToast("Reaction failed: " + err.message, "error");
+    }
+  }
+
+  async function deleteMessage(messageId) {
+    try {
+      await apiRequest(
+        "POST",
+        "/api/v1/messages/" + encodeURIComponent(messageId) + "/delete",
+        {}
+      );
+      const target = findMessageById(messageId);
+      if (target) {
+        target.deleted = true;
+        target.body = "";
+        target.attachments = [];
+        target.embed = null;
+        target.edited_at_ms = null;
+      }
+      renderTimeline();
+      renderThreadDrawer();
+      showToast("Published cryptographic delete tombstone.", "info");
+    } catch (err) {
+      showToast("Tombstone delete failed: " + err.message, "error");
+    }
+  }
+
+  async function revokeSpaceMember(spaceId, memberId) {
+    try {
+      const res = await apiRequest(
+        "POST",
+        "/api/v1/spaces/" + encodeURIComponent(spaceId) + "/revoke",
+        { member_id: memberId }
+      );
+      const space = state.spaces.find((s) => s.space_id === spaceId);
+      if (space) {
+        if (res.new_epoch !== undefined) {
+          space.epoch = Number(res.new_epoch);
+        } else {
+          space.epoch += 1;
+        }
+        if (Array.isArray(space.members)) {
+          space.members = space.members.filter((m) => {
+            let id = "";
+            if (typeof m === "string") {
+              id = m;
+            } else if (m) {
+              id = m.member_id || m.account_id;
+            }
+            return id !== memberId;
+          });
+        }
+      }
+      renderSpaceRail();
+      renderSidebar();
+      renderConversationHeader();
+      renderInspectorMembersPane();
+      updateSecurityInspector();
+      let activeEpoch = res.new_epoch;
+      if (space) {
+        activeEpoch = space.epoch;
+      }
+      showToast("Revoked member and rotated keys to Epoch #" + activeEpoch, "success");
+    } catch (err) {
+      showToast("Member revocation failed: " + err.message, "error");
+    }
+  }
+
+  function openContactInviteModal(action) {
+    clearManualCodeCopy(el("btn-copy-invite-code"));
+    const views = {
+      handle: { title: "Add by handle", focus: "resolve-handle-input" },
+      create: { title: "Create invite", focus: "btn-generate-invite" },
+      accept: { title: "Accept invite", focus: "accept-invite-code" },
+    };
+    const view = views[action];
+    for (const section of Object.keys(views)) {
+      el("invite-section-" + section).classList.toggle("hidden", Boolean(view) && section !== action);
+    }
+    const title = el("contact-invite-title");
+    title.textContent = view?.title || "Add a contact";
+    openModal("modal-invites");
+    (view ? el(view.focus) : title).focus();
+    if (!view || action === "create") {
+      void loadActiveContactInvites();
+    }
+  }
+
+  function clearGeneratedInvite() {
+    generatedInvite = null;
+    clearManualCodeCopy(el("btn-copy-invite-code"));
+    el("generated-invite-code").textContent = "";
+    el("generated-invite-expiry").textContent = "";
+    el("generated-invite-box").classList.add("hidden");
+  }
+
+  let activeInvitesRequest = 0;
+  async function loadActiveContactInvites() {
+    if (!state.unlocked) {
+      return;
+    }
+    const session = state.mediaSession;
+    const request = ++activeInvitesRequest;
+    const isCurrent = () => state.unlocked && state.mediaSession === session && request === activeInvitesRequest;
+    const status = el("active-invites-status");
+    const list = el("active-invites-list");
+    status.textContent = "Loading active invites…";
+    try {
+      const result = await apiRequest("GET", "/api/v1/invites");
+      if (!isCurrent()) {
+        return;
+      }
+      const rows = result.invites.map((invite) => {
+        const label = "Invite " + invite.invite_id.slice(0, 12);
+        const expiry = new Date(invite.expires_at_ms).toLocaleString();
+        const row = makeEl("li", "");
+        const button = makeEl("button", "btn btn-xs btn-secondary", "Revoke");
+        button.type = "button";
+        button.setAttribute("aria-label", "Revoke " + label.toLowerCase());
+        button.addEventListener("click", async () => {
+          if (!state.unlocked || state.mediaSession !== session) {
+            return;
+          }
+          button.disabled = true;
+          try {
+            await apiRequest("POST", "/api/v1/invites/revoke", { invite_id: invite.invite_id });
+          } catch (err) {
+            if (err.status !== 404) {
+              if (state.unlocked && state.mediaSession === session) {
+                showToast("Could not revoke the invite.", "error");
+                button.disabled = false;
+              }
+              return;
+            }
+          }
+          if (state.unlocked && state.mediaSession === session) {
+            if (generatedInvite?.id === invite.invite_id) {
+              clearGeneratedInvite();
+            }
+            if (row.parentNode === list) {
+              list.removeChild(row);
+            }
+            await loadActiveContactInvites();
+          }
+        });
+        row.appendChild(makeEl("span", "muted-note", label + " · Expires " + expiry + " "));
+        row.appendChild(button);
+        return row;
+      });
+      list.replaceChildren(...rows);
+      status.textContent = rows.length ? "" : "No active invites.";
+    } catch (_err) {
+      if (isCurrent()) {
+        status.textContent = "Could not load active invites.";
+      }
+    }
+  }
+
+  function setInviteAcceptanceBusy(busy) {
+    el("btn-submit-invite").disabled = busy;
+    el("accept-invite-code").readOnly = busy;
+    el("accept-invite-alias").readOnly = busy;
+  }
+
+  function inviteAcceptanceVisible() {
+    return !el("modal-invites").classList.contains("hidden") &&
+      !el("invite-section-accept").classList.contains("hidden");
+  }
+
+  async function acceptContactInvite() {
+    const codeInput = el("accept-invite-code");
+    const aliasInput = el("accept-invite-alias");
+    const feedback = el("accept-invite-status");
+    const code = codeInput.value.trim();
+    if (!state.unlocked || !inviteAcceptanceVisible() || !code || el("btn-submit-invite").disabled) {
+      return;
+    }
+    const session = state.mediaSession;
+    const isCurrent = () => state.unlocked && state.mediaSession === session;
+    setInviteAcceptanceBusy(true);
+    feedback.textContent = "Accepting invite…";
+    let contact;
+    try {
+      contact = normalizeContact(await apiRequest("POST", "/api/v1/invites/accept", {
+        invite_code: code,
+        alias: aliasInput.value.trim() || null,
+      }));
+      if (!contact) {
+        throw new Error("Missing contact");
+      }
+    } catch (err) {
+      if (isCurrent()) {
+        feedback.textContent = err.message === "invite_revoked" ? "This invite was revoked. Ask for a new code." :
+          err.status === 410 ? "This invite expired. Ask for a new code." :
+          err.status === 409 ? "This invite is already in use or conflicts with a saved contact. Ask for a new code." :
+          err.status === 400 ? "Check the invite code or handle and try again." :
+          "Could not accept the invite. Check your connection and try again.";
+        if (!inviteAcceptanceVisible()) {
+          showToast(feedback.textContent, "error");
+        }
+      }
+      return;
+    } finally {
+      if (isCurrent()) {
+        setInviteAcceptanceBusy(false);
+      }
+    }
+    if (!isCurrent()) {
+      return;
+    }
+    codeInput.value = "";
+    aliasInput.value = "";
+    feedback.textContent = "";
+    upsertContact(contact);
+    if (inviteAcceptanceVisible()) {
+      const history = selectDmContact(contact.contact_id);
+      if (contact.safety_code && !contact.verified) {
+        openVerifyContactModal(contact.contact_id);
+      } else {
+        closeModals();
+        showToast("Contact added.", "success");
+      }
+      await history;
+    } else {
+      renderSidebar();
+      renderConversationHeader();
+      updateSecurityInspector();
+      showToast("Contact added. Open the conversation to compare safety codes.", "success");
+    }
+  }
+
+  function openVerifyContactModal(contactId) {
+    const contact = state.contacts.find((c) => c.contact_id === contactId);
+    if (!state.unlocked || !contact?.safety_code) {
+      return;
+    }
+    el("verify-contact-name").textContent = contact.alias;
+    el("verify-local-code").value = contact.safety_code;
+    el("verify-safety-input").value = "";
+    el("verify-contact-form").dataset.contactId = contact.contact_id;
+    openModal("modal-verify");
+    el("verify-safety-input").focus();
+  }
+
+  function clearContactVerification() {
+    el("verify-contact-name").textContent = "";
+    el("verify-local-code").value = "";
+    el("verify-safety-input").value = "";
+    delete el("verify-contact-form").dataset.contactId;
+  }
+
+  async function copyToClipboard(text, label, onDenied) {
+    if (!text) {
+      return false;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast("Copied " + label + " to clipboard.", "info");
+      return true;
+    } catch (_err) {
+      if (onDenied) {
+        onDenied();
+      } else {
+        showToast("Select and copy " + label + " manually.", "info");
+      }
+      return false;
+    }
+  }
+
+  function copyCodeField(field, label, isVisible) {
+    const value = field.value;
+    const session = state.mediaSession;
+    const focus = document.activeElement;
+    const isCurrent = () => state.unlocked && state.mediaSession === session &&
+      field.value === value && isVisible();
+    if (!value || !isCurrent()) {
+      return;
+    }
+    return copyToClipboard(value, label, () => {
+      if (isCurrent() && document.activeElement === focus) {
+        field.focus();
+        field.select();
+        showToast("Copy the selected " + label + " manually.", "info");
+      }
+    });
+  }
+
+  function clearManualCodeCopy(button) {
+    if (button && manualCodeCopy?.button !== button) {
+      return;
+    }
+    const field = manualCodeCopy?.field;
+    manualCodeCopy = null;
+    if (field) {
+      field.value = "";
+      field.remove();
+    }
+  }
+
+  async function copyCompactCode(button, text, label, isCurrent = () => state.unlocked) {
+    if (!isCurrent() || !text) {
+      return;
+    }
+    clearManualCodeCopy();
+    const request = { button, field: null };
+    manualCodeCopy = request;
+    const copied = await copyToClipboard(text, label);
+    if (manualCodeCopy !== request) {
+      return;
+    }
+    if (copied || !isCurrent() || !button.isConnected) {
+      clearManualCodeCopy();
+      return;
+    }
+    const field = makeEl("input", "field-input mono-sm manual-code-copy");
+    field.type = "text";
+    field.readOnly = true;
+    field.value = text;
+    field.setAttribute("aria-label", "Copy " + label + " manually");
+    button.insertAdjacentElement("afterend", field);
+    request.field = field;
+    field.addEventListener("blur", () => {
+      if (manualCodeCopy === request) {
+        clearManualCodeCopy();
+      }
+    });
+    field.focus();
+    field.select();
+  }
+
+  /* Event Bindings */
+  function bindUiEvents() {
+    const watchPlayer = el("watch-video");
+    for (const event of ["play", "pause", "waiting", "playing", "seeking", "seeked", "ended", "ratechange"]) {
+      watchPlayer.addEventListener(event, scheduleWatchPlayback);
+    }
+    watchPlayer.addEventListener("loadedmetadata", restoreWatchPlayback);
+    for (const event of ["loadedmetadata", "seeked", "ended"]) {
+      watchPlayer.addEventListener(event, () => refreshWatchCopyStatus(state.watchSession));
+    }
+    watchPlayer.addEventListener("progress", () => {
+      const watch = state.watchSession;
+      if (watch?.copyStatus?.saving_while_playing && !watch.copyStatus.save_failure) {
+        return refreshWatchCopyStatus(watch);
+      }
+    });
+    watchPlayer.addEventListener("error", () => {
+      const watch = state.watchSession;
+      if (watch?.attachment) {
+        watch.fileSwitch = null;
+        watch.streamFailed = !watch.fullSessionFile;
+        setWatchControls(watch.streamFailed
+          ? "Could not stream this video. Open the complete file to try again."
+          : "This browser could not play the complete video.");
+      }
+    });
+    el("btn-watch-save-offline").addEventListener("click", () => openCompleteWatchFile(true));
+    el("btn-watch-save-progress").addEventListener("click", toggleWatchVideoRetention);
+    el("btn-watch-check-relays").addEventListener("click", checkWatchRelayCopies);
+    el("btn-watch-open-full").addEventListener("click", () => openCompleteWatchFile(false));
+    el("btn-watch-share").addEventListener("click", () => {
+      const watch = state.watchSession;
+      if (watch?.allowSync && !watch.mode) {
+        startSharingPlayback(watch);
+        setWatchControls(WATCH_SHARING_NOTE);
+        return shareWatchSnapshot(watch);
+      }
+    });
+    el("btn-watch-follow").addEventListener("click", followWatchPlayback);
+    el("btn-watch-resync").addEventListener("click", () => requestWatchPlayback(state.watchSession));
+    el("btn-watch-stop").addEventListener("click", () => {
+      const watch = state.watchSession;
+      if (watch?.mode) {
+        stopWatchSync(watch, true);
+        setWatchControls("Playback controls are local.");
+      }
+    });
+
+    // Modal close buttons, global shortcuts & backdrop click
+    document.querySelectorAll("[data-close-modal]").forEach((btn) => {
+      btn.addEventListener("click", closeModals);
+    });
+    el("modal-backdrop").addEventListener("click", (ev) => {
+      if (ev.target === el("modal-backdrop")) {
+        closeModals();
+      }
+    });
+    document.addEventListener("keydown", (ev) => {
+      if ((ev.ctrlKey || ev.metaKey) && String(ev.key || "").toLowerCase() === "k") {
+        ev.preventDefault();
+        openSearchModal();
+        return;
+      }
+      if (ev.key === "Escape") {
+        closeEmojiPicker();
+        closeModals();
+      }
+    });
+    document.addEventListener("click", closeEmojiPicker);
+    document.addEventListener("wbg-android-back", (ev) => {
+      if (backWithinWorkspace()) {
+        ev.preventDefault();
+      }
+    });
+
+    // Top Ribbon & Rail triggers
+    el("btn-phone-chats").addEventListener("click", () => {
+      const pane = el("workspace-grid").dataset.phonePane;
+      showPhonePane(pane === "list" ? "conversation" : "list");
+    });
+    phoneLayout?.addEventListener("change", markVisibleConversationRead);
+    el("vault-status-pill").addEventListener("click", () => openModal("modal-vault"));
+    el("btn-rail-vault").addEventListener("click", () => openModal("modal-vault"));
+    el("btn-footer-vault").addEventListener("click", () => openModal("modal-vault"));
+    el("vault-build-copy").addEventListener("click", () => {
+      const button = el("vault-build-copy");
+      const commit = button.dataset.commit;
+      return copyCompactCode(button, commit, "Source commit", () =>
+        button.dataset.commit === commit && !el("modal-vault").classList.contains("hidden"));
+    });
+    el("btn-quick-lock").addEventListener("click", lockVault);
+    for (const id of DISCONNECT_BROWSER_BUTTONS) {
+      el(id).addEventListener("click", disconnectBrowser);
+    }
+
+    el("mesh-status-pill").addEventListener("click", () => openModal("modal-mesh"));
+    el("btn-rail-mesh").addEventListener("click", () => openModal("modal-mesh"));
+    el("btn-open-cap-modal").addEventListener("click", () => openModal("modal-capability"));
+    el("btn-open-search").addEventListener("click", openSearchModal);
+    for (const id of ["btn-open-pending-dms", "btn-compose-pending-dms"]) {
+      const button = el(id);
+      button.addEventListener("click", () => openPendingDms(button));
+    }
+    el("btn-refresh-pending-dms").addEventListener("click", () => loadPendingDms(pendingDmsView, null));
+    el("btn-older-pending-dms").addEventListener("click", () => {
+      if (pendingDmsView?.next) {
+        return loadPendingDms(pendingDmsView, pendingDmsView.next);
+      }
+    });
+    el("btn-dm-history-older").addEventListener("click", () => {
+      const history = state.dmHistory;
+      if (history?.next) {
+        return refreshDmHistory(history.contactId, { before: history.next });
+      }
+    });
+    el("btn-dm-history-latest").addEventListener("click", () => {
+      const history = state.dmHistory;
+      if (history && !history.loading) {
+        return refreshDmHistory(history.contactId, { anchor: null });
+      }
+    });
+    el("btn-dm-history-unread").addEventListener("click", openFirstUnreadDm);
+    el("btn-open-discord-archive").addEventListener("click", () => {
+      if (state.unlocked) {
+        discordArchiveLoad += 1;
+        openModal("modal-discord-archive");
+        return refreshSavedDiscordChannels();
+      } else {
+        showToast("Unlock the vault to open an archive.", "info");
+      }
+    });
+    el("discord-archive-file").addEventListener("change", async (ev) => {
+      const files = Array.from(ev.target.files);
+      ev.target.value = "";
+      await openDiscordArchive(files);
+    });
+    el("discord-package-channel").addEventListener("change", previewDiscordBundleChannel);
+    el("discord-discrub-files").addEventListener("change", async (ev) => {
+      const files = Array.from(ev.target.files);
+      ev.target.value = "";
+      await openDiscrubFiles(files);
+    });
+    el("discord-discrub-zip-group").addEventListener("change", previewDiscrubZipGroup);
+    const updateDiscordSearch = () => {
+      if (discordSavedSearch) {
+        discordSavedSearch = null;
+        discordArchiveLoad += 1;
+      }
+      if (!discordArchive?.focused_message) {
+        discordArchiveMessageId = null;
+      }
+      renderDiscordArchive();
+    };
+    for (const id of ["discord-archive-query", ...DISCORD_SEARCH_FILTERS, "discord-search-latest"]) {
+      el(id).addEventListener("input", updateDiscordSearch);
+    }
+    for (const id of ["discord-archive-query", "discord-search-phrase", "discord-search-exclude",
+      "discord-search-message", "discord-search-attachment"]) {
+      el(id).addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" && !ev.isComposing) {
+          ev.preventDefault();
+          return searchSavedDiscordArchives();
+        }
+      });
+    }
+    el("btn-search-saved-discord").addEventListener("click", () => searchSavedDiscordArchives());
+    el("btn-discord-newest-matches").addEventListener("click", () => searchSavedDiscordArchives());
+    el("btn-discord-older-matches").addEventListener("click", () => {
+      if (discordSavedSearch?.next_cursor) {
+        return searchSavedDiscordArchives(discordSavedSearch.next_cursor);
+      }
+    });
+    el("btn-clear-discord-archive").addEventListener("click", clearDiscordArchive);
+    el("discord-saved-channel").addEventListener("change", (ev) => {
+      el("btn-open-saved-discord").disabled = !ev.target.value;
+    });
+    el("discord-archive-consent").addEventListener("change", (ev) => {
+      el("btn-save-discord-archive").disabled = !ev.target.checked;
+    });
+    el("btn-open-saved-discord").addEventListener("click", () => openSavedDiscordArchive(el("discord-saved-channel").value));
+    el("btn-show-discord-context").addEventListener("click", () => {
+      const focused = discordArchive?.focused_message;
+      if (discordArchiveMessageId && focused?.context_limit && discordArchiveIsOpen(discordArchive)) {
+        return openSavedDiscordArchive(discordArchiveKey(discordArchive), discordArchiveMessageId, discordArchive, {
+          observationId: focused.observation_id, context: focused.context ? 0 : Math.min(5, focused.context_limit),
+          keepQuery: true,
+        });
+      }
+    });
+    el("btn-show-discord-channel").addEventListener("click", () => {
+      if (discordArchive?.focused_message) {
+        return openSavedDiscordArchive(discordArchive.guild_id + "/" + discordArchive.channel_id, null, discordArchive);
+      }
+      discordArchiveLoad += 1;
+      discordArchiveMessageId = null;
+      clearDiscordSearchFields();
+      renderDiscordArchive();
+      el("discord-archive-query").focus();
+    });
+    el("btn-open-discord-parent").addEventListener("click", () => {
+      if (discordArchive && !el("btn-open-discord-parent").classList.contains("hidden")) {
+        return openSavedDiscordArchive(discordArchive.guild_id + "/" + discordArchive.parent_id, null, discordArchive);
+      }
+    });
+    el("btn-save-discord-archive").addEventListener("click", saveDiscordArchive);
+    el("btn-export-discord-archive").addEventListener("click", exportSavedDiscordArchive);
+    el("btn-remove-discord-archive").addEventListener("click", deleteSavedDiscordArchive);
+    el("btn-toggle-notify").addEventListener("click", toggleNotificationsPreference);
+    el("btn-cycle-theme").addEventListener("click", cycleTheme);
+
+    el("search-query-input").addEventListener("input", (ev) => {
+      updateTimelineSearch(ev.target.value);
+    });
+    el("search-dm-contact").addEventListener("change", () => updateTimelineSearch(el("search-query-input").value));
+    el("btn-search-saved-dms").addEventListener("click", () => searchSavedTimeline("messages"));
+    el("btn-search-saved-channel").addEventListener("click", () => searchSavedTimeline("channel"));
+    el("btn-search-saved-space").addEventListener("click", () => searchSavedTimeline("space"));
+    el("btn-search-dm-attachments").addEventListener("click", () => searchSavedTimeline("attachments"));
+    el("btn-search-dms-newest").addEventListener("click", () => {
+      if (timelineSearchKind) {
+        return searchSavedTimeline(timelineSearchKind);
+      }
+    });
+    el("btn-search-dms-older").addEventListener("click", () => {
+      if (timelineSearchKind && timelineSearchNext) {
+        return searchSavedTimeline(timelineSearchKind, timelineSearchNext);
+      }
+    });
+    el("search-query-input").addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        if (timelineSearchMatches.length > 0) {
+          return jumpToSearchResult(timelineSearchMatches[0]);
+        }
+        return searchSavedTimeline(currentScope()?.kind === "channel" ? "channel" : "messages");
+      }
+    });
+
+    el("rail-dm-home").addEventListener("click", () => {
+      if (state.watchSession || youtubeReview?.watch) {
+        closeModals();
+      }
+      state.navMode = "dm";
+      renderComposeStaging();
+      renderSpaceRail();
+      renderSidebar();
+      renderConversationHeader();
+      renderInspectorMembersPane();
+      renderTimeline();
+      renderTypingIndicatorBar();
+      updateSecurityInspector();
+    });
+
+    el("btn-open-space-modal").addEventListener("click", () => openModal("modal-spaces"));
+    el("btn-rail-invites").addEventListener("click", () => openContactInviteModal());
+    el("btn-add-handle-open").addEventListener("click", () => openContactInviteModal("handle"));
+    el("btn-create-invite-open").addEventListener("click", () => openContactInviteModal("create"));
+    el("btn-accept-invite-open").addEventListener("click", () => openContactInviteModal("accept"));
+
+    el("btn-open-create-channel").addEventListener("click", () => {
+      openModal("modal-spaces");
+      el("create-channel-name").focus();
+    });
+    el("btn-open-space-invite").addEventListener("click", () => {
+      setInspectorTab("members");
+    });
+    el("btn-open-space-revoke").addEventListener("click", () => {
+      setInspectorTab("members");
+      el("space-revoke-member-input").focus();
+    });
+
+    el("local-account-address").addEventListener("click", async () => {
+      const addr = computeLocalHandleAddress();
+      if (!addr) {
+        return;
+      }
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+          await navigator.clipboard.writeText(addr);
+        }
+      } catch (_err) {
+        // Ignore clipboard permission restrictions in headless contexts
+      }
+      showToast("Copied handle address: " + addr, "info");
+    });
+
+    for (const [id, field, label] of [
+      ["local-account-id", "account_id", "account ID"],
+      ["sec-local-account-id", "account_id", "account ID"],
+      ["sec-local-identity-pk", "identity_pk", "public identity key"],
+    ]) {
+      const button = el(id);
+      button.addEventListener("click", () => copyCompactCode(button, state.account?.[field], label));
+    }
+    el("sec-conv-detail").addEventListener("click", (ev) => {
+      const label = state.navMode === "space" ? "Space ID" : "contact ID";
+      return copyCompactCode(ev.target, securityInspectorConversationId(), label);
+    });
+
+    // Gate Tabs
+    document.querySelectorAll("[data-gate-tab]").forEach((tabBtn) => {
+      tabBtn.addEventListener("click", () => {
+        setGateTab(tabBtn.dataset.gateTab);
+      });
+    });
+    const recheckVault = el("gate-recheck-vault");
+    recheckVault.addEventListener("click", async () => {
+      if (recheckVault.disabled || state.unlocked) {
+        return;
+      }
+      recheckVault.disabled = true;
+      try {
+        await refreshDaemonStatus();
+      } finally {
+        recheckVault.disabled = false;
+      }
+    });
+
+    const suggestedName = suggestAccountName();
+    for (const id of ["gate-create-alias", "modal-create-alias"]) {
+      const field = el(id);
+      field.placeholder = suggestedName;
+      field.value = suggestedName;
+    }
+    updateGateHandlePreview();
+    el("gate-create-alias").addEventListener("input", updateGateHandlePreview);
+    el("gate-create-domain").addEventListener("input", updateGateHandlePreview);
+
+    // Gate Forms
+    el("gate-unlock-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      if (state.vaultStatus !== "found") {
+        renderVaultDiscovery();
+        return;
+      }
+      try {
+        await unlockVault(el("gate-unlock-passphrase").value);
+      } catch (err) {
+        showToast("Unlock failed: " + err.message, "error");
+      } finally {
+        el("gate-unlock-passphrase").value = "";
+      }
+    });
+
+    el("gate-create-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      try {
+        await createAccount(
+          accountName(el("gate-create-alias")),
+          el("gate-create-passphrase").value,
+          el("gate-create-domain").value.trim()
+        );
+        el("gate-create-passphrase").value = "";
+      } catch (err) {
+        showToast("Account creation failed: " + err.message, "error");
+      }
+    });
+
+    // Vault Modal Forms
+    el("btn-modal-unlock").addEventListener("click", async () => {
+      try {
+        await unlockVault(el("modal-unlock-passphrase").value);
+        el("modal-unlock-passphrase").value = "";
+      } catch (err) {
+        showToast("Unlock failed: " + err.message, "error");
+      }
+    });
+    el("btn-modal-lock").addEventListener("click", lockVault);
+    el("btn-manage-local-media").addEventListener("click", toggleLocalMediaInventory);
+    el("btn-manage-relay-repairs").addEventListener("click", () => openRelayRepairView());
+    el("relay-repair-form").addEventListener("submit", scheduleRelayRepair);
+    el("relay-repair-destination").addEventListener("change", () => {
+      if (relayRepairView) {
+        renderRelayRepairControls(relayRepairView);
+      }
+    });
+    el("btn-refresh-relay-repairs").addEventListener("click", () => {
+      if (!relayRepairView) {
+        return;
+      }
+      if (relayRepairView.target) {
+        renderRelayRepairTargets();
+      }
+      return loadRelayRepairs(relayRepairView);
+    });
+    el("btn-quota-manage").addEventListener("click", manageLocalCopiesFromNotice);
+    el("btn-quota-dismiss").addEventListener("click", dismissMediaQuotaNotice);
+    el("btn-review-unused-media").addEventListener("click", () => reviewUnusedLocalMedia());
+    el("local-media-search-form").addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      if (localMediaInventory && !localMediaInventory.busy) {
+        localMediaInventory.filename = el("local-media-filename").value.trim();
+        return loadLocalMediaPage(null);
+      }
+    });
+    el("btn-remove-unused-media").addEventListener("click", () => reviewUnusedLocalMedia(true));
+    el("btn-local-media-newest").addEventListener("click", () => loadLocalMediaPage(null));
+    el("btn-local-media-older").addEventListener("click", () => {
+      if (localMediaInventory?.next) {
+        return loadLocalMediaPage(localMediaInventory.next);
+      }
+    });
+
+    el("modal-create-account-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      try {
+        await createAccount(
+          accountName(el("modal-create-alias")),
+          el("modal-create-passphrase").value,
+          el("modal-create-domain").value.trim()
+        );
+        el("modal-create-passphrase").value = "";
+      } catch (err) {
+        showToast("Create account failed: " + err.message, "error");
+      }
+    });
+
+    // Server Domain & Mesh Modal
+    el("server-domain-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      try {
+        await selectServerDomain(el("server-domain-input").value.trim());
+      } catch (err) {
+        showToast("Server domain selection failed: " + err.message, "error");
+      }
+    });
+
+    el("mesh-connect-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const addr = el("mesh-peer-addr").value.trim();
+      const relay = el("mesh-peer-relay").checked;
+      try {
+        const res = await apiRequest("POST", "/api/v1/peers/connect", { addr, relay });
+        if (Array.isArray(res.peers)) {
+          state.connectedPeers = res.peers.map(String);
+          state.peerCount = state.connectedPeers.length;
+        } else {
+          state.connectedPeers.push(addr);
+          state.peerCount += 1;
+        }
+        el("mesh-peer-addr").value = "";
+        renderTopRibbon();
+        renderMeshModalList();
+        showToast("Connected overlay hop: " + addr, "success");
+      } catch (err) {
+        showToast("Peer connect failed: " + err.message, "error");
+      }
+    });
+
+    // Handle Resolution & Invites Modal
+    el("resolve-handle-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const address = el("resolve-handle-input").value.trim();
+      const aliasRaw = el("resolve-handle-alias").value.trim();
+      try {
+        await resolveContactByHandle(address, aliasRaw);
+        el("resolve-handle-input").value = "";
+        el("resolve-handle-alias").value = "";
+      } catch (err) {
+        showToast("Handle resolution failed: " + err.message, "error");
+      }
+    });
+
+    el("btn-generate-invite").addEventListener("click", async () => {
+      const session = state.mediaSession;
+      const button = el("btn-generate-invite");
+      button.disabled = true;
+      try {
+        const res = await apiRequest("POST", "/api/v1/invites/create", {});
+        if (!state.unlocked || session !== state.mediaSession) {
+          return;
+        }
+        const expiresAt = Number(res.expires_at_ms) || 0;
+        const code = String(res.invite_code || "");
+        clearManualCodeCopy(el("btn-copy-invite-code"));
+        generatedInvite = { code, id: String(res.invite_id || ""), expiresAt };
+        el("generated-invite-code").textContent = code ? shortId(code) : "";
+        const label = res.invite_id ? "Invite " + res.invite_id.slice(0, 12) + " · " : "";
+        el("generated-invite-expiry").textContent = label +
+          (expiresAt ? "Expires " + new Date(expiresAt).toLocaleString() : "");
+        el("generated-invite-box").classList.remove("hidden");
+        await loadActiveContactInvites();
+      } catch (err) {
+        if (state.unlocked && session === state.mediaSession) {
+          showToast("Generate invite failed: " + err.message, "error");
+        }
+      } finally {
+        if (session === state.mediaSession) {
+          button.disabled = false;
+        }
+      }
+    });
+
+    el("btn-copy-invite-code").addEventListener("click", () => {
+      const button = el("btn-copy-invite-code");
+      const invite = generatedInvite;
+      if (!state.unlocked || !invite?.code) {
+        return;
+      }
+      const expired = () => invite.expiresAt > 0 && Date.now() >= invite.expiresAt;
+      if (expired()) {
+        clearManualCodeCopy(button);
+        el("generated-invite-expiry").textContent = "Code expired. Generate a new invite.";
+        return;
+      }
+      return copyCompactCode(button, invite.code, "invite code", () =>
+        state.unlocked && generatedInvite === invite &&
+        !el("modal-invites").classList.contains("hidden") &&
+        !el("invite-section-create").classList.contains("hidden") &&
+        !expired());
+    });
+
+    el("accept-invite-form").addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      return acceptContactInvite();
+    });
+
+    // Contact identity and 60-digit safety code verification
+    el("conv-contact-id").addEventListener("click", (ev) => {
+      const scope = currentScope();
+      if (state.unlocked && scope?.kind === "dm" && state.contacts.some((contact) => contact.contact_id === scope.id)) {
+        return copyCompactCode(ev.target, scope.id, "contact ID");
+      }
+    });
+    el("btn-verify-contact").addEventListener("click", () => {
+      if (state.activeContactId) {
+        openVerifyContactModal(state.activeContactId);
+      }
+    });
+    el("btn-toggle-dm-alerts").addEventListener("click", toggleDmAlerts);
+
+    el("btn-copy-safety-code").addEventListener("click", () => {
+      return copyCodeField(el("verify-local-code"), "safety code", () =>
+        !el("modal-verify").classList.contains("hidden"));
+    });
+
+    el("verify-contact-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const form = el("verify-contact-form");
+      const contactId = form.dataset.contactId;
+      const safetyCode = el("verify-safety-input").value.trim();
+      const session = state.mediaSession;
+      if (!state.unlocked || !contactId || !safetyCode) {
+        return;
+      }
+      try {
+        const res = await apiRequest("POST", "/api/v1/contacts/verify", {
+          contact_id: contactId,
+          safety_code: safetyCode,
+        });
+        if (!state.unlocked || session !== state.mediaSession) {
+          return;
+        }
+        if (res.verified !== true) {
+          throw new Error("Contact verification was not confirmed.");
+        }
+        const c = state.contacts.find((item) => item.contact_id === contactId);
+        if (c) {
+          c.verified = true;
+        }
+        if (form.dataset.contactId === contactId) {
+          closeModals();
+        }
+        renderSidebar();
+        renderConversationHeader();
+        updateSecurityInspector();
+        showToast("Contact verified.", "success");
+      } catch (err) {
+        if (state.unlocked && session === state.mediaSession && form.dataset.contactId === contactId) {
+          showToast(err.status === 400 ? "The codes don’t match. Check all 60 digits with your contact." :
+            "Could not verify this contact. Try again.", "error");
+        }
+      }
+    });
+
+    // Spaces & Channels Modal
+    el("create-space-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const name = el("create-space-name").value.trim();
+      try {
+        const res = await apiRequest("POST", "/api/v1/spaces", { name });
+        const created = normalizeSpace(res.space || res);
+        el("create-space-name").value = "";
+        closeModals();
+        await refreshSpaces();
+        if (created) {
+          await selectSpace(created.space_id);
+        }
+        showToast("Created serverless Space: " + name, "success");
+      } catch (err) {
+        showToast("Create Space failed: " + err.message, "error");
+      }
+    });
+
+    el("join-space-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const code = el("join-space-code").value.trim();
+      try {
+        const res = await apiRequest("POST", "/api/v1/spaces/join", {
+          space_invite_code: code,
+        });
+        const joined = normalizeSpace(res.space || res);
+        el("join-space-code").value = "";
+        closeModals();
+        await refreshSpaces();
+        if (joined) {
+          await selectSpace(joined.space_id);
+        }
+        showToast("Joined Space!", "success");
+      } catch (err) {
+        showToast("Join Space failed: " + err.message, "error");
+      }
+    });
+
+    el("create-channel-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      if (!state.activeSpaceId) {
+        showToast("Create or select a Space first.", "error");
+        return;
+      }
+      const name = el("create-channel-name").value.trim();
+      const kind = el("create-channel-kind").value;
+      try {
+        const res = await apiRequest(
+          "POST",
+          "/api/v1/spaces/" + encodeURIComponent(state.activeSpaceId) + "/channels",
+          { name, kind }
+        );
+        const ch = normalizeChannel(res.channel || res, state.activeSpaceId);
+        if (ch) {
+          ch.kind = kind;
+          state.channelKindsCache.set(ch.channel_id, kind);
+          const space = state.spaces.find((s) => s.space_id === state.activeSpaceId);
+          if (space && !space.channels.some((c) => c.channel_id === ch.channel_id)) {
+            space.channels.push(ch);
+          }
+        }
+        el("create-channel-name").value = "";
+        closeModals();
+        renderSidebar();
+        if (ch) {
+          await selectChannel(ch.channel_id);
+        }
+        showToast("Created channel: " + name, "success");
+      } catch (err) {
+        showToast("Create channel failed: " + err.message, "error");
+      }
+    });
+
+    // Space Invite & Revoke inside Right Inspector
+    el("space-invite-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const scope = state.spaceInviteScope;
+      if (!state.unlocked || !scope) {
+        return;
+      }
+      const contactId =
+        el("space-invite-contact-manual").value.trim() ||
+        el("space-invite-contact-select").value;
+      if (!contactId) {
+        showToast("Choose or enter a contact AccountId to invite.", "error");
+        return;
+      }
+      try {
+        const res = await apiRequest(
+          "POST",
+          "/api/v1/spaces/" + encodeURIComponent(scope.spaceId) + "/invite",
+          { contact_id: contactId }
+        );
+        if (scope !== state.spaceInviteScope) {
+          return;
+        }
+        clearManualCodeCopy(el("btn-copy-space-invite"));
+        scope.code = String(res.space_invite_code || "");
+        el("space-invite-code-out").textContent = scope.code ? shortId(scope.code) : "";
+        el("space-invite-output-wrap").classList.remove("hidden");
+        showToast("Generated Space invite for Epoch #" + (res.epoch || 1), "success");
+      } catch (err) {
+        if (scope === state.spaceInviteScope) {
+          showToast("Space invite failed: " + err.message, "error");
+        }
+      }
+    });
+
+    el("btn-copy-space-invite").addEventListener("click", () => {
+      const scope = state.spaceInviteScope;
+      const code = scope?.code;
+      return copyCompactCode(el("btn-copy-space-invite"), code, "Space invite code", () =>
+        state.unlocked && scope === state.spaceInviteScope && scope?.code === code && state.inspectorOpen &&
+        (!phoneLayout?.matches || el("workspace-grid").dataset.phonePane === "inspector") &&
+        !el("inspector-members-pane").classList.contains("hidden") &&
+        el("modal-backdrop").classList.contains("hidden"));
+    });
+
+    el("space-revoke-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      if (!state.activeSpaceId) {
+        return;
+      }
+      const memberId = el("space-revoke-member-input").value.trim();
+      if (memberId) {
+        await revokeSpaceMember(state.activeSpaceId, memberId);
+        el("space-revoke-member-input").value = "";
+      }
+    });
+
+    // Compose, Typing, Clipboard Image Paste, Drag & Drop, Consent-Gated Unfurl
+    el("compose-form").addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      return sendPrimaryMessage();
+    });
+
+    el("compose-input").addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" && !ev.shiftKey) {
+        ev.preventDefault();
+        sendPrimaryMessage();
+      }
+    });
+
+    el("compose-input").addEventListener("input", () => {
+      const draft = activeComposeDraft();
+      if (draft) {
+        draft.revision += 1;
+      }
+      updateComposeUrlDetection();
+      maybeEmitTypingNotification();
+    });
+
+    el("compose-input").addEventListener("paste", async (ev) => {
+      const cd = ev.clipboardData;
+      if (!cd) {
+        return;
+      }
+      const imageFiles = [];
+      if (cd.items) {
+        for (const item of Array.from(cd.items)) {
+          if (item && item.kind === "file" && String(item.type || "").startsWith("image/")) {
+            const fileObj = item.getAsFile();
+            if (fileObj) {
+              imageFiles.push(fileObj);
+            }
+          }
+        }
+      } else if (cd.files) {
+        for (const f of Array.from(cd.files)) {
+          if (f && String(f.type || "").startsWith("image/")) {
+            imageFiles.push(f);
+          }
+        }
+      }
+      if (imageFiles.length > 0) {
+        ev.preventDefault();
+        await encryptAndStageFiles(imageFiles);
+      }
+    });
+
+    el("btn-cancel-reply").addEventListener("click", () => {
+      const draft = activeComposeDraft();
+      if (draft) {
+        draft.reply = null;
+        renderComposeStaging();
+      }
+    });
+
+    el("btn-consent-compose-unfurl").addEventListener("click", () => {
+      const url = extractFirstUrl(el("compose-input").value);
+      if (url) {
+        consentAndUnfurlUrl(url, null);
+      }
+    });
+    el("btn-check-youtube").addEventListener("click", checkYouTubeReview);
+    el("attachment-share-form").addEventListener("submit", sendAttachmentShare);
+    el("attachment-share-contact").addEventListener("change", updateAttachmentShareButton);
+    el("attachment-share-consent").addEventListener("change", updateAttachmentShareButton);
+    const youtubeDisabled = el("youtube-player-disabled");
+    try {
+      youtubeDisabled.checked = localStorage.getItem(PREF_KEY_DISABLE_YOUTUBE) === "1";
+    } catch (_err) {
+      // The current page can still disable the player.
+    }
+    youtubeDisabled.addEventListener("change", () => {
+      try {
+        localStorage.setItem(PREF_KEY_DISABLE_YOUTUBE, youtubeDisabled.checked ? "1" : "0");
+      } catch (_err) {
+        // Keep the preference for the current page.
+      }
+      if (youtubeReview) {
+        if (youtubeDisabled.checked && youtubeReview.frame) {
+          unloadYouTubePlayer(youtubeReview);
+          el("youtube-eligibility-status").textContent = "YouTube player unloaded.";
+        }
+        updateYouTubeButton(youtubeReview);
+      }
+    });
+    el("btn-stop-youtube").addEventListener("click", () => {
+      unloadYouTubePlayer(youtubeReview);
+      el("youtube-eligibility-status").textContent = "YouTube player unloaded.";
+    });
+    el("btn-youtube-watch-share").addEventListener("click", () => startYouTubeWatch("share"));
+    el("btn-youtube-watch-follow").addEventListener("click", () => startYouTubeWatch("follow"));
+    el("btn-youtube-watch-resync").addEventListener("click", () => requestWatchPlayback(youtubeReview?.watch));
+    el("btn-youtube-watch-stop").addEventListener("click", () => stopYouTubeWatch(youtubeReview));
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        stopPushToTalk();
+        clearRemoteScreenView();
+        void stopCallCamera();
+        clearCallCameraView();
+      } else {
+        renderCallCamera();
+        void markVisibleConversationRead();
+        void refreshDmUnreadCounts();
+      }
+      if (document.hidden && ["opening", "recording", "finishing"].includes(voiceNote?.phase)) {
+        closeModals();
+      }
+      if (document.hidden && youtubeReview?.frame) {
+        unloadYouTubePlayer(youtubeReview);
+        el("youtube-eligibility-status").textContent = "YouTube player unloaded.";
+      }
+    });
+    window.addEventListener("pagehide", () => {
+      clearRemoteScreenView();
+      stopCallCamera(false);
+      clearCallCameraView();
+      unloadYouTubePlayer(youtubeReview);
+    });
+    el("btn-open-youtube").addEventListener("click", () => {
+      if (state.unlocked && youtubeReview) {
+        window.open(youtubeReview.url, "_blank", "noopener,noreferrer");
+      }
+    });
+    el("btn-copy-youtube").addEventListener("click", () => {
+      if (state.unlocked && youtubeReview) {
+        copyToClipboard(youtubeReview.url, "YouTube link");
+      }
+    });
+
+    el("btn-dismiss-compose-unfurl").addEventListener("click", () => {
+      const draft = activeComposeDraft();
+      if (draft) {
+        draft.dismissedUrl = extractFirstUrl(el("compose-input").value);
+        updateComposeUrlDetection();
+      }
+    });
+    el("btn-check-commons-file").addEventListener("click", checkCommonsLink);
+    el("btn-attach-commons-file").addEventListener("click", attachCommonsLink);
+
+    const mediaFileInput = el("media-file-input");
+    el("btn-attach-media").addEventListener("click", () => {
+      const scope = currentScope();
+      if (state.unlocked && scope) {
+        mediaFileSelection = { scope, session: state.mediaSession };
+        mediaFileInput.click();
+      }
+    });
+    mediaFileInput.addEventListener("cancel", () => {
+      mediaFileSelection = null;
+    });
+    mediaFileInput.addEventListener("change", async () => {
+      const selection = mediaFileSelection;
+      mediaFileSelection = null;
+      const files = Array.from(mediaFileInput.files);
+      mediaFileInput.value = "";
+      if (selection?.session === state.mediaSession) {
+        await encryptAndStageFiles(files, selection.scope);
+      }
+    });
+    el("btn-open-voice-note").addEventListener("click", recordVoiceNote);
+    el("btn-stop-voice-note").addEventListener("click", () => {
+      if (voiceNote) {
+        stopVoiceNote(voiceNote);
+      }
+    });
+    el("btn-attach-voice-note").addEventListener("click", attachVoiceNote);
+    el("btn-open-gifs").addEventListener("click", () => openComposerMediaPicker("gif"));
+    el("btn-open-commons-videos").addEventListener("click", () => openComposerMediaPicker("video"));
+    el("btn-open-images").addEventListener("click", () => openComposerMediaPicker("image"));
+    el("btn-close-saved-video").addEventListener("click", () => clearSavedVideoPreview(true));
+    el("btn-saved-video-retain").addEventListener("click", () => updateSavedVideoStorage(false));
+    el("btn-saved-video-keep").addEventListener("click", () => updateSavedVideoStorage(true));
+    el("gif-query").addEventListener("input", updateComposerMediaQuery);
+    el("gif-offline-only").addEventListener("change", updateComposerMediaQuery);
+    el("gif-include-relays").addEventListener("change", updateComposerMediaQuery);
+    el("btn-search-commons-gifs").addEventListener("click", () => searchCommonsMedia("wikimedia"));
+    el("btn-search-openverse").addEventListener("click", () => searchCommonsMedia("openverse"));
+    el("gif-query").addEventListener("keydown", navigateMediaPickerResults);
+    el("gif-results").addEventListener("keydown", navigateMediaPickerResults);
+
+    const dock = el("compose-dock");
+    const dropOverlay = el("drop-zone-overlay");
+    dock.addEventListener("dragover", (ev) => {
+      ev.preventDefault();
+      dropOverlay.classList.remove("hidden");
+    });
+    dock.addEventListener("dragleave", () => {
+      dropOverlay.classList.add("hidden");
+    });
+    dock.addEventListener("drop", async (ev) => {
+      ev.preventDefault();
+      dropOverlay.classList.add("hidden");
+      if (ev.dataTransfer && ev.dataTransfer.files) {
+        await encryptAndStageFiles(ev.dataTransfer.files);
+      }
+    });
+
+    // Inspector & Thread Reply
+    el("btn-toggle-inspector").addEventListener("click", () => {
+      if (phoneLayout?.matches) {
+        setInspectorTab(state.inspectorTab);
+        return;
+      }
+      state.inspectorOpen = !state.inspectorOpen;
+      el("workspace-grid").classList.toggle("inspector-collapsed", !state.inspectorOpen);
+    });
+    el("btn-close-inspector").addEventListener("click", () => {
+      if (phoneLayout?.matches) {
+        showPhonePane("conversation");
+        return;
+      }
+      state.inspectorOpen = false;
+      el("workspace-grid").classList.add("inspector-collapsed");
+    });
+    document.querySelectorAll("[data-inspector-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        setInspectorTab(btn.dataset.inspectorTab);
+      });
+    });
+
+    el("thread-compose-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const input = el("thread-compose-input");
+      const text = input.value.trim();
+      if (!text) {
+        return;
+      }
+      try {
+        await sendThreadReply(text);
+        input.value = "";
+      } catch (err) {
+        showToast("Thread reply failed: " + err.message, "error");
+      }
+    });
+
+    el("btn-find-shared-video").addEventListener("click", findSharedVideo);
+    el("btn-follow-shared-video").addEventListener("click", followSharedVideo);
+
+    // Voice & Screen Call Controls + Screen Lightbox
+    el("btn-toggle-call-deck").addEventListener("click", () => {
+      state.call.deckOpen = !state.call.deckOpen;
+      if (state.call.deckOpen) {
+        refreshActiveCalls();
+      } else {
+        stopPushToTalk();
+      }
+      renderCallDeck();
+    });
+    el("btn-call-refresh").addEventListener("click", refreshActiveCalls);
+    el("btn-call-join").addEventListener("click", joinCallRoom);
+    el("btn-call-leave").addEventListener("click", leaveCallRoom);
+    el("btn-call-audio-toggle").addEventListener("click", toggleCallAudio);
+    el("btn-call-camera-toggle").addEventListener("click", toggleCallCamera);
+    el("btn-stop-camera-sharing").addEventListener("click", () => stopCallCamera());
+    const talkButton = el("btn-call-push-to-talk");
+    talkButton.addEventListener("pointerdown", (ev) => {
+      if (ev.button === 0 && ev.isPrimary) {
+        return startPushToTalk(ev.pointerId);
+      }
+    });
+    for (const event of ["pointerup", "pointercancel", "pointerleave", "lostpointercapture"]) {
+      talkButton.addEventListener(event, (ev) => {
+        if (state.call.pushToTalk === ev.pointerId) {
+          stopPushToTalk();
+        }
+      });
+    }
+    talkButton.addEventListener("keydown", (ev) => {
+      if (ev.key === " " || ev.key === "Enter") {
+        ev.preventDefault();
+        if (!ev.repeat) {
+          return startPushToTalk(ev.key);
+        }
+      }
+    });
+    talkButton.addEventListener("keyup", (ev) => {
+      if (ev.key === state.call.pushToTalk) {
+        ev.preventDefault();
+        stopPushToTalk();
+      }
+    });
+    talkButton.addEventListener("blur", stopPushToTalk);
+    window.addEventListener("blur", stopPushToTalk);
+    el("call-devices").addEventListener("toggle", refreshCallDevices);
+    el("call-audio-input").addEventListener("change", changeCallAudioInput);
+    el("call-audio-output").addEventListener("change", changeCallAudioOutput);
+    el("call-camera-input").addEventListener("change", changeCallCameraInput);
+    el("call-audio-participant").addEventListener("change", renderCallParticipantVolume);
+    el("call-participant-volume").addEventListener("input", () => changeCallParticipantAudio(false));
+    el("btn-mute-call-participant").addEventListener("click", () => changeCallParticipantAudio(true));
+    navigator.mediaDevices?.addEventListener?.("devicechange", refreshCallDevices);
+    el("btn-call-deafen-toggle").addEventListener("click", toggleCallDeafen);
+    el("btn-call-screen-toggle").addEventListener("click", toggleScreenShare);
+    el("btn-stop-screen-sharing").addEventListener("click", stopSharingScreen);
+    el("btn-call-send-test-frame").addEventListener("click", sendTestScreenFrame);
+    el("screen-share-canvas").addEventListener("click", () => {
+      if (!state.call.screenView) {
+        return;
+      }
+      if (!el("screen-canvas-overlay").classList.contains("hidden")) {
+        return;
+      }
+      const dataUrl = el("screen-share-canvas").toDataURL("image/png");
+      if (dataUrl) {
+        openImageLightbox(dataUrl, "Encrypted Screen Share — " + (state.call.joinedRoomId || "Room"), true);
+      }
+    });
+
+    // Direct Volatile Capability Override
+    el("capability-override-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      state.volatileCapability = el("capability-hex-input").value.trim();
+      el("capability-hex-input").value = "";
+      closeModals();
+      await refreshDaemonStatus();
+    });
+    el("btn-clear-capability").addEventListener("click", () => {
+      state.volatileCapability = "";
+      el("capability-hex-input").value = "";
+      closeModals();
+      showToast("Cleared volatile X-Wbg-Capability override.", "info");
+    });
+
+    window.addEventListener("pagehide", () => {
+      purgeUnlockedClientState();
+    });
+  }
+
+  document.addEventListener("DOMContentLoaded", () => {
+    state.notificationsEnabled = readUiPref(PREF_KEY_NOTIFY, "0") === "1";
+    applyTheme(readUiPref(PREF_KEY_THEME, "abyssal-slate"));
+    const cacheMedia = el("cache-downloaded-media");
+    cacheMedia.checked = readUiPref(PREF_KEY_MEDIA_CACHE, "0") === "1";
+    cacheMedia.addEventListener("change", () => {
+      writeUiPref(PREF_KEY_MEDIA_CACHE, cacheMedia.checked ? "1" : "0");
+      renderTimeline();
+      renderThreadDrawer();
+    });
+    const saveDmVideos = el("save-dm-videos");
+    saveDmVideos.checked = readUiPref(PREF_KEY_SAVE_DM_VIDEOS, "0") === "1";
+    saveDmVideos.addEventListener("change", () => {
+      writeUiPref(PREF_KEY_SAVE_DM_VIDEOS, saveDmVideos.checked ? "1" : "0");
+      renderTimeline();
+    });
+    updateGateHandlePreview();
+    bindUiEvents();
+    renderAll();
+    refreshDaemonStatus();
+  });
+})();

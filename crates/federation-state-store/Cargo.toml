@@ -1,0 +1,19 @@
+[package]
+name = "wobbegong-federation-state-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "AGPL-3.0-or-later"
+description = "Crash-safe composite transition journal for Wobbegong federation state"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.29.0", features = ["fs"] }
+
+[lints]
+workspace = true

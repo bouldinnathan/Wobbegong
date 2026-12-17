@@ -1,0 +1,74 @@
+[package]
+name = "wbg-daemon"
+description = "Headless Wobbegong E2EE node daemon (wbgd) and CLI (wbg) with capability-gated numeric IPv4 loopback IPC"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+readme = "README.md"
+
+[[bin]]
+name = "wbgd"
+path = "src/bin/wbgd.rs"
+
+[[bin]]
+name = "wbg"
+path = "src/bin/wbg.rs"
+
+[[bin]]
+name = "wobbegong"
+path = "src/bin/wobbegong.rs"
+
+[[bin]]
+name = "wobbegong-android"
+path = "src/bin/wobbegong_android.rs"
+required-features = ["android-app"]
+
+[features]
+# For disposable cross-VM development only. Default binaries stay loopback-only.
+experimental-remote = []
+android-app = []
+
+[dependencies]
+base64.workspace = true
+blake3.workspace = true
+bytes.workspace = true
+chacha20poly1305.workspace = true
+ciborium.workspace = true
+ed25519-dalek.workspace = true
+futures-util.workspace = true
+getrandom.workspace = true
+gif.workspace = true
+hex.workspace = true
+png.workspace = true
+rand.workspace = true
+rand_core.workspace = true
+rc-zip-sync = { version = "=4.4.2", default-features = false, features = ["file", "deflate"] }
+reqwest.workspace = true
+rpassword.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+subtle.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+wbg-crypto.workspace = true
+wbg-dht.workspace = true
+wbg-overlay.workspace = true
+wbg-vault.workspace = true
+x25519-dalek.workspace = true
+zeroize.workspace = true
+zune-core.workspace = true
+zune-jpeg.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "=1.1.6", features = ["fs", "process"] }
+
+[dev-dependencies]
+rcgen.workspace = true
+rustls.workspace = true
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring"] }
+
+[lints]
+workspace = true

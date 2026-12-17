@@ -1,0 +1,43 @@
+[package]
+name = "wobbegong-secure-client-channel"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Nondefault certificate-pinned TLS control/data pairing evidence"
+readme = "README.md"
+
+[features]
+default = []
+tls-pair-evidence = ["dep:rustls", "dep:subtle", "dep:zeroize"]
+tls-display-pair-v2-evidence = ["tls-pair-evidence"]
+tls-authentication-pair-v1-evidence = ["tls-pair-evidence"]
+tls-contact-confirmation-pair-v1-evidence = ["tls-pair-evidence"]
+linux-pipe-owner-evidence = ["tls-pair-evidence", "dep:rustix"]
+linux-display-pipe-owner-v2-evidence = ["linux-pipe-owner-evidence", "tls-display-pair-v2-evidence"]
+linux-authentication-pipe-owner-v1-evidence = ["linux-pipe-owner-evidence", "tls-authentication-pair-v1-evidence"]
+linux-contact-confirmation-pipe-owner-v1-evidence = ["linux-pipe-owner-evidence", "tls-contact-confirmation-pair-v1-evidence"]
+tls-material-issuer-evidence = ["tls-pair-evidence", "dep:rcgen", "dep:time", "dep:getrandom"]
+
+[dependencies]
+getrandom = { version = "=0.4.3", default-features = false, features = [], optional = true }
+rcgen = { version = "=0.14.10", default-features = false, features = ["ring", "zeroize"], optional = true }
+time = { version = "=0.3.55", default-features = false, features = ["std"], optional = true }
+rustls = { version = "=0.23.46", default-features = false, features = ["std", "ring"], optional = true }
+subtle = { version = "=2.6.1", default-features = false, features = [], optional = true }
+zeroize = { version = "=1.9.0", default-features = false, features = ["alloc"], optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "=1.1.6", default-features = false, features = ["std", "fs", "time", "event"], optional = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "=1.1.6", default-features = false, features = ["std", "fs", "pipe", "net"] }
+
+[[test]]
+name = "authentication_process"
+path = "tests/authentication_process.rs"
+harness = false
+required-features = ["linux-authentication-pipe-owner-v1-evidence", "tls-material-issuer-evidence"]
+
+[lints]
+workspace = true

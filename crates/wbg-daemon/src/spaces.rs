@@ -1,0 +1,3550 @@
+//! Serverless Spaces, `SenderKey` Channels, Threads, Ed25519 Reactions, Delete Tombstones,
+//! Cryptographic Member Epoch Revocation, and `SFrame`-style Encrypted Voice/Screen Calls.
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
+use std::str::FromStr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
+use ed25519_dalek::SigningKey;
+use futures_util::{StreamExt, stream};
+use serde_json::json;
+use wbg_crypto::{
+    AccountId, AttachmentCapability, BlobCid, ChannelCiphertext, CryptoError, DoubleRatchetSession,
+    IdentityDescriptor, MediaKey, SUITE_TAG, SenderKeyDistribution, SenderKeyRecipientState,
+    SenderKeyState, SpaceEpochBundle, SpaceEpochKey, decode_wbg0_cbor_string, decrypt_call_frame,
+    decrypt_media, encode_wbg0_cbor_string, encrypt_call_frame, encrypt_media,
+    reconstruct_encrypted_chunks,
+};
+use wbg_dht::{
+    DhtSchema, RecordCapability, SPACE_EPOCH_BUNDLE_SUBKEY, SPACE_HISTORY_SUBKEY,
+    SPACE_METADATA_SUBKEY, create_space_manifest,
+};
+use wbg_overlay::{AppMessage, PrivateRoute};
+use wbg_vault::{
+    ChannelKind, ChannelRecord, DmSessionRecord, MessageRecord, MessageScopeKind, ReceiptState,
+    SenderKeyRecord, SpaceRecord, VaultDb, VaultError,
+};
+use zeroize::{Zeroize, Zeroizing};
+use zune_core::{bytestream::ZCursor, options::DecoderOptions};
+
+use crate::error::{DaemonError, Result};
+use crate::service::{
+    DaemonCore, UnlockedRuntime, decode_cbor_slice, edit_signing_transcript, encode_cbor_vec,
+    media_replica_handle, random_hex_8, unix_ms, wrap_dm_ratchet_payload_for_contact,
+};
+use crate::types::{
+    ActiveCallView, ActiveCallsResponse, CallRoomRequest, ChannelEnvelopeResponse,
+    ChannelFrameBundle, ChannelView, ChannelWirePayload, CreateChannelRequest, CreateSpaceRequest,
+    DeleteMessageResponse, DmWirePayload, EditMessageRequest, InviteSpaceMemberRequest,
+    InviteSpaceMemberResponse, JoinCallResponse, JoinSpaceRequest, KnownPeerEndpoint,
+    LeaveCallResponse, MessageEnvelopeResponse, MessagesListResponse, ReactMessageRequest,
+    ReactMessageResponse, RevokeSpaceMemberRequest, RevokeSpaceMemberResponse, ScreenStopDispatch,
+    SendCallFrameRequest, SendCallFrameResponse, SendChannelMessageRequest, SpaceChannelSyncLog,
+    SpaceEnvelopeResponse, SpaceHistoryMessage, SpaceHistoryPointer, SpaceHistoryReaction,
+    SpaceHistorySnapshot, SpaceSyncPackage, SpaceView, SpacesListResponse, TypingRequest,
+    TypingResponse,
+};
+
+const SPACE_OWNER_SLOTS: u16 = 8;
+const SPACE_CHANNEL_SYNC_SUBKEY: u16 = 2;
+const SPACE_HISTORY_SNAPSHOT_MIME: &str = "application/x-wbg-space-history";
+const SPACE_HISTORY_BLOB_KEY_DOMAIN: &str = "wbg.v0.space-history-blob-aead-v1";
+const SPACE_HISTORY_AAD_DOMAIN: &[u8] = b"wbg.v0.space-history-aad-v1\0";
+const SPACE_HISTORY_CAP_DOMAIN: &str = "wbg.v0.space-history-v1";
+const SPACE_HISTORY_WRITER_DOMAIN: &str = "wbg.v0.space-history-writer-sk-v1";
+const MAX_SYNC_LOG_FRAMES: usize = 32;
+const MAX_SYNC_LOG_CBOR_BYTES: usize = 24 * 1024;
+const REACTION_SIG_DOMAIN: &[u8] = b"wbg.v0.reaction-sig\0";
+const TOMBSTONE_SIG_DOMAIN: &[u8] = b"wbg.v0.tombstone-sig\0";
+const DM_CALL_KEY_DOMAIN: &str = "wbg.v0.dm-call-epoch-key";
+const CALL_CTRL_JOIN: &str = "join";
+const CALL_CTRL_LEAVE: &str = "leave";
+const CALL_CAMERA: &str = "camera";
+const PICTURE_FRAME_DISPATCH_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_CONCURRENT_PICTURE_FRAME_ROUTES: usize = 4;
+const MAX_CAMERA_BYTES: usize = 48 * 1024;
+const MAX_CAMERA_WIDTH: usize = 320;
+const MAX_CAMERA_HEIGHT: usize = 240;
+
+/// Resolved cryptographic context for an encrypted voice/screen call room.
+struct ResolvedCallRoom {
+    epoch_key: SpaceEpochKey,
+    recipient_ids: Vec<String>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct CallReceiveState {
+    replay_window: Option<(u64, u64)>,
+    last_control: u64,
+    last_screen: u64,
+    last_camera: u64,
+    joined: bool,
+}
+
+impl CallReceiveState {
+    fn after_frame(mut self, kind: &str, seq: u64) -> Result<Option<Self>> {
+        let window = advance_call_replay_window(self.replay_window, seq)?;
+        if seq <= self.last_control
+            || (kind == "screen" && seq <= self.last_screen)
+            || (kind == CALL_CAMERA && seq <= self.last_camera)
+        {
+            return Ok(None);
+        }
+        self.replay_window = Some(window);
+        match kind {
+            CALL_CTRL_JOIN | CALL_CTRL_LEAVE => {
+                self.last_control = seq;
+                self.joined = kind == CALL_CTRL_JOIN;
+            }
+            "screen" => self.last_screen = seq,
+            CALL_CAMERA => self.last_camera = seq,
+            _ => {}
+        }
+        Ok(Some(self))
+    }
+}
+
+fn advance_call_replay_window(current: Option<(u64, u64)>, seq: u64) -> Result<(u64, u64)> {
+    if seq == 0 {
+        return Err(DaemonError::Crypto(CryptoError::DuplicateOrReplayMessage));
+    }
+    match current {
+        None => Ok((seq, 1u64)),
+        Some((highest, mask)) if seq > highest => {
+            let shift = seq - highest;
+            let new_mask = if shift >= 64 {
+                1u64
+            } else {
+                (mask << shift) | 1u64
+            };
+            Ok((seq, new_mask))
+        }
+        Some((highest, mask)) => {
+            let diff = highest - seq;
+            if diff >= 64 {
+                return Err(DaemonError::Crypto(CryptoError::DuplicateOrReplayMessage));
+            }
+            let bit = 1u64 << diff;
+            if (mask & bit) != 0 {
+                return Err(DaemonError::Crypto(CryptoError::DuplicateOrReplayMessage));
+            }
+            Ok((highest, mask | bit))
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn newer_screen_and_call_controls_supersede_stale_frames() {
+    let mut state = CallReceiveState::default();
+    for (kind, seq) in [
+        (CALL_CTRL_JOIN, 1),
+        ("screen", 5),
+        ("audio", 3),
+        ("screen", 8),
+    ] {
+        state = state.after_frame(kind, seq).unwrap().unwrap();
+    }
+    assert!(state.after_frame("screen", 6).unwrap().is_none());
+    assert!(state.after_frame("audio", 7).unwrap().is_some());
+    assert!(state.after_frame("screen", 8).is_err());
+    state = state.after_frame(CALL_CTRL_LEAVE, 12).unwrap().unwrap();
+    assert!(state.after_frame("screen", 10).unwrap().is_none());
+    assert!(state.after_frame(CALL_CTRL_JOIN, 11).unwrap().is_none());
+    state = state.after_frame(CALL_CTRL_JOIN, 13).unwrap().unwrap();
+    assert!(state.after_frame("screen", 14).unwrap().is_some());
+}
+
+#[cfg(test)]
+#[test]
+fn camera_frames_authenticate_separately_from_screen_and_track_latest_picture() {
+    let key = SpaceEpochKey::from_bytes(1, [1; 32]);
+    let sender = AccountId([2; 32]);
+    let room = "dmpair:fixture";
+    let context = picture_frame_context(room, CALL_CAMERA);
+    let encrypted = encrypt_call_frame(&key, &context, &sender, 7, b"camera fixture").unwrap();
+    assert!(decrypt_call_frame(&key, room, &sender, 7, &encrypted).is_err());
+    assert_eq!(
+        decrypt_call_frame(&key, &context, &sender, 7, &encrypted).unwrap(),
+        b"camera fixture"
+    );
+    let state = CallReceiveState::default()
+        .after_frame(CALL_CAMERA, 7)
+        .unwrap()
+        .unwrap();
+    assert!(state.after_frame(CALL_CAMERA, 6).unwrap().is_none());
+    assert!(state.after_frame("screen", 6).unwrap().is_some());
+    assert!(!state.joined);
+}
+
+impl DaemonCore {
+    // -------------------------------------------------------------------------
+    // Serverless Spaces: Create, List, Channel, Invite, Join & Epoch Revocation
+    // -------------------------------------------------------------------------
+
+    /// Creates a new serverless Space (`epoch = 1`) owned by the local account.
+    #[allow(clippy::too_many_lines)]
+    pub(crate) async fn create_space(
+        &self,
+        req: CreateSpaceRequest,
+    ) -> Result<SpaceEnvelopeResponse> {
+        let name = sanitize_space_or_channel_name(&req.name, "space name")?;
+        let fresh_route = self.allocate_active_private_route().await?;
+        let relay_hints = self.active_relay_hints().await;
+
+        let (view, dht_publish_items) = {
+            let mut guard = self.unlocked.lock().await;
+            let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
+            rt.private_route = fresh_route;
+
+            let space_id = format!("space-{}", random_hex_8()?);
+            let now_ms = unix_ms();
+            let epoch = 1u64;
+            let epoch_key = SpaceEpochKey::generate(epoch)?;
+            let bundle = SpaceEpochBundle::seal(
+                &rt.identity,
+                &space_id,
+                &epoch_key,
+                std::slice::from_ref(&rt.descriptor),
+            )?;
+            let manifest =
+                create_space_manifest(rt.descriptor.ed25519_pk, SPACE_OWNER_SLOTS, Vec::new())?;
+            let dht_cap_token = manifest.owner_capability.encode_token()?;
+            let member_ids = vec![rt.account_id_str.clone()];
+            let revoked_ids: Vec<String> = Vec::new();
+
+            let space_rec = SpaceRecord {
+                space_id: space_id.clone(),
+                name: name.clone(),
+                owner_id: rt.account_id_str.clone(),
+                epoch,
+                epoch_key_bytes: epoch_key.as_bytes().to_vec(),
+                dht_cap: dht_cap_token.as_bytes().to_vec(),
+                member_ids_json: serde_json::to_string(&member_ids)?,
+                revoked_ids_json: serde_json::to_string(&revoked_ids)?,
+                created_at_ms: now_ms,
+            };
+            rt.vault.put_space(&space_rec)?;
+            Self::save_runtime_bundle(rt)?;
+
+            let sync_pkg = Self::build_space_sync_package(rt, &space_rec, &bundle, relay_hints)?;
+            let publish = Self::seal_owner_space_manifest_subkeys(
+                rt,
+                &manifest.owner_capability,
+                &sync_pkg,
+                &bundle,
+            )?;
+            let view = Self::build_space_view(&rt.vault, &space_rec)?;
+            (view, publish)
+        };
+
+        for (owner_pk, schema, entry) in dht_publish_items {
+            let _ = self.publish_dht_subkey(owner_pk, &schema, &entry).await;
+        }
+        self.emit_event("space_updated", json!({ "space": view }));
+        Ok(SpaceEnvelopeResponse { space: view })
+    }
+
+    /// Lists all Spaces stored in the unlocked `VaultDb`.
+    pub(crate) async fn list_spaces(&self) -> Result<SpacesListResponse> {
+        let _ = self.sync_spaces_from_dht().await;
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        let spaces = rt
+            .vault
+            .list_spaces()?
+            .iter()
+            .filter(|s| !s.epoch_key_bytes.is_empty())
+            .map(|s| Self::build_space_view(&rt.vault, s))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(SpacesListResponse { spaces })
+    }
+
+    /// Creates a new channel (`text`, `media`, or `voice`) inside `space_id`.
+    pub(crate) async fn create_channel(
+        &self,
+        space_id: &str,
+        req: CreateChannelRequest,
+    ) -> Result<ChannelEnvelopeResponse> {
+        let name = sanitize_space_or_channel_name(&req.name, "channel name")?;
+        let kind_str = req
+            .kind
+            .as_deref()
+            .map_or("text", str::trim)
+            .to_ascii_lowercase();
+        let kind = ChannelKind::from_str(if kind_str.is_empty() {
+            "text"
+        } else {
+            &kind_str
+        })?;
+
+        let relay_hints = self.active_relay_hints().await;
+        let (channel_view, space_view, maybe_owner_sync, push_targets, vault_arc) = {
+            let guard = self.unlocked.lock().await;
+            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            let space = rt
+                .vault
+                .get_space(space_id)?
+                .ok_or_else(|| DaemonError::NotFound(format!("space {space_id}")))?;
+            Self::ensure_active_space_member(&space, &rt.account_id_str)?;
+
+            let channel_rec = ChannelRecord {
+                channel_id: format!("chan-{}", random_hex_8()?),
+                space_id: space.space_id.clone(),
+                name,
+                kind,
+                created_at_ms: unix_ms(),
+            };
+            rt.vault.put_channel(&channel_rec)?;
+
+            let ch_view = channel_record_to_view(&channel_rec);
+            let sp_view = Self::build_space_view(&rt.vault, &space)?;
+
+            let (owner_sync, targets) = if space.owner_id == rt.account_id_str {
+                let bundle = Self::seal_current_space_bundle(rt, &space)?;
+                let pkg = Self::build_space_sync_package(rt, &space, &bundle, relay_hints)?;
+                let cap = decode_space_dht_cap(&space)?;
+                let dht_items = Self::seal_owner_space_manifest_subkeys(rt, &cap, &pkg, &bundle)?;
+                let pkg_bytes = encode_cbor_vec(&pkg)?;
+                let targets = Self::collect_member_routes(rt, &space, true)?;
+                (Some((dht_items, pkg_bytes)), targets)
+            } else {
+                (None, Vec::new())
+            };
+            (ch_view, sp_view, owner_sync, targets, Arc::clone(&rt.vault))
+        };
+
+        if let Some((dht_items, pkg_bytes)) = maybe_owner_sync {
+            for (owner_pk, schema, entry) in dht_items {
+                let _ = self.publish_dht_subkey(owner_pk, &schema, &entry).await;
+            }
+            for (peer_id, route) in push_targets {
+                let frame = AppMessage::SpaceInviteFrame {
+                    payload: pkg_bytes.clone(),
+                };
+                self.deliver_or_queue_route_push(
+                    &vault_arc,
+                    format!("space-ch:{space_id}:{peer_id}:{}", unix_ms()),
+                    Some(peer_id),
+                    &route,
+                    frame,
+                )
+                .await;
+            }
+        }
+
+        self.emit_event("space_updated", json!({ "space": space_view }));
+        Ok(ChannelEnvelopeResponse {
+            channel: channel_view,
+        })
+    }
+
+    /// Invites a known contact into `space_id`, wrapping the active `SpaceEpochKey` for them.
+    #[allow(clippy::too_many_lines)]
+    pub(crate) async fn invite_space_member(
+        &self,
+        space_id: &str,
+        req: InviteSpaceMemberRequest,
+    ) -> Result<InviteSpaceMemberResponse> {
+        let contact_id = req.contact_id.trim().to_string();
+        if contact_id.is_empty() {
+            return Err(DaemonError::InvalidInput(
+                "contact_id must not be empty".to_string(),
+            ));
+        }
+
+        let fresh_route = self.allocate_active_private_route().await?;
+        let relay_hints = self.active_relay_hints().await;
+
+        let (invite_code, epoch, space_view, dht_items, pkg_bytes, push_targets, vault_arc) = {
+            let mut guard = self.unlocked.lock().await;
+            let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
+            rt.private_route = fresh_route;
+
+            let mut space = rt
+                .vault
+                .get_space(space_id)?
+                .ok_or_else(|| DaemonError::NotFound(format!("space {space_id}")))?;
+            if space.owner_id != rt.account_id_str {
+                return Err(DaemonError::Forbidden(
+                    "only the Space owner may issue Space member invites".to_string(),
+                ));
+            }
+
+            let contact = rt
+                .vault
+                .get_contact(&contact_id)?
+                .ok_or_else(|| DaemonError::NotFound(format!("contact {contact_id}")))?;
+            let contact_desc = IdentityDescriptor::from_bytes(&contact.descriptor_cbor)?;
+
+            rt.known_endpoints.insert(
+                contact.contact_id.clone(),
+                KnownPeerEndpoint {
+                    account_id: contact.contact_id.clone(),
+                    alias: contact.alias.clone(),
+                    descriptor_bytes: contact_desc.to_bytes()?,
+                    route_bytes: contact.route_blob.clone(),
+                },
+            );
+
+            let mut members = space.member_ids()?;
+            if !members.contains(&contact_id) {
+                members.push(contact_id.clone());
+            }
+            let mut revoked = space.revoked_ids()?;
+            revoked.retain(|m| m != &contact_id);
+
+            space.member_ids_json = serde_json::to_string(&members)?;
+            space.revoked_ids_json = serde_json::to_string(&revoked)?;
+            rt.vault.put_space(&space)?;
+            Self::save_runtime_bundle(rt)?;
+
+            let bundle = Self::seal_current_space_bundle(rt, &space)?;
+            let sync_pkg = Self::build_space_sync_package(rt, &space, &bundle, relay_hints)?;
+            let invite_code = encode_wbg0_cbor_string(&sync_pkg)?;
+            let pkg_bytes = encode_cbor_vec(&sync_pkg)?;
+            let cap = decode_space_dht_cap(&space)?;
+            let dht_items = Self::seal_owner_space_manifest_subkeys(rt, &cap, &sync_pkg, &bundle)?;
+            let targets = Self::collect_member_routes(rt, &space, true)?;
+            let sp_view = Self::build_space_view(&rt.vault, &space)?;
+
+            (
+                invite_code,
+                space.epoch,
+                sp_view,
+                dht_items,
+                pkg_bytes,
+                targets,
+                Arc::clone(&rt.vault),
+            )
+        };
+
+        for (owner_pk, schema, entry) in dht_items {
+            let _ = self.publish_dht_subkey(owner_pk, &schema, &entry).await;
+        }
+        for (peer_id, route) in push_targets {
+            let frame = AppMessage::SpaceInviteFrame {
+                payload: pkg_bytes.clone(),
+            };
+            self.deliver_or_queue_route_push(
+                &vault_arc,
+                format!("space-inv:{space_id}:{peer_id}:{}", unix_ms()),
+                Some(peer_id),
+                &route,
+                frame,
+            )
+            .await;
+        }
+
+        self.emit_event("space_updated", json!({ "space": space_view }));
+        Ok(InviteSpaceMemberResponse {
+            space_invite_code: invite_code,
+            epoch,
+        })
+    }
+
+    /// Joins a Space from an out-of-band `space_invite_code` (`"WBG0:<b64url>"`).
+    pub(crate) async fn join_space(&self, req: JoinSpaceRequest) -> Result<SpaceEnvelopeResponse> {
+        let pkg: SpaceSyncPackage = decode_wbg0_cbor_string(req.space_invite_code.trim())?;
+        self.connect_relay_hints(&pkg.relay_hints).await;
+        let view = self.ingest_space_sync_package(pkg).await?;
+        let _ = self.sync_spaces_from_dht().await;
+        let refreshed = {
+            let guard = self.unlocked.lock().await;
+            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            let space = rt
+                .vault
+                .get_space(&view.space_id)?
+                .ok_or_else(|| DaemonError::NotFound(view.space_id.clone()))?;
+            Self::ensure_active_space_member(&space, &rt.account_id_str)?;
+            Self::build_space_view(&rt.vault, &space)?
+        };
+        Ok(SpaceEnvelopeResponse { space: refreshed })
+    }
+
+    /// Cryptographically revokes `member_id` from `space_id` by rotating to `epoch + 1`
+    /// and wrapping the new `SpaceEpochKey` strictly for the remaining active members.
+    #[allow(clippy::too_many_lines)]
+    pub(crate) async fn revoke_space_member(
+        &self,
+        space_id: &str,
+        req: RevokeSpaceMemberRequest,
+    ) -> Result<RevokeSpaceMemberResponse> {
+        let member_id = req.member_id.trim().to_string();
+        if member_id.is_empty() {
+            return Err(DaemonError::InvalidInput(
+                "member_id must not be empty".to_string(),
+            ));
+        }
+
+        let fresh_route = self.allocate_active_private_route().await?;
+        let relay_hints = self.active_relay_hints().await;
+
+        let (new_epoch, space_view, dht_items, pkg_bytes, push_targets, vault_arc) = {
+            let mut guard = self.unlocked.lock().await;
+            let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
+            rt.private_route = fresh_route;
+
+            let mut space = rt
+                .vault
+                .get_space(space_id)?
+                .ok_or_else(|| DaemonError::NotFound(format!("space {space_id}")))?;
+            if space.owner_id != rt.account_id_str {
+                return Err(DaemonError::Forbidden(
+                    "only the Space owner may revoke members".to_string(),
+                ));
+            }
+            if member_id == rt.account_id_str {
+                return Err(DaemonError::InvalidInput(
+                    "Space owner cannot revoke themselves".to_string(),
+                ));
+            }
+
+            let mut members = space.member_ids()?;
+            if !members.contains(&member_id) {
+                return Err(DaemonError::NotFound(format!(
+                    "member {member_id} in space {space_id}"
+                )));
+            }
+            members.retain(|m| m != &member_id);
+
+            let mut revoked = space.revoked_ids()?;
+            if !revoked.contains(&member_id) {
+                revoked.push(member_id.clone());
+            }
+
+            let remaining_descriptors = Self::collect_member_descriptors(rt, &members)?;
+            let (new_epoch_key, new_bundle) = SpaceEpochBundle::rotate_epoch(
+                &rt.identity,
+                space_id,
+                space.epoch,
+                &remaining_descriptors,
+            )?;
+            let next_epoch = new_epoch_key.epoch();
+
+            space.epoch = next_epoch;
+            space.epoch_key_bytes = new_epoch_key.as_bytes().to_vec();
+            space.member_ids_json = serde_json::to_string(&members)?;
+            space.revoked_ids_json = serde_json::to_string(&revoked)?;
+            rt.vault.put_space(&space)?;
+            rt.vault
+                .prune_sender_keys_before_epoch(space_id, next_epoch)?;
+
+            // Evict revoked member from any active voice/screen rooms tied to this Space.
+            let space_channels: Vec<String> = rt
+                .vault
+                .list_channels_for_space(space_id)?
+                .into_iter()
+                .map(|c| c.channel_id)
+                .collect();
+            for (room_id, roster) in &mut rt.active_calls {
+                if room_belongs_to_space(room_id, space_id, &space_channels) {
+                    roster.remove(&member_id);
+                }
+            }
+            rt.active_calls.retain(|_, roster| !roster.is_empty());
+
+            let sync_pkg = Self::build_space_sync_package(rt, &space, &new_bundle, relay_hints)?;
+            let cap = decode_space_dht_cap(&space)?;
+            let mut dht_items =
+                Self::seal_owner_space_manifest_subkeys(rt, &cap, &sync_pkg, &new_bundle)?;
+            // Reset DHT slot 2 channel sync log to empty for the new epoch so only fresh epoch frames sync.
+            if let Ok(empty_slot2) =
+                Self::seal_owner_channel_sync_log(rt, &cap, &SpaceChannelSyncLog::default())
+            {
+                dht_items.push(empty_slot2);
+            }
+
+            let pkg_bytes = encode_cbor_vec(&sync_pkg)?;
+            // Push ONLY to remaining active members — NEVER to the revoked member!
+            let targets = Self::collect_member_routes(rt, &space, true)?;
+            let sp_view = Self::build_space_view(&rt.vault, &space)?;
+
+            (
+                next_epoch,
+                sp_view,
+                dht_items,
+                pkg_bytes,
+                targets,
+                Arc::clone(&rt.vault),
+            )
+        };
+
+        for (owner_pk, schema, entry) in dht_items {
+            let _ = self.publish_dht_subkey(owner_pk, &schema, &entry).await;
+        }
+        for (peer_id, route) in push_targets {
+            let frame = AppMessage::SpaceInviteFrame {
+                payload: pkg_bytes.clone(),
+            };
+            self.deliver_or_queue_route_push(
+                &vault_arc,
+                format!("space-rev:{space_id}:{new_epoch}:{peer_id}"),
+                Some(peer_id),
+                &route,
+                frame,
+            )
+            .await;
+        }
+
+        self.emit_event("space_updated", json!({ "space": space_view }));
+        Ok(RevokeSpaceMemberResponse {
+            space_id: space_id.to_string(),
+            new_epoch,
+        })
+    }
+
+    pub(crate) async fn handle_space_invite_frame(&self, payload: &[u8]) -> Result<()> {
+        let pkg: SpaceSyncPackage = decode_cbor_slice(payload)?;
+        let _ = self.ingest_space_sync_package(pkg).await?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn ingest_space_sync_package(&self, pkg: SpaceSyncPackage) -> Result<SpaceView> {
+        let bundle = SpaceEpochBundle::from_bytes(&pkg.epoch_bundle_bytes)?;
+        if bundle.space_id != pkg.space_id {
+            return Err(DaemonError::InvalidInput(
+                "SpaceEpochBundle space_id mismatch".to_string(),
+            ));
+        }
+        let issuer_id = bundle.issuer.account_id().to_wbg0_string();
+        if issuer_id != pkg.owner_id {
+            return Err(DaemonError::Forbidden(
+                "SpaceEpochBundle issuer does not match Space owner".to_string(),
+            ));
+        }
+
+        let member_cap = RecordCapability::decode_token(&pkg.dht_member_cap_token)?;
+        if member_cap.owner_pk != bundle.issuer.ed25519_pk {
+            return Err(DaemonError::Forbidden(
+                "Space DHT capability owner_pk mismatch".to_string(),
+            ));
+        }
+
+        {
+            let mut guard = self.unlocked.lock().await;
+            let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
+
+            let existing = rt.vault.get_space(&pkg.space_id)?;
+            if let Some(existing) = existing.as_ref() {
+                if existing.owner_id != pkg.owner_id {
+                    return Err(DaemonError::Forbidden(
+                        "cannot change immutable Space owner_id".to_string(),
+                    ));
+                }
+                if bundle.epoch < existing.epoch {
+                    Self::ensure_active_space_member(existing, &rt.account_id_str)?;
+                    return Self::build_space_view(&rt.vault, existing);
+                }
+            }
+
+            // Opening verifies the owner's signature before reporting that we
+            // are absent from the signed membership.
+            let epoch_key = match bundle.open(&rt.identity) {
+                Ok(key) => key,
+                Err(CryptoError::MemberNotAuthorized)
+                    if existing
+                        .as_ref()
+                        .is_some_and(|space| bundle.epoch > space.epoch) =>
+                {
+                    let channel_ids: Vec<_> = rt
+                        .vault
+                        .list_channels_for_space(&pkg.space_id)?
+                        .into_iter()
+                        .map(|channel| channel.channel_id)
+                        .collect();
+                    rt.vault
+                        .record_space_revocation(&pkg.space_id, bundle.epoch)?;
+                    rt.active_calls.retain(|room, _| {
+                        !room_belongs_to_space(room, &pkg.space_id, &channel_ids)
+                    });
+                    rt.joined_calls
+                        .retain(|room| !room_belongs_to_space(room, &pkg.space_id, &channel_ids));
+                    rt.last_synced_history_cid
+                        .retain(|(space_id, _), _| space_id != &pkg.space_id);
+                    self.emit_event(
+                        "space_removed",
+                        json!({
+                            "space_id": pkg.space_id,
+                            "channel_ids": channel_ids,
+                        }),
+                    );
+                    return Err(DaemonError::Crypto(CryptoError::MemberNotAuthorized));
+                }
+                Err(err) => return Err(DaemonError::Crypto(err)),
+            };
+
+            let mut dirty_endpoints = false;
+            for ep in &pkg.members {
+                if ep.account_id == rt.account_id_str {
+                    continue;
+                }
+                if let Ok(desc) = IdentityDescriptor::from_bytes(&ep.descriptor_bytes)
+                    && desc.account_id().to_wbg0_string() == ep.account_id
+                    && PrivateRoute::from_bytes(&ep.route_bytes).is_ok()
+                {
+                    rt.known_endpoints.insert(ep.account_id.clone(), ep.clone());
+                    dirty_endpoints = true;
+                }
+            }
+            if dirty_endpoints {
+                let _ = Self::save_runtime_bundle(rt);
+            }
+
+            let active_member_ids: Vec<String> = bundle
+                .entries
+                .iter()
+                .map(|e| e.recipient_id.to_wbg0_string())
+                .collect();
+
+            let prev_epoch = existing.as_ref().map_or(0, |prev| prev.epoch);
+
+            let dht_cap_bytes = if rt.account_id_str == pkg.owner_id {
+                existing.as_ref().map_or_else(
+                    || pkg.dht_member_cap_token.as_bytes().to_vec(),
+                    |s| s.dht_cap.clone(),
+                )
+            } else {
+                pkg.dht_member_cap_token.as_bytes().to_vec()
+            };
+
+            let space_rec = SpaceRecord {
+                space_id: pkg.space_id.clone(),
+                name: pkg.name.clone(),
+                owner_id: pkg.owner_id.clone(),
+                epoch: epoch_key.epoch(),
+                epoch_key_bytes: epoch_key.as_bytes().to_vec(),
+                dht_cap: dht_cap_bytes,
+                member_ids_json: serde_json::to_string(&active_member_ids)?,
+                revoked_ids_json: serde_json::to_string(&pkg.revoked_ids)?,
+                created_at_ms: pkg.created_at_ms,
+            };
+            rt.vault.put_space(&space_rec)?;
+
+            if epoch_key.epoch() > prev_epoch {
+                rt.vault
+                    .prune_sender_keys_before_epoch(&pkg.space_id, epoch_key.epoch())?;
+            }
+
+            for ch in &pkg.channels {
+                if ch.space_id != pkg.space_id {
+                    continue;
+                }
+                if let Ok(kind) = ChannelKind::from_str(&ch.kind) {
+                    let _ = rt.vault.put_channel(&ChannelRecord {
+                        channel_id: ch.channel_id.clone(),
+                        space_id: pkg.space_id.clone(),
+                        name: ch.name.clone(),
+                        kind,
+                        created_at_ms: pkg.created_at_ms,
+                    });
+                }
+            }
+
+            let view = Self::build_space_view(&rt.vault, &space_rec)?;
+            self.emit_event("space_updated", json!({ "space": view }));
+            Ok(view)
+        }
+    }
+
+    /// Polls known Space DHT manifest records (`slot 0` metadata/epoch & `slot 2` channel frames).
+    pub(crate) async fn sync_spaces_from_dht(&self) -> Result<()> {
+        let space_caps = self.list_local_space_dht_caps().await?;
+
+        for (space_id, cap) in space_caps {
+            if let Some(slot0) = self
+                .fetch_dht_subkey_from_peers(cap.record_id, SPACE_METADATA_SUBKEY)
+                .await
+                && let Ok(plain) = cap.open_subkey(&slot0)
+                && let Ok(pkg) = decode_cbor_slice::<SpaceSyncPackage>(&plain)
+                && pkg.space_id == space_id
+                && matches!(
+                    self.ingest_space_sync_package(pkg).await,
+                    Err(DaemonError::Crypto(CryptoError::MemberNotAuthorized))
+                )
+            {
+                continue;
+            }
+
+            if let Some(slot2) = self
+                .fetch_dht_subkey_from_peers(cap.record_id, SPACE_CHANNEL_SYNC_SUBKEY)
+                .await
+                && let Ok(plain) = cap.open_subkey(&slot2)
+                && let Ok(sync_log) = decode_cbor_slice::<SpaceChannelSyncLog>(&plain)
+            {
+                for (channel_id, epoch, msg_id, frame_payload) in sync_log.frames {
+                    let _ = self
+                        .ingest_channel_sender_key_frame_inner(
+                            &space_id,
+                            &channel_id,
+                            epoch,
+                            &msg_id,
+                            &frame_payload,
+                        )
+                        .await;
+                }
+            }
+
+            let _ = self.sync_space_history_for_space(&space_id).await;
+        }
+        Ok(())
+    }
+
+    async fn sync_space_metadata_only(&self) -> Result<()> {
+        let space_caps = self.list_local_space_dht_caps().await?;
+        for (space_id, cap) in space_caps {
+            if let Some(slot0) = self
+                .fetch_dht_subkey_from_peers(cap.record_id, SPACE_METADATA_SUBKEY)
+                .await
+                && let Ok(plain) = cap.open_subkey(&slot0)
+                && let Ok(pkg) = decode_cbor_slice::<SpaceSyncPackage>(&plain)
+                && pkg.space_id == space_id
+            {
+                let _ = self.ingest_space_sync_package(pkg).await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn list_local_space_dht_caps(&self) -> Result<Vec<(String, RecordCapability)>> {
+        let guard = self.unlocked.lock().await;
+        let Some(rt) = guard.as_ref() else {
+            return Ok(Vec::new());
+        };
+        Ok(rt
+            .vault
+            .list_spaces()?
+            .into_iter()
+            .filter_map(|s| {
+                let cap = decode_space_dht_cap(&s).ok()?;
+                Some((s.space_id.clone(), cap))
+            })
+            .collect())
+    }
+
+    // -------------------------------------------------------------------------
+    // Channels (`SenderKey` Encryption, Threads & Offline DHT Catch-Up)
+    // -------------------------------------------------------------------------
+
+    /// Lists decrypted messages in `channel_id`.
+    pub(crate) async fn list_channel_messages(
+        &self,
+        channel_id: &str,
+    ) -> Result<MessagesListResponse> {
+        let _ = self.sync_spaces_from_dht().await;
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        Self::active_channel_space(rt, channel_id)?;
+        let msgs = rt.vault.list_channel_messages(channel_id)?;
+        let mut views = Vec::with_capacity(msgs.len());
+        for rec in &msgs {
+            views.push(Self::build_message_view(&rt.vault, rec)?);
+        }
+        Ok(MessagesListResponse { messages: views })
+    }
+
+    pub(crate) fn active_channel_space(
+        rt: &UnlockedRuntime,
+        channel_id: &str,
+    ) -> Result<SpaceRecord> {
+        let channel = rt
+            .vault
+            .get_channel(channel_id)?
+            .ok_or_else(|| DaemonError::NotFound(format!("channel {channel_id}")))?;
+        Self::active_space(rt, &channel.space_id)
+    }
+
+    pub(crate) fn active_space(rt: &UnlockedRuntime, space_id: &str) -> Result<SpaceRecord> {
+        let space = rt
+            .vault
+            .get_space(space_id)?
+            .ok_or_else(|| DaemonError::NotFound(format!("Space {space_id}")))?;
+        Self::ensure_active_space_member(&space, &rt.account_id_str)?;
+        Ok(space)
+    }
+
+    /// Encrypts and broadcasts a channel message (or thread reply) using `SenderKeyState`.
+    #[allow(clippy::too_many_lines)]
+    pub(crate) async fn send_channel_message(
+        &self,
+        channel_id: &str,
+        req: SendChannelMessageRequest,
+    ) -> Result<MessageEnvelopeResponse> {
+        if req.body.trim().is_empty() && req.attachments.is_empty() && req.embed.is_none() {
+            return Err(DaemonError::InvalidInput(
+                "channel message must contain body, attachments, or embed".to_string(),
+            ));
+        }
+
+        let (view, space_id, epoch, msg_id, frame_bytes, push_targets, owner_slot2, vault_arc) = {
+            let guard = self.unlocked.lock().await;
+            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+
+            let channel = rt
+                .vault
+                .get_channel(channel_id)?
+                .ok_or_else(|| DaemonError::NotFound(format!("channel {channel_id}")))?;
+            let space = rt
+                .vault
+                .get_space(&channel.space_id)?
+                .ok_or_else(|| DaemonError::NotFound(format!("space {}", channel.space_id)))?;
+            Self::ensure_active_space_member(&space, &rt.account_id_str)?;
+
+            let epoch_key = reconstruct_space_epoch_key(&space)?;
+            let mut sender_state = if let Some(existing) = rt.vault.get_sender_key(
+                &space.space_id,
+                channel_id,
+                space.epoch,
+                &rt.account_id_str,
+            )? {
+                SenderKeyState::from_bytes(&existing.state_bytes)?
+            } else {
+                SenderKeyState::generate(&space.space_id, channel_id, space.epoch, rt.account_id)?
+            };
+
+            let now_ms = unix_ms();
+            let seq = rt.vault.next_local_seq()?;
+            let msg_id = format!("chmsg-{seq}-{}", random_hex_8()?);
+
+            let dist = sender_state.export_distribution();
+            let sealed_distribution = dist.seal_with_epoch_key(&epoch_key)?;
+
+            let wire_payload = ChannelWirePayload {
+                message_id: msg_id.clone(),
+                space_id: space.space_id.clone(),
+                channel_id: channel_id.to_string(),
+                thread_root_id: req.thread_root_id.clone(),
+                reply_to_id: req.reply_to_id.clone(),
+                sender_id: rt.account_id_str.clone(),
+                sender_alias: rt.alias.clone(),
+                body: req.body.clone(),
+                attachments: req.attachments.clone(),
+                embed: req.embed.clone(),
+                created_at_ms: now_ms,
+                sender_descriptor_bytes: rt.descriptor.to_bytes()?,
+                sender_route_bytes: rt.private_route.to_bytes()?,
+                edit_target_id: None,
+                edited_at_ms: None,
+                edit_sig: None,
+                typing_only: false,
+            };
+            let plain_bytes = Zeroizing::new(encode_cbor_vec(&wire_payload)?);
+            let ct = sender_state.encrypt(&plain_bytes)?;
+
+            rt.vault.put_sender_key(&SenderKeyRecord {
+                space_id: space.space_id.clone(),
+                channel_id: channel_id.to_string(),
+                epoch: space.epoch,
+                author_id: rt.account_id_str.clone(),
+                state_bytes: sender_state.to_bytes()?,
+                updated_at_ms: now_ms,
+            })?;
+
+            let bundle = ChannelFrameBundle {
+                sealed_distribution,
+                ciphertext_bytes: ct.to_bytes()?,
+            };
+            let frame_bytes = encode_cbor_vec(&bundle)?;
+
+            let attachments_json = serde_json::to_string(&req.attachments)?;
+            let embed_json = match &req.embed {
+                Some(e) => serde_json::to_string(e)?,
+                None => String::new(),
+            };
+            let rec = MessageRecord {
+                message_id: msg_id.clone(),
+                scope_kind: MessageScopeKind::Channel,
+                scope_id: channel_id.to_string(),
+                thread_root_id: req.thread_root_id,
+                reply_to_id: req.reply_to_id,
+                sender_id: rt.account_id_str.clone(),
+                sender_alias: rt.alias.clone(),
+                body: req.body,
+                attachments_json,
+                embed_json,
+                receipt_state: ReceiptState::QueuedLocal,
+                deleted: false,
+                created_at_ms: now_ms,
+                edited_at_ms: None,
+            };
+            rt.vault.put_message(&rec)?;
+            let view = Self::build_message_view(&rt.vault, &rec)?;
+            let targets = Self::collect_member_routes(rt, &space, true)?;
+
+            let owner_slot2 = if space.owner_id == rt.account_id_str {
+                self.append_and_seal_owner_channel_sync_log(
+                    rt,
+                    &space,
+                    channel_id,
+                    space.epoch,
+                    &msg_id,
+                    &frame_bytes,
+                )
+                .ok()
+            } else {
+                None
+            };
+
+            (
+                view,
+                space.space_id.clone(),
+                space.epoch,
+                msg_id,
+                frame_bytes,
+                targets,
+                owner_slot2,
+                Arc::clone(&rt.vault),
+            )
+        };
+
+        let mut any_carrier_sent = false;
+        if let Some((owner_pk, schema, slot2_entry)) = owner_slot2
+            && self
+                .publish_dht_subkey(owner_pk, &schema, &slot2_entry)
+                .await
+                .unwrap_or(0)
+                > 0
+        {
+            any_carrier_sent = true;
+        }
+
+        for (peer_id, route) in push_targets {
+            let app_msg = AppMessage::ChannelSenderKeyFrame {
+                space_id: space_id.clone(),
+                channel_id: channel_id.to_string(),
+                epoch,
+                msg_id: msg_id.clone(),
+                payload: frame_bytes.clone(),
+            };
+            if self
+                .send_route_message(&route, app_msg.clone())
+                .await
+                .is_ok()
+            {
+                any_carrier_sent = true;
+            } else {
+                self.deliver_or_queue_route_push(
+                    &vault_arc,
+                    format!("ch:{msg_id}:{peer_id}"),
+                    Some(peer_id),
+                    &route,
+                    app_msg,
+                )
+                .await;
+            }
+        }
+
+        if self
+            .publish_space_history_snapshot(&space_id)
+            .await
+            .unwrap_or(0)
+            > 0
+        {
+            any_carrier_sent = true;
+        }
+
+        let final_view = if any_carrier_sent {
+            let _ = vault_arc.record_carrier_acceptance(&msg_id);
+            if let Ok(Some(updated)) = vault_arc.get_message(&msg_id) {
+                Self::build_message_view(&vault_arc, &updated).unwrap_or(view)
+            } else {
+                view
+            }
+        } else {
+            view
+        };
+
+        self.emit_event(
+            "channel_message",
+            json!({
+                "channel_id": channel_id,
+                "message": final_view,
+            }),
+        );
+        Ok(MessageEnvelopeResponse {
+            message: final_view,
+        })
+    }
+
+    pub(crate) async fn handle_channel_sender_key_frame(
+        &self,
+        space_id: &str,
+        channel_id: &str,
+        epoch: u64,
+        msg_id: &str,
+        payload: &[u8],
+    ) -> Result<()> {
+        // Check if our local Space epoch lags behind a fresh rotation on DHT.
+        let need_dht_sync = {
+            let guard = self.unlocked.lock().await;
+            let Some(rt) = guard.as_ref() else {
+                return Ok(());
+            };
+            match rt.vault.get_space(space_id)? {
+                Some(sp) => epoch > sp.epoch,
+                None => true,
+            }
+        };
+        if need_dht_sync {
+            let _ = self.sync_space_metadata_only().await;
+        }
+        self.ingest_channel_sender_key_frame_inner(space_id, channel_id, epoch, msg_id, payload)
+            .await
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn ingest_channel_sender_key_frame_inner(
+        &self,
+        space_id: &str,
+        channel_id: &str,
+        epoch: u64,
+        msg_id: &str,
+        payload: &[u8],
+    ) -> Result<()> {
+        enum InboundChannelAction {
+            NoOp,
+            Message(Box<crate::types::MessageView>),
+            Edited {
+                message_id: String,
+                body: String,
+                edited_at_ms: u64,
+                scope_id: String,
+            },
+            Typing {
+                sender_id: String,
+                sender_alias: String,
+            },
+        }
+
+        let bundle: ChannelFrameBundle = decode_cbor_slice(payload)?;
+        let ct = ChannelCiphertext::from_bytes(&bundle.ciphertext_bytes)?;
+        if ct.space_id != space_id || ct.channel_id != channel_id || ct.epoch != epoch {
+            return Err(DaemonError::InvalidInput(
+                "ChannelCiphertext context mismatch".to_string(),
+            ));
+        }
+        let author_id_str = ct.author_id.to_wbg0_string();
+
+        let (action, maybe_owner_slot2) = {
+            let mut guard = self.unlocked.lock().await;
+            let Some(rt) = guard.as_mut() else {
+                return Ok(());
+            };
+            if author_id_str == rt.account_id_str {
+                return Ok(());
+            }
+
+            // Ignore already-ingested message IDs without touching ratchet/sender chains.
+            if rt.vault.get_message(msg_id)?.is_some() {
+                return Ok(());
+            }
+
+            let Some(space) = rt.vault.get_space(space_id)? else {
+                return Ok(());
+            };
+            // Enforce strict active epoch & active non-revoked membership!
+            if space.epoch != epoch {
+                return Err(DaemonError::Forbidden(
+                    "channel message epoch does not match active Space epoch".to_string(),
+                ));
+            }
+            Self::ensure_active_space_member(&space, &rt.account_id_str)?;
+            Self::ensure_active_space_member(&space, &author_id_str)?;
+
+            let epoch_key = reconstruct_space_epoch_key(&space)?;
+            let dist = SenderKeyDistribution::open_with_epoch_key(
+                &bundle.sealed_distribution,
+                &epoch_key,
+            )?;
+            if dist.space_id() != space_id
+                || dist.channel_id() != channel_id
+                || dist.epoch() != epoch
+                || dist.author_id() != ct.author_id
+            {
+                return Err(DaemonError::InvalidInput(
+                    "SenderKeyDistribution metadata mismatch".to_string(),
+                ));
+            }
+
+            let existing_rec =
+                rt.vault
+                    .get_sender_key(space_id, channel_id, epoch, &author_id_str)?;
+            let (mut recipient_state, plain_bytes) = if let Some(rec) = existing_rec {
+                let mut st = SenderKeyRecipientState::from_bytes(&rec.state_bytes)?;
+                match st.decrypt(&ct) {
+                    Ok(plain) => (st, Zeroizing::new(plain)),
+                    Err(CryptoError::SignatureVerificationFailed) => {
+                        // Author rotated SenderKeyState within the epoch (e.g. after backup restore).
+                        let mut fresh = SenderKeyRecipientState::from_distribution(&dist)?;
+                        let plain = fresh.decrypt(&ct)?;
+                        (fresh, Zeroizing::new(plain))
+                    }
+                    Err(err) => return Err(DaemonError::Crypto(err)),
+                }
+            } else {
+                let mut fresh = SenderKeyRecipientState::from_distribution(&dist)?;
+                let plain = fresh.decrypt(&ct)?;
+                (fresh, Zeroizing::new(plain))
+            };
+
+            let wire: ChannelWirePayload = decode_cbor_slice(&plain_bytes)?;
+            if wire.message_id != msg_id
+                || wire.space_id != space_id
+                || wire.channel_id != channel_id
+                || wire.sender_id != author_id_str
+            {
+                return Err(DaemonError::InvalidInput(
+                    "ChannelWirePayload inner metadata mismatch".to_string(),
+                ));
+            }
+
+            // Persist updated `SenderKeyRecipientState` only after full inner validation.
+            let now_ms = unix_ms();
+            rt.vault.put_sender_key(&SenderKeyRecord {
+                space_id: space_id.to_string(),
+                channel_id: channel_id.to_string(),
+                epoch,
+                author_id: author_id_str.clone(),
+                state_bytes: recipient_state.to_bytes()?,
+                updated_at_ms: now_ms,
+            })?;
+            recipient_state.zeroize();
+
+            if let Ok(desc) = IdentityDescriptor::from_bytes(&wire.sender_descriptor_bytes)
+                && desc.account_id().to_wbg0_string() == author_id_str
+                && PrivateRoute::from_bytes(&wire.sender_route_bytes).is_ok()
+            {
+                rt.known_endpoints.insert(
+                    author_id_str.clone(),
+                    KnownPeerEndpoint {
+                        account_id: author_id_str.clone(),
+                        alias: wire.sender_alias.clone(),
+                        descriptor_bytes: wire.sender_descriptor_bytes.clone(),
+                        route_bytes: wire.sender_route_bytes.clone(),
+                    },
+                );
+                let _ = Self::save_runtime_bundle(rt);
+            }
+
+            if wire.typing_only {
+                (
+                    InboundChannelAction::Typing {
+                        sender_id: author_id_str,
+                        sender_alias: wire.sender_alias,
+                    },
+                    None,
+                )
+            } else if let Some(ref target_id) = wire.edit_target_id {
+                let edited_at_ms = wire.edited_at_ms.ok_or_else(|| {
+                    DaemonError::InvalidInput(
+                        "missing edited_at_ms in channel edit frame".to_string(),
+                    )
+                })?;
+                let sig_bytes = wire.edit_sig.as_ref().ok_or_else(|| {
+                    DaemonError::InvalidInput("missing edit_sig in channel edit frame".to_string())
+                })?;
+                let sig_arr: [u8; 64] = sig_bytes.as_slice().try_into().map_err(|_| {
+                    DaemonError::InvalidInput("invalid channel edit signature length".to_string())
+                })?;
+                let author_desc = IdentityDescriptor::from_bytes(&wire.sender_descriptor_bytes)?;
+                if author_desc.account_id() != ct.author_id {
+                    return Err(DaemonError::Forbidden(
+                        "channel edit author descriptor mismatch".to_string(),
+                    ));
+                }
+                let transcript = edit_signing_transcript(
+                    "channel",
+                    channel_id,
+                    target_id,
+                    &ct.author_id.to_bytes(),
+                    &wire.body,
+                    edited_at_ms,
+                );
+                author_desc.verify_message(&transcript, &sig_arr)?;
+
+                let updated =
+                    rt.vault
+                        .edit_message(target_id, &author_id_str, &wire.body, edited_at_ms)?;
+                let owner_slot2 = if space.owner_id == rt.account_id_str {
+                    self.append_and_seal_owner_channel_sync_log(
+                        rt,
+                        space_ref(&space),
+                        channel_id,
+                        epoch,
+                        msg_id,
+                        payload,
+                    )
+                    .ok()
+                } else {
+                    None
+                };
+                if updated {
+                    (
+                        InboundChannelAction::Edited {
+                            message_id: target_id.clone(),
+                            body: wire.body,
+                            edited_at_ms,
+                            scope_id: channel_id.to_string(),
+                        },
+                        owner_slot2,
+                    )
+                } else {
+                    (InboundChannelAction::NoOp, owner_slot2)
+                }
+            } else {
+                let attachments_json = serde_json::to_string(&wire.attachments)?;
+                let embed_json = match &wire.embed {
+                    Some(e) => serde_json::to_string(e)?,
+                    None => String::new(),
+                };
+                let msg_rec = MessageRecord {
+                    message_id: wire.message_id.clone(),
+                    scope_kind: MessageScopeKind::Channel,
+                    scope_id: channel_id.to_string(),
+                    thread_root_id: wire.thread_root_id,
+                    reply_to_id: wire.reply_to_id,
+                    sender_id: author_id_str,
+                    sender_alias: wire.sender_alias,
+                    body: wire.body,
+                    attachments_json,
+                    embed_json,
+                    receipt_state: ReceiptState::DeliveredToRecipient,
+                    deleted: false,
+                    created_at_ms: wire.created_at_ms,
+                    edited_at_ms: None,
+                };
+                rt.vault.put_message(&msg_rec)?;
+                let stored = rt
+                    .vault
+                    .get_message(msg_id)?
+                    .ok_or_else(|| DaemonError::NotFound(msg_id.to_string()))?;
+                let view = Self::build_message_view(&rt.vault, &stored)?;
+
+                let owner_slot2 = if space.owner_id == rt.account_id_str {
+                    self.append_and_seal_owner_channel_sync_log(
+                        rt,
+                        space_ref(&space),
+                        channel_id,
+                        epoch,
+                        msg_id,
+                        payload,
+                    )
+                    .ok()
+                } else {
+                    None
+                };
+                (InboundChannelAction::Message(Box::new(view)), owner_slot2)
+            }
+        };
+
+        if let Some((owner_pk, schema, entry)) = maybe_owner_slot2 {
+            let _ = self.publish_dht_subkey(owner_pk, &schema, &entry).await;
+        }
+        match action {
+            InboundChannelAction::NoOp => {}
+            InboundChannelAction::Message(view) => {
+                self.emit_event(
+                    "channel_message",
+                    json!({
+                        "channel_id": channel_id,
+                        "message": view,
+                    }),
+                );
+            }
+            InboundChannelAction::Edited {
+                message_id,
+                body,
+                edited_at_ms,
+                scope_id,
+            } => {
+                self.emit_event(
+                    "message_edited",
+                    json!({
+                        "message_id": message_id,
+                        "body": body,
+                        "edited_at_ms": edited_at_ms,
+                        "scope_id": scope_id,
+                    }),
+                );
+            }
+            InboundChannelAction::Typing {
+                sender_id,
+                sender_alias,
+            } => {
+                self.emit_event(
+                    "typing",
+                    json!({
+                        "scope_kind": "channel",
+                        "scope_id": channel_id,
+                        "sender_id": sender_id,
+                        "sender_alias": sender_alias,
+                    }),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    // -------------------------------------------------------------------------
+    // Ed25519-Signed Reactions & Anti-Resurrection Delete Tombstones
+    // -------------------------------------------------------------------------
+
+    /// Adds or removes an `Ed25519`-signed emoji reaction on `message_id`.
+    pub(crate) async fn react_message(
+        &self,
+        message_id: &str,
+        req: ReactMessageRequest,
+    ) -> Result<ReactMessageResponse> {
+        let emoji = req.emoji.trim().to_string();
+        if emoji.is_empty() || emoji.chars().count() > 32 {
+            return Err(DaemonError::InvalidInput(
+                "emoji must be 1..=32 characters".to_string(),
+            ));
+        }
+
+        let (reactions, frame, targets, maybe_space_id, vault_arc) = {
+            let guard = self.unlocked.lock().await;
+            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            let msg = rt
+                .vault
+                .get_message(message_id)?
+                .ok_or_else(|| DaemonError::NotFound(format!("message {message_id}")))?;
+
+            let maybe_space_id = if msg.scope_kind == MessageScopeKind::Channel {
+                rt.vault.get_channel(&msg.scope_id)?.map(|ch| ch.space_id)
+            } else {
+                None
+            };
+
+            let targets = Self::resolve_message_scope_routes(rt, &msg)?;
+            let summaries =
+                rt.vault
+                    .set_reaction(message_id, &rt.account_id_str, &emoji, req.remove)?;
+            let mut map = BTreeMap::new();
+            for s in summaries {
+                map.insert(s.emoji, s.sender_ids);
+            }
+
+            let scope_kind = msg.scope_kind.as_str().to_string();
+            let scope_id = msg.scope_id.clone();
+            let sender_bytes = rt.account_id.to_bytes();
+            let transcript = reaction_signing_transcript(
+                &scope_kind,
+                &scope_id,
+                message_id,
+                &sender_bytes,
+                &emoji,
+                req.remove,
+            );
+            let sig = rt.identity.sign(&transcript).to_vec();
+
+            let frame = AppMessage::ReactionFrame {
+                scope_kind,
+                scope_id,
+                msg_id: message_id.to_string(),
+                sender_id: sender_bytes,
+                emoji,
+                remove: req.remove,
+                sig,
+            };
+            (map, frame, targets, maybe_space_id, Arc::clone(&rt.vault))
+        };
+
+        for (peer_id, route) in targets {
+            self.deliver_or_queue_route_push(
+                &vault_arc,
+                format!("react:{message_id}:{peer_id}:{}", unix_ms()),
+                Some(peer_id),
+                &route,
+                frame.clone(),
+            )
+            .await;
+        }
+
+        if let Some(ref space_id) = maybe_space_id {
+            let _ = self.publish_space_history_snapshot(space_id).await;
+        }
+
+        self.emit_event(
+            "reaction_update",
+            json!({
+                "message_id": message_id,
+                "reactions": reactions,
+            }),
+        );
+        Ok(ReactMessageResponse {
+            message_id: message_id.to_string(),
+            reactions,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn handle_reaction_frame(
+        &self,
+        scope_kind: &str,
+        scope_id: &str,
+        msg_id: &str,
+        sender_id: [u8; 32],
+        emoji: &str,
+        remove: bool,
+        sig: &[u8],
+    ) -> Result<()> {
+        let sig_arr: [u8; 64] = sig
+            .try_into()
+            .map_err(|_| DaemonError::InvalidInput("invalid reaction signature length".into()))?;
+        let sender_id_str = AccountId(sender_id).to_wbg0_string();
+        let transcript =
+            reaction_signing_transcript(scope_kind, scope_id, msg_id, &sender_id, emoji, remove);
+
+        let reactions = {
+            let guard = self.unlocked.lock().await;
+            let Some(rt) = guard.as_ref() else {
+                return Ok(());
+            };
+            let Some(sender_desc) = Self::lookup_known_descriptor(rt, &sender_id_str) else {
+                return Ok(());
+            };
+            sender_desc.verify_message(&transcript, &sig_arr)?;
+
+            match scope_kind {
+                "dm" => {
+                    if rt.vault.get_contact(&sender_id_str)?.is_none() {
+                        return Err(DaemonError::Forbidden("unknown DM reactor".to_string()));
+                    }
+                    if scope_id != rt.account_id_str && scope_id != sender_id_str {
+                        return Err(DaemonError::Forbidden("DM reaction scope mismatch".into()));
+                    }
+                }
+                "channel" => {
+                    let Some(ch) = rt.vault.get_channel(scope_id)? else {
+                        return Ok(());
+                    };
+                    let Some(sp) = rt.vault.get_space(&ch.space_id)? else {
+                        return Ok(());
+                    };
+                    Self::ensure_active_space_member(&sp, &sender_id_str)?;
+                }
+                _ => return Ok(()),
+            }
+
+            let summaries = rt
+                .vault
+                .set_reaction(msg_id, &sender_id_str, emoji, remove)?;
+            let mut map = BTreeMap::new();
+            for s in summaries {
+                map.insert(s.emoji, s.sender_ids);
+            }
+            map
+        };
+
+        self.emit_event(
+            "reaction_update",
+            json!({
+                "message_id": msg_id,
+                "reactions": reactions,
+            }),
+        );
+        Ok(())
+    }
+
+    /// Issues an `Ed25519`-signed deletion tombstone (permitted for message author or Space owner).
+    pub(crate) async fn delete_message(&self, message_id: &str) -> Result<DeleteMessageResponse> {
+        let (frame, targets, maybe_space_id, vault_arc) = {
+            let guard = self.unlocked.lock().await;
+            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            let msg = rt
+                .vault
+                .get_message(message_id)?
+                .ok_or_else(|| DaemonError::NotFound(format!("message {message_id}")))?;
+
+            let mut maybe_space_id = None;
+            let is_author = msg.sender_id == rt.account_id_str;
+            let is_space_owner = if msg.scope_kind == MessageScopeKind::Channel {
+                if let Some(ch) = rt.vault.get_channel(&msg.scope_id)?
+                    && let Some(sp) = rt.vault.get_space(&ch.space_id)?
+                {
+                    maybe_space_id = Some(sp.space_id.clone());
+                    sp.owner_id == rt.account_id_str
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+
+            if !is_author && !is_space_owner {
+                return Err(DaemonError::Forbidden(
+                    "only the message author or Space owner may delete this message".to_string(),
+                ));
+            }
+
+            let targets = Self::resolve_message_scope_routes(rt, &msg)?;
+            rt.vault
+                .apply_tombstone(message_id, &rt.account_id_str, unix_ms())?;
+
+            let scope_kind = msg.scope_kind.as_str().to_string();
+            let scope_id = msg.scope_id.clone();
+            let sender_bytes = rt.account_id.to_bytes();
+            let transcript =
+                tombstone_signing_transcript(&scope_kind, &scope_id, message_id, &sender_bytes);
+            let sig = rt.identity.sign(&transcript).to_vec();
+
+            let frame = AppMessage::DeleteTombstoneFrame {
+                scope_kind,
+                scope_id,
+                msg_id: message_id.to_string(),
+                sender_id: sender_bytes,
+                sig,
+            };
+            (frame, targets, maybe_space_id, Arc::clone(&rt.vault))
+        };
+
+        for (peer_id, route) in targets {
+            self.deliver_or_queue_route_push(
+                &vault_arc,
+                format!("del:{message_id}:{peer_id}"),
+                Some(peer_id),
+                &route,
+                frame.clone(),
+            )
+            .await;
+        }
+
+        if let Some(ref space_id) = maybe_space_id {
+            let _ = self.publish_space_history_snapshot(space_id).await;
+        }
+
+        self.emit_event("message_deleted", json!({ "message_id": message_id }));
+        Ok(DeleteMessageResponse {
+            deleted: true,
+            message_id: message_id.to_string(),
+        })
+    }
+
+    pub(crate) async fn handle_delete_tombstone_frame(
+        &self,
+        scope_kind: &str,
+        scope_id: &str,
+        msg_id: &str,
+        sender_id: [u8; 32],
+        sig: &[u8],
+    ) -> Result<()> {
+        let sig_arr: [u8; 64] = sig
+            .try_into()
+            .map_err(|_| DaemonError::InvalidInput("invalid tombstone signature length".into()))?;
+        let sender_id_str = AccountId(sender_id).to_wbg0_string();
+        let transcript = tombstone_signing_transcript(scope_kind, scope_id, msg_id, &sender_id);
+
+        let deleted_scope_kind = {
+            let guard = self.unlocked.lock().await;
+            let Some(rt) = guard.as_ref() else {
+                return Ok(());
+            };
+            let Some(sender_desc) = Self::lookup_known_descriptor(rt, &sender_id_str) else {
+                return Ok(());
+            };
+            sender_desc.verify_message(&transcript, &sig_arr)?;
+
+            let deleted_scope_kind = if let Some(existing_msg) = rt.vault.get_message(msg_id)? {
+                let is_author = existing_msg.sender_id == sender_id_str;
+                let is_space_owner = if existing_msg.scope_kind == MessageScopeKind::Channel {
+                    rt.vault
+                        .get_channel(&existing_msg.scope_id)?
+                        .and_then(|ch| rt.vault.get_space(&ch.space_id).ok().flatten())
+                        .is_some_and(|sp| sp.owner_id == sender_id_str)
+                } else {
+                    false
+                };
+                if !is_author && !is_space_owner {
+                    return Err(DaemonError::Forbidden(
+                        "unauthorized tombstone issuer".to_string(),
+                    ));
+                }
+                existing_msg.scope_kind.as_str()
+            } else {
+                // Out-of-order tombstone arrived before message: authorize scope membership so
+                // delayed message replay cannot resurrect deleted content!
+                match scope_kind {
+                    "dm" => {
+                        if rt.vault.get_contact(&sender_id_str)?.is_none() {
+                            return Err(DaemonError::Forbidden("unknown DM sender".into()));
+                        }
+                    }
+                    "channel" => {
+                        let Some(ch) = rt.vault.get_channel(scope_id)? else {
+                            return Ok(());
+                        };
+                        let Some(sp) = rt.vault.get_space(&ch.space_id)? else {
+                            return Ok(());
+                        };
+                        Self::ensure_active_space_member(&sp, &sender_id_str)?;
+                    }
+                    _ => return Ok(()),
+                }
+                scope_kind
+            };
+
+            rt.vault
+                .apply_tombstone(msg_id, &sender_id_str, unix_ms())?;
+            deleted_scope_kind
+        };
+
+        self.emit_event(
+            "message_deleted",
+            json!({
+                "message_id": msg_id,
+                "scope_kind": deleted_scope_kind,
+            }),
+        );
+        Ok(())
+    }
+
+    // -------------------------------------------------------------------------
+    // Author-Signed Message Editing, Ephemeral Typing, & Space History Sync
+    // -------------------------------------------------------------------------
+
+    /// Applies an `Ed25519` author-signed edit to `message_id` and transmits it over Double Ratchet or `SenderKey`.
+    #[allow(clippy::too_many_lines)]
+    pub(crate) async fn edit_message(
+        &self,
+        message_id: &str,
+        req: EditMessageRequest,
+    ) -> Result<MessageEnvelopeResponse> {
+        enum EditDispatch {
+            Dm {
+                contact_id: String,
+                route: PrivateRoute,
+                frame: AppMessage,
+                vault: Arc<VaultDb>,
+            },
+            Channel {
+                space_id: String,
+                channel_id: String,
+                epoch: u64,
+                frame_msg_id: String,
+                frame_bytes: Vec<u8>,
+                targets: Vec<(String, PrivateRoute)>,
+                owner_slot2: Option<([u8; 32], DhtSchema, wbg_dht::SignedSubkey)>,
+                vault: Arc<VaultDb>,
+            },
+        }
+
+        if req.body.trim().is_empty() {
+            return Err(DaemonError::InvalidInput(
+                "edited message body must not be empty".to_string(),
+            ));
+        }
+        if req.body.len() > 64 * 1024 {
+            return Err(DaemonError::PayloadTooLarge);
+        }
+
+        let (view, edited_at_ms, scope_id, dispatch) = {
+            let guard = self.unlocked.lock().await;
+            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            let msg = rt
+                .vault
+                .get_message(message_id)?
+                .ok_or_else(|| DaemonError::NotFound(format!("message {message_id}")))?;
+            if msg.deleted {
+                return Err(DaemonError::Conflict(
+                    "cannot edit tombstoned message".to_string(),
+                ));
+            }
+            if msg.sender_id != rt.account_id_str {
+                return Err(DaemonError::Forbidden(
+                    "only the original author may edit this message".to_string(),
+                ));
+            }
+
+            let now_ms = unix_ms();
+            let edited_at_ms =
+                now_ms.max(msg.edited_at_ms.map_or(0, |prev| prev.saturating_add(1)));
+            let sender_bytes = rt.account_id.to_bytes();
+            let scope_kind_str = msg.scope_kind.as_str();
+            let scope_id = msg.scope_id.clone();
+            let transcript = edit_signing_transcript(
+                scope_kind_str,
+                &scope_id,
+                message_id,
+                &sender_bytes,
+                &req.body,
+                edited_at_ms,
+            );
+            let sig = rt.identity.sign(&transcript).to_vec();
+
+            let applied =
+                rt.vault
+                    .edit_message(message_id, &rt.account_id_str, &req.body, edited_at_ms)?;
+            if !applied {
+                return Err(DaemonError::Conflict(
+                    "message could not be edited".to_string(),
+                ));
+            }
+            let updated_rec = rt
+                .vault
+                .get_message(message_id)?
+                .ok_or_else(|| DaemonError::NotFound(message_id.to_string()))?;
+            let view = Self::build_message_view(&rt.vault, &updated_rec)?;
+
+            let dispatch = match msg.scope_kind {
+                MessageScopeKind::Dm => {
+                    let contact = rt
+                        .vault
+                        .get_contact(&scope_id)?
+                        .ok_or_else(|| DaemonError::NotFound(format!("contact {scope_id}")))?;
+                    let sess_rec = rt
+                        .vault
+                        .get_dm_session(&scope_id)?
+                        .ok_or_else(|| DaemonError::NotFound(format!("dm_session {scope_id}")))?;
+                    let mut session =
+                        DoubleRatchetSession::from_bytes(&sess_rec.ratchet_state_bytes)?;
+                    let my_route_bytes = rt.private_route.to_bytes()?;
+                    let wire = DmWirePayload::Edit {
+                        message_id: message_id.to_string(),
+                        new_body: req.body.clone(),
+                        edited_at_ms,
+                        author_sig: sig,
+                        sender_route_bytes: my_route_bytes.clone(),
+                    };
+                    let plain_bytes = Zeroizing::new(encode_cbor_vec(&wire)?);
+                    let ratchet_msg = session.encrypt(&plain_bytes)?;
+                    rt.vault.put_dm_session(&DmSessionRecord {
+                        contact_id: scope_id.clone(),
+                        ratchet_state_bytes: session.to_bytes()?,
+                        updated_at_ms: now_ms,
+                    })?;
+                    let raw_ratchet = ratchet_msg.to_bytes()?;
+                    let payload = wrap_dm_ratchet_payload_for_contact(
+                        &contact,
+                        &my_route_bytes,
+                        &raw_ratchet,
+                    )?;
+                    let peer_id = AccountId::from_wbg0_string(&scope_id)?;
+                    let seq = rt.vault.next_local_seq()?;
+                    let frame = AppMessage::DmRatchetFrame {
+                        sender_id: sender_bytes,
+                        recipient_id: peer_id.to_bytes(),
+                        msg_id: format!("dmedit-{seq}-{}", random_hex_8()?),
+                        payload,
+                    };
+                    let route = PrivateRoute::from_bytes(&contact.route_blob)?;
+                    EditDispatch::Dm {
+                        contact_id: scope_id.clone(),
+                        route,
+                        frame,
+                        vault: Arc::clone(&rt.vault),
+                    }
+                }
+                MessageScopeKind::Channel => {
+                    let channel = rt
+                        .vault
+                        .get_channel(&scope_id)?
+                        .ok_or_else(|| DaemonError::NotFound(format!("channel {scope_id}")))?;
+                    let space = rt.vault.get_space(&channel.space_id)?.ok_or_else(|| {
+                        DaemonError::NotFound(format!("space {}", channel.space_id))
+                    })?;
+                    Self::ensure_active_space_member(&space, &rt.account_id_str)?;
+
+                    let epoch_key = reconstruct_space_epoch_key(&space)?;
+                    let mut sender_state = if let Some(existing) = rt.vault.get_sender_key(
+                        &space.space_id,
+                        &scope_id,
+                        space.epoch,
+                        &rt.account_id_str,
+                    )? {
+                        SenderKeyState::from_bytes(&existing.state_bytes)?
+                    } else {
+                        SenderKeyState::generate(
+                            &space.space_id,
+                            &scope_id,
+                            space.epoch,
+                            rt.account_id,
+                        )?
+                    };
+
+                    let seq = rt.vault.next_local_seq()?;
+                    let frame_msg_id = format!("chedit-{seq}-{}", random_hex_8()?);
+                    let dist = sender_state.export_distribution();
+                    let sealed_distribution = dist.seal_with_epoch_key(&epoch_key)?;
+
+                    let wire_payload = ChannelWirePayload {
+                        message_id: frame_msg_id.clone(),
+                        space_id: space.space_id.clone(),
+                        channel_id: scope_id.clone(),
+                        thread_root_id: updated_rec.thread_root_id.clone(),
+                        reply_to_id: updated_rec.reply_to_id.clone(),
+                        sender_id: rt.account_id_str.clone(),
+                        sender_alias: rt.alias.clone(),
+                        body: req.body.clone(),
+                        attachments: Vec::new(),
+                        embed: None,
+                        created_at_ms: updated_rec.created_at_ms,
+                        sender_descriptor_bytes: rt.descriptor.to_bytes()?,
+                        sender_route_bytes: rt.private_route.to_bytes()?,
+                        edit_target_id: Some(message_id.to_string()),
+                        edited_at_ms: Some(edited_at_ms),
+                        edit_sig: Some(sig),
+                        typing_only: false,
+                    };
+                    let plain_bytes = Zeroizing::new(encode_cbor_vec(&wire_payload)?);
+                    let ct = sender_state.encrypt(&plain_bytes)?;
+                    rt.vault.put_sender_key(&SenderKeyRecord {
+                        space_id: space.space_id.clone(),
+                        channel_id: scope_id.clone(),
+                        epoch: space.epoch,
+                        author_id: rt.account_id_str.clone(),
+                        state_bytes: sender_state.to_bytes()?,
+                        updated_at_ms: now_ms,
+                    })?;
+
+                    let bundle = ChannelFrameBundle {
+                        sealed_distribution,
+                        ciphertext_bytes: ct.to_bytes()?,
+                    };
+                    let frame_bytes = encode_cbor_vec(&bundle)?;
+                    let targets = Self::collect_member_routes(rt, &space, true)?;
+                    let owner_slot2 = if space.owner_id == rt.account_id_str {
+                        self.append_and_seal_owner_channel_sync_log(
+                            rt,
+                            &space,
+                            &scope_id,
+                            space.epoch,
+                            &frame_msg_id,
+                            &frame_bytes,
+                        )
+                        .ok()
+                    } else {
+                        None
+                    };
+
+                    EditDispatch::Channel {
+                        space_id: space.space_id.clone(),
+                        channel_id: scope_id.clone(),
+                        epoch: space.epoch,
+                        frame_msg_id,
+                        frame_bytes,
+                        targets,
+                        owner_slot2,
+                        vault: Arc::clone(&rt.vault),
+                    }
+                }
+            };
+
+            (view, edited_at_ms, scope_id, dispatch)
+        };
+
+        match dispatch {
+            EditDispatch::Dm {
+                contact_id,
+                route,
+                frame,
+                vault,
+            } => {
+                self.deliver_or_queue_route_push(
+                    &vault,
+                    format!("dmedit:{message_id}:{edited_at_ms}"),
+                    Some(contact_id),
+                    &route,
+                    frame,
+                )
+                .await;
+            }
+            EditDispatch::Channel {
+                space_id,
+                channel_id,
+                epoch,
+                frame_msg_id,
+                frame_bytes,
+                targets,
+                owner_slot2,
+                vault,
+            } => {
+                if let Some((owner_pk, schema, entry)) = owner_slot2 {
+                    let _ = self.publish_dht_subkey(owner_pk, &schema, &entry).await;
+                }
+                for (peer_id, route) in targets {
+                    let app_msg = AppMessage::ChannelSenderKeyFrame {
+                        space_id: space_id.clone(),
+                        channel_id: channel_id.clone(),
+                        epoch,
+                        msg_id: frame_msg_id.clone(),
+                        payload: frame_bytes.clone(),
+                    };
+                    self.deliver_or_queue_route_push(
+                        &vault,
+                        format!("chedit:{frame_msg_id}:{peer_id}"),
+                        Some(peer_id),
+                        &route,
+                        app_msg,
+                    )
+                    .await;
+                }
+                let _ = self.publish_space_history_snapshot(&space_id).await;
+            }
+        }
+
+        self.emit_event(
+            "message_edited",
+            json!({
+                "message_id": message_id,
+                "body": view.body,
+                "edited_at_ms": edited_at_ms,
+                "scope_id": scope_id,
+            }),
+        );
+        Ok(MessageEnvelopeResponse { message: view })
+    }
+
+    /// Transmits an ephemeral encrypted typing indicator over Double Ratchet (`"dm"`) or
+    /// Space `SenderKey` (`"channel"`) without storing rows in `messages` or `outbox_journal`.
+    #[allow(clippy::too_many_lines)]
+    pub(crate) async fn send_typing(&self, req: TypingRequest) -> Result<TypingResponse> {
+        let scope_kind = req.scope_kind.trim();
+        let scope_id = req.scope_id.trim();
+        if scope_id.is_empty() {
+            return Err(DaemonError::InvalidInput(
+                "scope_id must not be empty".to_string(),
+            ));
+        }
+
+        let live_targets: Vec<(PrivateRoute, AppMessage)> = match scope_kind {
+            "dm" => {
+                let (route, frame, vault) = {
+                    let guard = self.unlocked.lock().await;
+                    let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+                    let wire = DmWirePayload::Typing {
+                        sender_alias: rt.alias.clone(),
+                        sender_route_bytes: rt.private_route.to_bytes()?,
+                    };
+                    let (route, frame) = Self::prepare_live_dm_locked(
+                        rt,
+                        scope_id,
+                        format!("dmtype-{}", random_hex_8()?),
+                        &wire,
+                    )?;
+                    (route, frame, Arc::clone(&rt.vault))
+                };
+                let _ = self.send_dm_frame(scope_id, &route, frame, &vault).await;
+                return Ok(TypingResponse { sent: true });
+            }
+            "channel" => {
+                let guard = self.unlocked.lock().await;
+                let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+                let channel = rt
+                    .vault
+                    .get_channel(scope_id)?
+                    .ok_or_else(|| DaemonError::NotFound(format!("channel {scope_id}")))?;
+                let space = rt
+                    .vault
+                    .get_space(&channel.space_id)?
+                    .ok_or_else(|| DaemonError::NotFound(format!("space {}", channel.space_id)))?;
+                Self::ensure_active_space_member(&space, &rt.account_id_str)?;
+
+                let epoch_key = reconstruct_space_epoch_key(&space)?;
+                let mut sender_state = if let Some(existing) = rt.vault.get_sender_key(
+                    &space.space_id,
+                    scope_id,
+                    space.epoch,
+                    &rt.account_id_str,
+                )? {
+                    SenderKeyState::from_bytes(&existing.state_bytes)?
+                } else {
+                    SenderKeyState::generate(&space.space_id, scope_id, space.epoch, rt.account_id)?
+                };
+
+                let now_ms = unix_ms();
+                let frame_msg_id = format!("chtype-{}", random_hex_8()?);
+                let dist = sender_state.export_distribution();
+                let sealed_distribution = dist.seal_with_epoch_key(&epoch_key)?;
+                let wire = ChannelWirePayload {
+                    message_id: frame_msg_id.clone(),
+                    space_id: space.space_id.clone(),
+                    channel_id: scope_id.to_string(),
+                    thread_root_id: None,
+                    reply_to_id: None,
+                    sender_id: rt.account_id_str.clone(),
+                    sender_alias: rt.alias.clone(),
+                    body: String::new(),
+                    attachments: Vec::new(),
+                    embed: None,
+                    created_at_ms: now_ms,
+                    sender_descriptor_bytes: rt.descriptor.to_bytes()?,
+                    sender_route_bytes: rt.private_route.to_bytes()?,
+                    edit_target_id: None,
+                    edited_at_ms: None,
+                    edit_sig: None,
+                    typing_only: true,
+                };
+                let plain = Zeroizing::new(encode_cbor_vec(&wire)?);
+                let ct = sender_state.encrypt(&plain)?;
+                rt.vault.put_sender_key(&SenderKeyRecord {
+                    space_id: space.space_id.clone(),
+                    channel_id: scope_id.to_string(),
+                    epoch: space.epoch,
+                    author_id: rt.account_id_str.clone(),
+                    state_bytes: sender_state.to_bytes()?,
+                    updated_at_ms: now_ms,
+                })?;
+
+                let bundle = ChannelFrameBundle {
+                    sealed_distribution,
+                    ciphertext_bytes: ct.to_bytes()?,
+                };
+                let frame_bytes = encode_cbor_vec(&bundle)?;
+                let targets = Self::collect_member_routes(rt, &space, true)?;
+                targets
+                    .into_iter()
+                    .map(|(_, route)| {
+                        (
+                            route,
+                            AppMessage::ChannelSenderKeyFrame {
+                                space_id: space.space_id.clone(),
+                                channel_id: scope_id.to_string(),
+                                epoch: space.epoch,
+                                msg_id: frame_msg_id.clone(),
+                                payload: frame_bytes.clone(),
+                            },
+                        )
+                    })
+                    .collect()
+            }
+            _ => {
+                return Err(DaemonError::InvalidInput(
+                    "scope_kind must be 'dm' or 'channel'".to_string(),
+                ));
+            }
+        };
+
+        for (route, frame) in live_targets {
+            let _ = self.send_route_message(&route, frame).await;
+        }
+        Ok(TypingResponse { sent: true })
+    }
+
+    /// Uploads a `SpaceEpochKey`+`MediaKey`-sealed `SpaceHistorySnapshot` blob to `BlockStore`
+    /// (and connected relay `BlockStore`s) and publishes its pointer to `SPACE_HISTORY_SUBKEY`.
+    #[allow(clippy::too_many_lines)]
+    pub(crate) async fn publish_space_history_snapshot(&self, space_id: &str) -> Result<usize> {
+        // Merge any newer remote snapshot first so multi-member updates compose cleanly.
+        let _ = self.sync_space_history_for_space(space_id).await;
+
+        let initial_cap = {
+            let guard = self.unlocked.lock().await;
+            let Some(rt) = guard.as_ref() else {
+                return Ok(0);
+            };
+            let Some(space) = rt.vault.get_space(space_id)? else {
+                return Ok(0);
+            };
+            if Self::ensure_active_space_member(&space, &rt.account_id_str).is_err() {
+                return Ok(0);
+            }
+            let epoch_key = reconstruct_space_epoch_key(&space)?;
+            let (_, cap) = derive_space_history_capability(space_id, space.epoch, &epoch_key)?;
+            cap
+        };
+
+        let prev_seq = self
+            .fetch_dht_subkey_from_peers(initial_cap.record_id, SPACE_HISTORY_SUBKEY)
+            .await
+            .map_or(0, |sub| sub.seq);
+
+        let (raw_ciphertexts, replica_handle, history_cap, entry) = {
+            let mut guard = self.unlocked.lock().await;
+            let Some(rt) = guard.as_mut() else {
+                return Ok(0);
+            };
+            let Some(space) = rt.vault.get_space(space_id)? else {
+                return Ok(0);
+            };
+            Self::ensure_active_space_member(&space, &rt.account_id_str)?;
+            let epoch_key = reconstruct_space_epoch_key(&space)?;
+            let (writer_sk, history_cap) =
+                derive_space_history_capability(space_id, space.epoch, &epoch_key)?;
+
+            let channels = rt.vault.list_channels_for_space(space_id)?;
+            let mut history_messages = Vec::new();
+            for ch in &channels {
+                for rec in rt.vault.list_channel_messages(&ch.channel_id)? {
+                    let reactions = if rec.deleted {
+                        Vec::new()
+                    } else {
+                        rt.vault
+                            .get_reaction_counts(&rec.message_id)?
+                            .into_iter()
+                            .map(|r| SpaceHistoryReaction {
+                                emoji: r.emoji,
+                                sender_ids: r.sender_ids,
+                            })
+                            .collect()
+                    };
+                    history_messages.push(SpaceHistoryMessage {
+                        message_id: rec.message_id.clone(),
+                        channel_id: ch.channel_id.clone(),
+                        thread_root_id: rec.thread_root_id.clone(),
+                        reply_to_id: rec.reply_to_id.clone(),
+                        sender_id: rec.sender_id.clone(),
+                        sender_alias: rec.sender_alias.clone(),
+                        body: if rec.deleted {
+                            String::new()
+                        } else {
+                            rec.body.clone()
+                        },
+                        attachments_json: if rec.deleted {
+                            "[]".to_string()
+                        } else {
+                            rec.attachments_json.clone()
+                        },
+                        embed_json: if rec.deleted {
+                            String::new()
+                        } else {
+                            rec.embed_json.clone()
+                        },
+                        deleted: rec.deleted,
+                        created_at_ms: rec.created_at_ms,
+                        edited_at_ms: if rec.deleted { None } else { rec.edited_at_ms },
+                        reactions,
+                    });
+                }
+            }
+            history_messages.sort_by(|a, b| {
+                a.created_at_ms
+                    .cmp(&b.created_at_ms)
+                    .then_with(|| a.message_id.cmp(&b.message_id))
+            });
+
+            let now_ms = unix_ms();
+            let snapshot = SpaceHistorySnapshot {
+                space_id: space_id.to_string(),
+                epoch: space.epoch,
+                updated_at_ms: now_ms,
+                messages: history_messages,
+            };
+            let sealed_snapshot = Zeroizing::new(seal_space_history_snapshot(
+                &epoch_key,
+                space_id,
+                space.epoch,
+                &snapshot,
+            )?);
+            let (chunks, media_cap) = encrypt_media(&sealed_snapshot, SPACE_HISTORY_SNAPSHOT_MIME)?;
+            let raw_ciphertexts: Vec<Vec<u8>> = chunks.into_iter().map(|c| c.ciphertext).collect();
+            let cid_bytes = media_cap.blob_cid.to_bytes();
+            self.blockstore
+                .put_verified_blob(&cid_bytes, &raw_ciphertexts)?;
+
+            rt.last_synced_history_cid
+                .insert((space_id.to_string(), space.epoch), cid_bytes);
+
+            let local_seq = rt.vault.next_local_seq()?;
+            let seq = now_ms.max(local_seq).max(prev_seq.saturating_add(1));
+            let ptr = SpaceHistoryPointer {
+                space_id: space_id.to_string(),
+                epoch: space.epoch,
+                blob_cid: cid_bytes,
+                media_key: *media_cap.media_key.as_bytes(),
+                total_bytes: media_cap.total_bytes,
+                chunk_count: media_cap.chunk_count,
+                sha256_or_b3: *media_cap.plaintext_blake3(),
+                updated_at_ms: now_ms,
+            };
+            let ptr_plain = Zeroizing::new(encode_cbor_vec(&ptr)?);
+            let entry =
+                history_cap.seal_subkey(SPACE_HISTORY_SUBKEY, seq, &writer_sk, &ptr_plain)?;
+            let replica_handle = media_replica_handle(&cid_bytes, &media_cap.media_key);
+            (raw_ciphertexts, replica_handle, history_cap, entry)
+        };
+
+        let relays = self.overlay.relay_peers().await;
+        self.replicate_media_chunks(replica_handle, &raw_ciphertexts, &relays, None)
+            .await?;
+
+        self.publish_dht_subkey(history_cap.owner_pk, &history_cap.schema, &entry)
+            .await
+    }
+
+    /// Fetches, decrypts, and merges the encrypted Space channel history snapshot from
+    /// `SPACE_HISTORY_SUBKEY` + `BlockStore` for late joiners and offline catch-up.
+    #[allow(clippy::too_many_lines)]
+    pub(crate) async fn sync_space_history_for_space(&self, space_id: &str) -> Result<()> {
+        let (epoch, epoch_key, history_cap, last_cid) = {
+            let guard = self.unlocked.lock().await;
+            let Some(rt) = guard.as_ref() else {
+                return Ok(());
+            };
+            let Some(space) = rt.vault.get_space(space_id)? else {
+                return Ok(());
+            };
+            if Self::ensure_active_space_member(&space, &rt.account_id_str).is_err() {
+                return Ok(());
+            }
+            let epoch_key = reconstruct_space_epoch_key(&space)?;
+            let (_, cap) = derive_space_history_capability(space_id, space.epoch, &epoch_key)?;
+            let last_cid = rt
+                .last_synced_history_cid
+                .get(&(space_id.to_string(), space.epoch))
+                .copied();
+            (space.epoch, epoch_key, cap, last_cid)
+        };
+
+        let Some(subkey) = self
+            .fetch_dht_subkey_from_peers(history_cap.record_id, SPACE_HISTORY_SUBKEY)
+            .await
+        else {
+            return Ok(());
+        };
+        let ptr_plain = Zeroizing::new(history_cap.open_subkey(&subkey)?);
+        let ptr: SpaceHistoryPointer = decode_cbor_slice(&ptr_plain)?;
+        if ptr.space_id != space_id
+            || ptr.epoch != epoch
+            || ptr.chunk_count == 0
+            || ptr.chunk_count > 4096
+        {
+            return Ok(());
+        }
+        if last_cid == Some(ptr.blob_cid) {
+            return Ok(());
+        }
+
+        let media_key = MediaKey::from_bytes(ptr.media_key);
+        let replica_handle = media_replica_handle(&ptr.blob_cid, &media_key);
+        let mut raw_chunks = Vec::with_capacity(usize::try_from(ptr.chunk_count).unwrap_or(0));
+        let peers = self.overlay.relay_peers().await;
+        for chunk_index in 0..ptr.chunk_count {
+            if let Some(local_bytes) = self.blockstore.get_chunk(&ptr.blob_cid, chunk_index)? {
+                raw_chunks.push(local_bytes);
+                continue;
+            }
+            let Some(chunk_bytes) = self
+                .fetch_media_replica_chunk(&peers, replica_handle, chunk_index)
+                .await
+            else {
+                return Ok(());
+            };
+            raw_chunks.push(chunk_bytes);
+        }
+
+        let att_cap = AttachmentCapability {
+            suite: SUITE_TAG,
+            blob_cid: BlobCid(ptr.blob_cid),
+            media_key,
+            mime: SPACE_HISTORY_SNAPSHOT_MIME.to_string(),
+            total_bytes: ptr.total_bytes,
+            chunk_count: ptr.chunk_count,
+            sha256_or_b3: ptr.sha256_or_b3,
+        };
+        let encrypted_chunks = reconstruct_encrypted_chunks(&raw_chunks, &att_cap)?;
+        let sealed_snapshot = Zeroizing::new(decrypt_media(&encrypted_chunks, &att_cap)?);
+        let _ = self
+            .blockstore
+            .put_verified_blob(&ptr.blob_cid, &raw_chunks);
+
+        let snapshot = open_space_history_snapshot(&epoch_key, space_id, epoch, &sealed_snapshot)?;
+        if snapshot.space_id != space_id || snapshot.epoch != epoch {
+            return Ok(());
+        }
+
+        let (new_messages, new_edits, new_reactions, new_deletes) = {
+            let mut guard = self.unlocked.lock().await;
+            let Some(rt) = guard.as_mut() else {
+                return Ok(());
+            };
+            let Some(space) = rt.vault.get_space(space_id)? else {
+                return Ok(());
+            };
+            if space.epoch != epoch {
+                return Ok(());
+            }
+            Self::ensure_active_space_member(&space, &rt.account_id_str)?;
+
+            let valid_channels: BTreeSet<String> = rt
+                .vault
+                .list_channels_for_space(space_id)?
+                .into_iter()
+                .map(|c| c.channel_id)
+                .collect();
+
+            let mut new_messages = Vec::new();
+            let mut new_edits = Vec::new();
+            let mut new_reactions = Vec::new();
+            let mut new_deletes = Vec::new();
+
+            for hm in snapshot.messages {
+                if !valid_channels.contains(&hm.channel_id) {
+                    continue;
+                }
+                match rt.vault.get_message(&hm.message_id)? {
+                    None => {
+                        if hm.deleted {
+                            let _ = rt.vault.apply_tombstone(
+                                &hm.message_id,
+                                &hm.sender_id,
+                                snapshot.updated_at_ms,
+                            );
+                        }
+                        let rec = MessageRecord {
+                            message_id: hm.message_id.clone(),
+                            scope_kind: MessageScopeKind::Channel,
+                            scope_id: hm.channel_id.clone(),
+                            thread_root_id: hm.thread_root_id,
+                            reply_to_id: hm.reply_to_id,
+                            sender_id: hm.sender_id.clone(),
+                            sender_alias: hm.sender_alias,
+                            body: if hm.deleted { String::new() } else { hm.body },
+                            attachments_json: if hm.deleted {
+                                "[]".to_string()
+                            } else {
+                                hm.attachments_json
+                            },
+                            embed_json: if hm.deleted {
+                                String::new()
+                            } else {
+                                hm.embed_json
+                            },
+                            receipt_state: ReceiptState::DeliveredToRecipient,
+                            deleted: hm.deleted,
+                            created_at_ms: hm.created_at_ms,
+                            edited_at_ms: if hm.deleted { None } else { hm.edited_at_ms },
+                        };
+                        rt.vault.put_message(&rec)?;
+                        if !hm.deleted {
+                            for r in &hm.reactions {
+                                for sid in &r.sender_ids {
+                                    let _ =
+                                        rt.vault.set_reaction(&hm.message_id, sid, &r.emoji, false);
+                                }
+                            }
+                        }
+                        if let Some(stored) = rt.vault.get_message(&hm.message_id)?
+                            && let Ok(view) = Self::build_message_view(&rt.vault, &stored)
+                        {
+                            new_messages.push((hm.channel_id, view));
+                        }
+                    }
+                    Some(existing) => {
+                        if hm.deleted && !existing.deleted {
+                            rt.vault.apply_tombstone(
+                                &hm.message_id,
+                                &hm.sender_id,
+                                snapshot.updated_at_ms,
+                            )?;
+                            new_deletes.push(hm.message_id);
+                        } else if !existing.deleted && !hm.deleted {
+                            if let Some(remote_edit_ts) = hm.edited_at_ms
+                                && existing
+                                    .edited_at_ms
+                                    .is_none_or(|local_ts| remote_edit_ts > local_ts)
+                                && hm.sender_id == existing.sender_id
+                                && rt.vault.edit_message(
+                                    &hm.message_id,
+                                    &hm.sender_id,
+                                    &hm.body,
+                                    remote_edit_ts,
+                                )?
+                            {
+                                new_edits.push((
+                                    hm.message_id.clone(),
+                                    hm.body.clone(),
+                                    remote_edit_ts,
+                                    hm.channel_id.clone(),
+                                ));
+                            }
+
+                            let mut local_map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+                            for s in rt.vault.get_reaction_counts(&hm.message_id)? {
+                                local_map.insert(s.emoji, s.sender_ids.into_iter().collect());
+                            }
+                            let mut changed_reactions = false;
+                            for r in &hm.reactions {
+                                for sid in &r.sender_ids {
+                                    let already = local_map
+                                        .get(&r.emoji)
+                                        .is_some_and(|set| set.contains(sid));
+                                    if !already
+                                        && rt
+                                            .vault
+                                            .set_reaction(&hm.message_id, sid, &r.emoji, false)
+                                            .is_ok()
+                                    {
+                                        changed_reactions = true;
+                                    }
+                                }
+                            }
+                            if changed_reactions {
+                                let mut updated_map = BTreeMap::new();
+                                for s in rt.vault.get_reaction_counts(&hm.message_id)? {
+                                    updated_map.insert(s.emoji, s.sender_ids);
+                                }
+                                new_reactions.push((hm.message_id, updated_map));
+                            }
+                        }
+                    }
+                }
+            }
+
+            rt.last_synced_history_cid
+                .insert((space_id.to_string(), epoch), ptr.blob_cid);
+            (new_messages, new_edits, new_reactions, new_deletes)
+        };
+
+        for (channel_id, view) in new_messages {
+            self.emit_event(
+                "channel_message",
+                json!({
+                    "channel_id": channel_id,
+                    "message": view,
+                }),
+            );
+        }
+        for (message_id, body, edited_at_ms, scope_id) in new_edits {
+            self.emit_event(
+                "message_edited",
+                json!({
+                    "message_id": message_id,
+                    "body": body,
+                    "edited_at_ms": edited_at_ms,
+                    "scope_id": scope_id,
+                }),
+            );
+        }
+        for (message_id, reactions) in new_reactions {
+            self.emit_event(
+                "reaction_update",
+                json!({
+                    "message_id": message_id,
+                    "reactions": reactions,
+                }),
+            );
+        }
+        for message_id in new_deletes {
+            self.emit_event("message_deleted", json!({ "message_id": message_id }));
+        }
+        Ok(())
+    }
+
+    // -------------------------------------------------------------------------
+    // Encrypted Voice & Screen-Share Calls (`SFrame` AEAD via `SpaceEpochKey`)
+    // -------------------------------------------------------------------------
+
+    /// Returns currently active call rooms and participant rosters.
+    pub(crate) async fn list_active_calls(&self) -> Result<ActiveCallsResponse> {
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        let calls = rt
+            .active_calls
+            .iter()
+            .map(|(room_id, roster)| ActiveCallView {
+                room_id: room_id.clone(),
+                participants: roster.iter().cloned().collect(),
+            })
+            .collect();
+        Ok(ActiveCallsResponse { calls })
+    }
+
+    /// Joins an encrypted voice/screen call room and broadcasts an encrypted join control frame.
+    pub(crate) async fn join_call(&self, req: CallRoomRequest) -> Result<JoinCallResponse> {
+        let room_id = sanitize_space_or_channel_name(&req.room_id, "room_id")?;
+        let (participants, wire_msg, routes) = {
+            let mut guard = self.unlocked.lock().await;
+            let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
+            let resolved = Self::resolve_call_room_outbound(rt, &room_id)?;
+
+            let outbound_room_wire =
+                outbound_wire_room_id(&room_id, &rt.account_id_str, &resolved.recipient_ids);
+            let seq =
+                next_room_tx_seq(rt, &outbound_room_wire, !resolved.recipient_ids.is_empty())?;
+            let enc = encrypt_call_frame(
+                &resolved.epoch_key,
+                &outbound_room_wire,
+                &rt.account_id,
+                seq,
+                b"join",
+            )?;
+            let wire_msg = AppMessage::VoiceCallFrame {
+                room_id: outbound_room_wire,
+                epoch: resolved.epoch_key.epoch(),
+                sender_id: rt.account_id.to_bytes(),
+                kind: CALL_CTRL_JOIN.to_string(),
+                seq,
+                encrypted_frame: enc,
+            };
+            let roster = rt.active_calls.entry(room_id.clone()).or_default();
+            roster.insert(rt.account_id_str.clone());
+            let participants: Vec<String> = roster.iter().cloned().collect();
+            rt.joined_calls.insert(room_id.clone());
+            let routes = Self::routes_for_peer_ids(rt, &resolved.recipient_ids);
+            (participants, wire_msg, routes)
+        };
+
+        for route in routes {
+            let _ = self.send_route_message(&route, wire_msg.clone()).await;
+        }
+        self.emit_event(
+            "call_state",
+            json!({
+                "room_id": room_id,
+                "participants": participants,
+            }),
+        );
+        Ok(JoinCallResponse {
+            room_id,
+            joined: true,
+            participants,
+        })
+    }
+
+    /// Leaves an encrypted call room and broadcasts an encrypted leave control frame.
+    pub(crate) async fn leave_call(&self, req: CallRoomRequest) -> Result<LeaveCallResponse> {
+        let room_id = sanitize_space_or_channel_name(&req.room_id, "room_id")?;
+        let (participants, maybe_wire_and_routes) = {
+            let mut guard = self.unlocked.lock().await;
+            let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
+            rt.joined_calls.remove(&room_id);
+            let participants = if let Some(roster) = rt.active_calls.get_mut(&room_id) {
+                roster.remove(&rt.account_id_str);
+                let rem: Vec<String> = roster.iter().cloned().collect();
+                if roster.is_empty() {
+                    rt.active_calls.remove(&room_id);
+                }
+                rem
+            } else {
+                Vec::new()
+            };
+
+            let maybe_send = if let Ok(resolved) = Self::resolve_call_room_outbound(rt, &room_id) {
+                let outbound_room_wire =
+                    outbound_wire_room_id(&room_id, &rt.account_id_str, &resolved.recipient_ids);
+                if let Ok(seq) =
+                    next_room_tx_seq(rt, &outbound_room_wire, !resolved.recipient_ids.is_empty())
+                    && let Ok(enc) = encrypt_call_frame(
+                        &resolved.epoch_key,
+                        &outbound_room_wire,
+                        &rt.account_id,
+                        seq,
+                        b"leave",
+                    )
+                {
+                    let msg = AppMessage::VoiceCallFrame {
+                        room_id: outbound_room_wire,
+                        epoch: resolved.epoch_key.epoch(),
+                        sender_id: rt.account_id.to_bytes(),
+                        kind: CALL_CTRL_LEAVE.to_string(),
+                        seq,
+                        encrypted_frame: enc,
+                    };
+                    Some((msg, Self::routes_for_peer_ids(rt, &resolved.recipient_ids)))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            (participants, maybe_send)
+        };
+
+        if let Some((msg, routes)) = maybe_wire_and_routes {
+            for route in routes {
+                let _ = self.send_route_message(&route, msg.clone()).await;
+            }
+        }
+        self.emit_event(
+            "call_state",
+            json!({
+                "room_id": room_id,
+                "participants": participants,
+            }),
+        );
+        Ok(LeaveCallResponse {
+            room_id,
+            left: true,
+        })
+    }
+
+    /// Encrypts a real-time audio or picture frame with `wbg_crypto::encrypt_call_frame`
+    /// and transmits it over the sealed overlay.
+    pub(crate) async fn send_call_frame(
+        &self,
+        req: SendCallFrameRequest,
+    ) -> Result<SendCallFrameResponse> {
+        let room_id = sanitize_space_or_channel_name(&req.room_id, "room_id")?;
+        let kind = req.kind.trim().to_ascii_lowercase();
+        if !matches!(kind.as_str(), "audio" | "screen" | CALL_CAMERA) {
+            return Err(DaemonError::InvalidInput(
+                "call frame kind must be 'audio', 'screen', or 'camera'".to_string(),
+            ));
+        }
+        let raw_frame = Zeroizing::new(
+            STANDARD
+                .decode(req.data_b64.trim())
+                .map_err(|_| DaemonError::InvalidInput("invalid base64 call frame".to_string()))?,
+        );
+        if raw_frame.len() > 2 * 1024 * 1024 {
+            return Err(DaemonError::PayloadTooLarge);
+        }
+
+        let screen = kind == "screen";
+        let camera = kind == CALL_CAMERA;
+        if camera {
+            validate_camera_frame(&raw_frame)?;
+        }
+        let (wire_msg, routes, recipient_count) = {
+            let mut guard = self.unlocked.lock().await;
+            let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
+            let resolved = if camera {
+                resolve_camera_dm(rt, &room_id)?
+            } else {
+                Self::resolve_call_room_outbound(rt, &room_id)?
+            };
+            let outbound_room_wire =
+                outbound_wire_room_id(&room_id, &rt.account_id_str, &resolved.recipient_ids);
+            let seq =
+                next_room_tx_seq(rt, &outbound_room_wire, !resolved.recipient_ids.is_empty())?;
+            let encrypted_frame = encrypt_call_frame(
+                &resolved.epoch_key,
+                &picture_frame_context(&outbound_room_wire, &kind),
+                &rt.account_id,
+                seq,
+                &raw_frame,
+            )?;
+
+            let msg = AppMessage::VoiceCallFrame {
+                room_id: outbound_room_wire,
+                epoch: resolved.epoch_key.epoch(),
+                sender_id: rt.account_id.to_bytes(),
+                kind,
+                seq,
+                encrypted_frame,
+            };
+            rt.active_calls
+                .entry(room_id.clone())
+                .or_default()
+                .insert(rt.account_id_str.clone());
+            let routes = Self::routes_for_peer_ids(rt, &resolved.recipient_ids);
+            (msg, routes, resolved.recipient_ids.len())
+        };
+
+        let picture_stop = if screen || camera {
+            let frame = &wire_msg;
+            let mut sends =
+                stream::iter(routes)
+                    .map(move |route| async move {
+                        self.send_route_message(&route, frame.clone()).await
+                    })
+                    .buffer_unordered(MAX_CONCURRENT_PICTURE_FRAME_ROUTES);
+            let mut submitted_routes = 0;
+            let _ = tokio::time::timeout(PICTURE_FRAME_DISPATCH_TIMEOUT, async {
+                while let Some(result) = sends.next().await {
+                    submitted_routes += usize::from(result.is_ok());
+                }
+            })
+            .await;
+            raw_frame.is_empty().then_some(ScreenStopDispatch {
+                recipient_count,
+                submitted_routes,
+            })
+        } else {
+            for route in routes {
+                let _ = self.send_route_message(&route, wire_msg.clone()).await;
+            }
+            None
+        };
+        let (screen_stop, camera_stop) = if camera {
+            (None, picture_stop)
+        } else {
+            (picture_stop, None)
+        };
+        Ok(SendCallFrameResponse {
+            accepted: true,
+            screen_stop,
+            camera_stop,
+        })
+    }
+
+    pub(crate) async fn handle_voice_call_frame(
+        &self,
+        wire_room_id: &str,
+        epoch: u64,
+        sender_id_bytes: [u8; 32],
+        kind: &str,
+        seq: u64,
+        encrypted_frame: &[u8],
+    ) -> Result<()> {
+        let sender_account = AccountId(sender_id_bytes);
+        let sender_id_str = sender_account.to_wbg0_string();
+
+        let (local_room_id, decrypted_b64, maybe_roster) = {
+            let mut guard = self.unlocked.lock().await;
+            let Some(rt) = guard.as_mut() else {
+                return Ok(());
+            };
+            if sender_id_str == rt.account_id_str {
+                return Ok(());
+            }
+
+            let (epoch_key, local_room_id) = if kind == CALL_CAMERA {
+                let room_id = format!("dm-{sender_id_str}");
+                let resolved = resolve_camera_dm(rt, &room_id)?;
+                if epoch != resolved.epoch_key.epoch()
+                    || wire_room_id
+                        != outbound_wire_room_id(
+                            &room_id,
+                            &rt.account_id_str,
+                            &resolved.recipient_ids,
+                        )
+                {
+                    return Ok(());
+                }
+                (resolved.epoch_key, room_id)
+            } else {
+                Self::resolve_call_room_inbound(rt, wire_room_id, epoch, &sender_id_str)?
+            };
+
+            // Keep the replay window for interleaved tracks. A newer picture or stop
+            // supersedes older screen frames, and a join/leave supersedes older frames.
+            let rx_key = (wire_room_id.to_string(), sender_id_bytes, epoch);
+            let Some(next) = rt
+                .call_rx_seq
+                .get(&rx_key)
+                .copied()
+                .unwrap_or_default()
+                .after_frame(kind, seq)?
+            else {
+                return Ok(());
+            };
+
+            let plaintext = Zeroizing::new(decrypt_call_frame(
+                &epoch_key,
+                &picture_frame_context(wire_room_id, kind),
+                &sender_account,
+                seq,
+                encrypted_frame,
+            )?);
+            if matches!(kind, CALL_CTRL_JOIN | CALL_CTRL_LEAVE)
+                && plaintext.as_slice() != kind.as_bytes()
+            {
+                return Ok(());
+            }
+            if kind == CALL_CAMERA {
+                validate_camera_frame(&plaintext)?;
+            }
+            rt.call_rx_seq.insert(rx_key, next);
+
+            match kind {
+                CALL_CTRL_JOIN => {
+                    let roster = rt.active_calls.entry(local_room_id.clone()).or_default();
+                    roster.insert(sender_id_str.clone());
+                    let list: Vec<String> = roster.iter().cloned().collect();
+                    (local_room_id, None, Some(list))
+                }
+                CALL_CTRL_LEAVE => {
+                    let list = if let Some(roster) = rt.active_calls.get_mut(&local_room_id) {
+                        roster.remove(&sender_id_str);
+                        let rem: Vec<String> = roster.iter().cloned().collect();
+                        if roster.is_empty() {
+                            rt.active_calls.remove(&local_room_id);
+                        }
+                        rem
+                    } else {
+                        Vec::new()
+                    };
+                    (local_room_id, None, Some(list))
+                }
+                "audio" | "screen" => {
+                    rt.active_calls
+                        .entry(local_room_id.clone())
+                        .or_default()
+                        .insert(sender_id_str.clone());
+                    (local_room_id, Some(STANDARD.encode(&*plaintext)), None)
+                }
+                CALL_CAMERA => (local_room_id, Some(STANDARD.encode(&*plaintext)), None),
+                _ => return Ok(()),
+            }
+        };
+
+        if let Some(participants) = maybe_roster {
+            self.emit_event(
+                "call_state",
+                json!({
+                    "room_id": local_room_id,
+                    "participants": participants,
+                }),
+            );
+        }
+        if let Some(data_b64) = decrypted_b64 {
+            self.emit_event(
+                "call_frame",
+                json!({
+                    "room_id": local_room_id,
+                    "kind": kind,
+                    "sender_id": sender_id_str,
+                    "seq": seq,
+                    "data_b64": data_b64,
+                }),
+            );
+        }
+        Ok(())
+    }
+
+    // -------------------------------------------------------------------------
+    // Internal Space, Channel & Call Helpers
+    // -------------------------------------------------------------------------
+
+    fn build_space_view(vault: &VaultDb, space: &SpaceRecord) -> Result<SpaceView> {
+        let channels = vault
+            .list_channels_for_space(&space.space_id)?
+            .iter()
+            .map(channel_record_to_view)
+            .collect();
+        Ok(SpaceView {
+            space_id: space.space_id.clone(),
+            name: space.name.clone(),
+            epoch: space.epoch,
+            owner_id: space.owner_id.clone(),
+            members: space.member_ids()?,
+            channels,
+        })
+    }
+
+    pub(crate) fn ensure_active_space_member(space: &SpaceRecord, account_id: &str) -> Result<()> {
+        let revoked = space.revoked_ids()?;
+        if revoked.iter().any(|m| m == account_id) {
+            return Err(DaemonError::Crypto(CryptoError::MemberNotAuthorized));
+        }
+        let members = space.member_ids()?;
+        if !members.iter().any(|m| m == account_id) {
+            return Err(DaemonError::Crypto(CryptoError::MemberNotAuthorized));
+        }
+        Ok(())
+    }
+
+    fn collect_member_descriptors(
+        rt: &UnlockedRuntime,
+        member_ids: &[String],
+    ) -> Result<Vec<IdentityDescriptor>> {
+        let mut out = Vec::with_capacity(member_ids.len());
+        for mid in member_ids {
+            let desc = Self::lookup_known_descriptor(rt, mid).ok_or_else(|| {
+                DaemonError::NotFound(format!("identity descriptor for member {mid}"))
+            })?;
+            out.push(desc);
+        }
+        Ok(out)
+    }
+
+    fn seal_current_space_bundle(
+        rt: &UnlockedRuntime,
+        space: &SpaceRecord,
+    ) -> Result<SpaceEpochBundle> {
+        let epoch_key = reconstruct_space_epoch_key(space)?;
+        let members = space.member_ids()?;
+        let descriptors = Self::collect_member_descriptors(rt, &members)?;
+        Ok(SpaceEpochBundle::seal(
+            &rt.identity,
+            &space.space_id,
+            &epoch_key,
+            &descriptors,
+        )?)
+    }
+
+    fn build_space_sync_package(
+        rt: &UnlockedRuntime,
+        space: &SpaceRecord,
+        bundle: &SpaceEpochBundle,
+        relay_hints: Vec<String>,
+    ) -> Result<SpaceSyncPackage> {
+        let cap = decode_space_dht_cap(space)?;
+        let read_only_cap = cap.without_writer_secret();
+        let channels = rt
+            .vault
+            .list_channels_for_space(&space.space_id)?
+            .iter()
+            .map(channel_record_to_view)
+            .collect();
+
+        let member_ids = space.member_ids()?;
+        let mut member_endpoints = Vec::with_capacity(member_ids.len());
+        for mid in &member_ids {
+            if let Some(desc) = Self::lookup_known_descriptor(rt, mid)
+                && let Some(route) = Self::lookup_known_route(rt, mid)
+                && let (Ok(desc_bytes), Ok(route_bytes)) = (desc.to_bytes(), route.to_bytes())
+            {
+                let alias = if mid == &rt.account_id_str {
+                    rt.alias.clone()
+                } else if let Ok(Some(c)) = rt.vault.get_contact(mid) {
+                    c.alias.clone()
+                } else if let Some(ep) = rt.known_endpoints.get(mid) {
+                    ep.alias.clone()
+                } else {
+                    "Member".to_string()
+                };
+                member_endpoints.push(KnownPeerEndpoint {
+                    account_id: mid.clone(),
+                    alias,
+                    descriptor_bytes: desc_bytes,
+                    route_bytes,
+                });
+            }
+        }
+
+        Ok(SpaceSyncPackage {
+            space_id: space.space_id.clone(),
+            name: space.name.clone(),
+            owner_id: space.owner_id.clone(),
+            epoch_bundle_bytes: bundle.to_bytes()?,
+            dht_member_cap_token: read_only_cap.encode_token()?,
+            dht_schema_cbor: cap.schema.to_canonical_cbor()?,
+            channels,
+            members: member_endpoints,
+            revoked_ids: space.revoked_ids()?,
+            created_at_ms: space.created_at_ms,
+            relay_hints,
+        })
+    }
+
+    fn seal_owner_space_manifest_subkeys(
+        rt: &UnlockedRuntime,
+        cap: &RecordCapability,
+        sync_pkg: &SpaceSyncPackage,
+        bundle: &SpaceEpochBundle,
+    ) -> Result<Vec<([u8; 32], wbg_dht::DhtSchema, wbg_dht::SignedSubkey)>> {
+        let owner_sk = extract_ed25519_signing_key(rt);
+        let seq0 = rt.vault.next_local_seq()?;
+        let seq1 = rt.vault.next_local_seq()?;
+        let slot0_plain = encode_cbor_vec(sync_pkg)?;
+        let slot1_plain = bundle.to_bytes()?;
+        let slot0 = cap.seal_subkey(SPACE_METADATA_SUBKEY, seq0, &owner_sk, &slot0_plain)?;
+        let slot1 = cap.seal_subkey(SPACE_EPOCH_BUNDLE_SUBKEY, seq1, &owner_sk, &slot1_plain)?;
+        Ok(vec![
+            (cap.owner_pk, cap.schema.clone(), slot0),
+            (cap.owner_pk, cap.schema.clone(), slot1),
+        ])
+    }
+
+    fn seal_owner_channel_sync_log(
+        rt: &UnlockedRuntime,
+        cap: &RecordCapability,
+        log: &SpaceChannelSyncLog,
+    ) -> Result<([u8; 32], wbg_dht::DhtSchema, wbg_dht::SignedSubkey)> {
+        let owner_sk = extract_ed25519_signing_key(rt);
+        let seq = rt.vault.next_local_seq()?;
+        let mut bounded = log.clone();
+        while bounded.frames.len() > MAX_SYNC_LOG_FRAMES {
+            bounded.frames.remove(0);
+        }
+        let mut plain = encode_cbor_vec(&bounded)?;
+        while plain.len() > MAX_SYNC_LOG_CBOR_BYTES && !bounded.frames.is_empty() {
+            bounded.frames.remove(0);
+            plain = encode_cbor_vec(&bounded)?;
+        }
+        let entry = cap.seal_subkey(SPACE_CHANNEL_SYNC_SUBKEY, seq, &owner_sk, &plain)?;
+        Ok((cap.owner_pk, cap.schema.clone(), entry))
+    }
+
+    fn append_and_seal_owner_channel_sync_log(
+        &self,
+        rt: &UnlockedRuntime,
+        space: &SpaceRecord,
+        channel_id: &str,
+        epoch: u64,
+        msg_id: &str,
+        frame_bytes: &[u8],
+    ) -> Result<([u8; 32], wbg_dht::DhtSchema, wbg_dht::SignedSubkey)> {
+        let cap = decode_space_dht_cap(space)?;
+        let mut log = self
+            .dht
+            .get_subkey(cap.record_id, SPACE_CHANNEL_SYNC_SUBKEY)
+            .and_then(|sub| cap.open_subkey(&sub).ok())
+            .and_then(|plain| decode_cbor_slice::<SpaceChannelSyncLog>(&plain).ok())
+            .unwrap_or_default();
+
+        // Retain only active-epoch frames and deduplicate by `msg_id`.
+        log.frames
+            .retain(|(_, ep, id, _)| *ep == epoch && id != msg_id);
+        log.frames.push((
+            channel_id.to_string(),
+            epoch,
+            msg_id.to_string(),
+            frame_bytes.to_vec(),
+        ));
+        Self::seal_owner_channel_sync_log(rt, &cap, &log)
+    }
+
+    fn collect_member_routes(
+        rt: &UnlockedRuntime,
+        space: &SpaceRecord,
+        exclude_self: bool,
+    ) -> Result<Vec<(String, PrivateRoute)>> {
+        let revoked: BTreeSet<String> = space.revoked_ids()?.into_iter().collect();
+        let mut out = Vec::new();
+        for mid in space.member_ids()? {
+            if exclude_self && mid == rt.account_id_str {
+                continue;
+            }
+            if revoked.contains(&mid) {
+                continue;
+            }
+            if let Some(route) = Self::lookup_known_route(rt, &mid) {
+                out.push((mid, route));
+            }
+        }
+        Ok(out)
+    }
+
+    fn resolve_message_scope_routes(
+        rt: &UnlockedRuntime,
+        msg: &MessageRecord,
+    ) -> Result<Vec<(String, PrivateRoute)>> {
+        match msg.scope_kind {
+            MessageScopeKind::Dm => {
+                if let Some(route) = Self::lookup_known_route(rt, &msg.scope_id) {
+                    Ok(vec![(msg.scope_id.clone(), route)])
+                } else {
+                    Ok(Vec::new())
+                }
+            }
+            MessageScopeKind::Channel => {
+                let ch = rt
+                    .vault
+                    .get_channel(&msg.scope_id)?
+                    .ok_or_else(|| DaemonError::NotFound(format!("channel {}", msg.scope_id)))?;
+                let sp = rt
+                    .vault
+                    .get_space(&ch.space_id)?
+                    .ok_or_else(|| DaemonError::NotFound(format!("space {}", ch.space_id)))?;
+                Self::ensure_active_space_member(&sp, &rt.account_id_str)?;
+                Self::collect_member_routes(rt, &sp, true)
+            }
+        }
+    }
+
+    fn resolve_call_room_outbound(
+        rt: &mut UnlockedRuntime,
+        room_id: &str,
+    ) -> Result<ResolvedCallRoom> {
+        let channel_candidate = room_id.strip_prefix("channel-").unwrap_or(room_id);
+        if let Some(ch) = rt.vault.get_channel(channel_candidate)?
+            && let Some(sp) = rt.vault.get_space(&ch.space_id)?
+        {
+            Self::ensure_active_space_member(&sp, &rt.account_id_str)?;
+            let epoch_key = reconstruct_space_epoch_key(&sp)?;
+            let recipient_ids = active_other_members(&sp, &rt.account_id_str)?;
+            return Ok(ResolvedCallRoom {
+                epoch_key,
+                recipient_ids,
+            });
+        }
+
+        if let Some(sp) = rt.vault.get_space(room_id)? {
+            Self::ensure_active_space_member(&sp, &rt.account_id_str)?;
+            let epoch_key = reconstruct_space_epoch_key(&sp)?;
+            let recipient_ids = active_other_members(&sp, &rt.account_id_str)?;
+            return Ok(ResolvedCallRoom {
+                epoch_key,
+                recipient_ids,
+            });
+        }
+
+        let dm_candidate = room_id.strip_prefix("dm-").unwrap_or(room_id);
+        if let Some(contact) = rt.vault.get_contact(dm_candidate)? {
+            let desc = IdentityDescriptor::from_bytes(&contact.descriptor_cbor)?;
+            let epoch_key = derive_dm_call_epoch_key(rt, &desc)?;
+            return Ok(ResolvedCallRoom {
+                epoch_key,
+                recipient_ids: vec![contact.contact_id.clone()],
+            });
+        }
+
+        // Local/custom room fallback (e.g. UI smoke room `"lobby"`).
+        let key = if let Some(existing) = rt.local_room_keys.get(room_id) {
+            existing.clone()
+        } else {
+            let generated = SpaceEpochKey::generate(1)?;
+            rt.local_room_keys
+                .insert(room_id.to_string(), generated.clone());
+            generated
+        };
+        Ok(ResolvedCallRoom {
+            epoch_key: key,
+            recipient_ids: Vec::new(),
+        })
+    }
+
+    fn resolve_call_room_inbound(
+        rt: &UnlockedRuntime,
+        wire_room_id: &str,
+        epoch: u64,
+        sender_id_str: &str,
+    ) -> Result<(SpaceEpochKey, String)> {
+        let channel_candidate = wire_room_id
+            .strip_prefix("channel-")
+            .unwrap_or(wire_room_id);
+        if let Some(ch) = rt.vault.get_channel(channel_candidate)?
+            && let Some(sp) = rt.vault.get_space(&ch.space_id)?
+        {
+            if sp.epoch != epoch {
+                return Err(DaemonError::Crypto(CryptoError::EpochMismatch {
+                    expected: sp.epoch,
+                    actual: epoch,
+                }));
+            }
+            Self::ensure_active_space_member(&sp, &rt.account_id_str)?;
+            Self::ensure_active_space_member(&sp, sender_id_str)?;
+            return Ok((reconstruct_space_epoch_key(&sp)?, wire_room_id.to_string()));
+        }
+
+        if let Some(sp) = rt.vault.get_space(wire_room_id)? {
+            if sp.epoch != epoch {
+                return Err(DaemonError::Crypto(CryptoError::EpochMismatch {
+                    expected: sp.epoch,
+                    actual: epoch,
+                }));
+            }
+            Self::ensure_active_space_member(&sp, &rt.account_id_str)?;
+            Self::ensure_active_space_member(&sp, sender_id_str)?;
+            return Ok((reconstruct_space_epoch_key(&sp)?, wire_room_id.to_string()));
+        }
+
+        if wire_room_id.starts_with("dmpair:")
+            && let Some(contact) = rt.vault.get_contact(sender_id_str)?
+        {
+            let desc = IdentityDescriptor::from_bytes(&contact.descriptor_cbor)?;
+            let key = derive_dm_call_epoch_key(rt, &desc)?;
+            return Ok((key, format!("dm-{sender_id_str}")));
+        }
+
+        Err(DaemonError::NotFound(format!("call room {wire_room_id}")))
+    }
+
+    fn routes_for_peer_ids(rt: &UnlockedRuntime, peer_ids: &[String]) -> Vec<PrivateRoute> {
+        peer_ids
+            .iter()
+            .filter_map(|pid| Self::lookup_known_route(rt, pid))
+            .collect()
+    }
+}
+
+const fn space_ref(space: &SpaceRecord) -> &SpaceRecord {
+    space
+}
+
+fn sanitize_space_or_channel_name(raw: &str, label: &str) -> Result<String> {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(80)
+        .collect();
+    if cleaned.is_empty() {
+        return Err(DaemonError::InvalidInput(format!(
+            "{label} must not be empty"
+        )));
+    }
+    Ok(cleaned)
+}
+
+fn channel_record_to_view(rec: &ChannelRecord) -> ChannelView {
+    ChannelView {
+        channel_id: rec.channel_id.clone(),
+        space_id: rec.space_id.clone(),
+        name: rec.name.clone(),
+        kind: rec.kind.as_str().to_string(),
+    }
+}
+
+fn reconstruct_space_epoch_key(space: &SpaceRecord) -> Result<SpaceEpochKey> {
+    let arr: [u8; 32] = space
+        .epoch_key_bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| DaemonError::InvalidInput("corrupt SpaceEpochKey length".to_string()))?;
+    Ok(SpaceEpochKey::from_bytes(space.epoch, arr))
+}
+
+fn decode_space_dht_cap(space: &SpaceRecord) -> Result<RecordCapability> {
+    let token = std::str::from_utf8(&space.dht_cap)
+        .map_err(|_| DaemonError::InvalidInput("corrupt Space DHT capability UTF-8".to_string()))?;
+    Ok(RecordCapability::decode_token(token.trim())?)
+}
+
+fn extract_ed25519_signing_key(rt: &UnlockedRuntime) -> SigningKey {
+    let secret = rt.identity.to_secret_bytes();
+    let mut ed_bytes = [0u8; 32];
+    ed_bytes.copy_from_slice(&secret[..32]);
+    let sk = SigningKey::from_bytes(&ed_bytes);
+    ed_bytes.zeroize();
+    sk
+}
+
+fn active_other_members(space: &SpaceRecord, self_id: &str) -> Result<Vec<String>> {
+    let revoked: BTreeSet<String> = space.revoked_ids()?.into_iter().collect();
+    Ok(space
+        .member_ids()?
+        .into_iter()
+        .filter(|m| m != self_id && !revoked.contains(m))
+        .collect())
+}
+
+fn room_belongs_to_space(room_id: &str, space_id: &str, channel_ids: &[String]) -> bool {
+    if room_id == space_id {
+        return true;
+    }
+    let ch_candidate = room_id.strip_prefix("channel-").unwrap_or(room_id);
+    channel_ids.iter().any(|cid| cid == ch_candidate)
+}
+
+fn next_room_tx_seq(rt: &mut UnlockedRuntime, wire_room_id: &str, routed: bool) -> Result<u64> {
+    let key = (wire_room_id.to_owned(), routed);
+    if let Some(seq) = rt.call_tx_seq.get_mut(&key).and_then(Iterator::next) {
+        return Ok(seq);
+    }
+    let mut sequences = if routed {
+        rt.vault.reserve_call_sequences(wire_room_id)?
+    } else if rt.call_tx_seq.contains_key(&key) {
+        return Err(VaultError::CounterOverflow.into());
+    } else {
+        1..=u64::MAX
+    };
+    let seq = sequences.next().ok_or(VaultError::CounterOverflow)?;
+    rt.call_tx_seq.insert(key, sequences);
+    Ok(seq)
+}
+
+fn outbound_wire_room_id(room_id: &str, my_id: &str, recipients: &[String]) -> String {
+    if (room_id.starts_with("dm-") || room_id.starts_with("WBG0:")) && recipients.len() == 1 {
+        let peer_id = &recipients[0];
+        let (low, high) = if my_id <= peer_id.as_str() {
+            (my_id, peer_id.as_str())
+        } else {
+            (peer_id.as_str(), my_id)
+        };
+        return format!("dmpair:{low}:{high}");
+    }
+    room_id.to_string()
+}
+
+fn resolve_camera_dm(rt: &UnlockedRuntime, room_id: &str) -> Result<ResolvedCallRoom> {
+    let forbidden =
+        || DaemonError::Forbidden("camera requires both parties to join a verified DM call".into());
+    let contact_id = room_id.strip_prefix("dm-").ok_or_else(forbidden)?;
+    if !rt.joined_calls.contains(room_id) {
+        return Err(forbidden());
+    }
+    let contact = rt
+        .vault
+        .get_contact(contact_id)?
+        .filter(|contact| contact.verified)
+        .ok_or_else(forbidden)?;
+    let descriptor = IdentityDescriptor::from_bytes(&contact.descriptor_cbor)?;
+    let peer_account = descriptor.account_id();
+    if peer_account.to_wbg0_string() != contact_id {
+        return Err(forbidden());
+    }
+    let recipients = vec![contact_id.to_owned()];
+    let wire_room = outbound_wire_room_id(room_id, &rt.account_id_str, &recipients);
+    let epoch_key = derive_dm_call_epoch_key(rt, &descriptor)?;
+    let peer = (wire_room, peer_account.to_bytes(), epoch_key.epoch());
+    if !rt.call_rx_seq.get(&peer).is_some_and(|state| state.joined) {
+        return Err(forbidden());
+    }
+    Ok(ResolvedCallRoom {
+        epoch_key,
+        recipient_ids: recipients,
+    })
+}
+
+fn picture_frame_context<'a>(wire_room_id: &'a str, kind: &str) -> Cow<'a, str> {
+    if kind == CALL_CAMERA {
+        // NUL is outside every routed call room ID. The existing room-bound
+        // KDF and AAD therefore give the camera its own key and frame context.
+        Cow::Owned(format!("wbg-camera-v1\0{wire_room_id}"))
+    } else {
+        Cow::Borrowed(wire_room_id)
+    }
+}
+
+fn validate_camera_frame(bytes: &[u8]) -> Result<()> {
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    if bytes.len() > MAX_CAMERA_BYTES {
+        return Err(DaemonError::PayloadTooLarge);
+    }
+    let invalid = || DaemonError::InvalidInput("expected a camera JPEG up to 320 × 240".into());
+    if !bytes.starts_with(&[0xff, 0xd8]) || !bytes.ends_with(&[0xff, 0xd9]) {
+        return Err(invalid());
+    }
+    let options = DecoderOptions::new_safe()
+        .set_strict_mode(true)
+        .set_max_width(MAX_CAMERA_WIDTH)
+        .set_max_height(MAX_CAMERA_HEIGHT);
+    let mut jpeg = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+    jpeg.decode_headers().map_err(|_| invalid())?;
+    if !jpeg.dimensions().is_some_and(|(w, h)| {
+        (1..=MAX_CAMERA_WIDTH).contains(&w) && (1..=MAX_CAMERA_HEIGHT).contains(&h)
+    }) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn derive_dm_call_epoch_key(
+    rt: &UnlockedRuntime,
+    peer_desc: &IdentityDescriptor,
+) -> Result<SpaceEpochKey> {
+    let dh = rt.identity.diffie_hellman(&peer_desc.x25519_pk)?;
+    let my_bytes = rt.account_id.to_bytes();
+    let peer_bytes = peer_desc.account_id().to_bytes();
+    let (first, second) = if my_bytes <= peer_bytes {
+        (my_bytes, peer_bytes)
+    } else {
+        (peer_bytes, my_bytes)
+    };
+    let mut kdf_in = Zeroizing::new([0u8; 96]);
+    kdf_in[..32].copy_from_slice(&*dh);
+    kdf_in[32..64].copy_from_slice(&first);
+    kdf_in[64..96].copy_from_slice(&second);
+    let derived = Zeroizing::new(blake3::derive_key(DM_CALL_KEY_DOMAIN, &*kdf_in));
+    Ok(SpaceEpochKey::from_bytes(1, *derived))
+}
+
+fn append_len_str(buf: &mut Vec<u8>, s: &str) {
+    let bytes = s.as_bytes();
+    let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+    buf.extend_from_slice(&len.to_be_bytes());
+    buf.extend_from_slice(bytes);
+}
+
+fn reaction_signing_transcript(
+    scope_kind: &str,
+    scope_id: &str,
+    msg_id: &str,
+    sender_id: &[u8; 32],
+    emoji: &str,
+    remove: bool,
+) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(128);
+    buf.extend_from_slice(REACTION_SIG_DOMAIN);
+    buf.extend_from_slice(&SUITE_TAG);
+    append_len_str(&mut buf, scope_kind);
+    append_len_str(&mut buf, scope_id);
+    append_len_str(&mut buf, msg_id);
+    buf.extend_from_slice(sender_id);
+    append_len_str(&mut buf, emoji);
+    buf.push(u8::from(remove));
+    buf
+}
+
+fn tombstone_signing_transcript(
+    scope_kind: &str,
+    scope_id: &str,
+    msg_id: &str,
+    sender_id: &[u8; 32],
+) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(128);
+    buf.extend_from_slice(TOMBSTONE_SIG_DOMAIN);
+    buf.extend_from_slice(&SUITE_TAG);
+    append_len_str(&mut buf, scope_kind);
+    append_len_str(&mut buf, scope_id);
+    append_len_str(&mut buf, msg_id);
+    buf.extend_from_slice(sender_id);
+    buf
+}
+
+fn derive_space_history_capability(
+    space_id: &str,
+    epoch: u64,
+    epoch_key: &SpaceEpochKey,
+) -> Result<(SigningKey, RecordCapability)> {
+    let mut kdf_in = Vec::with_capacity(64 + space_id.len());
+    kdf_in.extend_from_slice(&SUITE_TAG);
+    append_len_str(&mut kdf_in, space_id);
+    kdf_in.extend_from_slice(&epoch.to_be_bytes());
+    kdf_in.extend_from_slice(epoch_key.as_bytes());
+
+    let writer_key_bytes = Zeroizing::new(blake3::derive_key(SPACE_HISTORY_WRITER_DOMAIN, &kdf_in));
+    let signing_key = SigningKey::from_bytes(&writer_key_bytes);
+    let verifying_pk = signing_key.verifying_key().to_bytes();
+
+    let cap_seed = Zeroizing::new(blake3::derive_key(SPACE_HISTORY_CAP_DOMAIN, &kdf_in));
+    kdf_in.zeroize();
+
+    let schema = DhtSchema::SingleOwner { subkey_count: 3 };
+    let cap = RecordCapability::from_deterministic_seed(verifying_pk, schema, &cap_seed)?;
+    Ok((signing_key, cap))
+}
+
+fn space_history_aad(space_id: &str, epoch: u64) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(64 + space_id.len());
+    aad.extend_from_slice(SPACE_HISTORY_AAD_DOMAIN);
+    aad.extend_from_slice(&SUITE_TAG);
+    append_len_str(&mut aad, space_id);
+    aad.extend_from_slice(&epoch.to_be_bytes());
+    aad
+}
+
+fn seal_space_history_snapshot(
+    epoch_key: &SpaceEpochKey,
+    space_id: &str,
+    epoch: u64,
+    snapshot: &SpaceHistorySnapshot,
+) -> Result<Vec<u8>> {
+    let plain = Zeroizing::new(encode_cbor_vec(snapshot)?);
+    let key_bytes = Zeroizing::new(blake3::derive_key(
+        SPACE_HISTORY_BLOB_KEY_DOMAIN,
+        epoch_key.as_bytes(),
+    ));
+    let cipher = XChaCha20Poly1305::new(Key::from_slice(&*key_bytes));
+    let mut nonce = [0u8; 24];
+    getrandom::getrandom(&mut nonce).map_err(|_| DaemonError::Io)?;
+    let aad = space_history_aad(space_id, epoch);
+    let ct = cipher
+        .encrypt(
+            XNonce::from_slice(&nonce),
+            Payload {
+                msg: &plain,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| DaemonError::Crypto(CryptoError::AeadFailed))?;
+    let mut out = Vec::with_capacity(24 + ct.len());
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&ct);
+    Ok(out)
+}
+
+fn open_space_history_snapshot(
+    epoch_key: &SpaceEpochKey,
+    space_id: &str,
+    epoch: u64,
+    sealed: &[u8],
+) -> Result<SpaceHistorySnapshot> {
+    if sealed.len() < 24 + 16 {
+        return Err(DaemonError::InvalidInput(
+            "truncated Space history snapshot ciphertext".to_string(),
+        ));
+    }
+    let key_bytes = Zeroizing::new(blake3::derive_key(
+        SPACE_HISTORY_BLOB_KEY_DOMAIN,
+        epoch_key.as_bytes(),
+    ));
+    let cipher = XChaCha20Poly1305::new(Key::from_slice(&*key_bytes));
+    let aad = space_history_aad(space_id, epoch);
+    let plain = Zeroizing::new(
+        cipher
+            .decrypt(
+                XNonce::from_slice(&sealed[..24]),
+                Payload {
+                    msg: &sealed[24..],
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| DaemonError::Crypto(CryptoError::AeadFailed))?,
+    );
+    decode_cbor_slice(&plain)
+}

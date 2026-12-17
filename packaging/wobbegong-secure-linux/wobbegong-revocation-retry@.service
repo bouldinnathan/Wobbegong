@@ -1,0 +1,12 @@
+[Unit]
+Description=Wobbegong private revocation retry (%i)
+
+[Service]
+Type=exec
+EnvironmentFile=%E/wobbegong/private-recovery/%i.env
+ExecStart="%h/.local/wobbegong-native-recovery/bin/wobbegong-device-recovery" --config ${WBG_RECOVERY_PROFILE} --slot ${WBG_RECOVERY_SLOT} retry-revocations-over-quic --path-config ${WBG_RECOVERY_PATH}
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

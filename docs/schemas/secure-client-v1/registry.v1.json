@@ -1,0 +1,167 @@
+{
+  "schema": "wobbegong-secure-client-wire-registry-v1",
+  "status": "command-codec-evidence-only",
+  "domain": "org.wobbegong.secure-client.command",
+  "version": 1,
+  "canonical_profile": "wobbegong-deterministic-cbor/v1",
+  "max_record_bytes": 65536,
+  "max_depth": 3,
+  "max_decoded_items": 51,
+  "max_recovery_conversations": 32,
+  "reference_bytes": 17,
+  "attachment_bytes": 16,
+  "commands": [
+    {
+      "id": 1,
+      "name": "ListProfiles"
+    },
+    {
+      "id": 2,
+      "name": "SelectProfile"
+    },
+    {
+      "id": 3,
+      "name": "CreateIdentity"
+    },
+    {
+      "id": 4,
+      "name": "ResumeInitialization"
+    },
+    {
+      "id": 5,
+      "name": "Unlock"
+    },
+    {
+      "id": 6,
+      "name": "Lock"
+    },
+    {
+      "id": 7,
+      "name": "ObserveLifecycle"
+    },
+    {
+      "id": 8,
+      "name": "Detach"
+    },
+    {
+      "id": 9,
+      "name": "VerifyContact"
+    },
+    {
+      "id": 10,
+      "name": "ConfirmContact"
+    },
+    {
+      "id": 11,
+      "name": "SelectConversation"
+    },
+    {
+      "id": 12,
+      "name": "ReadPage"
+    },
+    {
+      "id": 13,
+      "name": "Search"
+    },
+    {
+      "id": 14,
+      "name": "PrepareDraft"
+    },
+    {
+      "id": 15,
+      "name": "SendDm"
+    },
+    {
+      "id": 16,
+      "name": "ObserveDelivery"
+    },
+    {
+      "id": 17,
+      "name": "CancelPending"
+    },
+    {
+      "id": 18,
+      "name": "Retry"
+    },
+    {
+      "id": 19,
+      "name": "PrepareRecovery"
+    },
+    {
+      "id": 20,
+      "name": "ConfirmRecovery"
+    },
+    {
+      "id": 21,
+      "name": "PrepareRevocation"
+    },
+    {
+      "id": 22,
+      "name": "RevokeDevice"
+    },
+    {
+      "id": 23,
+      "name": "PrepareDeletion"
+    },
+    {
+      "id": 24,
+      "name": "DeleteOwned"
+    },
+    {
+      "id": 25,
+      "name": "ExportDiagnostics"
+    },
+    {
+      "id": 26,
+      "name": "OpenExternalAction"
+    },
+    {
+      "id": 27,
+      "name": "ListConversations"
+    },
+    {
+      "id": 28,
+      "name": "BeginHistoryImport"
+    },
+    {
+      "id": 29,
+      "name": "AppendHistoryImport"
+    },
+    {
+      "id": 30,
+      "name": "FinishHistoryImport"
+    },
+    {
+      "id": 31,
+      "name": "ListContactOperations"
+    },
+    {
+      "id": 32,
+      "name": "PrepareContactAbandonment"
+    },
+    {
+      "id": 33,
+      "name": "AbandonContactOperation"
+    },
+    {
+      "id": 34,
+      "name": "RegisterRecoveryCandidate"
+    },
+    {
+      "id": 35,
+      "name": "IssueContactInvitation"
+    },
+    {
+      "id": 36,
+      "name": "ReadContactInvitation"
+    },
+    {
+      "id": 37,
+      "name": "ReleaseContactInvitation"
+    }
+  ],
+  "runtime_enabled": false,
+  "encrypted_ipc_implemented": false,
+  "response_codec_implemented": false,
+  "independent_security_review_complete": false
+}

@@ -1,0 +1,243 @@
+name: linux-secure-dm-storage
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Isolate issue-writing main activity in one trusted group; keep pull
+  # requests and off-main manual runs from replacing its pending result.
+  group: linux-secure-dm-storage-${{ github.repository }}-${{ github.ref == 'refs/heads/main' && 'trusted-main' || format('{0}-{1}', github.event_name, github.event.pull_request.number || github.run_id) }}
+  cancel-in-progress: false
+
+jobs:
+  native-storage:
+    name: Native storage (${{ matrix.id }})
+    runs-on: ubuntu-24.04
+    container:
+      image: ${{ matrix.image }}
+      # GNOME Keyring uses mlock for secret material. Docker's default
+      # capability set omits IPC_LOCK, and Fedora fails closed when it cannot
+      # retain that capability during daemon startup.
+      options: --cap-add=IPC_LOCK
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: ubuntu-22.04
+            image: ubuntu:22.04
+            family: debian
+          - id: ubuntu-24.04
+            image: ubuntu:24.04
+            family: debian
+          - id: debian-12
+            image: debian:12
+            family: debian
+          - id: fedora-44
+            image: fedora:44
+            family: fedora
+    steps:
+      - name: Install Debian-family native prerequisites
+        if: matrix.family == 'debian'
+        run: >-
+          apt-get update &&
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends
+          build-essential ca-certificates curl dbus dbus-x11 git gnome-keyring
+          make perl pkg-config python3 libglib2.0-bin &&
+          rm -rf /var/lib/apt/lists/*
+      - name: Install Fedora native prerequisites
+        if: matrix.family == 'fedora'
+        run: >-
+          dnf install -y
+          ca-certificates curl dbus-daemon gcc gcc-c++ git gnome-keyring
+          make perl pkgconf-pkg-config python3 &&
+          dnf clean all
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@1.91.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-secure-dm-storage-${{ matrix.id }}
+      - name: Identity and recovery wire with independent structural decoders
+        run: |
+          cargo test --locked -p wobbegong-secure-identity-wire
+          cargo test --locked -p wobbegong-secure-recovery-wire
+          python3 -m unittest scripts/test_secure_identity_wire.py
+          python3 -m unittest scripts/test_secure_recovery_wire.py
+          python3 scripts/validate_secure_identity_wire.py
+          python3 scripts/validate_secure_recovery_wire.py
+      - name: Atomic DM endpoint/repository evidence
+        run: >-
+          cargo test --locked -p wobbegong-secure-endpoint
+          --features integration-evidence
+      - name: SQLCipher 4, encrypted Secret Service, recovery, deletion, and restart integration
+        shell: bash
+        run: |
+          dbus-run-session -- bash -euo pipefail <<'NATIVE_TEST'
+          export HOME="${RUNNER_TEMP}/wobbegong-native-home"
+          export XDG_RUNTIME_DIR="${RUNNER_TEMP}/wobbegong-native-runtime"
+          mkdir -p "${HOME}" "${XDG_RUNTIME_DIR}"
+          chmod 700 "${HOME}" "${XDG_RUNTIME_DIR}"
+
+          keyring_environment="$(printf '%s\n' 'ci-fixture-password' | gnome-keyring-daemon --unlock --components=secrets)"
+          while IFS= read -r assignment; do
+            case "${assignment}" in
+              GNOME_KEYRING_CONTROL=*|SSH_AUTH_SOCK=*) export "${assignment}" ;;
+            esac
+          done <<<"${keyring_environment}"
+
+          native_test_root="$(mktemp -d "${RUNNER_TEMP}/wobbegong-native-store.XXXXXX")"
+          chmod 700 "${native_test_root}"
+          export WOBBEGONG_NATIVE_TEST_ROOT="${native_test_root}"
+          export WOBBEGONG_RUN_LINUX_SECRET_SERVICE_TEST=1
+          export WOBBEGONG_RUN_LINUX_STRUCTURED_ENDPOINT_TEST=1
+          export WOBBEGONG_RUN_LINUX_RECOVERY_DELETE_TEST=1
+          export WOBBEGONG_RUN_LINUX_REGISTERED_RECOVERY_TEST=1
+          cargo test --locked -p wobbegong-secure-repository-linux
+          cargo test --locked -p wobbegong-secure-endpoint \
+            --features native-linux-integration-evidence --lib \
+            integration_evidence::tests::native_structured_dm_survives_restart_and_exact_duplicate_recovery \
+            -- --exact
+          cargo test --locked -p wobbegong-secure-endpoint \
+            --features native-linux-integration-evidence --lib \
+            integration_evidence::recovery_delete::tests::native_recovery_and_owned_delete_survive_restart \
+            -- --exact
+          cargo test --locked -p wobbegong-secure-endpoint \
+            --features native-linux-integration-evidence --lib \
+            integration_evidence::recovery_delete::tests::native_registered_recovery_schemas_19_to_22_survive_restart_and_owned_delete \
+            -- --exact
+          NATIVE_TEST
+
+      - name: Custodied first-device lifecycle in isolated native keyring
+        run: python3 scripts/run_native_custody_tests.py
+
+  report-compatibility:
+    name: Report compatibility result
+    needs: [native-storage]
+    if: >-
+      ${{ always() && github.event_name != 'pull_request' &&
+          github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v6
+      - name: Test bounded issue automation
+        id: reporter-tests
+        run: node .github/scripts/linux-native-storage-issue.test.js
+      - name: Upsert or resolve compatibility issue
+        id: compatibility-report
+        if: ${{ always() }}
+        uses: actions/github-script@v9
+        env:
+          LINUX_COMPAT_RESULT: ${{ needs.native-storage.result }}
+        with:
+          script: |
+            const automation = require('./.github/scripts/linux-native-storage-issue.js');
+            const outcome = await automation.report({
+              github,
+              context,
+              result: process.env.LINUX_COMPAT_RESULT,
+            });
+            core.info(`Compatibility issue action: ${outcome.action}`);
+      - name: Report compatibility-reporter failure
+        if: ${{ failure() }}
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const marker = '<!-- wobbegong:linux-compatibility-reporter-health:v1 -->';
+            const title = 'Automated: Linux compatibility reporter failure';
+            const label = 'wobbegong-ci:linux-compatibility';
+            const runIdCandidate = String(context.runId ?? '');
+            const runId = /^[0-9]{1,20}$/.test(runIdCandidate) ? runIdCandidate : 'unknown';
+            const body = [
+              marker,
+              '',
+              'The bounded Linux compatibility issue reporter failed.',
+              '',
+              `- Workflow run ID: \`${runId}\``,
+              '- Production gates remain unchanged.',
+              '',
+              'This health issue intentionally contains no logs, paths, exception strings,',
+              'tokens, credentials, message data, or secure-storage data. Inspect the',
+              'access-controlled Actions run.',
+            ].join('\n');
+            const labelRequest = {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              name: label,
+            };
+            try {
+              await github.rest.issues.getLabel(labelRequest);
+            } catch (error) {
+              if (error?.status !== 404) throw error;
+              try {
+                await github.rest.issues.createLabel({
+                  ...labelRequest,
+                  color: 'b60205',
+                  description: 'Owned by the redacted Linux compatibility CI reporter',
+                });
+              } catch (createError) {
+                if (createError?.status !== 422) throw createError;
+                await github.rest.issues.getLabel(labelRequest);
+              }
+            }
+            const response = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              labels: label,
+              sort: 'updated',
+              direction: 'desc',
+              per_page: 100,
+              page: 1,
+            });
+            const matches = (Array.isArray(response?.data) ? response.data.slice(0, 100) : [])
+              .filter((issue) =>
+                Number.isSafeInteger(issue.number) &&
+                issue.number > 0 &&
+                !issue.pull_request &&
+                issue.state === 'open' &&
+                issue.title === title &&
+                typeof issue.body === 'string' &&
+                issue.body.includes(marker),
+              )
+              .sort((left, right) => left.number - right.number);
+            const existing = matches[0];
+            if (existing) {
+              await github.rest.issues.update({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: existing.number,
+                title,
+                body,
+                state: 'open',
+                labels: [label],
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title,
+                body,
+                labels: [label],
+              });
+            }
+            for (const duplicate of matches.slice(1)) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: duplicate.number,
+                body: `Superseded by reporter-health issue #${existing.number}; closing duplicate.`,
+              });
+              await github.rest.issues.update({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: duplicate.number,
+                state: 'closed',
+              });
+            }

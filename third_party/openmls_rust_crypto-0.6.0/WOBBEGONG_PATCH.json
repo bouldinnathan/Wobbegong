@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "upstream": {
+    "name": "openmls_rust_crypto",
+    "version": "0.6.0",
+    "archive_url": "https://static.crates.io/crates/openmls_rust_crypto/openmls_rust_crypto-0.6.0.crate",
+    "archive_sha256": "36bf3fe824ead6e81d22f49a9cd7feffca3494979fac14c1248e19516e3625f1",
+    "declared_license": "MIT",
+    "original_file_sha256": {
+      ".cargo_vcs_info.json": "0cd871ab017e95c29bb81a374656d792fb020908963cb1ea71d183c692b939c2",
+      "CHANGELOG.md": "a2bfa3dd0dcc22133dc9c164ab34e6047c10519a7530755c8ba4b04c2d92819b",
+      "Cargo.lock": "ba8c30707a5c1e6744cc9d4f845600b11954a62615e5c9beffd83f2d8ea9b82c",
+      "Cargo.toml": "2a72e82fba52b6e23165c2f8f7ef60a509176471135b7cbc44802814a9bac53b",
+      "Cargo.toml.orig": "b31917cee3099249d0bf612be6100b2fd9cb61933c6131d0141a06b9edd0cc2d",
+      "README.md": "40c8a2082df8683a14fcb7861f1be983a85ff99d73e866a5ce2bc7319720e92b",
+      "src/ff1.rs": "5aeb4851e0db8587235bb87cd84d60e2d58c626a3693391d8e09fe91b56c4969",
+      "src/hmac.rs": "526b66462cfdd486dfc636b25b1a0faad3ac2e6bc44eb849d99d19a8127d9f18",
+      "src/lib.rs": "f58817ff70694be69b6912c2058dd9213e388274a7791c8bc8b1b299ea2797c8",
+      "src/provider.rs": "f67a506a7d72a6d71d5703cf9a793167c3d63f4440aad89ba3dc2d849db84ceb",
+      "src/rand_shim.rs": "8033c9bc5e45e964213f5fa6d469867f15a4042a1c7c2ca435aea8e087cf3351"
+    }
+  },
+  "patch_purpose": [
+    "Upgrade HPKE provider family to0.8 and P256/P384 to0.14 with actual API/trait adaptations.",
+    "Keep draft-connolly-cfrg-hpke-mlkem enabled to preserve qualified0.7 derivation compatibility. This is not authorization for a product PQ wire profile.",
+    "Preserve existing RNG behavior through trait bridge; enforce exact scalar lengths.",
+    "Enable ML-DSA zeroize and Zeroizing temporary key material. Trait/source checks do not prove erasure of all compiler copies."
+  ],
+  "file_delta": {
+    "modified": [
+      "Cargo.toml",
+      "src/lib.rs",
+      "src/provider.rs"
+    ],
+    "added": [],
+    "omitted": []
+  },
+  "patched_file_sha256": {
+    "CHANGELOG.md": "a2bfa3dd0dcc22133dc9c164ab34e6047c10519a7530755c8ba4b04c2d92819b",
+    "Cargo.toml.orig": "b31917cee3099249d0bf612be6100b2fd9cb61933c6131d0141a06b9edd0cc2d",
+    "Cargo.lock": "ba8c30707a5c1e6744cc9d4f845600b11954a62615e5c9beffd83f2d8ea9b82c",
+    ".cargo_vcs_info.json": "0cd871ab017e95c29bb81a374656d792fb020908963cb1ea71d183c692b939c2",
+    "README.md": "40c8a2082df8683a14fcb7861f1be983a85ff99d73e866a5ce2bc7319720e92b",
+    "Cargo.toml": "da2e1d8e54daf9be4aaf2ff7421aef208af0a98b3e24b0fef4a33bff2c2a9654",
+    "src/rand_shim.rs": "8033c9bc5e45e964213f5fa6d469867f15a4042a1c7c2ca435aea8e087cf3351",
+    "src/lib.rs": "2e95e29aa8536a85931515ace1b9cfcc7601d5f881406c71682413d6afff98cc",
+    "src/provider.rs": "b07ddd70d3f2aab738910d02a1760492210fdc179379b05c07288a832fa1aee2",
+    "src/hmac.rs": "526b66462cfdd486dfc636b25b1a0faad3ac2e6bc44eb849d99d19a8127d9f18",
+    "src/ff1.rs": "5aeb4851e0db8587235bb87cd84d60e2d58c626a3693391d8e09fe91b56c4969"
+  },
+  "qualification": {
+    "private_candidate": "Actual Rust1.91:25 tests and strict allfeature/alltarget Clippy passed; includes platform4 tests. Rust1.99 cross-version provider compatibility verified separately.",
+    "product": "Isolated Rust1.99 allfeature/alltarget workspace compile passed;27 default-feature library tests passed, including2known defect reproductions.",
+    "limitations": [
+      "Full Rust1.91 product qualification pending",
+      "Independent security review pending",
+      "Native/GTK/release gates pending",
+      "Four denied advisory warnings remain in product graph"
+    ]
+  },
+  "retained_evidence_root": "target/step06-dependency-remediation-20261031/crypto-provider-migration-20261107-v1",
+  "integration_task": "STEP-06.crypto-provider-integration"
+}

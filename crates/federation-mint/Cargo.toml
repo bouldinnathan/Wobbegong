@@ -1,0 +1,14 @@
+[package]
+name = "wobbegong-federation-mint"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "AGPL-3.0-or-later"
+description = "Legacy valueless M0 threshold-mint-share orchestration for Wobbegong"
+
+[lib]
+path = "src/lib.rs"
+
+[lints]
+workspace = true

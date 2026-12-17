@@ -1,0 +1,13 @@
+#!/usr/bin/python3 -I
+"""Source-tree launcher for the experimental Linux GTK4 spike."""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve(strict=True).parent))
+
+from wobbegong_linux_spike.__main__ import main
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

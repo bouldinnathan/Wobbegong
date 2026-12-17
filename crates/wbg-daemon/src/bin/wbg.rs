@@ -1,0 +1,2058 @@
+//! `wbg` — Wobbegong E2EE command-line client driving `wbgd` over numeric IPv4 loopback IPC.
+//!
+//! Reads `<data-dir>/daemon-ipc.json`, authenticates with `X-Wbg-Capability`, never emits
+//! URL query strings, and prints structured JSON responses to stdout.
+
+#![forbid(unsafe_code)]
+
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
+use std::env;
+use std::fmt::Write as _;
+use std::fs;
+use std::io::{self, IsTerminal, Read, Write};
+use std::net::TcpStream;
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use serde_json::{Value, json};
+use wbg_daemon::{
+    CAPABILITY_HEADER, DISCORD_ARCHIVE_MAX_MESSAGES, DISCORD_ARCHIVE_MAX_SOURCE_BYTES,
+    DISCORD_ARCHIVE_MAX_SOURCE_PARTS, DISCORD_ARCHIVE_SNAPSHOT_FORMAT, DaemonConfig, DaemonError,
+    DaemonIpcFile, DiscordExportInfo, compact_media_store, forget_default_vault,
+    headless_vault_selection_file, inspect_discord_export, parse_media_relay_limit,
+    parse_strict_loopback_ipc_addr, parse_vault_profile, read_daemon_ipc_file,
+    read_headless_vault_selection, read_saved_media_limit, read_saved_media_relay_limit,
+    remember_default_vault, validate_loopback_ipc_addr, write_saved_media_limit,
+    write_saved_media_relay_limit,
+};
+use wbg_overlay::MAX_ENVELOPE_PAYLOAD_LEN;
+use wbg_vault::DEFAULT_BLOCKSTORE_QUOTA_BYTES;
+use zeroize::{Zeroize, Zeroizing};
+
+#[path = "wbg/archive_zip.rs"]
+mod archive_zip;
+#[path = "wbg/discord_package.rs"]
+mod discord_package;
+#[path = "wbg/discrub.rs"]
+mod discrub;
+#[path = "wbg/media_handoff.rs"]
+mod media_handoff;
+
+const MAX_PASSPHRASE_INPUT_BYTES: usize = 4096;
+const MAX_ARCHIVE_SEARCH_INPUT_BYTES: usize = 16 * 1024;
+const MAX_ARCHIVE_SNAPSHOT_FILE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_ARCHIVE_SELECTION_BYTES: usize = 64 * 1024 * 1024;
+const ARCHIVES_PATH: &str = "/api/v1/archives/discord";
+const ARCHIVE_SEARCH_PATH: &str = "/api/v1/archives/discord/search";
+
+fn percent_encode_segment(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 8);
+    for &b in raw.as_bytes() {
+        let unreserved = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~');
+        if unreserved {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
+}
+
+fn send_ipc_request(
+    data_dir: &Path,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> std::result::Result<(u16, Value), String> {
+    let ipc = read_daemon_ipc_file(data_dir)
+        .map_err(|_| "failed to read valid daemon-ipc.json in data directory".to_string())?;
+    send_ipc_to(&ipc, method, path, body)
+}
+
+fn send_ipc_to(
+    ipc: &DaemonIpcFile,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> std::result::Result<(u16, Value), String> {
+    if path.contains('?') {
+        return Err("URL query strings are strictly prohibited".to_string());
+    }
+    let host_port = ipc
+        .api_url
+        .strip_prefix("http://")
+        .ok_or_else(|| "invalid api_url scheme in daemon-ipc.json".to_string())?;
+    let addr = parse_strict_loopback_ipc_addr(host_port)
+        .map_err(|_| "non-loopback IPC address in daemon-ipc.json".to_string())?;
+    validate_loopback_ipc_addr(addr).map_err(|_| "non-loopback IPC address".to_string())?;
+
+    let body_bytes = Zeroizing::new(match body {
+        Some(val) => serde_json::to_vec(val).map_err(|_| "failed to encode JSON body")?,
+        None if method == "POST" => b"{}".to_vec(),
+        None => Vec::new(),
+    });
+
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
+        .map_err(|_| "failed to connect to wbgd loopback IPC".to_string())?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+
+    let mut req_head = String::with_capacity(256);
+    let _ = write!(
+        req_head,
+        "{method} {path} HTTP/1.1\r\n\
+         Host: {addr}\r\n\
+         {CAPABILITY_HEADER}: {}\r\n\
+         Accept: application/json\r\n\
+         Content-Type: application/json\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\
+         \r\n",
+        ipc.capability.trim(),
+        body_bytes.len()
+    );
+    stream
+        .write_all(req_head.as_bytes())
+        .map_err(|_| "failed writing HTTP headers".to_string())?;
+    req_head.clear();
+    if !body_bytes.is_empty() {
+        stream
+            .write_all(&body_bytes)
+            .map_err(|_| "failed writing HTTP body".to_string())?;
+    }
+    stream
+        .flush()
+        .map_err(|_| "failed flushing IPC socket".to_string())?;
+
+    let mut raw_resp = Zeroizing::new(Vec::new());
+    stream
+        .read_to_end(&mut raw_resp)
+        .map_err(|_| "failed reading IPC response".to_string())?;
+
+    let Some(hdr_end) = raw_resp.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return Err("malformed HTTP response from daemon".to_string());
+    };
+    let head_str =
+        std::str::from_utf8(&raw_resp[..hdr_end]).map_err(|_| "non-UTF-8 response header")?;
+    let status_line = head_str
+        .lines()
+        .next()
+        .ok_or_else(|| "empty HTTP response".to_string())?;
+    let status_code = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .ok_or_else(|| "invalid HTTP status code".to_string())?;
+
+    let payload_bytes = &raw_resp[hdr_end + 4..];
+    let json_val: Value = if payload_bytes.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_slice(payload_bytes)
+            .map_err(|_| "invalid JSON response body from daemon".to_string())?
+    };
+    Ok((status_code, json_val))
+}
+
+fn take_opt(args: &mut Vec<String>, flag: &str) -> std::result::Result<Option<String>, String> {
+    if let Some(pos) = args.iter().position(|a| a == flag) {
+        if pos + 1 >= args.len() {
+            return Err(format!("missing value for {flag}"));
+        }
+        let val = args.remove(pos + 1);
+        args.remove(pos);
+        return Ok(Some(val));
+    }
+    let eq_prefix = format!("{flag}=");
+    if let Some(pos) = args.iter().position(|a| a.starts_with(&eq_prefix)) {
+        let raw = args.remove(pos);
+        return Ok(Some(raw[eq_prefix.len()..].to_string()));
+    }
+    Ok(None)
+}
+
+fn take_flag(args: &mut Vec<String>, flag: &str) -> bool {
+    if let Some(pos) = args.iter().position(|a| a == flag) {
+        args.remove(pos);
+        true
+    } else {
+        false
+    }
+}
+
+fn pop_positional(args: &mut Vec<String>, label: &str) -> std::result::Result<String, String> {
+    if args.is_empty() {
+        return Err(format!("missing required argument <{label}>"));
+    }
+    Ok(args.remove(0))
+}
+
+fn read_dm_text() -> std::result::Result<Zeroizing<String>, String> {
+    let stdin = io::stdin();
+    if stdin.is_terminal() {
+        return Err("pipe or redirect the DM text into wbg dm send-once".into());
+    }
+    let mut text = Zeroizing::new(String::new());
+    stdin
+        .take((MAX_ENVELOPE_PAYLOAD_LEN + 1) as u64)
+        .read_to_string(&mut text)
+        .map_err(|_| "could not read UTF-8 DM text from standard input")?;
+    if text.len() > MAX_ENVELOPE_PAYLOAD_LEN {
+        return Err("the DM text exceeds the encrypted envelope size".into());
+    }
+    if text.trim().is_empty() {
+        return Err("standard input must contain DM text".into());
+    }
+    Ok(text)
+}
+
+fn read_archive_search() -> std::result::Result<Value, String> {
+    let stdin = io::stdin();
+    if stdin.is_terminal() {
+        return Err("pipe or redirect a JSON search object into wbg archives search".into());
+    }
+    let mut input = Zeroizing::new(Vec::new());
+    stdin
+        .take((MAX_ARCHIVE_SEARCH_INPUT_BYTES + 1) as u64)
+        .read_to_end(&mut input)
+        .map_err(|_| "could not read archive search from standard input")?;
+    if input.len() > MAX_ARCHIVE_SEARCH_INPUT_BYTES {
+        return Err("archive search input exceeds 16 KiB".into());
+    }
+    match serde_json::from_slice(&input) {
+        Ok(Value::Object(fields)) => Ok(Value::Object(fields)),
+        _ => Err("standard input must contain a JSON archive search object".into()),
+    }
+}
+
+fn archive_file_size(path: &str) -> std::result::Result<u64, String> {
+    let metadata = fs::metadata(path).map_err(|_| "could not open the archive input")?;
+    if !metadata.is_file() {
+        return Err("the archive input must be a regular JSON file".into());
+    }
+    Ok(metadata.len())
+}
+
+fn read_archive_file(path: &str, limit: usize) -> std::result::Result<Zeroizing<String>, String> {
+    if archive_file_size(path)? > limit as u64 {
+        return Err("archive input exceeds its size limit".into());
+    }
+    let source = fs::File::open(path).map_err(|_| "could not open the archive input")?;
+    read_archive_contents(source, limit)
+}
+
+fn read_archive_contents(
+    source: fs::File,
+    limit: usize,
+) -> std::result::Result<Zeroizing<String>, String> {
+    let metadata = source
+        .metadata()
+        .map_err(|_| "could not check the archive input")?;
+    if !metadata.is_file() {
+        return Err("the archive input must be a regular JSON file".into());
+    }
+    if metadata.len() > limit as u64 {
+        return Err("archive input exceeds its size limit".into());
+    }
+    let mut contents = Zeroizing::new(String::new());
+    source
+        .take(limit as u64 + 1)
+        .read_to_string(&mut contents)
+        .map_err(|_| "could not read UTF-8 JSON from the archive input")?;
+    if contents.len() > limit {
+        return Err("archive input exceeds its size limit".into());
+    }
+    Ok(contents)
+}
+
+fn valid_discord_id(value: &str) -> bool {
+    !value.starts_with('0')
+        && value.bytes().all(|byte| byte.is_ascii_digit())
+        && value.parse::<u64>().is_ok()
+}
+
+fn discord_id(value: &Value) -> Option<String> {
+    if let Some(id) = value.as_str() {
+        valid_discord_id(id).then(|| id.to_owned())
+    } else {
+        value.as_u64().filter(|&id| id > 0).map(|id| id.to_string())
+    }
+}
+
+#[derive(serde::Serialize)]
+struct ArchiveInputChannel {
+    #[serde(flatten)]
+    info: DiscordExportInfo,
+    parts: usize,
+    source_bytes: usize,
+}
+
+#[derive(Default)]
+struct ArchiveInputSelection {
+    channels: BTreeMap<String, ArchiveInputChannel>,
+    skipped_files: usize,
+    selected_parts: Vec<Zeroizing<String>>,
+}
+
+fn inspect_archive_inputs(
+    files: &[String],
+    selected: Option<&str>,
+) -> std::result::Result<ArchiveInputSelection, String> {
+    if let Some(zip) = archive_zip::selection(files)? {
+        return inspect_archive_zip(zip, selected);
+    }
+    if !(1..=DISCORD_ARCHIVE_MAX_SOURCE_PARTS).contains(&files.len()) {
+        return Err("choose between 1 and 64 Discord JSON files".into());
+    }
+    let mut selection = ArchiveInputSelection::default();
+    let mut remaining = MAX_ARCHIVE_SELECTION_BYTES;
+    for path in files {
+        let size = archive_file_size(path)?;
+        if size > remaining as u64 {
+            return Err("selected Discord JSON files exceed 64 MiB".into());
+        }
+        if size > DISCORD_ARCHIVE_MAX_SOURCE_BYTES as u64 {
+            remaining -= size as usize;
+            selection.skipped_files += 1;
+            continue;
+        }
+        let raw = read_archive_file(path, remaining.min(DISCORD_ARCHIVE_MAX_SOURCE_BYTES))?;
+        remaining -= raw.len();
+        selection.add_json_part(raw, selected)?;
+    }
+    Ok(selection)
+}
+
+fn inspect_archive_zip(
+    path: &Path,
+    selected: Option<&str>,
+) -> std::result::Result<ArchiveInputSelection, String> {
+    let input = archive_zip::Input::open(path)?;
+    let zip = input.directory()?;
+    let mut selection = ArchiveInputSelection::default();
+    let mut names = BTreeSet::new();
+    let mut remaining = MAX_ARCHIVE_SELECTION_BYTES as u64;
+    for entry in zip
+        .entries()
+        .filter(|entry| archive_zip::json_stem(&entry.name).is_some())
+    {
+        if !names.insert(entry.name.clone()) {
+            return Err("the Discord ZIP repeats a JSON filename".into());
+        }
+        if names.len() > DISCORD_ARCHIVE_MAX_SOURCE_PARTS || entry.uncompressed_size > remaining {
+            return Err(
+                "choose a Discord ZIP with at most 64 JSON files totaling up to 64 MiB".into(),
+            );
+        }
+        remaining -= entry.uncompressed_size;
+        if entry.uncompressed_size > DISCORD_ARCHIVE_MAX_SOURCE_BYTES as u64 {
+            selection.skipped_files += 1;
+            continue;
+        }
+        selection.add_json_part(
+            input.read_text(&entry, DISCORD_ARCHIVE_MAX_SOURCE_BYTES)?,
+            selected,
+        )?;
+    }
+    Ok(selection)
+}
+
+impl ArchiveInputSelection {
+    fn add_json_part(
+        &mut self,
+        raw: Zeroizing<String>,
+        selected: Option<&str>,
+    ) -> std::result::Result<(), String> {
+        let Some(info) = inspect_discord_export(&raw) else {
+            self.skipped_files += 1;
+            return Ok(());
+        };
+        let key = format!("{}/{}", info.guild_id, info.channel_id);
+        let include = selected == Some(key.as_str());
+        let channel = match self.channels.entry(key) {
+            Entry::Vacant(entry) => entry.insert(ArchiveInputChannel {
+                info,
+                parts: 1,
+                source_bytes: raw.len(),
+            }),
+            Entry::Occupied(entry) => {
+                let channel = entry.into_mut();
+                if channel.info.channel_type != info.channel_type {
+                    return Err(
+                        "JSON parts disagree on the type of a Discord server channel".into(),
+                    );
+                }
+                channel.info.messages += info.messages;
+                channel.parts += 1;
+                channel.source_bytes += raw.len();
+                channel
+            }
+        };
+        if include {
+            if channel.source_bytes > DISCORD_ARCHIVE_MAX_SOURCE_BYTES
+                || channel.info.messages > DISCORD_ARCHIVE_MAX_MESSAGES
+            {
+                return Err("the selected channel exceeds 16 MiB or 20,000 messages".into());
+            }
+            self.selected_parts.push(raw);
+        }
+        Ok(())
+    }
+}
+
+fn inspect_archive_files(files: &[String]) -> std::result::Result<ExitCode, String> {
+    let selection = inspect_archive_inputs(files, None)?;
+    let channels: Vec<_> = selection.channels.into_values().collect();
+    let catalog = json!({ "channels": channels, "skipped_files": selection.skipped_files });
+    println!("{catalog}");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn import_selected_archive(
+    data_dir: &Path,
+    files: &[String],
+    channel: &str,
+) -> std::result::Result<ExitCode, String> {
+    let selection = inspect_archive_inputs(files, Some(channel))?;
+    let source = match selection.selected_parts.as_slice() {
+        [] => {
+            return Err(
+                "the selected server channel was not found; use wbg archives inspect".into(),
+            );
+        }
+        [part] => json!({ "source_json": part.as_str(), "authorized_to_retain": true }),
+        parts => {
+            let raw: Vec<_> = parts.iter().map(|part| part.as_str()).collect();
+            json!({ "source_parts": raw, "authorized_to_retain": true })
+        }
+    };
+    send_archive_import(
+        data_dir,
+        ARCHIVES_PATH,
+        &source,
+        Some(selection.skipped_files),
+    )
+}
+
+fn import_archive(data_dir: &Path, files: &[String]) -> std::result::Result<ExitCode, String> {
+    let body = if let [file] = files {
+        let contents = read_archive_file(file, MAX_ARCHIVE_SNAPSHOT_FILE_BYTES)?;
+        let document: Value = serde_json::from_str(&contents)
+            .map_err(|_| "the archive input must be a JSON object")?;
+        if !document.is_object() {
+            return Err("the archive input must be a JSON object".into());
+        }
+        if document["format"].as_str() == Some(DISCORD_ARCHIVE_SNAPSHOT_FORMAT) {
+            json!({ "snapshot": document, "authorized_to_retain": true })
+        } else {
+            if contents.len() > DISCORD_ARCHIVE_MAX_SOURCE_BYTES {
+                return Err("Discord exporter JSON exceeds 16 MiB".into());
+            }
+            json!({ "source_json": *contents, "authorized_to_retain": true })
+        }
+    } else {
+        let mut remaining = DISCORD_ARCHIVE_MAX_SOURCE_BYTES;
+        let mut parts = Vec::with_capacity(files.len());
+        for file in files {
+            let contents = read_archive_file(file, remaining)?;
+            remaining -= contents.len();
+            parts.push(contents);
+        }
+        let raw: Vec<_> = parts.iter().map(|part| part.as_str()).collect();
+        json!({ "source_parts": raw, "authorized_to_retain": true })
+    };
+    send_archive_import(data_dir, ARCHIVES_PATH, &body, None)
+}
+
+fn send_archive_import(
+    data_dir: &Path,
+    path: &str,
+    body: &Value,
+    skipped_files: Option<usize>,
+) -> std::result::Result<ExitCode, String> {
+    let (status, mut response) = send_ipc_request(data_dir, "POST", path, Some(body))?;
+    if status != 200 {
+        return Err(ipc_action_error("archive import", status, &response));
+    }
+    let mut summary = response
+        .get_mut("import_summary")
+        .map(Value::take)
+        .ok_or("the daemon did not report the archive import counts")?;
+    if let Some(skipped_files) = skipped_files {
+        summary["skipped_files"] = json!(skipped_files);
+    }
+    println!("{summary}");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn ipc_action_error(action: &str, status: u16, response: &Value) -> String {
+    let code = ipc_error_code(response);
+    format!("{action} failed (HTTP {status}, {code})")
+}
+
+fn ipc_error_code(response: &Value) -> &str {
+    response["error"]
+        .as_str()
+        .filter(|code| {
+            code.len() <= 64 && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+        })
+        .unwrap_or("unknown_error")
+}
+
+fn start_private_export(output: &Path) -> std::result::Result<tempfile::NamedTempFile, String> {
+    match fs::symlink_metadata(output) {
+        Ok(_) => return Err("the output file already exists".into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return Err("could not check the output file".into()),
+    }
+    let parent = output
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    tempfile::NamedTempFile::new_in(parent)
+        .map_err(|_| "could not create a private temporary file in the output directory".into())
+}
+
+fn finish_private_export(
+    file: tempfile::NamedTempFile,
+    output: &Path,
+) -> std::result::Result<(), String> {
+    file.as_file()
+        .sync_all()
+        .map_err(|_| "could not sync the output file")?;
+    file.persist_noclobber(output).map_err(|error| {
+        if error.error.kind() == io::ErrorKind::AlreadyExists {
+            "the output file already exists"
+        } else {
+            "could not save the output file"
+        }
+    })?;
+    Ok(())
+}
+
+fn export_archive(
+    data_dir: &Path,
+    guild_id: &str,
+    channel_id: &str,
+    output: &Path,
+) -> std::result::Result<ExitCode, String> {
+    let guild = percent_encode_segment(guild_id);
+    let channel = percent_encode_segment(channel_id);
+    let (status, archive) = send_ipc_request(
+        data_dir,
+        "GET",
+        &format!("{ARCHIVES_PATH}/{guild}/{channel}"),
+        None,
+    )?;
+    if status != 200 {
+        return Err(ipc_action_error("archive export", status, &archive));
+    }
+    let mut file = start_private_export(output)?;
+    let snapshot =
+        json!({ "format": DISCORD_ARCHIVE_SNAPSHOT_FORMAT, "version": 1, "archive": archive });
+    serde_json::to_writer(&mut file, &snapshot)
+        .map_err(|_| "could not write the archive output")?;
+    file.write_all(b"\n")
+        .map_err(|_| "could not finish the archive output")?;
+    finish_private_export(file, output)?;
+    println!("{}", json!({ "exported": true }));
+    Ok(ExitCode::SUCCESS)
+}
+
+fn export_dm_attachment(
+    data_dir: &Path,
+    message_id: &str,
+    index: usize,
+    output: &Path,
+    allow_relay: bool,
+) -> std::result::Result<ExitCode, String> {
+    let mut file = start_private_export(output)?;
+    let message = percent_encode_segment(message_id);
+    let path = format!("/api/v1/messages/{message}/attachments/{index}/export");
+    let (status, mut response) = send_ipc_request(
+        data_dir,
+        "POST",
+        &path,
+        Some(&json!({ "allow_relay": allow_relay })),
+    )?;
+    if status != 200 {
+        return Err(ipc_action_error("media export", status, &response));
+    }
+    let Some(Value::String(encoded)) = response.get_mut("data_b64").map(Value::take) else {
+        return Err("the daemon did not return the exported attachment".into());
+    };
+    let encoded = Zeroizing::new(encoded);
+    let plaintext = Zeroizing::new(
+        STANDARD
+            .decode(encoded.as_bytes())
+            .map_err(|_| "invalid exported attachment bytes")?,
+    );
+    file.write_all(&plaintext)
+        .map_err(|_| "could not write exported attachment")?;
+    finish_private_export(file, output)?;
+    println!("{}", json!({ "exported": true, "bytes": plaintext.len() }));
+    Ok(ExitCode::SUCCESS)
+}
+
+fn take_attachment_cursor(args: &mut Vec<String>) -> std::result::Result<Value, String> {
+    let Some(cursor) = take_opt(args, "--after")? else {
+        return Ok(Value::Null);
+    };
+    let (row_id, index) = cursor
+        .split_once(':')
+        .and_then(|(row_id, index)| Some((row_id.parse::<i64>().ok()?, index.parse::<u32>().ok()?)))
+        .filter(|(row_id, _)| *row_id > 0)
+        .ok_or("expected --after ROW_ID:INDEX")?;
+    Ok(json!({ "row_id": row_id, "index": index }))
+}
+
+fn media_limit_command(data_dir: &Path, args: &[String]) -> std::result::Result<ExitCode, String> {
+    let saved = match args {
+        [] => read_saved_media_limit(data_dir)
+            .map_err(|err| format!("{err}. Run wbg media limit default for this directory."))?,
+        [limit] => {
+            let saved = if limit == "default" {
+                None
+            } else {
+                Some(
+                    limit
+                        .parse::<NonZeroU32>()
+                        .map_err(|_| "use a positive whole number of MiB or default")?,
+                )
+            };
+            write_saved_media_limit(data_dir, saved).map_err(|err| err.to_string())?;
+            saved
+        }
+        _ => return Err("usage: wbg media limit [MIB|default]".into()),
+    };
+    println!(
+        "{}",
+        json!({
+            "saved_limit_mib": saved,
+            "default_limit_mib": DEFAULT_BLOCKSTORE_QUOTA_BYTES / (1024 * 1024),
+            "applies_on_restart": true,
+        })
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn media_relay_limit_command(
+    data_dir: &Path,
+    args: &[String],
+) -> std::result::Result<ExitCode, String> {
+    let saved = match args {
+        [] => read_saved_media_relay_limit(data_dir)
+            .map_err(|err| format!("{err}. Set a new limit with wbg media relay-limit."))?,
+        [limit] => {
+            let saved = if limit == "default" {
+                None
+            } else {
+                Some(
+                    parse_media_relay_limit(limit)
+                        .map_err(|_| "use a whole number between 0 and 32 or default")?,
+                )
+            };
+            write_saved_media_relay_limit(data_dir, saved).map_err(|err| err.to_string())?;
+            saved
+        }
+        _ => return Err("usage: wbg media relay-limit [0-32|default]".into()),
+    };
+    println!(
+        "{}",
+        json!({ "saved_relay_copy_limit": saved, "applies_on_restart": true })
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn media_compact_command(
+    data_dir: &Path,
+    args: &[String],
+) -> std::result::Result<ExitCode, String> {
+    if !args.is_empty() {
+        return Err("usage: wbg media compact".into());
+    }
+    let result = compact_media_store(data_dir).map_err(|err| match err {
+        DaemonError::DataDirInUse => "stop Wobbegong for this vault before compacting".into(),
+        DaemonError::InvalidVaultLock => {
+            "invalid or unreadable vault lock file. Check the selected vault directory".into()
+        }
+        DaemonError::InvalidInput(message) => message,
+        _ => "could not compact the blockstore. Check permissions and free disk space".into(),
+    })?;
+    println!(
+        "{}",
+        json!({
+            "database_bytes_before": result.database_bytes_before,
+            "database_bytes_after": result.database_bytes_after,
+            "database_bytes_reclaimed": result.database_bytes_before.saturating_sub(result.database_bytes_after),
+        })
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn account_passphrase(
+    data_dir: &Path,
+    args: &mut Vec<String>,
+    from_stdin: bool,
+    confirm_new: bool,
+) -> std::result::Result<Zeroizing<String>, String> {
+    let explicit = take_opt(args, "--passphrase")?.map(Zeroizing::new);
+    if !from_stdin {
+        if let Some(passphrase) = explicit {
+            return Ok(passphrase);
+        }
+        if !args.is_empty() {
+            return pop_positional(args, "passphrase").map(Zeroizing::new);
+        }
+        return prompt_account_passphrase(data_dir, confirm_new);
+    }
+    if explicit.is_some() || !args.is_empty() {
+        return Err("--passphrase-stdin must be the only passphrase input".to_string());
+    }
+
+    let stdin = io::stdin();
+    if stdin.is_terminal() {
+        return Err("pipe the passphrase from a password prompt or secret manager".to_string());
+    }
+    let mut passphrase = Zeroizing::new(String::new());
+    stdin
+        .take((MAX_PASSPHRASE_INPUT_BYTES + 3) as u64)
+        .read_to_string(&mut passphrase)
+        .map_err(|_| "failed to read a UTF-8 passphrase from stdin".to_string())?;
+    if passphrase.ends_with('\n') {
+        passphrase.pop();
+        if passphrase.ends_with('\r') {
+            passphrase.pop();
+        }
+    }
+    if !valid_passphrase_input(&passphrase) {
+        return Err("stdin must contain one nonempty passphrase of at most 4096 bytes".to_string());
+    }
+    Ok(passphrase)
+}
+
+fn valid_passphrase_input(passphrase: &str) -> bool {
+    !passphrase.is_empty()
+        && passphrase.len() <= MAX_PASSPHRASE_INPUT_BYTES
+        && !passphrase
+            .bytes()
+            .any(|byte| matches!(byte, b'\r' | b'\n' | 0))
+}
+
+fn prompt_account_passphrase(
+    data_dir: &Path,
+    confirm_new: bool,
+) -> std::result::Result<Zeroizing<String>, String> {
+    if !io::stdin().is_terminal() {
+        return Err("open an interactive terminal or use --passphrase-stdin with a pipe".into());
+    }
+    read_daemon_ipc_file(data_dir).map_err(|_| {
+        "start wobbegong or wbgd for this vault before entering a passphrase".to_string()
+    })?;
+    let prompt = if confirm_new {
+        "Choose a vault passphrase (hidden) "
+    } else {
+        "Vault passphrase (hidden) "
+    };
+    let read_hidden = |prompt| {
+        rpassword::prompt_password(prompt)
+            .map(Zeroizing::new)
+            .map_err(|_| "could not read the hidden terminal passphrase".to_string())
+    };
+    let passphrase = read_hidden(prompt)?;
+    if !valid_passphrase_input(&passphrase) {
+        return Err("enter a nonempty passphrase of at most 4096 bytes".into());
+    }
+    if confirm_new {
+        let confirmation = read_hidden("Repeat the vault passphrase (hidden) ")?;
+        if *passphrase != *confirmation {
+            return Err("the passphrases did not match".into());
+        }
+    }
+    Ok(passphrase)
+}
+
+#[allow(clippy::too_many_lines)]
+fn execute_subcommand(
+    data_dir: &Path,
+    mut rest: Vec<String>,
+) -> std::result::Result<ExitCode, String> {
+    if rest.is_empty() {
+        print!("{}", usage_text());
+        return Ok(ExitCode::from(2));
+    }
+
+    let top = rest.remove(0);
+    let (method, path, mut body, maybe_out_path): (&str, String, Option<Value>, Option<PathBuf>) =
+        match top.as_str() {
+            "-h" | "--help" | "help" => {
+                print!("{}", usage_text());
+                return Ok(ExitCode::SUCCESS);
+            }
+            "-V" | "--version" | "version" => {
+                println!("wbg {}", wbg_daemon::build_version_label());
+                return Ok(ExitCode::SUCCESS);
+            }
+            "status" => ("GET", "/api/v1/status".to_string(), None, None),
+
+            "ui" => {
+                let (method, path, body, refusal) = match rest.as_slice() {
+                    [command, options @ ..]
+                        if command == "url" && (options.is_empty() || options == ["--port"]) => (
+                            "GET",
+                            "/api/v1/ui/url",
+                            None,
+                            "the daemon refused to report the headless browser address",
+                        ),
+                    [command] if command == "access-code" => (
+                        "POST",
+                        "/api/v1/ui/access-code",
+                        None,
+                        "the daemon refused to issue a browser access code",
+                    ),
+                    [command] if command == "cancel-code" => (
+                        "POST",
+                        "/api/v1/ui/cancel-code",
+                        None,
+                        "the daemon refused to cancel the browser access code",
+                    ),
+                    [command] if command == "sessions" => (
+                        "GET",
+                        "/api/v1/ui/sessions",
+                        None,
+                        "the daemon refused to list browser sessions",
+                    ),
+                    [command, id] if command == "revoke-session" => (
+                        "POST",
+                        "/api/v1/ui/revoke-session",
+                        Some(json!({ "id": id })),
+                        "could not revoke the browser session. Use the 16-digit ID from wbg ui sessions",
+                    ),
+                    [command] if command == "revoke-access" => (
+                        "POST",
+                        "/api/v1/ui/revoke-access",
+                        None,
+                        "the daemon refused to revoke browser access",
+                    ),
+                    _ => return Err("expected wbg ui url [--port], access-code, cancel-code, sessions, revoke-session ID, or revoke-access".into()),
+                };
+                let (status, mut reply) = send_ipc_request(data_dir, method, path, body.as_ref())?;
+                if status == 404 {
+                    return Err("start wobbegong in headless mode for this vault first".into());
+                }
+                if status != 200 {
+                    return Err(refusal.into());
+                }
+                if path == "/api/v1/ui/url" {
+                    let addr = reply["listen_addr"]
+                        .as_str()
+                        .and_then(|value| parse_strict_loopback_ipc_addr(value).ok())
+                        .filter(|addr| addr.port() != 0)
+                        .ok_or("the daemon did not return a valid headless browser address")?;
+                    if rest.len() == 2 {
+                        println!("{}", addr.port());
+                    } else {
+                        println!("http://{addr}/");
+                    }
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if path == "/api/v1/ui/cancel-code" {
+                    match reply.get("cancelled").and_then(Value::as_bool) {
+                        Some(true) => println!("Unused browser access code cancelled."),
+                        Some(false) => println!("No unused browser access code."),
+                        None => {
+                            return Err("the daemon did not confirm the access code state".into());
+                        }
+                    }
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if path == "/api/v1/ui/revoke-access" {
+                    println!("Headless browser access revoked.");
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if path == "/api/v1/ui/sessions" {
+                    let formatted = serde_json::to_string_pretty(&reply)
+                        .map_err(|_| "could not format browser sessions")?;
+                    println!("{formatted}");
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if path == "/api/v1/ui/revoke-session" {
+                    if reply.get("revoked").and_then(Value::as_bool) != Some(true) {
+                        return Err("no paired browser matches that session ID".into());
+                    }
+                    println!("Browser session revoked.");
+                    return Ok(ExitCode::SUCCESS);
+                }
+                let Some(Value::String(code)) = reply.get_mut("code") else {
+                    return Err("the daemon did not return a browser access code".into());
+                };
+                let code = Zeroizing::new(std::mem::take(code));
+                if code.len() != 64 || !code.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                    return Err("the daemon returned an invalid browser access code".into());
+                }
+                println!("{}", code.as_str());
+                return Ok(ExitCode::SUCCESS);
+            }
+
+            "account" => {
+                let sub = pop_positional(&mut rest, "create|unlock|lock")?;
+                match sub.as_str() {
+                    "create" => {
+                        let from_stdin = take_flag(&mut rest, "--passphrase-stdin");
+                        let alias = match take_opt(&mut rest, "--alias")? {
+                            Some(v) => v,
+                            None => pop_positional(&mut rest, "alias")?,
+                        };
+                        let passphrase = account_passphrase(data_dir, &mut rest, from_stdin, true)?;
+                        (
+                            "POST",
+                            "/api/v1/account/create".to_string(),
+                            Some(json!({ "alias": alias, "passphrase": passphrase.as_str() })),
+                            None,
+                        )
+                    }
+                    "unlock" => {
+                        let from_stdin = take_flag(&mut rest, "--passphrase-stdin");
+                        let passphrase =
+                            account_passphrase(data_dir, &mut rest, from_stdin, false)?;
+                        (
+                            "POST",
+                            "/api/v1/account/unlock".to_string(),
+                            Some(json!({ "passphrase": passphrase.as_str() })),
+                            None,
+                        )
+                    }
+                    "lock" => ("POST", "/api/v1/account/lock".to_string(), None, None),
+                    _ => {
+                        return Err(
+                            "unknown account subcommand (expected create|unlock|lock)".into()
+                        );
+                    }
+                }
+            }
+
+            "peers" => {
+                let sub = pop_positional(&mut rest, "connect|save|forget|reconnect|prefer")?;
+                match sub.as_str() {
+                    action @ ("save" | "forget" | "reconnect" | "prefer") => {
+                        let spec = pop_positional(&mut rest, "peer_spec")?;
+                        (
+                            "POST",
+                            format!("/api/v1/peers/{action}"),
+                            Some(json!({"peer_spec": spec})),
+                            None,
+                        )
+                    }
+                    "connect" => {
+                        let relay = take_flag(&mut rest, "--relay");
+                        let addr = match take_opt(&mut rest, "--addr")? {
+                            Some(v) => v,
+                            None => pop_positional(&mut rest, "addr")?,
+                        };
+                        let payload = if relay {
+                            json!({ "addr": addr, "relay": true })
+                        } else {
+                            json!({ "addr": addr })
+                        };
+                        (
+                            "POST",
+                            "/api/v1/peers/connect".to_string(),
+                            Some(payload),
+                            None,
+                        )
+                    }
+                    _ => {
+                        return Err(
+                            "unknown peers subcommand (expected connect|save|forget|reconnect|prefer)"
+                                .into(),
+                        );
+                    }
+                }
+            }
+
+            "invites" => {
+                let sub = pop_positional(&mut rest, "create|list|revoke|accept")?;
+                match sub.as_str() {
+                    "create" => ("POST", "/api/v1/invites/create".to_string(), None, None),
+                    "list" => ("GET", "/api/v1/invites".to_string(), None, None),
+                    "revoke" => {
+                        let invite_id = pop_positional(&mut rest, "invite_id")?;
+                        (
+                            "POST",
+                            "/api/v1/invites/revoke".to_string(),
+                            Some(json!({ "invite_id": invite_id })),
+                            None,
+                        )
+                    }
+                    "accept" => {
+                        let alias = take_opt(&mut rest, "--alias")?;
+                        let code = match take_opt(&mut rest, "--code")? {
+                            Some(v) => v,
+                            None => pop_positional(&mut rest, "invite_code")?,
+                        };
+                        (
+                            "POST",
+                            "/api/v1/invites/accept".to_string(),
+                            Some(json!({ "invite_code": code, "alias": alias })),
+                            None,
+                        )
+                    }
+                    _ => {
+                        return Err(
+                            "unknown invites subcommand (expected create|list|revoke|accept)"
+                                .into(),
+                        );
+                    }
+                }
+            }
+
+            "contacts" => {
+                let sub = pop_positional(&mut rest, "list|verify")?;
+                match sub.as_str() {
+                    "list" => ("GET", "/api/v1/contacts".to_string(), None, None),
+                    "verify" => {
+                        let cid = match take_opt(&mut rest, "--contact-id")? {
+                            Some(v) => v,
+                            None => pop_positional(&mut rest, "contact_id")?,
+                        };
+                        let code = match take_opt(&mut rest, "--safety-code")? {
+                            Some(v) => v,
+                            None => pop_positional(&mut rest, "safety_code")?,
+                        };
+                        (
+                            "POST",
+                            "/api/v1/contacts/verify".to_string(),
+                            Some(json!({ "contact_id": cid, "safety_code": code })),
+                            None,
+                        )
+                    }
+                    _ => return Err("unknown contacts subcommand (expected list|verify)".into()),
+                }
+            }
+
+            "archives" => {
+                let action = pop_positional(
+                    &mut rest,
+                    "list|search|open-message|inspect|inspect-package|inspect-discrub|import|import-package|import-discrub|export|erase-message|remove",
+                )?;
+                match action.as_str() {
+                    "list" if rest.is_empty() => ("GET", ARCHIVES_PATH.into(), None, None),
+                    "search" if rest.is_empty() => (
+                        "POST",
+                        ARCHIVE_SEARCH_PATH.into(),
+                        Some(read_archive_search()?),
+                        None,
+                    ),
+                    "open-message" => {
+                        let observation_id = take_opt(&mut rest, "--observation-id")?;
+                        let context = take_opt(&mut rest, "--context")?
+                            .map(|value| {
+                                value
+                                    .parse::<usize>()
+                                    .map_err(|_| "expected a whole number for --context")
+                            })
+                            .transpose()?;
+                        let guild_id = pop_positional(&mut rest, "guild_id")?;
+                        let channel_id = pop_positional(&mut rest, "channel_id")?;
+                        let message_id = pop_positional(&mut rest, "message_id")?;
+                        if !rest.is_empty() {
+                            return Err("usage: wbg archives open-message GUILD_ID CHANNEL_ID MESSAGE_ID [--observation-id ID] [--context N]".into());
+                        }
+                        (
+                            "POST",
+                            "/api/v1/archives/discord/open-message".into(),
+                            Some(json!({ "guild_id": guild_id, "channel_id": channel_id,
+                                "message_id": message_id, "observation_id": observation_id, "context": context })),
+                            None,
+                        )
+                    }
+                    "import" => {
+                        let channel = take_opt(&mut rest, "--channel")?;
+                        if !take_flag(&mut rest, "--consent")
+                            || !(1..=DISCORD_ARCHIVE_MAX_SOURCE_PARTS).contains(&rest.len())
+                        {
+                            return Err(
+                                "usage: wbg archives import FILE [FILE ...] [--channel GUILD_ID/CHANNEL_ID] --consent".into()
+                            );
+                        }
+                        if let Some(channel) = channel {
+                            return import_selected_archive(data_dir, &rest, &channel);
+                        }
+                        if archive_zip::selection(&rest)?.is_some() {
+                            return Err("use --channel GUILD_ID/CHANNEL_ID from wbg archives inspect to import a ZIP".into());
+                        }
+                        return import_archive(data_dir, &rest);
+                    }
+                    "import-discrub" => {
+                        let channel = take_opt(&mut rest, "--channel")?;
+                        let group = take_opt(&mut rest, "--group")?;
+                        if let (true, Some(channel), true) = (
+                            take_flag(&mut rest, "--consent"),
+                            channel,
+                            (1..=DISCORD_ARCHIVE_MAX_SOURCE_PARTS).contains(&rest.len()),
+                        ) {
+                            return discrub::import_pages(
+                                data_dir,
+                                &channel,
+                                &rest,
+                                group.as_deref(),
+                            );
+                        }
+                        return Err("usage: wbg archives import-discrub --channel GUILD_ID/CHANNEL_ID PAGE [PAGE ...] --consent".into());
+                    }
+                    "import-package" => {
+                        let channel = take_opt(&mut rest, "--channel")?;
+                        let approved = take_flag(&mut rest, "--consent");
+                        if let (true, [input]) = (approved, rest.as_slice()) {
+                            return discord_package::import(
+                                data_dir,
+                                Path::new(input),
+                                channel.as_deref(),
+                            );
+                        }
+                        return Err(
+                            "usage: wbg archives import-package CHANNEL_DIRECTORY --consent, or PACKAGE.zip --channel GUILD_ID/CHANNEL_ID --consent".into(),
+                        );
+                    }
+                    "export" => {
+                        let output = take_opt(&mut rest, "--output")?;
+                        if let (Some(output), [guild_id, channel_id]) = (output, rest.as_slice()) {
+                            return export_archive(
+                                data_dir,
+                                guild_id,
+                                channel_id,
+                                Path::new(&output),
+                            );
+                        }
+                        return Err(
+                            "usage: wbg archives export GUILD_ID CHANNEL_ID --output FILE".into(),
+                        );
+                    }
+                    "erase-message" => {
+                        let confirmed = take_flag(&mut rest, "--consent");
+                        let (true, [guild_id, channel_id, message_id]) =
+                            (confirmed, rest.as_slice())
+                        else {
+                            return Err("usage: wbg archives erase-message GUILD_ID CHANNEL_ID MESSAGE_ID --consent".into());
+                        };
+                        let guild = percent_encode_segment(guild_id);
+                        let channel = percent_encode_segment(channel_id);
+                        let message = percent_encode_segment(message_id);
+                        (
+                            "POST",
+                            format!("{ARCHIVES_PATH}/{guild}/{channel}/messages/{message}/erase"),
+                            Some(json!({ "authorized_to_erase": true })),
+                            None,
+                        )
+                    }
+                    "remove" => {
+                        let confirmed = take_flag(&mut rest, "--consent");
+                        let (true, [guild_id, channel_id]) = (confirmed, rest.as_slice()) else {
+                            return Err(
+                                "usage: wbg archives remove GUILD_ID CHANNEL_ID --consent".into()
+                            );
+                        };
+                        let guild = percent_encode_segment(guild_id);
+                        let channel = percent_encode_segment(channel_id);
+                        (
+                            "POST",
+                            format!("{ARCHIVES_PATH}/{guild}/{channel}/delete"),
+                            None,
+                            None,
+                        )
+                    }
+                    _ => {
+                        return Err(
+                            "usage: wbg archives list|search|open-message|inspect|inspect-package|inspect-discrub|import|import-package|import-discrub|export|erase-message|remove (see wbg --help)".into(),
+                        );
+                    }
+                }
+            }
+
+            "dm" => {
+                let sub = pop_positional(
+                    &mut rest,
+                    "send|send-once|new-send-id|list|read|pending|retry",
+                )?;
+                match sub.as_str() {
+                    "send" => {
+                        let reply_to = take_opt(&mut rest, "--reply-to")?;
+                        let cid = match take_opt(&mut rest, "--contact-id")? {
+                            Some(v) => v,
+                            None => pop_positional(&mut rest, "contact_id")?,
+                        };
+                        let body = match take_opt(&mut rest, "--body")? {
+                            Some(v) => v,
+                            None => pop_positional(&mut rest, "body")?,
+                        };
+                        let seg = percent_encode_segment(&cid);
+                        (
+                            "POST",
+                            format!("/api/v1/dms/{seg}/send"),
+                            Some(json!({ "body": body, "reply_to_id": reply_to })),
+                            None,
+                        )
+                    }
+                    "send-once" => {
+                        let reply_to = take_opt(&mut rest, "--reply-to")?;
+                        let cid = pop_positional(&mut rest, "contact_id")?;
+                        let operation_id = pop_positional(&mut rest, "send_id")?;
+                        if operation_id.len() != 32 || !operation_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                            return Err("a direct send ID must contain 32 hex characters".into());
+                        }
+                        if !rest.is_empty() {
+                            return Err("usage: wbg dm send-once CONTACT_ID SEND_ID [--reply-to MESSAGE_ID] < MESSAGE_FILE".into());
+                        }
+                        let text = read_dm_text()?;
+                        let seg = percent_encode_segment(&cid);
+                        (
+                            "POST",
+                            format!("/api/v1/dms/{seg}/send-once"),
+                            Some(json!({ "body": text.as_str(), "reply_to_id": reply_to, "operation_id": operation_id })),
+                            None,
+                        )
+                    }
+                    "list" => {
+                        let cid = match take_opt(&mut rest, "--contact-id")? {
+                            Some(v) => v,
+                            None => pop_positional(&mut rest, "contact_id")?,
+                        };
+                        let seg = percent_encode_segment(&cid);
+                        ("GET", format!("/api/v1/dms/{seg}/messages"), None, None)
+                    }
+                    "read" => {
+                        let cid = match take_opt(&mut rest, "--contact-id")? {
+                            Some(v) => v,
+                            None => pop_positional(&mut rest, "contact_id")?,
+                        };
+                        let mid = match take_opt(&mut rest, "--message-id")? {
+                            Some(v) => v,
+                            None => pop_positional(&mut rest, "message_id")?,
+                        };
+                        let seg = percent_encode_segment(&cid);
+                        (
+                            "POST",
+                            format!("/api/v1/dms/{seg}/read"),
+                            Some(json!({ "message_id": mid })),
+                            None,
+                        )
+                    }
+                    "pending" => {
+                        let before = take_opt(&mut rest, "--before")?;
+                        if !rest.is_empty() {
+                            return Err("usage: wbg dm pending [--before CURSOR]".into());
+                        }
+                        ("POST", "/api/v1/dms/pending".into(), Some(json!({ "before": before })), None)
+                    }
+                    "retry" => {
+                        let id = pop_positional(&mut rest, "message_id")?;
+                        let seg = percent_encode_segment(&id);
+                        (
+                            "POST",
+                            format!("/api/v1/messages/{seg}/retry"),
+                            Some(json!({})),
+                            None,
+                        )
+                    }
+                    _ => return Err("unknown dm subcommand (expected send|send-once|new-send-id|list|read|pending|retry)".into()),
+                }
+            }
+
+            "spaces" => {
+                let sub = pop_positional(&mut rest, "create|list|channel|invite|join|revoke")?;
+                match sub.as_str() {
+                    "create" => {
+                        let name = match take_opt(&mut rest, "--name")? {
+                            Some(v) => v,
+                            None => pop_positional(&mut rest, "name")?,
+                        };
+                        (
+                            "POST",
+                            "/api/v1/spaces".to_string(),
+                            Some(json!({ "name": name })),
+                            None,
+                        )
+                    }
+                    "list" => ("GET", "/api/v1/spaces".to_string(), None, None),
+                    "channel" => {
+                        let kind = take_opt(&mut rest, "--kind")?;
+                        let sid = match take_opt(&mut rest, "--space-id")? {
+                            Some(v) => v,
+                            None => pop_positional(&mut rest, "space_id")?,
+                        };
+                        let name = match take_opt(&mut rest, "--name")? {
+                            Some(v) => v,
+                            None => pop_positional(&mut rest, "name")?,
+                        };
+                        let seg = percent_encode_segment(&sid);
+                        (
+                            "POST",
+                            format!("/api/v1/spaces/{seg}/channels"),
+                            Some(json!({ "name": name, "kind": kind })),
+                            None,
+                        )
+                    }
+                    "invite" => {
+                        let sid = match take_opt(&mut rest, "--space-id")? {
+                            Some(v) => v,
+                            None => pop_positional(&mut rest, "space_id")?,
+                        };
+                        let cid = match take_opt(&mut rest, "--contact-id")? {
+                            Some(v) => v,
+                            None => pop_positional(&mut rest, "contact_id")?,
+                        };
+                        let seg = percent_encode_segment(&sid);
+                        (
+                            "POST",
+                            format!("/api/v1/spaces/{seg}/invite"),
+                            Some(json!({ "contact_id": cid })),
+                            None,
+                        )
+                    }
+                    "join" => {
+                        let code = match take_opt(&mut rest, "--code")? {
+                            Some(v) => v,
+                            None => pop_positional(&mut rest, "space_invite_code")?,
+                        };
+                        (
+                            "POST",
+                            "/api/v1/spaces/join".to_string(),
+                            Some(json!({ "space_invite_code": code })),
+                            None,
+                        )
+                    }
+                    "revoke" => {
+                        let sid = match take_opt(&mut rest, "--space-id")? {
+                            Some(v) => v,
+                            None => pop_positional(&mut rest, "space_id")?,
+                        };
+                        let mid = match take_opt(&mut rest, "--member-id")? {
+                            Some(v) => v,
+                            None => pop_positional(&mut rest, "member_id")?,
+                        };
+                        let seg = percent_encode_segment(&sid);
+                        (
+                            "POST",
+                            format!("/api/v1/spaces/{seg}/revoke"),
+                            Some(json!({ "member_id": mid })),
+                            None,
+                        )
+                    }
+                    _ => return Err("unknown spaces subcommand".into()),
+                }
+            }
+
+            "channel" => {
+                let sub = pop_positional(&mut rest, "send|list")?;
+                match sub.as_str() {
+                    "send" => {
+                        let thread_root = take_opt(&mut rest, "--thread-root")?;
+                        let reply_to = take_opt(&mut rest, "--reply-to")?;
+                        let ch_id = match take_opt(&mut rest, "--channel-id")? {
+                            Some(v) => v,
+                            None => pop_positional(&mut rest, "channel_id")?,
+                        };
+                        let body = match take_opt(&mut rest, "--body")? {
+                            Some(v) => v,
+                            None => pop_positional(&mut rest, "body")?,
+                        };
+                        let seg = percent_encode_segment(&ch_id);
+                        (
+                            "POST",
+                            format!("/api/v1/channels/{seg}/send"),
+                            Some(json!({
+                                "body": body,
+                                "thread_root_id": thread_root,
+                                "reply_to_id": reply_to,
+                            })),
+                            None,
+                        )
+                    }
+                    "list" => {
+                        let ch_id = match take_opt(&mut rest, "--channel-id")? {
+                            Some(v) => v,
+                            None => pop_positional(&mut rest, "channel_id")?,
+                        };
+                        let seg = percent_encode_segment(&ch_id);
+                        (
+                            "GET",
+                            format!("/api/v1/channels/{seg}/messages"),
+                            None,
+                            None,
+                        )
+                    }
+                    _ => return Err("unknown channel subcommand (expected send|list)".into()),
+                }
+            }
+
+            "react" => {
+                let remove = take_flag(&mut rest, "--remove");
+                let mid = match take_opt(&mut rest, "--message-id")? {
+                    Some(v) => v,
+                    None => pop_positional(&mut rest, "message_id")?,
+                };
+                let emoji = match take_opt(&mut rest, "--emoji")? {
+                    Some(v) => v,
+                    None => pop_positional(&mut rest, "emoji")?,
+                };
+                let seg = percent_encode_segment(&mid);
+                (
+                    "POST",
+                    format!("/api/v1/messages/{seg}/react"),
+                    Some(json!({ "emoji": emoji, "remove": remove })),
+                    None,
+                )
+            }
+
+            "delete" => {
+                let mid = match take_opt(&mut rest, "--message-id")? {
+                    Some(v) => v,
+                    None => pop_positional(&mut rest, "message_id")?,
+                };
+                let seg = percent_encode_segment(&mid);
+                ("POST", format!("/api/v1/messages/{seg}/delete"), None, None)
+            }
+
+            "media" => {
+                let sub = pop_positional(&mut rest, "media subcommand")?;
+                match sub.as_str() {
+                    "limit" if rest.as_slice() == ["apply"] => {
+                        ("POST", "/api/v1/host/media-limit".into(), None, None)
+                    }
+                    "limit" => return media_limit_command(data_dir, &rest),
+                    "relay-limit" => return media_relay_limit_command(data_dir, &rest),
+                    "relay-uploads" => {
+                        let (method, body) = match rest.as_slice() {
+                            [] => ("GET", None),
+                            [action] if action == "pause" => {
+                                ("POST", Some(json!({ "paused": true })))
+                            }
+                            [action] if action == "resume" => {
+                                ("POST", Some(json!({ "paused": false })))
+                            }
+                            _ => return Err("usage: wbg media relay-uploads [pause|resume]".into()),
+                        };
+                        (method, "/api/v1/host/relay-uploads".into(), body, None)
+                    }
+                    "compact" => return media_compact_command(data_dir, &rest),
+                    "upload" => {
+                        let file_path = take_opt(&mut rest, "--file")?;
+                        let explicit_b64 = take_opt(&mut rest, "--data-b64")?;
+                        let mut filename = take_opt(&mut rest, "--filename")?;
+                        let mime = take_opt(&mut rest, "--mime")?
+                            .unwrap_or_else(|| "application/octet-stream".to_string());
+                        let data_b64 = if let Some(b64) = explicit_b64 {
+                            b64
+                        } else {
+                            let path_str = match file_path {
+                                Some(p) => p,
+                                None => pop_positional(&mut rest, "file")?,
+                            };
+                            if filename.is_none() {
+                                filename = Path::new(&path_str)
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .map(ToOwned::to_owned);
+                            }
+                            let raw = fs::read(&path_str)
+                                .map_err(|_| "failed reading media file".to_string())?;
+                            STANDARD.encode(raw)
+                        };
+                        (
+                            "POST",
+                            "/api/v1/media/upload".to_string(),
+                            Some(json!({
+                                "filename": filename.unwrap_or_else(|| "attachment.bin".to_string()),
+                                "mime": mime,
+                                "data_b64": data_b64,
+                            })),
+                            None,
+                        )
+                    }
+                    "export" => {
+                        let output = take_opt(&mut rest, "--output")?;
+                        let allow_relay = take_flag(&mut rest, "--from-relays");
+                        if let (Some(output), [message_id, index]) = (output, rest.as_slice()) {
+                            let index = index
+                                .parse::<usize>()
+                                .map_err(|_| "invalid attachment index")?;
+                            return export_dm_attachment(
+                                data_dir,
+                                message_id,
+                                index,
+                                Path::new(&output),
+                                allow_relay,
+                            );
+                        }
+                        return Err("usage: wbg media export MESSAGE_ID ATTACHMENT_INDEX --output FILE [--from-relays]".into());
+                    }
+                    "download" => {
+                        let out_file = take_opt(&mut rest, "--out")?.map(PathBuf::from);
+                        let att_json = take_opt(&mut rest, "--attachment-json")?;
+                        let attachment = if let Some(raw_json) = att_json {
+                            serde_json::from_str::<Value>(&raw_json)
+                                .map_err(|_| "invalid --attachment-json".to_string())?
+                        } else {
+                            let blob_cid = match take_opt(&mut rest, "--blob-cid")? {
+                                Some(v) => v,
+                                None => pop_positional(&mut rest, "blob_cid")?,
+                            };
+                            let media_key = match take_opt(&mut rest, "--media-key")? {
+                                Some(v) => v,
+                                None => pop_positional(&mut rest, "media_key")?,
+                            };
+                            let filename = take_opt(&mut rest, "--filename")?
+                                .unwrap_or_else(|| "download.bin".to_string());
+                            let mime = take_opt(&mut rest, "--mime")?
+                                .unwrap_or_else(|| "application/octet-stream".to_string());
+                            let total_bytes = take_opt(&mut rest, "--total-bytes")?
+                                .and_then(|s| s.parse::<u64>().ok())
+                                .unwrap_or(0);
+                            let chunk_count = take_opt(&mut rest, "--chunk-count")?
+                                .and_then(|s| s.parse::<u32>().ok())
+                                .unwrap_or(1);
+                            json!({
+                                "blob_cid": blob_cid,
+                                "media_key": media_key,
+                                "filename": filename,
+                                "mime": mime,
+                                "total_bytes": total_bytes,
+                                "chunk_count": chunk_count,
+                            })
+                        };
+                        (
+                            "POST",
+                            "/api/v1/media/download".to_string(),
+                            Some(json!({ "attachment": attachment })),
+                            out_file,
+                        )
+                    }
+                    "list" => {
+                        let filename = take_opt(&mut rest, "--filename")?;
+                        let after = take_attachment_cursor(&mut rest)?;
+                        let path = match rest.as_slice() {
+                            [] => "/api/v1/dms/attachments".to_string(),
+                            [contact_id] => format!(
+                                "/api/v1/dms/{}/attachments",
+                                percent_encode_segment(contact_id)
+                            ),
+                            _ => return Err("usage: wbg media list [CONTACT_ID] [--filename TEXT] [--after ROW_ID:INDEX]".into()),
+                        };
+                        (
+                            "POST",
+                            path,
+                            Some(json!({ "after": after, "filename": filename })),
+                            None,
+                        )
+                    }
+                    "list-local" => {
+                        let filename = take_opt(&mut rest, "--filename")?;
+                        let after = take_attachment_cursor(&mut rest)?;
+                        if !rest.is_empty() {
+                            return Err("usage: wbg media list-local [--filename TEXT] [--after ROW_ID:INDEX]".into());
+                        }
+                        (
+                            "POST",
+                            "/api/v1/media/list-local".to_string(),
+                            Some(json!({ "after": after, "filename": filename })),
+                            None,
+                        )
+                    }
+                    "cleanup-preview" | "cleanup" => {
+                        let body = if sub == "cleanup" {
+                            if !take_flag(&mut rest, "--consent") {
+                                return Err("review with wbg media cleanup-preview, then pass --consent to clean up".into());
+                            }
+                            let preview_id = pop_positional(&mut rest, "preview_id")?;
+                            json!({ "preview_id": preview_id, "user_consented": true })
+                        } else {
+                            json!({})
+                        };
+                        if !rest.is_empty() {
+                            return Err(format!("unexpected arguments for wbg media {sub}"));
+                        }
+                        ("POST", format!("/api/v1/media/{sub}"), Some(body), None)
+                    }
+                    "reclaim-expired-relay" => {
+                        if !take_flag(&mut rest, "--consent") || !rest.is_empty() {
+                            return Err("usage: wbg media reclaim-expired-relay --consent".into());
+                        }
+                        (
+                            "POST",
+                            "/api/v1/media/reclaim-expired-relay".to_string(),
+                            Some(json!({ "user_consented": true })),
+                            None,
+                        )
+                    }
+                    "handoff-relay-copies" => return media_handoff::run(data_dir, rest),
+                    "relay-repairs" => {
+                        if !rest.is_empty() {
+                            return Err("usage: wbg media relay-repairs".into());
+                        }
+                        ("GET", "/api/v1/media/relay-repairs".to_string(), None, None)
+                    }
+                    "cancel-relay-repair" => {
+                        let id = pop_positional(&mut rest, "schedule_id")?
+                            .parse::<i64>()
+                            .map_err(|_| "invalid repair schedule ID".to_string())?;
+                        if id <= 0 || !rest.is_empty() {
+                            return Err("usage: wbg media cancel-relay-repair SCHEDULE_ID".into());
+                        }
+                        (
+                            "POST",
+                            "/api/v1/media/cancel-relay-repair".to_string(),
+                            Some(json!({ "id": id })),
+                            None,
+                        )
+                    }
+                    "check-relays"
+                    | "keep-offline"
+                    | "remove-local"
+                    | "restore-relay-copy"
+                    | "handoff-relay-copy"
+                    | "repair-relay-copy"
+                    | "schedule-relay-repair"
+                    | "share-to-dm" => {
+                        let mut action = sub.as_str();
+                        let consent = take_flag(&mut rest, "--consent");
+                        let operation_id = if sub == "share-to-dm" {
+                            take_opt(&mut rest, "--operation-id")?
+                        } else {
+                            None
+                        };
+                        let message_id =
+                            percent_encode_segment(&pop_positional(&mut rest, "message_id")?);
+                        let index = pop_positional(&mut rest, "attachment_index")?
+                            .parse::<usize>()
+                            .map_err(|_| "invalid attachment index".to_string())?;
+                        let body = if sub == "check-relays" {
+                            let details = take_flag(&mut rest, "--details");
+                            if consent || !rest.is_empty() {
+                                return Err(
+                                    "usage: wbg media check-relays MESSAGE_ID ATTACHMENT_INDEX [--details]"
+                                        .into(),
+                                );
+                            }
+                            if details {
+                                json!({ "include_details": true })
+                            } else {
+                                json!({})
+                            }
+                        } else if matches!(sub.as_str(), "keep-offline" | "remove-local") {
+                            if !consent || !rest.is_empty() {
+                                return Err(format!(
+                                    "usage: wbg media {sub} MESSAGE_ID ATTACHMENT_INDEX --consent"
+                                ));
+                            }
+                            json!({ "user_consented": true })
+                        } else if sub == "share-to-dm" {
+                            let contact_id = pop_positional(&mut rest, "contact_id")?;
+                            if !consent || !rest.is_empty() {
+                                return Err("usage: wbg media share-to-dm MESSAGE_ID ATTACHMENT_INDEX CONTACT_ID --consent [--operation-id SEND_ID]".into());
+                            }
+                            let mut body =
+                                json!({ "user_consented": true, "contact_id": contact_id });
+                            if let Some(id) = operation_id {
+                                action = "share-to-dm-once";
+                                body["operation_id"] = json!(id);
+                            }
+                            body
+                        } else if sub == "handoff-relay-copy" {
+                            let from = take_opt(&mut rest, "--from")?;
+                            let to = take_opt(&mut rest, "--to")?;
+                            match (from, to) {
+                                (Some(source), Some(destination)) if consent && rest.is_empty() =>
+                                    json!({ "user_consented": true, "source_relay": source, "destination_relay": destination }),
+                                _ => return Err("usage: wbg media handoff-relay-copy MESSAGE_ID ATTACHMENT_INDEX --from HOST:PORT#KEY --to HOST:PORT#KEY --consent".into()),
+                            }
+                        } else if matches!(
+                            sub.as_str(),
+                            "repair-relay-copy" | "schedule-relay-repair"
+                        ) {
+                            match take_opt(&mut rest, "--to")? {
+                                Some(relay_spec) if consent && rest.is_empty() => {
+                                    json!({ "user_consented": true, "relay_spec": relay_spec })
+                                }
+                                _ => {
+                                    return Err(format!(
+                                        "usage: wbg media {sub} MESSAGE_ID ATTACHMENT_INDEX --to HOST:PORT#KEY --consent"
+                                    ));
+                                }
+                            }
+                        } else {
+                            let relay = take_opt(&mut rest, "--relay")?;
+                            if !consent || !rest.is_empty() {
+                                return Err("usage: wbg media restore-relay-copy MESSAGE_ID ATTACHMENT_INDEX [--relay HOST:PORT#KEY] --consent".into());
+                            }
+                            if let Some(relay_spec) = relay {
+                                action = "restore-relay-copy-to";
+                                json!({ "user_consented": true, "relay_spec": relay_spec })
+                            } else {
+                                json!({ "user_consented": true })
+                            }
+                        };
+                        (
+                            "POST",
+                            format!("/api/v1/messages/{message_id}/attachments/{index}/{action}"),
+                            Some(body),
+                            None,
+                        )
+                    }
+                    _ => return Err("unknown media subcommand; pass wbg --help for usage".into()),
+                }
+            }
+
+            "embeds" => {
+                let sub = pop_positional(&mut rest, "unfurl")?;
+                if sub != "unfurl" {
+                    return Err("unknown embeds subcommand (expected unfurl)".into());
+                }
+                let consent = take_flag(&mut rest, "--consent");
+                let url = match take_opt(&mut rest, "--url")? {
+                    Some(v) => v,
+                    None => pop_positional(&mut rest, "url")?,
+                };
+                (
+                    "POST",
+                    "/api/v1/embeds/unfurl".to_string(),
+                    Some(json!({ "url": url, "user_consented": consent })),
+                    None,
+                )
+            }
+
+            "calls" => {
+                let sub = pop_positional(&mut rest, "active|join|leave|frame")?;
+                match sub.as_str() {
+                    "active" => ("GET", "/api/v1/calls/active".to_string(), None, None),
+                    "join" => {
+                        let room_id = match take_opt(&mut rest, "--room-id")? {
+                            Some(v) => v,
+                            None => pop_positional(&mut rest, "room_id")?,
+                        };
+                        (
+                            "POST",
+                            "/api/v1/calls/join".to_string(),
+                            Some(json!({ "room_id": room_id })),
+                            None,
+                        )
+                    }
+                    "leave" => {
+                        let room_id = match take_opt(&mut rest, "--room-id")? {
+                            Some(v) => v,
+                            None => pop_positional(&mut rest, "room_id")?,
+                        };
+                        (
+                            "POST",
+                            "/api/v1/calls/leave".to_string(),
+                            Some(json!({ "room_id": room_id })),
+                            None,
+                        )
+                    }
+                    "frame" => {
+                        let room_id = match take_opt(&mut rest, "--room-id")? {
+                            Some(v) => v,
+                            None => pop_positional(&mut rest, "room_id")?,
+                        };
+                        let kind = match take_opt(&mut rest, "--kind")? {
+                            Some(v) => v,
+                            None => pop_positional(&mut rest, "kind")?,
+                        };
+                        let data_b64 = match take_opt(&mut rest, "--data-b64")? {
+                            Some(v) => v,
+                            None => pop_positional(&mut rest, "data_b64")?,
+                        };
+                        (
+                            "POST",
+                            "/api/v1/calls/frame".to_string(),
+                            Some(json!({
+                                "room_id": room_id,
+                                "kind": kind,
+                                "data_b64": data_b64,
+                            })),
+                            None,
+                        )
+                    }
+                    _ => {
+                        return Err(
+                            "unknown calls subcommand (expected active|join|leave|frame)".into(),
+                        );
+                    }
+                }
+            }
+
+            _ => return Err("unknown wbg subcommand; pass --help for usage".into()),
+        };
+
+    let response = send_ipc_request(data_dir, method, &path, body.as_ref());
+    let sensitive_fields: &[&str] = if path == ARCHIVE_SEARCH_PATH {
+        &[
+            "query",
+            "exact_phrase",
+            "exclude_terms",
+            "author",
+            "attachment_name",
+            "message_ref",
+        ]
+    } else {
+        &["passphrase", "body"]
+    };
+    for &field in sensitive_fields {
+        if let Some(Value::String(text)) = body.as_mut().and_then(|payload| payload.get_mut(field))
+        {
+            text.zeroize();
+        }
+    }
+    let (status, resp_json) = response.map_err(|error| {
+        if path.ends_with("/send-once") {
+            format!("{error}. Retry with the same send ID and unchanged input.")
+        } else {
+            error
+        }
+    })?;
+
+    if status == 200
+        && let Some(out_path) = maybe_out_path
+    {
+        if let Some(b64) = resp_json.get("data_b64").and_then(Value::as_str)
+            && let Ok(bytes) = STANDARD.decode(b64)
+        {
+            fs::write(&out_path, bytes).map_err(|_| "failed writing output file".to_string())?;
+        }
+    }
+
+    let formatted = serde_json::to_string_pretty(&resp_json).unwrap_or_else(|_| "{}".to_string());
+    println!("{formatted}");
+
+    let repair_confirmed =
+        !path.ends_with("/repair-relay-copy") || resp_json["replicas_stored"].as_u64() == Some(1);
+    if (200..300).contains(&status) && repair_confirmed {
+        Ok(ExitCode::SUCCESS)
+    } else {
+        Ok(ExitCode::from(1))
+    }
+}
+
+fn usage_text() -> &'static str {
+    concat!(
+        "Usage: wbg [--data-dir <DIR> | --profile <NAME> | --service-vault] <COMMAND> [ARGS]\n\n",
+        "  --service-vault          Use the vault explicitly selected for the Linux user service\n\n",
+        "Commands:\n",
+        "  status\n",
+        "  ui url [--port]          Print the headless browser URL or its port\n",
+        "  ui access-code           Generate a one-time headless browser code\n",
+        "  ui cancel-code           Cancel the unused code and keep paired browsers connected\n",
+        "  ui sessions              List paired headless browsers\n",
+        "  ui revoke-session <ID>   Disconnect one headless browser\n",
+        "  ui revoke-access        Revoke headless browser sessions and unused codes\n",
+        "  vault list                List local vault files without starting the daemon\n",
+        "  vault list --selected     Inspect the vault selected by the launcher\n",
+        "  vault list --under <DIR>  Search a chosen folder and nearby subfolders\n",
+        "  vault remember <DIR>     Use an existing vault folder by default\n",
+        "  vault forget             Resume automatic discovery on the next start\n",
+        "  account create --alias <ALIAS> [--passphrase-stdin]\n",
+        "  account unlock [--passphrase-stdin]\n",
+        "  account lock\n",
+        "    Create and unlock prompt in a terminal. Use --passphrase-stdin for a pipe.\n",
+        "  peers connect <ADDR> [--relay]\n",
+        "  peers save <HOST:PORT#KEY>  Save a connected relay for reconnect\n",
+        "  peers forget <HOST:PORT#KEY>  Remove the matching saved relay pin\n",
+        "  peers reconnect <HOST:PORT#KEY>  Retry the saved relay and keep a live primary\n",
+        "  peers prefer <HOST:PORT#KEY>  Make a connected standby primary for this run\n",
+        "  invites <create|list|revoke INVITE_ID|accept>\n",
+        "  contacts <list|verify>\n",
+        "  archives list             List saved Discord channels and archive storage usage\n",
+        "  archives search           Read a JSON search object from stdin\n",
+        "  archives open-message <GUILD_ID> <CHANNEL_ID> <MESSAGE_ID> [--observation-id ID] [--context N]\n",
+        "  archives inspect <FILE> [FILE ...]  List source channels without opening the vault\n",
+        "  archives import <FILE> [FILE ...] [--channel GUILD_ID/CHANNEL_ID] --consent\n",
+        "  archives inspect <DISCORDCHATEXPORTER.zip>\n",
+        "  archives import <DISCORDCHATEXPORTER.zip> --channel GUILD_ID/CHANNEL_ID --consent\n",
+        "  archives inspect-discrub <DISCRUB.zip>\n",
+        "  archives import-discrub --channel GUILD_ID/CHANNEL_ID <PAGE> [PAGE ...] --consent\n",
+        "  archives import-discrub <DISCRUB.zip> --channel GUILD_ID/CHANNEL_ID --group GROUP --consent\n",
+        "  archives inspect-package <CHANNEL_DIRECTORY|PACKAGE.zip>\n",
+        "  archives import-package <CHANNEL_DIRECTORY> --consent\n",
+        "  archives import-package <PACKAGE.zip> --channel GUILD_ID/CHANNEL_ID --consent\n",
+        "  archives export <GUILD_ID> <CHANNEL_ID> --output <FILE>\n",
+        "  archives remove <GUILD_ID> <CHANNEL_ID> --consent\n",
+        "  archives erase-message <GUILD_ID> <CHANNEL_ID> <MESSAGE_ID> --consent\n",
+        "  dm <send|list|read>\n",
+        "  dm new-send-id           Generate an ID for one retryable send\n",
+        "  dm send-once <CONTACT_ID> <SEND_ID> [--reply-to <MESSAGE_ID>] < MESSAGE_FILE\n",
+        "  dm retry <MESSAGE_ID>     Request an earlier retry of the saved message\n",
+        "  dm pending [--before <CURSOR>]  List unconfirmed outgoing DMs and their retry state\n",
+        "  spaces <create|list|channel|invite|join|revoke>\n",
+        "  channel <send|list>\n",
+        "  react <MESSAGE_ID> <EMOJI> [--remove]\n",
+        "  delete <MESSAGE_ID>\n",
+        "  media <upload|download>\n",
+        "  media limit [MIB|default]  Read, save, or clear the host limit for next startup\n",
+        "  media limit apply           Apply the saved media cap to the running daemon\n",
+        "  media relay-limit [0-32|default]  Save the relay attempt limit for new attachments\n",
+        "  media relay-uploads [pause|resume]  Show or change admission of new uploads to this relay\n",
+        "  media list [CONTACT_ID] [--filename TEXT] [--after ROW_ID:INDEX]\n",
+        "  media list-local [--filename TEXT] [--after ROW_ID:INDEX]\n",
+        "  media check-relays <MESSAGE_ID> <ATTACHMENT_INDEX> [--details]\n",
+        "  media keep-offline <MESSAGE_ID> <ATTACHMENT_INDEX> --consent\n",
+        "  media export <MESSAGE_ID> <ATTACHMENT_INDEX> --output <FILE> [--from-relays]\n",
+        "  media remove-local <MESSAGE_ID> <ATTACHMENT_INDEX> --consent\n",
+        "  media cleanup-preview\n",
+        "  media cleanup <PREVIEW_ID> --consent\n",
+        "  media compact            Reclaim unused blockstore disk space with the daemon stopped\n",
+        "  media reclaim-expired-relay --consent\n",
+        "  media restore-relay-copy <MESSAGE_ID> <ATTACHMENT_INDEX> [--relay HOST:PORT#KEY] --consent\n",
+        "  media handoff-relay-copy <MESSAGE_ID> <ATTACHMENT_INDEX> --from HOST:PORT#KEY --to HOST:PORT#KEY --consent\n",
+        "  media repair-relay-copy <MESSAGE_ID> <ATTACHMENT_INDEX> --to HOST:PORT#KEY --consent\n",
+        "  media schedule-relay-repair <MESSAGE_ID> <ATTACHMENT_INDEX> --to HOST:PORT#KEY --consent\n",
+        "  media relay-repairs\n",
+        "  media cancel-relay-repair <SCHEDULE_ID>\n",
+        "  media handoff-relay-copies <MESSAGE_ID> <ATTACHMENT_INDEX> [...] --from HOST:PORT#KEY --to HOST:PORT#KEY --consent\n",
+        "  media share-to-dm <MESSAGE_ID> <ATTACHMENT_INDEX> <CONTACT_ID> --consent [--operation-id SEND_ID]\n",
+        "  embeds unfurl <URL> [--consent]\n",
+        "  calls <active|join|leave|frame>\n"
+    )
+}
+
+fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
+    let mut explicit = take_opt(&mut args, "--data-dir")?.map(PathBuf::from);
+    let service_vault = args.first().is_some_and(|arg| arg == "--service-vault");
+    if service_vault {
+        args.remove(0);
+    }
+    // Parse the profile only before the command so a message body can use the same text.
+    let profile = match args.first().map(String::as_str) {
+        Some("--profile") => {
+            args.remove(0);
+            Some(parse_vault_profile(&pop_positional(&mut args, "profile")?)?)
+        }
+        Some(flag) if flag.starts_with("--profile=") => {
+            let profile = parse_vault_profile(&flag["--profile=".len()..])?;
+            args.remove(0);
+            Some(profile)
+        }
+        _ => None,
+    };
+    if matches!(args.as_slice(), [command, action] if command == "dm" && action == "new-send-id") {
+        let mut id = [0; 16];
+        getrandom::getrandom(&mut id).map_err(|_| "could not generate a direct send ID")?;
+        println!("{}", hex::encode(id));
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let [command, action, files @ ..] = args.as_slice()
+        && command == "archives"
+        && action == "inspect"
+    {
+        return inspect_archive_files(files);
+    }
+    if let [command, action, folders @ ..] = args.as_slice()
+        && command == "archives"
+        && action == "inspect-package"
+    {
+        let [input] = folders else {
+            return Err("usage: wbg archives inspect-package CHANNEL_DIRECTORY|PACKAGE.zip".into());
+        };
+        return discord_package::inspect(Path::new(input));
+    }
+    if let [command, action, inputs @ ..] = args.as_slice()
+        && command == "archives"
+        && action == "inspect-discrub"
+    {
+        let [input] = inputs else {
+            return Err("usage: wbg archives inspect-discrub DISCRUB.zip".into());
+        };
+        return discrub::inspect_zip(Path::new(input));
+    }
+    if service_vault {
+        if explicit.is_some() || profile.is_some() {
+            return Err("--service-vault cannot be combined with --data-dir or --profile".into());
+        }
+        let selection = headless_vault_selection_file()
+            .ok_or("could not find the Linux user service configuration directory")?;
+        explicit = Some(
+            read_headless_vault_selection(&selection)
+                .map_err(|_| "the selected service vault is unavailable or incomplete")?
+                .ok_or("no vault was explicitly selected for the Linux user service")?,
+        );
+    }
+    if args.first().is_some_and(|arg| arg == "vault") {
+        let (inventory, scan_complete) = match args.as_slice() {
+            [_, list] if list == "list" => {
+                (DaemonConfig::list_local_vaults(explicit, profile.as_deref()), None)
+            }
+            [_, list, selected] if list == "list" && selected == "--selected" => {
+                let config = DaemonConfig::with_discovered_vault(explicit, profile.as_deref());
+                if let Some(error) = config.vault_selection_error() {
+                    return Err(error.into());
+                }
+                let path = std::path::absolute(&config.data_dir)
+                    .map_err(|_| "could not resolve the selected vault folder")?;
+                (vec![(path, config.vault_status())], None)
+            }
+            [_, list, under, root]
+                if list == "list" && under == "--under" && explicit.is_none() && profile.is_none() =>
+            {
+                let scan = DaemonConfig::scan_local_vaults(Path::new(root))
+                    .map_err(|_| "could not open the vault search folder")?;
+                (scan.vaults, Some(scan.complete))
+            }
+            [_, remember, dir] if remember == "remember" && explicit.is_none() && profile.is_none() => {
+                remember_default_vault(Path::new(dir))
+                    .map_err(|_| "could not remember the vault. Check the folder and its vault.db and vault.salt files.")?;
+                println!("Vault folder remembered for future launches.");
+                return Ok(ExitCode::SUCCESS);
+            }
+            [_, forget] if forget == "forget" && explicit.is_none() && profile.is_none() => {
+                forget_default_vault().map_err(|_| "could not clear the remembered vault folder")?;
+                println!("Remembered vault folder cleared.");
+                return Ok(ExitCode::SUCCESS);
+            }
+            _ => return Err(
+                "usage: wbg vault list [--selected | --under DIR], wbg vault remember DIR, or wbg vault forget (see wbg --help)"
+                    .into(),
+            ),
+        };
+        let vaults: Vec<_> = inventory
+            .into_iter()
+            .map(|(path, status)| {
+                let path = serde_json::to_value(path)
+                    .map_err(|_| "a vault path could not be represented as text")?;
+                Ok(json!({ "data_dir": path, "vault_status": status }))
+            })
+            .collect::<std::result::Result<_, &str>>()?;
+        let mut output = json!({ "vaults": vaults });
+        if let Some(complete) = scan_complete {
+            output["scan_complete"] = json!(complete);
+        }
+        let formatted = serde_json::to_string_pretty(&output)
+            .map_err(|_| "failed to format local vault list")?;
+        println!("{formatted}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let config = DaemonConfig::with_discovered_vault(explicit, profile.as_deref());
+    if let Some(error) = config.vault_selection_error()
+        && args.first().is_some_and(|arg| {
+            !matches!(
+                arg.as_str(),
+                "-h" | "--help" | "help" | "-V" | "--version" | "version"
+            )
+        })
+    {
+        return Err(error.into());
+    }
+    execute_subcommand(&config.data_dir, args)
+}
+
+fn main() -> ExitCode {
+    match run_cli(env::args().skip(1).collect()) {
+        Ok(code) => code,
+        Err(msg) => {
+            eprintln!("wbg error: {msg}");
+            ExitCode::from(2)
+        }
+    }
+}

@@ -1,0 +1,281 @@
+#!/bin/sh
+set -eu
+PATH=/usr/bin:/bin
+export PATH
+umask 077
+
+fail() {
+  printf '%s\n' "Wobbegong portable uninstall failed: $1" >&2
+  exit 1
+}
+
+_wb_prefix=
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    --prefix)
+      [ "$#" -ge 2 ] || fail "--prefix requires an absolute path"
+      [ -z "$_wb_prefix" ] || fail "--prefix may be supplied only once"
+      _wb_prefix=$2
+      shift 2
+      ;;
+    -h|--help)
+      printf '%s\n' "Usage: ./uninstall.sh [--prefix /private/prefix]"
+      exit 0
+      ;;
+    *) fail "unknown argument" ;;
+  esac
+done
+
+[ "$(/usr/bin/id -u)" -ne 0 ] || fail "run this private portable uninstaller as an unprivileged user"
+[ -x /usr/bin/python3 ] || fail "Python 3.10 or newer is required at /usr/bin/python3"
+if [ -z "$_wb_prefix" ]; then
+  [ -n "${HOME:-}" ] || fail "HOME is unavailable; pass --prefix"
+  _wb_home=$(CDPATH= cd -P -- "$HOME" && pwd) || fail "HOME is unavailable"
+  _wb_prefix=$_wb_home/.local/@PACKAGE@
+fi
+case $_wb_prefix in /*) ;; *) fail "--prefix must be absolute" ;; esac
+case $_wb_prefix/ in *'/../'*|*'/./'*|*'//'*) fail "--prefix must be canonical" ;; esac
+case $_wb_prefix in /|/bin|/etc|/home|/opt|/tmp|/usr|/var|"${HOME:-}") fail "refusing a broad prefix" ;; esac
+_wb_name=${_wb_prefix##*/}
+case $_wb_name in ''|.|..|*[!A-Za-z0-9._-]*) fail "the install-prefix name is unsupported" ;; esac
+_wb_parent=${_wb_prefix%/*}
+_wb_parent=$(CDPATH= cd -P -- "$_wb_parent" && pwd) || fail "cannot resolve prefix parent"
+[ "$_wb_prefix" = "$_wb_parent/$_wb_name" ] || fail "--prefix may not traverse a symlink or alias"
+
+/usr/bin/python3 -I -B - "$_wb_parent" <<'WOBBEGONG_CHECK_PARENT' || fail "the prefix parent must be a private user-owned directory"
+import os
+import stat
+import sys
+
+value = os.lstat(sys.argv[1])
+mode = stat.S_IMODE(value.st_mode)
+valid = (
+    stat.S_ISDIR(value.st_mode)
+    and not stat.S_ISLNK(value.st_mode)
+    and value.st_uid == os.geteuid()
+    and mode & 0o700 == 0o700
+    and mode & 0o7022 == 0
+)
+child = value
+current = sys.argv[1]
+trusted_owners = {0, os.geteuid(), os.lstat("/").st_uid}
+while valid and current != "/":
+    parent = os.path.dirname(current)
+    parent_value = os.lstat(parent)
+    parent_mode = stat.S_IMODE(parent_value.st_mode)
+    valid = (
+        stat.S_ISDIR(parent_value.st_mode)
+        and not stat.S_ISLNK(parent_value.st_mode)
+        and parent_value.st_uid in trusted_owners
+    )
+    if valid and parent_mode & 0o022:
+        valid = bool(parent_mode & stat.S_ISVTX) and child.st_uid in (0, os.geteuid())
+    child = parent_value
+    current = parent
+raise SystemExit(0 if valid else 1)
+WOBBEGONG_CHECK_PARENT
+
+_wb_expected=$(/usr/bin/mktemp /tmp/wobbegong-uninstall-expected.XXXXXXXX) || fail "cannot create check file"
+_wb_actual=$(/usr/bin/mktemp /tmp/wobbegong-uninstall-actual.XXXXXXXX) || {
+  /bin/rm -f -- "$_wb_expected"
+  fail "cannot create check file"
+}
+_wb_unexpected=$(/usr/bin/mktemp /tmp/wobbegong-uninstall-unexpected.XXXXXXXX) || {
+  /bin/rm -f -- "$_wb_expected" "$_wb_actual"
+  fail "cannot create check file"
+}
+trap '/bin/rm -f -- "$_wb_expected" "$_wb_actual" "$_wb_unexpected"' 0 1 2 3 15
+/bin/cat >"$_wb_expected" <<'WOBBEGONG_EXPECTED_ENTRIES'
+@INSTALLED_ENTRIES@
+WOBBEGONG_EXPECTED_ENTRIES
+LC_ALL=C /usr/bin/sort -o "$_wb_expected" "$_wb_expected"
+
+_wb_validate_complete_prefix() {
+  [ -d "$_wb_prefix" ] && [ ! -L "$_wb_prefix" ] || fail "the installed prefix is unavailable"
+  /usr/bin/python3 -I -B - "$_wb_prefix" <<'WOBBEGONG_CHECK_PREFIX' || fail "the prefix ownership marker is invalid"
+import os
+import stat
+import sys
+
+root = sys.argv[1]
+root_value = os.lstat(root)
+marker = os.path.join(root, ".wobbegong-local-prototype-root")
+marker_value = os.lstat(marker)
+expected = b"org.wobbegong.private-local-prototype-prefix/v1\npackage=@PACKAGE@\nversion=@FULL_VERSION@\n"
+with open(marker, "rb", buffering=0) as stream:
+    content = stream.read(len(expected) + 1)
+valid = (
+    stat.S_ISDIR(root_value.st_mode)
+    and not stat.S_ISLNK(root_value.st_mode)
+    and stat.S_IMODE(root_value.st_mode) == 0o755
+    and root_value.st_uid == os.geteuid()
+    and stat.S_ISREG(marker_value.st_mode)
+    and not stat.S_ISLNK(marker_value.st_mode)
+    and marker_value.st_nlink == 1
+    and marker_value.st_uid == os.geteuid()
+    and content == expected
+)
+raise SystemExit(0 if valid else 1)
+WOBBEGONG_CHECK_PREFIX
+  (
+    cd "$_wb_prefix"
+    /usr/bin/find . -mindepth 1 -printf '%y %P\n' | LC_ALL=C /usr/bin/sort
+  ) >"$_wb_actual" || fail "cannot enumerate installed prefix"
+  _wb_expected_digest=$(/usr/bin/sha256sum "$_wb_expected" | /usr/bin/awk '{print $1}')
+  _wb_actual_digest=$(/usr/bin/sha256sum "$_wb_actual" | /usr/bin/awk '{print $1}')
+  [ "$_wb_expected_digest" = "$_wb_actual_digest" ] || \
+    fail "the prefix contains missing, changed-type, or unexpected entries"
+}
+
+_wb_quarantine=$_wb_parent/.$_wb_name.wobbegong-remove
+_wb_token=$_wb_quarantine/.wobbegong-local-prototype-removal
+_wb_tree=$_wb_quarantine/tree
+_wb_quarantine_state=$(
+  /usr/bin/python3 -I -B - "$_wb_quarantine" <<'WOBBEGONG_CHECK_QUARANTINE'
+import os
+import stat
+import sys
+
+path = sys.argv[1]
+if not os.path.lexists(path):
+    print("absent")
+    raise SystemExit
+value = os.lstat(path)
+if (
+    not stat.S_ISDIR(value.st_mode)
+    or stat.S_ISLNK(value.st_mode)
+    or stat.S_IMODE(value.st_mode) != 0o700
+    or value.st_uid != os.geteuid()
+):
+    raise SystemExit(1)
+entries = set(os.listdir(path))
+allowed = {".wobbegong-local-prototype-removal", "tree"}
+if not entries <= allowed:
+    raise SystemExit(1)
+token = os.path.join(path, ".wobbegong-local-prototype-removal")
+tree = os.path.join(path, "tree")
+if "tree" in entries:
+    tree_value = os.lstat(tree)
+    if not stat.S_ISDIR(tree_value.st_mode) or stat.S_ISLNK(tree_value.st_mode) or tree_value.st_uid != os.geteuid():
+        raise SystemExit(1)
+if ".wobbegong-local-prototype-removal" in entries:
+    token_value = os.lstat(token)
+    expected = b"org.wobbegong.private-local-prototype-removal/v1\npackage=@PACKAGE@\nversion=@FULL_VERSION@\n"
+    if (
+        not stat.S_ISREG(token_value.st_mode)
+        or stat.S_ISLNK(token_value.st_mode)
+        or token_value.st_nlink != 1
+        or token_value.st_uid != os.geteuid()
+        or stat.S_IMODE(token_value.st_mode) != 0o600
+    ):
+        raise SystemExit(1)
+    with open(token, "rb", buffering=0) as stream:
+        if stream.read(len(expected) + 1) != expected:
+            raise SystemExit(1)
+    print("tree" if "tree" in entries else "ready")
+else:
+    print("empty" if not entries else "invalid")
+WOBBEGONG_CHECK_QUARANTINE
+) || fail "the removal quarantine is not recognizable"
+[ "$_wb_quarantine_state" != invalid ] || fail "the removal quarantine is not recognizable"
+
+if [ "$_wb_quarantine_state" = absent ]; then
+  if [ ! -e "$_wb_prefix" ] && [ ! -L "$_wb_prefix" ]; then
+    /bin/rm -f -- "$_wb_expected" "$_wb_actual" "$_wb_unexpected"
+    trap - 0 1 2 3 15
+    printf '%s\n' "@PACKAGE@ @FULL_VERSION@ is already absent; per-user plaintext state was not touched."
+    exit 0
+  fi
+  _wb_validate_complete_prefix
+  /bin/mkdir -m 0700 -- "$_wb_quarantine" || fail "cannot create removal quarantine"
+  _wb_quarantine_state=empty
+fi
+if [ "$_wb_quarantine_state" = empty ]; then
+  if [ ! -e "$_wb_prefix" ] && [ ! -L "$_wb_prefix" ]; then
+    /usr/bin/rmdir -- "$_wb_quarantine" || fail "cannot finish an interrupted empty quarantine removal"
+    /bin/rm -f -- "$_wb_expected" "$_wb_actual" "$_wb_unexpected"
+    trap - 0 1 2 3 15
+    printf '%s\n' "Removed @PACKAGE@ @FULL_VERSION@; per-user plaintext state was not touched."
+    exit 0
+  fi
+  [ -d "$_wb_prefix" ] && [ ! -L "$_wb_prefix" ] || fail "an empty removal quarantine has no installed prefix"
+  _wb_validate_complete_prefix
+  (set -C; printf '%s\n' \
+    'org.wobbegong.private-local-prototype-removal/v1' \
+    'package=@PACKAGE@' \
+    'version=@FULL_VERSION@' >"$_wb_token") || fail "cannot claim removal quarantine"
+  /bin/chmod 0600 -- "$_wb_token" || fail "cannot protect removal token"
+  _wb_quarantine_state=ready
+fi
+
+if [ "$_wb_quarantine_state" = ready ] && [ -d "$_wb_prefix" ] && [ ! -L "$_wb_prefix" ]; then
+  _wb_validate_complete_prefix
+  /usr/bin/python3 -I -B - "$_wb_prefix" "$_wb_tree" <<'WOBBEGONG_RENAME_NOREPLACE' || \
+    fail "cannot atomically quarantine the install prefix"
+import ctypes
+import errno
+import os
+import stat
+import sys
+
+source, destination = sys.argv[1:]
+before = os.lstat(source)
+library = ctypes.CDLL(None, use_errno=True)
+try:
+    renameat2 = library.renameat2
+except AttributeError:
+    raise SystemExit(1)
+renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+renameat2.restype = ctypes.c_int
+if renameat2(-100, os.fsencode(source), -100, os.fsencode(destination), 1) != 0:
+    error = ctypes.get_errno()
+    if error in (errno.EEXIST, errno.ENOTEMPTY):
+        raise SystemExit(2)
+    raise OSError(error, os.strerror(error))
+after = os.lstat(destination)
+if not stat.S_ISDIR(after.st_mode) or (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
+    raise SystemExit(1)
+WOBBEGONG_RENAME_NOREPLACE
+  _wb_quarantine_state=tree
+fi
+
+if [ "$_wb_quarantine_state" = tree ]; then
+  [ ! -e "$_wb_prefix" ] && [ ! -L "$_wb_prefix" ] || fail "both live and quarantined prefixes exist"
+  (
+    cd "$_wb_tree"
+    /usr/bin/find . -mindepth 1 -printf '%y %P\n' | LC_ALL=C /usr/bin/sort
+  ) >"$_wb_actual" || fail "cannot enumerate quarantined prefix"
+  LC_ALL=C /usr/bin/comm -23 "$_wb_actual" "$_wb_expected" >"$_wb_unexpected" || \
+    fail "cannot compare quarantined prefix"
+  [ ! -s "$_wb_unexpected" ] || fail "the quarantined prefix contains an unexpected or changed-type entry"
+
+  # State is deliberately outside this dedicated package prefix and is untouched.
+  /bin/cat >"$_wb_actual" <<'WOBBEGONG_INSTALLED_FILES'
+@INSTALLED_FILES@
+WOBBEGONG_INSTALLED_FILES
+  while IFS= read -r _wb_relative; do
+    [ -n "$_wb_relative" ] || continue
+    /bin/rm -f -- "$_wb_tree/$_wb_relative" || fail "could not remove an installed file"
+  done <"$_wb_actual"
+  /bin/cat >"$_wb_actual" <<'WOBBEGONG_INSTALLED_DIRECTORIES'
+@INSTALLED_DIRECTORIES@
+WOBBEGONG_INSTALLED_DIRECTORIES
+  while IFS= read -r _wb_relative; do
+    [ -n "$_wb_relative" ] || continue
+    if [ -d "$_wb_tree/$_wb_relative" ] && [ ! -L "$_wb_tree/$_wb_relative" ]; then
+      /usr/bin/rmdir -- "$_wb_tree/$_wb_relative" || fail "could not remove an installed directory"
+    elif [ -e "$_wb_tree/$_wb_relative" ] || [ -L "$_wb_tree/$_wb_relative" ]; then
+      fail "an installed directory changed type during removal"
+    fi
+  done <"$_wb_actual"
+  /bin/rm -f -- "$_wb_tree/.wobbegong-local-prototype-root" || fail "could not remove the ownership marker"
+  /usr/bin/rmdir -- "$_wb_tree" || fail "could not remove the quarantined install prefix"
+fi
+
+[ ! -e "$_wb_prefix" ] && [ ! -L "$_wb_prefix" ] || fail "the live install prefix still exists"
+[ ! -e "$_wb_tree" ] && [ ! -L "$_wb_tree" ] || fail "the quarantined install prefix still exists"
+/bin/rm -f -- "$_wb_token" || fail "could not remove the removal token"
+/usr/bin/rmdir -- "$_wb_quarantine" || fail "could not remove the removal quarantine"
+/bin/rm -f -- "$_wb_expected" "$_wb_actual" "$_wb_unexpected"
+trap - 0 1 2 3 15
+printf '%s\n' "Removed @PACKAGE@ @FULL_VERSION@; per-user plaintext state was not touched."

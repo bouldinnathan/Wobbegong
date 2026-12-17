@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Wobbegong Secure Test
+Comment=Open the local Wobbegong client
+TryExec=/usr/bin/wobbegong
+Exec=/usr/bin/wobbegong --offline
+Icon=internet-chat
+Terminal=false
+Categories=Network;InstantMessaging;
+Actions=ChooseVault;
+
+[Desktop Action ChooseVault]
+Name=Choose existing vault
+Exec=/usr/bin/wobbegong --offline --choose-vault

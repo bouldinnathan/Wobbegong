@@ -1,0 +1,626 @@
+{
+  "$defs": {
+    "evidence": {
+      "additionalProperties": false,
+      "properties": {
+        "artifacts": {
+          "items": {
+            "maxLength": 255,
+            "minLength": 1,
+            "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))(?!.*\\\\)[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "commands": {
+          "items": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "pattern": "^[^\\u0000-\\u001F\\u007F]+$",
+            "type": "string"
+          },
+          "maxItems": 16,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "artifacts",
+        "commands"
+      ],
+      "type": "object"
+    },
+    "gate": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "present/documentary"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "blocker_class": {
+                "enum": [
+                  "evidence",
+                  "review"
+                ]
+              },
+              "claim_permitted": {
+                "const": "documentary-presence-only"
+              },
+              "last_observed_result": {
+                "properties": {
+                  "outcome": {
+                    "const": "documentary-evidence-present"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "partial/synthetic"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "blocker_class": {
+                "enum": [
+                  "evidence",
+                  "implementation"
+                ]
+              },
+              "claim_permitted": {
+                "const": "bounded-synthetic-evidence-only"
+              },
+              "last_observed_result": {
+                "properties": {
+                  "outcome": {
+                    "const": "bounded-synthetic-evidence-present"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "open"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "blocker_class": {
+                "enum": [
+                  "decision",
+                  "evidence",
+                  "implementation",
+                  "review"
+                ]
+              },
+              "claim_permitted": {
+                "const": "blocker-status-only"
+              },
+              "last_observed_result": {
+                "properties": {
+                  "outcome": {
+                    "const": "required-proof-missing"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "environment-blocked"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "blocker_class": {
+                "const": "environment"
+              },
+              "claim_permitted": {
+                "const": "blocker-status-only"
+              },
+              "last_observed_result": {
+                "properties": {
+                  "outcome": {
+                    "const": "environment-unavailable"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "owner-decision"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "blocker_class": {
+                "const": "owner-decision"
+              },
+              "claim_permitted": {
+                "const": "decision-required-only"
+              },
+              "last_observed_result": {
+                "properties": {
+                  "outcome": {
+                    "const": "owner-decision-required"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "moratorium-gated"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "blocker_class": {
+                "const": "moratorium"
+              },
+              "claim_permitted": {
+                "const": "specification-or-valueless-model-only"
+              },
+              "last_observed_result": {
+                "properties": {
+                  "outcome": {
+                    "const": "moratorium-active"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "pass"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "blocker_class": {
+                "const": "none"
+              },
+              "claim_permitted": {
+                "const": "complete-gate-pass"
+              },
+              "last_observed_result": {
+                "properties": {
+                  "outcome": {
+                    "const": "complete-gate-pass"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "properties": {
+        "blocker_class": {
+          "enum": [
+            "decision",
+            "environment",
+            "evidence",
+            "implementation",
+            "moratorium",
+            "none",
+            "owner-decision",
+            "review"
+          ]
+        },
+        "claim_permitted": {
+          "enum": [
+            "blocker-status-only",
+            "bounded-synthetic-evidence-only",
+            "complete-gate-pass",
+            "decision-required-only",
+            "documentary-presence-only",
+            "specification-or-valueless-model-only"
+          ]
+        },
+        "evidence": {
+          "$ref": "#/$defs/evidence"
+        },
+        "gate_id": {
+          "enum": [
+            "capacity.contributor_consent_pause_and_drain",
+            "capacity.encrypted_object_durability",
+            "capacity.exact_class_personal_storage",
+            "capacity.installation_physical_accounting",
+            "capacity.participating_bandwidth_and_relays",
+            "capacity.useful_capacity_claim",
+            "communication.adapter_capability_and_imports",
+            "communication.carrier_envelope_and_paths",
+            "communication.hosted_media_and_extensions",
+            "communication.webrtc_sfu_protected_media",
+            "linux.accessibility_and_localization",
+            "linux.candidate_measurement_readiness",
+            "linux.common_candidate_vertical_slice",
+            "linux.files_links_notifications_and_oauth",
+            "linux.framework_selection",
+            "linux.native_secure_storage_and_local_state",
+            "linux.packaging_and_updates",
+            "linux.shared_logical_client_boundary",
+            "linux.wayland_capture_audio_media_and_sfu_e2ee",
+            "product.consequential_decisions",
+            "product.cryptographic_suite_and_lifecycle",
+            "product.human_readable_artifact_set",
+            "product.machine_readable_contracts_and_vectors",
+            "product.native_protocol_and_authorization",
+            "product.performance_method_and_budgets",
+            "product.product_model_and_trust_flows",
+            "research.fixed_runner_compute",
+            "research.live_economic_or_anonymous_workloads",
+            "research.mandatory_shielded_fixed_supply",
+            "research.private_market_and_reservations",
+            "research.uniform_private_reclamation"
+          ]
+        },
+        "last_observed_result": {
+          "$ref": "#/$defs/last_observed_result"
+        },
+        "mandatory": {
+          "const": true
+        },
+        "owner_role": {
+          "enum": [
+            "documentation-maintainer",
+            "linux-client-owner",
+            "protocol-owner",
+            "release-owner",
+            "repository-owner",
+            "research-owner",
+            "security-owner",
+            "unassigned"
+          ]
+        },
+        "required_context": {
+          "$ref": "#/$defs/required_context"
+        },
+        "status": {
+          "enum": [
+            "present/documentary",
+            "partial/synthetic",
+            "open",
+            "environment-blocked",
+            "owner-decision",
+            "moratorium-gated",
+            "pass"
+          ]
+        }
+      },
+      "required": [
+        "blocker_class",
+        "claim_permitted",
+        "evidence",
+        "gate_id",
+        "last_observed_result",
+        "mandatory",
+        "owner_role",
+        "required_context",
+        "status"
+      ],
+      "type": "object"
+    },
+    "last_observed_result": {
+      "additionalProperties": false,
+      "properties": {
+        "date": {
+          "const": "2026-08-28"
+        },
+        "outcome": {
+          "enum": [
+            "bounded-synthetic-evidence-present",
+            "complete-gate-pass",
+            "documentary-evidence-present",
+            "environment-unavailable",
+            "moratorium-active",
+            "owner-decision-required",
+            "required-proof-missing"
+          ]
+        },
+        "summary": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "pattern": "^[^\\u0000-\\u001F\\u007F]+$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "date",
+        "outcome",
+        "summary"
+      ],
+      "type": "object"
+    },
+    "required_context": {
+      "additionalProperties": false,
+      "properties": {
+        "commit": {
+          "enum": [
+            "later-explicit-adr-after-independent-review",
+            "normal-clean-tracked-head"
+          ]
+        },
+        "environments": {
+          "items": {
+            "enum": [
+              "deterministic-simulation",
+              "independent-security-review",
+              "linux-clean-package-machines",
+              "linux-desktop",
+              "linux-displayed-accessibility",
+              "linux-wayland-portal-media",
+              "multi-node-test-network",
+              "repository-offline"
+            ]
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "commit",
+        "environments"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://wobbegong.invalid/schemas/phase0-gate-matrix.v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "aggregate": {
+      "const": {
+        "aggregate_pass_count": 0,
+        "candidate_measurement_readiness": {
+          "gate_id": "linux.candidate_measurement_readiness",
+          "ready": false,
+          "status": "environment-blocked"
+        },
+        "installable_linux_readiness": {
+          "installable_client_exists": false,
+          "ready": false,
+          "required_gate_ids": [
+            "linux.candidate_measurement_readiness",
+            "linux.framework_selection",
+            "linux.packaging_and_updates"
+          ],
+          "separate_from": "linux.candidate_measurement_readiness",
+          "status": "open"
+        },
+        "mandatory_gate_count": 31,
+        "phase0_exit_passed": false,
+        "serious_candidate_count": 0
+      }
+    },
+    "blocker_class_vocabulary": {
+      "const": [
+        "decision",
+        "environment",
+        "evidence",
+        "implementation",
+        "moratorium",
+        "none",
+        "owner-decision",
+        "review"
+      ]
+    },
+    "claim_vocabulary": {
+      "const": [
+        "blocker-status-only",
+        "bounded-synthetic-evidence-only",
+        "complete-gate-pass",
+        "decision-required-only",
+        "documentary-presence-only",
+        "specification-or-valueless-model-only"
+      ]
+    },
+    "classification": {
+      "const": "phase0_traceability_snapshot_not_product_evidence"
+    },
+    "contract_id": {
+      "const": "org.wobbegong.phase0-gate-matrix/v1"
+    },
+    "contract_version": {
+      "additionalProperties": false,
+      "properties": {
+        "major": {
+          "const": 1
+        },
+        "minor": {
+          "const": 0
+        }
+      },
+      "required": [
+        "major",
+        "minor"
+      ],
+      "type": "object"
+    },
+    "gates": {
+      "items": {
+        "$ref": "#/$defs/gate"
+      },
+      "maxItems": 31,
+      "minItems": 31,
+      "type": "array"
+    },
+    "moratoria": {
+      "const": [
+        {
+          "blocks": [
+            "live-or-value-bearing-token-wallet-reward-or-validator-network",
+            "live-auction-slashing-contract-bridge-cash-path-or-public-market"
+          ],
+          "independent_from": "workload-safety",
+          "moratorium_id": "crypto-economic",
+          "status": "active"
+        },
+        {
+          "blocks": [
+            "external-anonymous-job-intake",
+            "requester-supplied-code-private-ai-work-or-training-fine-tuning"
+          ],
+          "independent_from": "crypto-economic",
+          "moratorium_id": "workload-safety",
+          "status": "active"
+        }
+      ]
+    },
+    "owner_role_vocabulary": {
+      "const": [
+        "documentation-maintainer",
+        "linux-client-owner",
+        "protocol-owner",
+        "release-owner",
+        "repository-owner",
+        "research-owner",
+        "security-owner",
+        "unassigned"
+      ]
+    },
+    "platform": {
+      "const": {
+        "active_stage": "linux_desktop",
+        "delivery_order": [
+          "linux_desktop",
+          "grapheneos_no_google",
+          "broader_android",
+          "apple"
+        ],
+        "early_later_platform_boundary_probe_used": false,
+        "later_platform_implementation_authorized": false
+      }
+    },
+    "repository_context": {
+      "const": {
+        "evidence_scope": "managed-workspace-snapshot-only",
+        "git_state": "mounted-dot-git-placeholder-without-externally-verifiable-tracked-head",
+        "normal_clean_tracked_head_available": false
+      }
+    },
+    "snapshot_date": {
+      "const": "2026-08-28"
+    },
+    "source_document": {
+      "const": "docs/PHASE0_GATE_MATRIX.md"
+    },
+    "status_overlays": {
+      "const": [
+        {
+          "gate_id": "linux.packaging_and_updates",
+          "status": "open"
+        }
+      ]
+    },
+    "status_vocabulary": {
+      "const": [
+        {
+          "meaning": "Maintained prose exists, but implementation or review may still be open",
+          "status": "present/documentary"
+        },
+        {
+          "meaning": "Bounded executable evidence exists only for the explicitly named local fixture",
+          "status": "partial/synthetic"
+        },
+        {
+          "meaning": "A required decision, implementation, test, or independent review is missing",
+          "status": "open"
+        },
+        {
+          "meaning": "Completion requires an unavailable tool/runtime/device or externally verifiable repository state",
+          "status": "environment-blocked"
+        },
+        {
+          "meaning": "Proceeding would require a policy choice the repository cannot infer",
+          "status": "owner-decision"
+        },
+        {
+          "meaning": "Specifications/models are permitted, but live capability is deliberately prohibited",
+          "status": "moratorium-gated"
+        },
+        {
+          "meaning": "The complete named gate has retained, reviewable evidence under its declared assumptions",
+          "status": "pass"
+        }
+      ]
+    }
+  },
+  "required": [
+    "aggregate",
+    "blocker_class_vocabulary",
+    "claim_vocabulary",
+    "classification",
+    "contract_id",
+    "contract_version",
+    "gates",
+    "moratoria",
+    "owner_role_vocabulary",
+    "platform",
+    "repository_context",
+    "snapshot_date",
+    "source_document",
+    "status_overlays",
+    "status_vocabulary"
+  ],
+  "type": "object"
+}

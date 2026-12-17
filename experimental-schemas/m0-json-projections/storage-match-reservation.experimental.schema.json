@@ -1,0 +1,256 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://wobbegong.invalid/experimental/m0-json-projections/storage-match-reservation/v0",
+  "title": "StorageMatchReservation experimental M0 JSON projection",
+  "description": "Projection of the current public wobbegong_storage_match::StorageMatchReservation value and its data-bearing terminal state.",
+  "$comment": "QUARANTINED: projection-only, non-wire, non-canonical, experimental, unstable, and ineligible for schema-registry promotion. The account credential and one-use indexes are intentionally absent because they are not public fields of this Rust model.",
+  "x-wobbegong-projection": {
+    "maturity": "experimental-m0-projection",
+    "normative_protocol": false,
+    "wire_encoding": false,
+    "canonical_encoding": false,
+    "registry_status_change": false,
+    "rust_source": "crates/storage-match/src/lib.rs::StorageMatchReservation",
+    "platform_order": [
+      "linux-desktop",
+      "grapheneos-no-google",
+      "android",
+      "apple"
+    ],
+    "moratoria": [
+      "crypto-economic",
+      "workload-safety"
+    ]
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "request",
+    "reserved_units",
+    "funding",
+    "admitted_at_ms",
+    "admission_authority_epoch",
+    "state"
+  ],
+  "properties": {
+    "request": {
+      "$ref": "#/$defs/storage_reservation_request"
+    },
+    "reserved_units": {
+      "$ref": "#/$defs/nonzero_u128_decimal"
+    },
+    "funding": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 3,
+      "items": {
+        "$ref": "#/$defs/funding_slice"
+      },
+      "$comment": "The Rust state machine selects at most one slice per StorageClass. JSON Schema does not express the source-order and sum invariants here."
+    },
+    "admitted_at_ms": {
+      "$ref": "#/$defs/nonzero_u64_decimal"
+    },
+    "admission_authority_epoch": {
+      "$ref": "#/$defs/nonzero_u64_decimal"
+    },
+    "state": {
+      "$ref": "#/$defs/reservation_state"
+    }
+  },
+  "$defs": {
+    "u64_decimal": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "maxLength": 20,
+      "x-rust-type": "u64",
+      "x-rust-maximum": "18446744073709551615"
+    },
+    "nonzero_u64_decimal": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,19}$",
+      "maxLength": 20,
+      "x-rust-type": "u64",
+      "x-rust-maximum": "18446744073709551615"
+    },
+    "nonzero_u128_decimal": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,38}$",
+      "maxLength": 39,
+      "x-rust-type": "u128",
+      "x-rust-maximum": "340282366920938463463374607431768211455"
+    },
+    "nonzero_hex32": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "not": {
+        "const": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "x-rust-type": "[u8; 32]",
+      "x-json-projection-encoding": "lowercase-hex"
+    },
+    "storage_class": {
+      "enum": [
+        "Cold",
+        "Durable",
+        "AlwaysOnMailbox"
+      ]
+    },
+    "storage_reservation_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reservation_id",
+        "provider",
+        "object_lease_commitment",
+        "requested_class",
+        "provider_bytes",
+        "interval_start_ms",
+        "interval_end_ms"
+      ],
+      "properties": {
+        "reservation_id": {
+          "$ref": "#/$defs/nonzero_u128_decimal"
+        },
+        "provider": {
+          "$ref": "#/$defs/nonzero_hex32"
+        },
+        "object_lease_commitment": {
+          "$ref": "#/$defs/nonzero_hex32"
+        },
+        "requested_class": {
+          "$ref": "#/$defs/storage_class"
+        },
+        "provider_bytes": {
+          "$ref": "#/$defs/nonzero_u64_decimal"
+        },
+        "interval_start_ms": {
+          "$ref": "#/$defs/u64_decimal"
+        },
+        "interval_end_ms": {
+          "$ref": "#/$defs/nonzero_u64_decimal"
+        }
+      }
+    },
+    "funding_slice": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "funded_from",
+        "units"
+      ],
+      "properties": {
+        "funded_from": {
+          "$ref": "#/$defs/storage_class"
+        },
+        "units": {
+          "$ref": "#/$defs/nonzero_u128_decimal"
+        }
+      }
+    },
+    "storage_settlement_decision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reservation_id",
+        "actual_provider_bytes",
+        "interval_start_ms",
+        "interval_end_ms",
+        "decided_at_ms"
+      ],
+      "properties": {
+        "reservation_id": {
+          "$ref": "#/$defs/nonzero_u128_decimal"
+        },
+        "actual_provider_bytes": {
+          "$ref": "#/$defs/nonzero_u64_decimal"
+        },
+        "interval_start_ms": {
+          "$ref": "#/$defs/u64_decimal"
+        },
+        "interval_end_ms": {
+          "$ref": "#/$defs/nonzero_u64_decimal"
+        },
+        "decided_at_ms": {
+          "$ref": "#/$defs/nonzero_u64_decimal"
+        }
+      }
+    },
+    "storage_cancellation_decision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reservation_id",
+        "decided_at_ms"
+      ],
+      "properties": {
+        "reservation_id": {
+          "$ref": "#/$defs/nonzero_u128_decimal"
+        },
+        "decided_at_ms": {
+          "$ref": "#/$defs/nonzero_u64_decimal"
+        }
+      }
+    },
+    "reservation_state": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "const": "Active"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "actual_units",
+            "decision",
+            "authority_epoch"
+          ],
+          "properties": {
+            "kind": {
+              "const": "Settled"
+            },
+            "actual_units": {
+              "$ref": "#/$defs/nonzero_u128_decimal"
+            },
+            "decision": {
+              "$ref": "#/$defs/storage_settlement_decision"
+            },
+            "authority_epoch": {
+              "$ref": "#/$defs/nonzero_u64_decimal"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "decision",
+            "authority_epoch"
+          ],
+          "properties": {
+            "kind": {
+              "const": "Cancelled"
+            },
+            "decision": {
+              "$ref": "#/$defs/storage_cancellation_decision"
+            },
+            "authority_epoch": {
+              "$ref": "#/$defs/nonzero_u64_decimal"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

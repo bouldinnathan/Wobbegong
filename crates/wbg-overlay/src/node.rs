@@ -1,0 +1,3304 @@
+//! Live async `OverlayNode` transport: framed TCP + optional `quinn` QUIC,
+//! Hard Ingress Security Gate, sealed bootstrap discovery, blind relay forwarding,
+//! and `AppMessage` / `AppCall` RPC engine.
+
+use core::fmt;
+use std::collections::{HashMap, VecDeque};
+use std::future::Future;
+use std::net::{IpAddr, SocketAddr, SocketAddrV4};
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
+use std::time::{Duration, Instant};
+
+use quinn::Endpoint;
+use subtle::ConstantTimeEq;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
+use tokio::sync::{
+    Mutex, Notify, OwnedSemaphorePermit, RwLock, Semaphore, broadcast, mpsc, oneshot, watch,
+};
+use tokio::task::{JoinHandle, JoinSet};
+use tokio::time::timeout;
+
+use crate::envelope::{
+    BootstrapHello, BootstrapReply, ENVELOPE_BUCKETS, HopKeyPair, NodePublicDescriptor, SUITE_TAG,
+    SealedEnvelope, fill_random,
+};
+use crate::error::{OverlayError, Result};
+use crate::mailbox::TunnelMailboxStore;
+pub use crate::mailbox::{MAX_TUNNEL_MAILBOX_DISK_BYTES, MAX_TUNNEL_MAILBOX_FRAMES};
+use crate::onion::{
+    MAX_GOSSIPED_RELAYS, PeelOutcome, PrivateRoute, RouteHop, SafetyRoute, TUNNEL_ADDR_PREFIX,
+    build_onion_envelope_with_route_id, compose_route_hops, format_tunnel_addr, parse_peer_spec,
+    parse_tunnel_addr, peel_onion_layer, seal_relay_directory_query,
+    seal_relay_directory_query_with_announce, seal_relay_directory_reply, seal_tunnel_bind,
+    seal_tunnel_keepalive, seal_tunnel_mailbox_receipt, seal_tunnel_mailbox_window,
+};
+use crate::packet::{AppCall, AppMessage, AppReply, OverlayPacket, ReplyRoute};
+use crate::quic::{QUIC_CARRIER_SNI, bind_quic_endpoint};
+
+/// Default socket frame read/write timeout.
+pub const DEFAULT_IO_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// Default correlated `AppCall` RPC timeout.
+pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Default maximum concurrent inbound connections per non-loopback `IpAddr`.
+pub const DEFAULT_MAX_CONNS_PER_IP: usize = 64;
+
+const DEFAULT_MAX_INBOUND_CONNECTIONS: usize = 256;
+
+/// Default maximum frames per second accepted on a single untrusted inbound stream.
+pub const DEFAULT_MAX_FRAMES_PER_SEC_PER_CONN: u32 = 500;
+
+/// Bound opaque envelopes waiting for a relay write or mailbox operation.
+const MAX_RELAY_FORWARD_JOBS: usize = 64;
+const MAILBOX_WINDOW_FRAMES: u8 = 8;
+
+/// Time available to check a configured safety relay for a downstream link.
+const RELAY_FORWARD_CHECK_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Time allowed to complete tunnel registration after a bootstrap reply.
+const RELAY_BIND_CHALLENGE_TTL: Duration = Duration::from_secs(30);
+
+/// Bounded live push channel capacity per bound NAT-traversing relay tunnel.
+const TUNNEL_CHANNEL_CAPACITY: usize = 1024;
+
+/// Sealed NAT-state keepalive cadence on persistent outbound relay tunnels.
+const TUNNEL_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(20);
+
+/// Allow missed keepalives before releasing a bound inbound tunnel.
+const INBOUND_TUNNEL_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Initial exponential reconnect backoff for persistent outbound relay tunnels.
+const INITIAL_TUNNEL_RECONNECT_BACKOFF: Duration = Duration::from_millis(150);
+const DISCOVERED_TUNNEL_RECONNECT_ATTEMPTS: u8 = 3;
+
+/// Maximum gossiped mesh relay descriptors retained in local discovery cache.
+const MAX_KNOWN_MESH_RELAYS: usize = 128;
+pub(crate) const MAX_OUTBOUND_RELAY_TUNNELS: usize = 32;
+pub(crate) const MAX_DISCOVERED_RELAY_TUNNELS: usize = 16;
+
+/// Total negotiation time for each automatic discovery probe.
+const RELAY_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Maximum buffered inbound `AppMessage`s retained in the node queue.
+const MAX_INBOUND_MESSAGE_QUEUE: usize = 4096;
+
+/// Maximum concurrent multi-hop packet fragment reassembly entries.
+const MAX_INFLIGHT_FRAGMENT_SETS: usize = 64;
+
+/// Maximum fragments permitted in a multi-hop oversized packet split.
+const MAX_PACKET_FRAGMENTS: u16 = 8;
+
+/// Maximum total reassembled packet size in bytes.
+const MAX_REASSEMBLED_PACKET_BYTES: usize = 262_144;
+
+/// Fragment reassembly expiration window.
+const FRAGMENT_REASSEMBLY_TTL: Duration = Duration::from_secs(15);
+
+/// Chunk size used when splitting an oversized multi-hop packet so each fragment
+/// fits comfortably in a `65_536` inner bucket and `131_072` across multi-hop relays.
+const MULTIHOP_FRAGMENT_CHUNK_BYTES: usize = 49_152;
+
+/// Async RPC handler signature installed on an [`OverlayNode`].
+pub type CallHandler =
+    Arc<dyn Fn(AppCall) -> Pin<Box<dyn Future<Output = AppReply> + Send>> + Send + Sync>;
+
+/// Configuration for binding an [`OverlayNode`].
+#[derive(Clone)]
+pub struct OverlayConfig {
+    /// Framed TCP bind address (e.g. `127.0.0.1:0`).
+    pub listen_addr: SocketAddr,
+    /// Optional Linux interface for inbound and outbound TCP, with numeric peer addresses.
+    pub tcp_interface: Option<String>,
+    /// Reachable relay TCP endpoint when a forwarder exposes a different address or port.
+    pub relay_advertise_addr: Option<SocketAddr>,
+    /// Whether to also bind a `quinn` QUIC UDP endpoint enforcing the same ingress gate.
+    pub enable_quic: bool,
+    /// Optional explicit UDP bind address for QUIC (defaults to `127.0.0.1:0` when `enable_quic` is true).
+    pub quic_listen_addr: Option<SocketAddr>,
+    /// Whether this node forwards intermediate `PeelOutcome::Forward` onion envelopes blindly.
+    pub relay_enabled: bool,
+    /// Allow RPC callers to direct replies onto a different socket or private route.
+    pub allow_routed_rpc_replies: bool,
+    /// Restrict outbound connections to numeric IPv4 127.0.0.1.
+    pub loopback_only: bool,
+    /// Optional persisted `X25519` hop keypair (generates a fresh keypair if `None`).
+    pub hop_keypair: Option<HopKeyPair>,
+    /// Optional directory for persisting queued `SealedEnvelope` tunnel mailboxes on a blind relay.
+    pub mailbox_dir: Option<PathBuf>,
+    /// Maximum concurrent inbound TCP and QUIC connections combined, including loopback.
+    pub max_inbound_connections: usize,
+    /// Additional concurrent inbound connection limit for each non-loopback `IpAddr`.
+    pub max_conns_per_ip: usize,
+    /// Maximum inbound frames permitted per second on an untrusted inbound connection.
+    pub max_frames_per_sec_per_conn: u32,
+    /// Optional relay-wide byte allowance for accepting forwarded envelopes per second.
+    pub relay_forward_bytes_per_sec: Option<usize>,
+    /// Per-frame socket I/O timeout.
+    pub io_timeout: Duration,
+    /// Correlated `AppCall` response timeout.
+    pub rpc_timeout: Duration,
+}
+
+impl Default for OverlayConfig {
+    fn default() -> Self {
+        Self {
+            listen_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+            tcp_interface: None,
+            relay_advertise_addr: None,
+            enable_quic: false,
+            quic_listen_addr: None,
+            relay_enabled: false,
+            allow_routed_rpc_replies: false,
+            loopback_only: false,
+            hop_keypair: None,
+            mailbox_dir: None,
+            max_inbound_connections: DEFAULT_MAX_INBOUND_CONNECTIONS,
+            max_conns_per_ip: DEFAULT_MAX_CONNS_PER_IP,
+            max_frames_per_sec_per_conn: DEFAULT_MAX_FRAMES_PER_SEC_PER_CONN,
+            relay_forward_bytes_per_sec: None,
+            io_timeout: DEFAULT_IO_TIMEOUT,
+            rpc_timeout: DEFAULT_RPC_TIMEOUT,
+        }
+    }
+}
+
+/// Returns whether a numeric socket address can be shared as a relay endpoint.
+#[must_use]
+pub fn is_relay_advertise_addr(addr: SocketAddr) -> bool {
+    let ip = addr.ip().to_canonical();
+    addr.port() != 0
+        && !ip.is_unspecified()
+        && !ip.is_multicast()
+        && !matches!(ip, IpAddr::V4(ip) if ip.is_broadcast())
+        && !matches!(ip, IpAddr::V6(ip) if ip.is_unicast_link_local())
+        && !matches!(addr, SocketAddr::V6(addr) if addr.scope_id() != 0)
+}
+
+impl fmt::Debug for OverlayConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OverlayConfig")
+            .field("enable_quic", &self.enable_quic)
+            .field("relay_enabled", &self.relay_enabled)
+            .field("allow_routed_rpc_replies", &self.allow_routed_rpc_replies)
+            .field("has_mailbox_dir", &self.mailbox_dir.is_some())
+            .field("max_inbound_connections", &self.max_inbound_connections)
+            .field("max_conns_per_ip", &self.max_conns_per_ip)
+            .field(
+                "max_frames_per_sec_per_conn",
+                &self.max_frames_per_sec_per_conn,
+            )
+            .field("hop_keypair", &"[REDACTED]")
+            .finish_non_exhaustive()
+    }
+}
+
+/// Known peer metadata discovered via sealed `"wbg.v0.bootstrap-hello"` key exchange.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PeerEntry {
+    /// Peer socket endpoint (`"host:port"`).
+    pub addr: String,
+    /// Peer `X25519` onion hop public key.
+    pub hop_x25519_pk: [u8; 32],
+    /// Whether the peer advertises blind onion relay capability.
+    pub relay_capable: bool,
+}
+
+impl PeerEntry {
+    /// Converts this peer entry into a [`RouteHop`].
+    #[must_use]
+    pub fn to_route_hop(&self) -> RouteHop {
+        RouteHop::new(self.addr.clone(), self.hop_x25519_pk)
+    }
+}
+
+impl fmt::Debug for PeerEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PeerEntry")
+            .field("addr", &"[REDACTED]")
+            .field("hop_x25519_pk", &"[REDACTED]")
+            .field("relay_capable", &self.relay_capable)
+            .finish()
+    }
+}
+
+/// Delivered inbound `AppMessage` with optional `PrivateRoute` handle and return route.
+#[derive(Clone, PartialEq, Eq)]
+pub struct InboundAppMessage {
+    /// Terminal `PrivateRoute` identifier if delivered via a `PrivateRoute`.
+    pub route_id: Option<[u8; 16]>,
+    /// Optional sealed return route supplied by the sender.
+    pub return_route: Option<ReplyRoute>,
+    /// Application message payload.
+    pub message: AppMessage,
+}
+
+impl fmt::Debug for InboundAppMessage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InboundAppMessage")
+            .field("route_id", &"[REDACTED]")
+            .field("return_route", &"[REDACTED]")
+            .field("message", &self.message)
+            .finish()
+    }
+}
+
+struct FragmentAssembly {
+    created_at: Instant,
+    total_fragments: u16,
+    parts: HashMap<u16, Vec<u8>>,
+    accumulated_bytes: usize,
+}
+
+struct ActiveTunnelWriter {
+    id: u64,
+    sender: mpsc::Sender<SealedEnvelope>,
+    abort: tokio::task::AbortHandle,
+}
+
+type TunnelSenderMap = HashMap<[u8; 32], ActiveTunnelWriter>;
+
+#[derive(Default)]
+struct ActiveConnections {
+    total: usize,
+    by_ip: HashMap<IpAddr, usize>,
+}
+
+/// Shared inbound connection budget with an additional per-address limit off loopback.
+/// Addresses are never logged or included in `Debug` output.
+pub(crate) struct IpConnLimiter {
+    max_total: usize,
+    max_conns_per_ip: usize,
+    active: StdMutex<ActiveConnections>,
+}
+
+impl IpConnLimiter {
+    pub(crate) fn new(max_total: usize, max_conns_per_ip: usize) -> Arc<Self> {
+        Arc::new(Self {
+            max_total,
+            max_conns_per_ip,
+            active: StdMutex::new(ActiveConnections::default()),
+        })
+    }
+
+    pub(crate) fn try_acquire(self: &Arc<Self>, raw_ip: IpAddr) -> Option<IpConnGuard> {
+        let ip = raw_ip.to_canonical();
+        let tracked_ip = (!ip.is_loopback()).then_some(ip);
+        let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+        if active.total >= self.max_total {
+            return None;
+        }
+        if let Some(ip) = tracked_ip {
+            let count = active.by_ip.get(&ip).copied().unwrap_or(0);
+            if count >= self.max_conns_per_ip {
+                return None;
+            }
+            active.by_ip.insert(ip, count + 1);
+        }
+        active.total += 1;
+        Some(IpConnGuard {
+            limiter: Arc::clone(self),
+            tracked_ip,
+        })
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn active_for_ip(&self, raw_ip: IpAddr) -> usize {
+        let ip = raw_ip.to_canonical();
+        self.active
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .by_ip
+            .get(&ip)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn tracked_ip_entries(&self) -> usize {
+        self.active
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .by_ip
+            .len()
+    }
+}
+
+impl fmt::Debug for IpConnLimiter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IpConnLimiter")
+            .field("max_total", &self.max_total)
+            .field("max_conns_per_ip", &self.max_conns_per_ip)
+            .field("active", &"[REDACTED]")
+            .finish()
+    }
+}
+
+/// RAII drop guard releasing inbound capacity on connection close.
+pub(crate) struct IpConnGuard {
+    limiter: Arc<IpConnLimiter>,
+    tracked_ip: Option<IpAddr>,
+}
+
+impl fmt::Debug for IpConnGuard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IpConnGuard")
+            .field("tracked", &self.tracked_ip.is_some())
+            .finish()
+    }
+}
+
+impl Drop for IpConnGuard {
+    fn drop(&mut self) {
+        let mut active = self
+            .limiter
+            .active
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        active.total -= 1;
+        if let Some(ip) = self.tracked_ip
+            && let Some(count) = active.by_ip.get_mut(&ip)
+        {
+            *count -= 1;
+            if *count == 0 {
+                active.by_ip.remove(&ip);
+            }
+        }
+    }
+}
+
+struct RateWindow {
+    max_per_sec: u32,
+    window_start: Instant,
+    count_in_window: u32,
+}
+
+impl RateWindow {
+    fn new(max_per_sec: u32) -> Self {
+        Self {
+            max_per_sec,
+            window_start: Instant::now(),
+            count_in_window: 0,
+        }
+    }
+
+    fn try_take(&mut self) -> bool {
+        if self.max_per_sec == 0 {
+            return false;
+        }
+        let now = Instant::now();
+        if now.duration_since(self.window_start) >= Duration::from_secs(1) {
+            self.window_start = now;
+            self.count_in_window = 0;
+        }
+        if self.count_in_window >= self.max_per_sec {
+            return false;
+        }
+        self.count_in_window = self.count_in_window.saturating_add(1);
+        true
+    }
+}
+
+pub(crate) enum RelayDestination {
+    Tunnel([u8; 32]),
+    Tcp(SocketAddr),
+}
+
+impl RelayDestination {
+    pub(crate) fn parse(next_addr: &str) -> Option<Self> {
+        if let Some(key) = parse_tunnel_addr(next_addr) {
+            return Some(Self::Tunnel(key));
+        }
+        numeric_relay_socket(next_addr).map(Self::Tcp)
+    }
+}
+
+fn numeric_relay_socket(input: &str) -> Option<SocketAddr> {
+    let mut addr: SocketAddr = input.parse().ok()?;
+    if !is_relay_advertise_addr(addr) {
+        return None;
+    }
+    addr.set_ip(addr.ip().to_canonical());
+    Some(addr)
+}
+
+/// Canonical endpoint used to compare relay pins and connections.
+///
+/// Keep this separate from the dial address and contact domain.
+#[must_use]
+pub fn canonical_relay_endpoint(address: &str) -> String {
+    match address.parse::<SocketAddr>() {
+        Ok(SocketAddr::V6(addr)) if addr.scope_id() == 0 => match addr.ip().to_ipv4_mapped() {
+            Some(ip) => SocketAddrV4::new(ip, addr.port()).to_string(),
+            None => addr.to_string(),
+        },
+        Ok(addr) => addr.to_string(),
+        Err(_) => address.to_ascii_lowercase(),
+    }
+}
+
+struct PendingRelayForward {
+    envelope: SealedEnvelope,
+    _permit: OwnedSemaphorePermit,
+}
+
+struct OutboundRelayTunnel {
+    slot: OutboundRelaySlot,
+    endpoint: String,
+    numeric_addr: Option<SocketAddr>,
+    writer: watch::Receiver<Option<mpsc::Sender<PendingRelayForward>>>,
+    task: JoinHandle<()>,
+}
+
+struct OutboundRelaySlot {
+    _total: OwnedSemaphorePermit,
+    discovery: Option<OwnedSemaphorePermit>,
+}
+
+enum OutboundRelayReservation {
+    New(OutboundRelaySlot),
+    Existing([u8; 32]),
+}
+
+impl OutboundRelayTunnel {
+    fn live_writer(&self) -> Option<mpsc::Sender<PendingRelayForward>> {
+        self.writer
+            .borrow()
+            .as_ref()
+            .filter(|writer| !writer.is_closed())
+            .cloned()
+    }
+}
+
+struct ForwardBudget {
+    allowance: usize,
+    used: usize,
+    since: Instant,
+}
+
+impl ForwardBudget {
+    fn take(&mut self, bytes: usize) -> bool {
+        let now = Instant::now();
+        if now.duration_since(self.since) >= Duration::from_secs(1) {
+            self.since = now;
+            self.used = 0;
+        }
+        if bytes > self.allowance - self.used {
+            return false;
+        }
+        self.used += bytes;
+        true
+    }
+}
+
+struct NodeState {
+    local_addr: SocketAddr,
+    relay_advertise_addr: Option<SocketAddr>,
+    quic_addr: Option<SocketAddr>,
+    quic_endpoint: Option<Endpoint>,
+    relay_enabled: bool,
+    allow_routed_rpc_replies: bool,
+    loopback_only: bool,
+    tcp_interface: Option<String>,
+    hop_keypair: HopKeyPair,
+    max_frames_per_sec_per_conn: u32,
+    ip_limiter: Arc<IpConnLimiter>,
+    forward_slots: Arc<Semaphore>,
+    forward_budget: Option<StdMutex<ForwardBudget>>,
+    io_timeout: Duration,
+    rpc_timeout: Duration,
+    dropped_invalid_frames: AtomicU64,
+    dropped_disallowed_relays: AtomicU64,
+    dropped_rate_limited: AtomicU64,
+    relayed_envelopes: AtomicU64,
+    delivered_local_envelopes: AtomicU64,
+    bootstrap_handshakes: AtomicU64,
+    tunnel_bind_tx: watch::Sender<u64>,
+    tunnel_loss_tx: watch::Sender<()>,
+    peers: RwLock<Vec<PeerEntry>>,
+    gossiped_relays: RwLock<Vec<RouteHop>>,
+    default_safety_route: RwLock<Option<SafetyRoute>>,
+    local_route_ids: RwLock<Vec<[u8; 16]>>,
+    inbound_queue: Mutex<VecDeque<InboundAppMessage>>,
+    inbound_notify: Notify,
+    message_broadcast: broadcast::Sender<InboundAppMessage>,
+    pending_calls: Mutex<HashMap<u64, oneshot::Sender<AppReply>>>,
+    call_handler: RwLock<Option<CallHandler>>,
+    fragments: Mutex<HashMap<[u8; 16], FragmentAssembly>>,
+    next_tunnel_conn_id: AtomicU64,
+    tunnel_senders: Mutex<TunnelSenderMap>,
+    tunnel_mailboxes: Mutex<TunnelMailboxStore>,
+    relay_bind_gates: StdMutex<HashMap<[u8; 32], Weak<Mutex<()>>>>,
+    relay_selection: Mutex<()>,
+    outbound_relay_slots: Arc<Semaphore>,
+    discovered_relay_slots: Arc<Semaphore>,
+    outbound_tunnels: Mutex<HashMap<[u8; 32], OutboundRelayTunnel>>,
+    shutdown_tx: watch::Sender<bool>,
+}
+
+fn tcp_socket_on_interface(address: SocketAddr, interface: &str) -> Result<TcpSocket> {
+    #[cfg(target_os = "linux")]
+    {
+        if interface.is_empty() || interface.as_bytes().contains(&0) || interface.len() >= 16 {
+            return Err(OverlayError::Transport("invalid TCP interface name"));
+        }
+        let socket = if address.is_ipv4() {
+            TcpSocket::new_v4()
+        } else {
+            TcpSocket::new_v6()
+        }
+        .map_err(|_| OverlayError::Transport("tcp socket creation failed"))?;
+        socket
+            .bind_device(Some(interface.as_bytes()))
+            .map_err(|_| OverlayError::Transport("tcp interface bind failed"))?;
+        Ok(socket)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (address, interface);
+        Err(OverlayError::Transport(
+            "tcp interface binding requires Linux",
+        ))
+    }
+}
+
+impl NodeState {
+    async fn reserve_outbound_relay(
+        &self,
+        key: &[u8; 32],
+        mode: TcpPeerDial,
+        replacement_endpoint: Option<&str>,
+    ) -> Result<OutboundRelayReservation> {
+        {
+            let tunnels = self.outbound_tunnels.lock().await;
+            if tunnels.contains_key(key) {
+                return Ok(OutboundRelayReservation::Existing(*key));
+            }
+            if let Some(endpoint) = replacement_endpoint
+                && let Some((previous, _)) = tunnels
+                    .iter()
+                    .find(|(_, tunnel)| tunnel.endpoint == endpoint)
+            {
+                return Ok(OutboundRelayReservation::Existing(*previous));
+            }
+        }
+        let discovery = if mode == TcpPeerDial::DiscoveredRelay {
+            Some(
+                Arc::clone(&self.discovered_relay_slots)
+                    .try_acquire_owned()
+                    .map_err(|_| OverlayError::OutboundRelayLimit)?,
+            )
+        } else {
+            None
+        };
+        let total = Arc::clone(&self.outbound_relay_slots)
+            .try_acquire_owned()
+            .map_err(|_| OverlayError::OutboundRelayLimit)?;
+        Ok(OutboundRelayReservation::New(OutboundRelaySlot {
+            _total: total,
+            discovery,
+        }))
+    }
+
+    async fn relay_forward_writer(
+        &self,
+        addr: SocketAddr,
+        key: &[u8; 32],
+    ) -> Option<mpsc::Sender<PendingRelayForward>> {
+        if !self.relay_enabled {
+            return None;
+        }
+        let tunnels = self.outbound_tunnels.lock().await;
+        let tunnel = tunnels.get(key)?;
+        if tunnel.numeric_addr != Some(addr) {
+            return None;
+        }
+        tunnel.live_writer()
+    }
+
+    async fn retire_disconnected_discovery_tunnel(
+        &self,
+        key: [u8; 32],
+        writer: &watch::Receiver<Option<mpsc::Sender<PendingRelayForward>>>,
+    ) -> bool {
+        let _bind = self.relay_bind_gate(key).lock_owned().await;
+        let mut peers = self.peers.write().await;
+        let mut tunnels = self.outbound_tunnels.lock().await;
+        let Some(tunnel) = tunnels
+            .get(&key)
+            .filter(|tunnel| tunnel.writer.same_channel(writer))
+        else {
+            return true;
+        };
+        if tunnel.slot.discovery.is_none() {
+            return false;
+        }
+        peers.retain(|peer| {
+            peer.hop_x25519_pk != key || canonical_relay_endpoint(&peer.addr) != tunnel.endpoint
+        });
+        tunnels.remove(&key);
+        self.tunnel_loss_tx.send_replace(());
+        true
+    }
+
+    fn check_outbound_target(&self, addr: Option<SocketAddr>) -> Result<()> {
+        if self.loopback_only
+            && !matches!(addr, Some(SocketAddr::V4(ip)) if *ip.ip() == std::net::Ipv4Addr::LOCALHOST)
+        {
+            return Err(OverlayError::InvalidPeerAddress);
+        }
+        Ok(())
+    }
+
+    async fn connect_tcp(&self, addr: &str) -> Result<TcpStream> {
+        let numeric = addr.parse().ok();
+        self.check_outbound_target(numeric)?;
+        timeout(self.io_timeout, async {
+            let stream = match self.tcp_interface.as_deref() {
+                Some(interface) => {
+                    let address = numeric.ok_or(OverlayError::InvalidPeerAddress)?;
+                    tcp_socket_on_interface(address, interface)?
+                        .connect(address)
+                        .await
+                }
+                None => match numeric {
+                    Some(address) => TcpStream::connect(address).await,
+                    None => TcpStream::connect(addr).await,
+                },
+            };
+            stream.map_err(|_| OverlayError::Transport("tcp connect failed"))
+        })
+        .await
+        .map_err(|_| OverlayError::Transport("tcp connect timeout"))?
+    }
+
+    fn record_tunnel_bind_ack(&self) {
+        self.tunnel_bind_tx
+            .send_modify(|epoch| *epoch = epoch.saturating_add(1));
+    }
+
+    fn relay_bind_gate(&self, public_key: [u8; 32]) -> Arc<Mutex<()>> {
+        let mut gates = self
+            .relay_bind_gates
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        gates.retain(|_, gate| gate.strong_count() != 0);
+        if let Some(gate) = gates.get(&public_key).and_then(Weak::upgrade) {
+            return gate;
+        }
+        let gate = Arc::new(Mutex::new(()));
+        gates.insert(public_key, Arc::downgrade(&gate));
+        gate
+    }
+}
+
+/// Live `WBG0` overlay transport node enforcing the `SealedEnvelope` Hard Ingress Security Gate.
+#[derive(Clone)]
+pub struct OverlayNode {
+    state: Arc<NodeState>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TcpPeerDial {
+    AnyPeer,
+    Relay,
+    SavedRelay,
+    DiscoveredRelay,
+    Selected { require_relay: bool },
+}
+
+impl fmt::Debug for OverlayNode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OverlayNode")
+            .field("relay_enabled", &self.state.relay_enabled)
+            .field("dropped_invalid_frames", &self.dropped_invalid_frames())
+            .field("dropped_rate_limited", &self.dropped_rate_limited())
+            .field("relayed_envelopes", &self.relayed_envelopes())
+            .field("tunnel_bind_epoch", &self.tunnel_bind_epoch())
+            .field("identity", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl OverlayNode {
+    /// Binds a live framed TCP listener (and optional `quinn` QUIC endpoint) using `config`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OverlayError::Transport`] or [`OverlayError::Csprng`] if socket binding,
+    /// mailbox directory initialization, or key generation fails, or
+    /// [`OverlayError::InvalidPeerAddress`] for an invalid relay advertisement.
+    pub async fn bind(config: OverlayConfig) -> Result<Self> {
+        if config.relay_advertise_addr.is_some_and(|addr| {
+            !config.relay_enabled
+                || !is_relay_advertise_addr(addr)
+                || (config.loopback_only && addr.ip() != IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+        }) {
+            return Err(OverlayError::InvalidPeerAddress);
+        }
+        let hop_keypair = match config.hop_keypair {
+            Some(kp) => kp,
+            None => HopKeyPair::generate()?,
+        };
+
+        let mailbox_store = TunnelMailboxStore::open(config.mailbox_dir, config.relay_enabled)?;
+
+        let listener = if let Some(interface) = config.tcp_interface.as_deref() {
+            let socket = tcp_socket_on_interface(config.listen_addr, interface)?;
+            socket
+                .set_reuseaddr(true)
+                .and_then(|()| socket.bind(config.listen_addr))
+                .and_then(|()| socket.listen(1024))
+        } else {
+            TcpListener::bind(config.listen_addr).await
+        };
+        let tcp_listener =
+            listener.map_err(|_| OverlayError::Transport("tcp listener bind failed"))?;
+        let local_addr = tcp_listener
+            .local_addr()
+            .map_err(|_| OverlayError::Transport("tcp local_addr lookup failed"))?;
+
+        let (quic_endpoint, quic_addr) = if config.enable_quic {
+            let bind_target = config
+                .quic_listen_addr
+                .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 0)));
+            let ep = bind_quic_endpoint(bind_target)?;
+            let addr = ep
+                .local_addr()
+                .map_err(|_| OverlayError::Transport("quic local_addr lookup failed"))?;
+            (Some(ep), Some(addr))
+        } else {
+            (None, None)
+        };
+
+        let (message_broadcast, _) = broadcast::channel(1024);
+        let (tunnel_bind_tx, _) = watch::channel(0u64);
+        let (tunnel_loss_tx, _) = watch::channel(());
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+        let state = Arc::new(NodeState {
+            local_addr,
+            relay_advertise_addr: config.relay_advertise_addr,
+            quic_addr,
+            quic_endpoint: quic_endpoint.clone(),
+            relay_enabled: config.relay_enabled,
+            allow_routed_rpc_replies: config.allow_routed_rpc_replies,
+            loopback_only: config.loopback_only,
+            tcp_interface: config.tcp_interface,
+            hop_keypair,
+            max_frames_per_sec_per_conn: config.max_frames_per_sec_per_conn,
+            ip_limiter: IpConnLimiter::new(config.max_inbound_connections, config.max_conns_per_ip),
+            forward_slots: Arc::new(Semaphore::new(MAX_RELAY_FORWARD_JOBS)),
+            forward_budget: config.relay_forward_bytes_per_sec.map(|allowance| {
+                StdMutex::new(ForwardBudget {
+                    allowance,
+                    used: 0,
+                    since: Instant::now(),
+                })
+            }),
+            io_timeout: config.io_timeout,
+            rpc_timeout: config.rpc_timeout,
+            dropped_invalid_frames: AtomicU64::new(0),
+            dropped_disallowed_relays: AtomicU64::new(0),
+            dropped_rate_limited: AtomicU64::new(0),
+            relayed_envelopes: AtomicU64::new(0),
+            delivered_local_envelopes: AtomicU64::new(0),
+            bootstrap_handshakes: AtomicU64::new(0),
+            tunnel_bind_tx,
+            tunnel_loss_tx,
+            peers: RwLock::new(Vec::new()),
+            gossiped_relays: RwLock::new(Vec::new()),
+            default_safety_route: RwLock::new(None),
+            local_route_ids: RwLock::new(Vec::new()),
+            inbound_queue: Mutex::new(VecDeque::new()),
+            inbound_notify: Notify::new(),
+            message_broadcast,
+            pending_calls: Mutex::new(HashMap::new()),
+            call_handler: RwLock::new(None),
+            fragments: Mutex::new(HashMap::new()),
+            next_tunnel_conn_id: AtomicU64::new(1),
+            tunnel_senders: Mutex::new(HashMap::new()),
+            tunnel_mailboxes: Mutex::new(mailbox_store),
+            relay_bind_gates: StdMutex::new(HashMap::new()),
+            relay_selection: Mutex::new(()),
+            outbound_relay_slots: Arc::new(Semaphore::new(MAX_OUTBOUND_RELAY_TUNNELS)),
+            discovered_relay_slots: Arc::new(Semaphore::new(MAX_DISCOVERED_RELAY_TUNNELS)),
+            outbound_tunnels: Mutex::new(HashMap::new()),
+            shutdown_tx,
+        });
+
+        spawn_tcp_accept_loop(Arc::clone(&state), tcp_listener, shutdown_rx.clone());
+        if let Some(endpoint) = quic_endpoint {
+            spawn_quic_accept_loop(Arc::clone(&state), endpoint, shutdown_rx);
+        }
+
+        Ok(Self { state })
+    }
+
+    /// Convenience helper binding a `127.0.0.1:0` loopback `OverlayNode`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if loopback socket binding fails.
+    pub async fn bind_loopback(relay_enabled: bool) -> Result<Self> {
+        Self::bind(OverlayConfig {
+            relay_enabled,
+            ..OverlayConfig::default()
+        })
+        .await
+    }
+
+    /// Returns the bound TCP `SocketAddr`.
+    #[must_use]
+    pub fn local_addr(&self) -> SocketAddr {
+        self.state.local_addr
+    }
+
+    /// Returns `"ip:port"` for the bound TCP listener.
+    #[must_use]
+    pub fn listen_addr_string(&self) -> String {
+        self.state.local_addr.to_string()
+    }
+
+    /// Returns the bound UDP `SocketAddr` if `enable_quic` was enabled.
+    #[must_use]
+    pub fn quic_addr(&self) -> Option<SocketAddr> {
+        self.state.quic_addr
+    }
+
+    /// Returns this node's 32-byte `X25519` onion hop public key.
+    #[must_use]
+    pub fn hop_public_key(&self) -> [u8; 32] {
+        self.state.hop_keypair.public_key()
+    }
+
+    /// Returns this node's public transport descriptor.
+    #[must_use]
+    pub fn public_descriptor(&self) -> NodePublicDescriptor {
+        NodePublicDescriptor {
+            hop_x25519_pk: self.hop_public_key(),
+            relay_capable: self.state.relay_enabled,
+        }
+    }
+
+    /// Returns a direct [`RouteHop`] pointing to this node's TCP listener.
+    #[must_use]
+    pub fn local_route_hop(&self) -> RouteHop {
+        RouteHop::new(self.listen_addr_string(), self.hop_public_key())
+    }
+
+    /// Formats `"host:port#<hop_pk_b64url>"` using the configured relay
+    /// endpoint, when set, or the bound listener address.
+    #[must_use]
+    pub fn peer_spec(&self) -> String {
+        let addr = self
+            .state
+            .relay_advertise_addr
+            .unwrap_or(self.state.local_addr);
+        self.public_descriptor().format_peer_spec(&addr.to_string())
+    }
+
+    /// Returns a pinned peer spec when this relay has a concrete shareable endpoint.
+    #[must_use]
+    pub fn relay_peer_spec(&self) -> Option<String> {
+        let address = self
+            .state
+            .relay_advertise_addr
+            .unwrap_or(self.state.local_addr);
+        (self.state.relay_enabled && is_relay_advertise_addr(address)).then(|| self.peer_spec())
+    }
+
+    /// Returns the count of invalid/unauthenticated frames rejected and dropped at socket ingress.
+    #[must_use]
+    pub fn dropped_invalid_frames(&self) -> u64 {
+        self.state.dropped_invalid_frames.load(Ordering::SeqCst)
+    }
+
+    /// Returns the count of forwards rejected by relay mode or destination policy.
+    #[must_use]
+    pub fn dropped_disallowed_relays(&self) -> u64 {
+        self.state.dropped_disallowed_relays.load(Ordering::SeqCst)
+    }
+
+    /// Returns the count of sealed envelopes admitted to blind forwarding.
+    #[must_use]
+    pub fn relayed_envelopes(&self) -> u64 {
+        self.state.relayed_envelopes.load(Ordering::SeqCst)
+    }
+
+    /// Returns the count of terminal `DeliverLocal` onion envelopes processed locally.
+    #[must_use]
+    pub fn delivered_local_envelopes(&self) -> u64 {
+        self.state.delivered_local_envelopes.load(Ordering::SeqCst)
+    }
+
+    /// Returns the count of sealed `"wbg.v0.bootstrap-hello"` handshakes served.
+    #[must_use]
+    pub fn bootstrap_handshakes(&self) -> u64 {
+        self.state.bootstrap_handshakes.load(Ordering::SeqCst)
+    }
+
+    /// Returns the count of connections or frames dropped by ingress or forwarding limits.
+    #[must_use]
+    pub fn dropped_rate_limited(&self) -> u64 {
+        self.state.dropped_rate_limited.load(Ordering::SeqCst)
+    }
+
+    /// Returns the monotonic epoch incremented every time an outbound relay `TunnelBind`
+    /// receives a verified `TunnelKeepalive` acknowledgement (initial bind and reconnects).
+    #[must_use]
+    pub fn tunnel_bind_epoch(&self) -> u64 {
+        *self.state.tunnel_bind_tx.borrow()
+    }
+
+    /// Subscribes to monotonic `tunnel_bind_epoch` updates so callers can re-publish DHT
+    /// records and flush queued outboxes automatically after a relay reconnect.
+    #[must_use]
+    pub fn subscribe_tunnel_binds(&self) -> watch::Receiver<u64> {
+        self.state.tunnel_bind_tx.subscribe()
+    }
+
+    /// Signals when an outbound TCP tunnel stops carrying traffic and may be reconnecting.
+    #[must_use]
+    pub fn subscribe_tunnel_losses(&self) -> watch::Receiver<()> {
+        self.state.tunnel_loss_tx.subscribe()
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn mailbox_stats(&self, target_hop_pk: &[u8; 32]) -> (usize, usize) {
+        let store = self.state.tunnel_mailboxes.lock().await;
+        (store.hop_len(target_hop_pk), store.total_bytes())
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn interrupt_mailbox_transfer(
+        &self,
+        receiver: &HopKeyPair,
+        frame_count: usize,
+    ) -> Result<()> {
+        let mut stream = self.state.connect_tcp(&self.listen_addr_string()).await?;
+        let io_timeout = self.state.io_timeout;
+        let reply = perform_bootstrap_client_handshake_full(&mut stream, io_timeout).await?;
+        assert!(reply.mailbox_receipts);
+        let bind_nonce = perform_client_tunnel_bind(
+            &mut stream,
+            receiver,
+            &self.hop_public_key(),
+            reply.relay_bind_challenge,
+            true,
+            io_timeout,
+        )
+        .await?
+        .unwrap();
+        let mut received = 0;
+        while received < frame_count {
+            let start = read_client_envelope_frame(&mut stream, io_timeout).await?;
+            let PeelOutcome::TunnelMailboxWindow {
+                bind_nonce: marker_nonce,
+                frames,
+            } = peel_onion_layer(receiver.secret_bytes(), &start)?
+            else {
+                panic!("expected a mailbox window");
+            };
+            assert!(marker_nonce == bind_nonce && frames > 0);
+            for _ in 0..frames {
+                read_client_envelope_frame(&mut stream, io_timeout).await?;
+                received += 1;
+            }
+        }
+        assert_eq!(received, frame_count);
+        let end = read_client_envelope_frame(&mut stream, io_timeout).await?;
+        assert!(matches!(
+            peel_onion_layer(receiver.secret_bytes(), &end)?,
+            PeelOutcome::TunnelMailboxReceipt { .. }
+        ));
+        // The fixture disconnects before confirming receipt to the relay.
+        Ok(())
+    }
+
+    /// Installs an async `AppCall` RPC request handler.
+    pub async fn set_call_handler(&self, handler: CallHandler) {
+        let mut guard = self.state.call_handler.write().await;
+        *guard = Some(handler);
+    }
+
+    /// Installs a synchronous closure to handle incoming `AppCall` RPC requests.
+    pub async fn set_sync_call_handler<F>(&self, handler: F)
+    where
+        F: Fn(AppCall) -> AppReply + Send + Sync + 'static,
+    {
+        let arc_fn = Arc::new(handler);
+        let async_handler: CallHandler = Arc::new(move |req: AppCall| {
+            let f = Arc::clone(&arc_fn);
+            Box::pin(async move { f(req) })
+        });
+        self.set_call_handler(async_handler).await;
+    }
+
+    /// Sets or clears this node's default outbound `SafetyRoute`.
+    pub async fn set_default_safety_route(&self, safety: Option<SafetyRoute>) {
+        let mut guard = self.state.default_safety_route.write().await;
+        *guard = safety;
+    }
+
+    /// Allocates and registers an inbound `PrivateRoute` terminating at this node.
+    ///
+    /// When `inbound_relays` ends at a relay with a registered persistent outbound tunnel
+    /// from this node, the terminal hop uses `"tunnel://<hop_pk_hex>"` so inbound frames
+    /// traverse NAT/CGNAT over the outbound TCP tunnel without inbound port forwarding.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OverlayError::Csprng`] if random `route_id` generation fails.
+    pub async fn allocate_private_route(
+        &self,
+        inbound_relays: Vec<RouteHop>,
+    ) -> Result<PrivateRoute> {
+        let use_tunnel = if let Some(last_relay) = inbound_relays.last() {
+            self.state
+                .outbound_tunnels
+                .lock()
+                .await
+                .contains_key(&last_relay.hop_pk)
+        } else {
+            false
+        };
+        let terminal_hop = if use_tunnel {
+            RouteHop::new(
+                format_tunnel_addr(&self.hop_public_key()),
+                self.hop_public_key(),
+            )
+        } else {
+            self.local_route_hop()
+        };
+        let route = PrivateRoute::with_relays(inbound_relays, terminal_hop)?;
+        self.state
+            .local_route_ids
+            .write()
+            .await
+            .push(route.route_id);
+        Ok(route)
+    }
+
+    /// Returns `true` if `route_id` matches an inbound `PrivateRoute` allocated by this node.
+    pub async fn has_local_route_id(&self, route_id: &[u8; 16]) -> bool {
+        let ids = self.state.local_route_ids.read().await;
+        ids.iter()
+            .any(|existing| bool::from(existing.ct_eq(route_id)))
+    }
+
+    /// Subscribes to live inbound `AppMessage` broadcasts.
+    #[must_use]
+    pub fn subscribe_messages(&self) -> broadcast::Receiver<InboundAppMessage> {
+        self.state.message_broadcast.subscribe()
+    }
+
+    /// Awaits the next buffered inbound `AppMessage` without losing messages that arrived earlier.
+    pub async fn recv_message(&self) -> InboundAppMessage {
+        loop {
+            let notified = self.state.inbound_notify.notified();
+            {
+                let mut queue = self.state.inbound_queue.lock().await;
+                if let Some(msg) = queue.pop_front() {
+                    return msg;
+                }
+            }
+            notified.await;
+        }
+    }
+
+    /// Awaits the next buffered inbound `AppMessage` up to `max_wait`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OverlayError::RpcTimeout`] if `max_wait` elapses before a message arrives.
+    pub async fn recv_message_timeout(&self, max_wait: Duration) -> Result<InboundAppMessage> {
+        timeout(max_wait, self.recv_message())
+            .await
+            .map_err(|_| OverlayError::RpcTimeout)
+    }
+
+    /// Performs a sealed `"wbg.v0.bootstrap-hello"` key exchange over TCP with `"host:port"`
+    /// or `"host:port#<hop_pk_b64>"` so 100% of wire bytes are valid `WBG0` `SealedEnvelope`s.
+    ///
+    /// When the remote peer advertises `relay_capable == true`, this also binds a persistent
+    /// outbound NAT-traversing relay tunnel on the same authenticated TCP connection so inbound
+    /// `PrivateRoute` envelopes arrive without inbound port forwarding.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the address is invalid, TCP connection fails, outer `SealedEnvelope`
+    /// verification fails, or a pinned `#<hop_pk>` mismatches the peer's descriptor.
+    pub async fn connect_peer(&self, peer_spec: &str) -> Result<PeerEntry> {
+        self.connect_tcp_peer(peer_spec, TcpPeerDial::AnyPeer, |_| Ok(()))
+            .await
+    }
+
+    /// Opens a TCP relay tunnel and adds the peer after it confirms relay service and the bind.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the endpoint does not offer relay service, a supplied
+    /// key pin does not match, or the relay tunnel handshake fails.
+    pub async fn connect_relay(&self, peer_spec: &str) -> Result<PeerEntry> {
+        self.connect_tcp_peer(peer_spec, TcpPeerDial::Relay, |_| Ok(()))
+            .await
+    }
+
+    /// Connects a discovered relay using its advertised key and a short probe deadline.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the relay key is missing or different, the peer does not
+    /// offer relay service, or the sealed tunnel handshake fails or times out.
+    pub async fn connect_discovered_relay(&self, peer_spec: &str) -> Result<PeerEntry> {
+        self.connect_discovered_relay_checked(peer_spec, |_| Ok(()))
+            .await
+    }
+
+    /// Negotiates a pinned relay using the discovery deadline, then checks local
+    /// admission before installing its tunnel.
+    ///
+    /// # Errors
+    ///
+    /// Returns a handshake, timeout, or local admission error.
+    pub async fn connect_discovered_relay_checked<E: From<OverlayError>>(
+        &self,
+        peer_spec: &str,
+        check: impl FnOnce(&PeerEntry) -> std::result::Result<(), E>,
+    ) -> std::result::Result<PeerEntry, E> {
+        self.connect_tcp_peer(peer_spec, TcpPeerDial::DiscoveredRelay, check)
+            .await
+    }
+
+    /// Reconnects a relay pinned by the operator using the automatic probe deadline.
+    ///
+    /// # Errors
+    /// Returns a handshake, timeout, capacity, or local admission error.
+    pub async fn connect_saved_relay_checked<E: From<OverlayError>>(
+        &self,
+        peer_spec: &str,
+        check: impl FnOnce(&PeerEntry) -> std::result::Result<(), E>,
+    ) -> std::result::Result<PeerEntry, E> {
+        self.connect_tcp_peer(peer_spec, TcpPeerDial::SavedRelay, check)
+            .await
+    }
+
+    /// Opens an authenticated TCP connection and runs the caller's local
+    /// check before adding this peer or making its tunnel available to routes.
+    ///
+    /// # Errors
+    ///
+    /// Returns the handshake or local check error. A failed check closes the
+    /// negotiated connection without installing it locally.
+    pub async fn connect_peer_checked<E: From<OverlayError>>(
+        &self,
+        peer_spec: &str,
+        require_relay: bool,
+        check: impl FnOnce(&PeerEntry) -> std::result::Result<(), E>,
+    ) -> std::result::Result<PeerEntry, E> {
+        let mode = if require_relay {
+            TcpPeerDial::Relay
+        } else {
+            TcpPeerDial::AnyPeer
+        };
+        self.connect_tcp_peer(peer_spec, mode, check).await
+    }
+
+    /// Selects a peer and persists its local admission before installing it.
+    ///
+    /// With an explicit key pin, a relay may replace an older tunnel at the
+    /// same endpoint using that tunnel's slot.
+    ///
+    /// # Errors
+    ///
+    /// Returns a handshake, capacity, or local admission error. A failed
+    /// replacement keeps the previous tunnel.
+    pub async fn select_peer_checked<E: From<OverlayError>>(
+        &self,
+        peer_spec: &str,
+        require_relay: bool,
+        persist: impl FnOnce(&PeerEntry) -> std::result::Result<(), E>,
+    ) -> std::result::Result<PeerEntry, E> {
+        let _selection = self.state.relay_selection.lock().await;
+        self.connect_tcp_peer(peer_spec, TcpPeerDial::Selected { require_relay }, persist)
+            .await
+    }
+
+    async fn connect_tcp_peer<E: From<OverlayError>>(
+        &self,
+        peer_spec: &str,
+        mode: TcpPeerDial,
+        check: impl FnOnce(&PeerEntry) -> std::result::Result<(), E>,
+    ) -> std::result::Result<PeerEntry, E> {
+        let (addr, pinned_pk_opt) = parse_peer_spec(peer_spec)?;
+        let endpoint = canonical_relay_endpoint(&addr);
+        let selected = matches!(mode, TcpPeerDial::Selected { .. });
+        let replacement_endpoint =
+            (selected && pinned_pk_opt.is_some()).then_some(endpoint.as_str());
+        let automatic_probe =
+            matches!(mode, TcpPeerDial::SavedRelay | TcpPeerDial::DiscoveredRelay);
+        if automatic_probe {
+            let key = pinned_pk_opt.ok_or(OverlayError::InvalidPeerAddress)?;
+            let no_slot = self.state.outbound_relay_slots.available_permits() == 0
+                || (mode == TcpPeerDial::DiscoveredRelay
+                    && self.state.discovered_relay_slots.available_permits() == 0);
+            if no_slot && !self.state.outbound_tunnels.lock().await.contains_key(&key) {
+                return Err(OverlayError::OutboundRelayLimit.into());
+            }
+        }
+
+        let negotiate = async {
+            let mut stream = self.state.connect_tcp(&addr).await?;
+            let reply =
+                perform_bootstrap_client_handshake_full(&mut stream, self.state.io_timeout).await?;
+            let descriptor = reply.descriptor;
+            if let Some(expected_pk) = pinned_pk_opt
+                && !bool::from(descriptor.hop_x25519_pk.ct_eq(&expected_pk))
+            {
+                return Err(OverlayError::BootstrapVerificationFailed);
+            }
+
+            let entry = PeerEntry {
+                addr,
+                hop_x25519_pk: descriptor.hop_x25519_pk,
+                relay_capable: descriptor.relay_capable,
+            };
+            let remote_relay = entry.relay_capable
+                && !bool::from(entry.hop_x25519_pk.ct_eq(&self.hop_public_key()));
+            if !matches!(
+                mode,
+                TcpPeerDial::AnyPeer
+                    | TcpPeerDial::Selected {
+                        require_relay: false
+                    }
+            ) && !remote_relay
+            {
+                return Err(OverlayError::RelayDisabled);
+            }
+            if !remote_relay {
+                return Ok((entry, stream, reply.known_relays, None));
+            }
+
+            // Reserve before registering with the relay and hold the key gate until installation.
+            let bind_guard = self
+                .state
+                .relay_bind_gate(entry.hop_x25519_pk)
+                .lock_owned()
+                .await;
+            let slot = self
+                .state
+                .reserve_outbound_relay(&entry.hop_x25519_pk, mode, replacement_endpoint)
+                .await?;
+            if self.state.relay_enabled {
+                let _ = announce_and_query_relay_directory(
+                    &mut stream,
+                    &self.state,
+                    &entry.hop_x25519_pk,
+                    &entry.addr,
+                )
+                .await;
+            }
+            let mailbox_nonce = perform_client_tunnel_bind(
+                &mut stream,
+                &self.state.hop_keypair,
+                &entry.hop_x25519_pk,
+                reply.relay_bind_challenge,
+                reply.mailbox_receipts,
+                self.state.io_timeout,
+            )
+            .await?;
+            Ok((
+                entry,
+                stream,
+                reply.known_relays,
+                Some((bind_guard, mailbox_nonce, slot)),
+            ))
+        };
+        let (entry, stream, known_relays, bind_guard) = if automatic_probe {
+            timeout(RELAY_DISCOVERY_TIMEOUT, negotiate)
+                .await
+                .map_err(|_| OverlayError::Transport("relay discovery timed out"))??
+        } else {
+            negotiate.await?
+        };
+
+        if let Some((_bind_guard, mailbox_nonce, reservation)) = bind_guard {
+            let retired = {
+                let mut peers = self.state.peers.write().await;
+                let mut tunnels = self.state.outbound_tunnels.lock().await;
+                // Confirm the slot and persist the pin before removing any
+                // live state. No await separates persistence and installation.
+                let (mut slot, previous) = match reservation {
+                    OutboundRelayReservation::New(slot) => {
+                        check(&entry)?;
+                        (slot, None)
+                    }
+                    OutboundRelayReservation::Existing(key) => {
+                        let std::collections::hash_map::Entry::Occupied(old) = tunnels.entry(key)
+                        else {
+                            return Err(OverlayError::OutboundRelayLimit.into());
+                        };
+                        if key != entry.hop_x25519_pk && old.get().endpoint != endpoint {
+                            return Err(OverlayError::OutboundRelayLimit.into());
+                        }
+                        check(&entry)?;
+                        let previous = old.remove();
+                        previous.task.abort();
+                        (previous.slot, Some(previous.task))
+                    }
+                };
+                let mut retired = if selected {
+                    Self::retire_other_relay_tunnels(
+                        &mut peers,
+                        &mut tunnels,
+                        &endpoint,
+                        entry.hop_x25519_pk,
+                    )
+                } else {
+                    Vec::new()
+                };
+                retired.extend(previous);
+                if mode != TcpPeerDial::DiscoveredRelay {
+                    slot.discovery = None;
+                }
+                let (sender, pending) = mpsc::channel(MAX_RELAY_FORWARD_JOBS);
+                let (live_writer, writer) = watch::channel(Some(sender));
+                let task = spawn_outbound_relay_tunnel_task(
+                    Arc::clone(&self.state),
+                    entry.addr.clone(),
+                    entry.hop_x25519_pk,
+                    stream,
+                    mailbox_nonce,
+                    pending,
+                    live_writer,
+                );
+                let tunnel = OutboundRelayTunnel {
+                    slot,
+                    endpoint,
+                    numeric_addr: numeric_relay_socket(&entry.addr),
+                    writer,
+                    task,
+                };
+                tunnels.insert(entry.hop_x25519_pk, tunnel);
+                Self::upsert_peer(&mut peers, &entry);
+                retired
+            };
+            for task in retired {
+                let _ = task.await;
+            }
+            ingest_gossiped_relays(&self.state, &entry.addr, &known_relays).await;
+            self.state.record_tunnel_bind_ack();
+            return Ok(entry);
+        }
+
+        check(&entry)?;
+        Self::upsert_peer(&mut *self.state.peers.write().await, &entry);
+        Ok(entry)
+    }
+
+    /// Keeps reconnecting a live relay after its endpoint and key have been saved.
+    pub async fn keep_relay_for_reconnect(&self, address: &str, key: [u8; 32]) {
+        let endpoint = canonical_relay_endpoint(address);
+        if let Some(tunnel) = self.state.outbound_tunnels.lock().await.get_mut(&key)
+            && tunnel.endpoint == endpoint
+        {
+            tunnel.slot.discovery = None;
+        }
+    }
+
+    /// Closes other relay tunnels at an explicitly selected endpoint.
+    ///
+    /// The replacement must already be installed. Call this after persisting
+    /// the operator's pin, while serializing local relay selections.
+    pub async fn retire_replaced_relay_tunnels(&self, address: &str, selected_key: [u8; 32]) {
+        let endpoint = canonical_relay_endpoint(address);
+        let retired = {
+            let mut peers = self.state.peers.write().await;
+            let mut tunnels = self.state.outbound_tunnels.lock().await;
+            let Some(selected) = tunnels
+                .get_mut(&selected_key)
+                .filter(|tunnel| tunnel.endpoint == endpoint)
+            else {
+                return;
+            };
+            selected.slot.discovery = None;
+            Self::retire_other_relay_tunnels(&mut peers, &mut tunnels, &endpoint, selected_key)
+        };
+        for task in retired {
+            let _ = task.await;
+        }
+    }
+
+    fn retire_other_relay_tunnels(
+        peers: &mut Vec<PeerEntry>,
+        tunnels: &mut HashMap<[u8; 32], OutboundRelayTunnel>,
+        endpoint: &str,
+        selected_key: [u8; 32],
+    ) -> Vec<JoinHandle<()>> {
+        peers.retain(|peer| {
+            !peer.relay_capable
+                || peer.hop_x25519_pk == selected_key
+                || canonical_relay_endpoint(&peer.addr) != endpoint
+        });
+        tunnels
+            .extract_if(|key, tunnel| *key != selected_key && tunnel.endpoint == endpoint)
+            .map(|(_, tunnel)| {
+                tunnel.task.abort();
+                tunnel.task
+            })
+            .collect()
+    }
+
+    /// Performs a sealed `"wbg.v0.bootstrap-hello"` key exchange over `quinn` QUIC.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if QUIC is disabled, connection fails, or verification fails.
+    pub async fn connect_peer_quic(&self, peer_spec: &str) -> Result<PeerEntry> {
+        let endpoint = self
+            .state
+            .quic_endpoint
+            .as_ref()
+            .ok_or(OverlayError::Transport("quic endpoint not enabled"))?;
+        let (addr_str, pinned_pk_opt) = parse_peer_spec(peer_spec)?;
+        let remote_addr: SocketAddr = addr_str
+            .parse()
+            .map_err(|_| OverlayError::InvalidPeerAddress)?;
+        self.state.check_outbound_target(Some(remote_addr))?;
+
+        let connecting = endpoint
+            .connect(remote_addr, QUIC_CARRIER_SNI)
+            .map_err(|_| OverlayError::Transport("quic connect init failed"))?;
+        let conn = timeout(self.state.io_timeout, connecting)
+            .await
+            .map_err(|_| OverlayError::Transport("quic handshake timeout"))?
+            .map_err(|_| OverlayError::Transport("quic handshake failed"))?;
+
+        let (mut send, mut recv) = timeout(self.state.io_timeout, conn.open_bi())
+            .await
+            .map_err(|_| OverlayError::Transport("quic open_bi timeout"))?
+            .map_err(|_| OverlayError::Transport("quic open_bi failed"))?;
+
+        let reply_eph = HopKeyPair::generate()?;
+        let mut challenge = [0u8; 16];
+        fill_random(&mut challenge)?;
+        let hello_env = SealedEnvelope::seal_bootstrap_hello(&BootstrapHello {
+            reply_ephemeral_pk: reply_eph.public_key(),
+            challenge,
+        })?;
+        write_envelope_frame(&mut send, &hello_env, self.state.io_timeout).await?;
+        let _ = send.finish();
+
+        let reply_env = read_client_envelope_frame(&mut recv, self.state.io_timeout).await?;
+        let reply = reply_env.open_bootstrap_reply_full(reply_eph.secret_bytes(), &challenge)?;
+        let descriptor = reply.descriptor;
+
+        if let Some(expected_pk) = pinned_pk_opt
+            && !bool::from(descriptor.hop_x25519_pk.ct_eq(&expected_pk))
+        {
+            return Err(OverlayError::BootstrapVerificationFailed);
+        }
+
+        ingest_gossiped_relays(&self.state, &addr_str, &reply.known_relays).await;
+
+        let entry = PeerEntry {
+            addr: addr_str,
+            hop_x25519_pk: descriptor.hop_x25519_pk,
+            relay_capable: descriptor.relay_capable,
+        };
+        Self::upsert_peer(&mut *self.state.peers.write().await, &entry);
+        Ok(entry)
+    }
+
+    fn upsert_peer(peers: &mut Vec<PeerEntry>, entry: &PeerEntry) {
+        if let Some(existing) = peers.iter_mut().find(|p| {
+            p.addr == entry.addr || bool::from(p.hop_x25519_pk.ct_eq(&entry.hop_x25519_pk))
+        }) {
+            *existing = entry.clone();
+        } else {
+            peers.push(entry.clone());
+        }
+    }
+
+    /// Returns a snapshot of connected/bootstrapped peers.
+    pub async fn peers(&self) -> Vec<PeerEntry> {
+        self.state.peers.read().await.clone()
+    }
+
+    /// Returns the number of known peers.
+    pub async fn peer_count(&self) -> usize {
+        self.state.peers.read().await.len()
+    }
+
+    /// Returns peers whose tracked TCP relay tunnel is active, plus peers without a
+    /// persistent tunnel (for example a directly bootstrapped non-relay peer).
+    pub async fn available_peers(&self) -> Vec<PeerEntry> {
+        let peers = self.state.peers.read().await;
+        let tunnels = self.state.outbound_tunnels.lock().await;
+        peers
+            .iter()
+            .filter(|peer| {
+                tunnels
+                    .get(&peer.hop_x25519_pk)
+                    .is_none_or(|tunnel| tunnel.live_writer().is_some())
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Returns currently available relay-capable peers as [`RouteHop`]s.
+    pub async fn relay_peers(&self) -> Vec<RouteHop> {
+        self.available_peers()
+            .await
+            .iter()
+            .filter(|p| p.relay_capable)
+            .map(PeerEntry::to_route_hop)
+            .collect()
+    }
+
+    /// Returns up to [`MAX_GOSSIPED_RELAYS`] validated `"host:port#<hop_pk_b64url>"` relay specs
+    /// known to this node (from connected `relay_capable` peers and bootstrap/directory gossip,
+    /// excluding loopback unless this node's listener is loopback).
+    pub async fn known_relay_specs(&self) -> Vec<String> {
+        collect_known_relay_specs(&self.state, MAX_GOSSIPED_RELAYS).await
+    }
+
+    /// Queries up to [`MAX_GOSSIPED_RELAYS`] connected relays concurrently and
+    /// returns the updated `"host:port#<hop_pk_b64url>"` list.
+    pub async fn discover_mesh_relays(&self) -> Vec<String> {
+        let local_pk = self.hop_public_key();
+        let mut probes = JoinSet::new();
+        for target in self
+            .relay_peers()
+            .await
+            .into_iter()
+            .filter(|target| target.hop_pk != local_pk)
+            .take(MAX_GOSSIPED_RELAYS)
+        {
+            let state = Arc::clone(&self.state);
+            probes.spawn(async move {
+                let _ = timeout(
+                    RELAY_DISCOVERY_TIMEOUT,
+                    query_remote_relay_directory(&state, &target),
+                )
+                .await;
+            });
+        }
+        while probes.join_next().await.is_some() {}
+        self.known_relay_specs().await
+    }
+
+    /// Sends a pre-built `SealedEnvelope` over framed TCP (`[len_u32_be | wire_bytes]`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OverlayError::Transport`] if connecting or writing the frame fails.
+    pub async fn send_raw_envelope(&self, addr: &str, envelope: &SealedEnvelope) -> Result<()> {
+        send_tcp_envelope(addr, envelope, &self.state).await
+    }
+
+    /// Sends a pre-built `SealedEnvelope` over a `quinn` QUIC bidirectional stream.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OverlayError::Transport`] if QUIC is disabled or writing fails.
+    pub async fn send_raw_envelope_quic(
+        &self,
+        remote_addr: SocketAddr,
+        envelope: &SealedEnvelope,
+    ) -> Result<()> {
+        self.state.check_outbound_target(Some(remote_addr))?;
+        let endpoint = self
+            .state
+            .quic_endpoint
+            .as_ref()
+            .ok_or(OverlayError::Transport("quic endpoint not enabled"))?;
+        let connecting = endpoint
+            .connect(remote_addr, QUIC_CARRIER_SNI)
+            .map_err(|_| OverlayError::Transport("quic connect init failed"))?;
+        let conn = timeout(self.state.io_timeout, connecting)
+            .await
+            .map_err(|_| OverlayError::Transport("quic handshake timeout"))?
+            .map_err(|_| OverlayError::Transport("quic handshake failed"))?;
+        let (mut send, _recv) = timeout(self.state.io_timeout, conn.open_bi())
+            .await
+            .map_err(|_| OverlayError::Transport("quic open_bi timeout"))?
+            .map_err(|_| OverlayError::Transport("quic open_bi failed"))?;
+        write_envelope_frame(&mut send, envelope, self.state.io_timeout).await?;
+        let _ = send.finish();
+        // Wait briefly for peer stream finish/close so `conn` isn't dropped mid-flight.
+        let _ = timeout(Duration::from_millis(250), send.stopped()).await;
+        Ok(())
+    }
+
+    /// Pushes an `AppMessage` along an explicit multi-hop `RouteHop` slice.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if sealing or socket delivery fails.
+    pub async fn send_message_hops(&self, hops: &[RouteHop], message: AppMessage) -> Result<()> {
+        self.send_message_hops_with_return(hops, None, message)
+            .await
+    }
+
+    /// Pushes an `AppMessage` along `hops` attaching an optional `ReplyRoute`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if sealing or socket delivery fails.
+    pub async fn send_message_hops_with_return(
+        &self,
+        hops: &[RouteHop],
+        return_route: Option<ReplyRoute>,
+        message: AppMessage,
+    ) -> Result<()> {
+        let packet = OverlayPacket::Message {
+            return_route,
+            message,
+        };
+        send_packet_along_hops(hops, None, &packet, &self.state).await
+    }
+
+    /// Pushes an `AppMessage` over `safety` (or node default `SafetyRoute`) + `dest` `PrivateRoute`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if route composition, sealing, or socket delivery fails.
+    pub async fn send_message_route(
+        &self,
+        safety: Option<&SafetyRoute>,
+        dest: &PrivateRoute,
+        message: AppMessage,
+    ) -> Result<()> {
+        let default_safety = self.state.default_safety_route.read().await.clone();
+        let active_safety = safety.or(default_safety.as_ref());
+        let hops = compose_route_hops(active_safety, dest)?;
+        let packet = OverlayPacket::Message {
+            return_route: None,
+            message,
+        };
+        send_packet_along_hops(&hops, Some(dest.route_id), &packet, &self.state).await
+    }
+
+    /// Executes a direct 1-hop `AppCall` RPC over a single TCP stream using an ephemeral
+    /// sealed return key (`ReplyRoute::StreamEphemeral`), requiring zero inbound dialback.
+    ///
+    /// A 64 KiB (`65_536` B + 16 B tag) encrypted chunk in `BlockPutChunk` or `BlockGetChunk`
+    /// transfers inside a single `131_072`-byte `SealedEnvelope` bucket.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if TCP delivery, `SealedEnvelope` verification, or RPC correlation fails.
+    pub async fn call_direct(&self, peer: &RouteHop, request: AppCall) -> Result<AppReply> {
+        let call_id = OverlayPacket::random_call_id()?;
+        let reply_eph = HopKeyPair::generate()?;
+        let packet = OverlayPacket::Call {
+            call_id,
+            reply_to: Some(ReplyRoute::StreamEphemeral {
+                reply_pk: reply_eph.public_key(),
+            }),
+            request,
+        };
+        let payload_bytes = packet.to_bytes()?;
+        let outbound_env =
+            build_onion_envelope_with_route_id(std::slice::from_ref(peer), None, &payload_bytes)?;
+
+        let mut stream = self.state.connect_tcp(&peer.addr).await?;
+
+        write_envelope_frame(&mut stream, &outbound_env, self.state.io_timeout).await?;
+
+        let reply_env = read_client_envelope_frame(&mut stream, self.state.rpc_timeout).await?;
+        let reply_bytes = reply_env.open_with_x25519(reply_eph.secret_bytes())?;
+        let decoded = OverlayPacket::from_bytes(&reply_bytes)?;
+        match decoded {
+            OverlayPacket::Reply {
+                call_id: rx_id,
+                response,
+            } if rx_id == call_id => Ok(response),
+            _ => Err(OverlayError::AuthenticationFailed),
+        }
+    }
+
+    /// Checks for a live address-and-key match at the safety relay. The result is
+    /// a routing hint. The relay rechecks its live writer when forwarding.
+    pub async fn relay_can_forward(&self, safety: &RouteHop, next_hop: &RouteHop) -> bool {
+        matches!(
+            timeout(
+                RELAY_FORWARD_CHECK_TIMEOUT,
+                self.call_direct(
+                    safety,
+                    AppCall::RelayForwardCheck {
+                        next_hop: next_hop.clone(),
+                    },
+                ),
+            )
+            .await,
+            Ok(Ok(AppReply::RelayForwardStatus { available: true }))
+        )
+    }
+
+    /// Executes a correlated `AppCall` RPC across a multi-hop `RouteHop` slice,
+    /// routing the `AppReply` back along `reply_route` (e.g. a multi-hop `PrivateRoute`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OverlayError::RpcTimeout`] or transport errors if delivery or response fails.
+    pub async fn call_hops(
+        &self,
+        hops: &[RouteHop],
+        reply_route: ReplyRoute,
+        request: AppCall,
+    ) -> Result<AppReply> {
+        let call_id = OverlayPacket::random_call_id()?;
+        let (tx, rx) = oneshot::channel();
+        self.state.pending_calls.lock().await.insert(call_id, tx);
+
+        let packet = OverlayPacket::Call {
+            call_id,
+            reply_to: Some(reply_route),
+            request,
+        };
+
+        if let Err(err) = send_packet_along_hops(hops, None, &packet, &self.state).await {
+            self.state.pending_calls.lock().await.remove(&call_id);
+            return Err(err);
+        }
+
+        if let Ok(Ok(reply)) = timeout(self.state.rpc_timeout, rx).await {
+            Ok(reply)
+        } else {
+            self.state.pending_calls.lock().await.remove(&call_id);
+            Err(OverlayError::RpcTimeout)
+        }
+    }
+
+    /// Executes a correlated `AppCall` RPC over `safety` + `dest` `PrivateRoute`,
+    /// routing the sealed `AppReply` back via `reply_route`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OverlayError::RpcTimeout`] or transport errors if delivery or response fails.
+    pub async fn call_route(
+        &self,
+        safety: Option<&SafetyRoute>,
+        dest: &PrivateRoute,
+        reply_route: ReplyRoute,
+        request: AppCall,
+    ) -> Result<AppReply> {
+        let default_safety = self.state.default_safety_route.read().await.clone();
+        let active_safety = safety.or(default_safety.as_ref());
+        let hops = compose_route_hops(active_safety, dest)?;
+
+        let call_id = OverlayPacket::random_call_id()?;
+        let (tx, rx) = oneshot::channel();
+        self.state.pending_calls.lock().await.insert(call_id, tx);
+
+        let packet = OverlayPacket::Call {
+            call_id,
+            reply_to: Some(reply_route),
+            request,
+        };
+
+        if let Err(err) =
+            send_packet_along_hops(&hops, Some(dest.route_id), &packet, &self.state).await
+        {
+            self.state.pending_calls.lock().await.remove(&call_id);
+            return Err(err);
+        }
+
+        if let Ok(Ok(reply)) = timeout(self.state.rpc_timeout, rx).await {
+            Ok(reply)
+        } else {
+            self.state.pending_calls.lock().await.remove(&call_id);
+            Err(OverlayError::RpcTimeout)
+        }
+    }
+
+    /// Gracefully stops background listener loops and outbound relay tunnels on this node.
+    pub fn shutdown(&self) {
+        let _ = self.state.shutdown_tx.send(true);
+        if let Some(ep) = &self.state.quic_endpoint {
+            ep.close(0u32.into(), b"shutdown");
+        }
+    }
+}
+
+fn spawn_tcp_accept_loop(
+    state: Arc<NodeState>,
+    listener: TcpListener,
+    mut shutdown_rx: watch::Receiver<bool>,
+) {
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                biased;
+                changed = shutdown_rx.changed() => {
+                    if changed.is_err() || *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+                accepted = listener.accept() => {
+                    match accepted {
+                        Ok((stream, peer_addr)) => {
+                            let peer_ip = peer_addr.ip().to_canonical();
+                            let Some(ip_guard) = state.ip_limiter.try_acquire(peer_ip) else {
+                                state.dropped_rate_limited.fetch_add(1, Ordering::SeqCst);
+                                drop(stream);
+                                continue;
+                            };
+                            let conn_state = Arc::clone(&state);
+                            let mut conn_shutdown = shutdown_rx.clone();
+                            tokio::spawn(async move {
+                                let _ip_guard = ip_guard;
+                                let (mut reader, writer) = stream.into_split();
+                                let writer_mutex = Arc::new(Mutex::new(writer));
+                                tokio::select! {
+                                    biased;
+                                    _ = conn_shutdown.changed() => {}
+                                    _ = process_inbound_stream(
+                                        &conn_state,
+                                        &mut reader,
+                                        &writer_mutex,
+                                        Some(peer_ip),
+                                        None,
+                                    ) => {}
+                                }
+                            });
+                        }
+                        Err(_) => break,
+                    }
+                }
+            }
+        }
+    });
+}
+
+fn spawn_quic_accept_loop(
+    state: Arc<NodeState>,
+    endpoint: Endpoint,
+    mut shutdown_rx: watch::Receiver<bool>,
+) {
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                biased;
+                changed = shutdown_rx.changed() => {
+                    if changed.is_err() || *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+                incoming_opt = endpoint.accept() => {
+                    let Some(incoming) = incoming_opt else {
+                        break;
+                    };
+                    let peer_ip = incoming.remote_address().ip().to_canonical();
+                    let Some(ip_guard) = state.ip_limiter.try_acquire(peer_ip) else {
+                        state.dropped_rate_limited.fetch_add(1, Ordering::SeqCst);
+                        incoming.refuse();
+                        continue;
+                    };
+                    let conn_state = Arc::clone(&state);
+                    tokio::spawn(async move {
+                        let _ip_guard = ip_guard;
+                        let Ok(Ok(conn)) = timeout(conn_state.io_timeout, incoming).await else {
+                            return;
+                        };
+                        while let Ok((send, mut recv)) = conn.accept_bi().await {
+                            let stream_state = Arc::clone(&conn_state);
+                            let conn_handle = conn.clone();
+                            tokio::spawn(async move {
+                                let writer_mutex = Arc::new(Mutex::new(send));
+                                if process_inbound_stream(
+                                    &stream_state,
+                                    &mut recv,
+                                    &writer_mutex,
+                                    Some(peer_ip),
+                                    None,
+                                )
+                                .await
+                                .is_err()
+                                {
+                                    conn_handle.close(1u32.into(), b"invalid_envelope");
+                                } else {
+                                    let mut guard = writer_mutex.lock().await;
+                                    let _ = guard.finish();
+                                }
+                            });
+                        }
+                    });
+                }
+            }
+        }
+    });
+}
+
+enum VerifiedFrame {
+    CleanEof,
+    Bootstrap(BootstrapHello),
+    Onion(PeelOutcome),
+}
+
+struct PendingRelayBind {
+    challenge: [u8; 16],
+    expires_at: Instant,
+}
+
+impl PendingRelayBind {
+    fn issue() -> Result<Self> {
+        let mut challenge = [0u8; 16];
+        fill_random(&mut challenge)?;
+        Ok(Self {
+            challenge,
+            expires_at: Instant::now() + RELAY_BIND_CHALLENGE_TTL,
+        })
+    }
+
+    fn consume(pending: &mut Option<Self>, provided: &[u8; 16], now: Instant) -> bool {
+        pending.take().is_some_and(|grant| {
+            now < grant.expires_at && bool::from(grant.challenge.ct_eq(provided))
+        })
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn relay_bind_challenge_is_stream_scoped_single_use_and_expires() {
+    let issued_at = Instant::now();
+    let expires_at = issued_at + RELAY_BIND_CHALLENGE_TTL;
+    let challenge = [1; 16];
+    let grant = || {
+        Some(PendingRelayBind {
+            challenge,
+            expires_at,
+        })
+    };
+    let mut issued = grant();
+    assert!(PendingRelayBind::consume(
+        &mut issued,
+        &challenge,
+        issued_at
+    ));
+    assert!(!PendingRelayBind::consume(
+        &mut issued,
+        &challenge,
+        issued_at
+    ));
+
+    let mut another_stream = Some(PendingRelayBind {
+        challenge: [2; 16],
+        expires_at,
+    });
+    assert!(!PendingRelayBind::consume(
+        &mut another_stream,
+        &challenge,
+        issued_at
+    ));
+    assert!(!PendingRelayBind::consume(
+        &mut grant(),
+        &challenge,
+        expires_at
+    ));
+}
+
+/// Hard Ingress Security Gate shared across TCP and QUIC streams.
+///
+/// Immediately increments `dropped_invalid_frames` and aborts the connection if:
+/// 1. A partial frame is truncated (`1..3` length bytes or partial body),
+/// 2. Incoming frame length is NOT an exact member of [`ENVELOPE_BUCKETS`],
+/// 3. The first 4 bytes are NOT `b"WBG0"` or `bucket_code` mismatches frame length,
+/// 4. Outer AEAD authentication fails for both `node_hop_sk` and `"wbg.v0.bootstrap-hello"`.
+async fn read_hard_gated_frame<R: AsyncRead + Unpin>(
+    state: &NodeState,
+    reader: &mut R,
+    idle_timeout: Option<Duration>,
+) -> Result<VerifiedFrame> {
+    let mut len_buf = [0u8; 4];
+
+    // An idle accepted stream closes at a frame boundary, like a clean EOF.
+    let first_byte = reader.read(&mut len_buf[0..1]);
+    let first_read = if let Some(deadline) = idle_timeout {
+        let Ok(result) = timeout(deadline, first_byte).await else {
+            return Ok(VerifiedFrame::CleanEof);
+        };
+        result
+    } else {
+        first_byte.await
+    };
+    match first_read {
+        Ok(0) | Err(_) => return Ok(VerifiedFrame::CleanEof),
+        Ok(_) => {}
+    }
+
+    let Ok(Ok(_)) = timeout(state.io_timeout, reader.read_exact(&mut len_buf[1..4])).await else {
+        state.dropped_invalid_frames.fetch_add(1, Ordering::SeqCst);
+        return Err(OverlayError::InvalidBucketLength(1));
+    };
+
+    let frame_len = u32::from_be_bytes(len_buf) as usize;
+    let Some(expected_bucket_code) = ENVELOPE_BUCKETS.iter().position(|&b| b == frame_len) else {
+        state.dropped_invalid_frames.fetch_add(1, Ordering::SeqCst);
+        return Err(OverlayError::InvalidBucketLength(frame_len));
+    };
+
+    let mut prefix = [0u8; 5];
+    let Ok(Ok(_)) = timeout(state.io_timeout, reader.read_exact(&mut prefix)).await else {
+        state.dropped_invalid_frames.fetch_add(1, Ordering::SeqCst);
+        return Err(OverlayError::InvalidMagic);
+    };
+
+    if prefix[0..4] != SUITE_TAG || usize::from(prefix[4]) != expected_bucket_code {
+        state.dropped_invalid_frames.fetch_add(1, Ordering::SeqCst);
+        return Err(OverlayError::InvalidMagic);
+    }
+
+    let mut wire_bytes = vec![0u8; frame_len];
+    wire_bytes[0..5].copy_from_slice(&prefix);
+    let Ok(Ok(_)) = timeout(state.io_timeout, reader.read_exact(&mut wire_bytes[5..])).await else {
+        state.dropped_invalid_frames.fetch_add(1, Ordering::SeqCst);
+        return Err(OverlayError::InvalidBucketLength(frame_len));
+    };
+
+    let Ok(envelope) = SealedEnvelope::from_wire_bytes(wire_bytes) else {
+        state.dropped_invalid_frames.fetch_add(1, Ordering::SeqCst);
+        return Err(OverlayError::InvalidMagic);
+    };
+
+    if let Ok(outcome) = peel_onion_layer(state.hop_keypair.secret_bytes(), &envelope) {
+        return Ok(VerifiedFrame::Onion(outcome));
+    }
+
+    if envelope.bucket_code() == 0
+        && let Ok(hello) = envelope.open_bootstrap_hello()
+    {
+        return Ok(VerifiedFrame::Bootstrap(hello));
+    }
+
+    state.dropped_invalid_frames.fetch_add(1, Ordering::SeqCst);
+    Err(OverlayError::AuthenticationFailed)
+}
+
+struct AbortOnDrop(JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+struct BoundInboundTunnel {
+    hop_pk: [u8; 32],
+    id: u64,
+    bind_nonce: [u8; 16],
+    receipts: mpsc::Sender<[u8; 16]>,
+    writer: AbortOnDrop,
+}
+
+async fn cleanup_bound_tunnel(state: &NodeState, bound: Option<BoundInboundTunnel>) {
+    if let Some(bound) = bound {
+        drop(bound.writer);
+        let mut senders = state.tunnel_senders.lock().await;
+        if senders
+            .get(&bound.hop_pk)
+            .is_some_and(|writer| writer.id == bound.id)
+        {
+            senders.remove(&bound.hop_pk);
+        }
+    }
+}
+
+async fn handle_inbound_tunnel_bind<W>(
+    state: &Arc<NodeState>,
+    writer_mutex: &Arc<Mutex<W>>,
+    bound_tunnel: &mut Option<BoundInboundTunnel>,
+    client_hop_pk: [u8; 32],
+    challenge: [u8; 16],
+    mailbox_receipts: bool,
+) -> Result<()>
+where
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    if !state.relay_enabled {
+        state
+            .dropped_disallowed_relays
+            .fetch_add(1, Ordering::SeqCst);
+        return Err(OverlayError::RelayDisabled);
+    }
+
+    let ack_env = seal_tunnel_keepalive(&client_hop_pk, &challenge)?;
+    write_envelope_frame_shared(writer_mutex, &ack_env, state.io_timeout).await?;
+    let (tx, mut rx) = mpsc::channel::<SealedEnvelope>(TUNNEL_CHANNEL_CAPACITY);
+    let (receipt_tx, mut receipt_rx) = mpsc::channel(1);
+    let conn_id = state.next_tunnel_conn_id.fetch_add(1, Ordering::SeqCst);
+    let writer_clone = Arc::clone(writer_mutex);
+    let state_clone = Arc::clone(state);
+    let io_timeout = state.io_timeout;
+    let mut senders = state.tunnel_senders.lock().await;
+    let writer_task = tokio::spawn(async move {
+        let receipts = mailbox_receipts.then_some((&mut receipt_rx, challenge));
+        let mut undelivered = Vec::new();
+        if flush_tunnel_mailbox(
+            &state_clone,
+            &writer_clone,
+            client_hop_pk,
+            conn_id,
+            receipts,
+        )
+        .await
+        .is_ok()
+        {
+            while let Some(env) = rx.recv().await {
+                if write_envelope_frame_shared(&writer_clone, &env, io_timeout)
+                    .await
+                    .is_err()
+                {
+                    undelivered.push(env);
+                    break;
+                }
+            }
+        }
+        rx.close();
+        while let Some(env) = rx.recv().await {
+            undelivered.push(env);
+        }
+        if !undelivered.is_empty() {
+            state_clone
+                .tunnel_mailboxes
+                .lock()
+                .await
+                .enqueue_batch(client_hop_pk, undelivered);
+        }
+        let _ = writer_clone.lock().await.shutdown().await;
+    });
+
+    if let Some(previous) = senders.insert(
+        client_hop_pk,
+        ActiveTunnelWriter {
+            id: conn_id,
+            sender: tx,
+            abort: writer_task.abort_handle(),
+        },
+    ) {
+        previous.abort.abort();
+    }
+    *bound_tunnel = Some(BoundInboundTunnel {
+        hop_pk: client_hop_pk,
+        id: conn_id,
+        bind_nonce: challenge,
+        receipts: receipt_tx,
+        writer: AbortOnDrop(writer_task),
+    });
+    Ok(())
+}
+
+async fn flush_tunnel_mailbox<W: AsyncWrite + Unpin>(
+    state: &NodeState,
+    writer: &Arc<Mutex<W>>,
+    target: [u8; 32],
+    conn_id: u64,
+    receipts: Option<(&mut mpsc::Receiver<[u8; 16]>, [u8; 16])>,
+) -> Result<()> {
+    let Some(end) = state.tunnel_mailboxes.lock().await.batch_end(&target) else {
+        return Ok(());
+    };
+    let mut after = 0;
+    loop {
+        let _window_slots = timeout(
+            state.io_timeout,
+            Arc::clone(&state.forward_slots).acquire_many_owned(u32::from(MAILBOX_WINDOW_FRAMES)),
+        )
+        .await
+        .map_err(|_| OverlayError::Transport("mailbox forwarding budget busy"))?
+        .map_err(|_| OverlayError::Transport("mailbox forwarding stopped"))?;
+        let window = state.tunnel_mailboxes.lock().await.batch_window(
+            &target,
+            after,
+            end,
+            usize::from(MAILBOX_WINDOW_FRAMES),
+        );
+        if window.is_empty() {
+            break;
+        }
+        let mut stream = writer.lock().await;
+        if let Some((_, bind_nonce)) = &receipts {
+            let frames = u8::try_from(window.len())
+                .map_err(|_| OverlayError::Transport("invalid mailbox window size"))?;
+            let marker = seal_tunnel_mailbox_window(&target, *bind_nonce, frames)?;
+            write_envelope_frame(&mut *stream, &marker, state.io_timeout).await?;
+        }
+        for (seq, envelope) in window {
+            write_envelope_frame(&mut *stream, &envelope, state.io_timeout).await?;
+            after = seq;
+        }
+    }
+    if let Some((receipts, bind_nonce)) = receipts {
+        let mut nonce = [0; 16];
+        fill_random(&mut nonce)?;
+        let marker = seal_tunnel_mailbox_receipt(&target, nonce, bind_nonce)?;
+        write_envelope_frame_shared(writer, &marker, state.io_timeout).await?;
+        let acknowledged = timeout(state.io_timeout, async {
+            while let Some(received) = receipts.recv().await {
+                if bool::from(received.ct_eq(&nonce)) {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(false);
+        if !acknowledged {
+            return Err(OverlayError::Transport("tunnel mailbox receipt missing"));
+        }
+    }
+    let senders = state.tunnel_senders.lock().await;
+    if senders
+        .get(&target)
+        .is_some_and(|writer| writer.id == conn_id)
+    {
+        state
+            .tunnel_mailboxes
+            .lock()
+            .await
+            .acknowledge_through(&target, after);
+    }
+    Ok(())
+}
+async fn send_bootstrap_reply<W: AsyncWrite + Unpin>(
+    state: &NodeState,
+    writer_mutex: &Arc<Mutex<W>>,
+    hello: BootstrapHello,
+    relay_bind_challenge: Option<[u8; 16]>,
+) -> Result<()> {
+    state.bootstrap_handshakes.fetch_add(1, Ordering::SeqCst);
+    let known_relays = if state.relay_enabled {
+        collect_known_relay_specs(state, MAX_GOSSIPED_RELAYS).await
+    } else {
+        Vec::new()
+    };
+    let mut reply = BootstrapReply {
+        descriptor: NodePublicDescriptor {
+            hop_x25519_pk: state.hop_keypair.public_key(),
+            relay_capable: state.relay_enabled,
+        },
+        challenge: hello.challenge,
+        hop_proof: [0; 32],
+        relay_bind_challenge,
+        mailbox_receipts: relay_bind_challenge.is_some(),
+        known_relays,
+    };
+    reply.prove_hop_key(&state.hop_keypair, &hello.reply_ephemeral_pk)?;
+    let sealed_reply = SealedEnvelope::seal_bootstrap_reply(&hello.reply_ephemeral_pk, &reply)?;
+    write_envelope_frame_shared(writer_mutex, &sealed_reply, state.io_timeout).await
+}
+
+async fn process_inbound_stream<R, W>(
+    state: &Arc<NodeState>,
+    reader: &mut R,
+    writer_mutex: &Arc<Mutex<W>>,
+    peer_ip: Option<IpAddr>,
+    outbound_mailbox: Option<(&[u8; 32], &[u8; 16])>,
+) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let mut bound_tunnel = None;
+    let mut pending_bind = None;
+    let mut rate_window = RateWindow::new(state.max_frames_per_sec_per_conn);
+
+    let result = async {
+        loop {
+            let idle_timeout = peer_ip.map(|_| {
+                if bound_tunnel.is_some() {
+                    INBOUND_TUNNEL_IDLE_TIMEOUT
+                } else {
+                    state.io_timeout
+                }
+            });
+            let frame = read_hard_gated_frame(state, reader, idle_timeout).await?;
+            if matches!(frame, VerifiedFrame::CleanEof) {
+                return Ok(());
+            }
+            if peer_ip.is_some() && !rate_window.try_take() {
+                state.dropped_rate_limited.fetch_add(1, Ordering::SeqCst);
+                return Err(OverlayError::Transport(
+                    "inbound connection frame rate limit exceeded",
+                ));
+            }
+
+            match frame {
+                VerifiedFrame::CleanEof => return Ok(()),
+                VerifiedFrame::Bootstrap(hello) => {
+                    pending_bind =
+                        if state.relay_enabled && peer_ip.is_some() && bound_tunnel.is_none() {
+                            Some(PendingRelayBind::issue()?)
+                        } else {
+                            None
+                        };
+                    let challenge = pending_bind.as_ref().map(|grant| grant.challenge);
+                    send_bootstrap_reply(state, writer_mutex, hello, challenge).await?;
+                }
+                VerifiedFrame::Onion(PeelOutcome::TunnelBind {
+                    client_hop_pk,
+                    challenge,
+                    relay_challenge,
+                    mailbox_receipts,
+                }) => {
+                    if state.relay_enabled
+                        && !PendingRelayBind::consume(
+                            &mut pending_bind,
+                            &relay_challenge,
+                            Instant::now(),
+                        )
+                    {
+                        state.dropped_invalid_frames.fetch_add(1, Ordering::SeqCst);
+                        return Err(OverlayError::AuthenticationFailed);
+                    }
+                    handle_inbound_tunnel_bind(
+                        state,
+                        writer_mutex,
+                        &mut bound_tunnel,
+                        client_hop_pk,
+                        challenge,
+                        mailbox_receipts,
+                    )
+                    .await?;
+                }
+                VerifiedFrame::Onion(PeelOutcome::TunnelMailboxWindow { bind_nonce, frames }) => {
+                    if let Some((_, expected)) = outbound_mailbox
+                        && bool::from(expected.ct_eq(&bind_nonce))
+                    {
+                        receive_mailbox_window(state, reader, writer_mutex, frames).await?;
+                    }
+                }
+                VerifiedFrame::Onion(PeelOutcome::TunnelMailboxReceipt { nonce, bind_nonce }) => {
+                    if let Some((relay_pk, expected)) = outbound_mailbox
+                        && bool::from(expected.ct_eq(&bind_nonce))
+                    {
+                        let receipt = seal_tunnel_mailbox_receipt(relay_pk, nonce, bind_nonce)?;
+                        write_envelope_frame_shared(writer_mutex, &receipt, state.io_timeout)
+                            .await?;
+                    } else if let Some(bound) = &bound_tunnel
+                        && bool::from(bound.bind_nonce.ct_eq(&bind_nonce))
+                    {
+                        let _ = bound.receipts.try_send(nonce);
+                    }
+                }
+                VerifiedFrame::Onion(
+                    PeelOutcome::TunnelKeepalive { .. } | PeelOutcome::RelayDirectoryReply { .. },
+                ) => {}
+                VerifiedFrame::Onion(PeelOutcome::RelayDirectoryQuery {
+                    nonce,
+                    reply_pk,
+                    verified_sender_relay_spec,
+                }) => {
+                    if state.relay_enabled
+                        && let Some(sender_spec) = verified_sender_relay_spec
+                    {
+                        accept_verified_relay_announcement(state, peer_ip, &sender_spec).await;
+                    }
+                    let specs = if state.relay_enabled {
+                        collect_known_relay_specs(state, MAX_GOSSIPED_RELAYS).await
+                    } else {
+                        Vec::new()
+                    };
+                    let reply_env = seal_relay_directory_reply(&reply_pk, &nonce, specs)?;
+                    write_envelope_frame_shared(writer_mutex, &reply_env, state.io_timeout).await?;
+                }
+                VerifiedFrame::Onion(PeelOutcome::Forward {
+                    next_addr,
+                    next_hop_pk,
+                    envelope,
+                }) => {
+                    if !state.relay_enabled {
+                        state
+                            .dropped_disallowed_relays
+                            .fetch_add(1, Ordering::SeqCst);
+                        return Err(OverlayError::RelayDisabled);
+                    }
+                    let Some(destination) = RelayDestination::parse(&next_addr) else {
+                        state
+                            .dropped_disallowed_relays
+                            .fetch_add(1, Ordering::SeqCst);
+                        continue;
+                    };
+                    if state.forward_budget.as_ref().is_some_and(|budget| {
+                        !budget
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .take(envelope.bucket_size())
+                    }) {
+                        state.dropped_rate_limited.fetch_add(1, Ordering::SeqCst);
+                        continue;
+                    }
+                    let Ok(permit) = Arc::clone(&state.forward_slots).try_acquire_owned() else {
+                        state.dropped_rate_limited.fetch_add(1, Ordering::SeqCst);
+                        continue;
+                    };
+                    let pending = PendingRelayForward {
+                        envelope,
+                        _permit: permit,
+                    };
+                    match destination {
+                        RelayDestination::Tunnel(target) => {
+                            let forward_state = Arc::clone(state);
+                            tokio::spawn(async move {
+                                let PendingRelayForward { envelope, _permit } = pending;
+                                forward_to_tunnel(&forward_state, target, envelope).await;
+                            });
+                        }
+                        RelayDestination::Tcp(addr) => {
+                            let writer = match next_hop_pk {
+                                Some(key) => state.relay_forward_writer(addr, &key).await,
+                                None => None,
+                            };
+                            let Some(writer) = writer else {
+                                state
+                                    .dropped_disallowed_relays
+                                    .fetch_add(1, Ordering::SeqCst);
+                                continue;
+                            };
+                            if writer.try_send(pending).is_err() {
+                                state.dropped_rate_limited.fetch_add(1, Ordering::SeqCst);
+                                continue;
+                            }
+                        }
+                    }
+                    state.relayed_envelopes.fetch_add(1, Ordering::SeqCst);
+                }
+                VerifiedFrame::Onion(PeelOutcome::DeliverLocal { route_id, payload }) => {
+                    state
+                        .delivered_local_envelopes
+                        .fetch_add(1, Ordering::SeqCst);
+                    if let Ok(packet) = OverlayPacket::from_bytes(&payload) {
+                        dispatch_local_packet(state, route_id, packet, writer_mutex).await?;
+                    }
+                }
+            }
+        }
+    }
+    .await;
+
+    cleanup_bound_tunnel(state, bound_tunnel).await;
+    result
+}
+
+async fn receive_mailbox_window<R, W>(
+    state: &Arc<NodeState>,
+    reader: &mut R,
+    writer: &Arc<Mutex<W>>,
+    frames: u8,
+) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    if !(1..=MAILBOX_WINDOW_FRAMES).contains(&frames) {
+        return Err(OverlayError::Transport("invalid tunnel mailbox window"));
+    }
+    for _ in 0..frames {
+        let envelope = read_client_envelope_frame(reader, state.io_timeout).await?;
+        // A relay queues opaque bytes. A malformed inner envelope must not
+        // prevent the rest of a well-framed mailbox from being read.
+        let Ok(PeelOutcome::DeliverLocal { route_id, payload }) =
+            peel_onion_layer(state.hop_keypair.secret_bytes(), &envelope)
+        else {
+            state.dropped_invalid_frames.fetch_add(1, Ordering::SeqCst);
+            continue;
+        };
+        if let Ok(packet) = OverlayPacket::from_bytes(&payload) {
+            state
+                .delivered_local_envelopes
+                .fetch_add(1, Ordering::SeqCst);
+            let _ = dispatch_local_packet(state, route_id, packet, writer).await;
+        }
+    }
+    Ok(())
+}
+
+async fn forward_to_tunnel(state: &NodeState, target_hop_pk: [u8; 32], envelope: SealedEnvelope) {
+    // Keep registration and the decision to queue offline in order.
+    let senders = state.tunnel_senders.lock().await;
+    if let Some(tunnel) = senders.get(&target_hop_pk) {
+        match tunnel.sender.try_send(envelope) {
+            Ok(()) => return,
+            Err(mpsc::error::TrySendError::Full(env) | mpsc::error::TrySendError::Closed(env)) => {
+                enqueue_tunnel_mailbox(state, target_hop_pk, env).await;
+                return;
+            }
+        }
+    }
+    enqueue_tunnel_mailbox(state, target_hop_pk, envelope).await;
+}
+
+async fn enqueue_tunnel_mailbox(
+    state: &NodeState,
+    target_hop_pk: [u8; 32],
+    envelope: SealedEnvelope,
+) {
+    state
+        .tunnel_mailboxes
+        .lock()
+        .await
+        .enqueue(target_hop_pk, envelope);
+}
+
+async fn dispatch_local_packet<W: AsyncWrite + Unpin>(
+    state: &Arc<NodeState>,
+    route_id: Option<[u8; 16]>,
+    packet: OverlayPacket,
+    stream_writer: &Arc<Mutex<W>>,
+) -> Result<()> {
+    let resolved_packet = match packet {
+        OverlayPacket::Fragment {
+            transfer_id,
+            fragment_index,
+            total_fragments,
+            chunk,
+        } => {
+            let Some(full_bytes) =
+                reassemble_fragment(state, transfer_id, fragment_index, total_fragments, chunk)
+                    .await
+            else {
+                return Ok(());
+            };
+            let inner = OverlayPacket::from_bytes(&full_bytes)?;
+            if matches!(inner, OverlayPacket::Fragment { .. }) {
+                return Ok(());
+            }
+            inner
+        }
+        other => other,
+    };
+
+    match resolved_packet {
+        OverlayPacket::Message {
+            return_route,
+            message,
+        } => {
+            let inbound = InboundAppMessage {
+                route_id,
+                return_route,
+                message,
+            };
+            let _ = state.message_broadcast.send(inbound.clone());
+            {
+                let mut queue = state.inbound_queue.lock().await;
+                if queue.len() >= MAX_INBOUND_MESSAGE_QUEUE {
+                    queue.pop_front();
+                }
+                queue.push_back(inbound);
+            }
+            state.inbound_notify.notify_one();
+        }
+        OverlayPacket::Reply { call_id, response } => {
+            if let Some(tx) = state.pending_calls.lock().await.remove(&call_id) {
+                let _ = tx.send(response);
+            }
+        }
+        OverlayPacket::Call {
+            call_id,
+            reply_to,
+            request,
+        } => {
+            if !state.allow_routed_rpc_replies
+                && matches!(
+                    reply_to,
+                    Some(ReplyRoute::Direct(_) | ReplyRoute::Private(_))
+                )
+            {
+                return Ok(());
+            }
+            let response = execute_call_handler(state, request).await;
+            if let Some(reply_route) = reply_to {
+                send_call_reply(state, call_id, response, reply_route, stream_writer).await?;
+            }
+        }
+        OverlayPacket::Fragment { .. } => {}
+    }
+
+    Ok(())
+}
+
+async fn execute_call_handler(state: &NodeState, request: AppCall) -> AppReply {
+    if let AppCall::RelayForwardCheck { next_hop } = request {
+        let available = if let Some(addr) = numeric_relay_socket(&next_hop.addr) {
+            state
+                .relay_forward_writer(addr, &next_hop.hop_pk)
+                .await
+                .is_some()
+        } else {
+            false
+        };
+        return AppReply::RelayForwardStatus { available };
+    }
+    let custom_opt = state.call_handler.read().await.clone();
+    if let Some(handler) = custom_opt {
+        handler(request).await
+    } else {
+        match request {
+            AppCall::Ping { nonce } => AppReply::Pong {
+                nonce,
+                relay_capable: state.relay_enabled,
+            },
+            _ => AppReply::Error {
+                message: "no RPC call handler configured on node".to_string(),
+            },
+        }
+    }
+}
+
+async fn send_call_reply<W: AsyncWrite + Unpin>(
+    state: &Arc<NodeState>,
+    call_id: u64,
+    response: AppReply,
+    reply_route: ReplyRoute,
+    stream_writer: &Arc<Mutex<W>>,
+) -> Result<()> {
+    let reply_packet = OverlayPacket::Reply { call_id, response };
+    match reply_route {
+        ReplyRoute::StreamEphemeral { reply_pk } => {
+            let reply_bytes = reply_packet.to_bytes()?;
+            let env = SealedEnvelope::seal_to_x25519(&reply_pk, &reply_bytes)?;
+            write_envelope_frame_shared(stream_writer, &env, state.io_timeout).await
+        }
+        ReplyRoute::Direct(hop) => {
+            let state = Arc::clone(state);
+            tokio::spawn(async move {
+                let _ =
+                    send_packet_along_hops(std::slice::from_ref(&hop), None, &reply_packet, &state)
+                        .await;
+            });
+            Ok(())
+        }
+        ReplyRoute::Private(private_route) => {
+            let default_safety = state.default_safety_route.read().await.clone();
+            let hops = compose_route_hops(default_safety.as_ref(), &private_route)?;
+            let route_id = private_route.route_id;
+            let state = Arc::clone(state);
+            tokio::spawn(async move {
+                let _ = send_packet_along_hops(&hops, Some(route_id), &reply_packet, &state).await;
+            });
+            Ok(())
+        }
+    }
+}
+
+async fn reassemble_fragment(
+    state: &NodeState,
+    transfer_id: [u8; 16],
+    fragment_index: u16,
+    total_fragments: u16,
+    chunk: Vec<u8>,
+) -> Option<Vec<u8>> {
+    if !(2..=MAX_PACKET_FRAGMENTS).contains(&total_fragments) || fragment_index >= total_fragments {
+        return None;
+    }
+
+    let now = Instant::now();
+    let mut map = state.fragments.lock().await;
+    map.retain(|_, entry| now.duration_since(entry.created_at) < FRAGMENT_REASSEMBLY_TTL);
+
+    if !map.contains_key(&transfer_id) && map.len() >= MAX_INFLIGHT_FRAGMENT_SETS {
+        return None;
+    }
+
+    let entry = map.entry(transfer_id).or_insert_with(|| FragmentAssembly {
+        created_at: now,
+        total_fragments,
+        parts: HashMap::new(),
+        accumulated_bytes: 0,
+    });
+
+    if entry.total_fragments != total_fragments {
+        map.remove(&transfer_id);
+        return None;
+    }
+
+    if !entry.parts.contains_key(&fragment_index) {
+        if entry.accumulated_bytes.saturating_add(chunk.len()) > MAX_REASSEMBLED_PACKET_BYTES {
+            map.remove(&transfer_id);
+            return None;
+        }
+        entry.accumulated_bytes += chunk.len();
+        entry.parts.insert(fragment_index, chunk);
+    }
+
+    if entry.parts.len() == usize::from(total_fragments) {
+        let completed = map.remove(&transfer_id)?;
+        let mut combined = Vec::with_capacity(completed.accumulated_bytes);
+        for idx in 0..total_fragments {
+            let part = completed.parts.get(&idx)?;
+            combined.extend_from_slice(part);
+        }
+        Some(combined)
+    } else {
+        None
+    }
+}
+
+async fn send_packet_along_hops(
+    hops: &[RouteHop],
+    route_id: Option<[u8; 16]>,
+    packet: &OverlayPacket,
+    state: &NodeState,
+) -> Result<()> {
+    let serialized = packet.to_bytes()?;
+    let first_addr = hops
+        .first()
+        .ok_or(OverlayError::InvalidRouteLength(0))?
+        .addr
+        .clone();
+
+    match build_onion_envelope_with_route_id(hops, route_id, &serialized) {
+        Ok(env) => send_tcp_envelope(&first_addr, &env, state).await,
+        Err(OverlayError::PayloadTooLarge(_)) if hops.len() >= 2 => {
+            let chunks: Vec<&[u8]> = serialized.chunks(MULTIHOP_FRAGMENT_CHUNK_BYTES).collect();
+            let total_u16 = u16::try_from(chunks.len())
+                .map_err(|_| OverlayError::PayloadTooLarge(serialized.len()))?;
+            if !(2..=MAX_PACKET_FRAGMENTS).contains(&total_u16) {
+                return Err(OverlayError::PayloadTooLarge(serialized.len()));
+            }
+            let mut transfer_id = [0u8; 16];
+            fill_random(&mut transfer_id)?;
+
+            for (idx, slice) in chunks.into_iter().enumerate() {
+                let frag_idx = u16::try_from(idx)
+                    .map_err(|_| OverlayError::PayloadTooLarge(serialized.len()))?;
+                let frag_packet = OverlayPacket::Fragment {
+                    transfer_id,
+                    fragment_index: frag_idx,
+                    total_fragments: total_u16,
+                    chunk: slice.to_vec(),
+                };
+                let frag_bytes = frag_packet.to_bytes()?;
+                let env = build_onion_envelope_with_route_id(hops, route_id, &frag_bytes)?;
+                send_tcp_envelope(&first_addr, &env, state).await?;
+            }
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
+}
+
+async fn send_tcp_envelope(addr: &str, envelope: &SealedEnvelope, state: &NodeState) -> Result<()> {
+    let mut stream = state.connect_tcp(addr).await?;
+    write_envelope_frame(&mut stream, envelope, state.io_timeout).await
+}
+
+async fn perform_bootstrap_client_handshake_full(
+    stream: &mut TcpStream,
+    io_timeout: Duration,
+) -> Result<BootstrapReply> {
+    let reply_eph = HopKeyPair::generate()?;
+    let mut challenge = [0u8; 16];
+    fill_random(&mut challenge)?;
+
+    let hello_env = SealedEnvelope::seal_bootstrap_hello(&BootstrapHello {
+        reply_ephemeral_pk: reply_eph.public_key(),
+        challenge,
+    })?;
+
+    write_envelope_frame(stream, &hello_env, io_timeout).await?;
+    let reply_env = read_client_envelope_frame(stream, io_timeout).await?;
+    reply_env.open_bootstrap_reply_full(reply_eph.secret_bytes(), &challenge)
+}
+
+fn is_loopback_host_port(addr: &str) -> bool {
+    if let Ok(sock) = addr.parse::<SocketAddr>() {
+        return sock.ip().to_canonical().is_loopback();
+    }
+    addr.rsplit_once(':')
+        .is_some_and(|(host, _)| is_loopback_hostname(host))
+}
+
+fn is_loopback_hostname(host: &str) -> bool {
+    host.strip_suffix('.')
+        .unwrap_or(host)
+        .rsplit('.')
+        .next()
+        .is_some_and(|label| label.eq_ignore_ascii_case("localhost"))
+}
+
+pub(crate) fn sanitize_relay_spec(
+    spec: &str,
+    allow_loopback: bool,
+    local_hop_pk: &[u8; 32],
+) -> Option<RouteHop> {
+    let mut hop = RouteHop::from_peer_spec(spec).ok()?;
+    if bool::from(hop.hop_pk.ct_eq(local_hop_pk)) {
+        return None;
+    }
+    if hop.addr.len() > 255
+        || hop.addr.starts_with(TUNNEL_ADDR_PREFIX)
+        || hop
+            .addr
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+
+    if let Ok(mut sock) = hop.addr.parse::<SocketAddr>() {
+        sock.set_ip(sock.ip().to_canonical());
+        if !is_relay_advertise_addr(sock) {
+            return None;
+        }
+        if !allow_loopback && sock.ip().is_loopback() {
+            return None;
+        }
+        hop.addr = sock.to_string();
+        return Some(hop);
+    }
+
+    let (host, port_str) = hop.addr.rsplit_once(':')?;
+    let labels = host.strip_suffix('.').unwrap_or(host);
+    if (!allow_loopback && is_loopback_hostname(host))
+        || !labels.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+    {
+        return None;
+    }
+    let port: u16 = port_str.parse().ok()?;
+    if port == 0 {
+        return None;
+    }
+    hop.addr = format!("{}:{port}", host.to_ascii_lowercase());
+    Some(hop)
+}
+
+async fn insert_gossiped_hop(state: &NodeState, hop: RouteHop) {
+    if state.check_outbound_target(hop.addr.parse().ok()).is_err() {
+        return;
+    }
+    let mut guard = state.gossiped_relays.write().await;
+    if let Some(existing) = guard
+        .iter_mut()
+        .find(|h| bool::from(h.hop_pk.ct_eq(&hop.hop_pk)) || h.addr == hop.addr)
+    {
+        *existing = hop;
+        return;
+    }
+    if guard.len() >= MAX_KNOWN_MESH_RELAYS {
+        guard.remove(0);
+    }
+    guard.push(hop);
+}
+
+async fn ingest_gossiped_relays(state: &NodeState, peer_addr: &str, specs: &[String]) {
+    if specs.is_empty() {
+        return;
+    }
+    let allow_loopback =
+        state.local_addr.ip().to_canonical().is_loopback() && is_loopback_host_port(peer_addr);
+    let self_pk = state.hop_keypair.public_key();
+    for spec in specs.iter().take(MAX_GOSSIPED_RELAYS) {
+        if let Some(hop) = sanitize_relay_spec(spec, allow_loopback, &self_pk) {
+            insert_gossiped_hop(state, hop).await;
+        }
+    }
+}
+
+async fn accept_verified_relay_announcement(
+    state: &NodeState,
+    peer_ip: Option<IpAddr>,
+    sender_spec: &str,
+) {
+    let allow_loopback = state.local_addr.ip().to_canonical().is_loopback()
+        && peer_ip.is_some_and(|ip| ip.to_canonical().is_loopback());
+    let self_pk = state.hop_keypair.public_key();
+    let Some(hop) = sanitize_relay_spec(sender_spec, allow_loopback, &self_pk) else {
+        return;
+    };
+    let (Some(actual_ip), Ok(claimed_sock)) = (peer_ip, hop.addr.parse::<SocketAddr>()) else {
+        return;
+    };
+    if claimed_sock.ip().to_canonical() != actual_ip.to_canonical() {
+        return;
+    }
+    insert_gossiped_hop(state, hop).await;
+}
+
+async fn collect_known_relay_specs(state: &NodeState, limit: usize) -> Vec<String> {
+    let allow_loopback = state.local_addr.ip().to_canonical().is_loopback();
+    let self_pk = state.hop_keypair.public_key();
+    let mut hops: Vec<RouteHop> = Vec::with_capacity(limit);
+
+    for peer in state.peers.read().await.iter().filter(|p| p.relay_capable) {
+        let candidate = peer.to_route_hop().to_peer_spec();
+        if let Some(valid) = sanitize_relay_spec(&candidate, allow_loopback, &self_pk)
+            && !hops
+                .iter()
+                .any(|h| bool::from(h.hop_pk.ct_eq(&valid.hop_pk)) || h.addr == valid.addr)
+        {
+            hops.push(valid);
+            if hops.len() >= limit {
+                break;
+            }
+        }
+    }
+
+    if hops.len() < limit {
+        for gossiped in state.gossiped_relays.read().await.iter() {
+            let candidate = gossiped.to_peer_spec();
+            if let Some(valid) = sanitize_relay_spec(&candidate, allow_loopback, &self_pk)
+                && !hops
+                    .iter()
+                    .any(|h| bool::from(h.hop_pk.ct_eq(&valid.hop_pk)) || h.addr == valid.addr)
+            {
+                hops.push(valid);
+                if hops.len() >= limit {
+                    break;
+                }
+            }
+        }
+    }
+
+    hops.into_iter().map(|h| h.to_peer_spec()).collect()
+}
+
+pub(crate) fn relay_advertisement_addr(
+    listener: SocketAddr,
+    mut outbound: SocketAddr,
+) -> Option<SocketAddr> {
+    if !listener.ip().is_unspecified() {
+        return Some(listener);
+    }
+    if listener.is_ipv4() != outbound.is_ipv4() {
+        return None;
+    }
+    // Keep the port of the listener and use the concrete interface for this peer.
+    outbound.set_port(listener.port());
+    Some(outbound)
+}
+
+async fn announce_and_query_relay_directory(
+    stream: &mut TcpStream,
+    state: &NodeState,
+    target_relay_pk: &[u8; 32],
+    peer_addr: &str,
+) -> Result<()> {
+    let reply_eph = HopKeyPair::generate()?;
+    let mut nonce = [0u8; 16];
+    fill_random(&mut nonce)?;
+    let advertise_addr = state.relay_advertise_addr.or_else(|| {
+        stream
+            .local_addr()
+            .ok()
+            .and_then(|outbound| relay_advertisement_addr(state.local_addr, outbound))
+    });
+    let query_env = if let Some(addr) = advertise_addr {
+        let public_key = state.hop_keypair.public_key();
+        let spec = RouteHop::new(addr.to_string(), public_key).to_peer_spec();
+        seal_relay_directory_query_with_announce(
+            state.hop_keypair.secret_bytes(),
+            &public_key,
+            &spec,
+            target_relay_pk,
+            &nonce,
+            &reply_eph.public_key(),
+        )?
+    } else {
+        seal_relay_directory_query(target_relay_pk, &nonce, &reply_eph.public_key())?
+    };
+    write_envelope_frame(stream, &query_env, state.io_timeout).await?;
+    let reply_env = read_client_envelope_frame(stream, state.io_timeout).await?;
+    if let PeelOutcome::RelayDirectoryReply {
+        nonce: rx_nonce,
+        relay_specs,
+    } = peel_onion_layer(reply_eph.secret_bytes(), &reply_env)?
+        && bool::from(rx_nonce.ct_eq(&nonce))
+    {
+        ingest_gossiped_relays(state, peer_addr, &relay_specs).await;
+    }
+    Ok(())
+}
+
+async fn query_remote_relay_directory(state: &NodeState, target: &RouteHop) -> Result<()> {
+    let mut stream = state.connect_tcp(&target.addr).await?;
+    let reply_eph = HopKeyPair::generate()?;
+    let mut nonce = [0u8; 16];
+    fill_random(&mut nonce)?;
+    let query_env = seal_relay_directory_query(&target.hop_pk, &nonce, &reply_eph.public_key())?;
+    write_envelope_frame(&mut stream, &query_env, state.io_timeout).await?;
+    let reply_env = read_client_envelope_frame(&mut stream, state.io_timeout).await?;
+    if let PeelOutcome::RelayDirectoryReply {
+        nonce: rx_nonce,
+        relay_specs,
+    } = peel_onion_layer(reply_eph.secret_bytes(), &reply_env)?
+        && bool::from(rx_nonce.ct_eq(&nonce))
+    {
+        ingest_gossiped_relays(state, &target.addr, &relay_specs).await;
+    }
+    Ok(())
+}
+
+async fn perform_client_tunnel_bind(
+    stream: &mut TcpStream,
+    client_hop_kp: &HopKeyPair,
+    relay_hop_pk: &[u8; 32],
+    relay_challenge: Option<[u8; 16]>,
+    mailbox_receipts: bool,
+    io_timeout: Duration,
+) -> Result<Option<[u8; 16]>> {
+    let relay_challenge = relay_challenge.ok_or(OverlayError::RelayUpgradeRequired)?;
+    let mut challenge = [0u8; 16];
+    fill_random(&mut challenge)?;
+    let bind_env = seal_tunnel_bind(
+        client_hop_kp.secret_bytes(),
+        &client_hop_kp.public_key(),
+        relay_hop_pk,
+        &challenge,
+        &relay_challenge,
+        mailbox_receipts,
+    )?;
+    write_envelope_frame(stream, &bind_env, io_timeout).await?;
+
+    let ack_env = read_client_envelope_frame(stream, io_timeout).await?;
+    match peel_onion_layer(client_hop_kp.secret_bytes(), &ack_env)? {
+        PeelOutcome::TunnelKeepalive { echo_challenge }
+            if bool::from(echo_challenge.ct_eq(&challenge)) =>
+        {
+            Ok(mailbox_receipts.then_some(challenge))
+        }
+        _ => Err(OverlayError::AuthenticationFailed),
+    }
+}
+
+fn spawn_outbound_relay_tunnel_task(
+    state: Arc<NodeState>,
+    relay_addr: String,
+    relay_hop_pk: [u8; 32],
+    initial_stream: TcpStream,
+    initial_mailbox_nonce: Option<[u8; 16]>,
+    initial_pending: mpsc::Receiver<PendingRelayForward>,
+    live_writer: watch::Sender<Option<mpsc::Sender<PendingRelayForward>>>,
+) -> JoinHandle<()> {
+    let mut shutdown_rx = state.shutdown_tx.subscribe();
+    tokio::spawn(async move {
+        let should_stop = run_active_client_tunnel(
+            &state,
+            &relay_hop_pk,
+            initial_stream,
+            initial_mailbox_nonce,
+            initial_pending,
+            &mut shutdown_rx,
+        )
+        .await;
+        live_writer.send_replace(None);
+        state.tunnel_loss_tx.send_replace(());
+        if should_stop {
+            return;
+        }
+
+        let mut backoff = INITIAL_TUNNEL_RECONNECT_BACKOFF;
+        let mut reconnect_attempts: u8 = 0;
+        loop {
+            if *shutdown_rx.borrow() {
+                return;
+            }
+            if reconnect_attempts == DISCOVERED_TUNNEL_RECONNECT_ATTEMPTS
+                && state
+                    .retire_disconnected_discovery_tunnel(relay_hop_pk, &live_writer.subscribe())
+                    .await
+            {
+                return;
+            }
+            tokio::select! {
+                biased;
+                changed = shutdown_rx.changed() => {
+                    if changed.is_err() || *shutdown_rx.borrow() {
+                        return;
+                    }
+                }
+                () = tokio::time::sleep(backoff) => {}
+            }
+
+            reconnect_attempts = reconnect_attempts.saturating_add(1);
+            let Ok(mut stream) = state.connect_tcp(&relay_addr).await else {
+                backoff = (backoff * 2).min(Duration::from_secs(5));
+                continue;
+            };
+
+            let Ok(reply) =
+                perform_bootstrap_client_handshake_full(&mut stream, state.io_timeout).await
+            else {
+                backoff = (backoff * 2).min(Duration::from_secs(5));
+                continue;
+            };
+            let desc = reply.descriptor;
+            if !bool::from(desc.hop_x25519_pk.ct_eq(&relay_hop_pk)) || !desc.relay_capable {
+                backoff = (backoff * 2).min(Duration::from_secs(5));
+                continue;
+            }
+            if state.relay_enabled {
+                let _ = announce_and_query_relay_directory(
+                    &mut stream,
+                    &state,
+                    &relay_hop_pk,
+                    &relay_addr,
+                )
+                .await;
+            }
+
+            let (pending, mailbox_nonce) = {
+                let _bind_guard = state.relay_bind_gate(relay_hop_pk).lock_owned().await;
+                let Ok(mailbox_nonce) = perform_client_tunnel_bind(
+                    &mut stream,
+                    &state.hop_keypair,
+                    &relay_hop_pk,
+                    reply.relay_bind_challenge,
+                    reply.mailbox_receipts,
+                    state.io_timeout,
+                )
+                .await
+                else {
+                    backoff = (backoff * 2).min(Duration::from_secs(5));
+                    continue;
+                };
+                ingest_gossiped_relays(&state, &relay_addr, &reply.known_relays).await;
+                let (sender, pending) = mpsc::channel(MAX_RELAY_FORWARD_JOBS);
+                live_writer.send_replace(Some(sender));
+                state.record_tunnel_bind_ack();
+                (pending, mailbox_nonce)
+            };
+
+            reconnect_attempts = 0;
+            backoff = INITIAL_TUNNEL_RECONNECT_BACKOFF;
+            let should_stop = run_active_client_tunnel(
+                &state,
+                &relay_hop_pk,
+                stream,
+                mailbox_nonce,
+                pending,
+                &mut shutdown_rx,
+            )
+            .await;
+            live_writer.send_replace(None);
+            state.tunnel_loss_tx.send_replace(());
+            if should_stop {
+                return;
+            }
+        }
+    })
+}
+
+/// Runs the active client side of a bound outbound relay tunnel until either the node shuts down
+/// (`returns true`) or the socket closes/errors (`returns false` so caller can reconnect).
+async fn run_active_client_tunnel(
+    state: &Arc<NodeState>,
+    relay_hop_pk: &[u8; 32],
+    stream: TcpStream,
+    mailbox_nonce: Option<[u8; 16]>,
+    mut pending: mpsc::Receiver<PendingRelayForward>,
+    shutdown_rx: &mut watch::Receiver<bool>,
+) -> bool {
+    let (mut reader, writer) = stream.into_split();
+    let writer_mutex = Arc::new(Mutex::new(writer));
+
+    let target_relay_pk = *relay_hop_pk;
+    let io_timeout = state.io_timeout;
+    let outgoing = async {
+        let mut ticker = tokio::time::interval(TUNNEL_KEEPALIVE_INTERVAL);
+        ticker.tick().await;
+        loop {
+            let written = tokio::select! {
+                biased;
+                _ = ticker.tick() => {
+                    let mut challenge = [0u8; 16];
+                    if fill_random(&mut challenge).is_err() {
+                        break;
+                    }
+                    let Ok(env) = seal_tunnel_keepalive(&target_relay_pk, &challenge) else {
+                        break;
+                    };
+                    write_envelope_frame_shared(&writer_mutex, &env, io_timeout).await
+                }
+                job = pending.recv() => {
+                    let Some(job) = job else { break };
+                    write_envelope_frame_shared(&writer_mutex, &job.envelope, io_timeout).await
+                }
+            };
+            if written.is_err() {
+                break;
+            }
+        }
+    };
+
+    let mailbox_binding = mailbox_nonce.as_ref().map(|nonce| (relay_hop_pk, nonce));
+    tokio::select! {
+        biased;
+        changed = shutdown_rx.changed() => {
+            changed.is_err() || *shutdown_rx.borrow()
+        }
+        _ = process_inbound_stream(state, &mut reader, &writer_mutex, None, mailbox_binding) => {
+            *shutdown_rx.borrow()
+        }
+        () = outgoing => *shutdown_rx.borrow(),
+    }
+}
+
+async fn write_envelope_frame_shared<W: AsyncWrite + Unpin>(
+    writer_mutex: &Arc<Mutex<W>>,
+    envelope: &SealedEnvelope,
+    io_timeout: Duration,
+) -> Result<()> {
+    let mut guard = writer_mutex.lock().await;
+    write_envelope_frame(&mut *guard, envelope, io_timeout).await
+}
+
+async fn write_envelope_frame<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    envelope: &SealedEnvelope,
+    io_timeout: Duration,
+) -> Result<()> {
+    let wire = envelope.as_wire_bytes();
+    let len_u32 =
+        u32::try_from(wire.len()).map_err(|_| OverlayError::InvalidBucketLength(wire.len()))?;
+
+    timeout(io_timeout, async {
+        writer.write_all(&len_u32.to_be_bytes()).await?;
+        writer.write_all(wire).await?;
+        writer.flush().await
+    })
+    .await
+    .map_err(|_| OverlayError::Transport("frame write timeout"))?
+    .map_err(|_| OverlayError::Transport("frame write io error"))
+}
+
+async fn read_client_envelope_frame<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    io_timeout: Duration,
+) -> Result<SealedEnvelope> {
+    let mut len_buf = [0u8; 4];
+    timeout(io_timeout, reader.read_exact(&mut len_buf))
+        .await
+        .map_err(|_| OverlayError::Transport("frame len read timeout"))?
+        .map_err(|_| OverlayError::Transport("frame len read io error"))?;
+
+    let frame_len = u32::from_be_bytes(len_buf) as usize;
+    if !ENVELOPE_BUCKETS.contains(&frame_len) {
+        return Err(OverlayError::InvalidBucketLength(frame_len));
+    }
+
+    let mut wire = vec![0u8; frame_len];
+    timeout(io_timeout, reader.read_exact(&mut wire))
+        .await
+        .map_err(|_| OverlayError::Transport("frame body read timeout"))?
+        .map_err(|_| OverlayError::Transport("frame body read io error"))?;
+
+    SealedEnvelope::from_wire_bytes(wire)
+}

@@ -1,0 +1,179 @@
+format=org.wobbegong.secure-text.negative-vectors/v1
+all_bases=REF(CARRIER-POSITIVE-001) unless stated otherwise
+
+vector=DELETE-OWNED-ZERO-GENERATION
+mutation=none; exact schema-12 zero-generation bytes
+schema=delete-owned-event-v1
+segments=HEX(a9000c0102025820),REPEAT(11,32),HEX(035820),REPEAT(22,32),HEX(045820),REPEAT(33,32),HEX(055820),REPEAT(44,32),HEX(0600075820),REPEAT(55,32),HEX(085840),REPEAT(66,64)
+expect=reject:E_GENERATION
+
+vector=DELETE-OWNED-ZERO-COMMITMENT
+mutation=none; exact schema-12 zero-capability-commitment bytes
+schema=delete-owned-event-v1
+segments=HEX(a9000c0102025820),REPEAT(11,32),HEX(035820),REPEAT(22,32),HEX(045820),REPEAT(33,32),HEX(055820),REPEAT(44,32),HEX(0601075820),REPEAT(00,32),HEX(085840),REPEAT(66,64)
+expect=reject:E_COMMITMENT
+
+vector=DELETE-OWNED-WRONG-PROFILE
+mutation=none; exact unsupported profile-3 delete bytes
+schema=delete-owned-event-v1
+segments=HEX(a9000c0103025820),REPEAT(11,32),HEX(035820),REPEAT(22,32),HEX(045820),REPEAT(33,32),HEX(055820),REPEAT(44,32),HEX(0601075820),REPEAT(55,32),HEX(085840),REPEAT(66,64)
+expect=reject:E_PROFILE
+
+vector=DEVICE-ACK-WRONG-PROFILE-001
+mutation=none; exact unsupported profile-3 ACK bytes
+schema=device-ack-event-v1
+segments=HEX(a8000b0103025820),REPEAT(11,32),HEX(035820),REPEAT(22,32),HEX(045820),REPEAT(33,32),HEX(055820),REPEAT(44,32),HEX(0601075840),REPEAT(55,64)
+expect=reject:E_PROFILE
+
+vector=PATH-HPKE-FRAME-NONMINIMAL-001
+mutation=none; exact nonminimal schema integer
+schema=path-hpke-frame-v1
+segments=HEX(a2001817015831),REPEAT(11,32),REPEAT(22,17)
+expect=reject:E_NONCANONICAL
+
+vector=PATH-HPKE-FRAME-LEGACY-001
+mutation=none; exact rejected legacy binary frame
+schema=path-hpke-frame-v1
+segments=HEX(010020),REPEAT(11,32),HEX(00000011),REPEAT(22,17)
+expect=reject:E_INVALID_MAP
+
+vector=OLM-MESSAGE-FRAME-WRONG-PROFILE-001
+mutation=none; exact unsupported profile
+schema=olm-message-frame-v1
+segments=HEX(a400181801030200034155)
+expect=reject:E_PROFILE
+
+vector=OLM-MESSAGE-FRAME-WRONG-TYPE-001
+mutation=none; exact unsupported native message type
+schema=olm-message-frame-v1
+segments=HEX(a400181801020202034155)
+expect=reject:E_MESSAGE_TYPE
+
+vector=DEVICE-CREDENTIAL-WITHDRAWN-001
+schema=device-credential-v1
+segments=HEX(ac00040104025820),REPEAT(11,32),HEX(035820),REPEAT(22,32),HEX(045820),REPEAT(33,32),HEX(055820),REPEAT(44,32),HEX(065820),REPEAT(55,32),HEX(075820),REPEAT(66,32),HEX(080109182a0a010b5840),REPEAT(77,64)
+mutation=none; exact preproduction schema-4 bytes are withdrawn
+expect=reject:E_SCHEMA_WITHDRAWN
+
+vector=DEVICE-TRANSITION-WITHDRAWN-001
+schema=device-transition-v1
+segments=HEX(aa00050104025820),REPEAT(11,32),HEX(0301045820),REPEAT(22,32),HEX(05020600075820),REPEAT(33,32),HEX(085820),REPEAT(44,32),HEX(095840),REPEAT(55,64)
+mutation=none; exact preproduction schema-5 bytes are withdrawn
+expect=reject:E_SCHEMA_WITHDRAWN
+
+vector=CBOR-INDEFINITE-MAP-001
+mutation=replace offset 0 HEX(a7) with HEX(bf)
+expect=reject:E_NONCANONICAL
+
+vector=CBOR-WRONG-MAP-SIZE-001
+mutation=replace offset 0 HEX(a7) with HEX(a6)
+expect=reject:E_INVALID_MAP
+
+vector=CBOR-DUPLICATE-KEY-001
+mutation=replace key 1 at offset 3 with HEX(00)
+expect=reject:E_UNEXPECTED_KEY
+
+vector=CBOR-REORDERED-KEY-001
+mutation=replace key 1 at offset 3 with HEX(02)
+expect=reject:E_UNEXPECTED_KEY
+
+vector=CBOR-NONMINIMAL-SCHEMA-001
+mutation=replace schema value HEX(01) with HEX(1801), reduce padding length 970 to 969, and remove one final padding octet
+expect=reject:E_NONCANONICAL
+
+vector=CBOR-TAGGED-PROFILE-001
+mutation=replace profile value at offset 4 with tag head HEX(c0)
+expect=reject:E_UNEXPECTED_TYPE
+
+vector=CBOR-FLOAT-PROFILE-001
+mutation=replace profile value at offset 4 with float head HEX(f9)
+expect=reject:E_UNEXPECTED_TYPE
+
+vector=CBOR-TRAILING-BYTE-001
+mutation=reduce declared padding from 970 to 969 without removing the final octet
+expect=reject:E_TRAILING_BYTES
+
+vector=CBOR-TRUNCATED-PADDING-001
+mutation=increase declared padding from 970 to 971 without adding an octet
+expect=reject:E_TRUNCATED
+
+vector=CBOR-NONZERO-PADDING-001
+mutation=replace final padding octet with HEX(01)
+expect=reject:E_NONCANONICAL
+
+vector=CBOR-OVERPADDED-001
+mutation=re-encode unchanged fields into 4096 bytes with zero padding
+expect=reject:E_NONCANONICAL
+
+vector=ROUTE-HANDLE-ZERO-001
+mutation=replace route-handle offsets 13 through 44 with REPEAT(00,32)
+expect=reject:E_ROUTE_HANDLE_ZERO
+
+vector=CIPHERTEXT-CALLER-LIMIT-001
+decoder_limit=max_ciphertext_bytes:2
+expect=reject:E_CIPHERTEXT_LIMIT
+
+vector=ITEM-CALLER-LIMIT-001
+decoder_limit=max_items:14
+expect=reject:E_ITEM_LIMIT
+
+vector=ENVELOPE-CALLER-LIMIT-001
+decoder_limit=max_envelope_bytes:1023
+expect=reject:E_ENVELOPE_LIMIT
+
+vector=DM-TEXT-OVERBOUND-001
+base=DM-TEXT-POSITIVE-001
+mutation=replace text with 8193 UTF-8 bytes and a canonical definite length
+expect=reject:schema-bound
+
+vector=OLM-NATIVE-OVERBOUND-001
+base=OLM-PREKEY-POSITIVE-001
+mutation=replace opaque native bytes with 16385 bytes and a canonical definite length
+expect=reject:schema-bound
+
+vector=MLS-NATIVE-AS-CBOR-001
+base=MLS-KEY-PACKAGE-POSITIVE-001
+mutation=replace native bstr value with a CBOR map value
+expect=reject:unexpected-type
+
+vector=FRAGMENT-INDEX-COUNT-001
+base=PATH-FRAGMENT-POSITIVE-001
+mutation=set index to 1 while total remains 1
+expect=reject:semantic-bound
+
+vector=FILE-BUNDLE-NONCLASS-001
+base=PHYSICAL-FILE-BUNDLE-POSITIVE-001
+mutation=replace contained carrier-envelope byte string with 1023 bytes
+expect=reject:schema-bound
+
+vector=RECOVERY-OFFER-NONMINIMAL-SCHEMA-001
+schema=recovery-offer-v1
+mutation=encode schema 19 with a nonminimal uint8 argument
+segments=HEX(a800181301050259011aa9000f01040258200808080808080808080808080808080808080808080808080808080808080808035820acdb0e29743f0ccb8686d0a104cb96e05abefec1538765e7595869f7dc8c49aa0458201f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f0558204ed32f63bf35f0eeefcb25f28a2e1fbdc873ae2835671b0c9460f5f12e4556a8065820884b8857f4eaa1613c61504db34d4beaf346517a0e31de3cddd4d9b4201d9d0b07582022222222222222222222222222222222222222222222222222222222222222220858408e95fe94eb3c8253cd3eb561696ede2429479d2d5ef7b3dc03c0055cb1f267c28a6c6c25449d7fb2a205b1559794a832d603cae9dfd69cd1d8c2e7ad001892090358201f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f04582020202020202020202020202020202020202020202020202020202020202020200558202121212121212121212121212121212121212121212121212121212121212121061901f407584077ac9ac013cd705059d6e4622dfb85818d7af8e504d06bcff956e861fb9fcc617d5e816cc4434051a3be09963e4523023e5e9c0a375801569500e95aa167da04)
+expect=reject:E_NONCANONICAL
+
+vector=RECOVERY-SELECTION-REORDERED-001
+schema=recovery-selection-v1
+mutation=reverse the two canonical conversation identifiers
+segments=HEX(a6001401050258200c9f35c5b4c396da64b9905b1fcf0c969866c0d98e4926b5412d5b638fc3a08503825820020202020202020202020202020202020202020202020202020202020202020258200101010101010101010101010101010101010101010101010101010101010101040a0514)
+expect=reject:E_NONCANONICAL
+
+# Concrete schema-10 structural rejection vectors; no signature-validity claim.
+
+vector=DM-TEXT-EMPTY-WIRE-001
+schema=dm-text-event-v1
+mutation=replace key 7 text with an empty canonical text string; retain all other fields
+expect=reject:structural
+segments=HEX(a9000a01020258200c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0358208a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c0458200707070707070707070707070707070707070707070707070707070707070707055820090909090909090909090909090909090909090909090909090909090909090906010760085840a80f947d8b30c6fa882553db94dc2dde486339d135ddec147a5c32138ec4aa6437d3170c0d38b7c80acb25d1696504fba55d7401623a9b4aa0c9ec277f610f0c)
+
+vector=DM-TEXT-INVALID-UTF8-WIRE-001
+schema=dm-text-event-v1
+mutation=replace key 7 text with a one-byte text string containing invalid UTF-8 byte ff; retain all other fields
+expect=reject:structural
+segments=HEX(a9000a01020258200c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0358208a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c0458200707070707070707070707070707070707070707070707070707070707070707055820090909090909090909090909090909090909090909090909090909090909090906010761ff085840a80f947d8b30c6fa882553db94dc2dde486339d135ddec147a5c32138ec4aa6437d3170c0d38b7c80acb25d1696504fba55d7401623a9b4aa0c9ec277f610f0c)
+
+vector=DM-TEXT-OVERBOUND-WIRE-001
+schema=dm-text-event-v1
+mutation=replace key 7 text with 8193 ASCII a bytes, exceeding the 8192-byte bound; retain all other fields
+expect=reject:structural
+segments=HEX(a9000a01020258200c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0358208a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c04582007070707070707070707070707070707070707070707070707070707070707070558200909090909090909090909090909090909090909090909090909090909090909060107792001),REPEAT(61,8193),HEX(085840a80f947d8b30c6fa882553db94dc2dde486339d135ddec147a5c32138ec4aa6437d3170c0d38b7c80acb25d1696504fba55d7401623a9b4aa0c9ec277f610f0c)

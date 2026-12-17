@@ -1,0 +1,15 @@
+[package]
+name = "wobbegong-secure-group"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+
+[dependencies]
+openmls = { version = "=0.9.0", default-features = false }
+openmls_basic_credential = { version = "=0.6.0", default-features = false }
+openmls_rust_crypto = { version = "=0.6.0", default-features = false }
+openmls_traits = { version = "=0.6.0", default-features = false }
+
+[lints]
+workspace = true

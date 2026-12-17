@@ -1,0 +1,1106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wobbegong Secure — WBG0 Signal-Grade E2EE Client</title>
+  <!-- WBG_YOUTUBE_PLAYER -->
+  <link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHBhdGggZmlsbD0iIzEwYjk4MSIgZD0iTTMyIDRMMTAgMTR2MThjMCAxNC41IDkuNCAyNy4zIDIyIDMxIDEyLjYtMy43IDIyLTE2LjUgMjItMzFWMTRMMzIgNHoiLz48cGF0aCBmaWxsPSIjMGIwZTE0IiBkPSJNMzIgMTVsLTEyIDZ2MTBjMCA4LjIgNS4xIDE1LjYgMTIgMTggNi45LTIuNCAxMi05LjggMTItMThWMjFsLTEyLTZ6bS0yIDIybC02LTYgMi44LTIuOCAzLjIgMy4yIDcuMi03LjJMNDAgMjdsLTEwIDEweiIvPjwvc3ZnPg==">
+  <link rel="stylesheet" href="/styles.css">
+  <script defer src="/app.js"></script>
+</head>
+<body class="vault-locked">
+  <!-- Top Cryptographic & Onion Routing Status Ribbon -->
+  <header id="security-ribbon" class="security-ribbon" role="banner">
+    <div class="ribbon-left">
+      <button type="button" id="btn-phone-chats" class="ribbon-btn phone-chats"
+              aria-controls="space-rail nav-sidebar" aria-expanded="true">Chats</button>
+      <span class="suite-badge" title="WBG0 Cryptographic Suite: Ed25519 + X25519 + XChaCha20-Poly1305 + BLAKE3 + Argon2id">
+        <span class="suite-dot"></span>
+        WBG0 E2EE
+      </span>
+      <button type="button" id="vault-status-pill" class="ribbon-pill pill-locked" title="Open vault settings">
+        <span id="vault-status-dot" class="status-dot dot-amber"></span>
+        <span id="vault-status-label">Vault Locked</span>
+      </button>
+      <button type="button" id="btn-quick-lock" class="ribbon-btn ribbon-btn-danger hidden" title="Lock SQLCipher Vault &amp; Zeroize Client Blobs">
+        Lock Vault
+      </button>
+    </div>
+
+    <div class="ribbon-center">
+      <button type="button" id="mesh-status-pill" class="ribbon-pill" title="Configure P2P Overlay &amp; Blind Relay Onion Routes">
+        <span id="mesh-status-dot" class="status-dot dot-emerald"></span>
+        <span id="mesh-status-label">SealedEnvelope Onion · 0 Peers · 127.0.0.1</span>
+      </button>
+    </div>
+
+    <div class="ribbon-right">
+      <button type="button" id="btn-open-search" class="ribbon-btn" title="Quick Switcher &amp; Decrypted Timeline Search (Ctrl+K)">
+        Search<span class="search-shortcut"> · Ctrl+K</span>
+      </button>
+      <button type="button" id="btn-toggle-notify" class="ribbon-btn" title="Toggle sound and private desktop alerts">
+        Alerts: Off
+      </button>
+      <button type="button" id="btn-cycle-theme" class="ribbon-btn" title="Cycle Theme: Abyssal Slate / Midnight OLED / Bioluminescent Reef">
+        Theme: Slate
+      </button>
+      <span id="stream-status-pill" class="ribbon-pill ribbon-static" title="Real-time NDJSON Event Stream (/api/v1/events)">
+        <span id="stream-status-dot" class="status-dot dot-muted"></span>
+        <span id="stream-status-label">Events Idle</span>
+      </span>
+      <button type="button" id="btn-open-cap-modal" class="ribbon-btn" title="In-Memory X-Wbg-Capability Override (Direct Daemon Hosting)">
+        IPC Auth
+      </button>
+    </div>
+  </header>
+
+  <!-- Primary 4-Column Discord-by-Signal Workspace -->
+  <div id="workspace-grid" class="workspace-grid" data-phone-pane="list">
+    <!-- Column 1: Space Icon Rail -->
+    <nav id="space-rail" class="space-rail" aria-label="Spaces and Direct Messages">
+      <button type="button" id="rail-dm-home" class="rail-item rail-item-active" title="1:1 Signal-Grade Direct Messages">
+        <span class="rail-pill"></span>
+        <span class="rail-glyph">DM</span>
+      </button>
+
+      <div class="rail-divider" role="separator"></div>
+
+      <div id="rail-spaces-list" class="rail-spaces-list" role="list" aria-label="Ungovernable Spaces"></div>
+
+      <button type="button" id="btn-open-space-modal" class="rail-item rail-item-action" title="Create or Join Ungovernable Space">
+        <span class="rail-glyph">+</span>
+      </button>
+
+      <div class="rail-spacer"></div>
+
+      <button type="button" id="btn-rail-invites" class="rail-item rail-item-subtle" title="1-Shot Cryptographic Contact Invites">
+        <span class="rail-glyph">INV</span>
+      </button>
+      <button type="button" id="btn-rail-mesh" class="rail-item rail-item-subtle" title="Peer &amp; Blind Relay Mesh">
+        <span class="rail-glyph">NET</span>
+      </button>
+      <button type="button" id="btn-rail-vault" class="rail-item rail-item-subtle" title="Account and vault">
+        <span class="rail-glyph">KEY</span>
+      </button>
+    </nav>
+
+    <!-- Column 2: Channel / Contact Sidebar -->
+    <aside id="nav-sidebar" class="nav-sidebar" aria-label="Conversations">
+      <!-- DM Sidebar Mode -->
+      <div id="sidebar-dm-view" class="sidebar-pane">
+        <div class="sidebar-header">
+          <div>
+            <h2 class="sidebar-title">Direct Messages</h2>
+            <p class="sidebar-subtitle">X3DH · Double Ratchet</p>
+          </div>
+        </div>
+        <div class="sidebar-actions sidebar-actions-wrap">
+          <button type="button" id="btn-add-handle-open" class="btn btn-emerald btn-xs">@ Handle</button>
+          <button type="button" id="btn-create-invite-open" class="btn btn-primary btn-xs">Create invite</button>
+          <button type="button" id="btn-accept-invite-open" class="btn btn-secondary btn-xs">Accept invite</button>
+          <button type="button" id="btn-open-pending-dms" class="btn btn-secondary btn-xs" disabled>Pending delivery</button>
+        </div>
+        <div class="sidebar-section-label">CONTACTS</div>
+        <div id="contacts-list" class="nav-list" role="list"></div>
+      </div>
+
+      <!-- Space Sidebar Mode -->
+      <div id="sidebar-space-view" class="sidebar-pane hidden">
+        <div class="sidebar-header sidebar-header-space">
+          <div class="space-title-row">
+            <h2 id="space-header-title" class="sidebar-title">Space</h2>
+            <span id="space-epoch-badge" class="epoch-badge" title="Current SpaceEpochBundle Cryptographic Epoch">Epoch #1</span>
+          </div>
+          <p class="sidebar-subtitle">Serverless DHT · SenderKey AEAD</p>
+        </div>
+        <div class="sidebar-actions sidebar-actions-wrap">
+          <button type="button" id="btn-open-create-channel" class="btn btn-primary btn-xs">+ Channel</button>
+          <button type="button" id="btn-open-space-invite" class="btn btn-secondary btn-xs">Invite</button>
+          <button type="button" id="btn-open-space-revoke" class="btn btn-danger-outline btn-xs">Revoke / Epoch+</button>
+        </div>
+        <div id="channels-list" class="channels-groups"></div>
+      </div>
+
+      <!-- Local Endpoint Identity Footer -->
+      <div id="local-account-bar" class="local-account-bar">
+        <div class="account-avatar" id="local-account-avatar">W</div>
+        <div class="account-meta">
+          <div id="local-account-alias" class="account-alias">Locked Endpoint</div>
+          <button type="button" id="local-account-address" class="account-address-copy hidden" title="Click to copy handle address">
+            operator@thedead.dog
+          </button>
+          <button type="button" id="local-account-id" class="account-id-copy" title="Click to copy local WBG0 AccountId">
+            No active identity
+          </button>
+        </div>
+        <button type="button" id="btn-footer-vault" class="icon-btn" title="Vault settings">
+          ⚙
+        </button>
+      </div>
+    </aside>
+
+    <!-- Column 3: Main Conversation & Vault Stage -->
+    <main id="main-stage" class="main-stage">
+      <!-- Vault Locked / Onboarding Gate -->
+      <section id="vault-gate-panel" class="vault-gate-panel" aria-labelledby="vault-gate-title">
+        <div class="gate-card">
+          <h1 id="vault-gate-title">Wobbegong Secure</h1>
+
+          <div class="gate-tabs" role="group" aria-label="Account options">
+            <button type="button" class="gate-tab active" data-gate-tab="unlock" aria-pressed="true" aria-controls="gate-unlock-form">Existing vault</button>
+            <button type="button" class="gate-tab" data-gate-tab="create" aria-pressed="false" aria-controls="gate-create-form">New account</button>
+          </div>
+
+          <p id="gate-vault-discovery" class="gate-vault-discovery" role="status">Checking for a vault…</p>
+          <button type="button" id="gate-recheck-vault" class="btn btn-secondary btn-sm gate-recheck-vault">Check vault files again</button>
+          <details id="gate-vault-help" class="gate-vault-help muted-note hidden">
+            <summary>Find an existing vault</summary>
+            <p>On the machine running the desktop or headless app, run <code>wbg vault list</code>
+              in a terminal. For older folders beside the launcher, run it from the old working directory.
+              To search an old install or archive folder, use <code>wbg vault list --under DIR</code>.
+              Restart with <code>--data-dir DIR</code> to use the folder containing your original
+              <code>vault.db</code> and matching <code>vault.salt</code>.</p>
+            <p>Use <code>wbg vault remember DIR</code> to use that folder on future launches.
+              Use <code>wbg vault forget</code> to return to automatic discovery.</p>
+            <p>On a Linux desktop with Zenity, open <strong>Choose existing vault</strong>
+              from the app menu if available, or run <code>wobbegong --offline --choose-vault</code>.
+              You can browse to the vault itself or search a parent folder.</p>
+          </details>
+
+          <!-- Gate Tab: Unlock -->
+          <form id="gate-unlock-form" class="gate-form" autocomplete="off">
+            <label class="field-label" for="gate-unlock-passphrase">Vault passphrase</label>
+            <input type="password" id="gate-unlock-passphrase" class="field-input" required disabled>
+            <button type="submit" id="gate-unlock-button" class="btn btn-primary btn-block" disabled>Unlock vault</button>
+          </form>
+
+          <!-- Gate Tab: Create Account -->
+          <form id="gate-create-form" class="gate-form hidden" autocomplete="off">
+            <label class="field-label" for="gate-create-alias">Account name</label>
+            <input type="text" id="gate-create-alias" class="field-input" maxlength="64">
+            <label class="field-label" for="gate-create-domain">Test relay (optional)</label>
+            <input type="text" id="gate-create-domain" class="field-input" placeholder="Optional test relay domain">
+            <div id="gate-handle-preview" class="handle-preview-badge">Create a local account without a relay</div>
+            <label class="field-label" for="gate-create-passphrase">New vault passphrase</label>
+            <input type="password" id="gate-create-passphrase" class="field-input" placeholder="At least 8 characters" minlength="8" required>
+            <button type="submit" id="gate-create-button" class="btn btn-emerald btn-block" disabled>Create account</button>
+          </form>
+
+          <p class="muted-note">Keep your original vault files and passphrase. Device recovery is pending.</p>
+          <p id="gate-browser-session" class="muted-note hidden"></p>
+          <button type="button" id="btn-gate-disconnect-browser" class="btn btn-secondary btn-sm hidden">Disconnect this browser</button>
+        </div>
+      </section>
+
+      <!-- Unlocked Conversation Stage -->
+      <section id="conversation-panel" class="conversation-panel hidden">
+        <!-- Conversation Header -->
+        <header id="conv-header" class="conv-header">
+          <div class="conv-header-left">
+            <span id="conv-scope-prefix" class="conv-prefix">@</span>
+            <div>
+              <div class="conv-title-line">
+                <h1 id="conv-title" class="conv-title" tabindex="-1">Select a Contact or Channel</h1>
+                <span id="conv-epoch-chip" class="epoch-badge hidden">Epoch #1</span>
+              </div>
+              <p class="conv-subtitle">
+                <button type="button" id="conv-contact-id" class="compact-code code-copy hidden"
+                        title="Copy full contact ID" aria-label="Copy contact ID"></button>
+                <span id="conv-subtitle">All traffic sealed inside WBG0 fixed-size onion envelopes</span>
+              </p>
+            </div>
+          </div>
+
+          <div class="conv-header-actions">
+            <button type="button" id="btn-verify-contact" class="btn btn-sm btn-amber hidden" title="Compare 60-Digit Out-of-Band Safety Code">
+              ! Unverified — Verify 60-Digit Code
+            </button>
+            <button type="button" id="btn-find-shared-video" class="btn btn-sm btn-secondary hidden">Find shared video</button>
+            <button type="button" id="btn-follow-shared-video" class="btn btn-sm btn-primary hidden">Follow shared video</button>
+            <button type="button" id="btn-toggle-dm-alerts" class="btn btn-sm btn-secondary hidden"
+                    title="Change sound and desktop alerts for this DM. Unread badges stay visible.">Mute alerts</button>
+            <button type="button" id="btn-toggle-call-deck" class="btn btn-sm btn-secondary" title="Open Encrypted Voice &amp; Screen-Share Room">
+              Voice / Screen
+            </button>
+            <button type="button" id="btn-toggle-inspector" class="btn btn-sm btn-secondary" title="Toggle Thread, Members &amp; Security Inspector">
+              Inspector
+            </button>
+          </div>
+        </header>
+
+        <!-- Collapsible Encrypted Voice & Screen-Share Deck -->
+        <section id="call-deck" class="call-deck hidden" aria-label="Encrypted Voice and Screen Share Room">
+          <div class="call-deck-top">
+            <div class="call-room-info">
+              <span class="call-live-dot" id="call-live-dot"></span>
+              <div>
+                <div class="call-room-title">
+                  Encrypted Call Room: <code id="call-room-id">lobby</code>
+                </div>
+                <div id="call-telemetry" class="call-telemetry">
+                  Idle · XChaCha20-Poly1305 E2EE Frames · TX 0 audio / 0 screen · RX 0 audio / 0 screen
+                </div>
+              </div>
+            </div>
+
+            <div class="call-controls">
+              <input type="text" id="call-custom-room-input" class="field-input field-input-sm" placeholder="Room ID..." aria-label="Encrypted Call Room ID">
+              <button type="button" id="btn-call-refresh" class="btn btn-xs btn-secondary" title="Refresh Active Calls">Sync</button>
+              <button type="button" id="btn-call-join" class="btn btn-xs btn-emerald">Join Call</button>
+              <button type="button" id="btn-call-leave" class="btn btn-xs btn-danger hidden">Leave</button>
+              <button type="button" id="btn-call-push-to-talk" class="btn btn-xs btn-secondary" title="Hold with a pointer or Space. Release to stop the microphone." disabled>Hold to talk</button>
+              <button type="button" id="btn-call-audio-toggle" class="btn btn-xs btn-secondary" disabled>Mic / Tone Off</button>
+              <button type="button" id="btn-call-deafen-toggle" class="btn btn-xs btn-secondary" disabled>Deafen Off</button>
+              <button type="button" id="btn-call-camera-toggle" class="btn btn-xs btn-secondary" aria-pressed="false" disabled>Start camera</button>
+              <button type="button" id="btn-call-screen-toggle" class="btn btn-xs btn-secondary" disabled>Share Screen</button>
+              <button type="button" id="btn-call-send-test-frame" class="btn btn-xs btn-primary" disabled title="Transmit Encrypted Test Screen Frame">Send Test Frame</button>
+            </div>
+          </div>
+
+          <div class="call-deck-body">
+            <div class="call-sidebar-col">
+              <div class="call-meter-wrap">
+                <span class="call-meter-label">Encrypted Audio Level</span>
+                <div class="call-meter-track">
+                  <div id="call-audio-meter" class="call-meter-fill"></div>
+                </div>
+              </div>
+              <details id="call-devices" class="hidden">
+                <summary>Call devices</summary>
+                <div class="stack-form">
+                  <label for="call-audio-input">Microphone</label>
+                  <select id="call-audio-input" class="field-input field-input-sm">
+                    <option value="">System default</option>
+                  </select>
+                  <label for="call-audio-output">Speaker</label>
+                  <select id="call-audio-output" class="field-input field-input-sm" disabled>
+                    <option value="">System default</option>
+                  </select>
+                  <p id="call-audio-device-status" class="muted-note" role="status"></p>
+                  <div id="call-camera-device" class="stack-form hidden">
+                    <label for="call-camera-input">Camera</label>
+                    <select id="call-camera-input" class="field-input field-input-sm">
+                      <option value="">System default</option>
+                    </select>
+                  </div>
+                </div>
+              </details>
+              <details id="call-participant-audio" class="hidden">
+                <summary>Participant audio</summary>
+                <div class="stack-form">
+                  <label for="call-audio-participant">Participant</label>
+                  <select id="call-audio-participant" class="field-input field-input-sm"></select>
+                  <label for="call-participant-volume">Volume</label>
+                  <input id="call-participant-volume" type="range" min="0" max="100" step="5" value="100" aria-valuetext="100%">
+                  <button id="btn-mute-call-participant" type="button" class="btn btn-xs btn-secondary" aria-pressed="false">Mute participant</button>
+                </div>
+              </details>
+              <div class="call-sub-heading">Active Participants &amp; Rooms</div>
+              <div id="call-participants" class="call-participants">
+                <span class="muted-note">Not currently joined to a call room.</span>
+              </div>
+            </div>
+
+            <div class="call-canvas-wrap">
+              <canvas id="screen-share-canvas" class="hidden" width="640" height="320"></canvas>
+              <div id="screen-canvas-overlay" class="screen-canvas-overlay">
+                No active screen share
+              </div>
+            </div>
+          </div>
+          <div id="call-camera-panel" class="call-camera-panel hidden" aria-label="Call cameras">
+            <figure id="call-local-camera-tile" class="hidden">
+              <video id="call-local-camera" autoplay muted playsinline aria-label="Your camera preview"></video>
+              <figcaption>Your camera</figcaption>
+            </figure>
+            <figure id="call-remote-camera-tile" class="hidden">
+              <img id="call-remote-camera" alt="Contact's live camera">
+              <figcaption id="call-remote-camera-label">Contact's camera</figcaption>
+            </figure>
+          </div>
+        </section>
+
+        <!-- Timeline -->
+        <div id="dm-history-controls" class="inline-row dm-history-controls hidden">
+          <button type="button" id="btn-dm-history-unread" class="btn btn-xs btn-secondary">First unread</button>
+          <button type="button" id="btn-dm-history-older" class="btn btn-xs btn-secondary">Load older messages</button>
+          <button type="button" id="btn-dm-history-latest" class="btn btn-xs btn-secondary">Go to latest</button>
+        </div>
+        <div id="message-timeline" class="message-timeline" role="log" aria-live="polite"></div>
+
+        <!-- Live Ephemeral Typing Indicator -->
+        <div id="typing-indicator-bar" class="typing-indicator-bar hidden" aria-live="polite"></div>
+
+        <!-- Compose Dock -->
+        <footer id="compose-dock" class="compose-dock">
+          <div id="drop-zone-overlay" class="drop-zone-overlay hidden">
+            Drop file to encrypt into 64 KiB XChaCha20-Poly1305 chunks before transfer
+          </div>
+
+          <!-- Active Reply Banner -->
+          <div id="compose-reply-banner" class="compose-banner hidden">
+            <span id="compose-reply-text">Replying to message</span>
+            <button type="button" id="btn-cancel-reply" class="banner-close" aria-label="Cancel reply">×</button>
+          </div>
+
+          <!-- Privacy-First Consent-Gated URL Unfurl Prompt -->
+          <div id="compose-unfurl-bar" class="compose-banner compose-banner-privacy hidden">
+            <div class="unfurl-prompt-text">
+              <span class="privacy-tag">Privacy Guard</span>
+              URL detected (<code id="compose-detected-url"></code>). Wobbegong never auto-fetches links.
+            </div>
+            <div class="unfurl-prompt-actions">
+              <button type="button" id="btn-consent-compose-unfurl" class="btn btn-xs btn-primary">
+                Preview link
+              </button>
+              <button type="button" id="btn-dismiss-compose-unfurl" class="banner-close" aria-label="Dismiss link unfurl">×</button>
+            </div>
+          </div>
+
+          <div id="compose-commons-file" class="compose-banner compose-banner-privacy hidden">
+            <div class="unfurl-prompt-text">
+              <div id="commons-file-details" role="status"></div>
+              <div id="commons-file-source"></div>
+            </div>
+            <div class="unfurl-prompt-actions">
+              <button type="button" id="btn-check-commons-file" class="btn btn-xs btn-secondary">Check Commons file</button>
+              <button type="button" id="btn-attach-commons-file" class="btn btn-xs btn-primary hidden">Attach selected version</button>
+            </div>
+          </div>
+
+          <!-- Staged Consented Embed Preview -->
+          <div id="compose-embed-preview" class="compose-embed-staged hidden"></div>
+
+          <!-- Staged Encrypted Attachments -->
+          <div id="compose-attachments-list" class="compose-attachments-list hidden"></div>
+
+          <div id="compose-connection" class="compose-banner hidden">
+            <span id="compose-connection-status" role="status"></span>
+            <button type="button" id="btn-compose-pending-dms" class="btn btn-xs btn-secondary hidden">Pending delivery</button>
+          </div>
+
+          <!-- Message Input Form -->
+          <form id="compose-form" class="compose-row" autocomplete="off">
+            <input type="file" id="media-file-input" class="hidden" multiple>
+            <div class="compose-media-buttons">
+              <button type="button" id="btn-attach-media" class="btn btn-secondary compose-attach-btn" title="Encrypt &amp; Attach Media (PNG, JPEG, WebP, GIF, MP4, WebM, Audio, Files)">
+                + Attach
+              </button>
+              <button type="button" id="btn-open-gifs" class="btn btn-secondary" aria-label="Find a GIF">GIF</button>
+              <button type="button" id="btn-open-commons-videos" class="btn btn-secondary hidden" aria-label="Find a video">Video</button>
+              <button type="button" id="btn-open-images" class="btn btn-secondary hidden" aria-label="Find an image">Images</button>
+              <button type="button" id="btn-open-voice-note" class="btn btn-secondary hidden" aria-label="Record a voice note">Voice</button>
+            </div>
+            <textarea
+              id="compose-input"
+              class="compose-textarea"
+              rows="1"
+              aria-label="Message"
+              placeholder="Write an end-to-end encrypted message..."
+            ></textarea>
+            <button type="submit" id="btn-send-message" class="btn btn-primary compose-send-btn">
+              Send Sealed
+            </button>
+          </form>
+        </footer>
+      </section>
+    </main>
+
+    <!-- Column 4: Collapsible Right Thread / Members / Security Inspector -->
+    <aside id="right-inspector" class="right-inspector" aria-label="Inspector Panel">
+      <div class="inspector-tabs" role="tablist">
+        <button type="button" id="tab-btn-thread" class="inspector-tab" data-inspector-tab="thread">Thread</button>
+        <button type="button" id="tab-btn-members" class="inspector-tab" data-inspector-tab="members">Members</button>
+        <button type="button" id="tab-btn-security" class="inspector-tab active" data-inspector-tab="security">Security</button>
+        <button type="button" id="btn-close-inspector" class="icon-btn inspector-close" aria-label="Close inspector" title="Hide Inspector">×</button>
+      </div>
+
+      <!-- Thread Drawer Pane -->
+      <div id="inspector-thread-pane" class="inspector-pane hidden">
+        <div id="thread-empty-state" class="inspector-card muted-note">
+          Click <strong>Thread</strong> on any channel message to open or start a focused side thread.
+        </div>
+        <div id="thread-active-wrap" class="thread-active-wrap hidden">
+          <div id="thread-root-container" class="thread-root-container"></div>
+          <div class="inspector-section-title">THREAD REPLIES</div>
+          <div id="thread-replies-list" class="thread-replies-list"></div>
+          <form id="thread-compose-form" class="thread-compose-form" autocomplete="off">
+            <textarea id="thread-compose-input" class="field-textarea" rows="2" placeholder="Reply in encrypted thread..." required></textarea>
+            <button type="submit" id="btn-send-thread-reply" class="btn btn-primary btn-sm btn-block">Send Thread Reply</button>
+          </form>
+        </div>
+      </div>
+
+      <!-- Space Members & Epoch Key Rotation Pane -->
+      <div id="inspector-members-pane" class="inspector-pane hidden">
+        <div class="inspector-card">
+          <div class="inspector-section-title">SPACE EPOCH &amp; KEY ROTATION</div>
+          <div id="inspector-epoch-summary" class="epoch-summary-line">
+            Select a Space to manage members and SenderKey epochs.
+          </div>
+        </div>
+
+        <div id="inspector-space-controls" class="hidden">
+          <form id="space-invite-form" class="inspector-card" autocomplete="off">
+            <div class="inspector-section-title">INVITE VERIFIED CONTACT TO SPACE</div>
+            <select id="space-invite-contact-select" class="field-input"></select>
+            <input type="text" id="space-invite-contact-manual" class="field-input" placeholder="Or enter Contact WBG0 AccountId...">
+            <button type="submit" class="btn btn-primary btn-sm btn-block">Generate Space Invite</button>
+            <div id="space-invite-output-wrap" class="code-output-wrap hidden">
+              <span class="field-label">Space invite code</span>
+              <div class="code-output-row">
+                <span id="space-invite-code-out" class="field-input mono-sm compact-code"></span>
+                <button type="button" id="btn-copy-space-invite" class="btn btn-xs btn-secondary">Copy code</button>
+              </div>
+            </div>
+          </form>
+
+          <div class="inspector-card">
+            <div class="inspector-section-title">ROSTER &amp; CRYPTOGRAPHIC REVOCATION</div>
+            <div id="space-members-list" class="space-members-list"></div>
+            <form id="space-revoke-form" class="revoke-manual-form" autocomplete="off">
+              <label class="field-label" for="space-revoke-member-input">Revoke Member ID &amp; Rotate Epoch Keys</label>
+              <input type="text" id="space-revoke-member-input" class="field-input" placeholder="WBG0:... member AccountId" required>
+              <button type="submit" class="btn btn-danger btn-sm btn-block">Revoke Member &amp; Advance Epoch</button>
+            </form>
+          </div>
+        </div>
+      </div>
+
+      <!-- Security Inspector Pane -->
+      <div id="inspector-security-pane" class="inspector-pane">
+        <div class="inspector-card">
+          <div class="inspector-section-title">LOCAL ENDPOINT IDENTITY</div>
+          <dl class="kv-list">
+            <dt>Suite</dt>
+            <dd><code>WBG0</code> (Ed25519 / X25519 / XChaCha20-Poly1305 / BLAKE3)</dd>
+            <dt>Handle Address</dt>
+            <dd><code id="sec-local-address" class="code-break">Locked</code></dd>
+            <dt>Home Relay Domain</dt>
+            <dd><code id="sec-home-domain" class="code-break">Offline</code></dd>
+            <dt>AccountId</dt>
+            <dd><button type="button" id="sec-local-account-id" class="compact-code code-copy" aria-label="Copy account ID" title="Copy account ID" disabled>Locked</button></dd>
+            <dt>Identity Public Key</dt>
+            <dd><button type="button" id="sec-local-identity-pk" class="compact-code code-copy" aria-label="Copy public identity key" title="Copy public identity key" disabled>—</button></dd>
+            <dt>Vault Storage</dt>
+            <dd><span id="sec-vault-state">SQLCipher 4 (Argon2id KDF)</span></dd>
+          </dl>
+        </div>
+
+        <div class="inspector-card">
+          <div class="inspector-section-title">CONVERSATION CRYPTOGRAPHY</div>
+          <dl class="kv-list">
+            <dt>Context</dt>
+            <dd id="sec-conv-mode">None selected</dd>
+            <dt>Peer / Epoch</dt>
+            <dd><button type="button" id="sec-conv-detail" class="compact-code code-copy" aria-label="Copy conversation ID" title="Copy conversation ID" disabled>—</button><span id="sec-conv-epoch"></span></dd>
+            <dt>Verification</dt>
+            <dd id="sec-conv-trust">—</dd>
+          </dl>
+        </div>
+
+        <details class="inspector-card">
+          <summary>Transport details</summary>
+          <ul class="invariant-list">
+            <li>Loopback IPC strictly bound to <code>127.0.0.1</code></li>
+            <li>Header capability auth (<code>X-Wbg-Capability</code>); zero URL query parameters</li>
+            <li>Wire frames padded to <code>SealedEnvelope</code> fixed buckets</li>
+            <li>Active decrypted <code>blob:</code> URLs in RAM: <strong id="sec-blob-count">0</strong> (revoked on lock)</li>
+          </ul>
+        </details>
+      </div>
+    </aside>
+  </div>
+
+  <div id="screen-sharing-dock">
+    <div id="screen-sharing-control" class="screen-sharing-control hidden">
+      <div id="screen-sharing-actions" class="inline-row hidden">
+        <span id="screen-sharing-status" role="status">Sharing your screen</span>
+        <button type="button" id="btn-stop-screen-sharing" class="btn btn-sm btn-danger">Stop screen sharing</button>
+      </div>
+      <div id="camera-sharing-actions" class="inline-row hidden">
+        <span id="camera-sharing-status" role="status">Camera is on</span>
+        <button type="button" id="btn-stop-camera-sharing" class="btn btn-sm btn-danger">Stop camera</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Backdrop & Accessible Modals -->
+  <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <!-- Modal 1: Account and vault -->
+    <div id="modal-vault" class="modal-card hidden">
+      <div class="modal-header">
+        <h3>Account and Vault</h3>
+        <button type="button" class="modal-close" data-close-modal>×</button>
+      </div>
+      <div class="modal-body">
+        <div class="modal-section">
+          <h4>Vault Session Control</h4>
+          <div class="inline-row">
+            <input type="password" id="modal-unlock-passphrase" class="field-input" placeholder="Vault passphrase to unlock...">
+            <button type="button" id="btn-modal-unlock" class="btn btn-primary btn-sm">Unlock</button>
+            <button type="button" id="btn-modal-lock" class="btn btn-danger btn-sm">Lock Vault</button>
+          </div>
+          <p id="vault-browser-session" class="muted-note hidden"></p>
+          <p id="vault-build-info" class="muted-note hidden">
+            <span id="vault-build-version"></span>
+            <button type="button" id="vault-build-copy" class="compact-code code-copy hidden"
+                    aria-label="Copy source commit"></button>
+          </p>
+          <button type="button" id="btn-vault-disconnect-browser" class="btn btn-secondary btn-sm hidden">Disconnect this browser</button>
+          <label>
+            <input type="checkbox" id="cache-downloaded-media">
+            Highlight the option to keep opened attachments offline
+          </label>
+          <label>
+            <input type="checkbox" id="save-dm-videos">
+            Automatically save DM videos as I watch
+          </label>
+          <p id="media-storage-usage" class="muted-note" role="status"></p>
+          <p id="media-storage-configuration" class="muted-note hidden" role="status"></p>
+          <button type="button" id="btn-manage-local-media" class="btn btn-secondary btn-sm"
+                  aria-expanded="false" aria-controls="local-media-inventory">Manage local copies</button>
+          <button type="button" id="btn-manage-relay-repairs" class="btn btn-secondary btn-sm">Manage relay repairs</button>
+          <div id="local-media-inventory" class="stack-form hidden">
+            <p class="muted-note">Copies from saved conversations. Removing the only copy can make a file unavailable.</p>
+            <form id="local-media-search-form" class="inline-row">
+              <input id="local-media-filename" type="search" class="field-input field-input-sm"
+                     aria-label="Filter local copies by filename" placeholder="Part of a filename" maxlength="200" autocomplete="off">
+              <button id="btn-search-local-media" type="submit" class="btn btn-secondary btn-sm">Search copies</button>
+            </form>
+            <p id="local-media-inventory-status" class="muted-note" role="status"></p>
+            <div id="local-media-inventory-results" class="stack-form"></div>
+            <div class="inline-row">
+              <button type="button" id="btn-local-media-newest" class="btn btn-secondary btn-sm">Newest messages</button>
+              <button type="button" id="btn-local-media-older" class="btn btn-secondary btn-sm">Older messages</button>
+            </div>
+            <p id="unused-media-status" class="muted-note" role="status"></p>
+            <div class="inline-row">
+              <button type="button" id="btn-review-unused-media" class="btn btn-secondary btn-sm">Review unused copies</button>
+              <button type="button" id="btn-remove-unused-media" class="btn btn-danger btn-sm hidden">Remove reviewed copies</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-section">
+          <h4>Create Pseudonymous WBG0 Account</h4>
+          <form id="modal-create-account-form" class="stack-form" autocomplete="off">
+            <input type="text" id="modal-create-alias" class="field-input" aria-label="Account name" maxlength="64">
+            <input type="text" id="modal-create-domain" class="field-input" placeholder="Optional test relay domain">
+            <input type="password" id="modal-create-passphrase" class="field-input" placeholder="Vault passphrase (min 8 chars)" minlength="8" required>
+            <button type="submit" class="btn btn-emerald btn-sm">Create WBG0 Account</button>
+          </form>
+        </div>
+
+        <div class="modal-section">
+          <h4>Account Recovery</h4>
+          <p class="muted-note">Device-to-device recovery is unavailable in this build. Keep this device and its local vault to retain access.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal 2: Peer & Blind Relay Mesh -->
+    <div id="modal-mesh" class="modal-card hidden">
+      <div class="modal-header">
+        <h3>Home Server Domain &amp; Blind Relay Mesh</h3>
+        <button type="button" class="modal-close" data-close-modal>×</button>
+      </div>
+      <div class="modal-body">
+        <div class="modal-section">
+          <h4>Home Server / Relay Domain</h4>
+          <p class="muted-note">Select your primary Blind Relay server domain for NAT-traversing onion tunnels. Public <code>user@domain.tld</code> discovery requires an explicit launch setting.</p>
+          <form id="server-domain-form" class="stack-form" autocomplete="off">
+            <label class="field-label" for="server-domain-input">Server Domain or Host:Port</label>
+            <input type="text" id="server-domain-input" class="field-input" placeholder="Relay host:port" required>
+            <button type="submit" class="btn btn-emerald btn-sm">Switch / Connect Domain</button>
+          </form>
+        </div>
+
+        <div class="modal-section">
+          <dl class="kv-list">
+            <dt>Active Home Domain</dt>
+            <dd><code id="mesh-modal-domain">thedead.dog</code></dd>
+            <dt>Local Overlay Listener</dt>
+            <dd><code id="mesh-modal-listen">127.0.0.1:0</code></dd>
+            <dt>Active Overlay Peers</dt>
+            <dd><strong id="mesh-modal-peer-count">0</strong></dd>
+            <dt>Wire Framing</dt>
+            <dd><code>WBG0</code> SealedEnvelope Fixed Buckets (1024 / 4096 / 16384 / 65536 B)</dd>
+          </dl>
+        </div>
+
+        <div class="modal-section">
+          <h4>Connect Additional Peer or Blind Onion Relay</h4>
+          <form id="mesh-connect-form" class="stack-form" autocomplete="off">
+            <label class="field-label" for="mesh-peer-addr">Peer / Relay Socket Address</label>
+            <input type="text" id="mesh-peer-addr" class="field-input" placeholder="thedead.dog:8080" required>
+            <label class="checkbox-row">
+              <input type="checkbox" id="mesh-peer-relay" checked>
+              <span>Use as Blind Onion Relay Hop (carries only opaque SealedEnvelopes)</span>
+            </label>
+            <button type="submit" class="btn btn-primary btn-sm">Connect Overlay Hop</button>
+          </form>
+        </div>
+
+        <div class="modal-section">
+          <h4>Relay and peer connections</h4>
+          <p id="mesh-relay-reconnect-note" class="muted-note hidden" role="status"></p>
+          <ul id="mesh-peers-list" class="peer-pill-list">
+            <li class="muted-note">No peers connected in this session yet.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal 3: 1-Shot Cryptographic Contact Invites & Handle Resolution -->
+    <div id="modal-invites" class="modal-card hidden" role="dialog" aria-labelledby="contact-invite-title">
+      <div class="modal-header">
+        <h3 id="contact-invite-title" tabindex="-1">Add a contact</h3>
+        <button type="button" class="modal-close" data-close-modal aria-label="Close contact dialog">×</button>
+      </div>
+      <div class="modal-body">
+        <div id="invite-section-handle" class="modal-section">
+          <form id="resolve-handle-form" class="stack-form" autocomplete="off">
+            <label class="field-label" for="resolve-handle-input">Peer Handle Address</label>
+            <input type="text" id="resolve-handle-input" class="field-input mono-sm" placeholder="e.g. operator@thedead.dog" required>
+            <label class="field-label" for="resolve-handle-alias">Local Contact Alias (Optional)</label>
+            <input type="text" id="resolve-handle-alias" class="field-input" placeholder="Optional nickname (defaults to peer handle)">
+            <button type="submit" class="btn btn-emerald btn-sm">Connect via Handle</button>
+          </form>
+        </div>
+
+        <div id="invite-section-create" class="modal-section">
+          <p class="muted-note">Share the code privately. It can add one contact and expires after 24 hours.</p>
+          <button type="button" id="btn-generate-invite" class="btn btn-primary btn-sm">Generate code</button>
+          <div id="generated-invite-box" class="code-output-wrap hidden">
+            <span class="field-label">Invite code</span>
+            <div class="code-output-row">
+              <span id="generated-invite-code" class="field-input mono-sm compact-code"></span>
+              <button type="button" id="btn-copy-invite-code" class="btn btn-xs btn-secondary">Copy code</button>
+            </div>
+            <p id="generated-invite-expiry" class="muted-note" role="status"></p>
+          </div>
+          <h4 class="field-label">Active invites</h4>
+          <p id="active-invites-status" class="muted-note" role="status"></p>
+          <ul id="active-invites-list" class="stack-form"></ul>
+        </div>
+
+        <div id="invite-section-accept" class="modal-section">
+          <form id="accept-invite-form" class="stack-form" autocomplete="off">
+            <label class="field-label" for="accept-invite-code">Invite code or handle</label>
+            <textarea id="accept-invite-code" class="field-textarea mono-sm" rows="2" spellcheck="false" autocapitalize="none" required></textarea>
+            <label class="field-label" for="accept-invite-alias">Nickname (optional)</label>
+            <input type="text" id="accept-invite-alias" class="field-input" maxlength="64">
+            <button type="submit" id="btn-submit-invite" class="btn btn-emerald btn-sm">Accept invite</button>
+            <p id="accept-invite-status" class="muted-note" role="status"></p>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal 4: 60-Digit Safety Code Verification -->
+    <div id="modal-verify" class="modal-card hidden">
+      <div class="modal-header">
+        <h3>Verify contact</h3>
+        <button type="button" class="modal-close" data-close-modal>×</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted-note">
+          Exchange safety codes with <strong id="verify-contact-name"></strong> in person or
+          through another channel you already trust. Both codes should match.
+        </p>
+
+        <label class="field-label" for="verify-local-code">Your safety code</label>
+        <div class="inline-row">
+          <input type="text" id="verify-local-code" class="field-input mono-sm" readonly>
+          <button type="button" id="btn-copy-safety-code" class="btn btn-sm" aria-label="Copy your safety code">Copy</button>
+        </div>
+
+        <form id="verify-contact-form" class="stack-form" autocomplete="off">
+          <label class="field-label" for="verify-safety-input">Code from your contact</label>
+          <input type="text" id="verify-safety-input" class="field-input mono-sm" inputmode="numeric" spellcheck="false" required>
+          <div class="inline-row">
+            <button type="submit" class="btn btn-emerald">Verify</button>
+            <button type="button" id="btn-verify-later" class="btn btn-secondary" data-close-modal>Verify later</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Modal 5: Create / Join Space & Create Channel -->
+    <div id="modal-spaces" class="modal-card hidden">
+      <div class="modal-header">
+        <h3>Ungovernable Spaces &amp; Channels</h3>
+        <button type="button" class="modal-close" data-close-modal>×</button>
+      </div>
+      <div class="modal-body">
+        <div class="modal-section">
+          <h4>Create Serverless Space</h4>
+          <form id="create-space-form" class="stack-form" autocomplete="off">
+            <input type="text" id="create-space-name" class="field-input" placeholder="Space name (e.g. Reef Research)" required>
+            <button type="submit" class="btn btn-primary btn-sm">Create Space (Epoch #1)</button>
+          </form>
+        </div>
+
+        <div class="modal-section">
+          <h4>Join Space via Invite Code</h4>
+          <form id="join-space-form" class="stack-form" autocomplete="off">
+            <textarea id="join-space-code" class="field-textarea mono-sm" rows="2" placeholder="Paste space_invite_code..." required></textarea>
+            <button type="submit" class="btn btn-emerald btn-sm">Join Space</button>
+          </form>
+        </div>
+
+        <div id="modal-create-channel-section" class="modal-section">
+          <h4>Create Channel in Active Space</h4>
+          <form id="create-channel-form" class="stack-form" autocomplete="off">
+            <input type="text" id="create-channel-name" class="field-input" placeholder="Channel name (e.g. general, media-drop, Lounge)" required>
+            <label class="field-label" for="create-channel-kind">Channel Kind</label>
+            <select id="create-channel-kind" class="field-input">
+              <option value="text">#text — Encrypted Text &amp; Threads</option>
+              <option value="media">#media — 64 KiB AEAD Media Gallery</option>
+              <option value="voice">voice — Encrypted Voice &amp; Screen Room</option>
+            </select>
+            <button type="submit" class="btn btn-secondary btn-sm">Create Channel</button>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal 6: Direct In-Memory Daemon Capability -->
+    <div id="modal-capability" class="modal-card hidden">
+      <div class="modal-header">
+        <h3>Loopback IPC Capability Authentication</h3>
+        <button type="button" class="modal-close" data-close-modal>×</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted-note">
+          When launched via <code>wobbegong</code> or <code>launch.py</code>, the local gateway injects
+          <code>X-Wbg-Capability</code> server-side using an ephemeral <code>HttpOnly; SameSite=Strict</code>
+          cookie + CSRF header. If this UI is hosted directly against a standalone <code>wbgd</code>, paste the
+          64-hex capability from <code>daemon-ipc.json</code> into volatile RAM below (never persisted to disk or URLs).
+        </p>
+        <form id="capability-override-form" class="stack-form" autocomplete="off">
+          <label class="field-label" for="capability-hex-input">Volatile In-Memory X-Wbg-Capability (64-hex)</label>
+          <input type="password" id="capability-hex-input" class="field-input mono-sm" placeholder="Leave empty when using wobbegong or launch.py...">
+          <div class="inline-row">
+            <button type="submit" class="btn btn-primary btn-sm">Apply In-Memory Token</button>
+            <button type="button" id="btn-clear-capability" class="btn btn-secondary btn-sm">Clear Override</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Modal 7: Quick Switcher & Decrypted Timeline Search (Ctrl+K) -->
+    <div id="modal-search" class="modal-card modal-search-card hidden">
+      <div class="modal-header">
+        <h3>Quick Switcher &amp; Encrypted Timeline Search</h3>
+        <button type="button" class="modal-close" data-close-modal>×</button>
+      </div>
+      <div class="modal-body">
+        <input type="search" id="search-query-input" class="field-input" aria-label="Search conversations, messages, or filenames" placeholder="Search conversations, messages, or filenames" maxlength="200" autocomplete="off">
+        <div class="inline-row search-dm-controls">
+          <select id="search-dm-contact" class="field-input" aria-label="Saved DM conversation">
+            <option value="">All DM conversations</option>
+          </select>
+          <button type="button" id="btn-search-saved-dms" class="btn btn-secondary btn-sm" disabled>Search saved DMs</button>
+          <button type="button" id="btn-search-dm-attachments" class="btn btn-secondary btn-sm">Find attachments</button>
+          <button type="button" id="btn-search-saved-channel" class="btn btn-secondary btn-sm hidden" disabled>Search this channel</button>
+          <button type="button" id="btn-search-saved-space" class="btn btn-secondary btn-sm hidden" disabled>Search this Space</button>
+          <button type="button" id="btn-open-discord-archive" class="btn btn-secondary btn-sm">Open Discord export</button>
+        </div>
+        <p id="timeline-search-status" class="muted-note" role="status"></p>
+        <div id="search-results-list" class="search-results-list" role="listbox"></div>
+        <div class="inline-row search-dm-controls">
+          <button type="button" id="btn-search-dms-newest" class="btn btn-secondary btn-sm hidden">Newest saved matches</button>
+          <button type="button" id="btn-search-dms-older" class="btn btn-secondary btn-sm hidden">Older saved matches</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="modal-pending-dms" class="modal-card hidden" role="dialog" aria-modal="true" aria-labelledby="pending-dms-title">
+      <div class="modal-header">
+        <h3 id="pending-dms-title">Pending delivery</h3>
+        <button type="button" id="btn-close-pending-dms" class="modal-close" data-close-modal aria-label="Close">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="inline-row">
+          <button type="button" id="btn-refresh-pending-dms" class="btn btn-secondary btn-sm">Refresh</button>
+          <button type="button" id="btn-older-pending-dms" class="btn btn-secondary btn-sm hidden">Older messages</button>
+        </div>
+        <p id="pending-dms-status" class="muted-note" role="status"></p>
+        <ul id="pending-dms-list" class="pending-dms-list" aria-label="Unconfirmed direct messages"></ul>
+      </div>
+    </div>
+
+    <div id="modal-gifs" class="modal-card hidden" role="dialog" aria-modal="true" aria-labelledby="gif-picker-title">
+      <div class="modal-header">
+        <h3 id="gif-picker-title">Find a GIF</h3>
+        <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
+      </div>
+      <div class="modal-body stack-form">
+        <input type="search" id="gif-query" class="field-input" aria-label="Search GIFs" placeholder="Search by name or keyword" maxlength="200" autocomplete="off">
+        <label id="gif-offline-filter" class="checkbox-row hidden">
+          <input type="checkbox" id="gif-offline-only">
+          Available offline only
+        </label>
+        <label id="gif-relay-filter" class="checkbox-row hidden">
+          <input type="checkbox" id="gif-include-relays">
+          Include copies that may be on connected relays
+        </label>
+        <div id="commons-gif-search" class="stack-form hidden">
+          <button type="button" id="btn-search-commons-gifs" class="btn btn-sm btn-secondary">Search Wikimedia Commons</button>
+          <p class="muted-note">Searching sends your query and the Wobbegong host’s IP address to Wikimedia. Adding a result uses a saved copy or downloads the selected revision.</p>
+          <div id="openverse-media-search" class="stack-form">
+            <button type="button" id="btn-search-openverse" class="btn btn-sm btn-secondary">Search Openverse</button>
+            <p class="muted-note">Openverse receives your query. Wikimedia checks the matching file IDs. Both services receive the Wobbegong host’s IP address.</p>
+            <p class="muted-note">Search uses Openverse. Wobbegong is independently developed, without Openverse endorsement or certification.</p>
+          </div>
+        </div>
+        <div id="saved-video-preview" class="stack-form hidden">
+          <div class="inline-row">
+            <strong id="saved-video-title"></strong>
+            <button id="btn-close-saved-video" type="button" class="btn btn-xs btn-secondary">Close video</button>
+          </div>
+          <div id="saved-video-player"></div>
+          <p id="saved-video-status" class="muted-note" role="status"></p>
+          <div class="inline-row">
+            <button id="btn-saved-video-retain" type="button" class="btn btn-xs btn-secondary hidden"
+                    title="Save when every part arrives during playback">Save as you watch</button>
+            <button id="btn-saved-video-keep" type="button" class="btn btn-xs btn-secondary hidden"
+                    title="Fetch missing parts and save an encrypted copy">Keep offline</button>
+          </div>
+          <p id="saved-video-storage-status" class="muted-note" role="status"></p>
+        </div>
+        <div id="gif-results" class="gif-results"></div>
+        <div id="gif-status" class="muted-note" role="status"></div>
+      </div>
+    </div>
+
+    <div id="modal-voice-note" class="modal-card hidden" role="dialog" aria-modal="true" aria-labelledby="voice-note-title">
+      <div class="modal-header">
+        <h3 id="voice-note-title">Voice note</h3>
+        <button type="button" id="btn-discard-voice-note" class="modal-close" data-close-modal aria-label="Discard voice note">×</button>
+      </div>
+      <div class="modal-body stack-form">
+        <p id="voice-note-status" role="status"></p>
+        <audio id="voice-note-preview" class="attachment-media-audio hidden" controls preload="metadata" aria-label="Voice note preview"></audio>
+        <div class="inline-row">
+          <button type="button" id="btn-stop-voice-note" class="btn btn-danger hidden">Stop recording</button>
+          <button type="button" id="btn-attach-voice-note" class="btn btn-primary hidden">Attach voice note</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="modal-discord-archive" class="modal-card hidden">
+      <div class="modal-header">
+        <h3>Discord channel archive</h3>
+        <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
+      </div>
+      <div class="modal-body stack-form">
+        <label for="discord-archive-file">Choose Discord channel JSON files, a Discord ZIP, or a Wobbegong channel export</label>
+        <input type="file" id="discord-archive-file" accept=".zip,application/zip,.json,application/json" multiple>
+        <p class="muted-note">Personal archive. Author names and dates come from the file. Source coverage and security are unknown.</p>
+        <div id="discord-package-picker" class="stack-form hidden">
+          <label id="discord-package-label" for="discord-package-channel">Server channel</label>
+          <select id="discord-package-channel" class="field-input" aria-describedby="discord-package-help"></select>
+          <p id="discord-package-help" class="muted-note"></p>
+        </div>
+        <div class="inline-row">
+          <select id="discord-saved-channel" class="field-input" aria-label="Saved Discord channels"></select>
+          <button type="button" id="btn-open-saved-discord" class="btn btn-sm btn-secondary" disabled>Open saved</button>
+        </div>
+        <p id="discord-archive-usage" class="muted-note hidden" role="status"></p>
+        <div id="discord-discrub-picker" class="stack-form hidden">
+          <label for="discord-discrub-files">Add Discrub ZIP or JSON pages</label>
+          <input type="file" id="discord-discrub-files" accept=".zip,application/zip,.json,application/json" multiple aria-describedby="discord-discrub-help">
+          <p id="discord-discrub-help" class="muted-note"></p>
+          <div id="discord-discrub-zip-picker" class="stack-form hidden">
+            <label for="discord-discrub-zip-group">Page group for this channel</label>
+            <select id="discord-discrub-zip-group" class="field-input"></select>
+          </div>
+        </div>
+        <div id="discord-archive-save" class="stack-form hidden">
+          <p class="muted-note">Saving keeps this channel's text, dates, author labels and supplied references in your encrypted vault. Other export fields and media files are omitted.</p>
+          <label><input type="checkbox" id="discord-archive-consent"> I am authorized to keep this channel archive.</label>
+          <button type="button" id="btn-save-discord-archive" class="btn btn-sm btn-primary" disabled>Save to vault</button>
+        </div>
+        <div class="inline-row">
+          <input type="search" id="discord-archive-query" class="field-input" aria-label="Search Discord archives" placeholder="Search text or author" maxlength="200" autocomplete="off">
+          <button type="button" id="btn-search-saved-discord" class="btn btn-sm btn-secondary" disabled>Search saved channels</button>
+        </div>
+        <details id="discord-search-filters">
+          <summary>Saved archive search filters</summary>
+          <div class="stack-form">
+            <label for="discord-search-phrase">Exact phrase in message</label>
+            <input type="search" id="discord-search-phrase" class="field-input" maxlength="200" autocomplete="off">
+            <label for="discord-search-exclude">Exclude terms from message</label>
+            <input type="search" id="discord-search-exclude" class="field-input" maxlength="200" autocomplete="off">
+            <label for="discord-search-channel">Channel</label>
+            <select id="discord-search-channel" class="field-input">
+              <option value="">All saved channels</option>
+            </select>
+            <label for="discord-search-author">Author label</label>
+            <input type="search" id="discord-search-author" class="field-input" maxlength="100" autocomplete="off">
+            <label for="discord-search-attachment">Attachment filename</label>
+            <input type="search" id="discord-search-attachment" class="field-input" maxlength="200" autocomplete="off">
+            <label for="discord-search-message">Discord server message link or ID</label>
+            <input type="search" id="discord-search-message" class="field-input" maxlength="128" autocomplete="off" spellcheck="false">
+            <label for="discord-search-from">Sent from (date in export)</label>
+            <input type="date" id="discord-search-from" class="field-input">
+            <label for="discord-search-through">Sent through (date in export)</label>
+            <input type="date" id="discord-search-through" class="field-input">
+            <label><input type="checkbox" id="discord-search-latest"> Latest observed version only</label>
+          </div>
+        </details>
+        <button type="button" id="btn-clear-discord-archive" class="btn btn-secondary btn-sm">Clear view</button>
+        <details id="discord-archive-export" class="hidden">
+          <summary>Export saved channel</summary>
+          <p class="muted-note">Download all saved messages and earlier observed versions for this channel as a readable JSON file outside your encrypted vault.</p>
+          <button type="button" id="btn-export-discord-archive" class="btn btn-secondary btn-sm">Download channel JSON</button>
+        </details>
+        <details id="discord-archive-remove" class="hidden">
+          <summary>Remove saved channel</summary>
+          <p class="muted-note">Remove the saved messages and observed versions for this channel from your vault.</p>
+          <button type="button" id="btn-remove-discord-archive" class="btn btn-sm btn-danger-outline">Remove from vault</button>
+        </details>
+        <p id="discord-archive-status" role="status" tabindex="-1"></p>
+        <div class="inline-row">
+          <button type="button" id="btn-show-discord-context" class="btn btn-sm btn-secondary hidden">Show nearby messages</button>
+          <button type="button" id="btn-show-discord-channel" class="btn btn-sm btn-secondary hidden">Show full channel</button>
+          <button type="button" id="btn-open-discord-parent" class="btn btn-sm btn-secondary hidden">Open saved parent channel</button>
+        </div>
+        <div id="discord-excerpt-actions" class="inline-row hidden"></div>
+        <div id="discord-archive-results" class="search-results-list"></div>
+        <div id="discord-search-pages" class="inline-row hidden" role="group" aria-label="Saved archive result pages">
+          <button type="button" id="btn-discord-newest-matches" class="btn btn-sm btn-secondary" disabled>Newest matches</button>
+          <button type="button" id="btn-discord-older-matches" class="btn btn-sm btn-secondary" disabled>Older matches</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="modal-attachment-share" class="modal-card hidden">
+      <div class="modal-header">
+        <h3>Share to another DM</h3>
+        <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
+      </div>
+      <form id="attachment-share-form" class="modal-body stack-form">
+        <p id="attachment-share-filename"></p>
+        <label for="attachment-share-contact">Send to</label>
+        <select id="attachment-share-contact" class="field-input" required></select>
+        <p class="muted-note">Wobbegong uses a copy from this device or a connected relay and encrypts it for the selected DM with a fresh key. The filename and any source attribution travel with it.</p>
+        <label><input id="attachment-share-consent" type="checkbox" required> I have permission to share this file with the selected contact.</label>
+        <button type="submit" id="btn-attachment-share" class="btn btn-primary" disabled>Send encrypted copy</button>
+        <p id="attachment-share-status" role="status"></p>
+      </form>
+    </div>
+
+    <div id="modal-relay-repairs" class="modal-card hidden">
+      <div class="modal-header">
+        <h3>Scheduled relay repairs</h3>
+        <button type="button" id="btn-close-relay-repairs" class="modal-close" data-close-modal aria-label="Close">×</button>
+      </div>
+      <div class="modal-body stack-form">
+        <form id="relay-repair-form" class="stack-form hidden">
+          <strong id="relay-repair-filename"></strong>
+          <label for="relay-repair-destination">Destination relay</label>
+          <select id="relay-repair-destination" class="field-input" required></select>
+          <p class="muted-note">While the vault is unlocked, Wobbegong can check this relay every ten minutes and upload a verified copy when one is missing, incomplete, or expired.</p>
+          <button type="submit" id="btn-schedule-relay-repair" class="btn btn-primary" disabled>Schedule repair</button>
+        </form>
+        <div class="inline-row">
+          <button type="button" id="btn-refresh-relay-repairs" class="btn btn-secondary btn-sm">Refresh status</button>
+          <p id="relay-repair-status" class="muted-note" role="status"></p>
+        </div>
+        <div id="relay-repair-list" class="stack-form"></div>
+      </div>
+    </div>
+
+    <div id="modal-youtube" class="modal-card hidden">
+      <div class="modal-header">
+        <h3>YouTube video</h3>
+        <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
+      </div>
+      <div class="modal-body stack-form">
+        <p>Opening or loading the video contacts YouTube. YouTube can receive your network address, device, player origin and playback activity and may show ads.</p>
+        <div id="youtube-eligibility" class="hidden">
+          <p class="muted-note">Checking eligibility sends the video ID to YouTube and uses this installation’s API quota. Wobbegong keeps the result in memory for the request. The player streams directly from YouTube.</p>
+          <button type="button" id="btn-check-youtube" class="btn btn-sm btn-secondary">Check player eligibility</button>
+          <p id="youtube-eligibility-status" role="status"></p>
+        </div>
+        <div id="youtube-player-view" class="hidden"></div>
+        <div id="youtube-watch-controls" class="hidden">
+          <div class="inline-row">
+            <button type="button" id="btn-youtube-watch-share" class="btn btn-sm btn-secondary">Share my playback</button>
+            <button type="button" id="btn-youtube-watch-follow" class="btn btn-sm btn-secondary">Follow contact</button>
+            <button type="button" id="btn-youtube-watch-resync" class="btn btn-sm btn-secondary hidden">Sync now</button>
+            <button type="button" id="btn-youtube-watch-stop" class="btn btn-sm btn-secondary hidden">Stop syncing</button>
+          </div>
+          <p id="youtube-watch-status" class="muted-note" role="status"></p>
+        </div>
+        <div class="inline-row">
+          <button type="button" id="btn-stop-youtube" class="btn btn-secondary hidden">Unload player</button>
+          <button type="button" id="btn-open-youtube" class="btn btn-primary">Open on YouTube</button>
+          <button type="button" id="btn-copy-youtube" class="btn btn-secondary">Copy link</button>
+        </div>
+        <div class="inline-row">
+          <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener noreferrer">YouTube Terms</a>
+          <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">Google Privacy Policy</a>
+        </div>
+        <label id="youtube-player-preference" class="hidden"><input id="youtube-player-disabled" type="checkbox"> Disable YouTube integration on this device</label>
+      </div>
+    </div>
+
+    <div id="modal-watch" class="modal-card hidden">
+      <div class="modal-header">
+        <h3 id="watch-title">Watch together</h3>
+        <button type="button" class="modal-close" aria-label="Close watch session" data-close-modal>×</button>
+      </div>
+      <div class="modal-body">
+        <video id="watch-video" class="attachment-media-video" controls playsinline preload="metadata"></video>
+        <p id="watch-copy-status" class="muted-note hidden" role="status"></p>
+        <p id="watch-relay-status" class="muted-note hidden" role="status"></p>
+        <ul id="watch-relay-details" class="relay-copy-details muted-note hidden" aria-label="Last relay check"></ul>
+        <p id="watch-status" class="muted-note" role="status"></p>
+        <div class="attachment-actions">
+          <button type="button" id="btn-watch-share" class="btn btn-sm btn-primary">Share my playback</button>
+          <button type="button" id="btn-watch-follow" class="btn btn-sm btn-secondary">Follow contact</button>
+          <button type="button" id="btn-watch-resync" class="btn btn-sm btn-secondary hidden">Sync now</button>
+          <button type="button" id="btn-watch-stop" class="btn btn-sm btn-secondary hidden">Stop syncing</button>
+          <button type="button" id="btn-watch-save-progress" class="btn btn-sm btn-secondary hidden">Save as you watch</button>
+          <button type="button" id="btn-watch-save-offline" class="btn btn-sm btn-secondary hidden">Keep offline</button>
+          <button type="button" id="btn-watch-check-relays" class="btn btn-sm btn-secondary hidden">Check relay copies</button>
+          <button type="button" id="btn-watch-open-full" class="btn btn-sm btn-secondary hidden">Open full file</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal 8: Full-Viewport Decrypted Image & Screen Lightbox -->
+    <div id="modal-lightbox" class="modal-card modal-lightbox-card hidden">
+      <div class="modal-header">
+        <h3 id="lightbox-title">Decrypted Media Preview</h3>
+        <button type="button" class="modal-close" data-close-modal>×</button>
+      </div>
+      <div class="modal-body lightbox-body">
+        <div class="lightbox-stage">
+          <img id="lightbox-img" class="lightbox-img" alt="Decrypted full-size preview">
+        </div>
+        <div class="lightbox-footer">
+          <a id="lightbox-download" class="btn btn-xs btn-secondary" download="decrypted-media.png">Save Decrypted Image</a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Non-blocking Toast Notifications -->
+  <div id="toast-container" class="toast-container" aria-live="polite">
+    <div id="media-quota-notice" class="toast toast-error media-quota-notice hidden">
+      <p id="media-quota-message"></p>
+      <div class="inline-row">
+        <button type="button" id="btn-quota-manage" class="btn btn-xs btn-secondary">Manage local copies</button>
+        <button type="button" id="btn-quota-dismiss" class="btn btn-xs btn-secondary">Dismiss</button>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

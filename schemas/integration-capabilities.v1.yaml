@@ -1,0 +1,306 @@
+schema_id: "org.wobbegong.integration-capabilities"
+schema_version: 1
+document_version: "1.0.0"
+document_status: "design_inventory"
+runtime_support_claim: false
+source:
+  path: "TRANSPORT_AND_IMPORT_MATRIX.md"
+  snapshot_reviewed_at: "2026-07-26"
+  reviewed_at_semantics: "Each record inherits the canonical matrix snapshot date; recheck unstable policy and API facts before implementation and every release."
+
+record_schema:
+  required_fields:
+    - id
+    - name
+    - layer
+    - runtime_supported
+    - carrier_status
+    - import_status
+    - supported_lanes
+    - trust_class
+    - requirements
+    - limitations
+    - reviewed_at
+  expected_integration_ids:
+    - ip
+    - tcp
+    - udp
+    - irc
+    - i2p
+    - tor
+    - discord
+    - teamspeak
+    - facebook_messenger
+    - x_twitter
+    - instagram
+    - owncloud
+  expected_integration_names:
+    - "IP"
+    - "TCP"
+    - "UDP"
+    - "IRC"
+    - "I2P"
+    - "Tor"
+    - "Discord"
+    - "TeamSpeak"
+    - "Facebook/Messenger"
+    - "X/Twitter"
+    - "Instagram"
+    - "ownCloud"
+  enums:
+    layer:
+      - network_substrate
+      - transport_substrate
+      - open_protocol_carrier
+      - anonymity_overlay
+      - closed_platform
+      - object_store_protocol
+    carrier_status:
+      - not_a_carrier
+      - design_only
+      - conditional_design
+      - experimental_design
+      - disabled_by_default_design
+    import_status:
+      - not_applicable
+      - design_only
+    supported_lane:
+      - CONTROL
+      - EVENT
+      - BULK
+      - AUDIO
+      - VIDEO
+    carrier_trust_class:
+      - untrusted_network_substrate
+      - untrusted_transport_substrate
+      - untrusted_ciphertext_carrier
+      - untrusted_anonymity_overlay
+      - untrusted_policy_relay
+      - untrusted_ciphertext_store
+    importer_trust_class:
+      - none
+      - local_plaintext_importer
+  field_semantics:
+    runtime_supported: "Executable, packaged, conformance-tested support. Every v1 record is false."
+    carrier_status: "Design eligibility only; it never asserts a runtime adapter."
+    import_status: "Design eligibility only; a carrier role never grants importer authority."
+    supported_lanes: "Lanes permitted by the design if a future adapter passes all gates; not runtime support."
+    trust_class: "Separate carrier and importer trust boundaries for this integration."
+    reviewed_at: "Date of the canonical research snapshot, not a perpetual policy warranty."
+
+integrations:
+  - id: ip
+    name: "IP"
+    layer: network_substrate
+    runtime_supported: false
+    carrier_status: not_a_carrier
+    import_status: not_applicable
+    supported_lanes: []
+    trust_class:
+      carrier: untrusted_network_substrate
+      importer: none
+    requirements:
+      - "Use only beneath an authenticated transport such as QUIC, peer-authenticated TLS, DTLS/WebRTC, or a reviewed equivalent."
+      - "Require explicit route policy before peer-IP exposure."
+    limitations:
+      - "IP provides no Wobbegong framing, peer identity, confidentiality, delivery semantics, or import authority."
+      - "Addresses, ports, routes, timing, and sizes remain visible; direct P2P exposes endpoint addresses."
+    reviewed_at: "2026-07-26"
+
+  - id: tcp
+    name: "TCP"
+    layer: transport_substrate
+    runtime_supported: false
+    carrier_status: design_only
+    import_status: not_applicable
+    supported_lanes: [CONTROL, EVENT, BULK]
+    trust_class:
+      carrier: untrusted_transport_substrate
+      importer: none
+    requirements:
+      - "Add explicit framing and peer-authenticated TLS or another reviewed secure channel around the inner E2EE envelope."
+      - "Bind the live connection to verified Wobbegong device identity."
+    limitations:
+      - "TCP supplies no native confidentiality or message boundaries."
+      - "Head-of-line stalls make it a poor default for live media under loss; connection or TLS server identity is not Wobbegong identity."
+    reviewed_at: "2026-07-26"
+
+  - id: udp
+    name: "UDP"
+    layer: transport_substrate
+    runtime_supported: false
+    carrier_status: design_only
+    import_status: not_applicable
+    supported_lanes: [AUDIO, VIDEO]
+    trust_class:
+      carrier: untrusted_transport_substrate
+      importer: none
+    requirements:
+      - "Use reviewed QUIC/QUIC DATAGRAM or WebRTC bindings; raw UDP requires a separate security and congestion-control ADR."
+      - "Implement congestion control, pacing, replay handling, PMTU behavior, loss handling, and bounded FEC without relying on IP fragmentation."
+    limitations:
+      - "Raw UDP has no delivery, ordering, duplicate protection, congestion control, confidentiality, or peer authentication."
+      - "State-changing content must not be sent as replayable 0-RTT data."
+    reviewed_at: "2026-07-26"
+
+  - id: irc
+    name: "IRC"
+    layer: open_protocol_carrier
+    runtime_supported: false
+    carrier_status: design_only
+    import_status: design_only
+    supported_lanes: [CONTROL, EVENT, BULK]
+    trust_class:
+      carrier: untrusted_ciphertext_carrier
+      importer: local_plaintext_importer
+    requirements:
+      - "Use validated TLS, IRCv3 STS where available, bounded base64 chunking, digest, expiry, ACK/retry, strict rate limits, and precise gap reporting."
+      - "Import only logs/history the user is authorized to access."
+    limitations:
+      - "Assume classic 512-byte lines and non-universal extensions; only very small attachments are eligible and live voice/video is unsupported."
+      - "Servers observe accounts, nicks, targets, IP, timing, and sizes and may ban, replay, reorder, drop, or truncate; nick identity is not Wobbegong identity."
+    reviewed_at: "2026-07-26"
+
+  - id: i2p
+    name: "I2P"
+    layer: anonymity_overlay
+    runtime_supported: false
+    carrier_status: experimental_design
+    import_status: not_applicable
+    supported_lanes: [CONTROL, EVENT, BULK]
+    trust_class:
+      carrier: untrusted_anonymity_overlay
+      importer: none
+    requirements:
+      - "Connect to a local router through a Unix socket or loopback SAM endpoint, or use authenticated TLS for a deliberately remote bridge."
+      - "Use Streaming for reliable control/events/files and measure every proposed datagram use separately."
+    limitations:
+      - "Small datagram audio remains experimental; HD video is not assumed supported and large datagrams fragment badly."
+      - "Multi-hop slow paths, local-router trust, identification, correlation, Sybil, harvesting, flooding, and blocking risks remain."
+    reviewed_at: "2026-07-26"
+
+  - id: tor
+    name: "Tor"
+    layer: anonymity_overlay
+    runtime_supported: false
+    carrier_status: design_only
+    import_status: not_applicable
+    supported_lanes: [CONTROL, EVENT, BULK]
+    trust_class:
+      carrier: untrusted_anonymity_overlay
+      importer: none
+    requirements:
+      - "Use onion-service TCP streams with separate Wobbegong E2EE and optional client authorization."
+      - "In anonymity-only mode, perform no clearnet DNS, direct candidate gathering, or silent fallback."
+    limitations:
+      - "Tor is stream-oriented and makes no generic UDP, HD-video, or ordinary low-latency media promise."
+      - "It can be blocked or denied service and does not defeat an observer correlating both ends."
+    reviewed_at: "2026-07-26"
+
+  - id: discord
+    name: "Discord"
+    layer: closed_platform
+    runtime_supported: false
+    carrier_status: experimental_design
+    import_status: design_only
+    supported_lanes: [EVENT, BULK]
+    trust_class:
+      carrier: untrusted_policy_relay
+      importer: local_plaintext_importer
+    requirements:
+      - "Limit import to a user-selected data package or separately authorized guild-bot history within installed/scoped channels."
+      - "Any carrier experiment requires current policy review, opt-in guild-bot or user-initiated bot-DM use, dynamic rate handling, and opaque Wobbegong ciphertext."
+    limitations:
+      - "No self-bot, ordinary user token, scraping, undocumented client API, deprecated group-DM assumption, or Discord voice tunnel."
+      - "Data packages are not complete two-sided history; privileged intents, transformations, edits/deletions, attachment gaps, platform accounts, timing, and sizes remain."
+    reviewed_at: "2026-07-26"
+
+  - id: teamspeak
+    name: "TeamSpeak"
+    layer: closed_platform
+    runtime_supported: false
+    carrier_status: conditional_design
+    import_status: design_only
+    supported_lanes: [EVENT, BULK]
+    trust_class:
+      carrier: untrusted_policy_relay
+      importer: local_plaintext_importer
+    requirements:
+      - "Gate small text/file envelope use on pinned SSH or validated HTTPS to self-hosted TS6 ServerQuery with a dedicated least-privilege account and versioned capability tests."
+      - "Run a TS3 desktop importer over mutually authenticated encrypted user-only IPC with persistent consent and a recording indicator for optional PCM."
+    limitations:
+      - "ServerQuery is administration/query, not a TS6 client or media API; hosted availability is not assumed."
+      - "No HTTP Query, broad stored serveradmin, native voice tunnel, undocumented TS6 client/video/screenshare API, audio-modulated ciphertext, or background PCM capture."
+    reviewed_at: "2026-07-26"
+
+  - id: facebook_messenger
+    name: "Facebook/Messenger"
+    layer: closed_platform
+    runtime_supported: false
+    carrier_status: disabled_by_default_design
+    import_status: design_only
+    supported_lanes: [EVENT]
+    trust_class:
+      carrier: untrusted_policy_relay
+      importer: local_plaintext_importer
+    requirements:
+      - "Use a user-selected personal export or approved Page inbox import."
+      - "Any later Page-to-person relay requires a Page, approved messaging permission, server-held scoped token, webhook connector, recipient-initiated/currently allowed window, and current App Review."
+    limitations:
+      - "Generic personal/group relay and consumer UI automation are disabled."
+      - "Business templates, utility categories, and regional exceptions are not generic relay authority; the Page/platform observes graph, account, timing, and size metadata."
+    reviewed_at: "2026-07-26"
+
+  - id: x_twitter
+    name: "X/Twitter"
+    layer: closed_platform
+    runtime_supported: false
+    carrier_status: experimental_design
+    import_status: design_only
+    supported_lanes: [EVENT, BULK]
+    trust_class:
+      carrier: untrusted_policy_relay
+      importer: local_plaintext_importer
+    requirements:
+      - "Use a user archive or currently authorized legacy-DM lookup for import."
+      - "Any carrier experiment requires official OAuth, prior recipient intent, easy opt-out, dynamic quotas, opaque ciphertext, and current edit/deletion lifecycle handling."
+    limitations:
+      - "API history windows may be incomplete; live media is unsupported."
+      - "No undocumented XChat content access; XChat event notifications do not authorize content read or send."
+    reviewed_at: "2026-07-26"
+
+  - id: instagram
+    name: "Instagram"
+    layer: closed_platform
+    runtime_supported: false
+    carrier_status: disabled_by_default_design
+    import_status: design_only
+    supported_lanes: [EVENT]
+    trust_class:
+      carrier: untrusted_policy_relay
+      importer: local_plaintext_importer
+    requirements:
+      - "Use a user-selected Accounts Center export or approved professional-account inbox import."
+      - "Any later one-person business relay requires a professional account, approved messaging access, scoped server-held token, webhooks, recipient initiation, and current messaging-window compliance."
+    limitations:
+      - "Generic personal relay and consumer UI automation are disabled; group messaging is unsupported."
+      - "HUMAN_AGENT is for genuine human support and is not authority for automated opaque relay traffic."
+    reviewed_at: "2026-07-26"
+
+  - id: owncloud
+    name: "ownCloud"
+    layer: object_store_protocol
+    runtime_supported: false
+    carrier_status: design_only
+    import_status: design_only
+    supported_lanes: [EVENT, BULK]
+    trust_class:
+      carrier: untrusted_ciphertext_store
+      importer: local_plaintext_importer
+    requirements:
+      - "Use HTTPS, capability discovery, a revocable OAuth/OIDC token or app password, bounded WebDAV/tus transfer, Wobbegong AEAD/signatures, random object names, and separate outer randomization per replica."
+      - "Import only user-selected files, folders, or shares and retain private provenance."
+    limitations:
+      - "Classic and Infinite Scale capabilities differ; the server may omit or withhold data, and ETag/SHA-1 or a signed old head does not prove integrity or latest completeness."
+      - "The operator observes account, IP, timing, object counts/sizes, quota, and share graph; this is asynchronous bulk/store-and-forward, not live media or identity authority."
+    reviewed_at: "2026-07-26"

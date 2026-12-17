@@ -1,0 +1,12 @@
+[package]
+name = "wobbegong-platform-policy"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "AGPL-3.0-or-later"
+description = "Fail-closed mobile delivery and contribution policy for Wobbegong clients"
+readme = "README.md"
+
+[lints]
+workspace = true

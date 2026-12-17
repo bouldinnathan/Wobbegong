@@ -1,0 +1,29 @@
+format=org.wobbegong.secure-text.vector-segments/v1
+vector=CARRIER-POSITIVE-001
+schema=carrier-envelope-v1
+expect=accept
+total_bytes=1024
+segments=HEX(a700010101020003182a045820),REPEAT(11,32),HEX(0543aabbcc065903ca),REPEAT(00,970)
+fields=schema:1,profile:1,lane:0,expiry_bucket:42,route_handle:REPEAT(11,32),ciphertext:HEX(aabbcc),padding:REPEAT(00,970)
+notes=synthetic route and ciphertext; route bytes are not a production randomness fixture
+
+vector=CARRIER-BOUNDARY-001
+schema=carrier-envelope-v1
+expect=accept
+input=CARRIER-POSITIVE-001 with ciphertext length increased until the smallest valid complete encoding is 4096 bytes
+expected_total_bytes=4096
+notes=executable Rust tests cover all registered 1024/4096/16384/65536 classes
+
+vector=CARRIER-CROSS-VERSION-001
+schema=carrier-envelope-v1
+expect=reject
+base=REF(CARRIER-POSITIVE-001)
+mutation=replace schema value at offset 2 with HEX(02)
+error=E_SCHEMA_UNSUPPORTED
+
+vector=CARRIER-DOWNGRADE-001
+schema=carrier-envelope-v1
+expect=reject
+base=REF(CARRIER-POSITIVE-001)
+mutation=replace profile value at offset 4 with HEX(02)
+error=E_PROFILE_UNSUPPORTED

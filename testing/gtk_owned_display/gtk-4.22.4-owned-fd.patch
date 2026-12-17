@@ -1,0 +1,274 @@
+--- a/gdk/wayland/gdkdisplay-wayland.c
++++ b/gdk/wayland/gdkdisplay-wayland.c
+@@ -24,6 +24,8 @@
+ #include <errno.h>
+ #include <unistd.h>
+ #include <fcntl.h>
++#include <sys/socket.h>
++#include <sys/un.h>
+ 
+ #ifdef HAVE_SYS_MMAN_H
+ #include <sys/mman.h>
+@@ -784,12 +786,14 @@
+   wayland_socket_fd = fd;
+ }
+ 
++static GdkDisplay *
++gdk_wayland_display_open_connection (struct wl_display *wl_display,
++                                     gboolean           owned_result);
++
+ GdkDisplay *
+ _gdk_wayland_display_open (const char *display_name)
+ {
+   struct wl_display *wl_display = NULL;
+-  GdkDisplay *display;
+-  GdkWaylandDisplay *display_wayland;
+ 
+   GDK_DEBUG (MISC, "opening display %s", display_name ? display_name : "");
+ 
+@@ -804,6 +808,16 @@
+   if (!wl_display)
+     return NULL;
+ 
++  return gdk_wayland_display_open_connection (wl_display, FALSE);
++}
++
++static GdkDisplay *
++gdk_wayland_display_open_connection (struct wl_display *wl_display,
++                                     gboolean           owned_result)
++{
++  GdkDisplay *display;
++  GdkWaylandDisplay *display_wayland;
++
+   display = g_object_new (GDK_TYPE_WAYLAND_DISPLAY, NULL);
+   display_wayland = GDK_WAYLAND_DISPLAY (display);
+   display_wayland->wl_display = wl_display;
+@@ -887,11 +901,76 @@
+ 
+   gdk_wayland_color_prepare (display_wayland->color);
+ 
++  /* The experimental constructor owns an extra reference across synchronous
++   * publication. A display-opened handler may immediately close the display.
++   * Preserve the existing name constructor's transfer-none behavior.
++   */
++  if (owned_result)
++    g_object_ref (display);
+   gdk_display_emit_opened (display);
++  if (owned_result && gdk_display_is_closed (display))
++    {
++      g_object_unref (display);
++      return NULL;
++    }
+ 
+   return display;
+ }
+ 
++/**
++ * gdk_wayland_display_open_owned_fd_wbg_v1: (skip)
++ * @fd: an exclusively owned connected AF_UNIX stream, consumed on every path
++ *
++ * Experimental Wobbegong source-build API, NOT an upstream GTK API.
++ * Adopts a fresh Wayland protocol connection without reading a display name,
++ * WAYLAND_SOCKET, or using the global socket setter or a fallback connection.
++ * An fd obtained from an already active wl_display is not a fresh connection.
++ *
++ * The caller must never use or close @fd after this call, including on failure.
++ * GTK must already be initialized. Negative descriptors return NULL. A valid
++ * fd is made close-on-exec before adoption; pre-adoption failures close it once.
++ * Libwayland owns it after connect_to_fd, including when that function fails.
++ *
++ * This call performs blocking protocol roundtrips and synchronous publication
++ * callbacks. It supplies neither a timeout nor compositor authorization.
++ * Call on the GTK main thread. Close the returned display before releasing
++ * the returned reference. Closing during publication returns NULL.
++ *
++ * Returns: (nullable) (transfer full): the initialized display
++ */
++GdkDisplay *
++gdk_wayland_display_open_owned_fd_wbg_v1 (int fd)
++{
++  int flags, type;
++  socklen_t length = sizeof (type);
++  struct sockaddr_un peer = { 0 };
++  socklen_t peer_length = sizeof (peer);
++  struct wl_display *connection;
++
++  if (fd < 0)
++    return NULL;
++  flags = fcntl (fd, F_GETFD);
++  if (flags < 0)
++    return NULL; /* Invalid fd: there is no owned descriptor to close. */
++  if (fcntl (fd, F_SETFD, flags | FD_CLOEXEC) < 0 ||
++      getsockopt (fd, SOL_SOCKET, SO_TYPE, &type, &length) < 0 ||
++      length != sizeof (type) || type != SOCK_STREAM ||
++      getpeername (fd, (struct sockaddr *) &peer, &peer_length) < 0 ||
++      peer_length < sizeof (peer.sun_family) || peer_length > sizeof (peer) ||
++      peer.sun_family != AF_UNIX)
++    {
++      close (fd);
++      return NULL;
++    }
++
++  gdk_ensure_initialized ();
++  wl_log_set_handler_client (log_handler);
++  connection = wl_display_connect_to_fd (fd);
++  if (connection == NULL)
++    return NULL;
++  return gdk_wayland_display_open_connection (connection, TRUE);
++}
++
+ static void
+ destroy_toplevel (gpointer data)
+ {
+--- a/gdk/wayland/gdkwaylanddisplay.h
++++ b/gdk/wayland/gdkwaylanddisplay.h
+@@ -44,6 +44,10 @@
+ GDK_AVAILABLE_IN_ALL
+ GType                   gdk_wayland_display_get_type            (void);
+ 
++/* Experimental source-build API; not available in upstream GTK. */
++GDK_AVAILABLE_IN_ALL
++GdkDisplay *            gdk_wayland_display_open_owned_fd_wbg_v1 (int fd);
++
+ GDK_AVAILABLE_IN_ALL
+ struct wl_display      *gdk_wayland_display_get_wl_display      (GdkDisplay *display);
+ GDK_AVAILABLE_IN_ALL
+@@ -66,4 +70,3 @@
+ gpointer                gdk_wayland_display_get_egl_display     (GdkDisplay  *display);
+ 
+ G_END_DECLS
+-
+--- a/gsk/gskrenderer.c
++++ b/gsk/gskrenderer.c
+@@ -724,6 +724,62 @@
+   { FALSE, get_renderer_fallback },
+ };
+ 
++/* Toolkit-owned policy state, separate from the private "gsk-renderer"
++ * override. Only automatic renderer construction uses this policy; it is not
++ * a graphics-device sandbox and does not constrain explicit GL contexts.
++ * Like other GTK display/UI operations, use from the GTK main thread only.
++ */
++typedef enum {
++  WBG_RENDERER_UNSELECTED,
++  WBG_RENDERER_CAIRO_REQUIRED,
++  WBG_RENDERER_DEFAULT_STARTED,
++  WBG_RENDERER_CAIRO_STARTED
++} WbgRendererPolicy;
++
++static GQuark
++wbg_renderer_policy_quark (void)
++{
++  return g_quark_from_static_string ("gsk-wbg-explicit-cairo-policy-v1");
++}
++
++/**
++ * gsk_renderer_require_cairo_for_display_wbg_v1:
++ * @display: an open display owned by the caller
++ *
++ * Proposed private-build API, not available in upstream GTK. Selects Cairo
++ * for every subsequent automatic renderer on this display, including windows
++ * and popovers. Must precede the first automatic construction attempt. Repeat
++ * selection before that attempt is idempotent; later or closed-display calls
++ * return FALSE. Selection cannot be reset and survives surface destruction.
++ * No environment or private renderer override is consulted in this mode.
++ * Cairo realization failure is fatal, as is failure of all candidates in the
++ * existing automatic constructor; it never retries with a GPU renderer.
++ * Surface destruction or display close during construction cancels that
++ * construction with NULL; the display policy remains sealed.
++ * This is not a promise of pixel fidelity, device isolation or graceful OOM.
++ * Explicit renderer/context creation is outside this automatic-policy API.
++ *
++ * Returns: whether the policy was selected before automatic construction
++ */
++gboolean
++gsk_renderer_require_cairo_for_display_wbg_v1 (GdkDisplay *display)
++{
++  WbgRendererPolicy policy;
++  GQuark key = wbg_renderer_policy_quark ();
++
++  g_return_val_if_fail (GDK_IS_DISPLAY (display), FALSE);
++  if (gdk_display_is_closed (display))
++    return FALSE;
++
++  policy = GPOINTER_TO_INT (g_object_get_qdata (G_OBJECT (display), key));
++  if (policy != WBG_RENDERER_UNSELECTED && policy != WBG_RENDERER_CAIRO_REQUIRED)
++    return FALSE;
++
++  g_object_set_qdata (G_OBJECT (display), key,
++                     GINT_TO_POINTER (WBG_RENDERER_CAIRO_REQUIRED));
++  return TRUE;
++}
++
+ GskRenderer *
+ gsk_renderer_new_for_surface_full (GdkSurface *surface,
+                                    gboolean    attach)
+@@ -733,6 +789,50 @@
+   GError *error = NULL;
+   guint i;
+ 
++  GdkDisplay *display = gdk_surface_get_display (surface);
++  GQuark key = wbg_renderer_policy_quark ();
++  WbgRendererPolicy policy = GPOINTER_TO_INT (g_object_get_qdata (G_OBJECT (display), key));
++
++  if (policy == WBG_RENDERER_CAIRO_REQUIRED || policy == WBG_RENDERER_CAIRO_STARTED)
++    {
++      /* Seal before realization can emit callbacks. Never use the candidate
++       * loop in this mode, even if Cairo realization fails.
++       */
++      g_object_set_qdata (G_OBJECT (display), key, GINT_TO_POINTER (WBG_RENDERER_CAIRO_STARTED));
++      /* Taking a reference may synchronously invoke a public toggle callback.
++       * Pin before realization and revalidate after that callback. The surface
++       * owns its display reference, so both remain alive during this check.
++       */
++      g_object_ref (surface);
++      if (gdk_display_is_closed (display) || gdk_surface_is_destroyed (surface))
++        {
++          g_object_unref (surface);
++          return NULL;
++        }
++      renderer = gsk_cairo_renderer_new ();
++      if (!gsk_renderer_do_realize (renderer, display, surface, attach, &error))
++        {
++          g_object_unref (renderer);
++          g_object_unref (surface);
++          g_clear_error (&error);
++          g_error ("WBG_EXPLICIT_CAIRO_REALIZATION_FAILED");
++          return NULL;
++        }
++      if (gdk_display_is_closed (display) || gdk_surface_is_destroyed (surface) ||
++          !gsk_renderer_is_realized (renderer) ||
++          gsk_renderer_get_surface (renderer) != surface)
++        {
++          gsk_renderer_unrealize (renderer);
++          g_object_unref (renderer);
++          g_object_unref (surface);
++          return NULL;
++        }
++      g_object_unref (surface);
++      return renderer;
++    }
++
++  g_object_set_qdata (G_OBJECT (display), key, GINT_TO_POINTER (WBG_RENDERER_DEFAULT_STARTED));
++
+   for (i = 0; i < G_N_ELEMENTS (renderer_possibilities); i++)
+     {
+       renderer_type = renderer_possibilities[i].get_renderer (surface);
+--- a/gsk/gskrenderer.h
++++ b/gsk/gskrenderer.h
+@@ -40,6 +40,10 @@
+ GDK_AVAILABLE_IN_ALL
+ GskRenderer *           gsk_renderer_new_for_surface            (GdkSurface               *surface);
+ 
++/* Proposed private-build public API; NOT part of upstream GTK. */
++GDK_AVAILABLE_IN_ALL
++gboolean gsk_renderer_require_cairo_for_display_wbg_v1 (GdkDisplay *display);
++
+ GDK_AVAILABLE_IN_ALL
+ GdkSurface *            gsk_renderer_get_surface                (GskRenderer             *renderer);
+ 
+@@ -69,4 +73,3 @@
+ G_DEFINE_AUTOPTR_CLEANUP_FUNC(GskRenderer, g_object_unref)
+ 
+ G_END_DECLS
+-

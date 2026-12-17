@@ -1,0 +1,35 @@
+[package]
+name = "wobbegong-gtk-rust-candidate"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+autobins = false
+build = false
+description = "Synthetic GTK Rust client for the open ADR 0013 comparison"
+
+[features]
+default = []
+synthetic-gui = ["dep:gtk", "dep:gdk-wayland", "dep:gdk-x11", "dep:native-capture", "dep:rustix", "core-api/candidate-media-evidence", "core-api/candidate-store-evidence"]
+
+[[bin]]
+name = "wobbegong-gtk-rust-candidate"
+path = "src/main.rs"
+required-features = ["synthetic-gui"]
+
+[dependencies]
+candidate-model = { package = "wobbegong-linux-candidate-model", path = "../linux-candidate-model" }
+rustix = { version = "=1.1.6", default-features = false, features = ["std", "fs"], optional = true }
+core-api = { package = "wobbegong-client-core-api", path = "../../crates/client-core-api", default-features = false }
+gtk = { package = "gtk4", version = "=0.10.3", default-features = false, features = ["v4_14"], optional = true }
+
+gdk-wayland = { package = "gdk4-wayland", version = "=0.10.3", default-features = false, optional = true }
+gdk-x11 = { package = "gdk4-x11", version = "=0.10.3", default-features = false, optional = true }
+native-capture = { package = "wobbegong-linux-native-capture", path = "../linux-native-capture", optional = true }
+
+[dev-dependencies]
+native-capture = { package = "wobbegong-linux-native-capture", path = "../linux-native-capture", features = ["test-fixtures"] }
+serde_json = "=1.0.150"
+
+[lints]
+workspace = true

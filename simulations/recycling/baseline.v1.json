@@ -1,0 +1,258 @@
+{
+  "authority": {
+    "crypto_economic_moratorium": true,
+    "normative_protocol": false,
+    "private_or_shielded": false,
+    "production_economic_mechanism": false,
+    "transparent_legacy_oracle": true,
+    "value_bearing": false,
+    "workload_safety_moratorium": true
+  },
+  "bounds": {
+    "maximum_prng_words": 2000000,
+    "maximum_rejection_draws_per_selection": 128,
+    "maximum_supply_units": 10000,
+    "maximum_transition_attempts": 100000,
+    "maximum_uniform_trials": 8192,
+    "uniform_trials": 4096
+  },
+  "determinism": {
+    "candidate_order": "ascii-position-id-then-unlocked-unit-ordinal",
+    "increment_hex": "9e3779b97f4a7c15",
+    "multiplier_1_hex": "bf58476d1ce4e5b9",
+    "multiplier_2_hex": "94d049bb133111eb",
+    "prng": "splitmix64-v1",
+    "selection": "without-replacement",
+    "uniform_mapping": "reject-low-prefix-then-modulo",
+    "word_bits": 64,
+    "wraparound_modulus_decimal": "18446744073709551616"
+  },
+  "format": "org.wobbegong.simulation.legacy-recycling-abuse/v1",
+  "invariants": [
+    "pool_units + positioned_units == fixed_supply after every attempt",
+    "only verified service may issue reward units",
+    "contribution and compensation identifiers are one-use",
+    "direct-service and reward paths share one compensation namespace",
+    "ceiling-rounded transfer tax returns to the fixed-supply pool",
+    "reward consumes pool units before reclaiming any position units",
+    "reclamation equals shortage and samples unlocked atomic units uniformly",
+    "locked units are excluded from reclamation candidates",
+    "age is absent from state, candidates, and selection",
+    "insufficient unlocked supply rejects without inflation or partial mutation"
+  ],
+  "model_version": 1,
+  "pass_rules": {
+    "all_scenarios_pass": true,
+    "fixed_supply_deviation_is_zero": true,
+    "prng_word_bound_respected": true,
+    "rejected_operations_changed_no_state": true,
+    "reward_sources_balance": true,
+    "transfer_partition_balances": true,
+    "transition_attempt_bound_respected": true
+  },
+  "passed": true,
+  "platform_order": [
+    "linux_desktop",
+    "grapheneos_no_google",
+    "broader_android",
+    "apple"
+  ],
+  "raw_aggregate": {
+    "accepted": 16416,
+    "attempts": 16422,
+    "max_abs_supply_deviation": 0,
+    "prng_words_drawn": 5246,
+    "reclamation_events": 4102,
+    "rejected": {
+      "compensation_already_used": 3,
+      "contribution_already_used": 1,
+      "insufficient_unlocked_units": 1,
+      "unverified_service": 1
+    },
+    "rejected_state_changes": 0,
+    "reward_issued_units": 41314,
+    "reward_pool_units": 36068,
+    "reward_reclaimed_units": 5246,
+    "reward_requested_units": 41314,
+    "supply_checks": 20523,
+    "transfer_gross_units": 252,
+    "transfer_net_units": 243,
+    "transfer_tax_units": 9
+  },
+  "scenarios": {
+    "mass_redemption_empty_pool_pressure": {
+      "checks": {
+        "accepted_redemptions_locked": true,
+        "empty_pool_exercised": true,
+        "failed_pressure_changed_no_state": true,
+        "failed_pressure_did_not_draw_randomness": true,
+        "five_redemptions_satisfied_by_reclamation": true,
+        "no_inflation_under_pressure": true,
+        "sixth_redemption_failed_closed": true
+      },
+      "passed": true,
+      "raw": {
+        "accepted_redemptions": 5,
+        "final_state": {
+          "eligible_unlocked_units": 0,
+          "fixed_supply": 1000,
+          "locked_units": 1000,
+          "pool_units": 0,
+          "position_count": 5,
+          "positioned_units": 1000
+        },
+        "pressure_result": {
+          "accepted": false,
+          "error": "insufficient_unlocked_units",
+          "operation": "earn"
+        },
+        "prng_words_after_pressure_rejection": 1000,
+        "prng_words_before_pressure_rejection": 1000,
+        "queued_or_rejected_redemptions": 1,
+        "requested_redemption_units": 1200,
+        "requested_redemptions": 6
+      }
+    },
+    "pool_first_and_lock_exclusion": {
+      "checks": {
+        "fixed_supply_preserved": true,
+        "lock_accepted": true,
+        "locked_position_excluded": true,
+        "pool_consumed_first": true,
+        "reclamation_equals_shortage": true,
+        "reclamation_only_on_shortage": true,
+        "setup_used_pool_without_reclamation": true
+      },
+      "passed": true,
+      "raw": {
+        "final_state": {
+          "eligible_unlocked_units": 700,
+          "fixed_supply": 1000,
+          "locked_units": 300,
+          "pool_units": 0,
+          "position_count": 4,
+          "positioned_units": 1000
+        },
+        "locked_position_units": 300,
+        "reward": {
+          "accepted": true,
+          "from_pool_units": 100,
+          "operation": "earn",
+          "output_id": "shortage-position-1",
+          "pool_after": 0,
+          "pool_before": 100,
+          "prng_words_used": 150,
+          "reclaimed_by_position": {
+            "pool-a-position-1": 103,
+            "pool-c-position-1": 47
+          },
+          "reclaimed_units": 150,
+          "requested_units": 250,
+          "shortage_units": 150
+        }
+      }
+    },
+    "service_identity_abuse": {
+      "checks": {
+        "compensation_double_spend_rejected": true,
+        "contribution_double_spend_rejected": true,
+        "direct_then_reward_dual_compensation_rejected": true,
+        "fixed_supply_preserved": true,
+        "rejected_output_id_not_consumed": true,
+        "rejections_changed_no_state": true,
+        "reward_then_direct_dual_compensation_rejected": true,
+        "unverified_service_earned_zero": true,
+        "verified_service_earned": true
+      },
+      "passed": true,
+      "raw": {
+        "accepted_direct_service_transfer": {
+          "accepted": true,
+          "gross_units": 50,
+          "net_units": 48,
+          "operation": "transfer",
+          "output_id": "service-payment-position",
+          "pool_after": 702,
+          "purpose": "direct_service",
+          "tax_units": 2
+        },
+        "accepted_verified_reward_units": 300,
+        "final_state": {
+          "eligible_unlocked_units": 298,
+          "fixed_supply": 1000,
+          "locked_units": 0,
+          "pool_units": 702,
+          "position_count": 2,
+          "positioned_units": 298
+        },
+        "rejection_codes": {
+          "compensation_already_used": 3,
+          "contribution_already_used": 1,
+          "unverified_service": 1
+        }
+      }
+    },
+    "tax_return_and_split_pressure": {
+      "checks": {
+        "ceiling_tax_exact": true,
+        "fixed_supply_preserved": true,
+        "splitting_did_not_reduce_tax": true,
+        "tax_returned_to_pool": true
+      },
+      "passed": true,
+      "raw": {
+        "split": {
+          "final_pool_units": 504,
+          "gross_units": 101,
+          "net_units": 97,
+          "tax_units": 4
+        },
+        "tax_basis_points": 250,
+        "unsplit": {
+          "final_pool_units": 503,
+          "gross_units": 101,
+          "net_units": 98,
+          "tax_units": 3
+        }
+      }
+    },
+    "uniform_no_age_sampling": {
+      "checks": {
+        "age_is_not_a_model_input": true,
+        "all_positions_observed": true,
+        "deterministic_frequency_smoke_threshold": true,
+        "sampling_is_unit_weighted": true,
+        "trial_bound_respected": true
+      },
+      "passed": true,
+      "raw": {
+        "absolute_deviations": {
+          "uniform-position-0": 11,
+          "uniform-position-1": 35,
+          "uniform-position-2": 24
+        },
+        "candidate_units": 8,
+        "counts": {
+          "uniform-position-0": 523,
+          "uniform-position-1": 989,
+          "uniform-position-2": 2584
+        },
+        "expected_by_position": {
+          "uniform-position-0": 512,
+          "uniform-position-1": 1024,
+          "uniform-position-2": 2560
+        },
+        "maximum_absolute_deviation": 35,
+        "pass_threshold_basis_points": 1500,
+        "position_units": {
+          "uniform-position-0": 1,
+          "uniform-position-1": 2,
+          "uniform-position-2": 5
+        },
+        "seed_base_decimal": "6291320056857448270",
+        "squared_deviation_sum": 1922,
+        "trials": 4096
+      }
+    }
+  }
+}

@@ -1,0 +1,24 @@
+[package]
+name = "wobbegong-contributor-service"
+description = "Durable local-only control-plane service for modeled contributor consent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+readme = "README.md"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "wobbegong-contributor"
+path = "src/main.rs"
+
+[dependencies]
+wobbegong-contributor-control = { path = "../contributor-control" }
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.29.0", features = ["fs"] }
+
+[lints]
+workspace = true

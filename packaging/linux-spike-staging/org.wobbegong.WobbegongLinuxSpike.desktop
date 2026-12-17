@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Wobbegong Linux Spike (Internal Only)
+GenericName=Synthetic Client Boundary Fixture
+Comment=Internal local synthetic fixture; not an installable or supported client
+Exec=/usr/lib/wobbegong/wobbegong-linux-spike
+TryExec=/usr/lib/wobbegong/wobbegong-linux-spike
+Terminal=false
+NoDisplay=true
+DBusActivatable=false
+Categories=Development;

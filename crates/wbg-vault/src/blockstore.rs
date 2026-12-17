@@ -1,0 +1,1501 @@
+//! Isolated quota-bounded ciphertext `BlockStore`.
+//!
+//! Stores ONLY opaque client-side encrypted chunks keyed by `(blob_cid: [u8; 32], chunk_index: u32)`.
+//! This module intentionally has zero imports of `VaultDb`, `LocalAccountRecord`,
+//! `MessageRecord`, or any `MediaKey` / decryption primitives, preserving strict
+//! provider-role isolation between ciphertext block storage and messaging keys.
+
+use crate::error::{Result, VaultError};
+use rusqlite::types::ValueRef;
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use std::collections::BTreeSet;
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+/// Default local ciphertext blockstore quota ceiling (`256 MiB`).
+pub const DEFAULT_BLOCKSTORE_QUOTA_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Default maximum size of a single encrypted media chunk (`66_000` bytes:
+/// `64 KiB` plaintext + AEAD tag & framing margin).
+pub const DEFAULT_MAX_CHUNK_BYTES: usize = 66_000;
+
+/// Default filename for the isolated blockstore `SQLite` database inside `block_dir`.
+pub const BLOCKS_DB_FILENAME: &str = "blocks.db";
+
+const RELAY_EXPIRY_NOTICE_MS: u64 = 24 * 60 * 60 * 1_000;
+const MAX_RELAY_EXPIRY_NOTICES: i64 = 4_096;
+
+const BLOCKSTORE_SCHEMA_SQL: &str = r"
+CREATE TABLE IF NOT EXISTS encrypted_blocks (
+    blob_cid BLOB NOT NULL CHECK (length(blob_cid) = 32),
+    chunk_index INTEGER NOT NULL CHECK (chunk_index >= 0),
+    byte_len INTEGER NOT NULL CHECK (byte_len > 0),
+    ciphertext BLOB NOT NULL,
+    PRIMARY KEY (blob_cid, chunk_index)
+);
+CREATE TABLE IF NOT EXISTS relay_replica_deadlines (
+    storage_key BLOB PRIMARY KEY NOT NULL CHECK (length(storage_key) = 32),
+    expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms > 0)
+);
+CREATE INDEX IF NOT EXISTS relay_replica_deadlines_by_time
+ON relay_replica_deadlines (expires_at_ms, storage_key);
+CREATE TABLE IF NOT EXISTS undated_relay_replicas (
+    storage_key BLOB PRIMARY KEY NOT NULL CHECK (length(storage_key) = 32)
+);
+CREATE TABLE IF NOT EXISTS relay_upload_pause (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1)
+);
+CREATE TABLE IF NOT EXISTS expired_relay_replicas (
+    storage_key BLOB PRIMARY KEY NOT NULL CHECK (length(storage_key) = 32),
+    expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms > 0)
+);
+CREATE INDEX IF NOT EXISTS expired_relay_replicas_by_time
+ON expired_relay_replicas (expires_at_ms, storage_key);
+CREATE TABLE IF NOT EXISTS managed_attachment_blobs (
+    blob_cid BLOB PRIMARY KEY NOT NULL CHECK (length(blob_cid) = 32),
+    draft_session BLOB CHECK (draft_session IS NULL OR length(draft_session) = 16)
+);
+";
+
+#[derive(Clone, Copy)]
+enum BlobUse<'a> {
+    Other,
+    Attachment(Option<&'a [u8; 16]>),
+    RelayReplica(Option<i64>),
+}
+
+/// In-memory space held for a pending ciphertext write. Dropping it releases the space.
+pub struct BlockReservation {
+    reserved_bytes: Arc<AtomicU64>,
+    bytes: u64,
+}
+
+impl Drop for BlockReservation {
+    fn drop(&mut self) {
+        self.reserved_bytes.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
+
+/// Quota held for the net growth of one complete offline attachment.
+pub struct OfflineAttachmentReservation {
+    blob_cid: [u8; 32],
+    ciphertext_bytes: u64,
+    space: BlockReservation,
+}
+
+/// Ciphertext usage and relay retention from one blockstore snapshot.
+pub struct RelayStorageUsage {
+    /// Running ciphertext limit.
+    pub quota_bytes: u64,
+    /// All stored ciphertext payload bytes, including expired relay copies.
+    pub used_bytes: u64,
+    /// Payload bytes reserved for local attachment copies and incomplete relay uploads.
+    pub reserved_bytes: u64,
+    /// Complete, unexpired replicas with a recorded relay storage role.
+    pub active_copies: u64,
+    /// Payload bytes occupied by those replicas.
+    pub active_bytes: u64,
+    /// Payload bytes still held by expired relay copies.
+    pub expired_bytes: u64,
+    /// First deadline strictly after the time of this snapshot.
+    pub next_expiry_ms: Option<u64>,
+}
+
+/// Ciphertext removed by one committed batch of expiry cleanup.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ReclaimedRelayStorage {
+    /// Number of expired opaque replicas removed.
+    pub replicas_removed: usize,
+    /// Payload bytes freed for future blockstore writes.
+    pub ciphertext_bytes_freed: u64,
+}
+
+/// Quota used by a local attachment, including a damaged managed copy.
+pub struct LocalAttachmentCopy {
+    /// Bytes charged to the local block quota.
+    pub stored_bytes: u64,
+    /// The saved blocks fail the digest or size check.
+    pub damaged: bool,
+}
+
+/// Main database file size before and after blockstore compaction.
+pub struct BlockStoreCompaction {
+    /// Size before compaction in bytes.
+    pub database_bytes_before: u64,
+    /// Size after compaction in bytes.
+    pub database_bytes_after: u64,
+}
+
+/// Isolated quota-bounded ciphertext `BlockStore` (`<block-dir>/blocks.db`).
+///
+/// Holds opaque encrypted chunks keyed by `(blob_cid: [u8; 32], chunk_index: u32)`
+/// while strictly enforcing `max_total_bytes` and `max_chunk_bytes` ceilings.
+pub struct BlockStore {
+    conn: Mutex<Connection>,
+    reserved_bytes: Arc<AtomicU64>,
+    block_dir: Option<PathBuf>,
+    max_total_bytes: AtomicU64,
+    max_chunk_bytes: usize,
+}
+
+impl fmt::Debug for BlockStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BlockStore")
+            .field("in_memory", &self.block_dir.is_none())
+            .field("max_total_bytes", &self.max_total_bytes())
+            .field("max_chunk_bytes", &self.max_chunk_bytes)
+            .finish_non_exhaustive()
+    }
+}
+
+impl BlockStore {
+    /// Opens (or creates) an isolated on-disk `BlockStore` at `<block_dir>/blocks.db`
+    /// with explicit `max_total_bytes` and `max_chunk_bytes` ceilings.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::InvalidInput`] if `max_chunk_bytes == 0`, or I/O / `SQLite`
+    /// errors if opening `<block_dir>/blocks.db` fails.
+    pub fn open(block_dir: &Path, max_total_bytes: u64, max_chunk_bytes: usize) -> Result<Self> {
+        if max_chunk_bytes == 0 {
+            return Err(VaultError::InvalidInput(
+                "max_chunk_bytes must be greater than zero".to_string(),
+            ));
+        }
+        fs::create_dir_all(block_dir)?;
+        set_dir_permissions_0700(block_dir)?;
+        let db_path = block_dir.join(BLOCKS_DB_FILENAME);
+        let conn = Connection::open(&db_path)?;
+        set_file_permissions_0600(&db_path)?;
+        init_blockstore_conn(&conn)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+            reserved_bytes: Arc::default(),
+            block_dir: Some(block_dir.to_path_buf()),
+            max_total_bytes: AtomicU64::new(max_total_bytes),
+            max_chunk_bytes,
+        })
+    }
+
+    /// Opens an isolated on-disk `BlockStore` with [`DEFAULT_BLOCKSTORE_QUOTA_BYTES`]
+    /// (`256 MiB`) and [`DEFAULT_MAX_CHUNK_BYTES`] (`66_000` bytes).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on directory or `SQLite` initialization failure.
+    pub fn open_default(block_dir: &Path) -> Result<Self> {
+        Self::open(
+            block_dir,
+            DEFAULT_BLOCKSTORE_QUOTA_BYTES,
+            DEFAULT_MAX_CHUNK_BYTES,
+        )
+    }
+
+    /// Reclaims unused space in an existing blockstore file while preserving its records.
+    /// The caller must hold the node's exclusive data directory lock.
+    ///
+    /// # Errors
+    /// Returns an error if the store is missing, unsuitable for compaction, or SQLite
+    /// cannot rebuild it.
+    pub fn compact_existing(block_dir: &Path) -> Result<BlockStoreCompaction> {
+        if !fs::symlink_metadata(block_dir).is_ok_and(|metadata| metadata.is_dir()) {
+            return Err(VaultError::InvalidInput(
+                "no regular blockstore directory found in the selected vault".into(),
+            ));
+        }
+        // Resolve any alias for the vault directory before opening the non-linked database.
+        let database = fs::canonicalize(block_dir)?.join(BLOCKS_DB_FILENAME);
+        let metadata = fs::symlink_metadata(&database).ok();
+        let Some(metadata) = metadata.filter(fs::Metadata::is_file) else {
+            return Err(VaultError::InvalidInput(
+                "no regular blockstore file found in the selected vault".into(),
+            ));
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if metadata.nlink() != 1 {
+                return Err(VaultError::InvalidInput(
+                    "the blockstore file must have only one link".into(),
+                ));
+            }
+        }
+        let conn = Connection::open_with_flags(
+            &database,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        conn.pragma_update(None, "trusted_schema", false)?;
+        conn.pragma_update(None, "temp_store", "FILE")?;
+        conn.pragma_update(None, "synchronous", "FULL")?;
+        // Check the format without running schema initialization or returning stored content.
+        conn.prepare(
+            "SELECT blob_cid, chunk_index, byte_len, ciphertext FROM encrypted_blocks LIMIT 0",
+        )
+        .map_err(|_| VaultError::InvalidInput("the file is not a Wobbegong blockstore".into()))?;
+        conn.execute_batch("VACUUM")?;
+        conn.close().map_err(|(_, err)| err)?;
+        Ok(BlockStoreCompaction {
+            database_bytes_before: metadata.len(),
+            database_bytes_after: fs::metadata(database)?.len(),
+        })
+    }
+
+    /// Opens an ephemeral in-memory `BlockStore` with explicit byte ceilings.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::InvalidInput`] if `max_chunk_bytes == 0`, or `SQLite` errors.
+    pub fn open_in_memory(max_total_bytes: u64, max_chunk_bytes: usize) -> Result<Self> {
+        if max_chunk_bytes == 0 {
+            return Err(VaultError::InvalidInput(
+                "max_chunk_bytes must be greater than zero".to_string(),
+            ));
+        }
+        let conn = Connection::open_in_memory()?;
+        init_blockstore_conn(&conn)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+            reserved_bytes: Arc::default(),
+            block_dir: None,
+            max_total_bytes: AtomicU64::new(max_total_bytes),
+            max_chunk_bytes,
+        })
+    }
+
+    /// Configured total byte ceiling across all stored chunks.
+    #[must_use]
+    pub fn max_total_bytes(&self) -> u64 {
+        self.max_total_bytes.load(Ordering::Relaxed)
+    }
+
+    /// Changes the running limit under the same lock as writes and reservations.
+    /// Existing ciphertext is retained, even above the new limit.
+    ///
+    /// # Errors
+    /// Returns [`VaultError::QuotaInUse`] if lowering the limit would invalidate
+    /// active reservations, or a storage error if usage cannot be checked.
+    pub fn set_max_total_bytes(&self, max_total_bytes: u64) -> Result<()> {
+        let conn = self.lock_conn()?;
+        let reserved_bytes = self.reserved_bytes.load(Ordering::Relaxed);
+        if max_total_bytes < self.max_total_bytes()
+            && reserved_bytes > 0
+            && reserved_bytes > max_total_bytes.saturating_sub(query_used_bytes_conn(&conn)?)
+        {
+            return Err(VaultError::QuotaInUse);
+        }
+        self.max_total_bytes
+            .store(max_total_bytes, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Configured maximum byte size of any single encrypted chunk.
+    #[must_use]
+    pub const fn max_chunk_bytes(&self) -> usize {
+        self.max_chunk_bytes
+    }
+
+    /// Holds space for a complete opaque relay replica while leaving local headroom.
+    ///
+    /// # Errors
+    /// Returns an error for a zero-byte reservation, insufficient quota, or a database read failure.
+    pub fn reserve_replica_bytes(
+        &self,
+        bytes: u64,
+        local_reserve: u64,
+    ) -> Result<BlockReservation> {
+        self.reserve_block_bytes(bytes, local_reserve)
+    }
+
+    /// Holds the space needed for a new encrypted attachment.
+    ///
+    /// # Errors
+    /// Returns an error for a zero-byte reservation, insufficient quota, or a database read failure.
+    pub fn reserve_attachment_bytes(&self, bytes: u64) -> Result<BlockReservation> {
+        self.reserve_block_bytes(bytes, 0)
+    }
+
+    fn reserve_block_bytes(&self, bytes: u64, local_reserve: u64) -> Result<BlockReservation> {
+        if bytes == 0 {
+            return Err(VaultError::InvalidInput("empty block reservation".into()));
+        }
+        // Check and reserve under the same lock as every ciphertext insert.
+        let conn = self.lock_conn()?;
+        self.hold_block_bytes(&conn, bytes, local_reserve)
+    }
+
+    fn hold_block_bytes(
+        &self,
+        conn: &Connection,
+        bytes: u64,
+        local_reserve: u64,
+    ) -> Result<BlockReservation> {
+        if bytes > 0 {
+            let available = self
+                .unreserved_limit()
+                .saturating_sub(query_used_bytes_conn(conn)?)
+                .saturating_sub(local_reserve);
+            if bytes > available {
+                return Err(VaultError::QuotaExceeded);
+            }
+        }
+        self.reserved_bytes.fetch_add(bytes, Ordering::Relaxed);
+        Ok(BlockReservation {
+            reserved_bytes: Arc::clone(&self.reserved_bytes),
+            bytes,
+        })
+    }
+
+    fn unreserved_limit(&self) -> u64 {
+        self.max_total_bytes()
+            .saturating_sub(self.reserved_bytes.load(Ordering::Relaxed))
+    }
+
+    /// Stores a single opaque encrypted chunk keyed by `(blob_cid, chunk_index)`.
+    ///
+    /// Identical retries for an existing `(blob_cid, chunk_index)` succeed idempotently
+    /// without double-counting quota; conflicting bytes for the same `(blob_cid, chunk_index)`
+    /// fail with [`VaultError::ChunkConflict`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::ChunkTooLarge`] if `encrypted_bytes.len() > max_chunk_bytes`,
+    /// [`VaultError::QuotaExceeded`] if the chunk would exceed available unreserved space,
+    /// [`VaultError::ChunkConflict`] on content-addressed immutability violation, or
+    /// [`VaultError::InvalidInput`] if `encrypted_bytes` is empty.
+    pub fn put_chunk(
+        &self,
+        blob_cid: &[u8; 32],
+        chunk_index: u32,
+        encrypted_bytes: &[u8],
+    ) -> Result<()> {
+        if encrypted_bytes.is_empty() {
+            return Err(VaultError::InvalidInput(
+                "encrypted chunk must not be empty".to_string(),
+            ));
+        }
+        if encrypted_bytes.len() > self.max_chunk_bytes {
+            return Err(VaultError::ChunkTooLarge);
+        }
+
+        let added_bytes =
+            u64::try_from(encrypted_bytes.len()).map_err(|_| VaultError::CounterOverflow)?;
+        let sql_byte_len =
+            i64::try_from(encrypted_bytes.len()).map_err(|_| VaultError::CounterOverflow)?;
+
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+        let existing: Option<Vec<u8>> = tx
+            .query_row(
+                "SELECT ciphertext FROM encrypted_blocks
+                 WHERE blob_cid = ?1 AND chunk_index = ?2",
+                params![blob_cid.as_slice(), i64::from(chunk_index)],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        if let Some(prev_bytes) = existing {
+            if prev_bytes.as_slice() == encrypted_bytes {
+                tx.commit()?;
+                return Ok(());
+            }
+            return Err(VaultError::ChunkConflict);
+        }
+
+        let used = query_used_bytes_conn(&tx)?;
+        let new_total = used
+            .checked_add(added_bytes)
+            .ok_or(VaultError::QuotaExceeded)?;
+        if new_total > self.unreserved_limit() {
+            return Err(VaultError::QuotaExceeded);
+        }
+
+        tx.execute(
+            "INSERT INTO encrypted_blocks (blob_cid, chunk_index, byte_len, ciphertext)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                blob_cid.as_slice(),
+                i64::from(chunk_index),
+                sql_byte_len,
+                encrypted_bytes,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Atomically verifies `BLAKE3(concat(chunks)) == blob_cid` and stores all chunks
+    /// `(0..chunks.len())` within a single quota-checked transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::BlobCidMismatch`] if the `BLAKE3` digest does not match
+    /// `blob_cid`, [`VaultError::ChunkTooLarge`] if any chunk exceeds `max_chunk_bytes`,
+    /// or [`VaultError::QuotaExceeded`] if added bytes exceed available unreserved space.
+    pub fn put_verified_blob<B: AsRef<[u8]>>(
+        &self,
+        blob_cid: &[u8; 32],
+        chunks: &[B],
+    ) -> Result<()> {
+        self.put_verified(blob_cid, chunks, BlobUse::Other, None)
+    }
+
+    /// Stores verified endpoint attachment bytes and records their cleanup role.
+    /// A draft session protects newly staged media until that vault session ends.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error on invalid ciphertext, insufficient quota, or a database failure.
+    pub fn put_attachment_blob<B: AsRef<[u8]>>(
+        &self,
+        blob_cid: &[u8; 32],
+        chunks: &[B],
+        draft_session: Option<&[u8; 16]>,
+    ) -> Result<()> {
+        self.put_verified(blob_cid, chunks, BlobUse::Attachment(draft_session), None)
+    }
+
+    /// Exchanges reserved bytes for a verified encrypted attachment.
+    ///
+    /// # Errors
+    /// Returns an error for a reservation from another store or of a different size,
+    /// invalid ciphertext, or a failed write. The reservation is released on failure.
+    pub fn put_reserved_attachment_blob<B: AsRef<[u8]>>(
+        &self,
+        blob_cid: &[u8; 32],
+        chunks: &[B],
+        draft_session: Option<&[u8; 16]>,
+        reservation: BlockReservation,
+    ) -> Result<()> {
+        self.put_verified(
+            blob_cid,
+            chunks,
+            BlobUse::Attachment(draft_session),
+            Some(reservation),
+        )
+    }
+
+    /// Atomically saves the complete, digest-verified ciphertext for an offline copy.
+    /// A replacement may reuse the quota charged to the current copy. An existing
+    /// cleanup role and draft protection are preserved.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid input, a key with a relay storage record,
+    /// insufficient quota for growth, or a database failure.
+    pub fn save_offline_attachment<B: AsRef<[u8]>>(
+        &self,
+        blob_cid: &[u8; 32],
+        chunks: &[B],
+    ) -> Result<()> {
+        self.write_offline_attachment(blob_cid, chunks, None)
+    }
+
+    /// Holds the extra space needed to save a complete offline copy.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an empty copy, a key used by a relay replica,
+    /// insufficient free space, or a database read failure.
+    pub fn reserve_offline_attachment(
+        &self,
+        blob_cid: [u8; 32],
+        ciphertext_bytes: u64,
+    ) -> Result<OfflineAttachmentReservation> {
+        if ciphertext_bytes == 0 {
+            return Err(VaultError::InvalidInput("empty offline attachment".into()));
+        }
+        let conn = self.lock_conn()?;
+        let previous_size = offline_attachment_bytes(&conn, &blob_cid)?;
+        let growth = ciphertext_bytes.saturating_sub(previous_size);
+        Ok(OfflineAttachmentReservation {
+            blob_cid,
+            ciphertext_bytes,
+            space: self.hold_block_bytes(&conn, growth, 0)?,
+        })
+    }
+
+    /// Replaces an offline copy using its held quota and checks the current usage.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a mismatched reservation or ciphertext, insufficient
+    /// quota after concurrent changes, or a database write failure.
+    pub fn save_reserved_offline_attachment<B: AsRef<[u8]>>(
+        &self,
+        chunks: &[B],
+        reservation: OfflineAttachmentReservation,
+    ) -> Result<()> {
+        let blob_cid = reservation.blob_cid;
+        self.write_offline_attachment(&blob_cid, chunks, Some(reservation))
+    }
+
+    fn write_offline_attachment<B: AsRef<[u8]>>(
+        &self,
+        blob_cid: &[u8; 32],
+        chunks: &[B],
+        reservation: Option<OfflineAttachmentReservation>,
+    ) -> Result<()> {
+        self.verify_blob_cid(blob_cid, chunks)?;
+        let expected_size = chunks.iter().try_fold(0u64, |size, chunk| {
+            size.checked_add(chunk.as_ref().len() as u64)
+                .ok_or(VaultError::CounterOverflow)
+        })?;
+        if reservation.as_ref().is_some_and(|held| {
+            !Arc::ptr_eq(&self.reserved_bytes, &held.space.reserved_bytes)
+                || expected_size != held.ciphertext_bytes
+        }) {
+            return Err(VaultError::InvalidInput(
+                "offline attachment reservation does not match".into(),
+            ));
+        }
+        let mut conn = self.lock_conn()?;
+        // Exchange the reservation for stored bytes under the blockstore lock.
+        drop(reservation);
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let previous_size = offline_attachment_bytes(&tx, blob_cid)?;
+        let growth = expected_size.saturating_sub(previous_size);
+        if growth > 0
+            && growth
+                > self
+                    .unreserved_limit()
+                    .saturating_sub(query_used_bytes_conn(&tx)?)
+        {
+            return Err(VaultError::QuotaExceeded);
+        }
+
+        let key = blob_cid.as_slice();
+        tx.execute("DELETE FROM encrypted_blocks WHERE blob_cid = ?1", [key])?;
+        {
+            let mut insert = tx.prepare(
+                "INSERT INTO encrypted_blocks (blob_cid, chunk_index, byte_len, ciphertext)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for (index, chunk) in chunks.iter().enumerate() {
+                let ciphertext = chunk.as_ref();
+                let index = i64::try_from(index).map_err(|_| VaultError::CounterOverflow)?;
+                let size =
+                    i64::try_from(ciphertext.len()).map_err(|_| VaultError::CounterOverflow)?;
+                insert.execute(params![key, index, size, ciphertext])?;
+            }
+        }
+        if previous_size == 0 {
+            tx.execute(
+                "INSERT OR IGNORE INTO managed_attachment_blobs (blob_cid, draft_session) VALUES (?1, NULL)",
+                [key],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Removes only the current session's draft protection from an attachment.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the blockstore update fails.
+    pub fn release_attachment_draft(
+        &self,
+        blob_cid: &[u8; 32],
+        draft_session: &[u8; 16],
+    ) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        let released = conn.execute(
+            "UPDATE managed_attachment_blobs SET draft_session = NULL
+             WHERE blob_cid = ?1 AND draft_session = ?2",
+            params![blob_cid.as_slice(), draft_session.as_slice()],
+        )?;
+        Ok(released != 0)
+    }
+
+    fn put_verified<B: AsRef<[u8]>>(
+        &self,
+        blob_cid: &[u8; 32],
+        chunks: &[B],
+        purpose: BlobUse<'_>,
+        reservation: Option<BlockReservation>,
+    ) -> Result<()> {
+        self.verify_blob_cid(blob_cid, chunks)?;
+        self.commit_blob_chunks(blob_cid, chunks, purpose, reservation)
+            .map(|_| ())
+    }
+
+    fn verify_blob_cid<B: AsRef<[u8]>>(&self, blob_cid: &[u8; 32], chunks: &[B]) -> Result<()> {
+        self.validate_blob_chunks(chunks)?;
+        let mut hasher = blake3::Hasher::new();
+        for chunk in chunks {
+            hasher.update(chunk.as_ref());
+        }
+        if hasher.finalize().as_bytes() != blob_cid {
+            return Err(VaultError::BlobCidMismatch);
+        }
+        Ok(())
+    }
+
+    /// Atomically retains an opaque replica under a relay-scoped storage key.
+    ///
+    /// The relay has neither the original digest nor the decryption key.
+    /// Endpoints must authenticate chunks before treating the replica as usable.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error on invalid chunk sizes, conflicting bytes, quota
+    /// exhaustion, or a database write failure.
+    pub fn put_opaque_replica<B: AsRef<[u8]>>(
+        &self,
+        storage_key: &[u8; 32],
+        chunks: &[B],
+    ) -> Result<()> {
+        self.put_opaque_replica_with_deadline(storage_key, chunks, None)
+            .map(|_| ())
+    }
+
+    /// Commits the complete opaque copy and its optional expiry in the same transaction.
+    /// Identical retries return the original expiry, including undated older copies.
+    ///
+    /// # Errors
+    /// Returns an error for invalid expiry, chunk sizes, conflicting bytes, quota
+    /// exhaustion, or a database write failure.
+    pub fn put_opaque_replica_with_deadline<B: AsRef<[u8]>>(
+        &self,
+        storage_key: &[u8; 32],
+        chunks: &[B],
+        expires_at_ms: Option<u64>,
+    ) -> Result<Option<u64>> {
+        self.put_opaque_replica_inner(storage_key, chunks, expires_at_ms, None)
+    }
+
+    /// Exchanges a reservation from this store for the complete opaque replica.
+    ///
+    /// # Errors
+    /// Returns an error if the reservation is from another store or differs in size,
+    /// or if the replica would otherwise fail validation or could not be committed.
+    /// Releases the reservation even on failure.
+    pub fn put_reserved_opaque_replica<B: AsRef<[u8]>>(
+        &self,
+        storage_key: &[u8; 32],
+        chunks: &[B],
+        expires_at_ms: Option<u64>,
+        reservation: BlockReservation,
+    ) -> Result<Option<u64>> {
+        self.put_opaque_replica_inner(storage_key, chunks, expires_at_ms, Some(reservation))
+    }
+
+    fn put_opaque_replica_inner<B: AsRef<[u8]>>(
+        &self,
+        storage_key: &[u8; 32],
+        chunks: &[B],
+        expires_at_ms: Option<u64>,
+        reservation: Option<BlockReservation>,
+    ) -> Result<Option<u64>> {
+        self.validate_blob_chunks(chunks)?;
+        let expiry = expires_at_ms
+            .map(|time| {
+                i64::try_from(time)
+                    .ok()
+                    .filter(|&time| time > 0)
+                    .ok_or_else(|| VaultError::InvalidInput("invalid replica expiry".into()))
+            })
+            .transpose()?;
+        self.commit_blob_chunks(
+            storage_key,
+            chunks,
+            BlobUse::RelayReplica(expiry),
+            reservation,
+        )
+    }
+
+    fn validate_blob_chunks<B: AsRef<[u8]>>(&self, chunks: &[B]) -> Result<()> {
+        if chunks.is_empty() {
+            return Err(VaultError::InvalidInput(
+                "blob must contain at least one encrypted chunk".to_string(),
+            ));
+        }
+
+        for chunk in chunks {
+            let slice = chunk.as_ref();
+            if slice.is_empty() {
+                return Err(VaultError::InvalidInput(
+                    "encrypted chunk must not be empty".to_string(),
+                ));
+            }
+            if slice.len() > self.max_chunk_bytes {
+                return Err(VaultError::ChunkTooLarge);
+            }
+        }
+        Ok(())
+    }
+
+    fn commit_blob_chunks<B: AsRef<[u8]>>(
+        &self,
+        key: &[u8; 32],
+        chunks: &[B],
+        purpose: BlobUse<'_>,
+        reservation: Option<BlockReservation>,
+    ) -> Result<Option<u64>> {
+        if let Some(reservation) = &reservation {
+            let total = chunks.iter().try_fold(0_u64, |bytes, chunk| {
+                bytes.checked_add(chunk.as_ref().len() as u64)
+            });
+            if !Arc::ptr_eq(&self.reserved_bytes, &reservation.reserved_bytes)
+                || total != Some(reservation.bytes)
+            {
+                return Err(VaultError::InvalidInput(
+                    "block reservation does not match".into(),
+                ));
+            }
+        }
+        let mut conn = self.lock_conn()?;
+        // Keep the write lock while exchanging this reservation for stored bytes.
+        drop(reservation);
+        let byte_limit = self.unreserved_limit();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let new_attachment = matches!(purpose, BlobUse::Attachment(_))
+            && !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM encrypted_blocks WHERE blob_cid = ?1)",
+                [key.as_slice()],
+                |row| row.get::<_, bool>(0),
+            )?;
+        let mut used = query_used_bytes_conn(&tx)?;
+        let mut started_new_blob = false;
+
+        for (idx, chunk) in chunks.iter().enumerate() {
+            let chunk_index = u32::try_from(idx)
+                .map_err(|_| VaultError::InvalidInput("too many chunks".into()))?;
+            let slice = chunk.as_ref();
+
+            let existing: Option<Vec<u8>> = tx
+                .query_row(
+                    "SELECT ciphertext FROM encrypted_blocks
+                     WHERE blob_cid = ?1 AND chunk_index = ?2",
+                    params![key.as_slice(), i64::from(chunk_index)],
+                    |row| row.get(0),
+                )
+                .optional()?;
+
+            if let Some(prev) = existing {
+                if prev.as_slice() != slice {
+                    return Err(VaultError::ChunkConflict);
+                }
+                continue;
+            }
+
+            let added_bytes =
+                u64::try_from(slice.len()).map_err(|_| VaultError::CounterOverflow)?;
+            let sql_byte_len =
+                i64::try_from(slice.len()).map_err(|_| VaultError::CounterOverflow)?;
+            used = used
+                .checked_add(added_bytes)
+                .ok_or(VaultError::QuotaExceeded)?;
+            if used > byte_limit {
+                return Err(VaultError::QuotaExceeded);
+            }
+
+            tx.execute(
+                "INSERT INTO encrypted_blocks (blob_cid, chunk_index, byte_len, ciphertext)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![key.as_slice(), i64::from(chunk_index), sql_byte_len, slice],
+            )?;
+            if idx == 0 {
+                started_new_blob = true;
+            }
+        }
+
+        if let BlobUse::RelayReplica(expiry) = purpose
+            && started_new_blob
+        {
+            if let Some(expiry) = expiry {
+                tx.execute(
+                    "INSERT INTO relay_replica_deadlines (storage_key, expires_at_ms) VALUES (?1, ?2)",
+                    params![key.as_slice(), expiry],
+                )?;
+                tx.execute(
+                    "DELETE FROM expired_relay_replicas WHERE storage_key = ?1",
+                    [key.as_slice()],
+                )?;
+            } else {
+                tx.execute(
+                    "INSERT INTO undated_relay_replicas (storage_key) VALUES (?1)
+                     ON CONFLICT(storage_key) DO NOTHING",
+                    [key.as_slice()],
+                )?;
+            }
+        }
+        match purpose {
+            BlobUse::Attachment(draft) if new_attachment => {
+                tx.execute(
+                    "INSERT INTO managed_attachment_blobs (blob_cid, draft_session) VALUES (?1, ?2)",
+                    params![key.as_slice(), draft.map(|session| session.as_slice())],
+                )?;
+            }
+            BlobUse::Attachment(Some(draft)) => {
+                // Re-pinning a tracked copy never classifies an existing unknown blob.
+                tx.execute(
+                    "UPDATE managed_attachment_blobs SET draft_session = ?1 WHERE blob_cid = ?2",
+                    params![draft.as_slice(), key.as_slice()],
+                )?;
+            }
+            BlobUse::Attachment(None) => {}
+            BlobUse::RelayReplica(_) | BlobUse::Other => {
+                tx.execute(
+                    "DELETE FROM managed_attachment_blobs WHERE blob_cid = ?1",
+                    [key.as_slice()],
+                )?;
+            }
+        }
+        let expiry = replica_deadline(&tx, key)?;
+        tx.commit()?;
+        Ok(expiry)
+    }
+
+    /// Reads one opaque relay chunk and its deadline together, including expired records.
+    ///
+    /// # Errors
+    /// Returns an error on database read failure.
+    pub fn opaque_replica_chunk(
+        &self,
+        storage_key: &[u8; 32],
+        index: u32,
+    ) -> Result<Option<(Vec<u8>, Option<u64>)>> {
+        let conn = self.lock_conn()?;
+        let row = conn
+            .query_row(
+                "SELECT b.ciphertext, d.expires_at_ms FROM encrypted_blocks b
+             LEFT JOIN relay_replica_deadlines d ON d.storage_key = b.blob_cid
+             WHERE b.blob_cid = ?1 AND b.chunk_index = ?2",
+                params![storage_key.as_slice(), i64::from(index)],
+                |row| Ok((row.get(0)?, row.get::<_, Option<i64>>(1)?)),
+            )
+            .optional()?;
+        row.map(|(chunk, deadline)| Ok((chunk, decode_replica_deadline(deadline)?)))
+            .transpose()
+    }
+
+    /// Deletes a bounded batch of expired ciphertext, keeping brief expiry notices.
+    ///
+    /// # Errors
+    /// Returns an error on database failure.
+    pub fn prune_expired_opaque_replicas(&self, now_ms: u64) -> Result<ReclaimedRelayStorage> {
+        const BATCH: i64 = 32;
+        let mut conn = self.lock_conn()?;
+        let cutoff = i64::try_from(now_ms).unwrap_or(i64::MAX);
+        let keys = {
+            let mut stmt = conn.prepare(
+                "SELECT storage_key FROM relay_replica_deadlines WHERE expires_at_ms <= ?1
+                 ORDER BY expires_at_ms, storage_key LIMIT ?2",
+            )?;
+            stmt.query_map(params![cutoff, BATCH], |row| row.get::<_, Vec<u8>>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        let mut reclaimed = ReclaimedRelayStorage::default();
+        if keys.is_empty()
+            && !conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM expired_relay_replicas WHERE expires_at_ms <= ?1)",
+                [expiry_notice_cutoff(now_ms)],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            return Ok(reclaimed);
+        }
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for key in keys {
+            if let Some(bytes) = delete_expired_replica(&tx, &key, cutoff)? {
+                reclaimed.replicas_removed += 1;
+                reclaimed.ciphertext_bytes_freed += bytes;
+            }
+        }
+        prune_expiry_notices(&tx, now_ms, reclaimed.replicas_removed != 0)?;
+        tx.commit()?;
+        Ok(reclaimed)
+    }
+
+    /// Drops this relay copy at its persisted deadline before admitting a fresh upload.
+    ///
+    /// # Errors
+    /// Returns an error on database failure.
+    pub fn prune_expired_opaque_replica(&self, key: &[u8; 32], now_ms: u64) -> Result<()> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if delete_expired_replica(&tx, key, i64::try_from(now_ms).unwrap_or(i64::MAX))?.is_some() {
+            prune_expiry_notices(&tx, now_ms, true)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Reads the number and declared byte count of in-range replica chunks, and
+    /// the active deadline or recent expiry notice, without reading ciphertext.
+    ///
+    /// # Errors
+    /// Returns an error on database read failure.
+    pub fn opaque_replica_extent(
+        &self,
+        key: &[u8; 32],
+        expected_chunks: u64,
+        now_ms: u64,
+    ) -> Result<(u64, u64, Option<u64>)> {
+        let conn = self.lock_conn()?;
+        let expected_chunks = i64::try_from(expected_chunks)
+            .map_err(|_| VaultError::InvalidInput("invalid replica chunk count".into()))?;
+        let (count, bytes): (i64, i64) = conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(byte_len), 0) FROM encrypted_blocks
+             WHERE blob_cid = ?1 AND chunk_index < ?2",
+            params![key.as_slice(), expected_chunks],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let (Ok(count), Ok(bytes)) = (u64::try_from(count), u64::try_from(bytes)) else {
+            return Err(VaultError::CorruptVault(
+                "invalid relay replica extent".into(),
+            ));
+        };
+        let deadline = if let Some(deadline) = replica_deadline(&conn, key)? {
+            Some(deadline)
+        } else {
+            let notice = conn
+                .query_row(
+                    "SELECT expires_at_ms FROM expired_relay_replicas
+                 WHERE storage_key = ?1 AND expires_at_ms > ?2",
+                    params![key.as_slice(), expiry_notice_cutoff(now_ms)],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            decode_replica_deadline(notice)?
+        };
+        Ok((count, bytes, deadline))
+    }
+
+    /// Retrieves a single opaque encrypted chunk by `(blob_cid, chunk_index)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn get_chunk(&self, blob_cid: &[u8; 32], chunk_index: u32) -> Result<Option<Vec<u8>>> {
+        let conn = self.lock_conn()?;
+        let chunk = conn
+            .query_row(
+                "SELECT ciphertext FROM encrypted_blocks
+                 WHERE blob_cid = ?1 AND chunk_index = ?2",
+                params![blob_cid.as_slice(), i64::from(chunk_index)],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(chunk)
+    }
+
+    /// Retrieves all stored chunks for `blob_cid` ordered by `chunk_index ASC`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn get_blob_chunks(&self, blob_cid: &[u8; 32]) -> Result<Vec<(u32, Vec<u8>)>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT chunk_index, ciphertext FROM encrypted_blocks
+             WHERE blob_cid = ?1 ORDER BY chunk_index ASC",
+        )?;
+        let rows = stmt.query_map(params![blob_cid.as_slice()], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (idx_i64, bytes) = row?;
+            let idx = u32::try_from(idx_i64)
+                .map_err(|_| VaultError::CorruptVault("negative chunk_index".to_string()))?;
+            out.push((idx, bytes));
+        }
+        Ok(out)
+    }
+
+    /// Lists stored indexes below `chunk_count` in order, without reading ciphertext.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn blob_chunk_indexes(&self, blob_cid: &[u8; 32], chunk_count: u32) -> Result<Vec<u32>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT chunk_index FROM encrypted_blocks
+             WHERE blob_cid = ?1 AND chunk_index < ?2 ORDER BY chunk_index ASC",
+        )?;
+        let rows = stmt.query_map(params![blob_cid.as_slice(), chunk_count], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Returns `true` if `(blob_cid, chunk_index)` is present in the store.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn has_chunk(&self, blob_cid: &[u8; 32], chunk_index: u32) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        let found: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM encrypted_blocks WHERE blob_cid = ?1 AND chunk_index = ?2",
+                params![blob_cid.as_slice(), i64::from(chunk_index)],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    /// Deletes all chunks belonging to `blob_cid`, freeing their quota bytes.
+    ///
+    /// Returns the number of chunks removed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database write failure.
+    pub fn delete_blob(&self, blob_cid: &[u8; 32]) -> Result<usize> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let removed = delete_block_rows(&tx, blob_cid)?;
+        tx.commit()?;
+        Ok(removed)
+    }
+
+    /// Removes a complete local copy after checking its ciphertext digest.
+    /// Storage keys in the relay replica namespace cannot authorize this removal.
+    /// Returns zero if the copy was already absent.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::BlobCidMismatch`] if the stored bytes do not match the
+    /// requested digest, or [`VaultError`] on a database failure.
+    pub fn delete_verified_blob(&self, blob_cid: &[u8; 32]) -> Result<usize> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if verified_blob_size(&tx, blob_cid)?.is_none() {
+            return Ok(0);
+        }
+        let removed = delete_block_rows(&tx, blob_cid)?;
+        tx.commit()?;
+        Ok(removed)
+    }
+
+    /// Returns the ciphertext byte count of a local blob verified against its digest.
+    /// A missing blob returns `None`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a database error or an error if the stored bytes fail verification.
+    pub fn verified_blob_size(&self, blob_cid: &[u8; 32]) -> Result<Option<u64>> {
+        let conn = self.lock_conn()?;
+        verified_blob_size(&conn, blob_cid)
+    }
+
+    /// Identifies verified local copies and damaged copies with a recorded attachment role.
+    ///
+    /// # Errors
+    ///
+    /// Returns a database error if the stored metadata cannot be read.
+    pub fn local_attachment_copy(
+        &self,
+        blob_cid: &[u8; 32],
+        expected_bytes: u64,
+    ) -> Result<Option<LocalAttachmentCopy>> {
+        let conn = self.lock_conn()?;
+        if has_relay_record(&conn, blob_cid)? {
+            return Ok(None);
+        }
+        match verified_blob_size(&conn, blob_cid) {
+            Ok(Some(bytes)) if bytes == expected_bytes => Ok(Some(LocalAttachmentCopy {
+                stored_bytes: bytes,
+                damaged: false,
+            })),
+            Ok(None) => Ok(None),
+            Ok(Some(_)) | Err(VaultError::BlobCidMismatch) => Ok(managed_attachment_bytes(
+                &conn, blob_cid,
+            )?
+            .map(|bytes| LocalAttachmentCopy {
+                stored_bytes: bytes,
+                damaged: true,
+            })),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Removes a local attachment identified by its recorded storage role or verified digest.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a relay record, an unclassified damaged blob, or a database failure.
+    pub fn delete_attachment_copy(&self, blob_cid: &[u8; 32]) -> Result<usize> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if has_relay_record(&tx, blob_cid)? {
+            return Err(VaultError::ChunkConflict);
+        }
+        if managed_attachment_bytes(&tx, blob_cid)?.is_none()
+            && verified_blob_size(&tx, blob_cid)?.is_none()
+        {
+            return Ok(0);
+        }
+        let removed = delete_block_rows(&tx, blob_cid)?;
+        tx.commit()?;
+        Ok(removed)
+    }
+
+    /// Previews managed attachment copies outside `retained` and the current
+    /// draft session. Deletes precisely that batch if `approve` accepts it.
+    /// Selection, approval, and removal share one blockstore transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error on corrupt data or a database failure. A failed deletion
+    /// is rolled back as a batch.
+    pub fn reclaim_attachment_batch(
+        &self,
+        retained: &BTreeSet<[u8; 32]>,
+        draft_session: &[u8; 16],
+        limit: usize,
+        approve: impl FnOnce(&[([u8; 32], u64)]) -> bool,
+    ) -> Result<Vec<([u8; 32], u64)>> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut batch = Vec::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT m.blob_cid, SUM(b.byte_len)
+                 FROM managed_attachment_blobs m
+                 JOIN encrypted_blocks b ON m.blob_cid = b.blob_cid
+                 WHERE (m.draft_session IS NULL OR m.draft_session <> ?1)
+                   AND NOT EXISTS (
+                       SELECT 1 FROM relay_replica_deadlines WHERE storage_key = m.blob_cid
+                       UNION ALL SELECT 1 FROM undated_relay_replicas WHERE storage_key = m.blob_cid
+                       UNION ALL SELECT 1 FROM expired_relay_replicas WHERE storage_key = m.blob_cid
+                   )
+                 GROUP BY m.blob_cid ORDER BY SUM(b.byte_len) DESC, m.blob_cid",
+            )?;
+            let mut rows = stmt.query([draft_session.as_slice()])?;
+            while batch.len() < limit {
+                let Some(row) = rows.next()? else { break };
+                let cid: [u8; 32] = row.get(0)?;
+                if !retained.contains(&cid) {
+                    let bytes = u64::try_from(row.get::<_, i64>(1)?)
+                        .map_err(|_| VaultError::CorruptVault("negative attachment size".into()))?;
+                    batch.push((cid, bytes));
+                }
+            }
+        }
+        if approve(&batch) {
+            for (cid, _) in &batch {
+                delete_block_rows(&tx, cid)?;
+            }
+        }
+        tx.commit()?;
+        Ok(batch)
+    }
+
+    /// Returns the exact total ciphertext bytes currently stored across all chunks.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn used_bytes(&self) -> Result<u64> {
+        let conn = self.lock_conn()?;
+        query_used_bytes_conn(&conn)
+    }
+
+    /// Reads stored and reserved ciphertext byte counts in that order.
+    ///
+    /// # Errors
+    /// Returns an error on a database read failure or an invalid stored count.
+    pub fn usage_with_reservations(&self) -> Result<(u64, u64)> {
+        let (_, used_bytes, reserved_bytes) = self.quota_usage()?;
+        Ok((used_bytes, reserved_bytes))
+    }
+
+    /// Reads the byte limit, committed usage, and pending reservations in that order.
+    ///
+    /// # Errors
+    /// Returns an error on a database read failure or an invalid stored count.
+    pub fn quota_usage(&self) -> Result<(u64, u64, u64)> {
+        let conn = self.lock_conn()?;
+        Ok((
+            self.max_total_bytes(),
+            query_used_bytes_conn(&conn)?,
+            self.reserved_bytes.load(Ordering::Relaxed),
+        ))
+    }
+
+    /// Checks whether the local operator paused new relay uploads.
+    ///
+    /// # Errors
+    /// Returns an error if the saved pause cannot be read.
+    pub fn relay_uploads_paused(&self) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM relay_upload_pause)",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Persists the local operator's pause across a restart.
+    ///
+    /// # Errors
+    /// Returns an error if the blockstore cannot save the setting.
+    pub fn set_relay_uploads_paused(&self, paused: bool) -> Result<()> {
+        let conn = self.lock_conn()?;
+        if paused {
+            conn.execute(
+                "INSERT INTO relay_upload_pause VALUES (1) ON CONFLICT DO NOTHING",
+                [],
+            )?;
+        } else {
+            conn.execute("DELETE FROM relay_upload_pause WHERE singleton = 1", [])?;
+        }
+        Ok(())
+    }
+
+    /// Reads relay retention totals without retrieving or changing encrypted chunks.
+    ///
+    /// # Errors
+    /// Returns an error on database read failure or an invalid stored count.
+    pub fn relay_storage_usage(&self, now_ms: u64) -> Result<RelayStorageUsage> {
+        let conn = self.lock_conn()?;
+        let cutoff = i64::try_from(now_ms).unwrap_or(i64::MAX);
+        let (used_bytes, expired_bytes, next_expiry, active_copies, active_bytes):
+            (i64, i64, Option<i64>, i64, i64) = conn.query_row(
+            "WITH active_keys AS (
+                SELECT storage_key FROM relay_replica_deadlines WHERE expires_at_ms > ?1
+                UNION SELECT storage_key FROM undated_relay_replicas
+             )
+             SELECT (SELECT COALESCE(SUM(byte_len), 0) FROM encrypted_blocks),
+                    (SELECT COALESCE(SUM(b.byte_len), 0)
+                     FROM relay_replica_deadlines d JOIN encrypted_blocks b ON b.blob_cid = d.storage_key
+                     WHERE d.expires_at_ms <= ?1),
+                    (SELECT MIN(expires_at_ms) FROM relay_replica_deadlines WHERE expires_at_ms > ?1),
+                    COUNT(DISTINCT k.storage_key), COALESCE(SUM(b.byte_len), 0)
+             FROM active_keys k JOIN encrypted_blocks b ON b.blob_cid = k.storage_key",
+            [cutoff],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        )?;
+        Ok(RelayStorageUsage {
+            quota_bytes: self.max_total_bytes(),
+            used_bytes: u64::try_from(used_bytes)
+                .map_err(|_| VaultError::CorruptVault("negative total block bytes".into()))?,
+            reserved_bytes: self.reserved_bytes.load(Ordering::Relaxed),
+            active_copies: u64::try_from(active_copies)
+                .map_err(|_| VaultError::CorruptVault("negative live replica count".into()))?,
+            active_bytes: u64::try_from(active_bytes)
+                .map_err(|_| VaultError::CorruptVault("negative live replica bytes".into()))?,
+            expired_bytes: u64::try_from(expired_bytes)
+                .map_err(|_| VaultError::CorruptVault("negative expired replica bytes".into()))?,
+            next_expiry_ms: decode_replica_deadline(next_expiry)?,
+        })
+    }
+
+    /// Returns the total number of stored chunks across all blobs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn chunk_count(&self) -> Result<usize> {
+        let conn = self.lock_conn()?;
+        let count_i64: i64 =
+            conn.query_row("SELECT COUNT(*) FROM encrypted_blocks", [], |row| {
+                row.get(0)
+            })?;
+        usize::try_from(count_i64)
+            .map_err(|_| VaultError::CorruptVault("negative block count".to_string()))
+    }
+
+    fn lock_conn(&self) -> Result<MutexGuard<'_, Connection>> {
+        self.conn.lock().map_err(|_| VaultError::LockPoisoned)
+    }
+}
+
+fn verified_blob_size(conn: &Connection, blob_cid: &[u8; 32]) -> Result<Option<u64>> {
+    let mut stmt = conn.prepare(
+        "SELECT ciphertext FROM encrypted_blocks WHERE blob_cid = ?1 ORDER BY chunk_index",
+    )?;
+    let mut rows = stmt.query(params![blob_cid.as_slice()])?;
+    let mut digest = blake3::Hasher::new();
+    let mut bytes = 0_u64;
+    while let Some(row) = rows.next()? {
+        let ValueRef::Blob(chunk) = row.get_ref(0)? else {
+            return Err(VaultError::BlobCidMismatch);
+        };
+        digest.update(chunk);
+        bytes = bytes
+            .checked_add(chunk.len() as u64)
+            .ok_or(VaultError::CounterOverflow)?;
+    }
+    if bytes == 0 {
+        return Ok(None);
+    }
+    if digest.finalize().as_bytes() != blob_cid {
+        return Err(VaultError::BlobCidMismatch);
+    }
+    Ok(Some(bytes))
+}
+
+fn managed_attachment_bytes(conn: &Connection, cid: &[u8; 32]) -> Result<Option<u64>> {
+    let bytes: Option<i64> = conn.query_row(
+        "SELECT SUM(b.byte_len) FROM managed_attachment_blobs m
+         JOIN encrypted_blocks b ON b.blob_cid = m.blob_cid WHERE m.blob_cid = ?1",
+        [cid.as_slice()],
+        |row| row.get(0),
+    )?;
+    bytes
+        .map(u64::try_from)
+        .transpose()
+        .map_err(|_| VaultError::CorruptVault("negative attachment size".into()))
+}
+
+fn has_relay_record(conn: &Connection, key: &[u8; 32]) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM relay_replica_deadlines WHERE storage_key = ?1
+          UNION ALL SELECT 1 FROM undated_relay_replicas WHERE storage_key = ?1
+          UNION ALL SELECT 1 FROM expired_relay_replicas WHERE storage_key = ?1)",
+        [key.as_slice()],
+        |row| row.get(0),
+    )?)
+}
+
+fn offline_attachment_bytes(conn: &Connection, blob_cid: &[u8; 32]) -> Result<u64> {
+    if has_relay_record(conn, blob_cid)? {
+        return Err(VaultError::ChunkConflict);
+    }
+    let size: i64 = conn.query_row(
+        "SELECT COALESCE(SUM(byte_len), 0) FROM encrypted_blocks WHERE blob_cid = ?1",
+        [blob_cid.as_slice()],
+        |row| row.get(0),
+    )?;
+    u64::try_from(size).map_err(|_| VaultError::CounterOverflow)
+}
+
+fn replica_deadline(conn: &Connection, key: &[u8]) -> Result<Option<u64>> {
+    let deadline = conn
+        .query_row(
+            "SELECT expires_at_ms FROM relay_replica_deadlines WHERE storage_key = ?1",
+            [key],
+            |row| row.get(0),
+        )
+        .optional()?;
+    decode_replica_deadline(deadline)
+}
+
+fn decode_replica_deadline(deadline: Option<i64>) -> Result<Option<u64>> {
+    deadline
+        .map(u64::try_from)
+        .transpose()
+        .map_err(|_| VaultError::CorruptVault("invalid relay replica deadline".into()))
+}
+
+fn delete_expired_replica(conn: &Connection, key: &[u8], cutoff: i64) -> Result<Option<u64>> {
+    conn.execute(
+        "INSERT INTO expired_relay_replicas (storage_key, expires_at_ms)
+         SELECT storage_key, expires_at_ms FROM relay_replica_deadlines
+         WHERE storage_key = ?1 AND expires_at_ms <= ?2
+         ON CONFLICT(storage_key) DO UPDATE SET expires_at_ms = excluded.expires_at_ms",
+        params![key, cutoff],
+    )?;
+    let expired = conn.execute(
+        "DELETE FROM relay_replica_deadlines WHERE storage_key = ?1 AND expires_at_ms <= ?2",
+        params![key, cutoff],
+    )? != 0;
+    if !expired {
+        return Ok(None);
+    }
+    let bytes: i64 = conn.query_row(
+        "SELECT COALESCE(SUM(byte_len), 0) FROM encrypted_blocks WHERE blob_cid = ?1",
+        [key],
+        |row| row.get(0),
+    )?;
+    let freed = u64::try_from(bytes)
+        .map_err(|_| VaultError::CorruptVault("negative expired replica bytes".into()))?;
+    conn.execute("DELETE FROM encrypted_blocks WHERE blob_cid = ?1", [key])?;
+    Ok(Some(freed))
+}
+
+fn expiry_notice_cutoff(now_ms: u64) -> i64 {
+    i64::try_from(now_ms.saturating_sub(RELAY_EXPIRY_NOTICE_MS)).unwrap_or(i64::MAX)
+}
+
+fn prune_expiry_notices(conn: &Connection, now_ms: u64, trim_count: bool) -> Result<()> {
+    conn.execute(
+        "DELETE FROM expired_relay_replicas WHERE expires_at_ms <= ?1",
+        [expiry_notice_cutoff(now_ms)],
+    )?;
+    if trim_count {
+        conn.execute(
+            "DELETE FROM expired_relay_replicas WHERE storage_key IN (
+                SELECT storage_key FROM expired_relay_replicas
+                ORDER BY expires_at_ms DESC, storage_key DESC LIMIT -1 OFFSET ?1
+            )",
+            [MAX_RELAY_EXPIRY_NOTICES],
+        )?;
+    }
+    Ok(())
+}
+
+fn delete_block_rows(conn: &Connection, key: &[u8]) -> Result<usize> {
+    let count = conn.execute("DELETE FROM encrypted_blocks WHERE blob_cid = ?1", [key])?;
+    conn.execute(
+        "DELETE FROM relay_replica_deadlines WHERE storage_key = ?1",
+        [key],
+    )?;
+    conn.execute(
+        "DELETE FROM undated_relay_replicas WHERE storage_key = ?1",
+        [key],
+    )?;
+    conn.execute(
+        "DELETE FROM expired_relay_replicas WHERE storage_key = ?1",
+        [key],
+    )?;
+    conn.execute(
+        "DELETE FROM managed_attachment_blobs WHERE blob_cid = ?1",
+        [key],
+    )?;
+    Ok(count)
+}
+
+fn init_blockstore_conn(conn: &Connection) -> Result<()> {
+    conn.busy_timeout(Duration::from_millis(5_000))?;
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    conn.pragma_update(None, "synchronous", "FULL")?;
+    conn.execute_batch(BLOCKSTORE_SCHEMA_SQL)?;
+    Ok(())
+}
+
+fn query_used_bytes_conn(conn: &Connection) -> Result<u64> {
+    let sum_i64: i64 = conn.query_row(
+        "SELECT COALESCE(SUM(byte_len), 0) FROM encrypted_blocks",
+        [],
+        |row| row.get(0),
+    )?;
+    u64::try_from(sum_i64)
+        .map_err(|_| VaultError::CorruptVault("negative total byte_len in BlockStore".to_string()))
+}
+
+#[cfg(unix)]
+fn set_dir_permissions_0700(dir: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn set_dir_permissions_0700(_dir: &Path) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_file_permissions_0600(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    if path.exists() {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn set_file_permissions_0600(_path: &Path) -> Result<()> {
+    Ok(())
+}

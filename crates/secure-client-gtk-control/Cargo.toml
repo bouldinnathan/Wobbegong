@@ -1,0 +1,112 @@
+[package]
+name = "wobbegong-secure-client-gtk-control"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+autobins = false
+build = false
+description = "Nondefault GTK4 encrypted diagnostic control candidate"
+readme = "README.md"
+
+[features]
+default = []
+linux-gtk-control-evidence = ["dep:gtk", "dep:session", "dep:contract"]
+linux-gtk-window-tests = ["linux-gtk-control-evidence", "session/linux-client-attachment-evidence", "dep:sha2", "dep:rustix"]
+linux-gtk-profile-evidence = ["linux-gtk-control-evidence", "dep:zeroize", "dep:rustix", "rustix/fs"]
+linux-gtk-renderer-startup-evidence = ["linux-gtk-profile-evidence", "session/linux-renderer-startup-evidence"]
+linux-gtk-profile-client = ["linux-gtk-renderer-startup-evidence"]
+linux-gtk-profile-recovery-entry = ["linux-gtk-profile-client"]
+linux-gtk-closure-notice-client = ["linux-gtk-profile-evidence"]
+linux-gtk-authentication-prompt-evidence = ["linux-gtk-control-evidence", "dep:endpoint", "dep:zeroize", "endpoint/native-linux-authentication-worker-evidence"]
+linux-gtk-contact-prompt-client = ["linux-gtk-control-evidence", "dep:endpoint", "dep:zeroize", "endpoint/native-linux-contact-prompt-evidence"]
+linux-gtk-contact-prompt-tests = ["linux-gtk-contact-prompt-client"]
+linux-gtk-recovery-ceremony = ["linux-gtk-control-evidence", "session/linux-core-unlock-intent-evidence"]
+linux-gtk-authentication-prompt-tests = ["linux-gtk-authentication-prompt-evidence", "dep:sha2"]
+linux-gtk-authentication-prompt-client = ["linux-gtk-authentication-prompt-evidence", "endpoint/native-linux-authentication-prompt-evidence"]
+linux-gtk-creation-prompt-client = ["linux-gtk-authentication-prompt-client", "endpoint/native-linux-profile-creation-ceremony-evidence"]
+linux-gtk-authentication-entry-tests = ["linux-gtk-authentication-prompt-tests", "linux-gtk-authentication-prompt-client", "dep:rustix"]
+linux-gtk-abandonment-entry-tests = ["linux-gtk-authentication-entry-tests", "endpoint/native-linux-authentication-host-tests"]
+linux-gtk-profile-window-tests = ["linux-gtk-profile-evidence", "linux-gtk-window-tests"]
+
+[[bin]]
+name = "wobbegong-gtk-window-peer-fixture"
+path = "tests/support/gtk-window.rs"
+required-features = ["linux-gtk-window-tests"]
+test = false
+bench = false
+
+[[bin]]
+name = "wobbegong-gtk-profile-peer-fixture"
+path = "tests/support/gtk-profile-window.rs"
+required-features = ["linux-gtk-profile-window-tests"]
+test = false
+bench = false
+
+[[bin]]
+name = "wobbegong-encrypted-profile-client"
+path = "src/bin/encrypted-profile-client.rs"
+required-features = ["linux-gtk-profile-client"]
+test = false
+bench = false
+
+[[bin]]
+name = "wobbegong-closure-notice"
+path = "src/bin/closure-notice.rs"
+required-features = ["linux-gtk-closure-notice-client"]
+test = false
+bench = false
+
+[[bin]]
+name = "wobbegong-gtk-refusal-peer-fixture"
+path = "tests/support/gtk-refusal-peer.rs"
+required-features = ["linux-gtk-renderer-startup-evidence"]
+test = false
+bench = false
+
+[[bin]]
+name = "wobbegong-gtk-unsupported-peer-fixture"
+path = "tests/support/gtk-unsupported-peer.rs"
+required-features = ["linux-gtk-renderer-startup-evidence"]
+test = false
+bench = false
+
+[target.'cfg(target_os = "linux")'.dependencies]
+endpoint = { package = "wobbegong-secure-endpoint", path = "../secure-endpoint", default-features = false, features = [], optional = true }
+zeroize = { version = "=1.9.0", default-features = false, features = ["alloc"], optional = true }
+gtk = { package = "gtk4", version = "=0.10.3", default-features = false, features = ["v4_14"], optional = true }
+session = { package = "wobbegong-secure-client-session", path = "../secure-client-session", default-features = false, features = ["linux-gui-peer-evidence"], optional = true }
+contract = { package = "wobbegong-secure-client-contract", path = "../secure-client-contract", default-features = false, features = ["response-contract-evidence"], optional = true }
+sha2 = { version = "=0.10.9", default-features = false, features = [], optional = true }
+rustix = { version = "=1.1.6", default-features = false, features = ["std", "event", "net", "process"], optional = true }
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "wobbegong-authentication-prompt"
+path = "src/bin/authentication-prompt.rs"
+required-features = ["linux-gtk-authentication-prompt-client"]
+test = false
+bench = false
+
+[[bin]]
+name = "wobbegong-gtk-authentication-prompt-fixture"
+path = "tests/support/gtk-authentication-prompt.rs"
+required-features = ["linux-gtk-authentication-prompt-tests"]
+test = false
+bench = false
+
+[[bin]]
+name = "wobbegong-contact-comparison-prompt"
+path = "src/bin/contact-comparison-prompt.rs"
+required-features = ["linux-gtk-contact-prompt-client"]
+test = false
+bench = false
+
+[[bin]]
+name = "wobbegong-gtk-contact-comparison-fixture"
+path = "tests/support/gtk-contact-comparison.rs"
+required-features = ["linux-gtk-contact-prompt-tests"]
+test = false
+bench = false

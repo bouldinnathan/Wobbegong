@@ -1,0 +1,594 @@
+//! `OverlayPacket` wire payloads: unidirectional `AppMessage` push and correlated `AppCall`/`AppReply` RPC.
+
+use core::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::envelope::{decode_cbor, encode_cbor, fill_random};
+use crate::error::Result;
+use crate::onion::{PrivateRoute, RouteHop};
+
+/// Unidirectional sealed push messages delivered to endpoint nodes.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AppMessage {
+    /// One-shot invitation handshake notification bound to a DHT `record_id`.
+    InviteHandshake {
+        /// Opaque 32-byte DHT record identifier.
+        record_id: [u8; 32],
+        /// Sealed X3DH handshake payload.
+        #[serde(with = "crate::byte_serde")]
+        payload: Vec<u8>,
+    },
+    /// 1:1 Double Ratchet encrypted message frame.
+    DmRatchetFrame {
+        /// Sender `AccountId` bytes.
+        sender_id: [u8; 32],
+        /// Recipient `AccountId` bytes.
+        recipient_id: [u8; 32],
+        /// Client-generated message identifier.
+        msg_id: String,
+        /// Serialized `RatchetMessage` ciphertext.
+        #[serde(with = "crate::byte_serde")]
+        payload: Vec<u8>,
+    },
+    /// Cryptographic DM delivery or read receipt acknowledgement.
+    DmReceiptAck {
+        /// Sender `AccountId` acknowledging the message.
+        sender_id: [u8; 32],
+        /// Target message identifier.
+        msg_id: String,
+        /// Receipt state code (`2 = DeliveredToRecipient`, `3 = ReadByRecipient`).
+        state: u8,
+        /// Proof derived from the receipt key carried inside the original DM.
+        #[serde(
+            default,
+            with = "crate::byte_serde",
+            skip_serializing_if = "Vec::is_empty"
+        )]
+        proof: Vec<u8>,
+    },
+    /// Sealed Space invitation envelope.
+    SpaceInviteFrame {
+        /// Encrypted Space invite capability payload.
+        #[serde(with = "crate::byte_serde")]
+        payload: Vec<u8>,
+    },
+    /// Group channel `SenderKey` encrypted message frame.
+    ChannelSenderKeyFrame {
+        /// Space identifier.
+        space_id: String,
+        /// Channel identifier.
+        channel_id: String,
+        /// Active Space key epoch.
+        epoch: u64,
+        /// Message identifier.
+        msg_id: String,
+        /// Signed `ChannelCiphertext` bytes.
+        #[serde(with = "crate::byte_serde")]
+        payload: Vec<u8>,
+    },
+    /// Signed emoji reaction add/remove frame.
+    ReactionFrame {
+        /// `"dm"` or `"channel"`.
+        scope_kind: String,
+        /// Contact ID or channel ID.
+        scope_id: String,
+        /// Target message identifier.
+        msg_id: String,
+        /// Author `AccountId` bytes.
+        sender_id: [u8; 32],
+        /// Reaction emoji string.
+        emoji: String,
+        /// `true` to remove reaction, `false` to add.
+        remove: bool,
+        /// `Ed25519` author signature over reaction fields.
+        #[serde(with = "crate::byte_serde")]
+        sig: Vec<u8>,
+    },
+    /// Signed cryptographic deletion tombstone frame.
+    DeleteTombstoneFrame {
+        /// `"dm"` or `"channel"`.
+        scope_kind: String,
+        /// Contact ID or channel ID.
+        scope_id: String,
+        /// Deleted message identifier.
+        msg_id: String,
+        /// Author `AccountId` bytes.
+        sender_id: [u8; 32],
+        /// `Ed25519` signature authorizing deletion.
+        #[serde(with = "crate::byte_serde")]
+        sig: Vec<u8>,
+    },
+    /// Ephemeral typing / presence indicator inside an E2EE scope.
+    PresenceTypingFrame {
+        /// Contact or channel scope identifier.
+        scope_id: String,
+        /// Sender `AccountId` bytes.
+        sender_id: [u8; 32],
+        /// Whether the sender is actively typing.
+        typing: bool,
+    },
+    /// SFrame-style epoch-encrypted voice or screen-share media frame.
+    VoiceCallFrame {
+        /// Voice/screen room identifier.
+        room_id: String,
+        /// Space/room key epoch.
+        epoch: u64,
+        /// Sender `AccountId` bytes.
+        sender_id: [u8; 32],
+        /// Stream kind (`"audio"` or `"screen"`).
+        kind: String,
+        /// Per-sender monotonic frame sequence number.
+        seq: u64,
+        /// Epoch-AEAD encrypted media frame bytes.
+        #[serde(with = "crate::byte_serde")]
+        encrypted_frame: Vec<u8>,
+    },
+}
+
+impl AppMessage {
+    /// Returns a static non-sensitive label for the variant kind.
+    #[must_use]
+    pub const fn kind_name(&self) -> &'static str {
+        match self {
+            Self::InviteHandshake { .. } => "InviteHandshake",
+            Self::DmRatchetFrame { .. } => "DmRatchetFrame",
+            Self::DmReceiptAck { .. } => "DmReceiptAck",
+            Self::SpaceInviteFrame { .. } => "SpaceInviteFrame",
+            Self::ChannelSenderKeyFrame { .. } => "ChannelSenderKeyFrame",
+            Self::ReactionFrame { .. } => "ReactionFrame",
+            Self::DeleteTombstoneFrame { .. } => "DeleteTombstoneFrame",
+            Self::PresenceTypingFrame { .. } => "PresenceTypingFrame",
+            Self::VoiceCallFrame { .. } => "VoiceCallFrame",
+        }
+    }
+}
+
+impl fmt::Debug for AppMessage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AppMessage")
+            .field("kind", &self.kind_name())
+            .field("contents", &"[REDACTED]")
+            .finish()
+    }
+}
+
+/// The relay's coarse reason for refusing an encrypted replica chunk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReplicaStageRefusal {
+    /// The full replica would exceed the relay's encrypted block quota.
+    StorageQuota,
+    /// The relay could not accept this chunk.
+    Rejected,
+}
+
+/// The relay's last-known state for an opaque replica.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReplicaAvailability {
+    /// All expected chunks are present according to the relay's index.
+    Complete,
+    /// Some ciphertext is present, but it does not match the requested extent.
+    Partial,
+    /// The configured retention period elapsed.
+    Expired,
+    /// The relay has no copy or recent expiry notice.
+    Missing,
+}
+
+/// Correlated request payloads sent inside `OverlayPacket::Call`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AppCall {
+    /// Register a zero-knowledge DHT record schema on a storage/relay node.
+    DhtRegister {
+        /// Record owner `Ed25519` public key.
+        owner_pk: [u8; 32],
+        /// Canonical CBOR-encoded `DhtSchema`.
+        #[serde(with = "crate::byte_serde")]
+        schema_cbor: Vec<u8>,
+    },
+    /// Publish a signed encrypted subkey update (`seq > existing_seq`).
+    DhtPut {
+        /// Opaque 32-byte DHT record identifier.
+        record_id: [u8; 32],
+        /// Subkey slot index.
+        subkey: u16,
+        /// Monotonic subkey sequence number.
+        seq: u64,
+        /// Serialized `SignedSubkey` CBOR bytes.
+        #[serde(with = "crate::byte_serde")]
+        signed_subkey_cbor: Vec<u8>,
+    },
+    /// Fetch a single DHT subkey (and record schema descriptor if present).
+    DhtGet {
+        /// Opaque 32-byte DHT record identifier.
+        record_id: [u8; 32],
+        /// Subkey slot index.
+        subkey: u16,
+    },
+    /// Fetch all DHT subkeys on `record_id` whose `seq > since_seq`.
+    DhtGetSince {
+        /// Opaque 32-byte DHT record identifier.
+        record_id: [u8; 32],
+        /// Exclusive sequence lower bound.
+        since_seq: u64,
+    },
+    /// Subscribe to reactive subkey updates for `record_id`.
+    DhtWatch {
+        /// Opaque 32-byte DHT record identifier.
+        record_id: [u8; 32],
+    },
+    /// Legacy digest-addressed block store request.
+    BlockPutChunk {
+        /// Content-addressed ciphertext digest (`BLAKE3`).
+        blob_cid: [u8; 32],
+        /// Zero-based chunk index.
+        chunk_index: u32,
+        /// Opaque `XChaCha20-Poly1305` encrypted chunk bytes (e.g. 64 KiB + 16B tag).
+        #[serde(with = "crate::byte_serde")]
+        data: Vec<u8>,
+    },
+    /// Legacy digest-addressed block read request.
+    BlockGetChunk {
+        /// Content-addressed ciphertext digest (`BLAKE3`).
+        blob_cid: [u8; 32],
+        /// Zero-based chunk index.
+        chunk_index: u32,
+    },
+    /// Legacy immediate chunk write. Current relays refuse this operation.
+    ReplicaPutChunk {
+        /// Attachment-scoped bearer handle derived by its endpoints.
+        handle: [u8; 32],
+        /// Zero-based chunk index.
+        chunk_index: u32,
+        /// Opaque encrypted chunk bytes.
+        #[serde(with = "crate::byte_serde")]
+        data: Vec<u8>,
+    },
+    /// Read a chunk in the relay replica namespace.
+    ReplicaGetChunk {
+        /// The handle used to store this replica.
+        handle: [u8; 32],
+        /// Zero-based chunk index.
+        chunk_index: u32,
+    },
+    /// Fetch a published encrypted route descriptor blob by opaque target ID.
+    RouteDescriptorFetch {
+        /// Opaque target lookup key.
+        target_id: [u8; 32],
+    },
+    /// Sealed liveness and round-trip verification probe.
+    Ping {
+        /// Random probe correlation value echoed in `AppReply::Pong`.
+        nonce: u64,
+    },
+    /// Stage a chunk for an atomic encrypted replica write.
+    ReplicaStageChunk {
+        /// Attachment-scoped bearer handle derived by its endpoints.
+        handle: [u8; 32],
+        /// Zero-based index. The relay admits one sequential upload per handle.
+        chunk_index: u32,
+        /// Total encrypted byte count, including all AEAD tags.
+        ciphertext_bytes: u64,
+        /// The sender accepts a relay copy with a disclosed expiry.
+        #[serde(default)]
+        accept_expiring: bool,
+        /// Opaque encrypted chunk bytes.
+        #[serde(with = "crate::byte_serde")]
+        data: Vec<u8>,
+    },
+    /// Check an opaque replica's extent without retrieving ciphertext.
+    ReplicaProbe {
+        /// Attachment-scoped bearer handle derived by its endpoints.
+        handle: [u8; 32],
+        /// Expected encrypted byte count, including all AEAD tags.
+        ciphertext_bytes: u64,
+    },
+    /// Check whether a relay has a live forwarding link to this exact next hop.
+    RelayForwardCheck {
+        /// Proposed downstream relay endpoint and hop key.
+        next_hop: RouteHop,
+    },
+}
+
+impl AppCall {
+    /// Returns a static non-sensitive label for the RPC call kind.
+    #[must_use]
+    pub const fn kind_name(&self) -> &'static str {
+        match self {
+            Self::DhtRegister { .. } => "DhtRegister",
+            Self::DhtPut { .. } => "DhtPut",
+            Self::DhtGet { .. } => "DhtGet",
+            Self::DhtGetSince { .. } => "DhtGetSince",
+            Self::DhtWatch { .. } => "DhtWatch",
+            Self::BlockPutChunk { .. } => "BlockPutChunk",
+            Self::BlockGetChunk { .. } => "BlockGetChunk",
+            Self::ReplicaPutChunk { .. } => "ReplicaPutChunk",
+            Self::ReplicaStageChunk { .. } => "ReplicaStageChunk",
+            Self::ReplicaGetChunk { .. } => "ReplicaGetChunk",
+            Self::ReplicaProbe { .. } => "ReplicaProbe",
+            Self::RouteDescriptorFetch { .. } => "RouteDescriptorFetch",
+            Self::RelayForwardCheck { .. } => "RelayForwardCheck",
+            Self::Ping { .. } => "Ping",
+        }
+    }
+}
+
+impl fmt::Debug for AppCall {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AppCall")
+            .field("kind", &self.kind_name())
+            .field("params", &"[REDACTED]")
+            .finish()
+    }
+}
+
+/// Correlated response payloads returned inside `OverlayPacket::Reply`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AppReply {
+    /// Response to [`AppCall::DhtRegister`].
+    DhtRegistered {
+        /// Derived or confirmed `OpaqueRecordId`.
+        record_id: [u8; 32],
+        /// Optional rejection reason if registration failed.
+        error: Option<String>,
+    },
+    /// Response to [`AppCall::DhtPut`].
+    DhtPutAck {
+        /// Whether the subkey write was accepted.
+        accepted: bool,
+        /// Optional rejection error (e.g. rollback rejected).
+        error: Option<String>,
+    },
+    /// Response to [`AppCall::DhtGet`].
+    DhtGetResult {
+        /// Queried `OpaqueRecordId`.
+        record_id: [u8; 32],
+        /// Queried subkey index.
+        subkey: u16,
+        /// Serialized `SignedSubkey` CBOR if present.
+        #[serde(with = "crate::byte_serde::option")]
+        signed_subkey_cbor: Option<Vec<u8>>,
+        /// Optional serialized `(owner_pk, DhtSchema)` descriptor CBOR.
+        #[serde(with = "crate::byte_serde::option")]
+        descriptor_cbor: Option<Vec<u8>>,
+    },
+    /// Response to [`AppCall::DhtGetSince`].
+    DhtGetSinceResult {
+        /// Queried `OpaqueRecordId`.
+        record_id: [u8; 32],
+        /// Matching serialized `SignedSubkey` CBOR entries.
+        #[serde(with = "crate::byte_serde::vec_of_bytes")]
+        entries_cbor: Vec<Vec<u8>>,
+    },
+    /// Response to [`AppCall::DhtWatch`].
+    DhtWatchAck {
+        /// Whether watch subscription succeeded.
+        subscribed: bool,
+    },
+    /// Response to [`AppCall::BlockPutChunk`].
+    BlockPutChunkAck {
+        /// Stored chunk `BlobCid`.
+        blob_cid: [u8; 32],
+        /// Stored chunk index.
+        chunk_index: u32,
+        /// Whether storage succeeded within quota.
+        stored: bool,
+        /// Optional quota or size rejection message.
+        error: Option<String>,
+    },
+    /// Response to [`AppCall::BlockGetChunk`].
+    BlockGetChunkResult {
+        /// Queried `BlobCid`.
+        blob_cid: [u8; 32],
+        /// Queried chunk index.
+        chunk_index: u32,
+        /// Opaque encrypted chunk bytes if found.
+        #[serde(with = "crate::byte_serde::option")]
+        data: Option<Vec<u8>>,
+    },
+    /// Response to [`AppCall::ReplicaPutChunk`].
+    ReplicaPutChunkAck {
+        /// Whether the encrypted chunk was retained within quota.
+        stored: bool,
+    },
+    /// Response to [`AppCall::ReplicaGetChunk`].
+    ReplicaGetChunkResult {
+        /// Requested zero-based chunk index.
+        chunk_index: u32,
+        /// Opaque encrypted bytes if the hosting relay found the replica.
+        #[serde(with = "crate::byte_serde::option")]
+        data: Option<Vec<u8>>,
+    },
+    /// Response to [`AppCall::RouteDescriptorFetch`].
+    RouteDescriptorResult {
+        /// Queried target identifier.
+        target_id: [u8; 32],
+        /// Encrypted route descriptor bytes if available.
+        #[serde(with = "crate::byte_serde::option")]
+        route_blob: Option<Vec<u8>>,
+    },
+    /// Response to [`AppCall::Ping`].
+    Pong {
+        /// Echoed ping nonce.
+        nonce: u64,
+        /// Responder's blind relay capability flag.
+        relay_capable: bool,
+    },
+    /// Generic application or handler error reply.
+    Error {
+        /// Non-sensitive error summary.
+        message: String,
+    },
+    /// Acknowledges a staged chunk or completion of the entire replica.
+    ReplicaStageChunkAck {
+        /// The chunk was accepted or an identical upload retry was recognized.
+        accepted: bool,
+        /// Older relays omit the reason. No identifiers or usage figures are included.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refusal: Option<ReplicaStageRefusal>,
+        /// A generic refusal occurred because the host paused new uploads.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        uploads_paused: bool,
+        /// The stated expiry of a committed copy. Pending uploads have no deadline yet.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expires_at_ms: Option<u64>,
+    },
+    /// Response to [`AppCall::ReplicaProbe`].
+    ReplicaProbeResult {
+        /// State reported by this relay for the requested extent.
+        availability: ReplicaAvailability,
+    },
+    /// Result of checking a relay forwarding link.
+    RelayForwardStatus {
+        /// The relay has an active, authenticated connection to the requested hop.
+        available: bool,
+    },
+}
+
+impl AppReply {
+    /// Returns a static non-sensitive label for the RPC reply kind.
+    #[must_use]
+    pub const fn kind_name(&self) -> &'static str {
+        match self {
+            Self::DhtRegistered { .. } => "DhtRegistered",
+            Self::DhtPutAck { .. } => "DhtPutAck",
+            Self::DhtGetResult { .. } => "DhtGetResult",
+            Self::DhtGetSinceResult { .. } => "DhtGetSinceResult",
+            Self::DhtWatchAck { .. } => "DhtWatchAck",
+            Self::BlockPutChunkAck { .. } => "BlockPutChunkAck",
+            Self::BlockGetChunkResult { .. } => "BlockGetChunkResult",
+            Self::ReplicaPutChunkAck { .. } => "ReplicaPutChunkAck",
+            Self::ReplicaStageChunkAck { .. } => "ReplicaStageChunkAck",
+            Self::ReplicaGetChunkResult { .. } => "ReplicaGetChunkResult",
+            Self::ReplicaProbeResult { .. } => "ReplicaProbeResult",
+            Self::RouteDescriptorResult { .. } => "RouteDescriptorResult",
+            Self::RelayForwardStatus { .. } => "RelayForwardStatus",
+            Self::Pong { .. } => "Pong",
+            Self::Error { .. } => "Error",
+        }
+    }
+}
+
+impl fmt::Debug for AppReply {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AppReply")
+            .field("kind", &self.kind_name())
+            .field("body", &"[REDACTED]")
+            .finish()
+    }
+}
+
+/// Sealed return routing path attached to an `AppCall` (or optional return hint on `AppMessage`).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReplyRoute {
+    /// Reply inline on the active bidirectional TCP/QUIC stream sealed to `reply_pk`.
+    StreamEphemeral {
+        /// One-shot ephemeral `X25519` public key generated by the caller for this RPC.
+        reply_pk: [u8; 32],
+    },
+    /// Send a 1-hop `SealedEnvelope` directly to the caller's `RouteHop`.
+    Direct(RouteHop),
+    /// Route a multi-hop concentric onion `SealedEnvelope` back through the caller's `PrivateRoute`.
+    Private(PrivateRoute),
+}
+
+impl fmt::Debug for ReplyRoute {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mode = match self {
+            Self::StreamEphemeral { .. } => "StreamEphemeral",
+            Self::Direct(_) => "Direct",
+            Self::Private(_) => "Private",
+        };
+        f.debug_struct("ReplyRoute")
+            .field("mode", &mode)
+            .field("target", &"[REDACTED]")
+            .finish()
+    }
+}
+
+/// Top-level application frame carried inside the terminal `DeliverLocal` layer of an onion route.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OverlayPacket {
+    /// Unidirectional `AppMessage` push.
+    Message {
+        /// Optional sealed return route.
+        return_route: Option<ReplyRoute>,
+        /// Inner application push frame.
+        message: AppMessage,
+    },
+    /// Correlated `AppCall` RPC request.
+    Call {
+        /// Random 64-bit correlation identifier.
+        call_id: u64,
+        /// Sealed return path for delivering `OverlayPacket::Reply`.
+        reply_to: Option<ReplyRoute>,
+        /// RPC request payload.
+        request: AppCall,
+    },
+    /// Correlated `AppReply` RPC response.
+    Reply {
+        /// Echoed 64-bit correlation identifier from `OverlayPacket::Call`.
+        call_id: u64,
+        /// RPC response payload.
+        response: AppReply,
+    },
+    /// Bounded multi-hop envelope fragment used only when concentric multi-hop headers
+    /// plus a maximum-sized chunk exceed `ENVELOPE_BUCKETS`'s 128 KiB ceiling.
+    Fragment {
+        /// Random 16-byte transfer identifier.
+        transfer_id: [u8; 16],
+        /// Zero-based fragment index.
+        fragment_index: u16,
+        /// Total fragment count (`2..=MAX_PACKET_FRAGMENTS`).
+        total_fragments: u16,
+        /// Serialized `OverlayPacket` slice.
+        #[serde(with = "crate::byte_serde")]
+        chunk: Vec<u8>,
+    },
+}
+
+impl OverlayPacket {
+    /// Generates a fresh random 64-bit `call_id` from OS CSPRNG.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::OverlayError::Csprng`] if random generation fails.
+    pub fn random_call_id() -> Result<u64> {
+        let mut bytes = [0u8; 8];
+        fill_random(&mut bytes)?;
+        Ok(u64::from_be_bytes(bytes))
+    }
+
+    /// Encodes this `OverlayPacket` as canonical CBOR bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::OverlayError::Serialization`] if CBOR encoding fails.
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        encode_cbor(self)
+    }
+
+    /// Decodes an `OverlayPacket` from CBOR bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::OverlayError::Serialization`] if CBOR decoding fails.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        decode_cbor(bytes)
+    }
+}
+
+impl fmt::Debug for OverlayPacket {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = match self {
+            Self::Message { .. } => "Message",
+            Self::Call { .. } => "Call",
+            Self::Reply { .. } => "Reply",
+            Self::Fragment { .. } => "Fragment",
+        };
+        f.debug_struct("OverlayPacket")
+            .field("kind", &kind)
+            .field("contents", &"[REDACTED]")
+            .finish()
+    }
+}

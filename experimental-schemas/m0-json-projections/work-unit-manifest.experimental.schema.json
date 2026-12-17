@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://wobbegong.invalid/experimental/m0-json-projections/work-unit-manifest/v0",
+  "title": "WorkUnitManifest experimental M0 JSON projection",
+  "description": "Projection of the current public wobbegong_work_verification::WorkUnitManifest semantic fields. It is not the future complete workload manifest and authorizes no execution.",
+  "$comment": "QUARANTINED: projection-only, non-wire, non-canonical, experimental, unstable, and ineligible for schema-registry promotion. External anonymous work, arbitrary/requester code, private AI work, training, and fine-tuning remain prohibited by the workload-safety moratorium; all economic use remains separately prohibited.",
+  "x-wobbegong-projection": {
+    "maturity": "experimental-m0-projection",
+    "normative_protocol": false,
+    "wire_encoding": false,
+    "canonical_encoding": false,
+    "registry_status_change": false,
+    "rust_source": "crates/work-verification/src/lib.rs::WorkUnitManifest",
+    "platform_order": [
+      "linux-desktop",
+      "grapheneos-no-google",
+      "android",
+      "apple"
+    ],
+    "moratoria": [
+      "crypto-economic",
+      "workload-safety"
+    ]
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "manifest_id",
+    "requester",
+    "runner",
+    "resource",
+    "compatibility",
+    "issuance_ceiling",
+    "deadline_ms",
+    "max_copies",
+    "input_commitment",
+    "output_schema_commitment",
+    "data_policy",
+    "verification"
+  ],
+  "properties": {
+    "manifest_id": {
+      "$ref": "#/$defs/nonzero_u128_decimal"
+    },
+    "requester": {
+      "$ref": "#/$defs/nonzero_hex32"
+    },
+    "runner": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 96,
+      "pattern": "^[A-Za-z0-9_.:/-]+$",
+      "x-rust-type": "RunnerId<S>"
+    },
+    "resource": {
+      "enum": [
+        "SharedStore",
+        "Bandwidth",
+        "Cpu",
+        "Gpu"
+      ]
+    },
+    "compatibility": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_.:/+-]+$",
+      "x-rust-type": "CompatibilityClass<S>"
+    },
+    "issuance_ceiling": {
+      "$ref": "#/$defs/nonzero_u128_decimal"
+    },
+    "deadline_ms": {
+      "$ref": "#/$defs/nonzero_u64_decimal"
+    },
+    "max_copies": {
+      "const": 1,
+      "x-rust-type": "u16",
+      "$comment": "The current M0 validator rejects every value other than one."
+    },
+    "input_commitment": {
+      "$ref": "#/$defs/nonzero_hex32"
+    },
+    "output_schema_commitment": {
+      "$ref": "#/$defs/nonzero_hex32"
+    },
+    "data_policy": {
+      "enum": [
+        "PublicNonSensitive",
+        "CiphertextOnly"
+      ]
+    },
+    "verification": {
+      "$ref": "#/$defs/verification_policy"
+    }
+  },
+  "$defs": {
+    "nonzero_u64_decimal": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,19}$",
+      "maxLength": 20,
+      "x-rust-type": "u64",
+      "x-rust-maximum": "18446744073709551615"
+    },
+    "nonzero_u128_decimal": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,38}$",
+      "maxLength": 39,
+      "x-rust-type": "u128",
+      "x-rust-maximum": "340282366920938463463374607431768211455"
+    },
+    "nonzero_hex32": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "not": {
+        "const": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "x-rust-type": "[u8; 32]",
+      "x-json-projection-encoding": "lowercase-hex"
+    },
+    "verification_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "roster",
+        "quorum",
+        "max_byzantine",
+        "max_unavailable",
+        "comparator"
+      ],
+      "properties": {
+        "roster": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/nonzero_hex32"
+          },
+          "$comment": "The Rust source uses BTreeSet. JSON array order has no meaning in this projection."
+        },
+        "quorum": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 256,
+          "x-rust-type": "usize"
+        },
+        "max_byzantine": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255,
+          "x-rust-type": "usize"
+        },
+        "max_unavailable": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255,
+          "x-rust-type": "usize"
+        },
+        "comparator": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96,
+          "pattern": "^[A-Za-z0-9_.:/-]+$"
+        }
+      },
+      "$comment": "The Rust validator additionally enforces quorum > max_byzantine, 2*quorum > roster length + max_byzantine, and quorum <= roster length - max_byzantine - max_unavailable. This projection does not encode those cross-field inequalities."
+    }
+  }
+}

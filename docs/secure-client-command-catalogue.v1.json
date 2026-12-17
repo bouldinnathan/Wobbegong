@@ -1,0 +1,404 @@
+{
+  "schema": "wobbegong-secure-client-command-catalogue-v1",
+  "status": "candidate",
+  "runtime_exposed": false,
+  "wire_protocol": "command-codec-evidence-v1",
+  "encrypted_ipc": "unimplemented",
+  "trusted_profile_registry": "unimplemented",
+  "fresh_user_authentication": "unimplemented",
+  "limits": {
+    "max_attachments": 4,
+    "max_profiles": 4,
+    "max_pending_per_attachment": 8,
+    "max_request_records_per_attachment": 64,
+    "max_subscriptions_per_attachment": 2,
+    "max_views_per_attachment": 8,
+    "max_intents_per_attachment": 4,
+    "max_record_bytes": 65536,
+    "max_retained_bytes_per_attachment": 1048576,
+    "max_retained_bytes_global": 4194304,
+    "max_page_items": 64,
+    "max_text_bytes": 8192,
+    "max_query_bytes": 256,
+    "max_action_bytes": 2048,
+    "max_operation_ms": 30000,
+    "max_handshake_ms": 5000,
+    "max_partial_record_ms": 5000,
+    "max_response_ms": 5000,
+    "max_confirmation_ms": 60000,
+    "max_authentication_prompt_ms": 120000,
+    "max_authentication_completion_ms": 30000
+  },
+  "commands": [
+    {
+      "name": "ListProfiles",
+      "state": "attached",
+      "input": "empty",
+      "view": "profile-list",
+      "confirmation": "none",
+      "effect": "read",
+      "native_support": "missing",
+      "available": false
+    },
+    {
+      "name": "SelectProfile",
+      "state": "attached",
+      "input": "profile-ref",
+      "view": "lifecycle",
+      "confirmation": "none",
+      "effect": "attachment",
+      "native_support": "missing",
+      "available": false
+    },
+    {
+      "name": "CreateIdentity",
+      "state": "selected",
+      "input": "empty",
+      "view": "initialization",
+      "confirmation": "fresh-authentication",
+      "effect": "persistent",
+      "native_support": "native-lifecycle",
+      "available": false
+    },
+    {
+      "name": "ResumeInitialization",
+      "state": "selected",
+      "input": "empty",
+      "view": "initialization",
+      "confirmation": "fresh-authentication",
+      "effect": "persistent",
+      "native_support": "native-lifecycle",
+      "available": false
+    },
+    {
+      "name": "Unlock",
+      "state": "selected",
+      "input": "empty",
+      "view": "lifecycle",
+      "confirmation": "fresh-authentication",
+      "effect": "custody",
+      "native_support": "native-lifecycle",
+      "available": false
+    },
+    {
+      "name": "Lock",
+      "state": "attached",
+      "input": "empty",
+      "view": "lock-status",
+      "confirmation": "none",
+      "effect": "revocation",
+      "native_support": "native-lifecycle",
+      "available": false
+    },
+    {
+      "name": "ObserveLifecycle",
+      "state": "attached",
+      "input": "empty",
+      "view": "lifecycle-subscription",
+      "confirmation": "none",
+      "effect": "attachment",
+      "native_support": "native-lifecycle",
+      "available": false
+    },
+    {
+      "name": "Detach",
+      "state": "attached",
+      "input": "empty",
+      "view": "detached",
+      "confirmation": "none",
+      "effect": "revocation",
+      "native_support": "missing",
+      "available": false
+    },
+    {
+      "name": "VerifyContact",
+      "state": "unlocked",
+      "input": "contact-candidate",
+      "view": "contact-comparison",
+      "confirmation": "none",
+      "effect": "prepare",
+      "native_support": "native-contact",
+      "available": false
+    },
+    {
+      "name": "ConfirmContact",
+      "state": "unlocked",
+      "input": "intent-ref",
+      "view": "contact",
+      "confirmation": "verified-comparison",
+      "effect": "persistent",
+      "native_support": "native-contact",
+      "available": false
+    },
+    {
+      "name": "SelectConversation",
+      "state": "unlocked",
+      "input": "contact-ref",
+      "view": "conversation",
+      "confirmation": "none",
+      "effect": "attachment",
+      "native_support": "missing",
+      "available": false
+    },
+    {
+      "name": "ReadPage",
+      "state": "unlocked",
+      "input": "page-selection",
+      "view": "message-page",
+      "confirmation": "none",
+      "effect": "read",
+      "native_support": "missing",
+      "available": false
+    },
+    {
+      "name": "Search",
+      "state": "unlocked",
+      "input": "search-selection",
+      "view": "search-page",
+      "confirmation": "none",
+      "effect": "read",
+      "native_support": "missing",
+      "available": false
+    },
+    {
+      "name": "PrepareDraft",
+      "state": "unlocked",
+      "input": "draft-content",
+      "view": "draft-preview",
+      "confirmation": "none",
+      "effect": "prepare",
+      "native_support": "native-dm",
+      "available": false
+    },
+    {
+      "name": "SendDm",
+      "state": "unlocked",
+      "input": "draft-ref",
+      "view": "operation",
+      "confirmation": "explicit-send",
+      "effect": "persistent",
+      "native_support": "native-dm",
+      "available": false
+    },
+    {
+      "name": "ObserveDelivery",
+      "state": "unlocked",
+      "input": "operation-ref",
+      "view": "delivery-subscription",
+      "confirmation": "none",
+      "effect": "read",
+      "native_support": "partial-delivery",
+      "available": false
+    },
+    {
+      "name": "CancelPending",
+      "state": "attached",
+      "input": "request-ref",
+      "view": "cancellation",
+      "confirmation": "none",
+      "effect": "cancellation",
+      "native_support": "partial-delivery",
+      "available": false
+    },
+    {
+      "name": "Retry",
+      "state": "unlocked",
+      "input": "operation-ref",
+      "view": "operation",
+      "confirmation": "explicit-retry",
+      "effect": "reconcile",
+      "native_support": "partial-delivery",
+      "available": false
+    },
+    {
+      "name": "PrepareRecovery",
+      "state": "unlocked",
+      "input": "recovery-selection",
+      "view": "recovery-preview",
+      "confirmation": "none",
+      "effect": "prepare",
+      "native_support": "native-recovery",
+      "available": false
+    },
+    {
+      "name": "ConfirmRecovery",
+      "state": "unlocked",
+      "input": "intent-ref",
+      "view": "recovery-outcome",
+      "confirmation": "fresh-authentication-and-confirmation",
+      "effect": "persistent",
+      "native_support": "native-recovery",
+      "available": false
+    },
+    {
+      "name": "PrepareRevocation",
+      "state": "unlocked",
+      "input": "device-ref",
+      "view": "revocation-preview",
+      "confirmation": "none",
+      "effect": "prepare",
+      "native_support": "endpoint-only",
+      "available": false
+    },
+    {
+      "name": "RevokeDevice",
+      "state": "unlocked",
+      "input": "intent-ref",
+      "view": "revocation-outcome",
+      "confirmation": "fresh-authentication-and-confirmation",
+      "effect": "persistent",
+      "native_support": "endpoint-only",
+      "available": false
+    },
+    {
+      "name": "PrepareDeletion",
+      "state": "unlocked",
+      "input": "owned-event-ref",
+      "view": "deletion-preview",
+      "confirmation": "none",
+      "effect": "prepare",
+      "native_support": "endpoint-only",
+      "available": false
+    },
+    {
+      "name": "DeleteOwned",
+      "state": "unlocked",
+      "input": "intent-ref",
+      "view": "deletion-outcome",
+      "confirmation": "target-confirmation",
+      "effect": "persistent",
+      "native_support": "endpoint-only",
+      "available": false
+    },
+    {
+      "name": "ExportDiagnostics",
+      "state": "unlocked",
+      "input": "empty",
+      "view": "redacted-diagnostics",
+      "confirmation": "explicit-export",
+      "effect": "read",
+      "native_support": "missing",
+      "available": false
+    },
+    {
+      "name": "OpenExternalAction",
+      "state": "attached",
+      "input": "external-action-candidate",
+      "view": "inert-navigation",
+      "confirmation": "none",
+      "effect": "attachment",
+      "native_support": "missing",
+      "available": false
+    },
+    {
+      "name": "ListConversations",
+      "state": "unlocked",
+      "input": "conversation-list-query",
+      "view": "conversation-list",
+      "confirmation": "none",
+      "effect": "read",
+      "native_support": "native-catalogue",
+      "available": false
+    },
+    {
+      "name": "BeginHistoryImport",
+      "state": "unlocked",
+      "input": "history-length",
+      "view": "history-import",
+      "confirmation": "none",
+      "effect": "attachment",
+      "native_support": "core-history-ingress",
+      "available": false
+    },
+    {
+      "name": "AppendHistoryImport",
+      "state": "unlocked",
+      "input": "history-chunk",
+      "view": "history-import",
+      "confirmation": "none",
+      "effect": "attachment",
+      "native_support": "core-history-ingress",
+      "available": false
+    },
+    {
+      "name": "FinishHistoryImport",
+      "state": "unlocked",
+      "input": "history-ref",
+      "view": "history-import",
+      "confirmation": "none",
+      "effect": "attachment",
+      "native_support": "core-history-ingress",
+      "available": false
+    },
+    {
+      "name": "ListContactOperations",
+      "state": "unlocked",
+      "input": "contact-operation-list-query",
+      "view": "contact-operation-list",
+      "confirmation": "none",
+      "effect": "read",
+      "native_support": "native-contact",
+      "available": false
+    },
+    {
+      "name": "PrepareContactAbandonment",
+      "state": "unlocked",
+      "input": "contact-operation-ref",
+      "view": "contact-abandonment-preview",
+      "confirmation": "none",
+      "effect": "prepare",
+      "native_support": "native-contact",
+      "available": false
+    },
+    {
+      "name": "AbandonContactOperation",
+      "state": "unlocked",
+      "input": "intent-ref",
+      "view": "contact-abandonment-outcome",
+      "confirmation": "fresh-authentication-and-confirmation",
+      "effect": "persistent",
+      "native_support": "native-contact",
+      "available": false
+    },
+    {
+      "name": "RegisterRecoveryCandidate",
+      "state": "unlocked",
+      "input": "opaque-recovery-offer",
+      "view": "recovery-candidate",
+      "confirmation": "none",
+      "effect": "prepare",
+      "native_support": "native-recovery",
+      "available": false
+    },
+    {
+      "name": "IssueContactInvitation",
+      "state": "unlocked",
+      "input": "contact-invitation-direction",
+      "view": "contact-invitation",
+      "confirmation": "none",
+      "effect": "prepare",
+      "native_support": "native-contact",
+      "available": false
+    },
+    {
+      "name": "ReadContactInvitation",
+      "state": "unlocked",
+      "input": "contact-invitation-ref-and-offset",
+      "view": "contact-invitation",
+      "confirmation": "none",
+      "effect": "read",
+      "native_support": "native-contact",
+      "available": false
+    },
+    {
+      "name": "ReleaseContactInvitation",
+      "state": "unlocked",
+      "input": "contact-invitation-ref",
+      "view": "contact-invitation",
+      "confirmation": "none",
+      "effect": "attachment",
+      "native_support": "native-contact",
+      "available": false
+    }
+  ]
+}

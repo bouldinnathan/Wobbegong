@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://wobbegong.invalid/experimental/m0-json-projections/storage-slash-record/v0",
+  "title": "StorageSlashRecord experimental M0 JSON projection",
+  "description": "Projection of the current public wobbegong_storage_match::StorageSlashRecord value. It carries no object deletion, identity, moderation, or value-bearing authority.",
+  "$comment": "QUARANTINED: projection-only, non-wire, non-canonical, experimental, unstable, and ineligible for schema-registry promotion. This is not the missing StorageSlashAppeal contract and does not lift the crypto-economic moratorium.",
+  "x-wobbegong-projection": {
+    "maturity": "experimental-m0-projection",
+    "normative_protocol": false,
+    "wire_encoding": false,
+    "canonical_encoding": false,
+    "registry_status_change": false,
+    "rust_source": "crates/storage-match/src/lib.rs::StorageSlashRecord",
+    "platform_order": [
+      "linux-desktop",
+      "grapheneos-no-google",
+      "android",
+      "apple"
+    ],
+    "moratoria": [
+      "crypto-economic",
+      "workload-safety"
+    ]
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "slash_id",
+    "failed_evidence_id",
+    "class",
+    "units",
+    "decided_at_ms",
+    "appeal_until_ms",
+    "appeal",
+    "appeal_decided_at_ms"
+  ],
+  "properties": {
+    "slash_id": {
+      "$ref": "#/$defs/nonzero_u128_decimal"
+    },
+    "failed_evidence_id": {
+      "$ref": "#/$defs/nonzero_u128_decimal"
+    },
+    "class": {
+      "enum": [
+        "Cold",
+        "Durable",
+        "AlwaysOnMailbox"
+      ]
+    },
+    "units": {
+      "$ref": "#/$defs/nonzero_u128_decimal"
+    },
+    "decided_at_ms": {
+      "$ref": "#/$defs/nonzero_u64_decimal"
+    },
+    "appeal_until_ms": {
+      "$ref": "#/$defs/nonzero_u64_decimal"
+    },
+    "appeal": {
+      "enum": [
+        "Unresolved",
+        "Upheld",
+        "Reversed"
+      ]
+    },
+    "appeal_decided_at_ms": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/nonzero_u64_decimal"
+        }
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "appeal": {
+            "const": "Unresolved"
+          }
+        },
+        "required": [
+          "appeal"
+        ]
+      },
+      "then": {
+        "properties": {
+          "appeal_decided_at_ms": {
+            "type": "null"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "appeal_decided_at_ms": {
+            "$ref": "#/$defs/nonzero_u64_decimal"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "nonzero_u64_decimal": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,19}$",
+      "maxLength": 20,
+      "x-rust-type": "u64",
+      "x-rust-maximum": "18446744073709551615"
+    },
+    "nonzero_u128_decimal": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,38}$",
+      "maxLength": 39,
+      "x-rust-type": "u128",
+      "x-rust-maximum": "340282366920938463463374607431768211455"
+    }
+  }
+}

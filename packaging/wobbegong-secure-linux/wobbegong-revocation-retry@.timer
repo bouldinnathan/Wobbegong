@@ -1,0 +1,11 @@
+[Unit]
+Description=Resume Wobbegong private revocation delivery (%i)
+
+[Timer]
+OnStartupSec=30s
+OnUnitInactiveSec=1min
+AccuracySec=2s
+Unit=wobbegong-revocation-retry@%i.service
+
+[Install]
+WantedBy=timers.target

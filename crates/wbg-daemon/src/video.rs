@@ -1,0 +1,802 @@
+//! Message-authorized, range-based playback of encrypted video attachments.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use futures_util::{StreamExt, stream};
+use serde::{Deserialize, Serialize};
+use tokio::sync::Mutex;
+use tokio::time::{Instant, timeout_at};
+use wbg_crypto::{
+    AttachmentCapability, BlobCid, MEDIA_CHUNK_BYTES, MediaKey, SUITE_TAG, decrypt_media_chunk,
+};
+use wbg_overlay::{AppCall, AppReply, ReplicaAvailability, RouteHop};
+use wbg_vault::{MessageRecord, MessageScopeKind, VaultDb, VaultError};
+use zeroize::Zeroizing;
+
+use crate::error::{DaemonError, Result};
+use crate::media_repair::{dm_attachment, validate_replica_extent};
+use crate::replicas::TAG_BYTES;
+use crate::service::{DaemonCore, UnlockedRuntime, media_replica_handle, parse_wbg0_or_hex_32};
+use crate::types::{AttachmentRef, MediaCacheFailure};
+
+const CACHE_BYTES: usize = 8 * 1024 * 1024;
+const RELAY_PROBE_CONCURRENCY: usize = 4;
+const RELAY_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+
+type CacheKey = ([u8; 32], u32);
+
+#[derive(Default)]
+pub(crate) struct MediaChunkCache {
+    chunks: VecDeque<(CacheKey, Vec<u8>)>,
+    video_reads: BTreeMap<CacheKey, Weak<Mutex<()>>>,
+    bytes: usize,
+    retention: Option<VideoRetention>,
+}
+
+impl MediaChunkCache {
+    fn video_read_gate(&mut self, key: CacheKey) -> Arc<Mutex<()>> {
+        self.video_reads.retain(|_, gate| gate.strong_count() != 0);
+        if let Some(gate) = self.video_reads.get(&key).and_then(Weak::upgrade) {
+            return gate;
+        }
+        let gate = Arc::new(Mutex::new(()));
+        self.video_reads.insert(key, Arc::downgrade(&gate));
+        gate
+    }
+
+    pub(crate) fn get(&mut self, handle: [u8; 32], index: u32) -> Option<Vec<u8>> {
+        if let Some(retention) = &self.retention
+            && retention.handle == handle
+            && let Some(Some(bytes)) = retention.chunks.get(index as usize)
+        {
+            return Some(bytes.clone());
+        }
+        let index_in_cache = self
+            .chunks
+            .iter()
+            .position(|(key, _)| *key == (handle, index))?;
+        let cached = self.chunks.remove(index_in_cache)?;
+        let bytes = cached.1.clone();
+        self.chunks.push_back(cached);
+        Some(bytes)
+    }
+
+    fn insert(&mut self, key: CacheKey, bytes: Vec<u8>) {
+        if let Some(index) = self.chunks.iter().position(|(stored, _)| *stored == key)
+            && let Some(cached) = self.chunks.remove(index)
+        {
+            self.chunks.push_back(cached);
+            return;
+        }
+        while self.bytes + bytes.len() > CACHE_BYTES {
+            let Some((_, removed)) = self.chunks.pop_front() else {
+                return;
+            };
+            self.bytes -= removed.len();
+        }
+        self.bytes += bytes.len();
+        self.chunks.push_back((key, bytes));
+    }
+
+    pub(crate) fn remember_complete(&mut self, handle: [u8; 32], chunks: &[Vec<u8>]) {
+        if chunks.iter().map(Vec::len).sum::<usize>() <= CACHE_BYTES {
+            for (index, bytes) in (0..).zip(chunks) {
+                self.insert((handle, index), bytes.clone());
+            }
+        }
+    }
+
+    pub(crate) fn cancel_video_retention(&mut self, cid: &[u8; 32]) {
+        if self.retention.as_ref().is_some_and(|save| &save.cid == cid) {
+            self.retention = None;
+        }
+    }
+}
+
+/// One opt-in save per unlocked vault. Only authenticated ciphertext is kept
+/// here, up to the existing replica size limit, until the complete file is saved.
+struct VideoRetention {
+    message_id: String,
+    attachment_index: usize,
+    handle: [u8; 32],
+    cid: [u8; 32],
+    plaintext_digest: Option<[u8; 32]>,
+    chunks: Vec<Option<Vec<u8>>>,
+    remaining: usize,
+    failure: Option<MediaCacheFailure>,
+}
+
+impl VideoRetention {
+    fn new(video: &VideoPlayback, plaintext_digest: Option<[u8; 32]>) -> Self {
+        let total = video.cap.chunk_count as usize;
+        Self {
+            message_id: video.message_id.clone(),
+            attachment_index: video.attachment_index,
+            handle: video.handle,
+            cid: *video.cap.blob_cid.as_bytes(),
+            plaintext_digest,
+            chunks: vec![None; total],
+            remaining: total,
+            failure: None,
+        }
+    }
+
+    fn matches(&self, video: &VideoPlayback) -> bool {
+        self.message_id == video.message_id
+            && self.attachment_index == video.attachment_index
+            && self.handle == video.handle
+    }
+
+    fn record(&mut self, index: u32, bytes: &[u8]) {
+        if let Some(slot @ None) = self.chunks.get_mut(index as usize) {
+            *slot = Some(bytes.to_vec());
+            self.remaining -= 1;
+        }
+    }
+}
+
+pub(crate) struct VideoPlayback {
+    message_id: String,
+    attachment_index: usize,
+    vault: Weak<VaultDb>,
+    cap: AttachmentCapability,
+    handle: [u8; 32],
+    pub(crate) content_type: &'static str,
+}
+
+#[derive(Serialize)]
+pub(crate) struct VideoCopyStatus {
+    saved_chunks: usize,
+    available_chunks: usize,
+    total_chunks: u32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    saving_while_playing: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    save_failure: Option<MediaCacheFailure>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct VideoRetentionRequest {
+    pub enabled: bool,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) enum VideoSaveAction {
+    Start,
+    StartIfIdle,
+    Cancel,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RelayProbeRequest {
+    #[serde(default)]
+    pub include_details: bool,
+}
+
+#[derive(Default, Serialize)]
+pub(crate) struct MediaRelayStatus {
+    complete: usize,
+    partial: usize,
+    expired: usize,
+    missing: usize,
+    unchecked: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    relays: Option<Vec<RelayProbeReport>>,
+}
+
+#[derive(Serialize)]
+struct RelayProbeReport {
+    relay_spec: String,
+    status: &'static str,
+}
+
+impl VideoPlayback {
+    pub(crate) fn len(&self) -> u64 {
+        self.cap.total_bytes
+    }
+
+    fn check_access(&self, rt: &UnlockedRuntime) -> Result<()> {
+        check_message_access(rt, &self.vault, &self.message_id)
+    }
+}
+
+fn check_message_access(rt: &UnlockedRuntime, vault: &Weak<VaultDb>, id: &str) -> Result<()> {
+    if !vault.ptr_eq(&Arc::downgrade(&rt.vault)) {
+        return Err(DaemonError::VaultLocked);
+    }
+    attachment_message(rt, id)?;
+    Ok(())
+}
+
+fn attachment_message(rt: &UnlockedRuntime, id: &str) -> Result<MessageRecord> {
+    let msg = rt
+        .vault
+        .get_message(id)?
+        .filter(|message| !message.deleted)
+        .ok_or_else(|| DaemonError::NotFound("attachment message".into()))?;
+    if msg.scope_kind == MessageScopeKind::Channel {
+        let channel = rt
+            .vault
+            .get_channel(&msg.scope_id)?
+            .ok_or_else(|| DaemonError::NotFound("attachment channel".into()))?;
+        let space = rt
+            .vault
+            .get_space(&channel.space_id)?
+            .ok_or_else(|| DaemonError::NotFound("attachment space".into()))?;
+        DaemonCore::ensure_active_space_member(&space, &rt.account_id_str)?;
+    }
+    Ok(msg)
+}
+
+fn message_attachment(
+    rt: &UnlockedRuntime,
+    message_id: &str,
+    index: usize,
+) -> Result<AttachmentRef> {
+    let message = attachment_message(rt, message_id)?;
+    let attachments: Vec<AttachmentRef> =
+        serde_json::from_str(&message.attachments_json).unwrap_or_default();
+    attachments
+        .into_iter()
+        .nth(index)
+        .ok_or_else(|| DaemonError::NotFound("message attachment".into()))
+}
+
+pub(crate) fn playable_video_type(attachment: &AttachmentRef) -> Result<&'static str> {
+    let content_type = match attachment.mime.as_str() {
+        "video/webm" => "video/webm",
+        "video/mp4" => "video/mp4",
+        "video/ogg" => "video/ogg",
+        _ => {
+            return Err(DaemonError::InvalidInput(
+                "unsupported video container".into(),
+            ));
+        }
+    };
+    if attachment.total_bytes == 0
+        || attachment.chunk_count > 4096
+        || u64::from(attachment.chunk_count)
+            != attachment.total_bytes.div_ceil(MEDIA_CHUNK_BYTES as u64)
+    {
+        return Err(DaemonError::InvalidInput(
+            "invalid video attachment size".into(),
+        ));
+    }
+    Ok(content_type)
+}
+
+impl DaemonCore {
+    pub(crate) async fn prepare_video(
+        &self,
+        message_id: &str,
+        index: usize,
+    ) -> Result<VideoPlayback> {
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        let att = message_attachment(rt, message_id, index)?;
+        let content_type = playable_video_type(&att)?;
+        let cid = parse_wbg0_or_hex_32(&att.blob_cid)?;
+        let key = Zeroizing::new(parse_wbg0_or_hex_32(&att.media_key)?);
+        let media_key = MediaKey::from_bytes(*key);
+        let handle = media_replica_handle(&cid, &media_key);
+        Ok(VideoPlayback {
+            message_id: message_id.into(),
+            attachment_index: index,
+            vault: Arc::downgrade(&rt.vault),
+            handle,
+            content_type,
+            cap: AttachmentCapability {
+                suite: SUITE_TAG,
+                blob_cid: BlobCid(cid),
+                media_key,
+                mime: content_type.into(),
+                total_bytes: att.total_bytes,
+                chunk_count: att.chunk_count,
+                sha256_or_b3: [0; 32],
+            },
+        })
+    }
+
+    pub(crate) async fn read_video_chunk(
+        &self,
+        video: &VideoPlayback,
+        index: u32,
+        local_only: bool,
+    ) -> Result<Zeroizing<Vec<u8>>> {
+        let authenticate = |bytes: &[u8]| {
+            decrypt_media_chunk(&video.cap, index, bytes)
+                .ok()
+                .map(Zeroizing::new)
+        };
+        if local_only {
+            let guard = self.unlocked.lock().await;
+            video.check_access(guard.as_ref().ok_or(DaemonError::VaultLocked)?)?;
+            return self
+                .blockstore
+                .get_chunk(video.cap.blob_cid.as_bytes(), index)?
+                .and_then(|ciphertext| authenticate(&ciphertext))
+                .ok_or_else(|| DaemonError::NotFound("stored video part".into()));
+        }
+        let gate = {
+            let mut guard = self.unlocked.lock().await;
+            let rt = guard
+                .as_mut()
+                .filter(|rt| video.vault.ptr_eq(&Arc::downgrade(&rt.vault)))
+                .ok_or(DaemonError::VaultLocked)?;
+            rt.media_chunks.video_read_gate((video.handle, index))
+        };
+        // Read the cache again once an overlapping fetch has had a chance to fill it.
+        // The vault can lock while requests wait for this part.
+        let _read = gate.lock().await;
+        let local = {
+            let mut guard = self.unlocked.lock().await;
+            let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
+            video.check_access(rt)?;
+            let verified = |ciphertext: Vec<u8>| {
+                authenticate(&ciphertext).map(|plaintext| (ciphertext, plaintext))
+            };
+            match rt.media_chunks.get(video.handle, index).and_then(verified) {
+                Some(part) => Some(part),
+                None => self
+                    .blockstore
+                    .get_chunk(video.cap.blob_cid.as_bytes(), index)?
+                    .and_then(verified),
+            }
+        };
+        let from_relay = local.is_none();
+        let (ciphertext, plaintext) = match local {
+            Some(part) => part,
+            None => {
+                let relays = self.overlay.relay_peers().await;
+                self.fetch_authenticated_media_chunk(
+                    &relays,
+                    video.handle,
+                    index,
+                    &video.cap,
+                    || async {
+                        let guard = self.unlocked.lock().await;
+                        video.check_access(guard.as_ref().ok_or(DaemonError::VaultLocked)?)
+                    },
+                )
+                .await?
+            }
+        };
+        let mut guard = self.unlocked.lock().await;
+        let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
+        video.check_access(rt)?;
+        if let Some(save) = &mut rt.media_chunks.retention
+            && save.matches(video)
+        {
+            save.record(index, &ciphertext);
+            if save.remaining == 0 && save.failure.is_none() {
+                dm_attachment(rt, &video.message_id, video.attachment_index)?;
+                self.finish_video_save(&mut rt.media_chunks, video);
+            }
+        }
+        if from_relay {
+            rt.media_chunks.insert((video.handle, index), ciphertext);
+        }
+        Ok(plaintext)
+    }
+
+    pub(crate) async fn video_copy_status(
+        &self,
+        message_id: &str,
+        index: usize,
+    ) -> Result<VideoCopyStatus> {
+        let video = self.prepare_video(message_id, index).await?;
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        video.check_access(rt)?;
+        self.video_status(&video, &rt.media_chunks)
+    }
+
+    pub(crate) async fn set_video_retention(
+        &self,
+        message_id: &str,
+        index: usize,
+        action: VideoSaveAction,
+    ) -> Result<VideoCopyStatus> {
+        let video = self.prepare_video(message_id, index).await?;
+        let mut guard = self.unlocked.lock().await;
+        let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
+        video.check_access(rt)?;
+        let (_, attachment) = dm_attachment(rt, message_id, index)?;
+        let cache = &mut rt.media_chunks;
+        let current = cache
+            .retention
+            .as_ref()
+            .is_some_and(|save| save.matches(&video));
+        if action == VideoSaveAction::StartIfIdle {
+            let status = self.video_status(&video, cache)?;
+            if current || status.saved_chunks == status.total_chunks as usize {
+                return Ok(status);
+            }
+            if cache.retention.is_some() {
+                return Err(DaemonError::Conflict(
+                    "another video save is in progress".into(),
+                ));
+            }
+        }
+        if action != VideoSaveAction::Cancel {
+            validate_replica_extent(&attachment)?;
+            if !current {
+                let digest = attachment
+                    .sha256_or_b3
+                    .as_deref()
+                    .filter(|digest| !digest.trim().is_empty())
+                    .map(parse_wbg0_or_hex_32)
+                    .transpose()?;
+                let mut save = VideoRetention::new(&video, digest);
+                for ((handle, part), ciphertext) in &cache.chunks {
+                    if *handle == video.handle
+                        && decrypt_media_chunk(&video.cap, *part, ciphertext)
+                            .map(Zeroizing::new)
+                            .is_ok()
+                    {
+                        save.record(*part, ciphertext);
+                    }
+                }
+                cache.retention = Some(save);
+            }
+            self.finish_video_save(cache, &video);
+        } else if current {
+            cache.retention = None;
+        }
+        self.video_status(&video, cache)
+    }
+
+    pub(crate) async fn retry_video_save(
+        &self,
+        message_id: &str,
+        index: usize,
+    ) -> Result<VideoCopyStatus> {
+        let video = self.prepare_video(message_id, index).await?;
+        let mut guard = self.unlocked.lock().await;
+        let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
+        video.check_access(rt)?;
+        let cache = &mut rt.media_chunks;
+        if cache
+            .retention
+            .as_ref()
+            .is_some_and(|save| save.matches(&video))
+        {
+            self.finish_video_save(cache, &video);
+        }
+        self.video_status(&video, cache)
+    }
+
+    pub(crate) fn retain_verified_video_copy(
+        &self,
+        rt: &mut UnlockedRuntime,
+        attachment: &AttachmentRef,
+        handle: [u8; 32],
+        complete: &mut Option<Vec<Vec<u8>>>,
+        retry: bool,
+    ) -> Option<std::result::Result<(), MediaCacheFailure>> {
+        let pending = rt.media_chunks.retention.as_ref()?;
+        if pending.handle != handle {
+            return None;
+        }
+        // A full download validates the caller's attachment metadata. Match it to
+        // the authorized message so the staged save uses the same extent and digest.
+        let (_, saved) = dm_attachment(rt, &pending.message_id, pending.attachment_index).ok()?;
+        if &saved != attachment {
+            return None;
+        }
+        let Some(chunks) = complete.take() else {
+            rt.media_chunks.retention = None;
+            return Some(Ok(()));
+        };
+        let result = match pending.failure {
+            Some(failure) if !retry => Err(failure),
+            _ => self.write_verified_video_copy(&pending.cid, &chunks),
+        };
+        let cache = &mut rt.media_chunks;
+        match result {
+            Ok(()) => cache.retention = None,
+            Err(failure) => {
+                cache.remember_complete(handle, &chunks);
+                let save = cache.retention.as_mut()?;
+                save.chunks = chunks.into_iter().map(Some).collect();
+                save.remaining = 0;
+                save.failure = Some(failure);
+            }
+        }
+        Some(result)
+    }
+
+    fn finish_video_save(&self, cache: &mut MediaChunkCache, video: &VideoPlayback) {
+        let Some(save) = cache.retention.as_mut().filter(|save| save.remaining == 0) else {
+            return;
+        };
+        let Some(chunks) = save
+            .chunks
+            .iter()
+            .map(Option::as_deref)
+            .collect::<Option<Vec<_>>>()
+        else {
+            return;
+        };
+        if let Some(expected) = save.plaintext_digest {
+            let mut digest = blake3::Hasher::new();
+            for (index, ciphertext) in (0..).zip(&chunks) {
+                let Ok(plaintext) = decrypt_media_chunk(&video.cap, index, ciphertext) else {
+                    save.failure = Some(MediaCacheFailure::Storage);
+                    return;
+                };
+                digest.update(&Zeroizing::new(plaintext));
+            }
+            if digest.finalize().as_bytes() != &expected {
+                save.failure = Some(MediaCacheFailure::Storage);
+                return;
+            }
+        }
+        match self.write_verified_video_copy(&save.cid, &chunks) {
+            Ok(()) => cache.retention = None,
+            Err(failure) => save.failure = Some(failure),
+        }
+    }
+
+    fn write_verified_video_copy<B: AsRef<[u8]>>(
+        &self,
+        cid: &[u8; 32],
+        chunks: &[B],
+    ) -> std::result::Result<(), MediaCacheFailure> {
+        self.blockstore
+            .save_offline_attachment(cid, chunks)
+            .map_err(|error| match error {
+                VaultError::QuotaExceeded => MediaCacheFailure::Quota,
+                _ => MediaCacheFailure::Storage,
+            })
+    }
+
+    fn video_status(
+        &self,
+        video: &VideoPlayback,
+        cache: &MediaChunkCache,
+    ) -> Result<VideoCopyStatus> {
+        let total_chunks = video.cap.chunk_count;
+        let saved = self
+            .blockstore
+            .blob_chunk_indexes(video.cap.blob_cid.as_bytes(), total_chunks)?;
+        let mut available: BTreeSet<_> = saved.iter().copied().collect();
+        available.extend(cache.chunks.iter().filter_map(|((handle, index), _)| {
+            (*handle == video.handle && *index < total_chunks).then_some(*index)
+        }));
+        let retention = cache.retention.as_ref().filter(|save| save.matches(video));
+        if let Some(save) = retention {
+            available.extend(
+                (0..total_chunks)
+                    .zip(&save.chunks)
+                    .filter_map(|(index, part)| part.is_some().then_some(index)),
+            );
+        }
+        Ok(VideoCopyStatus {
+            saved_chunks: saved.len(),
+            available_chunks: available.len(),
+            total_chunks,
+            saving_while_playing: retention.is_some(),
+            save_failure: retention.and_then(|save| save.failure),
+        })
+    }
+
+    pub(crate) async fn check_video_relays(
+        &self,
+        message_id: &str,
+        index: usize,
+        include_details: bool,
+    ) -> Result<MediaRelayStatus> {
+        let video = self.prepare_video(message_id, index).await?;
+        let ciphertext_bytes =
+            video.cap.total_bytes + u64::from(video.cap.chunk_count) * TAG_BYTES as u64;
+        self.probe_attachment_relays(
+            message_id,
+            &video.vault,
+            video.handle,
+            ciphertext_bytes,
+            include_details,
+        )
+        .await
+    }
+
+    pub(crate) async fn check_attachment_relays(
+        &self,
+        message_id: &str,
+        index: usize,
+        include_details: bool,
+    ) -> Result<MediaRelayStatus> {
+        let (vault, handle, ciphertext_bytes) = {
+            let guard = self.unlocked.lock().await;
+            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            let attachment = message_attachment(rt, message_id, index)?;
+            validate_replica_extent(&attachment)?;
+            let cid = parse_wbg0_or_hex_32(&attachment.blob_cid)?;
+            let key = Zeroizing::new(parse_wbg0_or_hex_32(&attachment.media_key)?);
+            let handle = media_replica_handle(&cid, &MediaKey::from_bytes(*key));
+            let ciphertext_bytes =
+                attachment.total_bytes + u64::from(attachment.chunk_count) * TAG_BYTES as u64;
+            (Arc::downgrade(&rt.vault), handle, ciphertext_bytes)
+        };
+        self.probe_attachment_relays(
+            message_id,
+            &vault,
+            handle,
+            ciphertext_bytes,
+            include_details,
+        )
+        .await
+    }
+
+    async fn probe_attachment_relays(
+        &self,
+        message_id: &str,
+        vault: &Weak<VaultDb>,
+        handle: [u8; 32],
+        ciphertext_bytes: u64,
+        include_details: bool,
+    ) -> Result<MediaRelayStatus> {
+        let relays = self.overlay.relay_peers().await;
+        let mut status = MediaRelayStatus {
+            unchecked: relays.len(),
+            relays: include_details.then(|| {
+                relays
+                    .iter()
+                    .map(|hop| RelayProbeReport {
+                        relay_spec: hop.to_peer_spec(),
+                        status: "unchecked",
+                    })
+                    .collect()
+            }),
+            ..Default::default()
+        };
+        for (index, availability) in self
+            .probe_relay_availability(relays, handle, ciphertext_bytes)
+            .await
+        {
+            status.unchecked -= 1;
+            let (count, label) = match availability {
+                ReplicaAvailability::Complete => (&mut status.complete, "complete"),
+                ReplicaAvailability::Partial => (&mut status.partial, "partial"),
+                ReplicaAvailability::Expired => (&mut status.expired, "expired"),
+                ReplicaAvailability::Missing => (&mut status.missing, "missing"),
+            };
+            *count += 1;
+            if let Some(relays) = status.relays.as_mut() {
+                relays[index].status = label;
+            }
+        }
+        if let Some(relays) = status.relays.as_mut() {
+            relays.sort_unstable_by(|left, right| left.relay_spec.cmp(&right.relay_spec));
+        }
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        check_message_access(rt, vault, message_id)?;
+        Ok(status)
+    }
+
+    pub(crate) async fn probe_relay_availability(
+        &self,
+        relays: Vec<RouteHop>,
+        handle: [u8; 32],
+        ciphertext_bytes: u64,
+    ) -> Vec<(usize, ReplicaAvailability)> {
+        let mut reports = Vec::with_capacity(relays.len());
+        let probes = stream::iter(
+            relays
+                .into_iter()
+                .enumerate()
+                .map(|(index, hop)| async move {
+                    let reply = self
+                        .overlay
+                        .call_direct(
+                            &hop,
+                            AppCall::ReplicaProbe {
+                                handle,
+                                ciphertext_bytes,
+                            },
+                        )
+                        .await;
+                    (index, reply)
+                }),
+        );
+        let mut replies = probes.buffer_unordered(RELAY_PROBE_CONCURRENCY);
+        let deadline = Instant::now() + RELAY_PROBE_TIMEOUT;
+        while let Ok(Some((index, reply))) = timeout_at(deadline, replies.next()).await {
+            if let Ok(AppReply::ReplicaProbeResult { availability }) = reply {
+                reports.push((index, availability));
+            }
+        }
+        reports
+    }
+}
+
+pub(crate) struct VideoRange {
+    pub(crate) start: u64,
+    pub(crate) end: u64,
+    pub(crate) partial: bool,
+}
+
+impl VideoRange {
+    pub(crate) fn parse(header: Option<&str>, size: u64) -> Option<Self> {
+        let last = size.checked_sub(1)?;
+        let Some(header) = header else {
+            return Some(Self {
+                start: 0,
+                end: last,
+                partial: false,
+            });
+        };
+        let (start, end) = header.trim().strip_prefix("bytes=")?.split_once('-')?;
+        let parse = |raw: &str| {
+            if !raw.is_empty() && raw.bytes().all(|byte| byte.is_ascii_digit()) {
+                raw.parse::<u64>().ok()
+            } else {
+                None
+            }
+        };
+        let (start, end) = if start.is_empty() {
+            let suffix = parse(end)?;
+            if suffix == 0 {
+                return None;
+            }
+            (size.saturating_sub(suffix), last)
+        } else {
+            (
+                parse(start)?,
+                if end.is_empty() {
+                    last
+                } else {
+                    parse(end)?.min(last)
+                },
+            )
+        };
+        (start <= end).then_some(Self {
+            start,
+            end,
+            partial: true,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saving_video_retains_parts_evicted_from_the_smaller_session_cache() {
+        let chunk_count = u32::try_from(CACHE_BYTES / MEDIA_CHUNK_BYTES + 2).unwrap();
+        let cid = [1; 32];
+        let video = VideoPlayback {
+            message_id: "video-fixture".into(),
+            attachment_index: 0,
+            vault: Weak::new(),
+            cap: AttachmentCapability {
+                suite: SUITE_TAG,
+                blob_cid: BlobCid(cid),
+                media_key: MediaKey::from_bytes([2; 32]),
+                mime: "video/webm".into(),
+                total_bytes: u64::from(chunk_count) * MEDIA_CHUNK_BYTES as u64,
+                chunk_count,
+                sha256_or_b3: [0; 32],
+            },
+            handle: [3; 32],
+            content_type: "video/webm",
+        };
+        let mut retention = VideoRetention::new(&video, None);
+        let mut cache = MediaChunkCache::default();
+        let bytes = vec![4; MEDIA_CHUNK_BYTES + TAG_BYTES];
+        for index in 0..(chunk_count - 1) {
+            retention.record(index, &bytes);
+            cache.insert((video.handle, index), bytes.clone());
+        }
+        assert_eq!(retention.remaining, 1);
+        assert!(cache.get(video.handle, 0).is_none());
+        cache.retention = Some(retention);
+        assert_eq!(cache.get(video.handle, 0), Some(bytes));
+        cache.cancel_video_retention(&cid);
+        assert!(cache.get(video.handle, 0).is_none());
+    }
+}

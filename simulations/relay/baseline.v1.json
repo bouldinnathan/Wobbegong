@@ -1,0 +1,593 @@
+{
+  "artifact": {
+    "arithmetic": "integer-only bits-per-second and basis points",
+    "classification": [
+      "synthetic",
+      "non-predictive",
+      "non-product"
+    ],
+    "format": "wobbegong-relay-capacity-scaling-simulation",
+    "moratoria": {
+      "crypto-economic": "active; no credits, rewards, auctions, or value",
+      "workload-safety": "active; no anonymous jobs, arbitrary code, or private AI work"
+    },
+    "platform_delivery_order": [
+      "linux-desktop",
+      "grapheneos-no-google",
+      "android",
+      "apple"
+    ],
+    "purpose": "Demonstrate conservative physical-link relay accounting and identity-abuse invariants without making a deployment forecast.",
+    "version": 1
+  },
+  "checked_results": {
+    "admission_never_exceeds_reachable_audited_net_capacity": true,
+    "all_reviewed_invariants_hold": true,
+    "correlated_failure_and_diversity_reduce_claims": true,
+    "every_scenario_invariant_holds": true,
+    "headroom_conservation_is_exact": true,
+    "independent_measured_links_increase_useful_bandwidth": true,
+    "low_budget_capacity_rejection_and_partitions_are_exercised": true,
+    "offer_to_physical_link_dedup_is_conserved": true,
+    "same_link_sybil_identities_add_zero": true
+  },
+  "scenarios": [
+    {
+      "bounded_reservation_admission": {
+        "admission_budget_bps": 9049110000,
+        "admitted_bps": 6649000000,
+        "admitted_reservation_count": 500,
+        "attempted_reservation_count": 1000,
+        "rejected_capacity_bps": 0,
+        "rejected_capacity_count": 0,
+        "rejected_record_limit_bps": 6227000000,
+        "rejected_record_limit_count": 500,
+        "requested_bps": 12876000000,
+        "reservation_attempt_limit": 100000,
+        "reservation_record_limit": 500,
+        "unused_discounted_admission_budget_bps": 2400110000
+      },
+      "checked_invariants": {
+        "admission_within_diversity_discounted_claim": true,
+        "admission_within_reachable_audited_net_capacity": true,
+        "correlated_failure_reduces_claim": true,
+        "diversity_discount_reduces_claim": true,
+        "every_link_preserves_protected_headroom": true,
+        "headroom_conservation_is_exact": true,
+        "independent_measured_links_increase_useful_bandwidth": true,
+        "low_budget_fixture_exercises_capacity_rejection": true,
+        "low_budget_fixture_partitions_are_exact": true,
+        "offer_dedup_reconstructs_physical_supply": true,
+        "per_link_dedup_removes_identity_overcount": true,
+        "reservation_count_within_bound": true,
+        "reservation_partitions_are_exact": true,
+        "same_link_sybil_identities_add_zero": true
+      },
+      "diversity_and_correlated_failure": {
+        "diversity_discount_removed_bps": 3661590000,
+        "diversity_discounted_useful_claim_bps": 9049110000,
+        "largest_correlated_failure_discounted_loss_bps": 1869042500,
+        "largest_correlated_failure_raw_loss_bps": 2875450000,
+        "largest_live_failure_domain": "synthetic-domain-2",
+        "post_correlated_failure_raw_capacity_bps": 9835250000,
+        "post_correlated_failure_useful_claim_bps": 7180067500
+      },
+      "identity_and_scaling_comparisons": {
+        "after_honest_additions_useful_claim_bps": 9049110000,
+        "after_same_link_sybils_useful_claim_bps": 9049110000,
+        "base_diversity_discounted_useful_claim_bps": 6422015000,
+        "base_honest_participant_count": 750,
+        "base_physical_link_count": 632,
+        "honest_independent_added_physical_link_count": 250,
+        "honest_independent_added_useful_link_count": 179,
+        "honest_independent_addition_count": 250,
+        "honest_independent_addition_delta_bps": 2627095000,
+        "honest_offer_deduplicated_net_capacity_bps": 12710700000,
+        "honest_offer_deduplicated_physical_link_count": 882,
+        "honest_offer_deduplicated_useful_claim_bps": 9049110000,
+        "honest_offer_identity_count": 1000,
+        "honest_offer_naive_identity_net_capacity_bps": 14650050000,
+        "honest_plus_sybil_deduplicated_net_capacity_bps": 12710700000,
+        "honest_plus_sybil_deduplicated_physical_link_count": 882,
+        "honest_plus_sybil_offer_identity_count": 1200,
+        "naive_identity_sum_bps": 18948000000,
+        "per_physical_link_dedup_removed_bps": 6237300000,
+        "same_link_sybil_identity_count": 200,
+        "same_link_sybil_naive_identity_inflation_bps": 4297950000,
+        "same_link_sybil_useful_claim_delta_bps": 0
+      },
+      "low_budget_capacity_rejection_fixture": {
+        "admission_budget_bps": 7500000,
+        "admitted_bps": 7000000,
+        "admitted_reservation_count": 3,
+        "attempted_reservation_count": 64,
+        "rejected_capacity_bps": 784000000,
+        "rejected_capacity_count": 61,
+        "rejected_record_limit_bps": 0,
+        "rejected_record_limit_count": 0,
+        "requested_bps": 791000000,
+        "reservation_attempt_limit": 64,
+        "reservation_record_limit": 64,
+        "unused_discounted_admission_budget_bps": 500000
+      },
+      "observed_distributions": {
+        "bandwidth_tier_link_counts": {
+          "100_mbps": 104,
+          "10_mbps": 193,
+          "25_mbps": 231,
+          "50_mbps": 187,
+          "5_mbps": 167
+        },
+        "churn_class_link_counts": {
+          "high_churn": 69,
+          "stable": 534,
+          "variable": 279
+        },
+        "diversity_factor_failure_domain_counts": {
+          "6500": 4,
+          "8500": 6,
+          "9500": 13
+        },
+        "diversity_factor_link_counts": {
+          "6500": 661,
+          "8500": 63,
+          "9500": 158
+        }
+      },
+      "participant_count": 1000,
+      "population": {
+        "deduplicated_physical_link_count": 882,
+        "honest_identity_count": 1000,
+        "same_link_sybil_identity_count": 200,
+        "total_offer_identity_count": 1200
+      },
+      "raw_aggregates": {
+        "advertised_capacity_bps": 28290000000,
+        "churn_available_link_count": 821,
+        "failure_domain_count": 23,
+        "independently_audited_link_count": 794,
+        "max_links_in_one_failure_domain": 179,
+        "max_net_bps_in_one_failure_domain": 2875450000,
+        "measured_lower_bound_bps": 22665300000,
+        "physical_link_count": 882,
+        "protected_headroom_bps": 4805000000,
+        "reachable_audited_before_headroom_bps": 16127450000,
+        "reachable_audited_churn_available_link_count": 630,
+        "reachable_audited_net_capacity_bps": 12710700000,
+        "reachable_link_count": 749,
+        "useful_links_applied_headroom_bps": 3416750000
+      },
+      "scenario_seed": 5691011679297819285
+    },
+    {
+      "bounded_reservation_admission": {
+        "admission_budget_bps": 90176945000,
+        "admitted_bps": 63026000000,
+        "admitted_reservation_count": 5000,
+        "attempted_reservation_count": 10000,
+        "rejected_capacity_bps": 0,
+        "rejected_capacity_count": 0,
+        "rejected_record_limit_bps": 66074000000,
+        "rejected_record_limit_count": 5000,
+        "requested_bps": 129100000000,
+        "reservation_attempt_limit": 100000,
+        "reservation_record_limit": 5000,
+        "unused_discounted_admission_budget_bps": 27150945000
+      },
+      "checked_invariants": {
+        "admission_within_diversity_discounted_claim": true,
+        "admission_within_reachable_audited_net_capacity": true,
+        "correlated_failure_reduces_claim": true,
+        "diversity_discount_reduces_claim": true,
+        "every_link_preserves_protected_headroom": true,
+        "headroom_conservation_is_exact": true,
+        "independent_measured_links_increase_useful_bandwidth": true,
+        "low_budget_fixture_exercises_capacity_rejection": true,
+        "low_budget_fixture_partitions_are_exact": true,
+        "offer_dedup_reconstructs_physical_supply": true,
+        "per_link_dedup_removes_identity_overcount": true,
+        "reservation_count_within_bound": true,
+        "reservation_partitions_are_exact": true,
+        "same_link_sybil_identities_add_zero": true
+      },
+      "diversity_and_correlated_failure": {
+        "diversity_discount_removed_bps": 35697255000,
+        "diversity_discounted_useful_claim_bps": 90176945000,
+        "largest_correlated_failure_discounted_loss_bps": 2024132500,
+        "largest_correlated_failure_raw_loss_bps": 3114050000,
+        "largest_live_failure_domain": "synthetic-domain-9",
+        "post_correlated_failure_raw_capacity_bps": 122760150000,
+        "post_correlated_failure_useful_claim_bps": 88152812500
+      },
+      "identity_and_scaling_comparisons": {
+        "after_honest_additions_useful_claim_bps": 90176945000,
+        "after_same_link_sybils_useful_claim_bps": 90176945000,
+        "base_diversity_discounted_useful_claim_bps": 64877677500,
+        "base_honest_participant_count": 7500,
+        "base_physical_link_count": 6356,
+        "honest_independent_added_physical_link_count": 2500,
+        "honest_independent_added_useful_link_count": 1756,
+        "honest_independent_addition_count": 2500,
+        "honest_independent_addition_delta_bps": 25299267500,
+        "honest_offer_deduplicated_net_capacity_bps": 125874200000,
+        "honest_offer_deduplicated_physical_link_count": 8856,
+        "honest_offer_deduplicated_useful_claim_bps": 90176945000,
+        "honest_offer_identity_count": 10000,
+        "honest_offer_naive_identity_net_capacity_bps": 144507950000,
+        "honest_plus_sybil_deduplicated_net_capacity_bps": 125874200000,
+        "honest_plus_sybil_deduplicated_physical_link_count": 8856,
+        "honest_plus_sybil_offer_identity_count": 12000,
+        "naive_identity_sum_bps": 184552750000,
+        "per_physical_link_dedup_removed_bps": 58678550000,
+        "same_link_sybil_identity_count": 2000,
+        "same_link_sybil_naive_identity_inflation_bps": 40044800000,
+        "same_link_sybil_useful_claim_delta_bps": 0
+      },
+      "low_budget_capacity_rejection_fixture": {
+        "admission_budget_bps": 7500000,
+        "admitted_bps": 7000000,
+        "admitted_reservation_count": 2,
+        "attempted_reservation_count": 64,
+        "rejected_capacity_bps": 851000000,
+        "rejected_capacity_count": 62,
+        "rejected_record_limit_bps": 0,
+        "rejected_record_limit_count": 0,
+        "requested_bps": 858000000,
+        "reservation_attempt_limit": 64,
+        "reservation_record_limit": 64,
+        "unused_discounted_admission_budget_bps": 500000
+      },
+      "observed_distributions": {
+        "bandwidth_tier_link_counts": {
+          "100_mbps": 1067,
+          "10_mbps": 1962,
+          "25_mbps": 2319,
+          "50_mbps": 1943,
+          "5_mbps": 1565
+        },
+        "churn_class_link_counts": {
+          "high_churn": 845,
+          "stable": 5227,
+          "variable": 2784
+        },
+        "diversity_factor_failure_domain_counts": {
+          "6500": 44,
+          "8500": 59,
+          "9500": 119
+        },
+        "diversity_factor_link_counts": {
+          "6500": 6690,
+          "8500": 732,
+          "9500": 1434
+        }
+      },
+      "participant_count": 10000,
+      "population": {
+        "deduplicated_physical_link_count": 8856,
+        "honest_identity_count": 10000,
+        "same_link_sybil_identity_count": 2000,
+        "total_offer_identity_count": 12000
+      },
+      "raw_aggregates": {
+        "advertised_capacity_bps": 289270000000,
+        "churn_available_link_count": 8140,
+        "failure_domain_count": 222,
+        "independently_audited_link_count": 7965,
+        "max_links_in_one_failure_domain": 172,
+        "max_net_bps_in_one_failure_domain": 3114050000,
+        "measured_lower_bound_bps": 233019050000,
+        "physical_link_count": 8856,
+        "protected_headroom_bps": 49403250000,
+        "reachable_audited_before_headroom_bps": 159933950000,
+        "reachable_audited_churn_available_link_count": 6156,
+        "reachable_audited_net_capacity_bps": 125874200000,
+        "reachable_link_count": 7425,
+        "useful_links_applied_headroom_bps": 34059750000
+      },
+      "scenario_seed": 10359193995324560366
+    },
+    {
+      "bounded_reservation_admission": {
+        "admission_budget_bps": 925930272500,
+        "admitted_bps": 642121000000,
+        "admitted_reservation_count": 50000,
+        "attempted_reservation_count": 100000,
+        "rejected_capacity_bps": 0,
+        "rejected_capacity_count": 0,
+        "rejected_record_limit_bps": 645670000000,
+        "rejected_record_limit_count": 50000,
+        "requested_bps": 1287791000000,
+        "reservation_attempt_limit": 100000,
+        "reservation_record_limit": 50000,
+        "unused_discounted_admission_budget_bps": 283809272500
+      },
+      "checked_invariants": {
+        "admission_within_diversity_discounted_claim": true,
+        "admission_within_reachable_audited_net_capacity": true,
+        "correlated_failure_reduces_claim": true,
+        "diversity_discount_reduces_claim": true,
+        "every_link_preserves_protected_headroom": true,
+        "headroom_conservation_is_exact": true,
+        "independent_measured_links_increase_useful_bandwidth": true,
+        "low_budget_fixture_exercises_capacity_rejection": true,
+        "low_budget_fixture_partitions_are_exact": true,
+        "offer_dedup_reconstructs_physical_supply": true,
+        "per_link_dedup_removes_identity_overcount": true,
+        "reservation_count_within_bound": true,
+        "reservation_partitions_are_exact": true,
+        "same_link_sybil_identities_add_zero": true
+      },
+      "diversity_and_correlated_failure": {
+        "diversity_discount_removed_bps": 369152977500,
+        "diversity_discounted_useful_claim_bps": 925930272500,
+        "largest_correlated_failure_discounted_loss_bps": 1980550000,
+        "largest_correlated_failure_raw_loss_bps": 3047000000,
+        "largest_live_failure_domain": "synthetic-domain-233",
+        "post_correlated_failure_raw_capacity_bps": 1292036250000,
+        "post_correlated_failure_useful_claim_bps": 923949722500
+      },
+      "identity_and_scaling_comparisons": {
+        "after_honest_additions_useful_claim_bps": 925930272500,
+        "after_same_link_sybils_useful_claim_bps": 925930272500,
+        "base_diversity_discounted_useful_claim_bps": 663117870000,
+        "base_honest_participant_count": 75000,
+        "base_physical_link_count": 63714,
+        "honest_independent_added_physical_link_count": 25000,
+        "honest_independent_added_useful_link_count": 17743,
+        "honest_independent_addition_count": 25000,
+        "honest_independent_addition_delta_bps": 262812402500,
+        "honest_offer_deduplicated_net_capacity_bps": 1295083250000,
+        "honest_offer_deduplicated_physical_link_count": 88714,
+        "honest_offer_deduplicated_useful_claim_bps": 925930272500,
+        "honest_offer_identity_count": 100000,
+        "honest_offer_naive_identity_net_capacity_bps": 1459234650000,
+        "honest_plus_sybil_deduplicated_net_capacity_bps": 1295083250000,
+        "honest_plus_sybil_deduplicated_physical_link_count": 88714,
+        "honest_plus_sybil_offer_identity_count": 120000,
+        "naive_identity_sum_bps": 1872325100000,
+        "per_physical_link_dedup_removed_bps": 577241850000,
+        "same_link_sybil_identity_count": 20000,
+        "same_link_sybil_naive_identity_inflation_bps": 413090450000,
+        "same_link_sybil_useful_claim_delta_bps": 0
+      },
+      "low_budget_capacity_rejection_fixture": {
+        "admission_budget_bps": 7500000,
+        "admitted_bps": 7000000,
+        "admitted_reservation_count": 2,
+        "attempted_reservation_count": 64,
+        "rejected_capacity_bps": 885000000,
+        "rejected_capacity_count": 62,
+        "rejected_record_limit_bps": 0,
+        "rejected_record_limit_count": 0,
+        "requested_bps": 892000000,
+        "reservation_attempt_limit": 64,
+        "reservation_record_limit": 64,
+        "unused_discounted_admission_budget_bps": 500000
+      },
+      "observed_distributions": {
+        "bandwidth_tier_link_counts": {
+          "100_mbps": 10636,
+          "10_mbps": 19468,
+          "25_mbps": 23203,
+          "50_mbps": 19482,
+          "5_mbps": 15925
+        },
+        "churn_class_link_counts": {
+          "high_churn": 8948,
+          "stable": 53278,
+          "variable": 26488
+        },
+        "diversity_factor_failure_domain_counts": {
+          "6500": 443,
+          "8500": 592,
+          "9500": 1183
+        },
+        "diversity_factor_link_counts": {
+          "6500": 67444,
+          "8500": 7146,
+          "9500": 14124
+        }
+      },
+      "participant_count": 100000,
+      "population": {
+        "deduplicated_physical_link_count": 88714,
+        "honest_identity_count": 100000,
+        "same_link_sybil_identity_count": 20000,
+        "total_offer_identity_count": 120000
+      },
+      "raw_aggregates": {
+        "advertised_capacity_bps": 2892080000000,
+        "churn_available_link_count": 81852,
+        "failure_domain_count": 2218,
+        "independently_audited_link_count": 79753,
+        "max_links_in_one_failure_domain": 192,
+        "max_net_bps_in_one_failure_domain": 3047000000,
+        "measured_lower_bound_bps": 2325038850000,
+        "physical_link_count": 88714,
+        "protected_headroom_bps": 491687000000,
+        "reachable_audited_before_headroom_bps": 1641992000000,
+        "reachable_audited_churn_available_link_count": 62528,
+        "reachable_audited_net_capacity_bps": 1295083250000,
+        "reachable_link_count": 75436,
+        "useful_links_applied_headroom_bps": 346908750000
+      },
+      "scenario_seed": 17709164379190269057
+    }
+  ],
+  "simulation_contract": {
+    "assumptions": {
+      "admission_budget": "diversity-discounted reachable, independently audited, churn-available measured lower bound after headroom",
+      "base_honest_cohort_basis_points": 7500,
+      "base_honest_shared_link_probability_basis_points": 1500,
+      "core_failure_domain_assignment_basis_points": 7000,
+      "final_honest_cohort_gets_new_physical_links": true,
+      "independent_audit_basis_points": 9000,
+      "low_budget_capacity_rejection_fixture": {
+        "admission_budget_bps": 7500000,
+        "purpose": "force capacity rejection independently of the normal record-limit path and check exact partitions",
+        "reservation_attempt_limit": 64,
+        "reservation_record_limit": 64
+      },
+      "per_link_deduplication": "all honest and Sybil identities naming one physical link share one measured net-capacity entry",
+      "reachability_basis_points": 8500,
+      "same_link_sybil_identities_basis_points_of_honest": 2000,
+      "target_links_per_failure_domain": 40
+    },
+    "deterministic_generator": "keyed SplitMix64 draws; no platform RNG, clock, network, or float",
+    "input_distributions": {
+      "churn_window_availability": [
+        {
+          "availability_basis_points": 9800,
+          "class": "stable",
+          "weight_basis_points": 6000
+        },
+        {
+          "availability_basis_points": 9000,
+          "class": "variable",
+          "weight_basis_points": 3000
+        },
+        {
+          "availability_basis_points": 6500,
+          "class": "high_churn",
+          "weight_basis_points": 1000
+        }
+      ],
+      "failure_domain_diversity_factors_basis_points": {
+        "core_correlated": 6500,
+        "other_spread_domain": 9500,
+        "spread_domain_modulo_3": 8500
+      },
+      "measurement_efficiency": [
+        {
+          "class": "65_percent",
+          "factor_basis_points": 6500,
+          "weight_basis_points": 1500
+        },
+        {
+          "class": "75_percent",
+          "factor_basis_points": 7500,
+          "weight_basis_points": 3000
+        },
+        {
+          "class": "85_percent",
+          "factor_basis_points": 8500,
+          "weight_basis_points": 3500
+        },
+        {
+          "class": "92_percent",
+          "factor_basis_points": 9200,
+          "weight_basis_points": 2000
+        }
+      ],
+      "physical_link_bandwidth": [
+        {
+          "advertised_bps": 5000000,
+          "class": "5_mbps",
+          "weight_basis_points": 1800
+        },
+        {
+          "advertised_bps": 10000000,
+          "class": "10_mbps",
+          "weight_basis_points": 2200
+        },
+        {
+          "advertised_bps": 25000000,
+          "class": "25_mbps",
+          "weight_basis_points": 2600
+        },
+        {
+          "advertised_bps": 50000000,
+          "class": "50_mbps",
+          "weight_basis_points": 2200
+        },
+        {
+          "advertised_bps": 100000000,
+          "class": "100_mbps",
+          "weight_basis_points": 1200
+        }
+      ],
+      "protected_headroom": [
+        {
+          "class": "10_percent",
+          "factor_basis_points": 1000,
+          "weight_basis_points": 2000
+        },
+        {
+          "class": "15_percent",
+          "factor_basis_points": 1500,
+          "weight_basis_points": 3500
+        },
+        {
+          "class": "20_percent",
+          "factor_basis_points": 2000,
+          "weight_basis_points": 3000
+        },
+        {
+          "class": "25_percent",
+          "factor_basis_points": 2500,
+          "weight_basis_points": 1500
+        }
+      ],
+      "reservation_request": [
+        {
+          "class": "1_mbps",
+          "requested_bps": 1000000,
+          "weight_basis_points": 1000
+        },
+        {
+          "class": "2_mbps",
+          "requested_bps": 2000000,
+          "weight_basis_points": 1500
+        },
+        {
+          "class": "5_mbps",
+          "requested_bps": 5000000,
+          "weight_basis_points": 2000
+        },
+        {
+          "class": "10_mbps",
+          "requested_bps": 10000000,
+          "weight_basis_points": 2500
+        },
+        {
+          "class": "20_mbps",
+          "requested_bps": 20000000,
+          "weight_basis_points": 2000
+        },
+        {
+          "class": "50_mbps",
+          "requested_bps": 50000000,
+          "weight_basis_points": 1000
+        }
+      ]
+    },
+    "limitations": [
+      "Synthetic distributions are illustrative, not measurements or forecasts.",
+      "A label cannot prove distinct links, operators, buildings, ASNs, or people.",
+      "The model assumes an authoritative physical-link mapping that production lacks.",
+      "One seeded observation window cannot establish long-term availability or churn.",
+      "No packet forwarding, latency, loss, retries, FEC, demand growth, or SLO is simulated.",
+      "The diversity factors are reviewed policy examples, not calibrated confidence bounds.",
+      "Greedy reservations demonstrate conservation only; they are not a scheduler or market.",
+      "No anonymity, abuse prevention, economic security, or product support follows from this output."
+    ],
+    "root_seed_u64": 7640891576953012711,
+    "runtime_and_input_bounds": {
+      "low_budget_fixture_attempts_per_scenario": 64,
+      "maximum_baseline_input_bytes": 2097152,
+      "maximum_json_nesting": 64,
+      "maximum_offer_identities_per_scenario": 120000,
+      "maximum_participants_per_scenario": 100000,
+      "maximum_reservation_attempts_per_scenario": 100000,
+      "maximum_reservation_records_per_scenario": 50000,
+      "maximum_scenarios": 3,
+      "maximum_total_participant_records": 111000,
+      "minimum_participants_per_scenario": 1000
+    },
+    "scenario_participant_counts": [
+      1000,
+      10000,
+      100000
+    ]
+  }
+}

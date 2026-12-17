@@ -1,0 +1,7 @@
+Wobbegong public Linux binary release terms
+
+You may download, install, and run the official Wobbegong Linux binary
+packages. Wobbegong and its contributors reserve the other rights in their
+respective materials. Third-party components remain subject to their own
+licenses, as listed in the THIRD_PARTY_NOTICES.txt file distributed with
+the packages.

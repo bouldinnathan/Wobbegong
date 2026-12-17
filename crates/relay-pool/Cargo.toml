@@ -1,0 +1,13 @@
+[package]
+name = "wobbegong-relay-pool"
+description = "Measured opt-in participatory relay capacity and settlement"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.29.0", features = ["fs"] }

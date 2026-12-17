@@ -1,0 +1,424 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://wobbegong.invalid/experimental/m0-json-projections/relay-reservation/v0",
+  "title": "RelayReservation experimental M0 JSON projection",
+  "description": "Projection of one valid retained wobbegong_relay_pool::RelayReservation and its current terminal shape. It is not a tunnel, packet, API, storage, or settlement wire contract.",
+  "$comment": "QUARANTINED: projection-only, non-wire, non-canonical, experimental, unstable, and ineligible for schema-registry promotion. Nested equality, ordering, arithmetic, verifier, capacity, and durable-recovery invariants remain Rust state-machine responsibilities.",
+  "x-wobbegong-projection": {
+    "maturity": "experimental-m0-projection",
+    "normative_protocol": false,
+    "wire_encoding": false,
+    "canonical_encoding": false,
+    "registry_status_change": false,
+    "rust_source": "crates/relay-pool/src/lib.rs::RelayReservation",
+    "platform_order": [
+      "linux-desktop",
+      "grapheneos-no-google",
+      "android",
+      "apple"
+    ],
+    "moratoria": [
+      "crypto-economic",
+      "workload-safety"
+    ]
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "request",
+    "qualified_capacity_bps",
+    "admitted_at",
+    "qualified_offer",
+    "state",
+    "settlement_receipt",
+    "no_delivery_closed_at"
+  ],
+  "properties": {
+    "request": {
+      "$ref": "#/$defs/relay_reservation_request"
+    },
+    "qualified_capacity_bps": {
+      "$ref": "#/$defs/nonzero_u64_decimal"
+    },
+    "admitted_at": {
+      "$ref": "#/$defs/relay_time_point"
+    },
+    "qualified_offer": {
+      "$ref": "#/$defs/relay_offer"
+    },
+    "state": {
+      "enum": [
+        "Active",
+        "Settled",
+        "Cancelled",
+        "Expired"
+      ]
+    },
+    "settlement_receipt": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/relay_settlement_receipt"
+        }
+      ]
+    },
+    "no_delivery_closed_at": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/relay_time_point"
+        }
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "const": "Active"
+          }
+        },
+        "required": [
+          "state"
+        ]
+      },
+      "then": {
+        "properties": {
+          "settlement_receipt": {
+            "type": "null"
+          },
+          "no_delivery_closed_at": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "const": "Settled"
+          }
+        },
+        "required": [
+          "state"
+        ]
+      },
+      "then": {
+        "properties": {
+          "settlement_receipt": {
+            "$ref": "#/$defs/relay_settlement_receipt"
+          },
+          "no_delivery_closed_at": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "enum": [
+              "Cancelled",
+              "Expired"
+            ]
+          }
+        },
+        "required": [
+          "state"
+        ]
+      },
+      "then": {
+        "properties": {
+          "settlement_receipt": {
+            "type": "null"
+          },
+          "no_delivery_closed_at": {
+            "$ref": "#/$defs/relay_time_point"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "u64_decimal": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "maxLength": 20,
+      "x-rust-type": "u64",
+      "x-rust-maximum": "18446744073709551615"
+    },
+    "nonzero_u64_decimal": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,19}$",
+      "maxLength": 20,
+      "x-rust-type": "u64",
+      "x-rust-maximum": "18446744073709551615"
+    },
+    "nonzero_u128_decimal": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,38}$",
+      "maxLength": 39,
+      "x-rust-type": "u128",
+      "x-rust-maximum": "340282366920938463463374607431768211455"
+    },
+    "nonzero_hex32": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "not": {
+        "const": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "x-rust-type": "[u8; 32]",
+      "x-json-projection-encoding": "lowercase-hex"
+    },
+    "relay_lane": {
+      "enum": [
+        "Control",
+        "Event",
+        "UserBlob"
+      ]
+    },
+    "privacy_class": {
+      "enum": [
+        "DirectPeerIp",
+        "RelayHidesPeers",
+        "AnonymityOverlay"
+      ]
+    },
+    "privacy_requirement": {
+      "enum": [
+        "Any",
+        "HidePeerIp",
+        "AnonymityOnly"
+      ]
+    },
+    "relay_time_point": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "unix_ms",
+        "authority_epoch"
+      ],
+      "properties": {
+        "unix_ms": {
+          "$ref": "#/$defs/nonzero_u64_decimal"
+        },
+        "authority_epoch": {
+          "$ref": "#/$defs/nonzero_u64_decimal"
+        }
+      }
+    },
+    "relay_offer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "offer_id",
+        "operator",
+        "physical_link",
+        "failure_domain",
+        "generation",
+        "advertised_bps",
+        "protected_headroom_bps",
+        "lanes",
+        "privacy",
+        "expires_at_ms"
+      ],
+      "properties": {
+        "offer_id": {
+          "$ref": "#/$defs/nonzero_u128_decimal"
+        },
+        "operator": {
+          "$ref": "#/$defs/nonzero_hex32"
+        },
+        "physical_link": {
+          "$ref": "#/$defs/nonzero_hex32"
+        },
+        "failure_domain": {
+          "$ref": "#/$defs/nonzero_hex32"
+        },
+        "generation": {
+          "$ref": "#/$defs/nonzero_u64_decimal"
+        },
+        "advertised_bps": {
+          "$ref": "#/$defs/nonzero_u64_decimal"
+        },
+        "protected_headroom_bps": {
+          "$ref": "#/$defs/u64_decimal"
+        },
+        "lanes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/relay_lane"
+          }
+        },
+        "privacy": {
+          "$ref": "#/$defs/privacy_class"
+        },
+        "expires_at_ms": {
+          "$ref": "#/$defs/nonzero_u64_decimal"
+        }
+      }
+    },
+    "relay_reservation_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reservation_id",
+        "offer_id",
+        "consumer_allocation_id",
+        "physical_reservation_id",
+        "physical_capacity",
+        "funding_finality",
+        "consumer_allocation_commitment",
+        "consumer_allocation_terminal_horizon_ms",
+        "lane",
+        "privacy",
+        "starts_at_ms",
+        "ends_at_ms",
+        "reserved_bps"
+      ],
+      "properties": {
+        "reservation_id": {
+          "$ref": "#/$defs/nonzero_u128_decimal"
+        },
+        "offer_id": {
+          "$ref": "#/$defs/nonzero_u128_decimal"
+        },
+        "consumer_allocation_id": {
+          "$ref": "#/$defs/nonzero_u128_decimal"
+        },
+        "physical_reservation_id": {
+          "$ref": "#/$defs/nonzero_u128_decimal"
+        },
+        "physical_capacity": {
+          "const": "InstallationLedgerCommitted"
+        },
+        "funding_finality": {
+          "const": "AnchorFinal"
+        },
+        "consumer_allocation_commitment": {
+          "$ref": "#/$defs/nonzero_hex32"
+        },
+        "consumer_allocation_terminal_horizon_ms": {
+          "$ref": "#/$defs/nonzero_u64_decimal"
+        },
+        "lane": {
+          "$ref": "#/$defs/relay_lane"
+        },
+        "privacy": {
+          "$ref": "#/$defs/privacy_requirement"
+        },
+        "starts_at_ms": {
+          "$ref": "#/$defs/nonzero_u64_decimal"
+        },
+        "ends_at_ms": {
+          "$ref": "#/$defs/nonzero_u64_decimal"
+        },
+        "reserved_bps": {
+          "$ref": "#/$defs/nonzero_u64_decimal"
+        }
+      }
+    },
+    "relay_delivery_evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reservation_id",
+        "consumer_allocation_id",
+        "delivered_bytes",
+        "interval_start_ms",
+        "interval_end_ms",
+        "delivered_duration_ms",
+        "verification"
+      ],
+      "properties": {
+        "reservation_id": {
+          "$ref": "#/$defs/nonzero_u128_decimal"
+        },
+        "consumer_allocation_id": {
+          "$ref": "#/$defs/nonzero_u128_decimal"
+        },
+        "delivered_bytes": {
+          "$ref": "#/$defs/nonzero_u128_decimal"
+        },
+        "interval_start_ms": {
+          "$ref": "#/$defs/nonzero_u64_decimal"
+        },
+        "interval_end_ms": {
+          "$ref": "#/$defs/nonzero_u64_decimal"
+        },
+        "delivered_duration_ms": {
+          "$ref": "#/$defs/nonzero_u64_decimal"
+        },
+        "verification": {
+          "const": "Accepted"
+        }
+      }
+    },
+    "relay_settlement_receipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reservation_id",
+        "consumer_allocation_id",
+        "offer_id",
+        "offer_generation",
+        "offer_operator",
+        "physical_link",
+        "consumer_allocation_commitment",
+        "consumer_allocation_terminal_horizon_ms",
+        "evidence",
+        "settled_at_ms",
+        "settlement_authority_epoch",
+        "verified_bytes"
+      ],
+      "properties": {
+        "reservation_id": {
+          "$ref": "#/$defs/nonzero_u128_decimal"
+        },
+        "consumer_allocation_id": {
+          "$ref": "#/$defs/nonzero_u128_decimal"
+        },
+        "offer_id": {
+          "$ref": "#/$defs/nonzero_u128_decimal"
+        },
+        "offer_generation": {
+          "$ref": "#/$defs/nonzero_u64_decimal"
+        },
+        "offer_operator": {
+          "$ref": "#/$defs/nonzero_hex32"
+        },
+        "physical_link": {
+          "$ref": "#/$defs/nonzero_hex32"
+        },
+        "consumer_allocation_commitment": {
+          "$ref": "#/$defs/nonzero_hex32"
+        },
+        "consumer_allocation_terminal_horizon_ms": {
+          "$ref": "#/$defs/nonzero_u64_decimal"
+        },
+        "evidence": {
+          "$ref": "#/$defs/relay_delivery_evidence"
+        },
+        "settled_at_ms": {
+          "$ref": "#/$defs/nonzero_u64_decimal"
+        },
+        "settlement_authority_epoch": {
+          "$ref": "#/$defs/nonzero_u64_decimal"
+        },
+        "verified_bytes": {
+          "$ref": "#/$defs/nonzero_u128_decimal"
+        }
+      }
+    }
+  }
+}

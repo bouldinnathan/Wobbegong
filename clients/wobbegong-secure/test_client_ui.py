@@ -1,0 +1,7914 @@
+#!/usr/bin/env python3
+"""Comprehensive verification suite for clients/wobbegong-secure.
+
+Tests:
+- Loopback-only (127.0.0.1) binding enforcement and non-loopback refusal.
+- Strict 401 rejection of any URL containing a query string (?) on all routes/methods.
+- Ephemeral HttpOnly; SameSite=Strict session cookie + X-Wbg-Ui-Request: 1 CSRF gate,
+  server-side X-Wbg-Capability injection, and direct X-Wbg-Capability auth.
+- Strict Content-Security-Policy, zero external CDNs, zero inline scripts/handlers,
+  DOM ID <-> app.js wiring consistency, and zero '?' characters in launch.py / app.js.
+- All REST endpoints in docs/WBG_E2E_SPEC.md Section 5 plus /api/v1/calls/*.
+- Concurrent long-lived chunked NDJSON event streaming on POST /api/v1/events.
+- Turnkey wbgd child-process spawning and --attach lifecycle.
+- JavaScript syntax validation via `node --check` when Node.js is installed.
+"""
+
+from __future__ import annotations
+
+import base64
+import contextlib
+from http import cookies
+import http.client
+import http.server
+import io
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import secrets
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from urllib.parse import unquote
+import unittest
+from unittest.mock import patch
+
+CLIENT_DIR = Path(__file__).resolve().parent
+if str(CLIENT_DIR) not in sys.path:
+    sys.path.insert(0, str(CLIENT_DIR))
+
+import launch  # noqa: E402
+
+
+SAFETY_CODE_FIXTURE = (
+    "12345-67890-11111-22222-33333-44444-"
+    "55555-66666-77777-88888-99999-00000"
+)
+
+
+class MockWbgdState:
+    """In-memory state backing the mock wbgd loopback daemon."""
+
+    def __init__(self, capability: str) -> None:
+        self.capability = capability
+        self.lock = threading.Lock()
+        self.unlocked = False
+        self.home_domain = "thedead.dog"
+        self.public_handle_publication_enabled = True
+        self.relay_addr: str | None = None
+        self.account: dict[str, str] | None = None
+        self.passphrase = ""
+        self.peers: list[str] = []
+        self.contacts: dict[str, dict[str, object]] = {}
+        self.muted_dm_alerts: set[str] = set()
+        self.dm_alerts_revision = 0
+        self.active_invites: dict[str, dict[str, object]] = {}
+        self.dm_messages: dict[str, list[dict[str, object]]] = {}
+        self.spaces: dict[str, dict[str, object]] = {}
+        self.channel_messages: dict[str, list[dict[str, object]]] = {}
+        self.messages_index: dict[str, dict[str, object]] = {}
+        self.media_blobs: dict[str, dict[str, str]] = {}
+        self.offline_media: set[str] = set()
+        self.relay_repair_jobs: dict[int, dict[str, object]] = {}
+        self.saved_discord_channels: dict[str, dict[str, object]] = {}
+        self.active_calls: dict[str, list[str]] = {}
+        self.call_frames: list[dict[str, object]] = []
+        self.typing_events: list[dict[str, str]] = []
+        self.watch_requests = 0
+        self.subscribers: list[queue.Queue[dict[str, object] | None]] = []
+        self._counter = 0
+        self.vault_lock_generation = 0
+
+    def next_id(self, prefix: str) -> str:
+        with self.lock:
+            self._counter += 1
+            return f"{prefix}-{self._counter}"
+
+    def dm_alerts_snapshot(self) -> dict[str, object]:
+        return {"revision": self.dm_alerts_revision, "muted_contacts": sorted(self.muted_dm_alerts)}
+
+    def dm_history_from(self, contact_id: str, start_at: str | None = None) -> dict[str, object]:
+        messages = sorted(
+            self.dm_messages.get(contact_id, []),
+            key=lambda msg: (msg.get("created_at_ms", 0), msg["message_id"]),
+        )
+        for index, msg in enumerate(messages):
+            if start_at is not None:
+                match = msg["message_id"] == start_at
+            else:
+                match = (
+                    msg["sender_id"] == contact_id and not msg.get("deleted")
+                    and msg.get("receipt_state") not in ("ReadByRecipient", "read_by_recipient")
+                )
+            if match:
+                return {
+                    "messages": messages[index : index + 32],
+                    "start_message_id": msg["message_id"],
+                    "next_before": f"{msg.get('created_at_ms', 0)}:{msg['message_id']}" if index else None,
+                }
+        return {"messages": [], "start_message_id": None, "next_before": None}
+
+    def publish_event(self, event_name: str, data: dict[str, object]) -> None:
+        event_obj = {"event": event_name, "data": data}
+        with self.lock:
+            subs = list(self.subscribers)
+        for sub_q in subs:
+            sub_q.put(event_obj)
+
+    def close_subscribers(self) -> None:
+        with self.lock:
+            subs = list(self.subscribers)
+            self.subscribers.clear()
+        for sub_q in subs:
+            sub_q.put(None)
+
+
+class MockWbgdHandler(http.server.BaseHTTPRequestHandler):
+    """HTTP/1.1 handler emulating wbgd Section 5 + calls IPC contract."""
+
+    protocol_version = "HTTP/1.1"
+    server: "MockWbgdServer"
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+        return
+
+    def _send_json(self, status: int, payload: dict[str, object]) -> None:
+        raw = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(raw)
+        self.wfile.flush()
+        self.close_connection = True
+
+    def _check_auth_and_query(self) -> bool:
+        if "?" in self.path:
+            self._send_json(401, {"error": "unauthorized"})
+            return False
+        cap = self.headers.get("X-Wbg-Capability", "")
+        if cap != self.server.state.capability:
+            self._send_json(401, {"error": "unauthorized"})
+            return False
+        return True
+
+    def _read_json(self) -> dict[str, object]:
+        length = int(self.headers.get("Content-Length", "0"))
+        if length == 0:
+            return {}
+        return json.loads(self.rfile.read(length).decode("utf-8"))
+
+    def do_GET(self) -> None:  # noqa: N802
+        if not self._check_auth_and_query():
+            return
+        st = self.server.state
+        path = self.path
+
+        if path == "/api/v1/status":
+            self._send_json(
+                200,
+                {
+                    "build_version": "0.1.0",
+                    "build_source_commit": "0123456789abcdef0123456789abcdef01234567",
+                    "unlocked": st.unlocked,
+                    "dm_send_deduplication": True,
+                    "dm_share_deduplication": True,
+                    "vault_lock_generation": st.vault_lock_generation,
+                    "vault_exists": st.account is not None,
+                    "listen_addr": f"127.0.0.1:{self.server.server_port}",
+                    "peer_count": len(st.peers),
+                    "peers": list(st.peers),
+                    "home_domain": st.home_domain,
+                    "public_handle_publication_enabled": st.public_handle_publication_enabled,
+                    "relay_addr": st.relay_addr,
+                    "account": st.account if st.unlocked else None,
+                    "media_storage": {
+                        "used_bytes": 1048576,
+                        "quota_bytes": 268435456,
+                        "configured_quota_bytes": 536870912,
+                        "available_bytes": 264241152,
+                        "relay_local_reserve_bytes": 33554432,
+                        "relay_available_bytes": 230686720,
+                        "relay_reserved_bytes": 2097152,
+                        "relay_free_upload_slots": 30,
+                        "relay_new_copy_limit_bytes": 0,
+                        "attachment_reserved_bytes": 1048576,
+                        "relay_copy_limit": 2,
+                        "configured_relay_copy_limit": 0,
+                        "relay_retention_hours": 24,
+                        "relay_uploads_paused": True,
+                        "relay_active_copies": 1,
+                        "relay_active_bytes": 262144,
+                        "relay_expired_bytes": 1024,
+                        "relay_next_expiry_ms": 1796083200000,
+                    },
+                },
+            )
+            return
+
+        if path == "/api/v1/contacts":
+            self._send_json(200, {
+                "contacts": list(st.contacts.values()), "dm_alerts": st.dm_alerts_snapshot(),
+            })
+            return
+
+        if path == "/api/v1/dms/unread":
+            if not st.unlocked:
+                self._send_json(403, {"error": "vault_locked"})
+                return
+            counts = {}
+            for contact_id in st.contacts:
+                count = sum(
+                    msg.get("sender_id") == contact_id and not msg.get("deleted")
+                    and msg.get("receipt_state") not in ("ReadByRecipient", "read_by_recipient")
+                    for msg in st.dm_messages.get(contact_id, [])
+                )
+                if count:
+                    counts[contact_id] = count
+            self._send_json(200, {"unread_counts": counts})
+            return
+
+        if path.startswith("/api/v1/dms/") and path.endswith("/first-unread"):
+            contact_id = unquote(path.rsplit("/", 2)[-2])
+            self._send_json(200, st.dm_history_from(contact_id))
+            return
+
+        if path == "/api/v1/invites":
+            if not st.unlocked:
+                self._send_json(403, {"error": "vault_locked"})
+            else:
+                self._send_json(200, {"invites": list(st.active_invites.values())})
+            return
+
+        if path == "/api/v1/archives/discord":
+            channels = [
+                {"guild_id": saved["guild_id"], "channel_id": saved["channel_id"], "label": saved["channel"]}
+                for saved in st.saved_discord_channels.values()
+            ]
+            used = sum(len(json.dumps(saved).encode()) for saved in st.saved_discord_channels.values())
+            self._send_json(200, {"channels": channels, "usage": {
+                "channels_used": len(channels), "channel_limit": 32,
+                "used_bytes": used, "quota_bytes": 64 * 1024 * 1024,
+            }})
+            return
+
+        if path.startswith("/api/v1/archives/discord/"):
+            saved = st.saved_discord_channels.get(path.removeprefix("/api/v1/archives/discord/"))
+            if saved is None:
+                self._send_json(404, {"error": "not_found"})
+            else:
+                self._send_json(200, saved)
+            return
+
+        if path.startswith("/api/v1/dms/") and path.endswith("/messages"):
+            contact_id = unquote(path[len("/api/v1/dms/") : -len("/messages")])
+            self._send_json(200, {"messages": st.dm_messages.get(contact_id, [])})
+            return
+
+        if path == "/api/v1/media/relay-repairs":
+            self._send_json(200, {"jobs": list(st.relay_repair_jobs.values())})
+            return
+
+        if path == "/api/v1/spaces":
+            self._send_json(200, {"spaces": list(st.spaces.values())})
+            return
+
+        if path.startswith("/api/v1/channels/") and path.endswith("/messages"):
+            channel_id = unquote(path[len("/api/v1/channels/") : -len("/messages")])
+            self._send_json(200, {"messages": st.channel_messages.get(channel_id, [])})
+            return
+
+        if path == "/api/v1/calls/active":
+            calls = [
+                {"room_id": rid, "participants": members}
+                for rid, members in st.active_calls.items()
+            ]
+            self._send_json(200, {"calls": calls})
+            return
+
+        self._send_json(404, {"error": "not_found"})
+
+    def do_POST(self) -> None:  # noqa: N802
+        if not self._check_auth_and_query():
+            return
+        st = self.server.state
+        path = self.path
+        body = self._read_json()
+
+        if path.startswith("/api/v1/dms/") and path.endswith("/messages"):
+            contact_id = unquote(path[len("/api/v1/dms/") : -len("/messages")])
+            if "start_at" in body:
+                self._send_json(200, st.dm_history_from(contact_id, str(body["start_at"])))
+                return
+            self._send_json(200, {"messages": st.dm_messages.get(contact_id, [])[-32:], "next_before": None})
+            return
+
+        if path == "/api/v1/events":
+            sub_q: queue.Queue[dict[str, object] | None] = queue.Queue()
+            with st.lock:
+                st.subscribers.append(sub_q)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+
+            # Emit an initial peer_status event immediately upon stream attach
+            initial = (
+                json.dumps(
+                    {
+                        "event": "peer_status",
+                        "data": {
+                            "vault_lock_generation": st.vault_lock_generation,
+                            "peer_count": len(st.peers),
+                            "peers": st.peers,
+                            "listen_addr": f"127.0.0.1:{self.server.server_port}",
+                        },
+                    }
+                )
+                + "\n"
+            ).encode("utf-8")
+            try:
+                self.wfile.write(f"{len(initial):x}\r\n".encode("ascii") + initial + b"\r\n")
+                self.wfile.flush()
+                while True:
+                    ev = sub_q.get()
+                    if ev is None:
+                        break
+                    line = (json.dumps(ev) + "\n").encode("utf-8")
+                    self.wfile.write(f"{len(line):x}\r\n".encode("ascii") + line + b"\r\n")
+                    self.wfile.flush()
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+            except OSError:
+                pass
+            finally:
+                with st.lock:
+                    if sub_q in st.subscribers:
+                        st.subscribers.remove(sub_q)
+            return
+
+        if path == "/api/v1/account/create":
+            alias = str(body.get("alias", "anon"))
+            home_domain_raw = str(body.get("home_domain") or st.home_domain or "thedead.dog").strip()
+            if ":" in home_domain_raw:
+                home_domain = home_domain_raw.split(":", 1)[0]
+            else:
+                home_domain = home_domain_raw
+            st.home_domain = home_domain
+            st.passphrase = str(body.get("passphrase", ""))
+            st.account = {
+                "account_id": "WBG0:local_acct_01",
+                "alias": alias,
+                "identity_pk": "WBG0:ed25519_pk_01",
+                "address": f"{alias.lower()}@{home_domain.lower()}",
+            }
+            st.unlocked = True
+            self._send_json(200, {**st.account, "vault_lock_generation": st.vault_lock_generation})
+            return
+
+        if path == "/api/v1/server/select":
+            domain_raw = str(body.get("domain", "")).strip()
+            if not domain_raw:
+                self._send_json(400, {"error": "missing_domain"})
+                return
+            if ":" in domain_raw:
+                host_part = domain_raw.split(":", 1)[0]
+                relay_sock = domain_raw
+            else:
+                host_part = domain_raw
+                relay_sock = f"{domain_raw}:8080"
+            st.home_domain = host_part
+            st.relay_addr = relay_sock
+            if relay_sock not in st.peers:
+                st.peers.insert(0, relay_sock)
+            if st.account is not None:
+                st.account["address"] = f"{st.account['alias'].lower()}@{host_part.lower()}"
+            relay_connections = {
+                "reconnect_saved_after_unlock": True,
+                "discovery_enabled": False,
+                "entries": [
+                    {"address": relay_sock, "role": "primary", "saved": True},
+                    {"address": "127.0.0.1:45457", "role": "standby", "saved": False,
+                     "save_spec": "127.0.0.1:45457#" + "p" * 43,
+                     "prefer_spec": "127.0.0.1:45457#" + "p" * 43},
+                    {"address": "unavailable.test:8080", "role": "unavailable", "saved": True},
+                ],
+            }
+            st.publish_event(
+                "peer_status",
+                {
+                    "peer_count": len(st.peers),
+                    "peers": list(st.peers),
+                    "listen_addr": f"127.0.0.1:{self.server.server_port}",
+                    "home_domain": st.home_domain,
+                    "relay_addr": st.relay_addr,
+                    "relay_connections": relay_connections,
+                },
+            )
+            self._send_json(
+                200,
+                {
+                    "unlocked": st.unlocked,
+                    "vault_lock_generation": st.vault_lock_generation,
+                    "vault_exists": st.account is not None,
+                    "listen_addr": f"127.0.0.1:{self.server.server_port}",
+                    "peer_count": len(st.peers),
+                    "peers": list(st.peers),
+                    "home_domain": st.home_domain,
+                    "relay_addr": st.relay_addr,
+                    "relay_connections": relay_connections,
+                    "account": st.account if st.unlocked else None,
+                },
+            )
+            return
+
+        if path == "/api/v1/account/unlock":
+            if body.get("passphrase") == "invalid-vault-fixture":
+                self._send_json(422, {"error": "invalid_vault"})
+                return
+            if str(body.get("passphrase", "")) != st.passphrase:
+                self._send_json(403, {"error": "invalid_passphrase"})
+                return
+            st.unlocked = True
+            assert st.account is not None
+            self._send_json(
+                200,
+                {**st.account, "vault_lock_generation": st.vault_lock_generation},
+            )
+            return
+
+        if path == "/api/v1/account/lock":
+            if st.unlocked:
+                st.unlocked = False
+                st.vault_lock_generation += 1
+                st.publish_event("vault_locked", {"vault_lock_generation": st.vault_lock_generation})
+            self._send_json(200, {"locked": True, "vault_lock_generation": st.vault_lock_generation})
+            return
+
+        if path == "/api/v1/peers/connect":
+            addr = str(body.get("addr", ""))
+            if addr and addr not in st.peers:
+                st.peers.append(addr)
+            st.publish_event(
+                "peer_status",
+                {"peer_count": len(st.peers), "peers": list(st.peers)},
+            )
+            self._send_json(200, {"connected": True, "peers": list(st.peers)})
+            return
+
+        if path == "/api/v1/invites/create":
+            invite_id = secrets.token_hex(32)
+            invite = {"invite_id": invite_id, "expires_at_ms": int(time.time() * 1000) + 86400000}
+            st.active_invites[invite_id] = invite
+            self._send_json(
+                200,
+                {
+                    "invite_code": "WBG0:inv_one_shot_token",
+                    "safety_code": SAFETY_CODE_FIXTURE,
+                    **invite,
+                },
+            )
+            return
+
+        if path == "/api/v1/invites/revoke":
+            if not st.unlocked:
+                self._send_json(403, {"error": "vault_locked"})
+            elif st.active_invites.pop(str(body.get("invite_id", "")), None) is None:
+                self._send_json(404, {"error": "not_found"})
+            else:
+                self._send_json(200, {"revoked": True})
+            return
+
+        if path == "/api/v1/contacts/resolve":
+            address = str(body.get("address", "")).strip()
+            if "@" not in address:
+                self._send_json(400, {"error": "invalid_handle_address"})
+                return
+            user_part, _domain_part = address.split("@", 1)
+            cid = f"WBG0:handle_{user_part.lower()}"
+            alias = str(body.get("alias") or address)
+            contact = {
+                "contact_id": cid,
+                "alias": alias,
+                "safety_code": SAFETY_CODE_FIXTURE,
+                "verified": False,
+            }
+            st.contacts[cid] = contact
+            st.publish_event("contact_updated", {"contact": contact})
+            self._send_json(200, contact)
+            return
+
+        if path == "/api/v1/invites/accept":
+            raw_code = str(body.get("invite_code", "")).strip()
+            if "@" in raw_code and not raw_code.startswith("WBG0:"):
+                user_part, _domain_part = raw_code.split("@", 1)
+                cid = f"WBG0:handle_{user_part.lower()}"
+                alias = str(body.get("alias") or raw_code)
+            else:
+                cid = "WBG0:peer_bob_99"
+                alias = str(body.get("alias") or "bob")
+            contact = {
+                "contact_id": cid,
+                "alias": alias,
+                "safety_code": SAFETY_CODE_FIXTURE,
+                "verified": False,
+            }
+            st.contacts[cid] = contact
+            st.publish_event("contact_updated", {"contact": contact})
+            self._send_json(200, contact)
+            return
+
+        if path == "/api/v1/contacts/dm-alerts":
+            cid = str(body["contact_id"])
+            if body["muted"]:
+                st.muted_dm_alerts.add(cid)
+            else:
+                st.muted_dm_alerts.discard(cid)
+            st.dm_alerts_revision += 1
+            snapshot = st.dm_alerts_snapshot()
+            st.publish_event("dm_alerts_updated", snapshot)
+            self._send_json(200, snapshot)
+            return
+
+        if path == "/api/v1/fixture/incoming-dm":
+            cid = str(body["contact_id"])
+            msg_id = st.next_id("incoming-alert")
+            message = {
+                "message_id": msg_id, "scope_id": cid, "sender_id": cid,
+                "sender_alias": "Private sender name", "body": "Private message body",
+                "receipt_state": "DeliveredToRecipient", "created_at_ms": int(time.time() * 1000),
+            }
+            st.dm_messages.setdefault(cid, []).append(message)
+            st.messages_index[msg_id] = message
+            if not body.get("silent"):
+                st.publish_event("dm_message", {"contact_id": cid, "message": message})
+            self._send_json(200, {"message_id": msg_id})
+            return
+
+        if path == "/api/v1/fixture/peer-status":
+            connected = body["connected"] is True
+            peers = (list(st.peers) or ["relay.thedead.dog:8080"]) if connected else []
+            st.publish_event("peer_status", {
+                "peer_count": len(peers), "peers": peers,
+                "relay_addr": st.relay_addr if connected else None,
+            })
+            self._send_json(200, {"updated": True})
+            return
+
+        if path == "/api/v1/fixture/dm-receipt":
+            msg_id = str(body["message_id"])
+            receipt = "DeliveredToRecipient"
+            if msg_id in st.messages_index:
+                st.messages_index[msg_id]["receipt_state"] = receipt
+            st.publish_event("dm_receipt", {"message_id": msg_id, "state": receipt})
+            self._send_json(200, {"updated": True})
+            return
+
+        if path == "/api/v1/contacts/verify":
+            cid = str(body.get("contact_id", ""))
+            code = str(body.get("safety_code", ""))
+            if cid not in st.contacts or code != st.contacts[cid]["safety_code"]:
+                self._send_json(400, {"error": "safety_code_mismatch"})
+                return
+            st.contacts[cid]["verified"] = True
+            st.publish_event("contact_updated", {"contact": st.contacts[cid]})
+            self._send_json(200, {"contact_id": cid, "verified": True})
+            return
+
+        if path == "/api/v1/archives/discord":
+            if body.get("authorized_to_retain") is not True:
+                self._send_json(403, {"error": "explicit_user_consent_required"})
+                return
+            if "snapshot" in body:
+                saved = body["snapshot"]["archive"]
+                st.saved_discord_channels[saved["guild_id"] + "/" + saved["channel_id"]] = saved
+                self._send_json(200, saved)
+                return
+            parts = [json.loads(raw) for raw in (body.get("source_parts") or [body["source_json"]])]
+            archive = parts[0]
+            saved = {
+                "guild_id": archive["guild"]["id"],
+                "channel_id": archive["channel"]["id"],
+                "server": "Fixture server",
+                "channel": archive["channel"]["name"],
+                "channel_type": archive["channel"]["type"],
+                "parent_id": archive["channel"].get("categoryId"),
+                "entries": [
+                    {"id": message["id"], "text": message["content"], "author": message["author"]["name"],
+                     "timestamp": message["timestamp"], "reference": message.get("reference"),
+                     "attachments": message.get("attachments", [])}
+                    for part in parts
+                    for message in part["messages"]
+                ],
+            }
+            key = saved["guild_id"] + "/" + saved["channel_id"]
+            prior = {entry["id"] for entry in st.saved_discord_channels.get(key, {}).get("entries", [])}
+            submitted = {entry["id"] for entry in saved["entries"]}
+            st.saved_discord_channels[key] = saved
+            self._send_json(200, {**saved, "import_summary": {
+                "new_messages": len(submitted - prior), "new_versions": 0,
+                "unchanged_messages": len(submitted & prior),
+            }})
+            return
+
+        erase = re.fullmatch(r"/api/v1/archives/discord/(\d+)/(\d+)/messages/(\d+)/erase", path)
+        if erase:
+            guild_id, channel_id, message_id = erase.groups()
+            if body.get("authorized_to_erase") is not True:
+                self._send_json(403, {"error": "explicit_user_consent_required"})
+                return
+            saved = st.saved_discord_channels.get(f"{guild_id}/{channel_id}")
+            if saved is None:
+                self._send_json(404, {"error": "not_found"})
+                return
+            saved["entries"] = [entry for entry in saved["entries"] if entry["id"] != message_id]
+            st.publish_event("discord_archive_message_erased", {
+                "guild_id": guild_id, "channel_id": channel_id, "message_id": message_id,
+            })
+            self._send_json(200, {"erased": True})
+            return
+
+        if path == "/api/v1/archives/discord/open-message":
+            key = body["guild_id"] + "/" + body["channel_id"]
+            saved = st.saved_discord_channels.get(key)
+            entries = sorted(saved["entries"], key=lambda entry: int(entry["id"])) if saved else []
+            match = next((entry for entry in entries if entry["id"] == body["message_id"]), None)
+            observation = body.get("observation_id")
+            if not match or (observation and (observation != "a" * 64 or not match.get("previous_versions"))):
+                self._send_json(404, {"error": "not_found"})
+                return
+            context = body.get("context") or 0
+            selected = entries.index(match)
+            nearby = [entry if entry is match else {**entry, "previous_versions": []}
+                      for entry in entries[max(0, selected - context):selected + context + 1]]
+            focus = {
+                "message_id": match["id"], "observation_id": observation, "context_limit": 10,
+                "channel_message_count": len(entries), "matched_previous_index": 0 if observation else None,
+            }
+            if context:
+                focus["context"] = context
+            self._send_json(200, {**saved, "entries": nearby, "focused_message": focus})
+            return
+
+        if path == "/api/v1/archives/discord/search":
+            channel_filter = body.get("channel")
+            channels = [
+                saved for saved in st.saved_discord_channels.values()
+                if not channel_filter or all(saved[key] == channel_filter[key] for key in ("guild_id", "channel_id"))
+            ]
+            hits = []
+            terms = body["query"].lower().split()
+            phrase = body.get("exact_phrase", "").lower()
+            excluded = body.get("exclude_terms", "").lower().split()
+            message_ref = body.get("message_ref", "").rsplit("/", 3)
+            filename = body.get("attachment_name", "").lower()
+            for saved in channels:
+                if len(message_ref) == 4 and message_ref[1:3] != [saved["guild_id"], saved["channel_id"]]:
+                    continue
+                for entry in saved["entries"]:
+                    if message_ref[-1] and entry["id"] != message_ref[-1]:
+                        continue
+                    text = entry["text"].lower()
+                    if phrase not in text or any(term in text for term in excluded):
+                        continue
+                    author = body.get("author", "").lower()
+                    source_day = entry["timestamp"][:10]
+                    if author and author not in entry["author"].lower():
+                        continue
+                    if source_day < body.get("sent_from", "") or source_day > body.get("sent_through", "\uffff"):
+                        continue
+                    matching_file = next((item["fileName"] for item in entry.get("attachments", [])
+                                          if filename and filename in item["fileName"].lower()), None)
+                    if filename and not matching_file:
+                        continue
+                    if all(term in (entry["author"] + " " + entry["text"]).lower() for term in terms):
+                        hits.append({
+                            "guild_id": saved["guild_id"],
+                            "channel_id": saved["channel_id"],
+                            "channel_label": saved["channel"],
+                            "message_id": entry["id"],
+                            "author": entry["author"],
+                            "timestamp": entry["timestamp"],
+                            "excerpt": entry["text"],
+                            "attachment_file_name": matching_file,
+                        })
+            self._send_json(200, {"hits": hits, "total": len(hits), "channels_searched": len(channels)})
+            return
+
+        if path.startswith("/api/v1/dms/") and path.endswith(("/send", "/send-once")):
+            cid = unquote(path.rsplit("/", 2)[-2])
+            msg_id = st.next_id("dm-msg")
+            sender_id = st.account["account_id"] if st.account else "WBG0:local"
+            msg = {
+                "message_id": msg_id,
+                "scope_kind": "dm",
+                "scope_id": cid,
+                "thread_root_id": None,
+                "reply_to_id": body.get("reply_to_id"),
+                "sender_id": sender_id,
+                "body": str(body.get("body", "")),
+                "attachments": body.get("attachments", []),
+                "embed": body.get("embed"),
+                "receipt_state": "QueuedLocal",
+                "reactions": {},
+                "created_at_ms": int(time.time() * 1000),
+            }
+            st.dm_messages.setdefault(cid, []).append(msg)
+            st.messages_index[msg_id] = msg
+            st.publish_event("dm_message", {"contact_id": cid, "message": msg})
+            self._send_json(200, {"message": msg})
+            return
+
+        if path.startswith("/api/v1/dms/") and path.endswith("/read"):
+            msg_id = str(body.get("message_id", ""))
+            if msg_id in st.messages_index:
+                st.messages_index[msg_id]["receipt_state"] = "ReadByRecipient"
+                st.publish_event(
+                    "dm_receipt", {"message_id": msg_id, "state": "ReadByRecipient", "local_read": True}
+                )
+            self._send_json(200, {"updated": True})
+            return
+
+        if path == "/api/v1/spaces":
+            space_id = st.next_id("space")
+            owner_id = st.account["account_id"] if st.account else "WBG0:local"
+            space = {
+                "space_id": space_id,
+                "name": str(body.get("name", "Space")),
+                "epoch": 1,
+                "owner_id": owner_id,
+                "members": [owner_id],
+                "channels": [],
+            }
+            st.spaces[space_id] = space
+            self._send_json(200, {"space": space})
+            return
+
+        if path == "/api/v1/spaces/join":
+            space_id = st.next_id("joined-space")
+            space = {
+                "space_id": space_id,
+                "name": "Joined Mesh Guild",
+                "epoch": 3,
+                "members": ["WBG0:host_01"],
+                "channels": [
+                    {"channel_id": f"{space_id}-general", "space_id": space_id, "name": "general", "kind": "text"},
+                    {"channel_id": f"{space_id}-notes", "space_id": space_id, "name": "notes", "kind": "text"},
+                ],
+            }
+            st.spaces[space_id] = space
+            self._send_json(200, {"space": space})
+            return
+
+        if path.startswith("/api/v1/spaces/") and path.endswith("/channels"):
+            space_id = unquote(path[len("/api/v1/spaces/") : -len("/channels")])
+            ch_id = st.next_id("chan")
+            ch = {
+                "channel_id": ch_id,
+                "space_id": space_id,
+                "name": str(body.get("name", "general")),
+                "kind": str(body.get("kind", "text")),
+            }
+            st.spaces[space_id]["channels"].append(ch)
+            self._send_json(200, {"channel": ch})
+            return
+
+        if path.startswith("/api/v1/spaces/") and path.endswith("/invite"):
+            space_id = unquote(path[len("/api/v1/spaces/") : -len("/invite")])
+            contact_id = str(body.get("contact_id", ""))
+            members = st.spaces[space_id]["members"]
+            if contact_id and contact_id not in members:
+                members.append(contact_id)
+            epoch = int(st.spaces[space_id]["epoch"])
+            self._send_json(
+                200,
+                {"space_invite_code": f"WBG0:space_inv_{space_id}", "epoch": epoch},
+            )
+            return
+
+        if path.startswith("/api/v1/spaces/") and path.endswith("/revoke"):
+            space_id = unquote(path[len("/api/v1/spaces/") : -len("/revoke")])
+            member_id = str(body.get("member_id", ""))
+            space = st.spaces[space_id]
+            space["members"] = [m for m in space["members"] if m != member_id]
+            space["epoch"] = int(space["epoch"]) + 1
+            st.publish_event("space_updated", {"space": space})
+            self._send_json(
+                200, {"space_id": space_id, "new_epoch": space["epoch"]}
+            )
+            return
+
+        if path.startswith(("/api/v1/channels/", "/api/v1/spaces/")) and path.endswith("/search"):
+            _, _, _, scope, raw_id, _ = path.split("/")
+            scope_id = unquote(raw_id)
+            if scope == "spaces":
+                space = st.spaces.get(scope_id)
+                if space is None:
+                    self._send_json(404, {"error": "Space not found"})
+                    return
+                channel_ids = [channel["channel_id"] for channel in space["channels"]]
+            else:
+                channel_ids = [scope_id]
+            query = str(body.get("query", "")).casefold()
+            matches = [
+                {
+                    "message_id": message["message_id"],
+                    "channel_id": channel_id,
+                    "thread_root_id": message.get("thread_root_id"),
+                    "sender_id": message["sender_id"],
+                    "sender_alias": "Fixture member",
+                    "excerpt": message["body"],
+                    "created_at_ms": message["created_at_ms"],
+                }
+                for channel_id in channel_ids
+                for message in st.channel_messages.get(channel_id, [])
+                if query in str(message["body"]).casefold()
+            ]
+            self._send_json(200, {"matches": matches, "next": None})
+            return
+
+        if path.startswith("/api/v1/channels/") and path.endswith("/send"):
+            ch_id = unquote(path[len("/api/v1/channels/") : -len("/send")])
+            msg_id = st.next_id("ch-msg")
+            sender_id = st.account["account_id"] if st.account else "WBG0:local"
+            msg = {
+                "message_id": msg_id,
+                "scope_kind": "channel",
+                "scope_id": ch_id,
+                "thread_root_id": body.get("thread_root_id"),
+                "reply_to_id": body.get("reply_to_id"),
+                "sender_id": sender_id,
+                "body": str(body.get("body", "")),
+                "attachments": body.get("attachments", []),
+                "embed": body.get("embed"),
+                "receipt_state": "DeliveredToRecipient",
+                "reactions": {},
+                "created_at_ms": int(time.time() * 1000),
+            }
+            st.channel_messages.setdefault(ch_id, []).append(msg)
+            st.messages_index[msg_id] = msg
+            st.publish_event("channel_message", {"channel_id": ch_id, "message": msg})
+            self._send_json(200, {"message": msg})
+            return
+
+        if path.startswith("/api/v1/messages/") and path.endswith("/react"):
+            msg_id = unquote(path[len("/api/v1/messages/") : -len("/react")])
+            emoji = str(body.get("emoji", "👍"))
+            remove = bool(body.get("remove", False))
+            actor = st.account["account_id"] if st.account else "WBG0:local"
+            msg = st.messages_index[msg_id]
+            reactions: dict[str, list[str]] = msg.setdefault("reactions", {})
+            actors = reactions.setdefault(emoji, [])
+            if remove:
+                if actor in actors:
+                    actors.remove(actor)
+                if not actors:
+                    reactions.pop(emoji, None)
+            elif actor not in actors:
+                actors.append(actor)
+            st.publish_event(
+                "reaction_update", {"message_id": msg_id, "reactions": reactions}
+            )
+            self._send_json(200, {"message_id": msg_id, "reactions": reactions})
+            return
+
+        if path.startswith("/api/v1/messages/") and path.endswith("/edit"):
+            msg_id = unquote(path[len("/api/v1/messages/") : -len("/edit")])
+            if msg_id not in st.messages_index or st.messages_index[msg_id].get("deleted"):
+                self._send_json(404, {"error": "message_not_found"})
+                return
+            new_body = str(body.get("body", "")).strip()
+            if not new_body:
+                self._send_json(400, {"error": "empty_body"})
+                return
+            edited_at_ms = int(time.time() * 1000)
+            msg = st.messages_index[msg_id]
+            msg["body"] = new_body
+            msg["edited_at_ms"] = edited_at_ms
+            st.publish_event(
+                "message_edited",
+                {
+                    "message_id": msg_id,
+                    "body": new_body,
+                    "edited_at_ms": edited_at_ms,
+                    "scope_id": msg["scope_id"],
+                },
+            )
+            self._send_json(200, {"message": msg})
+            return
+
+        if path.startswith("/api/v1/dms/") and path.endswith("/watch-sync"):
+            contact_id = unquote(path[len("/api/v1/dms/") : -len("/watch-sync")])
+            fixture_activity = body.get("fixture_activity")
+            if fixture_activity:
+                st.publish_event("watch_sync", fixture_activity)
+                self._send_json(200, {"sent": True})
+                return
+            if body["signal"]["action"] == "request":
+                st.watch_requests += 1
+                playing = st.watch_requests == 1
+                update = {
+                    **body,
+                    "signal": {
+                        "action": "playback",
+                        "playing": playing,
+                        "position_ms": 4250 if playing else 9500,
+                    },
+                }
+                if playing and "youtube_video_id" not in body:
+                    update["signal"]["rate_milli"] = 1500
+                st.publish_event(
+                    "watch_sync", {"contact_id": "WBG0:other", "sequence": 999, "request": update}
+                )
+                st.publish_event(
+                    "watch_sync", {
+                        "contact_id": contact_id, "sequence": st.watch_requests, "request": update,
+                        "sent_at_ms": int(time.time() * 1000) - 3000,
+                    }
+                )
+            self._send_json(200, {"sent": True})
+            return
+
+        if path == "/api/v1/typing":
+            scope_kind = str(body.get("scope_kind", "dm"))
+            scope_id = str(body.get("scope_id", ""))
+            sender_id = st.account["account_id"] if st.account else "WBG0:local"
+            sender_alias = st.account["alias"] if st.account else "local"
+            ev_payload = {
+                "scope_kind": scope_kind,
+                "scope_id": scope_id,
+                "sender_id": sender_id,
+                "sender_alias": sender_alias,
+            }
+            st.typing_events.append(ev_payload)
+            st.publish_event("typing", ev_payload)
+            self._send_json(200, {"sent": True})
+            return
+
+        if path.startswith("/api/v1/messages/") and path.endswith("/delete"):
+            msg_id = unquote(path[len("/api/v1/messages/") : -len("/delete")])
+            if msg_id in st.messages_index:
+                st.messages_index[msg_id]["deleted"] = True
+                st.messages_index[msg_id]["body"] = ""
+            st.publish_event("message_deleted", {"message_id": msg_id})
+            self._send_json(200, {"deleted": True, "message_id": msg_id})
+            return
+
+        schedule = re.fullmatch(r"/api/v1/messages/([^/]+)/attachments/(\d+)/schedule-relay-repair", path)
+        if schedule:
+            message_id, index = schedule.groups()
+            if body.get("user_consented") is not True:
+                self._send_json(403, {"error": "explicit_user_consent_required"})
+                return
+            job_id = int(st.next_id("repair").split("-")[-1])
+            st.relay_repair_jobs[job_id] = {
+                "id": job_id, "message_id": unquote(message_id), "attachment_index": int(index),
+                "relay_spec": body["relay_spec"], "last_result": "reported_complete",
+                "next_check_ms": int(time.time() * 1000) + 600_000,
+            }
+            self._send_json(200, {"id": job_id})
+            return
+
+        if path == "/api/v1/media/cancel-relay-repair":
+            job = st.relay_repair_jobs.pop(int(body["id"]), None)
+            if job is None:
+                self._send_json(404, {"error": "not_found"})
+            else:
+                self._send_json(200, {"cancelled": True})
+            return
+
+        if re.fullmatch(r"/api/v1/messages/[^/]+/attachments/\d+/(restore-relay-copy(-to)?|handoff-relay-copy|repair-relay-copy)", path):
+            if body.get("user_consented") is not True:
+                self._send_json(403, {"error": "explicit_user_consent_required"})
+            else:
+                self._send_json(200, {"replicas_stored": 1, "earliest_relay_expiry_ms": 1796083200000})
+            return
+
+        remove_local = re.fullmatch(r"/api/v1/messages/([^/]+)/attachments/(\d+)/remove-local", path)
+        if remove_local:
+            msg_id, index = remove_local.groups()
+            message = st.messages_index.get(unquote(msg_id), {})
+            attachments = message.get("attachments", [])
+            if int(index) >= len(attachments):
+                self._send_json(404, {"error": "not_found"})
+                return
+            cid = attachments[int(index)]["blob_cid"]
+            removed = int(cid in st.offline_media)
+            st.offline_media.discard(cid)
+            self._send_json(200, {"removed_chunks": removed})
+            return
+
+        if path == "/api/v1/media/upload":
+            cid = "WBG0:cid_" + secrets.token_hex(8)
+            media_key = secrets.token_hex(32)
+            raw_bytes = base64.b64decode(str(body.get("data_b64", "")).encode("ascii"))
+            st.media_blobs[cid] = {
+                "filename": str(body.get("filename", "file.bin")),
+                "mime": str(body.get("mime", "application/octet-stream")),
+                "data_b64": str(body.get("data_b64", "")),
+                "media_key": media_key,
+            }
+            st.offline_media.add(cid)
+            chunk_count = max(1, (len(raw_bytes) + 65535) // 65536)
+            att = {
+                "blob_cid": cid,
+                "media_key": media_key,
+                "filename": str(body.get("filename", "file.bin")),
+                "mime": str(body.get("mime", "application/octet-stream")),
+                "total_bytes": len(raw_bytes),
+                "chunk_count": chunk_count,
+            }
+            self._send_json(200, {
+                "attachment": att, "replicas_stored": 0,
+                "relays_attempted": 1, "relays_without_space": 1,
+            })
+            return
+
+        if path in {
+            "/api/v1/media/commons/search",
+            "/api/v1/media/commons/preview",
+            "/api/v1/media/commons/acquire",
+            "/api/v1/media/commons/video/acquire",
+            "/api/v1/media/commons/png/preview",
+            "/api/v1/media/commons/png/acquire",
+            "/api/v1/media/commons/jpeg/preview",
+            "/api/v1/media/commons/jpeg/acquire",
+        }:
+            if body.get("user_consented") is not True:
+                self._send_json(403, {"error": "explicit_user_consent_required"})
+                return
+            mime, title = {
+                "video": ("video/webm", "Fixture.webm"),
+                "png": ("image/png", "Fixture.png"),
+                "jpeg": ("image/jpeg", "Fixture.jpg"),
+            }.get(path.split("/")[-2], ("image/gif", "Nutation.gif"))
+            source = {
+                "page_id": 41, "revision": "7" * 40,
+                "page_url": "https://commons.wikimedia.org/wiki/File:" + title,
+                "license": "CC0", "creator": "Fixture author",
+            }
+            if path.endswith("/search"):
+                self._send_json(200, {"choices": [{"title": title, "source": source}]})
+                return
+            if path.endswith("/preview"):
+                self._send_json(200, {"choice": {"title": title, "size": 3, "source": source}})
+                return
+            cid = "WBG0:commons_fixture" + ("" if mime == "image/gif" else title)
+            key = "01" * 32
+            st.media_blobs[cid] = {"filename": title, "mime": mime, "data_b64": "AQID", "media_key": key}
+            st.offline_media.add(cid)
+            self._send_json(200, {"attachment": {
+                "blob_cid": cid, "media_key": key, "filename": title, "mime": mime,
+                "total_bytes": 3, "chunk_count": 1, "commons_source": source,
+            }})
+            return
+
+        if path in ("/api/v1/media/download", "/api/v1/media/local-preview"):
+            preview = path.endswith("/local-preview")
+            att = body.get("attachment")
+            if not isinstance(att, dict):
+                self._send_json(400, {"error": "missing_attachment"})
+                return
+            cid = str(att.get("blob_cid", ""))
+            entry = st.media_blobs.get(cid)
+            local_only = preview or bool(body.get("local_only"))
+            if (
+                not entry
+                or entry["media_key"] != att.get("media_key")
+                or (local_only and cid not in st.offline_media)
+            ):
+                if preview:
+                    self._send_json(200, {"available_offline": False})
+                else:
+                    self._send_json(404, {"error": "blob_or_key_invalid"})
+                return
+            persist = bool(body.get("cache_on_disk", True)) and not local_only
+            if persist:
+                st.offline_media.add(cid)
+            payload = {
+                "filename": entry["filename"],
+                "mime": entry["mime"],
+                "data_b64": entry["data_b64"],
+                "available_offline": cid in st.offline_media,
+            }
+            if persist:
+                payload["cache_saved"] = True
+            self._send_json(200, payload)
+            return
+
+        if path == "/api/v1/embeds/unfurl":
+            if body.get("user_consented") is not True:
+                self._send_json(403, {"error": "explicit_user_consent_required"})
+                return
+            url = str(body.get("url", ""))
+            self._send_json(
+                200,
+                {
+                    "embed": {
+                        "url": url,
+                        "site_name": "Consented Local Unfurl",
+                        "title": "Sanitized Preview",
+                        "description": "Fetched only after explicit user consent.",
+                    }
+                },
+            )
+            return
+
+        if path == "/api/v1/calls/join":
+            room_id = str(body.get("room_id", "lobby"))
+            actor = st.account["account_id"] if st.account else "WBG0:local"
+            roster = st.active_calls.setdefault(room_id, [])
+            if actor not in roster:
+                roster.append(actor)
+            st.publish_event(
+                "call_state", {"room_id": room_id, "participants": list(roster)}
+            )
+            self._send_json(
+                200,
+                {"room_id": room_id, "joined": True, "participants": list(roster)},
+            )
+            return
+
+        if path == "/api/v1/calls/leave":
+            room_id = str(body.get("room_id", "lobby"))
+            actor = st.account["account_id"] if st.account else "WBG0:local"
+            if room_id in st.active_calls:
+                st.active_calls[room_id] = [
+                    m for m in st.active_calls[room_id] if m != actor
+                ]
+                if not st.active_calls[room_id]:
+                    st.active_calls.pop(room_id, None)
+            st.publish_event("call_state", {"room_id": room_id, "participants": []})
+            self._send_json(200, {"room_id": room_id, "left": True})
+            return
+
+        if path == "/api/v1/calls/frame":
+            frame_ev = {
+                "room_id": str(body.get("room_id", "lobby")),
+                "kind": str(body.get("kind", "audio")),
+                "data_b64": str(body.get("data_b64", "")),
+                "sender_id": st.account["account_id"] if st.account else "WBG0:local",
+            }
+            st.call_frames.append(frame_ev)
+            st.publish_event("call_frame", frame_ev)
+            self._send_json(200, {"accepted": True})
+            return
+
+        self._send_json(404, {"error": "not_found"})
+
+
+MockWbgDaemonHandler = MockWbgdHandler
+
+
+class MockWbgdServer(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, capability: str) -> None:
+        self.state = MockWbgdState(capability)
+        super().__init__(("127.0.0.1", 0), MockWbgdHandler)
+
+
+class WobbegongSecureClientTests(unittest.TestCase):
+    """End-to-end verification of launch.py gateway and UI assets."""
+
+    def setUp(self) -> None:
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="wbg-client-test-"))
+        self.capability = secrets.token_hex(32)
+        self.mock_daemon = MockWbgdServer(self.capability)
+        self.daemon_thread = threading.Thread(
+            target=self.mock_daemon.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+        )
+        self.daemon_thread.start()
+
+        self.ipc_path = self.temp_dir / "daemon-ipc.json"
+        self.ipc_path.write_text(
+            json.dumps(
+                {
+                    "api_url": f"http://127.0.0.1:{self.mock_daemon.server_port}",
+                    "capability": self.capability,
+                }
+            ),
+            encoding="utf-8",
+        )
+        os.chmod(self.ipc_path, 0o600)
+
+        ipc_cfg = launch.load_daemon_ipc(self.temp_dir)
+        self.gateway = launch.WbgGatewayServer("127.0.0.1", 0, ipc_cfg)
+        self.gateway_thread = threading.Thread(
+            target=self.gateway.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+        )
+        self.gateway_thread.start()
+
+    def tearDown(self) -> None:
+        self.mock_daemon.state.close_subscribers()
+        self.gateway.shutdown_cleanly()
+        self.mock_daemon.shutdown()
+        self.mock_daemon.server_close()
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def _raw_request(
+        self,
+        method: str,
+        path: str,
+        *,
+        body: bytes | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict[str, str], bytes]:
+        conn = http.client.HTTPConnection("127.0.0.1", self.gateway.server_port, timeout=5.0)
+        try:
+            conn.request(method, path, body=body, headers=headers or {})
+            resp = conn.getresponse()
+            data = resp.read()
+            hdrs = {k.lower(): v for k, v in resp.getheaders()}
+            return resp.status, hdrs, data
+        finally:
+            conn.close()
+
+    def _obtain_ui_session_cookie(self) -> str:
+        status, hdrs, _ = self._raw_request("GET", "/")
+        self.assertEqual(status, 200)
+        raw_set_cookie = hdrs.get("set-cookie", "")
+        self.assertIn("HttpOnly", raw_set_cookie)
+        self.assertIn("SameSite=Strict", raw_set_cookie)
+        jar = cookies.SimpleCookie()
+        jar.load(raw_set_cookie)
+        morsel = jar.get(launch.SESSION_COOKIE_NAME)
+        self.assertIsNotNone(morsel)
+        assert morsel is not None
+        return f"{launch.SESSION_COOKIE_NAME}={morsel.value}"
+
+    def _ui_api(
+        self, cookie_header: str, method: str, path: str, payload: dict[str, object] | None = None
+    ) -> tuple[int, dict[str, object]]:
+        hdrs = {
+            "Cookie": cookie_header,
+            "X-Wbg-Ui-Request": "1",
+            "Accept": "application/json",
+        }
+        raw_body: bytes | None = None
+        if method == "POST":
+            hdrs["Content-Type"] = "application/json"
+            raw_body = json.dumps(payload if payload is not None else {}).encode("utf-8")
+        status, _, resp_bytes = self._raw_request(method, path, body=raw_body, headers=hdrs)
+        return status, json.loads(resp_bytes.decode("utf-8"))
+
+    def test_01_non_loopback_bind_and_ipc_refusal(self) -> None:
+        for bad_host in ("0.0.0.0", "localhost", "::1", "192.168.1.25", "127.0.0.2"):
+            with self.assertRaises(launch.LoopbackSecurityError):
+                launch.validate_loopback_host(bad_host)
+            with self.assertRaises(launch.LoopbackSecurityError):
+                launch.WbgGatewayServer(bad_host, 0, self.gateway.daemon_ipc)
+
+        for bad_listen in ("0.0.0.0:9000", "localhost:9000", "[::1]:9000"):
+            with self.assertRaises(launch.LoopbackSecurityError):
+                launch.parse_loopback_host_port(bad_listen)
+
+        # CLI main() exits with code 2 on non-loopback host or listen-addr
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(launch.main(["--ui-host", "0.0.0.0", "--no-browser"]), 2)
+            self.assertEqual(
+                launch.main(["--listen-addr", "0.0.0.0:9000", "--no-browser"]), 2
+            )
+
+        # daemon-ipc.json pointing outside 127.0.0.1 or carrying query string is rejected
+        bad_dir = self.temp_dir / "bad-ipc"
+        bad_dir.mkdir()
+        bad_descriptor = bad_dir / "daemon-ipc.json"
+        for bad_url in (
+            "http://0.0.0.0:9000",
+            "http://localhost:9000",
+            "https://127.0.0.1:9000",
+            "http://127.0.0.1:9000?cap=1",
+        ):
+            bad_descriptor.write_text(
+                json.dumps({"api_url": bad_url, "capability": self.capability}),
+                encoding="utf-8",
+            )
+            bad_descriptor.chmod(0o600)
+            with self.assertRaises(launch.LoopbackSecurityError):
+                launch.load_daemon_ipc(bad_dir)
+
+        raw = self.ipc_path.read_bytes()
+        limit = launch.MAX_DAEMON_IPC_BYTES
+        bad_descriptor.write_bytes(raw.ljust(limit, b" "))
+        self.assertEqual(launch.load_daemon_ipc(bad_dir).port, self.mock_daemon.server_port)
+        bad_descriptor.write_bytes(raw.ljust(limit + 1, b" "))
+        with self.assertRaisesRegex(launch.LoopbackSecurityError, "control file"):
+            launch.load_daemon_ipc(bad_dir)
+        if os.name == "posix":
+            bad_descriptor.write_bytes(raw)
+            dir_link = self.temp_dir / "linked vault directory"
+            dir_link.symlink_to(bad_dir, target_is_directory=True)
+            self.assertEqual(launch.load_daemon_ipc(dir_link).port, self.mock_daemon.server_port)
+            bad_descriptor.chmod(0o644)
+            with self.assertRaisesRegex(launch.LoopbackSecurityError, "control file"):
+                launch.load_daemon_ipc(bad_dir)
+            bad_descriptor.chmod(0o600)
+            alias = self.temp_dir / "another descriptor name"
+            os.link(bad_descriptor, alias)
+            with self.assertRaisesRegex(launch.LoopbackSecurityError, "control file"):
+                launch.load_daemon_ipc(bad_dir)
+            alias.unlink()
+            bad_descriptor.replace(alias)
+            bad_descriptor.symlink_to(alias)
+            with self.assertRaisesRegex(launch.LoopbackSecurityError, "control file"):
+                launch.load_daemon_ipc(bad_dir)
+
+        # DNS-rebinding / invalid Host header blocked with 403
+        status, _, _ = self._raw_request(
+            "GET", "/", headers={"Host": "attacker.example:18420"}
+        )
+        self.assertEqual(status, 403)
+
+    def test_02_csrf_cookie_capability_and_query_string_rejection(self) -> None:
+        cookie_hdr = self._obtain_ui_session_cookie()
+
+        # 1. Unauthenticated /api/v1/status -> 401
+        status, _, body = self._raw_request("GET", "/api/v1/status")
+        self.assertEqual(status, 401)
+        self.assertEqual(json.loads(body), {"error": "unauthorized"})
+
+        # 2. Cookie without X-Wbg-Ui-Request CSRF header -> 401
+        status, _, _ = self._raw_request(
+            "GET", "/api/v1/status", headers={"Cookie": cookie_hdr}
+        )
+        self.assertEqual(status, 401)
+
+        # 3. X-Wbg-Ui-Request header without valid session cookie -> 401
+        status, _, _ = self._raw_request(
+            "GET", "/api/v1/status", headers={"X-Wbg-Ui-Request": "1"}
+        )
+        self.assertEqual(status, 401)
+        status, _, _ = self._raw_request(
+            "GET",
+            "/api/v1/status",
+            headers={"Cookie": "wbg_ui_session=forged", "X-Wbg-Ui-Request": "1"},
+        )
+        self.assertEqual(status, 401)
+
+        # 4. Direct X-Wbg-Capability header: wrong rejected (401), valid accepted (200)
+        status, _, _ = self._raw_request(
+            "GET", "/api/v1/status", headers={"X-Wbg-Capability": "0" * 64}
+        )
+        self.assertEqual(status, 401)
+
+        status, _, body = self._raw_request(
+            "GET", "/api/v1/status", headers={"X-Wbg-Capability": self.capability}
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(json.loads(body)["unlocked"])
+
+        with patch.object(self.gateway, "register_upstream") as forward:
+            for method, path in (
+                ("GET", "/api/v1/ui/sessions"),
+                ("POST", "/api/v1/ui/cancel-code"),
+                ("POST", "/api/v1//ui/access-code"),
+                ("POST", "/api/v1/%75i/revoke-access"),
+                ("GET", "/api/v1/host/relay-uploads"),
+                ("POST", "/api/v1//%68ost/relay-uploads"),
+            ):
+                status, _, body = self._raw_request(
+                    method, path, headers={"Cookie": cookie_hdr, "X-Wbg-Ui-Request": "1"},
+                )
+                self.assertEqual(status, 404)
+                self.assertEqual(json.loads(body), {"error": "not_found"})
+            forward.assert_not_called()
+
+        # A forwarded browser port is valid when Origin matches Host.
+        for origin, expected in (
+            ("http://127.0.0.1:28420", 200),
+            ("http://127.0.0.1:28421", 401),
+            ("null", 401),
+        ):
+            status, _, _ = self._raw_request(
+                "GET",
+                "/api/v1/status",
+                headers={
+                    "Host": "127.0.0.1:28420",
+                    "Origin": origin,
+                    "Cookie": cookie_hdr,
+                    "X-Wbg-Ui-Request": "1",
+                },
+            )
+            self.assertEqual(status, expected, origin)
+
+        forwarded_port = 28421 if self.gateway.server_port == 28420 else 28420
+        for origin, site, cookie, expected in (
+            ({}, "same-origin", cookie_hdr, 404),
+            ({"Origin": f"http://127.0.0.1:{forwarded_port}"}, "same-origin", cookie_hdr, 404),
+            ({"Origin": "http://127.0.0.1:28422"}, "same-origin", cookie_hdr, 401),
+            ({}, "same-site", cookie_hdr, 401),
+            ({}, "same-origin", "", 401),
+        ):
+            status, headers, body = self._raw_request(
+                "GET",
+                "/media/video/missing/0",
+                headers={
+                    "Host": f"127.0.0.1:{forwarded_port}",
+                    "Cookie": cookie,
+                    "Sec-Fetch-Site": site,
+                    "Sec-Fetch-Dest": "video",
+                    **origin,
+                },
+            )
+            self.assertEqual(status, expected, body)
+            if status == 404:
+                self.assertEqual(json.loads(body), {"error": "not_found"})
+                self.assertEqual(headers.get("cross-origin-resource-policy"), "same-origin")
+
+        # 5. ANY URL containing '?' is rejected with 401 even when fully authenticated
+        for method, query_path in (
+            ("GET", "/?capability=" + self.capability),
+            ("GET", "/app.js?v=1"),
+            ("GET", "/api/v1/status?foo=bar"),
+            ("POST", "/api/v1/account/lock?token=1"),
+            ("OPTIONS", "/api/v1/status?probe=1"),
+        ):
+            st_code, _, err_bytes = self._raw_request(
+                method,
+                query_path,
+                body=b"{}" if method == "POST" else None,
+                headers={
+                    "Cookie": cookie_hdr,
+                    "X-Wbg-Ui-Request": "1",
+                    "X-Wbg-Capability": self.capability,
+                },
+            )
+            self.assertEqual(st_code, 401, f"Expected 401 on {method} {query_path}")
+            self.assertEqual(json.loads(err_bytes), {"error": "unauthorized"})
+
+    def test_03_static_ui_assets_csp_and_source_invariants(self) -> None:
+        for route, expected_mime in (
+            ("/", "text/html"),
+            ("/index.html", "text/html"),
+            ("/styles.css", "text/css"),
+            ("/app.js", "application/javascript"),
+            ("/gif-coffee.gif", "image/gif"),
+        ):
+            status, hdrs, raw = self._raw_request("GET", route)
+            self.assertEqual(status, 200, route)
+            self.assertIn(expected_mime, hdrs["content-type"])
+            self.assertEqual(hdrs["content-security-policy"], launch.STRICT_CSP)
+            self.assertEqual(hdrs["x-content-type-options"], "nosniff")
+            self.assertGreater(len(raw), 256)
+
+        # Path traversal attempt must fail with 404
+        status, _, _ = self._raw_request("GET", "/../launch.py")
+        self.assertEqual(status, 404)
+
+        html_text = (CLIENT_DIR / "ui" / "index.html").read_text(encoding="utf-8")
+        css_text = (CLIENT_DIR / "ui" / "styles.css").read_text(encoding="utf-8")
+        js_text = (CLIENT_DIR / "ui" / "app.js").read_text(encoding="utf-8")
+        launch_text = (CLIENT_DIR / "launch.py").read_text(encoding="utf-8")
+
+        # Allow the two click-only policy links and keep external assets forbidden.
+        html_without_policy_links = re.sub(
+            r'<a href="https://(?:www\.youtube\.com/t/terms|policies\.google\.com/privacy)" '
+            r'target="_blank" rel="noopener noreferrer">[^<]+</a>',
+            "",
+            html_text,
+        )
+        self.assertNotIn("https://", html_without_policy_links)
+        self.assertNotIn("http://", html_text)
+        self.assertNotIn("https://", css_text)
+        self.assertNotIn("http://", css_text)
+
+        # Zero inline event handlers in HTML (CSP script-src 'self')
+        self.assertIsNone(re.search(r"\bon[a-z]+\s*=", html_text, re.IGNORECASE))
+
+        # Static API paths carry no query component. The gateway and UI also reject queries at runtime.
+        self.assertNotIn("?", launch_text)
+        self.assertIsNone(re.search(r"""["']/api/v1/[a-z0-9_/.-]+\?""", js_text))
+        self.assertNotIn("?", html_text)
+        self.assertNotIn("?", css_text)
+
+        # Zero alice/bob placeholders anywhere in ui/* and zero innerHTML in ui/app.js
+        for name, asset_txt in (
+            ("ui/index.html", html_text),
+            ("ui/styles.css", css_text),
+            ("ui/app.js", js_text),
+        ):
+            self.assertIsNone(
+                re.search(r"\b(alice|bob)\b", asset_txt, re.IGNORECASE),
+                f"Forbidden placeholder name in {name}",
+            )
+        self.assertNotIn("innerHTML", js_text)
+
+        # Every static el("...") lookup in app.js matches an id="..." in index.html
+        html_ids = set(re.findall(r'id="([^"]+)"', html_text))
+        js_ids = set(re.findall(r'el\("([^"]+)"\)', js_text))
+        self.assertEqual(js_ids - html_ids, set())
+        self.assertIn("Device recovery is pending", html_text)
+        self.assertNotIn(".wbgbak", html_text)
+        self.assertNotIn("/api/v1/backup/", js_text)
+        self.assertNotRegex(html_text, r'id="gate-create-domain"[^>]*value=')
+
+        # Verify all key IPC paths appear in ui/app.js
+        for expected_endpoint in (
+            "/api/v1/status",
+            "/api/v1/account/create",
+            "/api/v1/account/unlock",
+            "/api/v1/account/lock",
+            "/api/v1/server/select",
+            "/api/v1/peers/connect",
+            "/api/v1/invites/create",
+            "/api/v1/invites/accept",
+            "/api/v1/contacts",
+            "/api/v1/contacts/resolve",
+            "/api/v1/contacts/verify",
+            "/api/v1/typing",
+            "/api/v1/spaces",
+            "/api/v1/spaces/join",
+            "/api/v1/media/upload",
+            "/api/v1/media/download",
+            "/api/v1/embeds/unfurl",
+            "/api/v1/calls/active",
+            "/api/v1/calls/join",
+            "/api/v1/calls/leave",
+            "/api/v1/calls/frame",
+            "/api/v1/events",
+            "/edit",
+        ):
+            self.assertIn(expected_endpoint, js_text)
+
+        # Node.js syntax check if `node` is installed
+        node_bin = shutil.which("node")
+        if node_bin:
+            proc = subprocess.run(
+                [node_bin, "--check", str(CLIENT_DIR / "ui" / "app.js")],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_04_full_rest_and_streaming_ndjson_workflow(self) -> None:
+        cookie_hdr = self._obtain_ui_session_cookie()
+
+        # 1. Create account, lock, unlock
+        st, created = self._ui_api(
+            cookie_hdr,
+            "POST",
+            "/api/v1/account/create",
+            {"alias": "reef-alice", "passphrase": "correct-horse-battery"},
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(created["alias"], "reef-alice")
+
+        st, locked = self._ui_api(cookie_hdr, "POST", "/api/v1/account/lock", {})
+        self.assertEqual(st, 200)
+        self.assertTrue(locked["locked"])
+
+        st, _ = self._ui_api(
+            cookie_hdr, "POST", "/api/v1/account/unlock", {"passphrase": "wrong"}
+        )
+        self.assertEqual(st, 403)
+
+        st, unlocked = self._ui_api(
+            cookie_hdr,
+            "POST",
+            "/api/v1/account/unlock",
+            {"passphrase": "correct-horse-battery"},
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(unlocked["alias"], "reef-alice")
+
+        # 2. Open concurrent streaming POST /api/v1/events connection via gateway
+        stream_conn = http.client.HTTPConnection(
+            "127.0.0.1", self.gateway.server_port, timeout=5.0
+        )
+        stream_conn.request(
+            "POST",
+            "/api/v1/events",
+            body=b"{}",
+            headers={
+                "Cookie": cookie_hdr,
+                "X-Wbg-Ui-Request": "1",
+                "Content-Type": "application/json",
+                "Accept": "application/x-ndjson",
+            },
+        )
+        stream_resp = stream_conn.getresponse()
+        self.assertEqual(stream_resp.status, 200)
+        self.assertIn("application/x-ndjson", stream_resp.getheader("Content-Type", ""))
+
+        first_line = json.loads(stream_resp.readline().decode("utf-8"))
+        self.assertEqual(first_line["event"], "peer_status")
+
+        try:
+            # 3. Connect peer / blind relay
+            st, peer_res = self._ui_api(
+                cookie_hdr,
+                "POST",
+                "/api/v1/peers/connect",
+                {"addr": "127.0.0.1:19400", "relay": True},
+            )
+            self.assertEqual(st, 200)
+            self.assertEqual(peer_res["peers"], ["127.0.0.1:19400"])
+            ev_peer = json.loads(stream_resp.readline().decode("utf-8"))
+            self.assertEqual(ev_peer["event"], "peer_status")
+
+            # 4. Invites, Contacts, and 60-Digit Safety Code Verification
+            st, inv = self._ui_api(cookie_hdr, "POST", "/api/v1/invites/create", {})
+            self.assertEqual(st, 200)
+            self.assertIn("WBG0:", str(inv["invite_code"]))
+
+            st, contact = self._ui_api(
+                cookie_hdr,
+                "POST",
+                "/api/v1/invites/accept",
+                {"invite_code": "WBG0:peer_inv", "alias": "bob"},
+            )
+            self.assertEqual(st, 200)
+            contact_id = str(contact["contact_id"])
+            self.assertFalse(contact["verified"])
+            _ = stream_resp.readline()  # contact_updated
+
+            st, verified = self._ui_api(
+                cookie_hdr,
+                "POST",
+                "/api/v1/contacts/verify",
+                {"contact_id": contact_id, "safety_code": SAFETY_CODE_FIXTURE},
+            )
+            self.assertEqual(st, 200)
+            self.assertTrue(verified["verified"])
+            ev_ver = json.loads(stream_resp.readline().decode("utf-8"))
+            self.assertEqual(ev_ver["event"], "contact_updated")
+            self.assertTrue(ev_ver["data"]["contact"]["verified"])
+
+            # 5. Media upload & download + Consent-Gated Unfurl + DM send & read receipt
+            sample_png = b"\x89PNG\r\n\x1a\nencrypted-chunk-fixture"
+            st, uploaded = self._ui_api(
+                cookie_hdr,
+                "POST",
+                "/api/v1/media/upload",
+                {
+                    "filename": "diagram.png",
+                    "mime": "image/png",
+                    "data_b64": base64.b64encode(sample_png).decode("ascii"),
+                },
+            )
+            self.assertEqual(st, 200)
+            att_ref = uploaded["attachment"]
+
+            st, downloaded = self._ui_api(
+                cookie_hdr,
+                "POST",
+                "/api/v1/media/download",
+                {"attachment": att_ref},
+            )
+            self.assertEqual(st, 200)
+            self.assertEqual(
+                base64.b64decode(str(downloaded["data_b64"])), sample_png
+            )
+
+            # Unfurl MUST fail without explicit consent and succeed with consent
+            st, _ = self._ui_api(
+                cookie_hdr,
+                "POST",
+                "/api/v1/embeds/unfurl",
+                {"url": "https://example.org/post", "user_consented": False},
+            )
+            self.assertEqual(st, 403)
+
+            st, unfurled = self._ui_api(
+                cookie_hdr,
+                "POST",
+                "/api/v1/embeds/unfurl",
+                {"url": "https://example.org/post", "user_consented": True},
+            )
+            self.assertEqual(st, 200)
+
+            encoded_cid = contact_id.replace(":", "%3A")
+            st, dm_sent = self._ui_api(
+                cookie_hdr,
+                "POST",
+                f"/api/v1/dms/{encoded_cid}/send",
+                {
+                    "body": "Hello over Double Ratchet",
+                    "reply_to_id": None,
+                    "attachments": [att_ref],
+                    "embed": unfurled["embed"],
+                },
+            )
+            self.assertEqual(st, 200)
+            dm_msg_id = str(dm_sent["message"]["message_id"])
+            self.assertEqual(dm_sent["message"]["receipt_state"], "QueuedLocal")
+            _ = stream_resp.readline()  # dm_message
+
+            st, _ = self._ui_api(
+                cookie_hdr,
+                "POST",
+                f"/api/v1/dms/{encoded_cid}/read",
+                {"message_id": dm_msg_id},
+            )
+            self.assertEqual(st, 200)
+            ev_rcpt = json.loads(stream_resp.readline().decode("utf-8"))
+            self.assertEqual(ev_rcpt["event"], "dm_receipt")
+            self.assertEqual(ev_rcpt["data"]["state"], "ReadByRecipient")
+
+            # 6. Retired legacy backup routes stay absent with an unlocked vault.
+            for operation in ("export", "restore"):
+                st, refusal = self._ui_api(
+                    cookie_hdr, "POST", f"/api/v1/backup/{operation}", {}
+                )
+                self.assertEqual(st, 404)
+                self.assertEqual(refusal, {"error": "not_found"})
+
+            # 7. Spaces, Channels (#text, #media, voice), Threads, Reactions, Tombstones, Epoch Revocation
+            st, sp_res = self._ui_api(
+                cookie_hdr, "POST", "/api/v1/spaces", {"name": "Coral Lab"}
+            )
+            self.assertEqual(st, 200)
+            space_id = str(sp_res["space"]["space_id"])
+
+            for ch_name, ch_kind in (("general", "text"), ("vault-media", "media"), ("ops-voice", "voice")):
+                st, ch_res = self._ui_api(
+                    cookie_hdr,
+                    "POST",
+                    f"/api/v1/spaces/{space_id}/channels",
+                    {"name": ch_name, "kind": ch_kind},
+                )
+                self.assertEqual(st, 200)
+                if ch_kind == "text":
+                    text_channel_id = str(ch_res["channel"]["channel_id"])
+
+            st, sp_inv = self._ui_api(
+                cookie_hdr,
+                "POST",
+                f"/api/v1/spaces/{space_id}/invite",
+                {"contact_id": contact_id},
+            )
+            self.assertEqual(st, 200)
+            self.assertEqual(sp_inv["epoch"], 1)
+
+            st, joined_sp = self._ui_api(
+                cookie_hdr,
+                "POST",
+                "/api/v1/spaces/join",
+                {"space_invite_code": sp_inv["space_invite_code"]},
+            )
+            self.assertEqual(st, 200)
+            self.assertIn("space", joined_sp)
+
+            st, rev_res = self._ui_api(
+                cookie_hdr,
+                "POST",
+                f"/api/v1/spaces/{space_id}/revoke",
+                {"member_id": contact_id},
+            )
+            self.assertEqual(st, 200)
+            self.assertEqual(rev_res["new_epoch"], 2)
+            ev_space = json.loads(stream_resp.readline().decode("utf-8"))
+            self.assertEqual(ev_space["event"], "space_updated")
+            self.assertEqual(ev_space["data"]["space"]["epoch"], 2)
+
+            # Root channel message + thread reply + reaction + delete tombstone
+            st, root_msg = self._ui_api(
+                cookie_hdr,
+                "POST",
+                f"/api/v1/channels/{text_channel_id}/send",
+                {"body": "Thread root topic", "thread_root_id": None, "reply_to_id": None},
+            )
+            self.assertEqual(st, 200)
+            root_id = str(root_msg["message"]["message_id"])
+            _ = stream_resp.readline()  # channel_message
+
+            st, thread_msg = self._ui_api(
+                cookie_hdr,
+                "POST",
+                f"/api/v1/channels/{text_channel_id}/send",
+                {
+                    "body": "Nested thread reply",
+                    "thread_root_id": root_id,
+                    "reply_to_id": root_id,
+                },
+            )
+            self.assertEqual(st, 200)
+            self.assertEqual(thread_msg["message"]["thread_root_id"], root_id)
+            _ = stream_resp.readline()  # channel_message
+
+            st, react_res = self._ui_api(
+                cookie_hdr,
+                "POST",
+                f"/api/v1/messages/{root_id}/react",
+                {"emoji": "🔒", "remove": False},
+            )
+            self.assertEqual(st, 200)
+            self.assertIn("🔒", react_res["reactions"])
+            _ = stream_resp.readline()  # reaction_update
+
+            st, del_res = self._ui_api(
+                cookie_hdr, "POST", f"/api/v1/messages/{root_id}/delete", {}
+            )
+            self.assertEqual(st, 200)
+            self.assertTrue(del_res["deleted"])
+            ev_del = json.loads(stream_resp.readline().decode("utf-8"))
+            self.assertEqual(ev_del["event"], "message_deleted")
+
+            # 8. Encrypted Voice & Screen-Share Calls
+            st, _ = self._ui_api(
+                cookie_hdr, "POST", "/api/v1/calls/join", {"room_id": "ops-voice"}
+            )
+            self.assertEqual(st, 200)
+            _ = stream_resp.readline()  # call_state
+
+            st, active_calls = self._ui_api(cookie_hdr, "GET", "/api/v1/calls/active")
+            self.assertEqual(st, 200)
+            self.assertEqual(len(active_calls["calls"]), 1)
+
+            for frame_kind in ("audio", "screen"):
+                st, _ = self._ui_api(
+                    cookie_hdr,
+                    "POST",
+                    "/api/v1/calls/frame",
+                    {
+                        "room_id": "ops-voice",
+                        "kind": frame_kind,
+                        "data_b64": base64.b64encode(b"encrypted-frame").decode("ascii"),
+                    },
+                )
+                self.assertEqual(st, 200)
+                ev_frame = json.loads(stream_resp.readline().decode("utf-8"))
+                self.assertEqual(ev_frame["event"], "call_frame")
+                self.assertEqual(ev_frame["data"]["kind"], frame_kind)
+
+            st, _ = self._ui_api(
+                cookie_hdr, "POST", "/api/v1/calls/leave", {"room_id": "ops-voice"}
+            )
+            self.assertEqual(st, 200)
+            _ = stream_resp.readline()  # call_state
+
+            # 9. Server domain select, user@domain.tld handle resolve, message edit & typing
+            st, srv_status = self._ui_api(
+                cookie_hdr,
+                "POST",
+                "/api/v1/server/select",
+                {"domain": "thedead.dog"},
+            )
+            self.assertEqual(st, 200)
+            self.assertEqual(srv_status["home_domain"], "thedead.dog")
+            self.assertEqual(srv_status["relay_addr"], "thedead.dog:8080")
+            ev_srv = json.loads(stream_resp.readline().decode("utf-8"))
+            self.assertEqual(ev_srv["event"], "peer_status")
+            self.assertEqual(ev_srv["data"]["home_domain"], "thedead.dog")
+
+            st, resolved_contact = self._ui_api(
+                cookie_hdr,
+                "POST",
+                "/api/v1/contacts/resolve",
+                {"address": "diver@thedead.dog", "alias": "diver"},
+            )
+            self.assertEqual(st, 200)
+            self.assertEqual(resolved_contact["alias"], "diver")
+            ev_resolved = json.loads(stream_resp.readline().decode("utf-8"))
+            self.assertEqual(ev_resolved["event"], "contact_updated")
+
+            st, edited_res = self._ui_api(
+                cookie_hdr,
+                "POST",
+                f"/api/v1/messages/{dm_msg_id}/edit",
+                {"body": "Edited over Double Ratchet"},
+            )
+            self.assertEqual(st, 200)
+            self.assertEqual(edited_res["message"]["body"], "Edited over Double Ratchet")
+            self.assertIsNotNone(edited_res["message"]["edited_at_ms"])
+            ev_edited = json.loads(stream_resp.readline().decode("utf-8"))
+            self.assertEqual(ev_edited["event"], "message_edited")
+            self.assertEqual(ev_edited["data"]["body"], "Edited over Double Ratchet")
+
+            st, typing_res = self._ui_api(
+                cookie_hdr,
+                "POST",
+                "/api/v1/typing",
+                {"scope_kind": "dm", "scope_id": contact_id},
+            )
+            self.assertEqual(st, 200)
+            self.assertTrue(typing_res["sent"])
+            ev_typing = json.loads(stream_resp.readline().decode("utf-8"))
+            self.assertEqual(ev_typing["event"], "typing")
+            self.assertEqual(ev_typing["data"]["scope_id"], contact_id)
+        finally:
+            stream_conn.close()
+
+    def test_05_spawn_and_attach_daemon_lifecycle(self) -> None:
+        # 1. Attach to already running mock daemon in self.temp_dir
+        ipc, proc = launch.ensure_daemon(self.temp_dir, attach_only=True)
+        self.assertIsNone(proc)
+        self.assertEqual(ipc.port, self.mock_daemon.server_port)
+        self.mock_daemon.state.public_handle_publication_enabled = False
+        for attach_only in (True, False):
+            with self.assertRaisesRegex(
+                launch.DaemonStartupError, "running wbgd has public handle publication off"
+            ):
+                launch.ensure_daemon(
+                    self.temp_dir, attach_only=attach_only, publish_public_handles=True
+                )
+        self.mock_daemon.state.public_handle_publication_enabled = True
+        public_ipc, public_proc = launch.ensure_daemon(
+            self.temp_dir, attach_only=True, publish_public_handles=True
+        )
+        self.assertIsNone(public_proc)
+        self.assertEqual(public_ipc.port, self.mock_daemon.server_port)
+
+        # 2. Spawn fresh standalone child mock daemon binary
+        spawn_dir = self.temp_dir / "spawned-node"
+        fake_bin = self.temp_dir / "fake-wbgd.py"
+        fake_bin.write_text(
+            "#!/usr/bin/env python3\n"
+            "import http.server, json, pathlib, secrets, sys\n"
+            "data_dir = pathlib.Path(sys.argv[sys.argv.index('--data-dir') + 1])\n"
+            "(data_dir / 'args.json').write_text(json.dumps(sys.argv[1:]))\n"
+            "cap = secrets.token_hex(32)\n"
+            "class H(http.server.BaseHTTPRequestHandler):\n"
+            "    def log_message(self, *a): pass\n"
+            "    def do_GET(self):\n"
+            "        if self.headers.get('X-Wbg-Capability') != cap:\n"
+            "            self.send_response(401); self.end_headers(); return\n"
+            "        b = b'{\"unlocked\":false,\"listen_addr\":\"127.0.0.1:0\",\"peer_count\":0,\"account\":null}'\n"
+            "        self.send_response(200); self.send_header('Content-Type','application/json')\n"
+            "        self.send_header('Content-Length', str(len(b))); self.end_headers(); self.wfile.write(b)\n"
+            "srv = http.server.HTTPServer(('127.0.0.1', 0), H)\n"
+            "descriptor = data_dir / 'daemon-ipc.json'\n"
+            "descriptor.write_text(json.dumps({'api_url': f'http://127.0.0.1:{srv.server_port}', 'capability': cap}))\n"
+            "descriptor.chmod(0o600)\n"
+            "srv.serve_forever()\n",
+            encoding="utf-8",
+        )
+        fake_bin.chmod(fake_bin.stat().st_mode | stat.S_IXUSR)
+
+        spawned_ipc, child = launch.ensure_daemon(
+            spawn_dir,
+            daemon_bin=str(fake_bin),
+            publish_public_handles=True,
+            startup_timeout=5.0,
+        )
+        self.assertIsNotNone(child)
+        assert child is not None
+        try:
+            self.assertTrue(launch.probe_daemon_status(spawned_ipc))
+            self.assertIn(
+                "--publish-public-handles",
+                json.loads((spawn_dir / "args.json").read_text(encoding="utf-8")),
+            )
+        finally:
+            child.terminate()
+            child.wait(timeout=5.0)
+
+    def test_06_app_js_headless_runtime_against_gateway(self) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node is not installed")
+
+        cookie_hdr = self._obtain_ui_session_cookie()
+
+        # Seed a snake_case receipt_state DM and broadcast snake_case dm_receipt
+        # once a DM is sent from the UI to verify wbg_vault::ReceiptState compatibility.
+        mock_state = self.mock_daemon.state
+        mock_state.media_blobs["WBG0:unavailable_gif"] = {
+            "filename": "unavailable.gif", "mime": "image/gif",
+            "data_b64": "AQID", "media_key": "00" * 32,
+        }
+        mock_state.media_blobs["WBG0:preview_gif"] = {
+            "filename": "preview.gif", "mime": "image/gif",
+            "data_b64": "AQID", "media_key": "01" * 32,
+        }
+        video_refs = []
+        for name in ("session.webm", "offline.webm", "quota.webm"):
+            cid = f"WBG0:fixture_{name}"
+            mock_state.media_blobs[cid] = {
+                "filename": name,
+                "mime": "video/webm",
+                "data_b64": "AQID",
+                "media_key": secrets.token_hex(32),
+            }
+            video_refs.append(
+                {
+                    "blob_cid": cid,
+                    "media_key": mock_state.media_blobs[cid]["media_key"],
+                    "filename": name,
+                    "mime": "video/webm",
+                    "total_bytes": 3,
+                    "chunk_count": 1,
+                }
+            )
+        mock_state.dm_messages["WBG0:peer_bob_99"] = [
+            {
+                "message_id": "seed-read-msg-1",
+                "scope_kind": "dm",
+                "scope_id": "WBG0:peer_bob_99",
+                "sender_id": "WBG0:peer_bob_99",
+                "body": "Already read snake_case fixture",
+                "attachments": [
+                    {
+                        "blob_cid": "WBG0:unavailable_gif",
+                        "media_key": "00" * 32,
+                        "filename": "unavailable.gif",
+                        "mime": "image/gif",
+                        "total_bytes": 42,
+                        "chunk_count": 1,
+                    },
+                    *video_refs,
+                    {
+                        "blob_cid": "WBG0:preview_gif",
+                        "media_key": "01" * 32,
+                        "filename": "preview.gif",
+                        "mime": "image/gif",
+                        "total_bytes": 3,
+                        "chunk_count": 1,
+                    },
+                ],
+                "embed": None,
+                "receipt_state": "read_by_recipient",
+                "reactions": {},
+                "created_at_ms": 1700000000000,
+            },
+            {
+                "message_id": "seed-legacy-unconfirmed",
+                "scope_kind": "dm",
+                "scope_id": "WBG0:peer_bob_99",
+                "sender_id": "WBG0:local_acct_01",
+                "body": "Older delivery attempt",
+                "receipt_state": "queued_local",
+                "retry_pending": False,
+                "created_at_ms": 1700000000001,
+            },
+            {
+                "message_id": "seed-pending-dm",
+                "scope_kind": "dm",
+                "scope_id": "WBG0:peer_bob_99",
+                "sender_id": "WBG0:local_acct_01",
+                "body": "Waiting for recipient confirmation",
+                "receipt_state": "accepted_by_carrier",
+                "retry_pending": True,
+                "created_at_ms": 1700000000002,
+            },
+        ]
+        mock_state.messages_index["seed-read-msg-1"] = mock_state.dm_messages["WBG0:peer_bob_99"][0]
+        orig_publish = self.mock_daemon.state.publish_event
+
+        def _hooked_publish(event_name: str, data: dict[str, object]) -> None:
+            if event_name == "message_edited" and data.get("body") == "Edited while the stream was down":
+                return
+            orig_publish(event_name, data)
+            if event_name == "channel_message":
+                message = data.get("message")
+                end_access = "End fixture Space access"
+                if isinstance(message, dict) and message.get("body") in (
+                    end_access, f"{end_access} without an event"
+                ):
+                    channel_id = data["channel_id"]
+                    space_id = next(
+                        space_id
+                        for space_id, space in mock_state.spaces.items()
+                        if any(channel["channel_id"] == channel_id for channel in space["channels"])
+                    )
+                    mock_state.spaces.pop(space_id)
+                    if message["body"] == end_access:
+                        orig_publish("space_removed", {"space_id": space_id, "channel_ids": [channel_id]})
+                        orig_publish("channel_message", data)
+            if event_name == "call_frame" and data.get("kind") == "screen":
+                commands = {
+                    "first": [("WBG0:screen-one", 1, True)],
+                    "second": [("WBG0:screen-two", 2, True)],
+                    "stop": [("WBG0:screen-two", 3, False), ("WBG0:screen-two", 1, True)],
+                    "resume": [("WBG0:screen-three", 1, True)],
+                    "pending": [("WBG0:screen-three", 2, True)],
+                    "stale-during-reconnect": [("WBG0:screen-reloading", 1, True)],
+                    "resume-after-reconnect": [("WBG0:screen-three", 3, True)],
+                    "pending-before-hide": [("WBG0:screen-three", 4, True)],
+                    "while-hidden": [("WBG0:screen-background", 1, True)],
+                    "visible-again": [("WBG0:screen-background", 2, True)],
+                }
+                for command, frames in commands.items():
+                    if data.get("data_b64") == base64.b64encode(command.encode()).decode():
+                        png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+                        for sender, seq, picture in frames:
+                            orig_publish("call_frame", {
+                                **data, "sender_id": sender, "seq": seq, "data_b64": png if picture else "",
+                            })
+                if data.get("data_b64") == base64.b64encode(b"peers-lost").decode():
+                    orig_publish("peer_status", {"peer_count": 1})
+                    orig_publish("peer_status", {"peer_count": 0, "peers": []})
+                fixture = base64.b64decode(str(data.get("data_b64", "")))
+                if fixture.startswith(b"participant-audio "):
+                    _, sender, packet = fixture.decode().split(" ", 2)
+                    orig_publish("call_frame", {
+                        **data, "kind": "audio", "sender_id": sender, "data_b64": packet,
+                    })
+                elif fixture == b"participant-left":
+                    orig_publish("call_state", {
+                        "room_id": data["room_id"], "participants": [data["sender_id"], "WBG0:audio-two"],
+                    })
+                elif fixture == b"camera-peer-joined":
+                    orig_publish("call_state", {
+                        "room_id": data["room_id"], "participants": [data["sender_id"], "WBG0:peer_bob_99"],
+                    })
+                elif fixture == b"call-roster-peer-joined":
+                    orig_publish("call_state", {
+                        "room_id": data["room_id"],
+                        "participants": [data["sender_id"], "WBG0:joined-after-refresh"],
+                    })
+                elif fixture in (b"camera-picture", b"camera-stop"):
+                    frame = {**data, "kind": "camera", "sender_id": "WBG0:peer_bob_99",
+                             "seq": 1, "data_b64": "/9j/2Q=="}
+                    if fixture == b"camera-stop":
+                        orig_publish("call_frame", {**frame, "seq": 2, "data_b64": ""})
+                    orig_publish("call_frame", frame)
+            if event_name == "typing":
+                # Simulate remote peer typing back on the same scope so the UI bar renders
+                if str(data.get("sender_id", "")) == "WBG0:local_acct_01":
+                    orig_publish(
+                        "typing",
+                        {
+                            "scope_kind": data.get("scope_kind", "dm"),
+                            "scope_id": data.get("scope_id", ""),
+                            "sender_id": "WBG0:handle_navigator",
+                            "sender_alias": "navigator",
+                        },
+                    )
+            if event_name == "dm_message":
+                msg = data.get("message")
+                if isinstance(msg, dict) and msg.get("message_id"):
+                    orig_publish(
+                        "dm_receipt",
+                        {
+                            "message_id": msg["message_id"],
+                            "state": "delivered_to_recipient",
+                        },
+                    )
+                    # Also broadcast an out-of-order lower-rank receipt to verify
+                    # monotonic anti-regression in the client state reducer.
+                    orig_publish(
+                        "dm_receipt",
+                        {
+                            "message_id": msg["message_id"],
+                            "state": "queued_local",
+                        },
+                    )
+
+        self.mock_daemon.state.publish_event = _hooked_publish  # type: ignore[method-assign]
+
+        harness_js = self.temp_dir / "dom_harness.mjs"
+        harness_js.write_text(
+            r"""
+import fs from "node:fs";
+import { runInNewContext } from "node:vm";
+
+const [htmlPath, appJsPath, baseUrl, cookieHeader, youtubeJsPath] = process.argv.slice(2);
+const html = fs.readFileSync(htmlPath, "utf8");
+const appCode = fs.readFileSync(appJsPath, "utf8");
+
+class FakeClassList {
+  constructor(owner) { this.owner = owner; this.set = new Set(); }
+  syncFromString(str) {
+    this.set = new Set(String(str || "").split(/\s+/).filter(Boolean));
+  }
+  add(...names) { names.forEach((n) => n && this.set.add(n)); }
+  remove(...names) { names.forEach((n) => this.set.delete(n)); }
+  toggle(name, force) {
+    if (force === undefined) {
+      if (this.set.has(name)) { this.set.delete(name); return false; }
+      this.set.add(name); return true;
+    }
+    if (force) { this.set.add(name); return true; }
+    this.set.delete(name); return false;
+  }
+  contains(name) { return this.set.has(name); }
+}
+
+class FakeElement {
+  constructor(tag = "div", id = "") {
+    this.tagName = tag.toUpperCase();
+    this.id = id;
+    this._className = "";
+    this.classList = new FakeClassList(this);
+    this.textContent = "";
+    this.value = "";
+    this.checked = true;
+    this.disabled = false;
+    this.title = "";
+    this.attributes = {};
+    this.dataset = {};
+    this.style = {};
+    this.files = [];
+    this.children = [];
+    this.parentNode = null;
+    this.listeners = new Map();
+    this.width = 640;
+    this.height = 320;
+    this.scrollTop = 0;
+    this.scrollHeight = 100;
+    this.currentTime = 0;
+    this.playbackRate = 1;
+    this.duration = 60;
+    this.paused = true;
+    this.readyState = 4;
+    this.seeking = false;
+  }
+  get className() { return Array.from(this.classList.set).join(" "); }
+  set className(v) { this._className = String(v || ""); this.classList.syncFromString(this._className); }
+  get isConnected() {
+    let root = this;
+    while (root.parentNode) {
+      root = root.parentNode;
+    }
+    return root === document.body || root === document.documentElement || byId.get(root.id) === root;
+  }
+  setAttribute(k, v) {
+    this.attributes[k] = String(v);
+    if (k === "data-theme") { this.dataset.theme = String(v); }
+  }
+  getAttribute(k) { return this.attributes[k] || null; }
+  removeAttribute(k) { delete this.attributes[k]; if (k === "src") { this.src = ""; } }
+  play() {
+    this.paused = false;
+    if (this.srcObject?.frameSize) {
+      [this.videoWidth, this.videoHeight] = this.srcObject.frameSize;
+    }
+    return Promise.resolve();
+  }
+  pause() { this.paused = true; }
+  load() {}
+  appendChild(child) {
+    if (child && typeof child === "object") { child.parentNode = this; }
+    this.children.push(child);
+    return child;
+  }
+  insertBefore(newNode, refNode) {
+    if (newNode && typeof newNode === "object") { newNode.parentNode = this; }
+    const idx = this.children.indexOf(refNode);
+    if (idx >= 0) { this.children.splice(idx, 0, newNode); } else { this.children.push(newNode); }
+    return newNode;
+  }
+  removeChild(child) {
+    this.children = this.children.filter((c) => c !== child);
+    if (child) { child.parentNode = null; }
+  }
+  remove() { this.parentNode?.removeChild(this); }
+  insertAdjacentElement(position, child) {
+    if (position !== "afterend") {
+      throw new Error("Unsupported adjacent insertion in the fixture");
+    }
+    const parent = this.parentNode;
+    return parent ? parent.insertBefore(child, parent.children[parent.children.indexOf(this) + 1]) : null;
+  }
+  replaceChildren(...nodes) {
+    for (const child of this.children) {
+      if (child && typeof child === "object") { child.parentNode = null; }
+    }
+    this.children = [];
+    nodes.forEach((n) => this.appendChild(n));
+  }
+  addEventListener(type, fn) {
+    if (!this.listeners.has(type)) { this.listeners.set(type, []); }
+    this.listeners.get(type).push(fn);
+  }
+  async dispatch(type, extra = {}) {
+    const handlers = this.listeners.get(type) || [];
+    const ev = Object.assign({ target: this, preventDefault() {}, stopPropagation() {} }, extra);
+    for (const fn of handlers) {
+      await fn(ev);
+    }
+  }
+  focus() { document.activeElement = this; }
+  select() {
+    this.selectionStart = 0;
+    this.selectionEnd = this.value.length;
+  }
+  contains(node) { return this === node || this.children.some((child) => child.contains?.(node)); }
+  scrollIntoView(options) { this.scrolledIntoView = options; }
+  querySelectorAll(sel) {
+    if (sel === "button") {
+      return findNodes(this, (node) => node.tagName === "BUTTON");
+    }
+    if (sel === "button:enabled") {
+      return findNodes(this, (node) => node.tagName === "BUTTON" && !node.disabled);
+    }
+    if (sel === "[data-gif-focus]") {
+      return findNodes(this, (node) => Boolean(node.dataset?.gifFocus));
+    }
+    return [];
+  }
+  click() { return this.dispatch("click"); }
+  getContext() {
+    return {
+      fillStyle: "", strokeStyle: "", lineWidth: 1, font: "",
+      fillRect() {}, strokeRect() {}, fillText() {},
+      clearRect: () => { this.lastDrawnImage = null; },
+      drawImage: (image, ...rect) => { this.lastDrawnImage = image; this.lastDrawnRect = rect; },
+    };
+  }
+  toDataURL(type) {
+    if (type === "image/jpeg") return "data:image/jpeg;base64,/9j/2Q==";
+    return "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  }
+}
+
+const byId = new Map();
+const closeModalBtns = [];
+const gateTabs = [];
+const inspectorTabs = [];
+
+const tagRe = /<([a-zA-Z0-9]+)\b([^>]*)>/g;
+let m;
+while ((m = tagRe.exec(html)) !== null) {
+  const tag = m[1];
+  const attrs = m[2];
+  const idMatch = /\bid="([^"]+)"/.exec(attrs);
+  const clsMatch = /\bclass="([^"]+)"/.exec(attrs);
+  const valMatch = /\bvalue="([^"]*)"/.exec(attrs);
+  const elem = new FakeElement(tag, idMatch ? idMatch[1] : "");
+  if (clsMatch) { elem.className = clsMatch[1]; }
+  if (valMatch) { elem.value = valMatch[1]; }
+  if (idMatch) { byId.set(idMatch[1], elem); }
+  if (/\bdata-close-modal\b/.test(attrs)) { closeModalBtns.push(elem); }
+  const gateMatch = /\bdata-gate-tab="([^"]+)"/.exec(attrs);
+  if (gateMatch) { elem.dataset.gateTab = gateMatch[1]; gateTabs.push(elem); }
+  const inspMatch = /\bdata-inspector-tab="([^"]+)"/.exec(attrs);
+  if (inspMatch) { elem.dataset.inspectorTab = inspMatch[1]; inspectorTabs.push(elem); }
+}
+
+const docListeners = new Map();
+const winListeners = new Map();
+const fakeDocEl = new FakeElement("html", "html");
+const fakeBody = new FakeElement("body", "body");
+
+globalThis.document = {
+  title: "",
+  hidden: false,
+  documentElement: fakeDocEl,
+  body: fakeBody,
+  getElementById(id) { return byId.get(id) || null; },
+  createElement(tag) { return new FakeElement(tag); },
+  createTextNode(txt) { return { textContent: String(txt) }; },
+  querySelector() { return null; },
+  querySelectorAll(sel) {
+    if (sel === "[data-close-modal]") return closeModalBtns;
+    if (sel === "[data-gate-tab]") return gateTabs;
+    if (sel === "[data-inspector-tab]") return inspectorTabs;
+    return [];
+  },
+  addEventListener(type, fn) {
+    if (!docListeners.has(type)) docListeners.set(type, []);
+    docListeners.get(type).push(fn);
+  },
+  async dispatch(type, extra = {}) {
+    const handlers = docListeners.get(type) || [];
+    const ev = Object.assign({ preventDefault() {}, stopPropagation() {} }, extra);
+    for (const fn of handlers) {
+      await fn(ev);
+    }
+  },
+};
+
+const unfurlCalls = [];
+const readCalls = [];
+const typingCalls = [];
+const mediaUploads = [];
+let finishManualUpload = null;
+const lateImageDraft = {
+  attachment: { blob_cid: "WBG0:late-image", filename: "late-image.png" },
+  draft_release_token: "fixture-late-image-release",
+};
+const commonsRequests = [];
+const savedGifCalls = [];
+let festivalGifOnDisk = false;
+let holdFestivalGifPreview = false;
+let finishFestivalGifPreview = null;
+let festivalGifQuotaFull = true;
+const savedGifAttachment = {
+  filename: "saved-lantern.gif", mime: "image/gif", total_bytes: 24,
+  blob_cid: "WBG0:fresh-gif", media_key: "WBG0:fresh-key", chunk_count: 1,
+};
+const savedCommonsCalls = [];
+const savedVideoCalls = [];
+const pickerVideoSaveCalls = [];
+let pickerVideoStorage = { saved_chunks: 0, available_chunks: 1, total_chunks: 3 };
+const savedCommonsUrl = "https://commons.wikimedia.org/wiki/File:Cached_clip.webm";
+const savedCommonsSource = {
+  page_id: 61, revision: "8".repeat(40), page_url: savedCommonsUrl, license: "CC0", creator: "Fixture",
+};
+const savedCommonsAttachment = {
+  filename: "cached-clip.webm", mime: "video/webm", total_bytes: 24,
+  blob_cid: "WBG0:fresh-video", media_key: "WBG0:fresh-video-key", chunk_count: 1,
+  commons_source: savedCommonsSource,
+};
+const relayCommonsUrl = "https://commons.wikimedia.org/wiki/File:Relay_clip.webm";
+const relayCommonsSource = { ...savedCommonsSource, page_id: 62, page_url: relayCommonsUrl };
+const archivedCommonsUrl = "https://commons.wikimedia.org/wiki/File:Archived_clip.webm";
+const archivedCommonsEntry = {
+  message_id: "archived-commons-message", attachment_index: 2, blob_cid: "WBG0:archived-video",
+  filename: "archived-clip.webm", total_bytes: 24, stored_bytes: 0, from_current_dm: true,
+  commons_source: { ...savedCommonsSource, page_id: 63, page_url: archivedCommonsUrl },
+};
+const uploadedVideoEntry = {
+  message_id: "uploaded-video-message", attachment_index: 0, blob_cid: "WBG0:uploaded-video",
+  filename: "Uploaded clip.mp4", total_bytes: 24, stored_bytes: 40, from_current_dm: false,
+  contact_id: "WBG0:handle_navigator", conversation: "navigator",
+  uploaded_video: true,
+};
+const savedVideoStages = [];
+const uploadedImageEntry = {
+  message_id: "uploaded-image-message", attachment_index: 0, blob_cid: "WBG0:uploaded-image",
+  filename: "Local survey.webp", mime: "image/webp", total_bytes: 24, stored_bytes: 40,
+  contact_id: "WBG0:handle_navigator", conversation: "navigator",
+};
+const savedImageCalls = [];
+const savedImageStages = [];
+const savedImageTransfers = [];
+let relayImageOnDisk = false;
+const relayImageEntry = {
+  ...uploadedImageEntry, message_id: "relay-image-message", blob_cid: "WBG0:relay-image",
+  filename: "Harbor.png", mime: "image/png", stored_bytes: 0,
+};
+const archivedGif = {
+  ...archivedCommonsEntry, message_id: "archived-commons-gif", filename: "Archived.gif",
+  blob_cid: "WBG0:archived-gif",
+  commons_source: {
+    ...savedCommonsSource, page_id: 64, page_url: "https://commons.wikimedia.org/wiki/File:Archived.gif",
+  },
+};
+const archivedGifCursor = { row_id: 50, index: 0 };
+const sharedCommonsGif = {
+  message_id: "shared-commons-gif", attachment_index: 0, blob_cid: "WBG0:shared-commons-gif",
+  filename: "Shared.gif", conversation: "navigator", total_bytes: 24,
+  commons_source: {
+    ...savedCommonsSource, page_id: 65, page_url: "https://commons.wikimedia.org/wiki/File:Shared.gif",
+  },
+};
+let sharedCommonsGifOnDisk = true;
+const sharedCommonsTransfers = [];
+const mediaDownloads = [];
+const storageInventoryCalls = [];
+const storageCleanupCalls = [];
+let offlineCacheFailure = "quota";
+const draftReleaseCalls = [];
+const delayedDraftText = "A private draft for Cara https://wobbegong.example/cara";
+let finishDraftSend = null;
+const scopedDraftSends = [];
+const uncertainDmText = "A DM whose first browser response goes missing";
+const uncertainDmOperations = [];
+let committedDmResponse = null;
+let delayedCommonsPath = null;
+let finishCommonsDraft = null;
+const abandonedCommonsDraft = {
+  attachment: { ...savedCommonsAttachment, blob_cid: "WBG0:abandoned-commons" },
+  draft_release_token: "fixture-abandoned-commons-release",
+};
+const sentAttachments = [];
+const sentGifReferences = [];
+const sentVideoReferences = [];
+const sentCommonsReferences = [];
+const audioFramesSent = [];
+const cameraFramesSent = [];
+let releaseScreenStop = null;
+const scheduledAudioSources = [];
+const clipboardWrites = [];
+const contactVerifyCalls = [];
+const desktopAlerts = [];
+let alertChimes = 0;
+const acceptInviteCalls = [];
+let finishDelayedInvite = null;
+const removeLocalCalls = [];
+const relayRestoreCalls = [];
+let nextRelayReport = null;
+const relayScheduleCalls = [];
+let holdRelaySchedules = false;
+let releaseRelaySchedules = null;
+const videoCopyStatusCalls = [];
+let videoCopyStatus = { saved_chunks: 0, available_chunks: 1, total_chunks: 2 };
+const videoRetentionCalls = [];
+let videoSaveBusy = false;
+const videoSaveRetries = [];
+let retryVideoSaveFits = false;
+const videoRelayChecks = [];
+const attachmentRelayChecks = [];
+const attachmentShareCalls = [];
+const watchSyncCalls = [];
+const watchRefreshTimers = new Map();
+const watchPlaybackTimeouts = new Map();
+const watchActivityTimeouts = new Map();
+let holdSharedVideoHistory = false;
+let releaseSharedVideoHistory = null;
+let holdNextWatchPlayback = false;
+let releaseWatchPlayback = null;
+const dmRetryCalls = [];
+const pendingDmRequests = [];
+const confirmedPendingDms = new Set();
+let holdPendingDms = false;
+let releasePendingDms = null;
+const pendingDmCursor = "1200:seed-pending-dm";
+let dropWatchRequests = 0;
+const savedDiscordCalls = [];
+let archiveStorageFull = false;
+const archiveSearchCalls = [];
+const archiveOpenCalls = [];
+const focusedArchiveRequests = [];
+const localStore = new Map();
+
+class FakeAudioContext {
+  constructor(opts = {}) {
+    this.sampleRate = opts.sampleRate || 12000;
+    this.currentTime = 0.25;
+    this.state = "running";
+    this.destination = {};
+  }
+  async resume() { this.state = "running"; }
+  async close() { this.state = "closed"; }
+  createBuffer(_channels, length, sampleRate) {
+    const ch0 = new Float32Array(length);
+    return {
+      length,
+      sampleRate,
+      duration: length / sampleRate,
+      getChannelData() { return ch0; },
+      copyToChannel(src) { ch0.set(src.subarray(0, length)); },
+    };
+  }
+  createBufferSource() {
+    const node = {
+      buffer: null,
+      startedAt: null,
+      connect(gain) { this.gain = gain; },
+      start(when = 0) {
+        this.startedAt = when;
+        scheduledAudioSources.push({ when, length: this.buffer ? this.buffer.length : 0, gain: this.gain });
+      },
+    };
+    return node;
+  }
+  createOscillator() {
+    return {
+      type: "sine",
+      frequency: { setValueAtTime() {} },
+      connect() {},
+      start() { alertChimes += 1; },
+      stop() {},
+    };
+  }
+  createGain() {
+    return {
+      gain: { value: 1, setValueAtTime() {}, exponentialRampToValueAtTime() {} },
+      connect(output) { this.output = output; },
+      disconnect() { this.output = null; },
+    };
+  }
+}
+
+Object.defineProperty(globalThis, "navigator", {
+  value: {
+    clipboard: {
+      async writeText(txt) { clipboardWrites.push(String(txt)); },
+    },
+  },
+  configurable: true,
+});
+let deferImageDecoding = false;
+let testCallRoom = null;
+let holdCallRoster = false;
+let releaseCallRoster = null;
+let fixtureEventStream = null;
+let holdNextSpacesSnapshot = false;
+let releaseSpacesSnapshot = null;
+let holdNextVaultStatus = false;
+let releaseVaultStatus = null;
+let holdNextVaultUnlock = false;
+let releaseVaultUnlock = null;
+const deferredImages = [];
+const revokedObjectUrls = [];
+globalThis.Image = class {
+  naturalWidth = 640;
+  naturalHeight = 320;
+  set src(value) {
+    this.sourceUrl = value;
+    if (deferImageDecoding) {
+      deferredImages.push(this);
+    } else {
+      this.onload?.();
+    }
+  }
+  removeAttribute(name) {
+    if (name === "src") this.sourceUrl = "";
+  }
+};
+globalThis.URL.createObjectURL = () => "blob:wbg-mock-" + Math.random().toString(16).slice(2);
+globalThis.URL.revokeObjectURL = (url) => revokedObjectUrls.push(url);
+
+let browserAccessRevoked = false;
+const browserDisconnects = [];
+let exerciseNavigatorHistory = false;
+const navigatorHistoryRequests = [];
+let navigatorReply = null;
+const savedDmSearches = [];
+const savedAttachmentSearches = [];
+let finishAttachmentSearch = null;
+const searchableFile = { filename: "ferry-route.pdf", mime: "application/pdf", total_bytes: 1024 };
+const documentShareAttempts = [];
+let releaseInitialStatus;
+const initialStatusGate = new Promise((resolve) => { releaseInitialStatus = resolve; });
+let recheckedVaultStatus = "";
+const vaultRecheckRequests = [];
+let mediaStorageOverride = null;
+const relaySaveCalls = [];
+const relayReconnectCalls = [];
+let relayReconnectFails = true;
+const relayPreferCalls = [];
+let relayPreferStale = true;
+const relayForgetCalls = [];
+let relayForgetStale = true;
+const unavailableRelaySpec = "unavailable.test:8080#" + "u".repeat(43);
+const restoreRelaySpec = "relay.thedead.dog:8080#" + "r".repeat(43);
+const handoffDestinationSpec = "standby.thedead.dog:8080#" + "s".repeat(43);
+let damagedRelayPins = false;
+let relayPinWriteFails = false;
+let relayPinsFull = false;
+const browserNavigations = [];
+const phoneMediaQuery = { matches: false, addEventListener() {} };
+globalThis.window = {
+  btoa: (s) => Buffer.from(s, "binary").toString("base64"),
+  atob: (s) => Buffer.from(s, "base64").toString("binary"),
+  AudioContext: FakeAudioContext,
+  matchMedia: () => phoneMediaQuery,
+  Notification: class {
+    static permission = "granted";
+    constructor(title, options) { desktopAlerts.push({ title, ...options }); }
+  },
+  location: { replace: (path) => browserNavigations.push(path) },
+  localStorage: {
+    getItem: (k) => (localStore.has(k) ? localStore.get(k) : null),
+    setItem: (k, v) => { localStore.set(k, String(v)); },
+  },
+  setTimeout(fn, ms) {
+    if (ms === 24000) {
+      const id = Symbol("watch playback timeout");
+      const timers = fn.name === "expireSharedVideo" ? watchActivityTimeouts : watchPlaybackTimeouts;
+      timers.set(id, () => {
+        if (timers.delete(id)) return fn();
+      });
+      return id;
+    }
+    return setTimeout(fn, fn.name === "clearScreenView" ? ms : Math.min(ms, 80));
+  },
+  clearTimeout(id) {
+    if (typeof id === "symbol") {
+      watchPlaybackTimeouts.delete(id);
+      watchActivityTimeouts.delete(id);
+    } else {
+      clearTimeout(id);
+    }
+  },
+  setInterval(fn, ms) {
+    if (ms === 8000) {
+      const id = Symbol("watch refresh");
+      watchRefreshTimers.set(id, fn);
+      return id;
+    }
+    return setInterval(fn, Math.min(ms, 60));
+  },
+  clearInterval(id) {
+    if (typeof id === "symbol") {
+      watchRefreshTimers.delete(id);
+    } else {
+      clearInterval(id);
+    }
+  },
+  addEventListener(type, fn) {
+    if (!winListeners.has(type)) winListeners.set(type, []);
+    winListeners.get(type).push(fn);
+  },
+  async fetch(path, init = {}) {
+    if (holdSharedVideoHistory && path === "/api/v1/dms/WBG0%3Apeer_bob_99/messages" &&
+        JSON.parse(init.body || "{}").message_id === "seed-read-msg-1") {
+      holdSharedVideoHistory = false;
+      await new Promise((resolve) => { releaseSharedVideoHistory = resolve; });
+    }
+    if (recheckedVaultStatus) {
+      vaultRecheckRequests.push({ path, method: init.method, body: init.body });
+    }
+    if (browserAccessRevoked) {
+      return new Response('{"error":"browser_access_required"}', { status: 401 });
+    }
+    if (path === delayedCommonsPath) {
+      delayedCommonsPath = null;
+      return new Promise((resolve) => {
+        finishCommonsDraft = () => resolve(Response.json(abandonedCommonsDraft));
+      });
+    }
+    if (path === "/api/v1/ui/disconnect-browser") {
+      browserDisconnects.push({ method: init.method, hasBody: init.body !== undefined });
+      browserAccessRevoked = true;
+      return Response.json({ disconnected: true });
+    }
+    if (path === "/api/v1/status") {
+      await initialStatusGate;
+      if (damagedRelayPins) {
+        return Response.json({ relay_connections: {
+          reconnect_saved_after_unlock: false,
+          saved_pins_unavailable: true,
+          entries: [{ address: "relay.thedead.dog:8080", role: "primary", saved: false }],
+          restore_targets: [restoreRelaySpec, handoffDestinationSpec],
+        } });
+      }
+    }
+    if (path === "/api/v1/server/select" && relayPinWriteFails) {
+      return Response.json({ error: "relay_pin_save_failed" }, { status: 500 });
+    }
+    if (path === "/api/v1/server/select" && relayPinsFull) {
+      return Response.json({ error: "relay_pins_full" }, { status: 409 });
+    }
+    if (path === "/api/v1/peers/save") {
+      relaySaveCalls.push(JSON.parse(init.body || "{}"));
+      return Response.json({ relay_connections: { reconnect_saved_after_unlock: true, entries: [
+        { address: "relay.thedead.dog:8080", role: "primary", saved: true },
+        { address: "127.0.0.1:45457", role: "standby", saved: true,
+          saved_spec: relaySaveCalls.at(-1).peer_spec, prefer_spec: relaySaveCalls.at(-1).peer_spec },
+        { address: "unavailable.test:8080", role: "unavailable", saved: true, saved_spec: unavailableRelaySpec },
+      ] } });
+    }
+    if (path === "/api/v1/peers/forget") {
+      relayForgetCalls.push(JSON.parse(init.body || "{}"));
+      if (relayForgetStale) return Response.json({ error: "relay_key_mismatch" }, { status: 409 });
+      return Response.json({ relay_connections: { reconnect_saved_after_unlock: true, entries: [
+        { address: "relay.thedead.dog:8080", role: "primary", saved: true },
+        { address: "127.0.0.1:45457", role: "standby", saved: true,
+          saved_spec: relaySaveCalls.at(-1).peer_spec, prefer_spec: relaySaveCalls.at(-1).peer_spec },
+      ] } });
+    }
+    if (path === "/api/v1/peers/reconnect") {
+      relayReconnectCalls.push(JSON.parse(init.body || "{}"));
+      if (relayReconnectFails) return Response.json({ error: "internal_error" }, { status: 500 });
+      return Response.json({ unlocked: true, relay_addr: "relay.thedead.dog:8080",
+        relay_connections: { reconnect_saved_after_unlock: true, discovery_enabled: false, entries: [
+          { address: "relay.thedead.dog:8080", role: "primary", saved: true },
+          { address: "127.0.0.1:45457", role: "standby", saved: true,
+            saved_spec: relaySaveCalls[0].peer_spec, prefer_spec: relaySaveCalls[0].peer_spec },
+          { address: "unavailable.test:8080", role: "standby", saved: true,
+            saved_spec: unavailableRelaySpec, prefer_spec: unavailableRelaySpec },
+        ] } });
+    }
+    if (path === "/api/v1/peers/prefer") {
+      relayPreferCalls.push(JSON.parse(init.body || "{}"));
+      if (relayPreferStale) return Response.json({ error: "conflict" }, { status: 409 });
+      return Response.json({ unlocked: true, home_domain: "relay.thedead.dog", relay_addr: "127.0.0.1:45457",
+        relay_connections: { reconnect_saved_after_unlock: true, discovery_enabled: false, entries: [
+          { address: "127.0.0.1:45457", role: "primary", saved: true, saved_spec: relaySaveCalls[0].peer_spec },
+          { address: "relay.thedead.dog:8080", role: "standby", saved: true,
+            saved_spec: restoreRelaySpec, prefer_spec: restoreRelaySpec },
+        ] } });
+    }
+    if (path === "/api/v1/dms/pending") {
+      const { before } = JSON.parse(init.body);
+      pendingDmRequests.push({ before, method: init.method });
+      const page = before === pendingDmCursor ? {
+        messages: [{
+          message_id: "pending-navigator-dm", contact_id: "WBG0:handle_navigator",
+          receipt_state: "queued_local", created_at_ms: 123, retry: null,
+        }],
+        next_before: null,
+      } : {
+        messages: [{
+          message_id: "seed-pending-dm", contact_id: "WBG0:peer_bob_99",
+          receipt_state: "accepted_by_carrier", created_at_ms: 1200,
+          retry: { attempts: 1, next_retry_ms: 1500 },
+        }],
+        next_before: confirmedPendingDms.has("pending-navigator-dm") ? null : pendingDmCursor,
+      };
+      page.messages = page.messages.filter(({ message_id }) => !confirmedPendingDms.has(message_id));
+      if (holdPendingDms) {
+        holdPendingDms = false;
+        return new Promise((resolve) => { releasePendingDms = () => resolve(Response.json(page)); });
+      }
+      return Response.json(page);
+    }
+    if (path === "/api/v1/dms/search") {
+      const request = JSON.parse(init.body || "{}");
+      savedDmSearches.push(request);
+      const hasMatch = request.query === "old coral phrase";
+      const isOlder = request.before === "234:recent-dm-search-result";
+      return Response.json({ matches: hasMatch ? [{
+        message_id: isOlder ? "older-dm-search-result" : "recent-dm-search-result",
+        contact_id: "WBG0:handle_navigator",
+        sender_id: "WBG0:handle_navigator",
+        sender_alias: "navigator",
+        excerpt: isOlder ? "The old coral phrase from saved history." : "The newest saved match.",
+        created_at_ms: isOlder ? 123 : 234,
+      }] : [], next: hasMatch && !isOlder ? "234:recent-dm-search-result" : null });
+    }
+    if (path === "/api/v1/dms/WBG0%3Ahandle_navigator/attachments" || path === "/api/v1/dms/attachments") {
+      const request = JSON.parse(init.body || "{}");
+      const allDms = path === "/api/v1/dms/attachments";
+      savedAttachmentSearches.push({ ...request, allDms });
+      const older = request.after !== null;
+      const page = {
+        entries: [{
+          ...searchableFile,
+          filename: older ? searchableFile.filename : "ferry-photo.png",
+          mime: older ? searchableFile.mime : "image/png",
+          message_id: older ? "saved-attachment-message" : "newer-attachment-message",
+          attachment_index: older ? 1 : 0,
+          ...(allDms ? { contact_id: "WBG0:handle_navigator" } : {}),
+        }],
+        next: older ? null : { row_id: 45, index: 0 },
+      };
+      if (allDms && !older) {
+        page.entries.push({ ...searchableFile, filename: "ferry-map.pdf", contact_id: "WBG0:peer_bob_99",
+          message_id: "other-dm-attachment", attachment_index: 0 });
+      }
+      if (request.filename === "held search") {
+        return new Promise((resolve) => {
+          finishAttachmentSearch = () => resolve(Response.json(page));
+        });
+      }
+      return Response.json(page);
+    }
+    if (exerciseNavigatorHistory && path === "/api/v1/dms/WBG0%3Ahandle_navigator/messages") {
+      const request = JSON.parse(init.body || "{}");
+      navigatorHistoryRequests.push(request);
+      if (request.message_id === "pending-navigator-dm") {
+        return Response.json({ messages: [{
+          message_id: "pending-navigator-dm", sender_id: "WBG0:local_acct_01",
+          body: "An outgoing message awaiting delivery.",
+          created_at_ms: 123, receipt_state: "queued_local", retry_pending: false,
+        }], next_before: null });
+      }
+      if (request.message_id === uploadedVideoEntry.message_id) {
+        return Response.json({ messages: [{
+          message_id: request.message_id, sender_id: uploadedVideoEntry.contact_id,
+          sender_alias: "navigator", body: "", created_at_ms: 122, receipt_state: "read_by_recipient",
+          attachments: [{
+            filename: uploadedVideoEntry.filename, total_bytes: uploadedVideoEntry.total_bytes,
+            blob_cid: uploadedVideoEntry.blob_cid, mime: "video/mp4", chunk_count: 1,
+          }],
+        }], next_before: null });
+      }
+      const olderMessage = {
+        message_id: "older-dm-search-result", sender_id: "WBG0:handle_navigator",
+        sender_alias: "navigator", body: "The old coral phrase from saved history.",
+        created_at_ms: 123, receipt_state: "read_by_recipient",
+      };
+      const savedAttachment = {
+        message_id: "saved-attachment-message", sender_id: "WBG0:handle_navigator",
+        sender_alias: "navigator", body: "", created_at_ms: 122, receipt_state: "read_by_recipient",
+        attachments: [
+          { ...searchableFile, filename: "unrelated.pdf" },
+          { ...searchableFile, blob_cid: "WBG0:fixture-document", media_key: "WBG0:fixture-document-key" },
+        ],
+      };
+      if (request.message_id === savedAttachment.message_id) {
+        return Response.json({ messages: [savedAttachment], next_before: null });
+      }
+      if (request.message_id === olderMessage.message_id || request.before === "234:nav-latest") {
+        return Response.json({ messages: [savedAttachment, olderMessage], next_before: null });
+      }
+      const latest = [{
+        message_id: "nav-latest", sender_id: "WBG0:handle_navigator",
+        sender_alias: "navigator", body: "Recent navigator message",
+        created_at_ms: 234, receipt_state: "read_by_recipient", reply_to_id: olderMessage.message_id,
+      }];
+      if (navigatorReply) latest.push(navigatorReply);
+      return Response.json({ messages: latest, next_before: "234:nav-latest" });
+    }
+    if (exerciseNavigatorHistory && path === "/api/v1/dms/WBG0%3Ahandle_navigator/send-once") {
+      const { body } = JSON.parse(init.body);
+      navigatorReply = {
+        message_id: "nav-reply", body, created_at_ms: 235, receipt_state: "queued_local",
+      };
+      return Response.json({ message: navigatorReply });
+    }
+    if (path === "/api/v1/invites/accept") {
+      const body = JSON.parse(init.body || "{}");
+      acceptInviteCalls.push(body);
+      if (body.invite_code === "WBG0:expired_fixture") {
+        return new Response('{"error":"invite_expired"}', { status: 410 });
+      }
+      if (body.invite_code === "WBG0:revoked_fixture") {
+        return new Response('{"error":"invite_revoked"}', { status: 410 });
+      }
+      if (body.invite_code === "WBG0:delayed_fixture") {
+        return new Promise((resolve) => {
+          finishDelayedInvite = () => resolve(new Response(JSON.stringify({
+            contact_id: "WBG0:stale_invite_fixture", alias: "Stale contact", safety_code: "1".repeat(60),
+          })));
+        });
+      }
+    }
+    if (path === "/api/v1/calls/join") {
+      testCallRoom = JSON.parse(init.body || "{}").room_id;
+    }
+    if (holdCallRoster && path === "/api/v1/calls/active") {
+      holdCallRoster = false;
+      return new Promise((resolve) => {
+        const stale = { calls: [{ room_id: testCallRoom, participants: ["WBG0:local_acct_01"] }] };
+        releaseCallRoster = () => resolve(Response.json(stale));
+      });
+    }
+    if (path === "/api/v1/media/list-local") {
+      const body = JSON.parse(init.body || "{}");
+      if (body.commons_filter) {
+        savedCommonsCalls.push({ path, body });
+        if (body.commons_filter.current_contact_id) {
+          if (body.commons_filter.url === archivedGif.commons_source.page_url &&
+              body.commons_filter.current_contact_id === "WBG0:peer_bob_99") {
+            return Response.json(body.after ? { entries: [archivedGif], next: null } : {
+              entries: [{ ...archivedGif, message_id: "newer-commons-gif", blob_cid: "WBG0:wrong-gif",
+                commons_source: { ...archivedGif.commons_source, revision: "9".repeat(40) } }],
+              next: archivedGifCursor,
+            });
+          }
+          const entries = body.commons_filter.url === archivedCommonsUrl &&
+            body.commons_filter.current_contact_id === "WBG0:peer_bob_99" ? [archivedCommonsEntry] : [];
+          return Response.json({ entries, next: null });
+        }
+        if (body.commons_filter.url === sharedCommonsGif.commons_source.page_url) {
+          const entries = sharedCommonsGifOnDisk || body.commons_filter.include_relay_candidates ?
+            [{ ...sharedCommonsGif, stored_bytes: sharedCommonsGifOnDisk ? 40 : 0 }] : [];
+          return Response.json({ entries, next: null });
+        }
+        const entries = body.commons_filter.url === savedCommonsUrl ? [{
+          message_id: "older-commons-message", attachment_index: 0,
+          filename: "cached-clip.webm", conversation: "navigator", stored_bytes: 0,
+          commons_source: savedCommonsSource,
+        }, {
+          message_id: "saved-commons-message", attachment_index: 1,
+          filename: "cached-clip.webm", conversation: "navigator", stored_bytes: 40,
+          commons_source: savedCommonsSource,
+        }] : body.commons_filter.url === relayCommonsUrl ? [{
+          message_id: "relay-commons-message", attachment_index: 0,
+          filename: "relay-clip.webm", conversation: "navigator", stored_bytes: 0,
+          commons_source: relayCommonsSource,
+        }] : [];
+        return new Response(JSON.stringify({ entries, next: null }));
+      }
+      if (body.gif_filter) {
+        savedGifCalls.push({ path, body });
+        let entries = body.gif_filter.query === "lantern" ? [{
+          message_id: "saved-gif-message", attachment_index: 0,
+          blob_cid: "WBG0:source-gif", filename: "saved-lantern.gif", conversation: "navigator",
+          stored_bytes: 40,
+        }, {
+          message_id: "older-gif-from-this-dm", attachment_index: 2, total_bytes: 19,
+          blob_cid: "WBG0:older-gif", filename: "older-lantern.gif", from_current_dm: true,
+        }] : [];
+        if (body.gif_filter.query === "festival" && (festivalGifOnDisk || body.gif_filter.include_relay_candidates)) {
+          if (body.after) {
+            return Response.json({ entries: [{
+              message_id: "older-festival", attachment_index: 0, stored_bytes: 40,
+              blob_cid: "WBG0:older-festival", filename: "older-festival.gif", conversation: "navigator",
+            }], next: null });
+          }
+          return Response.json({ entries: [{
+            message_id: "relay-gif-message", attachment_index: 0, stored_bytes: festivalGifOnDisk ? 40 : 0,
+            blob_cid: "WBG0:relay-gif", filename: "festival.gif", conversation: "navigator",
+          }], next: body.gif_filter.include_relay_candidates ? { row_id: 132, index: 0 } : null });
+        }
+        return new Response(JSON.stringify({ entries, next: null }));
+      }
+      if (body.image_filter) {
+        const filter = body.image_filter;
+        savedImageCalls.push(filter);
+        if (filter.query === "harbor") {
+          return Response.json({
+            entries: relayImageOnDisk || filter.include_relay_candidates
+              ? [{ ...relayImageEntry, stored_bytes: relayImageOnDisk ? 40 : 0 }] : [],
+            next: null,
+          });
+        }
+        return Response.json({
+          entries: filter.query === "local survey" ? [{
+            ...uploadedImageEntry,
+            from_current_dm: filter.current_contact_id === uploadedImageEntry.contact_id,
+          }] : [], next: null,
+        });
+      }
+      if (body.video_filter) {
+        savedVideoCalls.push(body);
+        if (body.video_filter.query === "uploaded clip") {
+          return Response.json({
+            entries: [{ ...uploadedVideoEntry,
+              from_current_dm: body.video_filter.current_contact_id === uploadedVideoEntry.contact_id,
+            }], next: null,
+          });
+        }
+        if (body.video_filter.query === "relay shelf") {
+          const availableOffline = pickerVideoStorage.saved_chunks === pickerVideoStorage.total_chunks;
+          return Response.json({
+            entries: body.video_filter.include_relay_candidates || availableOffline ? [{
+              ...archivedCommonsEntry, from_current_dm: false, stored_bytes: availableOffline ? 40 : 0,
+              message_id: "relay-commons-message", attachment_index: 0, conversation: "navigator",
+              filename: "relay-clip.webm", commons_source: relayCommonsSource,
+            }] : [],
+            next: null,
+          });
+        }
+        if (body.video_filter.query !== "shelf") {
+          return Response.json({ entries: [], next: null });
+        }
+        return Response.json({ entries: body.after ? [{
+          ...archivedCommonsEntry, from_current_dm: false, stored_bytes: 40,
+          message_id: "saved-commons-message", attachment_index: 1, conversation: "navigator",
+          filename: savedCommonsAttachment.filename, commons_source: savedCommonsSource,
+        }] : [{
+          ...archivedCommonsEntry, stored_bytes: 40,
+        }], next: body.after ? null : { row_id: 120, index: 1 } });
+      }
+      storageInventoryCalls.push(body);
+      if (body.filename === "older only" && !body.after) {
+        return Response.json({ entries: [], next: { row_id: 99, index: 0 } });
+      }
+      if (body.filename) {
+        const older = Boolean(body.after);
+        return Response.json({
+          entries: [{
+            message_id: older ? "old-attachment" : "first-attachment", attachment_index: 0,
+            blob_cid: "WBG0:searched-copy", filename: older ? "older-clip.webm" : "first-clip.webm",
+            conversation: "navigator", stored_bytes: 96,
+          }],
+          next: older ? null : { row_id: 99, index: 0 },
+        });
+      }
+      return Response.json({ entries: [{
+        message_id: "damaged-copy-message", attachment_index: 0, blob_cid: "WBG0:damaged-fixture",
+        filename: "damaged.webm", conversation: "navigator", stored_bytes: 64, damaged: true,
+      }], next: null });
+    }
+    if (path === "/api/v1/media/cleanup" || path === "/api/v1/media/cleanup-preview") {
+      storageCleanupCalls.push(path);
+      return new Response('{"copies":0,"ciphertext_bytes":0}');
+    }
+    if (path === "/api/v1/messages/saved-commons-message/attachments/1/stage-saved-commons") {
+      savedCommonsCalls.push({ path, body: JSON.parse(init.body || "{}") });
+      return new Response(JSON.stringify({ attachment: savedCommonsAttachment, relays_attempted: 0 }));
+    }
+    if (path === "/api/v1/messages/shared-commons-gif/attachments/0/stage-saved-commons") {
+      sharedCommonsTransfers.push(JSON.parse(init.body || "{}"));
+      return sharedCommonsGifOnDisk ? Response.json({
+        attachment: { ...savedGifAttachment, filename: sharedCommonsGif.filename,
+          commons_source: sharedCommonsGif.commons_source },
+        draft_release_token: "fixture-shared-commons-release",
+      }) : Response.json({ error: "not_found" }, { status: 404 });
+    }
+    if (path === "/api/v1/messages/relay-commons-message/attachments/0/stage-saved-commons") {
+      savedCommonsCalls.push({ path, body: JSON.parse(init.body || "{}") });
+      return Response.json({ attachment: {
+        ...savedCommonsAttachment, filename: "relay-clip.webm", commons_source: relayCommonsSource,
+      } });
+    }
+    if (path.startsWith("/api/v1/messages/relay-commons-message/attachments/0/")) {
+      const action = path.split("/").at(-1);
+      if (action === "video-copy-status") {
+        return Response.json(pickerVideoStorage);
+      }
+      pickerVideoSaveCalls.push({ action, body: JSON.parse(init.body || "{}"),
+        priorSource: byId.get("saved-video-player").children[0]?.src });
+      if (action === "keep-offline") {
+        return Response.json({ error: "media_storage_full" }, { status: 507 });
+      }
+      if (action === "video-save-while-playing" || action === "start-video-save-if-idle") {
+        pickerVideoStorage = { ...pickerVideoStorage, saving_while_playing:
+          action === "start-video-save-if-idle" || pickerVideoSaveCalls.at(-1).body.enabled };
+        return Response.json(pickerVideoStorage);
+      }
+      if (action === "retry-video-save") {
+        pickerVideoStorage = { saved_chunks: 3, available_chunks: 3, total_chunks: 3 };
+        return Response.json(pickerVideoStorage);
+      }
+    }
+    if (path.startsWith("/api/v1/messages/saved-gif-message/attachments/0/")) {
+      savedGifCalls.push({ path, body: JSON.parse(init.body || "{}") });
+      return new Response(JSON.stringify(path.endsWith("/preview-saved-gif")
+        ? { filename: savedGifAttachment.filename, mime: "image/gif", data_b64: "R0lG", available_offline: true }
+        : { attachment: savedGifAttachment, relays_attempted: 0, draft_release_token: "fixture-draft-release" }));
+    }
+    if (path === "/api/v1/messages/uploaded-video-message/attachments/0/stage-saved-video") {
+      savedVideoStages.push(JSON.parse(init.body || "{}"));
+      return Response.json({
+        attachment: {
+          filename: uploadedVideoEntry.filename, total_bytes: uploadedVideoEntry.total_bytes,
+          mime: "video/mp4", blob_cid: "WBG0:fresh-uploaded-video-copy",
+        },
+        draft_release_token: "fixture-video-release",
+      });
+    }
+    if (path === "/api/v1/messages/uploaded-image-message/attachments/0/stage-saved-image") {
+      savedImageStages.push(JSON.parse(init.body || "{}"));
+      return Response.json({
+        attachment: {
+          filename: uploadedImageEntry.filename, mime: uploadedImageEntry.mime,
+          total_bytes: uploadedImageEntry.total_bytes, blob_cid: "WBG0:fresh-uploaded-image-copy",
+        },
+        draft_release_token: "fixture-image-release",
+      });
+    }
+    if (path === "/api/v1/messages/uploaded-image-message/attachments/0/preview-image" ||
+        path === "/api/v1/messages/relay-image-message/attachments/0/preview-image") {
+      const image = path.includes("relay-image-message") ? relayImageEntry : uploadedImageEntry;
+      savedImageTransfers.push({ path, body: JSON.parse(init.body || "{}") });
+      return Response.json({
+        data_b64: "AQID", mime: image.mime,
+        available_offline: image === uploadedImageEntry || relayImageOnDisk,
+      });
+    }
+    if (path === "/api/v1/messages/relay-image-message/attachments/0/keep-offline") {
+      savedImageTransfers.push({ path, body: JSON.parse(init.body || "{}") });
+      relayImageOnDisk = true;
+      return Response.json({ available_offline: true });
+    }
+    if (path === "/api/v1/messages/relay-gif-message/attachments/0/stage-saved-gif") {
+      savedGifCalls.push({ path, body: JSON.parse(init.body || "{}") });
+      return Response.json({ attachment: {
+        ...savedGifAttachment, filename: "festival.gif", blob_cid: "WBG0:fresh-festival",
+      }, draft_release_token: "fixture-relay-gif-release" });
+    }
+    if (path === "/api/v1/messages/relay-gif-message/attachments/0/keep-offline") {
+      savedGifCalls.push({ path, body: JSON.parse(init.body || "{}") });
+      if (festivalGifQuotaFull) {
+        return Response.json({ error: "media_storage_full" }, { status: 507 });
+      }
+      festivalGifOnDisk = true;
+      return Response.json({ available_offline: true });
+    }
+    if (path === "/api/v1/messages/relay-gif-message/attachments/0/preview-saved-gif") {
+      savedGifCalls.push({ path });
+      return festivalGifOnDisk ? Response.json({ data_b64: "R0lG", mime: "image/gif", available_offline: true }) :
+        Response.json({ error: "not_found" }, { status: 404 });
+    }
+    if (path === "/api/v1/messages/relay-gif-message/attachments/0/preview-relay-gif") {
+      savedGifCalls.push({ path, body: JSON.parse(init.body || "{}") });
+      const response = () => Response.json({ data_b64: "R0lG", mime: "image/gif", available_offline: false });
+      if (holdFestivalGifPreview) {
+        return new Promise((resolve) => { finishFestivalGifPreview = () => resolve(response()); });
+      }
+      return response();
+    }
+    if (path === "/api/v1/media/release-draft") {
+      draftReleaseCalls.push(JSON.parse(init.body || "{}"));
+      return new Response('{"released":true}');
+    }
+    if (path.startsWith("/api/v1/media/commons/")) {
+      commonsRequests.push({ path, body: JSON.parse(init.body || "{}") });
+      const { query, offset, provider } = commonsRequests.at(-1).body;
+      if (path === "/api/v1/media/commons/search" && provider === "openverse") {
+        return offset === 0 ? Response.json({ choices: [], next_offset: 12 }) :
+          Response.json({ choices: [{ title: archivedGif.filename, source: archivedGif.commons_source }] });
+      }
+      if (path === "/api/v1/media/commons/video/search") {
+        const choices = [
+          { title: "Cached clip", size: 24, duration: 12, source: savedCommonsSource },
+          { title: "New clip", size: 3, duration: 1,
+            source: { ...savedCommonsSource, page_id: 41, revision: "7".repeat(40),
+              page_url: "https://commons.wikimedia.org/wiki/File:Fixture.webm" } },
+        ];
+        if (query === "paged video") {
+          if (offset === 0) {
+            return Response.json({ choices: [choices[0]], next_offset: 24 });
+          }
+          const attempts = commonsRequests.filter(({ body }) => body.query === query && body.offset === 24);
+          if (attempts.length === 1) {
+            return Response.json({ error: "provider_unavailable" }, { status: 503 });
+          }
+        }
+        return Response.json({ choices });
+      }
+      if (path === "/api/v1/media/commons/images/search") {
+        if (provider === "openverse" && offset === 0) {
+          return Response.json({ choices: [], next_offset: 12 });
+        }
+        return Response.json({ choices: [
+          { title: "Survey photo", width: 320, height: 240, size: 42,
+            source: { ...savedCommonsSource, page_id: 41, revision: "7".repeat(40),
+              page_url: "https://commons.wikimedia.org/wiki/File:Fixture.jpg" } },
+        ] });
+      }
+      if (path === "/api/v1/media/commons/search" && query === "paged GIF") {
+        return offset === 0
+          ? Response.json({ choices: [], next_offset: 12 })
+          : Response.json({ choices: [{ title: archivedGif.filename, source: archivedGif.commons_source }] });
+      }
+      if (path.endsWith("/search") && commonsRequests.at(-1).body.query === "Archived GIF") {
+        return Response.json({ choices: [{ title: archivedGif.filename, source: archivedGif.commons_source }] });
+      }
+      if (path.endsWith("/search") && commonsRequests.at(-1).body.query === "Shared GIF") {
+        return Response.json({ choices: [{ title: sharedCommonsGif.filename, source: sharedCommonsGif.commons_source }] });
+      }
+    }
+    if (path === "/api/v1/archives/discord" && init.method === "POST") {
+      if (archiveStorageFull) {
+        return Response.json({ error: "archive_storage_full" }, { status: 507 });
+      }
+      savedDiscordCalls.push(JSON.parse(init.body || "{}"));
+    }
+    if (path === "/api/v1/archives/discord/search" && init.method === "POST") {
+      const request = JSON.parse(init.body || "{}");
+      archiveSearchCalls.push(request);
+      if (request.query === "historical fixture") {
+        return Response.json({ hits: [{
+          guild_id: "100", channel_id: "120", message_id: "121", channel_label: "From another vault",
+          author: "Harbor", timestamp: "2026-11-26", excerpt: "Earlier forecast",
+          previous_version: true, observation_id: "a".repeat(64),
+        }, {
+          guild_id: "100", channel_id: "120", message_id: "118", channel_label: "From another vault",
+          author: "Harbor", timestamp: "2026-11-25", excerpt: "Different archived note",
+          previous_version: false, observation_id: "b".repeat(64),
+        }], total: 2, channels_searched: 1 });
+      }
+      if (request.query === "pagination fixture") {
+        const cursor = { message_id: "102", guild_id: "100", channel_id: "101" };
+        const hit = { ...cursor, channel_label: "Weather", author: "Harbor", timestamp: "2026-11-26" };
+        return Response.json({
+          hits: [request.before ? { ...hit, message_id: "99", excerpt: "Older result" } :
+            { ...hit, excerpt: "Newest result" }],
+          total: 2, channels_searched: 1, next_cursor: request.before ? null : cursor,
+        });
+      }
+    }
+    if (path.startsWith("/api/v1/archives/discord/") && init.method === "GET") {
+      archiveOpenCalls.push(path);
+    }
+    if (path === "/api/v1/archives/discord/open-message" && init.method === "POST") {
+      focusedArchiveRequests.push(JSON.parse(init.body || "{}"));
+    }
+    if (path.endsWith("/watch-sync")) {
+      const request = JSON.parse(init.body || "{}");
+      watchSyncCalls.push(request);
+      if (request.signal.action === "playback" && holdNextWatchPlayback) {
+        holdNextWatchPlayback = false;
+        return new Promise((resolve) => {
+          releaseWatchPlayback = () => resolve(new Response('{"sent":true}'));
+        });
+      }
+      if (request.signal.action === "request" && dropWatchRequests > 0) {
+        dropWatchRequests -= 1;
+        return new Response('{"sent":true}');
+      }
+    }
+    if (path.endsWith("/remove-local")) {
+      removeLocalCalls.push(path);
+    }
+    if (/\/(restore-relay-copy(-to)?|handoff-relay-copy|repair-relay-copy)$/.test(path)) {
+      relayRestoreCalls.push({ path, body: JSON.parse(init.body || "{}") });
+      if (nextRelayReport) {
+        const report = nextRelayReport;
+        nextRelayReport = null;
+        return Response.json(report);
+      }
+    }
+    if (path.endsWith("/schedule-relay-repair") || path.endsWith("/cancel-relay-repair")) {
+      relayScheduleCalls.push({ path, body: JSON.parse(init.body || "{}") });
+    }
+    if (path === "/api/v1/media/relay-repairs" && holdRelaySchedules) {
+      holdRelaySchedules = false;
+      return new Promise((resolve) => {
+        releaseRelaySchedules = (jobs) => resolve(Response.json({ jobs }));
+      });
+    }
+    if (path.endsWith("/video-copy-status")) {
+      videoCopyStatusCalls.push(path);
+      return new Response(JSON.stringify(videoCopyStatus));
+    }
+    const automaticSave = path.endsWith("/start-video-save-if-idle");
+    if (automaticSave || path.endsWith("/video-save-while-playing")) {
+      const body = JSON.parse(init.body || "{}");
+      videoRetentionCalls.push({ path, body, priorSource: byId.get("watch-video").src });
+      if (automaticSave && videoSaveBusy) {
+        return Response.json({ error: "conflict" }, { status: 409 });
+      }
+      if (automaticSave || body.enabled) {
+        videoCopyStatus.saving_while_playing = true;
+      } else {
+        delete videoCopyStatus.saving_while_playing;
+        delete videoCopyStatus.save_failure;
+      }
+      return Response.json(videoCopyStatus);
+    }
+    if (path.endsWith("/retry-video-save")) {
+      videoSaveRetries.push({ path, method: init.method });
+      if (retryVideoSaveFits) {
+        videoCopyStatus = { saved_chunks: 2, available_chunks: 2, total_chunks: 2 };
+      }
+      return Response.json(videoCopyStatus);
+    }
+    if (path.endsWith("/check-video-relays") || path.endsWith("/check-relays")) {
+      const calls = path.endsWith("/check-video-relays") ? videoRelayChecks : attachmentRelayChecks;
+      calls.push({ path, method: init.method, body: JSON.parse(init.body || "{}") });
+      return Response.json({ complete: 0, partial: 0, expired: 1, missing: 0, unchecked: 1, relays: [
+        { relay_spec: restoreRelaySpec, status: "unchecked" },
+        { relay_spec: handoffDestinationSpec, status: "expired" },
+      ] });
+    }
+    if (path === "/api/v1/messages/saved-attachment-message/attachments/1/share-to-dm-once") {
+      const request = JSON.parse(init.body || "{}");
+      documentShareAttempts.push(request);
+      if (documentShareAttempts.length === 1) {
+        throw new Error("Attachment share response dropped after commit");
+      }
+      return Response.json({
+        message: {
+          message_id: "shared-document-message", scope_kind: "dm", scope_id: request.contact_id,
+          sender_id: "WBG0:local_acct_01", receipt_state: "accepted_by_carrier", created_at_ms: 123,
+          attachments: [searchableFile],
+        },
+        replayed: true,
+      });
+    }
+    if (path.endsWith("/share-to-dm-once")) {
+      attachmentShareCalls.push({ path, body: JSON.parse(init.body || "{}") });
+      return new Response('{"error":"media_storage_full"}', {
+        status: 507, headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (path.endsWith("/retry")) {
+      dmRetryCalls.push({ path, method: init.method, body: JSON.parse(init.body || "{}") });
+      return new Response('{"retry_scheduled":true}');
+    }
+    if (path === "/api/v1/contacts/verify") {
+      contactVerifyCalls.push(JSON.parse(init.body || "{}"));
+    }
+    if (path === "/api/v1/embeds/unfurl") {
+      unfurlCalls.push(JSON.parse(init.body || "{}"));
+    }
+    if (path.endsWith("/read")) {
+      readCalls.push(JSON.parse(init.body || "{}"));
+    }
+    if (path === "/api/v1/typing") {
+      typingCalls.push(JSON.parse(init.body || "{}"));
+    }
+    if (path === "/api/v1/media/upload") {
+      const upload = JSON.parse(init.body || "{}");
+      mediaUploads.push(upload);
+      if (upload.filename === lateImageDraft.attachment.filename) {
+        return new Promise((resolve) => {
+          finishManualUpload = () => resolve(Response.json(lateImageDraft));
+        });
+      }
+    }
+    if (path === "/api/v1/media/download" || path === "/api/v1/media/local-preview") {
+      const mediaRequest = JSON.parse(init.body || "{}");
+      mediaDownloads.push({ ...mediaRequest, local_only: path.endsWith("/local-preview") || mediaRequest.local_only });
+      if (path.endsWith("/download") && !mediaRequest.cache_on_disk &&
+          mediaRequest.attachment.filename === "session.webm" && videoCopyStatus.saving_while_playing) {
+        videoCopyStatus = { ...videoCopyStatus, available_chunks: 2, save_failure: "quota" };
+        return Response.json({
+          filename: "session.webm", mime: "video/webm", data_b64: "AQID",
+          available_offline: false, cache_saved: false, cache_failure: "quota",
+        });
+      }
+      if (offlineCacheFailure && path.endsWith("/download") && mediaRequest.cache_on_disk &&
+          ["unavailable.gif", "quota.webm"].includes(mediaRequest.attachment.filename)) {
+        const cacheFailure = offlineCacheFailure;
+        offlineCacheFailure = null;
+        return new Response(JSON.stringify({
+          filename: mediaRequest.attachment.filename, mime: mediaRequest.attachment.mime, data_b64: "AQID",
+          available_offline: false, cache_saved: false, cache_failure: cacheFailure,
+        }));
+      }
+    }
+    if (path.startsWith("/api/v1/dms/") && /\/send(?:-once)?$/.test(path)) {
+      const body = JSON.parse(init.body || "{}");
+      sentAttachments.push(...body.attachments);
+      sentGifReferences.push(...(body.reused_gifs || []));
+      sentVideoReferences.push(...(body.reused_videos || []));
+      sentCommonsReferences.push(...(body.reused_commons || []));
+      if (body.body === delayedDraftText) {
+        scopedDraftSends.push({ path, body });
+        if (scopedDraftSends.length === 1) {
+          await new Promise((resolve) => { finishDraftSend = resolve; });
+        }
+      }
+      if (body.body === uncertainDmText) {
+        uncertainDmOperations.push(body.operation_id);
+        if (committedDmResponse) {
+          return Response.json(committedDmResponse);
+        }
+        const headers = Object.assign({}, init.headers || {}, { Cookie: cookieHeader });
+        const saved = await globalThis.fetch(baseUrl + path, { ...init, headers });
+        if (!saved.ok) {
+          throw new Error("The test message did not reach the fixture daemon");
+        }
+        committedDmResponse = await saved.json();
+        throw new Error("The browser lost its send response");
+      }
+    }
+    if (path === "/api/v1/calls/frame") {
+      const parsedFrame = JSON.parse(init.body || "{}");
+      if (parsedFrame.kind === "audio") {
+        audioFramesSent.push(parsedFrame);
+      }
+      if (parsedFrame.kind === "camera") {
+        cameraFramesSent.push(parsedFrame);
+      }
+      if (parsedFrame.kind === "screen" && parsedFrame.data_b64 === "") {
+        return new Promise((resolve) => {
+          releaseScreenStop = () => resolve(Response.json({
+            accepted: true, screen_stop: { recipient_count: 1, submitted_routes: 0 },
+          }));
+        });
+      }
+    }
+    if (path === "/api/v1/events") {
+      fixtureEventStream = new AbortController();
+      init = { ...init, signal: AbortSignal.any([init.signal, fixtureEventStream.signal]) };
+    }
+    if (path === "/api/v1/spaces" && init.method === "GET" && holdNextSpacesSnapshot) {
+      holdNextSpacesSnapshot = false;
+      return new Promise((resolve) => {
+        releaseSpacesSnapshot = () => resolve(Response.json({ spaces: [] }));
+      });
+    }
+    if (path === "/api/v1/status" && holdNextVaultStatus) {
+      holdNextVaultStatus = false;
+      return new Promise((resolve) => {
+        releaseVaultStatus = () => resolve(Response.json({
+          unlocked: true, vault_lock_generation: 0, account: { alias: "Previous session" },
+        }));
+      });
+    }
+    const headers = Object.assign({}, init.headers || {}, { Cookie: cookieHeader });
+    const response = await globalThis.fetch(baseUrl + path, Object.assign({}, init, { headers }));
+    if (path === "/api/v1/account/unlock" && holdNextVaultUnlock && response.ok) {
+      holdNextVaultUnlock = false;
+      return new Promise((resolve) => { releaseVaultUnlock = () => resolve(response); });
+    }
+    if (path === "/api/v1/status" && response.ok) {
+      const status = await response.json();
+      if (recheckedVaultStatus) {
+        status.vault_status = recheckedVaultStatus;
+      }
+      if (mediaStorageOverride) {
+        status.media_storage = mediaStorageOverride;
+      }
+      return Response.json({ ...status, paired_browser: true, browser_session_id: "1234abcd5678ef90" });
+    }
+    return response;
+  },
+};
+
+function collectText(node) {
+  let out = String(node.textContent || "");
+  for (const ch of (node.children || [])) {
+    out += " " + collectText(ch);
+  }
+  return out;
+}
+
+function findNodes(root, pred, acc = []) {
+  if (!root || typeof root !== "object") return acc;
+  if (pred(root)) acc.push(root);
+  for (const ch of (root.children || [])) {
+    findNodes(ch, pred, acc);
+  }
+  return acc;
+}
+
+async function waitForUi(check, error, timeoutMs = 600) {
+  const deadline = performance.now() + timeoutMs;
+  while (!check()) {
+    if (performance.now() >= deadline) {
+      throw new Error(error);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+}
+
+async function discardPendingCommonsDraft(path, button, leaveContext) {
+  const beforeRelease = draftReleaseCalls.length;
+  delayedCommonsPath = path;
+  const pending = button.click();
+  await waitForUi(() => finishCommonsDraft, "The Commons draft response must stay pending");
+  await leaveContext();
+  finishCommonsDraft();
+  finishCommonsDraft = null;
+  await pending;
+  const released = draftReleaseCalls.at(-1);
+  if (draftReleaseCalls.length !== beforeRelease + 1 ||
+      released.blob_cid !== abandonedCommonsDraft.attachment.blob_cid ||
+      released.draft_release_token !== abandonedCommonsDraft.draft_release_token ||
+      !byId.get("compose-attachments-list").classList.contains("hidden")) {
+    throw new Error("An abandoned Commons result must release its draft copy without staging it");
+  }
+}
+
+// Execute UI client script
+const runFn = new Function(appCode);
+runFn();
+
+for (const fn of (docListeners.get("DOMContentLoaded") || [])) {
+  fn();
+}
+
+// 1. Verify live handle preview & create pseudonymous account with home_domain
+const vaultDiscovery = byId.get("gate-vault-discovery");
+const vaultHelp = byId.get("gate-vault-help");
+const checkingVault = "Checking for a vault…";
+if (vaultDiscovery.textContent !== checkingVault || !byId.get("gate-unlock-button").disabled ||
+    !byId.get("gate-create-button").disabled) {
+  throw new Error("Unlock and account creation must stay disabled during vault discovery");
+}
+releaseInitialStatus();
+await waitForUi(() => vaultDiscovery.textContent !== checkingVault, "Vault discovery did not finish", 2000);
+if (!vaultDiscovery.classList.contains("problem") || !vaultDiscovery.textContent.includes("No vault found") ||
+    !byId.get("gate-unlock-button").disabled || byId.get("gate-create-button").disabled ||
+    vaultHelp.classList.contains("hidden")) {
+  throw new Error("Missing vault must show red, disable unlock and show vault help");
+}
+const unlockOption = gateTabs.find((b) => b.dataset.gateTab === "unlock");
+const createOption = gateTabs.find((b) => b.dataset.gateTab === "create");
+if (!document.body.classList.contains("vault-locked") ||
+    unlockOption.getAttribute("aria-pressed") !== "false" ||
+    createOption.getAttribute("aria-pressed") !== "true") {
+  throw new Error("A fresh vault must show locked onboarding with Create selected");
+}
+const recheckVault = byId.get("gate-recheck-vault");
+recheckedVaultStatus = "invalid";
+await recheckVault.click();
+if (!vaultDiscovery.classList.contains("problem") || !vaultDiscovery.textContent.includes("Invalid or incomplete") ||
+    !byId.get("gate-unlock-button").disabled || !byId.get("gate-create-button").disabled ||
+    recheckVault.classList.contains("hidden")) {
+  throw new Error("Rechecking an incomplete vault must keep unlock and account creation disabled");
+}
+await createOption.click();
+recheckedVaultStatus = "found";
+await recheckVault.click();
+if (!document.body.classList.contains("vault-locked") || !vaultDiscovery.classList.contains("found") ||
+    byId.get("gate-unlock-button").disabled || !byId.get("gate-create-button").disabled ||
+    unlockOption.getAttribute("aria-pressed") !== "true" || !recheckVault.classList.contains("hidden")) {
+  throw new Error("Rechecking restored files must offer unlock without opening the account");
+}
+recheckedVaultStatus = "";
+if (vaultRecheckRequests.length < 2 || vaultRecheckRequests.some(({ path, method, body }) =>
+    path !== "/api/v1/status" || method !== "GET" || body !== undefined)) {
+  throw new Error("Rechecking vault files must only request status without a body");
+}
+await byId.get("capability-override-form").dispatch("submit");
+byId.get("gate-create-alias").value = "headless-operator";
+await byId.get("gate-create-alias").dispatch("input");
+if (byId.get("gate-handle-preview").textContent !== "Create a local account without a relay") {
+  throw new Error("Fresh onboarding must offer an unconfigured local account");
+}
+byId.get("gate-create-domain").value = "thedead.dog";
+await byId.get("gate-create-domain").dispatch("input");
+if (byId.get("gate-handle-preview").textContent !== "Handle address: headless-operator@thedead.dog") {
+  throw new Error("Unexpected handle preview: " + byId.get("gate-handle-preview").textContent);
+}
+byId.get("gate-create-passphrase").value = "strong-passphrase-99";
+await byId.get("gate-create-form").dispatch("submit");
+await new Promise((r) => setTimeout(r, 80));
+
+if (byId.get("vault-status-label").textContent !== "SQLCipher Unlocked" ||
+    document.body.classList.contains("vault-locked")) {
+  throw new Error("Expected unlocked status label, got: " + byId.get("vault-status-label").textContent);
+}
+await byId.get("vault-status-pill").click();
+const copyBuild = byId.get("vault-build-copy");
+if (byId.get("vault-build-info").classList.contains("hidden") ||
+    byId.get("vault-build-version").textContent !== "Version 0.1.0" ||
+    copyBuild.textContent !== "Build 0123456789ab") {
+  throw new Error("Account and Vault must identify the running build");
+}
+await copyBuild.click();
+if (clipboardWrites.at(-1) !== "0123456789abcdef0123456789abcdef01234567") {
+  throw new Error("The build button must copy the full source commit");
+}
+const usageText = byId.get("media-storage-usage").textContent;
+const configuredMediaLimit = byId.get("media-storage-configuration");
+if (!usageText.startsWith("1.00 MiB of 256.00 MiB used for encrypted blocks · 2.00 MiB reserved for relay uploads" +
+    " · 1.00 MiB reserved for attachment copies · 252.00 MiB available") ||
+    !usageText.includes("220.00 MiB relay capacity (32.00 MiB local reserve)") ||
+    !usageText.includes("new relay uploads paused") ||
+    !usageText.includes("30 relay upload slots free") ||
+    usageText.includes("no room for new relay copies") ||
+    !usageText.includes("new relay copies expire after 24 hours") ||
+    !usageText.includes("1 tracked live relay copy (256.0 KiB)") ||
+    !usageText.includes("1.0 KiB awaiting expired relay cleanup") || !usageText.includes("next relay expiry") ||
+    !usageText.includes("new attachments try up to 2 relays")) {
+  throw new Error("The vault must show quota, reservations, relay expiry, and the attachment relay limit");
+}
+if (configuredMediaLimit.classList.contains("hidden") ||
+    !configuredMediaLimit.textContent.includes("configured for 512.00 MiB") ||
+    !configuredMediaLimit.textContent.includes("wbg media limit apply on the host") ||
+    !configuredMediaLimit.textContent.includes("without a media quota override") ||
+    !configuredMediaLimit.textContent.includes("New attachments will stay on this device after restarting")) {
+  throw new Error("The vault must distinguish the running media and relay limits from saved settings");
+}
+const oneMiB = 1024 * 1024;
+for (const [storage, label, guidance] of [
+  [{ used_bytes: oneMiB + 65_536, over_quota_bytes: 65_536 }, "64.0 KiB over the limit", "Existing copies remain readable."],
+  [{ used_bytes: oneMiB }, "storage full", "Free space to upload or keep another copy offline."],
+  [{ used_bytes: oneMiB / 2, attachment_reserved_bytes: oneMiB / 2 },
+    "remaining space reserved by active transfers", "Check again when the current transfers finish"],
+]) {
+  await globalThis.document.dispatch("keydown", { key: "Escape" });
+  mediaStorageOverride = { ...storage, quota_bytes: oneMiB, available_bytes: 0 };
+  await byId.get("vault-status-pill").click();
+  if (!byId.get("media-storage-usage").textContent.includes(label) ||
+      configuredMediaLimit.classList.contains("hidden") || !configuredMediaLimit.textContent.includes(guidance)) {
+    throw new Error("Media status must distinguish excess stored bytes, a full quota, and transfer reservations");
+  }
+}
+for (const [slots, limit, label] of [
+  [1, oneMiB / 2, "1 relay upload slot free · up to 512.0 KiB per new relay copy"],
+  [0, 0, "all relay upload slots busy"],
+  [12, 0, "12 relay upload slots free · no room for new relay copies"],
+]) {
+  await globalThis.document.dispatch("keydown", { key: "Escape" });
+  mediaStorageOverride = {
+    used_bytes: oneMiB, quota_bytes: 4 * oneMiB, available_bytes: 3 * oneMiB,
+    relay_free_upload_slots: slots, relay_new_copy_limit_bytes: limit,
+  };
+  await byId.get("vault-status-pill").click();
+  if (!byId.get("media-storage-usage").textContent.includes(label)) {
+    throw new Error("Media status must show the current relay copy ceiling and free staging slots");
+  }
+}
+mediaStorageOverride = null;
+await globalThis.document.dispatch("keydown", { key: "Escape" });
+const mobileGrid = byId.get("workspace-grid");
+const inspectorWasCollapsed = mobileGrid.classList.contains("inspector-collapsed");
+phoneMediaQuery.matches = true;
+await byId.get("btn-toggle-inspector").click();
+await byId.get("vault-status-pill").click();
+async function androidBack() {
+  let handled = false;
+  await document.dispatch("wbg-android-back", { preventDefault() { handled = true; } });
+  return handled;
+}
+if (!(await androidBack()) || !byId.get("modal-backdrop").classList.contains("hidden") ||
+    mobileGrid.dataset.phonePane !== "inspector") {
+  throw new Error("Android Back should dismiss the open dialog before changing panels");
+}
+if (!(await androidBack()) || mobileGrid.dataset.phonePane !== "conversation" ||
+    !(await androidBack()) || mobileGrid.dataset.phonePane !== "list" || await androidBack() ||
+    document.body.classList.contains("vault-locked")) {
+  throw new Error("Android Back should step through the inspector and chat before leaving the app");
+}
+phoneMediaQuery.matches = false;
+if (inspectorWasCollapsed) {
+  await byId.get("btn-close-inspector").click();
+}
+if (byId.get("local-account-address").textContent !== "headless-operator@thedead.dog") {
+  throw new Error("Expected local handle address in footer, got: " + byId.get("local-account-address").textContent);
+}
+await byId.get("local-account-address").click();
+if (!clipboardWrites.includes("headless-operator@thedead.dog")) {
+  throw new Error("Clicking local handle address did not copy to clipboard");
+}
+
+// 1b. Switch server domain via #server-domain-form (POST /api/v1/server/select)
+await byId.get("mesh-status-pill").click();
+byId.get("server-domain-input").value = "relay.thedead.dog";
+await byId.get("server-domain-form").dispatch("submit");
+await new Promise((r) => setTimeout(r, 80));
+if (byId.get("mesh-modal-domain").textContent !== "relay.thedead.dog") {
+  throw new Error("Expected mesh-modal-domain relay.thedead.dog, got: " + byId.get("mesh-modal-domain").textContent);
+}
+if (!byId.get("mesh-status-label").textContent.startsWith("Blind Relay · ")) {
+  throw new Error("Expected Blind Relay ribbon label, got: " + byId.get("mesh-status-label").textContent);
+}
+const relayRows = byId.get("mesh-peers-list").children.map((item) => item.textContent);
+const relayReconnect = byId.get("mesh-relay-reconnect-note");
+if (relayRows.length !== 3 || relayRows[0] !== "relay.thedead.dog:8080 · Primary relay · Saved" ||
+    relayRows[2] !== "unavailable.test:8080 · Unavailable relay · Saved" ||
+    relayReconnect.classList.contains("hidden") ||
+    !relayReconnect.textContent.includes("Saved relay reconnection after unlock is on") ||
+    !relayReconnect.textContent.includes("Additional relay discovery is off")) {
+  throw new Error("Relay diagnostics must show the routing role and keep unavailable saved endpoints visible");
+}
+const saveRelayRow = byId.get("mesh-peers-list").children[1];
+const saveRelay = findNodes(saveRelayRow, (node) => node.textContent === "Save pinned relay")[0];
+const copyRelay = findNodes(saveRelayRow, (node) => node.getAttribute?.("aria-label") === "Copy relay key")[0];
+const standbyKey = "p".repeat(43);
+if (!saveRelay || !copyRelay || relaySaveCalls.length || collectText(saveRelayRow).includes(standbyKey)) {
+  throw new Error("A connected standby must offer explicit save and a compact copyable key");
+}
+await copyRelay.click();
+if (clipboardWrites.at(-1) !== standbyKey || relaySaveCalls.length) {
+  throw new Error("Reviewing a relay key must not save it");
+}
+await saveRelay.click();
+if (relaySaveCalls.length !== 1 || relaySaveCalls[0].peer_spec !== "127.0.0.1:45457#" + standbyKey ||
+    byId.get("mesh-peers-list").children[1].textContent !== "127.0.0.1:45457 · Standby relay · Saved") {
+  throw new Error("Save for reconnect must use the reviewed spec and keep the standby role");
+}
+const unavailableRelayRow = byId.get("mesh-peers-list").children[2];
+const reconnectButton = findNodes(unavailableRelayRow,
+  (node) => node.getAttribute?.("aria-label") === "Reconnect saved relay at unavailable.test:8080")[0];
+if (!reconnectButton || relayReconnectCalls.length) {
+  throw new Error("Mesh must wait for an explicit reconnect of an unavailable saved relay");
+}
+await reconnectButton.click();
+if (reconnectButton.disabled || !collectText(byId.get("toast-container")).includes("Could not reconnect") ||
+    byId.get("mesh-peers-list").children[2] !== unavailableRelayRow) {
+  throw new Error("A failed reconnect must leave the saved relay available for retry");
+}
+relayReconnectFails = false;
+await reconnectButton.click();
+const connectedRelayRow = byId.get("mesh-peers-list").children[2];
+if (relayReconnectCalls.length !== 2 ||
+    relayReconnectCalls.some(({ peer_spec }) => peer_spec !== unavailableRelaySpec) ||
+    connectedRelayRow.textContent !== "unavailable.test:8080 · Standby relay · Saved" ||
+    byId.get("mesh-peers-list").children[0].textContent !== "relay.thedead.dog:8080 · Primary relay · Saved" ||
+    findNodes(connectedRelayRow, (node) => node.textContent === "Reconnect saved relay").length) {
+  throw new Error("A successful reconnect must use the exact saved pin and keep the existing primary");
+}
+const removeRelay = findNodes(connectedRelayRow, (node) => node.textContent === "Remove saved entry")[0];
+const copySavedRelay = findNodes(connectedRelayRow,
+  (node) => node.getAttribute?.("aria-label") === "Copy saved relay address and key")[0];
+if (!removeRelay || !copySavedRelay || relayForgetCalls.length ||
+    collectText(connectedRelayRow).includes(unavailableRelaySpec.split("#")[1])) {
+  throw new Error("A saved relay should offer removal without showing or submitting its full key");
+}
+await copySavedRelay.click();
+if (clipboardWrites.at(-1) !== unavailableRelaySpec || relayForgetCalls.length) {
+  throw new Error("Inspecting the saved relay key must copy its full spec without removing it");
+}
+await removeRelay.click();
+if (removeRelay.disabled ||
+    !collectText(byId.get("toast-container")).includes("The saved relay key changed") ||
+    byId.get("mesh-peers-list").children[2] !== connectedRelayRow) {
+  throw new Error("A rejected stale removal must leave the current entry visible");
+}
+relayForgetStale = false;
+await removeRelay.click();
+if (relayForgetCalls.length !== 2 || relayForgetCalls.some(({ peer_spec }) => peer_spec !== unavailableRelaySpec) ||
+    byId.get("mesh-peers-list").children.length !== 2 ||
+    byId.get("mesh-peers-list").children[1].textContent !== "127.0.0.1:45457 · Standby relay · Saved") {
+  throw new Error("Removing one saved entry must send its exact pinned key and preserve other relays");
+}
+const preferRelay = findNodes(byId.get("mesh-peers-list").children[1],
+  (node) => node.getAttribute?.("aria-label") === "Make primary at 127.0.0.1:45457")[0];
+if (!preferRelay || relayPreferCalls.length) {
+  throw new Error("A standby must offer an explicit primary switch");
+}
+await preferRelay.click();
+if (preferRelay.disabled || !collectText(byId.get("toast-container")).includes("The relay connection changed") ||
+    byId.get("mesh-peers-list").children[0].textContent !== "relay.thedead.dog:8080 · Primary relay · Saved") {
+  throw new Error("A stale primary switch must leave the current route in place");
+}
+relayPreferStale = false;
+await preferRelay.click();
+if (relayPreferCalls.length !== 2 || relayPreferCalls.some(({ peer_spec }) => peer_spec !== relaySaveCalls[0].peer_spec) ||
+    byId.get("mesh-peers-list").children[0].textContent !== "127.0.0.1:45457 · Primary relay · Saved" ||
+    byId.get("mesh-modal-domain").textContent !== "relay.thedead.dog") {
+  throw new Error("A primary switch must use the authenticated connection and retain the selected home domain");
+}
+if (byId.get("local-account-address").textContent !== "headless-operator@relay.thedead.dog") {
+  throw new Error("Expected updated handle address after server/select, got: " + byId.get("local-account-address").textContent);
+}
+relayPinWriteFails = true;
+byId.get("server-domain-input").value = "candidate.invalid";
+await byId.get("server-domain-form").dispatch("submit");
+if (!collectText(byId.get("toast-container")).includes("Could not save the relay key") ||
+    byId.get("mesh-modal-domain").textContent !== "relay.thedead.dog") {
+  throw new Error("A relay pin write failure must explain the problem and keep the selected domain");
+}
+relayPinWriteFails = false;
+relayPinsFull = true;
+await byId.get("server-domain-form").dispatch("submit");
+if (!collectText(byId.get("toast-container")).includes("The saved relay list is full") ||
+    byId.get("mesh-modal-domain").textContent !== "relay.thedead.dog") {
+  throw new Error("A full pin list must explain the refusal and preserve the current relay");
+}
+relayPinsFull = false;
+damagedRelayPins = true;
+await byId.get("mesh-status-pill").click();
+await waitForUi(() => relayReconnect.textContent.includes("Restore a valid relays.json"),
+  "Opening Mesh should explain why new connections are paused");
+if (byId.get("mesh-peers-list").children[0].textContent !== "relay.thedead.dog:8080 · Primary relay") {
+  throw new Error("The Mesh warning must preserve the working relay without claiming its pin is saved");
+}
+damagedRelayPins = false;
+
+// 1c. Connect contact by user@domain.tld handle via #resolve-handle-form (POST /api/v1/contacts/resolve)
+await byId.get("btn-add-handle-open").click();
+byId.get("resolve-handle-input").value = "navigator@thedead.dog";
+byId.get("resolve-handle-alias").value = "navigator";
+await byId.get("resolve-handle-form").dispatch("submit");
+await new Promise((r) => setTimeout(r, 80));
+if (byId.get("conv-title").textContent !== "navigator") {
+  throw new Error("Expected resolved handle conversation 'navigator', got: " + byId.get("conv-title").textContent);
+}
+
+// 1d. Live Typing Indicator (throttled POST /api/v1/typing + incoming typing NDJSON bar)
+byId.get("compose-input").value = "Drafting sealed message...";
+await byId.get("compose-input").dispatch("input");
+await byId.get("compose-input").dispatch("input");
+await new Promise((r) => setTimeout(r, 80));
+if (typingCalls.length !== 1) {
+  throw new Error("Expected throttled single /api/v1/typing call, got: " + typingCalls.length);
+}
+if (byId.get("typing-indicator-bar").classList.contains("hidden") || !byId.get("typing-indicator-bar").textContent.includes("navigator is typing...")) {
+  throw new Error("Expected live typing indicator bar for navigator, got: " + byId.get("typing-indicator-bar").textContent);
+}
+byId.get("compose-input").value = "";
+
+// 2. Generate a bounded invite, then accept an invite and verify the safety code.
+await byId.get("btn-create-invite-open").click();
+if (document.activeElement !== byId.get("btn-generate-invite") ||
+    !byId.get("invite-section-accept").classList.contains("hidden")) {
+  throw new Error("The create action must focus the invite generator");
+}
+await byId.get("btn-generate-invite").click();
+if (!byId.get("generated-invite-expiry").textContent.includes("Expires ")) {
+  throw new Error("Generated invite must display its signed expiration deadline");
+}
+const generated = byId.get("generated-invite-code");
+const expectedInviteCode = "WBG0:inv_one_shot_token";
+if (!generated.textContent.includes("…") || generated.textContent.includes(expectedInviteCode)) {
+  throw new Error("The generated invite should display a short preview");
+}
+const writeToClipboard = navigator.clipboard.writeText;
+navigator.clipboard.writeText = async () => { throw new Error("Clipboard access denied"); };
+await byId.get("btn-copy-invite-code").click();
+const manualInvite = document.activeElement;
+if (!manualInvite.classList.contains("manual-code-copy") || manualInvite.value !== expectedInviteCode ||
+    manualInvite.selectionStart !== 0 || manualInvite.selectionEnd !== expectedInviteCode.length) {
+  throw new Error("Denied clipboard access should select the full invite code for manual copying");
+}
+navigator.clipboard.writeText = writeToClipboard;
+await byId.get("btn-copy-invite-code").click();
+if (clipboardWrites.at(-1) !== expectedInviteCode || manualInvite.value) {
+  throw new Error("Copy code should copy the complete invite and remove the manual field");
+}
+const previousCopies = clipboardWrites.length;
+const dateNow = Date.now;
+Date.now = () => dateNow() + 86_400_001;
+try {
+  await byId.get("btn-copy-invite-code").click();
+} finally {
+  Date.now = dateNow;
+}
+if (clipboardWrites.length !== previousCopies ||
+    !byId.get("generated-invite-expiry").textContent.includes("Code expired")) {
+  throw new Error("Expired invite failed to show a replacement prompt");
+}
+const activeInvites = byId.get("active-invites-list");
+const revokeInvite = findNodes(activeInvites, (node) => node.tagName === "BUTTON" && node.textContent === "Revoke");
+if (revokeInvite.length !== 1 || collectText(activeInvites).includes(expectedInviteCode)) {
+  throw new Error("The active invite row should show an ID and action without repeating the code");
+}
+await revokeInvite[0].click();
+if (generated.textContent || activeInvites.children.length ||
+    byId.get("active-invites-status").textContent !== "No active invites.") {
+  throw new Error("Revoking must clear the generated code and remove the active invite");
+}
+await byId.get("btn-accept-invite-open").click();
+const inviteCode = byId.get("accept-invite-code");
+const inviteForm = byId.get("accept-invite-form");
+const inviteFeedback = byId.get("accept-invite-status");
+if (document.activeElement !== inviteCode ||
+    !byId.get("invite-section-create").classList.contains("hidden")) {
+  throw new Error("The accept action must focus the invite code");
+}
+inviteCode.value = "WBG0:expired_fixture";
+await inviteForm.dispatch("submit");
+if (!inviteFeedback.textContent.includes("expired") || !inviteCode.value ||
+    byId.get("btn-submit-invite").disabled) {
+  throw new Error("An expired invite should show a retry path inside the dialog");
+}
+inviteCode.value = "WBG0:revoked_fixture";
+await inviteForm.dispatch("submit");
+if (!inviteFeedback.textContent.includes("revoked") || byId.get("btn-submit-invite").disabled) {
+  throw new Error("A revoked invite should show its own replacement prompt");
+}
+inviteCode.value = "WBG0:inv_test";
+byId.get("accept-invite-alias").value = "cara";
+const accepted = inviteForm.dispatch("submit");
+await inviteForm.dispatch("submit");
+await accepted;
+if (acceptInviteCalls.length !== 3 || acceptInviteCalls[2].alias !== "cara" ||
+    inviteCode.value || inviteFeedback.textContent ||
+    byId.get("modal-verify").classList.contains("hidden") ||
+    document.activeElement !== byId.get("verify-safety-input") ||
+    byId.get("verify-contact-name").textContent !== "cara") {
+  throw new Error("Accepting once should open safety verification for the new contact");
+}
+let rejectSafetyCopy;
+navigator.clipboard.writeText = () => new Promise((_resolve, reject) => { rejectSafetyCopy = reject; });
+const pendingSafetyCopy = byId.get("btn-copy-safety-code").click();
+await byId.get("btn-verify-later").click();
+byId.get("compose-input").focus();
+rejectSafetyCopy(new Error("Clipboard access denied"));
+await pendingSafetyCopy;
+navigator.clipboard.writeText = writeToClipboard;
+if (document.activeElement !== byId.get("compose-input") || byId.get("verify-local-code").value) {
+  throw new Error("A delayed clipboard denial should leave the dismissed safety code clear");
+}
+if (!byId.get("modal-verify").classList.contains("hidden") ||
+    !byId.get("btn-verify-contact").textContent.includes("Unverified") ||
+    contactVerifyCalls.length) {
+  throw new Error("Deferring verification must leave the contact unverified");
+}
+await byId.get("btn-verify-contact").click();
+const peerSafetyCode = byId.get("verify-safety-input");
+const localSafetyCode = byId.get("verify-local-code");
+if (peerSafetyCode.value || !/^\d{5}(?:-\d{5}){11}$/.test(localSafetyCode.value)) {
+  throw new Error("The peer field must start blank and the local code must be available separately");
+}
+await byId.get("verify-contact-form").dispatch("submit");
+if (contactVerifyCalls.length !== 0) {
+  throw new Error("A blank peer code reached the verification API");
+}
+await byId.get("btn-copy-safety-code").click();
+const exchangedCode = clipboardWrites.at(-1);
+if (exchangedCode !== localSafetyCode.value || peerSafetyCode.value) {
+  throw new Error("Copying the local safety code must keep the peer field blank");
+}
+peerSafetyCode.value = "00000-".repeat(11) + "00000";
+await byId.get("verify-contact-form").dispatch("submit");
+if (!byId.get("btn-verify-contact").textContent.includes("Unverified") ||
+    byId.get("modal-verify").classList.contains("hidden")) {
+  throw new Error("A wrong peer code must leave the contact unverified and the form open");
+}
+peerSafetyCode.value = exchangedCode;
+await byId.get("verify-contact-form").dispatch("submit");
+await new Promise((r) => setTimeout(r, 60));
+
+if (!byId.get("btn-verify-contact").textContent.includes("Verified Shield")) {
+  throw new Error("Contact shield did not activate");
+}
+if (peerSafetyCode.value || localSafetyCode.value) {
+  throw new Error("Closing the verification modal must clear both fields");
+}
+
+// 3. Verify consent-gated link unfurl (MUST NOT auto-fetch on input!)
+byId.get("compose-input").value = "Read https://wobbegong.example/doc";
+await byId.get("compose-input").dispatch("input");
+if (unfurlCalls.length !== 0) {
+  throw new Error("Privacy violation: URL was auto-unfurled without user consent!");
+}
+if (byId.get("compose-unfurl-bar").classList.contains("hidden")) {
+  throw new Error("Consent unfurl prompt did not appear");
+}
+if (byId.get("btn-consent-compose-unfurl").textContent !== "Preview from website") {
+  throw new Error("HTTPS preview should say it contacts the website");
+}
+await byId.get("btn-consent-compose-unfurl").click();
+await new Promise((r) => setTimeout(r, 60));
+if (unfurlCalls.length !== 1 || unfurlCalls[0].user_consented !== true) {
+  throw new Error("Consent button did not send user_consented: true");
+}
+
+// 4. Send DM message, verify snake_case dm_receipt -> "3/4 Delivered" (monotonic)
+await byId.get("compose-form").dispatch("submit");
+
+let timelineText = "";
+for (let step = 0; step < 40; step += 1) {
+  timelineText = collectText(byId.get("message-timeline"));
+  if (timelineText.includes("3/4 Delivered") && timelineText.includes("4/4 Read")) {
+    break;
+  }
+  await new Promise((r) => setTimeout(r, 25));
+}
+
+if (!timelineText.includes("4/4 Read")) {
+  throw new Error("Expected snake_case 'read_by_recipient' message to render '4/4 Read', got: " + timelineText);
+}
+if (!timelineText.includes("3/4 Delivered")) {
+  throw new Error("Expected snake_case dm_receipt to render '3/4 Delivered', got: " + timelineText);
+}
+if (timelineText.includes("1/4 Queued Local")) {
+  throw new Error("Receipt regressed back to '1/4 Queued Local': " + timelineText);
+}
+if (!timelineText.includes("Delivery unconfirmed")) {
+  throw new Error("An older DM missing its retry packet must be shown as unconfirmed");
+}
+const dmTimeline = byId.get("message-timeline");
+const retryButtons = findNodes(dmTimeline, (node) =>
+  node.tagName === "BUTTON" && node.textContent === "Retry delivery");
+const pendingCard = findNodes(dmTimeline, (node) => node.dataset?.messageId === "seed-pending-dm")[0];
+if (retryButtons.length !== 1 || !findNodes(pendingCard, (node) => node === retryButtons[0]).length ||
+    dmRetryCalls.length) {
+  throw new Error("Only an outgoing unconfirmed message with a saved packet should offer retry");
+}
+await retryButtons[0].click();
+if (dmRetryCalls.length !== 1 || dmRetryCalls[0].method !== "POST" ||
+    dmRetryCalls[0].path !== "/api/v1/messages/seed-pending-dm/retry" || Object.keys(dmRetryCalls[0].body).length ||
+    !collectText(pendingCard).includes("Carrier Hop") ||
+    !collectText(byId.get("toast-container")).includes("Waiting for the recipient to confirm")) {
+  throw new Error("Retry must request the saved message without promoting its delivery state");
+}
+if (readCalls.length !== 0) {
+  throw new Error("Expected zero /read calls for message already in 'read_by_recipient' state, got: " + readCalls.length);
+}
+
+const openPendingDms = byId.get("btn-open-pending-dms");
+const pendingDmsModal = byId.get("modal-pending-dms");
+const pendingDmsList = byId.get("pending-dms-list");
+const olderPendingDms = byId.get("btn-older-pending-dms");
+const pendingDmActions = (label) => findNodes(pendingDmsList, (node) =>
+  node.tagName === "BUTTON" && node.textContent === label);
+await openPendingDms.click();
+if (openPendingDms.disabled || pendingDmsModal.classList.contains("hidden") ||
+    olderPendingDms.classList.contains("hidden") || pendingDmRequests[0]?.method !== "POST" ||
+    pendingDmRequests[0]?.before !== null ||
+    !collectText(pendingDmsList).includes("Awaiting recipient confirmation")) {
+  throw new Error("Pending delivery must open the first page and distinguish relay acceptance from delivery");
+}
+await pendingDmActions("Retry delivery")[0].click();
+if (dmRetryCalls.length !== 2 || dmRetryCalls[1].path !== dmRetryCalls[0].path ||
+    Object.keys(dmRetryCalls[1].body).length || pendingDmRequests.length !== 2 ||
+    !collectText(pendingDmsList).includes("Awaiting recipient confirmation")) {
+  throw new Error("The list must retry the existing packet and reload without claiming delivery");
+}
+await olderPendingDms.click();
+if (pendingDmRequests.at(-1)?.before !== pendingDmCursor ||
+    !olderPendingDms.classList.contains("hidden") || pendingDmActions("Retry delivery").length ||
+    !collectText(pendingDmsList).includes("navigator") ||
+    !collectText(pendingDmsList).includes("No saved retry copy")) {
+  throw new Error("The next page must show other conversations and omit retries for missing packets");
+}
+exerciseNavigatorHistory = true;
+await pendingDmActions("Open message")[0].click();
+exerciseNavigatorHistory = false;
+if (!pendingDmsModal.classList.contains("hidden") ||
+    navigatorHistoryRequests.at(-1)?.message_id !== "pending-navigator-dm" ||
+    !collectText(dmTimeline).includes("An outgoing message awaiting delivery.")) {
+  throw new Error("Opening a pending message must use its exact history anchor");
+}
+await findNodes(byId.get("contacts-list"), (node) =>
+  node.tagName === "BUTTON" && collectText(node).toLowerCase().includes("bob"))[0].click();
+
+await waitForUi(() => byId.get("stream-status-label").textContent === "NDJSON Live",
+  "Pending delivery needs a connected event stream");
+await openPendingDms.click();
+await olderPendingDms.click();
+const interruptedPendingStream = fixtureEventStream;
+const composerConnection = byId.get("compose-connection");
+const composerConnectionStatus = byId.get("compose-connection-status");
+const composerPendingDms = byId.get("btn-compose-pending-dms");
+holdNextSpacesSnapshot = true;
+releaseSpacesSnapshot = null;
+interruptedPendingStream.abort();
+confirmedPendingDms.add("pending-navigator-dm");
+await waitForUi(() => releaseSpacesSnapshot && !composerConnection.classList.contains("hidden") &&
+  composerConnectionStatus.textContent.includes("Live updates are reconnecting"),
+  "A gap in live updates must show the reconnecting state", 2500);
+if (!composerPendingDms.classList.contains("hidden")) {
+  throw new Error("The reconnect notice must not claim the client knows its peer state");
+}
+releaseSpacesSnapshot();
+releaseSpacesSnapshot = null;
+const pendingStatus = byId.get("pending-dms-status");
+await waitForUi(() => fixtureEventStream !== interruptedPendingStream &&
+  pendingStatus.textContent === "No older messages are awaiting confirmation.",
+  "Reconnect must refresh the current older page after a missed receipt", 2500);
+if (pendingDmRequests.at(-1)?.before !== pendingDmCursor || pendingDmsList.children.length) {
+  throw new Error("The reconnect must preserve the older page and remove the confirmed row");
+}
+await byId.get("btn-close-pending-dms").click();
+
+holdPendingDms = true;
+releasePendingDms = null;
+const originalPendingLoad = openPendingDms.click();
+await waitForUi(() => releasePendingDms, "The pending first page must be in flight");
+const releaseOldPendingPage = releasePendingDms;
+confirmedPendingDms.add("seed-pending-dm");
+const deliveredPending = await window.fetch("/api/v1/fixture/dm-receipt", {
+  method: "POST", headers: { "X-Wbg-Ui-Request": "1", "Content-Type": "application/json" },
+  body: JSON.stringify({ message_id: "seed-pending-dm" }),
+});
+if (!deliveredPending.ok) {
+  throw new Error("Could not send the pending delivery receipt fixture");
+}
+await waitForUi(() => findNodes(dmTimeline, (node) => node.dataset?.messageId === "seed-pending-dm" &&
+  collectText(node).includes("3/4 Delivered")).length, "The recipient receipt must reach the browser");
+holdPendingDms = true;
+releasePendingDms = null;
+releaseOldPendingPage();
+await originalPendingLoad;
+await waitForUi(() => releasePendingDms, "The receipt must trigger another pending-page request");
+if (pendingDmsList.children.length || pendingDmRequests.at(-1)?.before !== null) {
+  throw new Error("A page read before confirmation must never show the confirmed DM as pending");
+}
+releasePendingDms();
+await waitForUi(() => pendingStatus.textContent === "No messages are awaiting confirmation.",
+  "The refreshed first page must show that no messages remain pending");
+await byId.get("btn-close-pending-dms").click();
+
+// 4b. Safe Rich Markdown & Fenced Code Block pure-DOM rendering + Message Editing
+byId.get("compose-input").value = "```rust\nlet sealed = true;\n```\n> cipher quote\nUse `blake3` **bold** *italic*";
+await byId.get("compose-form").dispatch("submit");
+await new Promise((r) => setTimeout(r, 80));
+
+const codeLangs = findNodes(byId.get("message-timeline"), (n) => n.classList && n.classList.contains("md-code-lang"));
+const inlineCodes = findNodes(byId.get("message-timeline"), (n) => n.classList && n.classList.contains("md-inline-code"));
+const boldNodes = findNodes(byId.get("message-timeline"), (n) => n.classList && n.classList.contains("md-bold"));
+const quoteNodes = findNodes(byId.get("message-timeline"), (n) => n.classList && n.classList.contains("md-blockquote"));
+if (codeLangs.length === 0 || codeLangs[0].textContent !== "rust" || inlineCodes.length === 0 || boldNodes.length === 0 || quoteNodes.length === 0) {
+  throw new Error("Rich Markdown / fenced code block DOM nodes were not rendered cleanly");
+}
+
+const editBtns = findNodes(byId.get("message-timeline"), (n) => n.tagName === "BUTTON" && n.textContent === "Edit");
+if (editBtns.length === 0) {
+  throw new Error("Expected Edit button on own message");
+}
+await editBtns[editBtns.length - 1].click();
+const editAreas = findNodes(byId.get("message-timeline"), (n) => n.classList && n.classList.contains("msg-edit-textarea"));
+if (editAreas.length !== 1) {
+  throw new Error("Expected inline msg-edit-textarea when editing");
+}
+const longCode = "WBG0:" + "Abc-_013".repeat(20);
+const inlineCode = "WBG0:" + "Inline-123".repeat(8);
+const fencedCode = "WBG0:" + "Fenced-234".repeat(8);
+editAreas[0].value = "Updated **sealed** markdown payload " + longCode +
+  " `" + inlineCode + "`\n```\n" + fencedCode + "\n```";
+await editAreas[0].dispatch("input");
+const saveBtns = findNodes(byId.get("message-timeline"), (n) => n.tagName === "BUTTON" && n.textContent === "Save");
+await saveBtns[0].click();
+await new Promise((r) => setTimeout(r, 80));
+
+const editedTimeline = collectText(byId.get("message-timeline")).replace(/\s+/g, " ");
+if (!editedTimeline.includes("Updated sealed markdown payload") || !editedTimeline.includes("(edited)")) {
+  throw new Error("Expected edited message body and (edited) badge, got: " + editedTimeline);
+}
+const compactCodes = findNodes(byId.get("message-timeline"),
+  (node) => node.classList && node.classList.contains("compact-code"));
+if (compactCodes.length !== 3) {
+  throw new Error("Expected compact buttons for plain, inline, and fenced WBG0 codes");
+}
+for (const [index, source] of [longCode, inlineCode, fencedCode].entries()) {
+  const button = compactCodes[index];
+  if (button.tagName !== "BUTTON" || button.textContent !== source.slice(0, 13) + "…" + source.slice(-6)) {
+    throw new Error("Long WBG0 codes must display only a short preview");
+  }
+  await button.click();
+  if (clipboardWrites.at(-1) !== source) {
+    throw new Error("Copy must preserve the complete WBG0 code");
+  }
+}
+
+// 4c. Quick Switcher (Ctrl+K) & Theme Switcher
+const contactButton = (alias) => findNodes(byId.get("contacts-list"), (node) =>
+  node.tagName === "BUTTON" && collectText(node).includes(alias))[0];
+
+const globalAlerts = byId.get("btn-toggle-notify");
+const dmAlerts = byId.get("btn-toggle-dm-alerts");
+await waitForUi(() => byId.get("stream-status-label").textContent === "NDJSON Live",
+  "The DM alert test needs a connected event stream");
+await globalAlerts.click();
+await dmAlerts.click();
+if (dmAlerts.textContent !== "Unmute alerts") {
+  throw new Error("Muting a DM must save the choice and update the control");
+}
+
+await contactButton("navigator").click();
+const bobAlertsContact = "WBG0:peer_bob_99";
+const alertsFixturePost = (path, body) => window.fetch(path, {
+  method: "POST", headers: { "X-Wbg-Ui-Request": "1", "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+await alertsFixturePost("/api/v1/fixture/peer-status", { connected: false });
+await waitForUi(() => !composerConnection.classList.contains("hidden") &&
+  composerConnectionStatus.textContent.includes("Encrypted DMs queue here"),
+  "A disconnected mesh must explain encrypted DM queuing");
+if (composerPendingDms.classList.contains("hidden") || byId.get("btn-send-message").disabled) {
+  throw new Error("With no peers, sending and opening the pending queue must still be available");
+}
+const requestsBeforeComposerPending = pendingDmRequests.length;
+await composerPendingDms.click();
+if (pendingDmsModal.classList.contains("hidden") ||
+    pendingDmRequests.length !== requestsBeforeComposerPending + 1 ||
+    pendingDmRequests.at(-1)?.before !== null) {
+  throw new Error("The composer action must open the newest saved delivery page");
+}
+await byId.get("btn-close-pending-dms").click();
+if (document.activeElement !== composerPendingDms) {
+  throw new Error("Closing the pending queue must return focus to its composer action");
+}
+await alertsFixturePost("/api/v1/fixture/peer-status", { connected: true });
+await waitForUi(() => composerConnection.classList.contains("hidden") && !composerConnectionStatus.textContent,
+  "A restored peer connection must clear the offline notice");
+const chimesBeforeDm = alertChimes;
+const displayedNotifications = desktopAlerts.length;
+await alertsFixturePost("/api/v1/fixture/incoming-dm", { contact_id: bobAlertsContact });
+await waitForUi(() => byId.get("btn-phone-chats").textContent === "Chats (1)",
+  "A muted DM must still have an unread badge");
+if (desktopAlerts.length !== displayedNotifications || alertChimes !== chimesBeforeDm) {
+  throw new Error("A muted DM must play no chime and display no notification");
+}
+
+const interruptedUnreadStream = fixtureEventStream;
+interruptedUnreadStream.abort();
+const missedDm = await (await alertsFixturePost("/api/v1/fixture/incoming-dm", {
+  contact_id: bobAlertsContact, silent: true,
+})).json();
+await waitForUi(() => fixtureEventStream !== interruptedUnreadStream &&
+  byId.get("stream-status-label").textContent === "NDJSON Live" &&
+  byId.get("btn-phone-chats").textContent === "Chats (2)",
+  "A missed DM must be counted after reconnect without a live message event");
+await alertsFixturePost("/api/v1/dms/" + encodeURIComponent(bobAlertsContact) + "/read",
+  { message_id: missedDm.message_id });
+await waitForUi(() => byId.get("btn-phone-chats").textContent === "Chats (1)",
+  "A read on another browser must refresh the saved count without opening the DM");
+
+await alertsFixturePost("/api/v1/contacts/dm-alerts", { contact_id: bobAlertsContact, muted: false });
+await alertsFixturePost("/api/v1/fixture/incoming-dm", { contact_id: bobAlertsContact });
+await waitForUi(() => desktopAlerts.length === displayedNotifications + 1,
+  "Unmuting a DM in another browser session must resume alerts");
+if (desktopAlerts.at(-1).title !== "Wobbegong Secure" || desktopAlerts.at(-1).body !== "New message" ||
+    alertChimes !== chimesBeforeDm + 1) {
+  throw new Error("Desktop notifications must use generic text and preserve the chime");
+}
+await contactButton("bob").click();
+if (dmAlerts.textContent !== "Mute alerts") {
+  throw new Error("The DM header must reflect a change from another browser session");
+}
+await waitForUi(() => byId.get("btn-phone-chats").textContent === "Chats",
+  "Reading the visible history must clear its messages from the saved unread count");
+await globalAlerts.click();
+
+await globalThis.document.dispatch("keydown", { key: "k", ctrlKey: true });
+if (byId.get("modal-search").classList.contains("hidden")) {
+  throw new Error("Ctrl+K did not open #modal-search");
+}
+byId.get("search-query-input").value = "Updated";
+await byId.get("search-query-input").dispatch("input");
+if (!collectText(byId.get("search-results-list")).includes("Updated")) {
+  throw new Error("Search modal did not match decrypted edited message");
+}
+const timelineSearch = byId.get("search-query-input");
+const originalContact = byId.get("conv-title").textContent;
+timelineSearch.value = "old coral phrase";
+await timelineSearch.dispatch("input");
+if (collectText(byId.get("search-results-list")).includes("from saved history")) {
+  throw new Error("The fixture hit should be outside the browser's loaded timelines");
+}
+const dmFilter = byId.get("search-dm-contact");
+const olderDmMatches = byId.get("btn-search-dms-older");
+const newestDmMatches = byId.get("btn-search-dms-newest");
+if (!dmFilter.children.some((option) => option.value === "WBG0:handle_navigator")) {
+  throw new Error("The saved DM filter should list known conversations");
+}
+dmFilter.value = "WBG0:handle_navigator";
+await dmFilter.dispatch("change");
+await byId.get("btn-search-saved-dms").click();
+if (savedDmSearches.at(-1)?.contact_id !== "WBG0:handle_navigator" ||
+    savedDmSearches.at(-1)?.before !== null ||
+    olderDmMatches.classList.contains("hidden") || !newestDmMatches.classList.contains("hidden")) {
+  throw new Error("The search must send the filter and offer a page of older matches");
+}
+await olderDmMatches.click();
+if (savedDmSearches.at(-1)?.before !== "234:recent-dm-search-result" ||
+    savedDmSearches.at(-1)?.contact_id !== "WBG0:handle_navigator" ||
+    !olderDmMatches.classList.contains("hidden") || newestDmMatches.classList.contains("hidden")) {
+  throw new Error("Older pages must keep the filter and expose a return to newest matches");
+}
+await newestDmMatches.click();
+if (savedDmSearches.at(-1)?.before !== null || !newestDmMatches.classList.contains("hidden")) {
+  throw new Error("Returning to the newest results must clear the page boundary");
+}
+await olderDmMatches.click();
+const savedDmHit = findNodes(byId.get("search-results-list"),
+  (node) => node.tagName === "BUTTON" && collectText(node).includes("from saved history"))[0];
+if (!savedDmHit) {
+  throw new Error("The search modal must render a hit returned by the saved vault search");
+}
+exerciseNavigatorHistory = true;
+await savedDmHit.click();
+const highlightedSearchHit = findNodes(byId.get("message-timeline"), (node) =>
+  node.dataset?.messageId === "older-dm-search-result" && node.classList.contains("msg-highlight-flash"));
+if (byId.get("conv-title").textContent !== "navigator" || timelineSearch.value || !highlightedSearchHit.length ||
+    navigatorHistoryRequests.at(-1)?.message_id !== "older-dm-search-result" ||
+    dmFilter.value || dmFilter.children.length !== 1 || !olderDmMatches.classList.contains("hidden")) {
+  throw new Error("Opening the saved DM hit must highlight the message and clear the query");
+}
+const latestHistory = byId.get("btn-dm-history-latest");
+const olderHistory = byId.get("btn-dm-history-older");
+if (latestHistory.classList.contains("hidden")) {
+  throw new Error("A saved history jump must offer a return to the latest messages");
+}
+await latestHistory.click();
+if (!collectText(dmTimeline).includes("Recent navigator message") ||
+    collectText(dmTimeline).includes("from saved history") || olderHistory.classList.contains("hidden")) {
+  throw new Error("The latest page must open on its own and offer older saved messages");
+}
+await olderHistory.click();
+if (navigatorHistoryRequests.at(-1)?.before !== "234:nav-latest" ||
+    !collectText(dmTimeline).includes("from saved history") ||
+    !collectText(dmTimeline).includes("Recent navigator message") || !olderHistory.classList.contains("hidden")) {
+  throw new Error("Loading an older page must prepend its messages and advance the cursor");
+}
+const replyTarget = findNodes(dmTimeline, (node) => node.textContent === "Open reply target")[0];
+await replyTarget.click();
+if (navigatorHistoryRequests.at(-1)?.message_id !== "older-dm-search-result" ||
+    collectText(dmTimeline).includes("Recent navigator message")) {
+  throw new Error("A reply reference must open a page at its target without jumping across a history gap");
+}
+byId.get("compose-input").value = "Reply from earlier history";
+await byId.get("compose-input").dispatch("input");
+await byId.get("compose-form").dispatch("submit");
+await waitForUi(() => collectText(dmTimeline).includes("Reply from earlier history"),
+  "Sending from a historical page must return to the latest messages");
+exerciseNavigatorHistory = false;
+await contactButton(originalContact).click();
+await globalThis.document.dispatch("keydown", { key: "k", ctrlKey: true });
+const findSavedAttachments = byId.get("btn-search-dm-attachments");
+if (findSavedAttachments.disabled || dmFilter.value) {
+  throw new Error("Attachment search must be available across all DMs");
+}
+dmFilter.value = "WBG0:handle_navigator";
+await dmFilter.dispatch("change");
+const searchDownloadCount = mediaDownloads.length;
+await findSavedAttachments.click();
+if (savedAttachmentSearches.at(-1)?.filename !== null ||
+    savedAttachmentSearches.at(-1)?.after !== null ||
+    olderDmMatches.classList.contains("hidden")) {
+  throw new Error("An empty filename must list attachments and offer the next page");
+}
+timelineSearch.value = "  FERRY  ";
+await timelineSearch.dispatch("input");
+if (!olderDmMatches.classList.contains("hidden")) {
+  throw new Error("Changing the filename must reset pagination");
+}
+await findSavedAttachments.click();
+await olderDmMatches.click();
+const fileRequest = savedAttachmentSearches.at(-1);
+const fileList = byId.get("search-results-list");
+if (fileRequest?.allDms || fileRequest?.filename !== "FERRY" || fileRequest.after?.row_id !== 45 ||
+    fileRequest.after?.index !== 0 || !collectText(fileList).includes("ferry-route.pdf") ||
+    !collectText(fileList).includes("application/pdf · 1.0 KiB") ||
+    newestDmMatches.classList.contains("hidden") || mediaDownloads.length !== searchDownloadCount) {
+  throw new Error("Attachment results must page locally using the same filename");
+}
+await newestDmMatches.click();
+if (savedAttachmentSearches.at(-1)?.after !== null || !collectText(fileList).includes("ferry-photo.png")) {
+  throw new Error("Returning to the newest attachment results must clear the cursor");
+}
+dmFilter.value = "";
+await dmFilter.dispatch("change");
+await findSavedAttachments.click();
+if (!savedAttachmentSearches.at(-1)?.allDms || savedAttachmentSearches.at(-1)?.after !== null ||
+    fileList.children.length !== 2 || !collectText(fileList.children[0]).includes("navigator") ||
+    !collectText(fileList.children[1]).includes("ferry-map.pdf")) {
+  throw new Error("All-DM attachment search must show hits from multiple DMs and label their conversations");
+}
+await olderDmMatches.click();
+if (!savedAttachmentSearches.at(-1)?.allDms || savedAttachmentSearches.at(-1)?.after?.row_id !== 45) {
+  throw new Error("Paging all-DM attachments must keep the global scope");
+}
+exerciseNavigatorHistory = true;
+await fileList.children[0].click();
+exerciseNavigatorHistory = false;
+const focusedAttachment = document.activeElement;
+if (byId.get("conv-title").textContent !== "navigator" ||
+    !focusedAttachment?.classList.contains("attachment-card") ||
+    !collectText(focusedAttachment).includes("ferry-route.pdf") ||
+    focusedAttachment.scrolledIntoView?.block !== "center" ||
+    mediaDownloads.length !== searchDownloadCount) {
+  throw new Error("Opening a saved file hit must focus its exact attachment without fetching bytes");
+}
+const shareDocument = findNodes(focusedAttachment, (node) =>
+  node.tagName === "BUTTON" && node.textContent === "Share to another DM")[0];
+await shareDocument?.click();
+if (byId.get("attachment-share-filename").textContent !== "ferry-route.pdf" ||
+    !byId.get("btn-attachment-share").disabled ||
+    byId.get("attachment-share-contact").children.some((choice) => choice.value === "WBG0:handle_navigator")) {
+  throw new Error("Sharing a document must identify the file and require consent for another DM");
+}
+const documentRecipient = byId.get("attachment-share-contact");
+documentRecipient.value = documentRecipient.children.find((choice) => choice.value)?.value;
+await documentRecipient.dispatch("change");
+await byId.get("attachment-share-form").dispatch("submit");
+if (documentShareAttempts.length || !byId.get("btn-attachment-share").disabled) {
+  throw new Error("Sharing a found document must wait for authorization");
+}
+byId.get("attachment-share-consent").checked = true;
+await byId.get("attachment-share-consent").dispatch("change");
+const expectedDocumentRecipient = documentRecipient.value;
+await byId.get("attachment-share-form").dispatch("submit");
+if (byId.get("modal-attachment-share").classList.contains("hidden") ||
+    byId.get("btn-attachment-share").disabled || documentShareAttempts.length !== 1) {
+  throw new Error("A lost share response must leave the same share available for retry");
+}
+await byId.get("attachment-share-form").dispatch("submit");
+const [firstShareAttempt, retriedShareAttempt] = documentShareAttempts;
+if (documentShareAttempts.length !== 2 || firstShareAttempt.contact_id !== expectedDocumentRecipient ||
+    !firstShareAttempt.user_consented || !/^[0-9a-f]{32}$/.test(firstShareAttempt.operation_id) ||
+    JSON.stringify(firstShareAttempt) !== JSON.stringify(retriedShareAttempt) ||
+    !collectText(byId.get("toast-container")).includes("Encrypted copy queued") ||
+    mediaDownloads.length !== searchDownloadCount) {
+  throw new Error("Retrying a found attachment must reuse its operation ID and show its receipt state");
+}
+
+await contactButton(originalContact).click();
+await globalThis.document.dispatch("keydown", { key: "k", ctrlKey: true });
+dmFilter.value = "WBG0:handle_navigator";
+await dmFilter.dispatch("change");
+timelineSearch.value = "held search";
+await timelineSearch.dispatch("input");
+const pendingAttachmentSearch = findSavedAttachments.click();
+await waitForUi(() => finishAttachmentSearch, "Attachment search did not start");
+await globalThis.document.dispatch("keydown", { key: "Escape" });
+finishAttachmentSearch();
+await pendingAttachmentSearch;
+if (byId.get("search-results-list").children.length || !olderDmMatches.classList.contains("hidden")) {
+  throw new Error("A late attachment page must not repopulate a closed search");
+}
+await globalThis.document.dispatch("keydown", { key: "k", ctrlKey: true });
+await byId.get("btn-open-discord-archive").click();
+const archivePicker = byId.get("discord-archive-file");
+const archive = {
+  guild: { id: "100" },
+  channel: { id: "101", name: "General Archive", type: "GuildTextChat" },
+  messages: [
+    { id: "102", timestamp: "2026-11-26T15:00:00+00:00", content: "Coral forecast", author: { name: "Harbor" },
+      reference: { messageId: "103", channelId: "101" },
+      attachments: [{ fileName: "reef-map.png", url: "https://example.test/reef-map.png" }] },
+    { id: "103", timestamp: "2026-11-26T15:01:00+00:00", content: "Unrelated text", author: { name: "Pilot" },
+      reference: { messageId: "102", channelId: "101", guildId: "999" } },
+  ],
+};
+const chooseArchive = async (...parts) => {
+  archivePicker.files = parts.map((part) => new Blob([JSON.stringify(part)]));
+  await archivePicker.dispatch("change");
+};
+await chooseArchive({ ...archive, channel: { ...archive.channel, type: "DirectTextChat" } });
+if (!byId.get("discord-archive-status").textContent.includes("server text-channel")) {
+  throw new Error("A DM archive with a positive pseudo-guild ID was not refused");
+}
+await chooseArchive({ ...archive, messages: [{ ...archive.messages[0], channel_id: "999" }] });
+if (!byId.get("discord-archive-status").textContent.includes("selected Discord server channel") ||
+    !byId.get("discord-archive-save").classList.contains("hidden") || savedDiscordCalls.length) {
+  throw new Error("A foreign message in a single export must be refused before saving");
+}
+const firstArchivePart = { ...archive, messages: [archive.messages[0]] };
+const secondArchivePart = { ...archive, messages: [archive.messages[1]] };
+const otherArchiveChannel = {
+  ...secondArchivePart, channel: { ...archive.channel, id: "999", name: "Other Channel" },
+  messages: [{ ...archive.messages[1], content: "Other channel only" }],
+};
+const privateArchiveFile = {
+  ...archive, channel: { id: "555", name: "Private Chat", type: "DirectTextChat" },
+  messages: [{ ...archive.messages[0], content: "Private file only" }],
+};
+await chooseArchive(firstArchivePart, otherArchiveChannel, secondArchivePart, privateArchiveFile);
+const bundleChannel = byId.get("discord-package-channel");
+if (!bundleChannel.children.some((option) => option.value === "100/101" && option.textContent.includes("2 parts")) ||
+    !bundleChannel.children.some((option) => option.value === "100/999") ||
+    bundleChannel.children.some((option) => option.value === "100/555") ||
+    !byId.get("discord-package-help").textContent.includes("1 unsupported file was skipped") ||
+    !byId.get("discord-archive-save").classList.contains("hidden") || savedDiscordCalls.length) {
+  throw new Error("The bundle must group split files, list server channels, and exclude private chats");
+}
+bundleChannel.value = "100/999";
+await bundleChannel.dispatch("change");
+const otherPreview = collectText(byId.get("discord-archive-results"));
+if (!otherPreview.includes("Other channel only") || otherPreview.includes("Private file only") ||
+    otherPreview.includes("Coral forecast")) {
+  throw new Error("The preview must read only the chosen server channel into the viewer");
+}
+const overlap = {
+  ...archive,
+  messages: [
+    { ...archive.messages[0], content: "Updated coral forecast", timestampEdited: "2026-11-27T12:00:00Z",
+      attachments: [{ fileName: "updated-map.png", url: "https://example.test/updated.png" }] },
+    ...secondArchivePart.messages,
+  ],
+};
+await chooseArchive(firstArchivePart, overlap, firstArchivePart);
+const overlapPreview = collectText(byId.get("discord-archive-results"));
+if (!overlapPreview.includes("Updated coral forecast") || !overlapPreview.includes("Coral forecast") ||
+    !overlapPreview.includes("Earlier observed versions") || !overlapPreview.includes("updated-map.png") ||
+    (overlapPreview.match(/Coral forecast/g) || []).length !== 1 || savedDiscordCalls.length) {
+  throw new Error("Overlapping parts should preview both distinct versions and deduplicate repeated observations before saving");
+}
+await chooseArchive(firstArchivePart, otherArchiveChannel, secondArchivePart, privateArchiveFile);
+bundleChannel.value = "100/999";
+await bundleChannel.dispatch("change");
+byId.get("discord-archive-consent").checked = true;
+await byId.get("discord-archive-consent").dispatch("change");
+bundleChannel.value = "100/101";
+await bundleChannel.dispatch("change");
+if (!byId.get("discord-archive-status").textContent.includes("2 JSON parts") ||
+    !collectText(byId.get("discord-archive-results")).includes("Unrelated text") ||
+    byId.get("discord-archive-consent").checked || !byId.get("btn-save-discord-archive").disabled) {
+  throw new Error("Selecting a channel must merge its parts and require fresh retention consent");
+}
+byId.get("discord-archive-query").value = "Harbor coral";
+await byId.get("discord-archive-query").dispatch("input");
+const archiveText = collectText(byId.get("discord-archive-results"));
+if (!archiveText.includes("Coral forecast") || archiveText.includes("Unrelated text")) {
+  throw new Error("Discord archive search must match both author and text");
+}
+await byId.get("btn-save-discord-archive").click();
+if (savedDiscordCalls.length) {
+  throw new Error("Preview must not save any source data before retention consent");
+}
+const archiveConsent = byId.get("discord-archive-consent");
+archiveConsent.checked = true;
+await archiveConsent.dispatch("change");
+archiveStorageFull = true;
+await byId.get("btn-save-discord-archive").click();
+if (!collectText(byId.get("toast-container")).includes("Archive storage is full. Remove a saved channel and retry.") ||
+    !archiveConsent.checked || byId.get("btn-save-discord-archive").disabled) {
+  throw new Error("A full archive must explain how to free space and keep the save available for retry");
+}
+archiveStorageFull = false;
+await byId.get("btn-save-discord-archive").click();
+if (savedDiscordCalls.length !== 1 || savedDiscordCalls[0].authorized_to_retain !== true ||
+    savedDiscordCalls[0].source_json !== undefined ||
+    JSON.stringify(savedDiscordCalls[0].source_parts) !==
+      JSON.stringify([firstArchivePart, secondArchivePart].map((part) => JSON.stringify(part)))) {
+  throw new Error("Saving must send only the two selected-channel parts with explicit consent");
+}
+if (!byId.get("discord-archive-status").textContent.includes("2 new messages, 0 additional versions, 0 already saved")) {
+  throw new Error("The archive should display the server's import summary after a successful save");
+}
+const archiveUsage = byId.get("discord-archive-usage");
+if (archiveUsage.classList.contains("hidden") || !archiveUsage.textContent.includes("of 64.00 MiB used") ||
+    !archiveUsage.textContent.includes("1 of 32 saved channels")) {
+  throw new Error("The saved channel list must show the current byte and channel usage");
+}
+await byId.get("btn-clear-discord-archive").click();
+const savedChannelPicker = byId.get("discord-saved-channel");
+savedChannelPicker.value = "100/101";
+await savedChannelPicker.dispatch("change");
+const reopeningArchive = byId.get("btn-open-saved-discord").click();
+byId.get("discord-archive-query").value = "Harbor coral";
+await byId.get("discord-archive-query").dispatch("input");
+await reopeningArchive;
+const savedArchiveText = collectText(byId.get("discord-archive-results"));
+if (!savedArchiveText.includes("Coral forecast") || savedArchiveText.includes("Unrelated text")) {
+  throw new Error("Saved server text must remain searchable after clearing and reopening the view");
+}
+await byId.get("btn-search-saved-discord").click();
+if (!byId.get("discord-archive-status").textContent.includes("1 match across 1 saved channel") ||
+    !collectText(byId.get("discord-archive-results")).includes("Coral forecast")) {
+  throw new Error("Search across saved archives must show the matching channel and message");
+}
+const openFoundMessage = findNodes(byId.get("discord-archive-results"), (node) =>
+  node.tagName === "BUTTON" && node.textContent === "Open message")[0];
+const channelRequestsBeforeHit = archiveOpenCalls.length;
+await openFoundMessage.click();
+if (!byId.get("discord-archive-status").textContent.includes("#General Archive") ||
+    !collectText(byId.get("discord-archive-results")).includes("Coral forecast") ||
+    archiveOpenCalls.length !== channelRequestsBeforeHit || focusedArchiveRequests.at(-1)?.message_id !== "102") {
+  throw new Error("A search hit must request only its original saved message");
+}
+const archiveResults = byId.get("discord-archive-results");
+const referenceButtons = (root) => findNodes(root, (node) =>
+  node.tagName === "BUTTON" && node.textContent === "Open referenced message");
+const callsBeforeJump = archiveOpenCalls.length;
+await referenceButtons(archiveResults)[0].click();
+if (!collectText(archiveResults).includes("Unrelated text") || collectText(archiveResults).includes("Coral forecast") ||
+    document.activeElement !== archiveResults.children[0] || archiveOpenCalls.length !== callsBeforeJump ||
+    focusedArchiveRequests.at(-1)?.message_id !== "103") {
+  throw new Error("A same-channel reference from a focused message must request only its target");
+}
+if (!collectText(archiveResults).includes("unavailable in saved archives") || referenceButtons(archiveResults).length) {
+  throw new Error("An explicit unsaved server must not be resolved to the currently open channel");
+}
+await byId.get("btn-show-discord-channel").click();
+if (!collectText(archiveResults).includes("Coral forecast") || !collectText(archiveResults).includes("Unrelated text") ||
+    archiveOpenCalls.length !== callsBeforeJump + 1) {
+  throw new Error("Show full channel must leave focused-message mode and clear the filter");
+}
+byId.get("discord-archive-query").value = "";
+const archiveFilters = {
+  "discord-search-phrase": "Coral forecast",
+  "discord-search-exclude": "cancelled draft",
+  "discord-search-channel": "100/101",
+  "discord-search-author": "Harbor",
+  "discord-search-from": "2026-11-26",
+  "discord-search-through": "2026-11-25",
+};
+for (const [id, value] of Object.entries(archiveFilters)) {
+  byId.get(id).value = value;
+  await byId.get(id).dispatch("input");
+}
+byId.get("discord-search-latest").checked = true;
+await byId.get("discord-search-latest").dispatch("input");
+await byId.get("btn-search-saved-discord").click();
+if (archiveSearchCalls.length !== 1 ||
+    !byId.get("discord-archive-status").textContent.includes("starting date")) {
+  throw new Error("An inverted date range should stay in the client with clear feedback");
+}
+byId.get("discord-search-through").value = "2026-11-26";
+await byId.get("discord-search-through").dispatch("input");
+await byId.get("btn-search-saved-discord").click();
+const archiveSearch = archiveSearchCalls.at(-1);
+if (archiveSearchCalls.length !== 2 || archiveSearch.query || archiveSearch.author !== "Harbor" ||
+    archiveSearch.exact_phrase !== "Coral forecast" || archiveSearch.exclude_terms !== "cancelled draft" ||
+    archiveSearch.channel?.guild_id !== "100" || archiveSearch.channel?.channel_id !== "101" ||
+    archiveSearch.sent_from !== "2026-11-26" || archiveSearch.sent_through !== "2026-11-26" ||
+    !archiveSearch.latest_only || !collectText(byId.get("discord-archive-results")).includes("Coral forecast") ||
+    collectText(byId.get("discord-archive-results")).includes("Unrelated text")) {
+  throw new Error("The filter controls should narrow the saved archive search without requiring text");
+}
+for (const id of Object.keys(archiveFilters)) {
+  byId.get(id).value = "";
+  await byId.get(id).dispatch("input");
+}
+const attachmentFilter = byId.get("discord-search-attachment");
+attachmentFilter.value = "MAP";
+await attachmentFilter.dispatch("input");
+await attachmentFilter.dispatch("keydown", { key: "Enter" });
+if (archiveSearchCalls.at(-1).attachment_name !== "MAP" || !collectText(archiveResults).includes("reef-map.png") ||
+    collectText(archiveResults).includes("https://example.test")) {
+  throw new Error("Filename search must show the matching attachment name as text");
+}
+attachmentFilter.value = "";
+await attachmentFilter.dispatch("input");
+const messageLinkFilter = byId.get("discord-search-message");
+messageLinkFilter.value = "https://discord.com/channels/100/101/103";
+await messageLinkFilter.dispatch("input");
+await messageLinkFilter.dispatch("keydown", { key: "Enter" });
+if (archiveSearchCalls.at(-1).message_ref !== messageLinkFilter.value ||
+    !collectText(archiveResults).includes("Unrelated text") || collectText(archiveResults).includes("Coral forecast")) {
+  throw new Error("A message link should find the exact saved result");
+}
+messageLinkFilter.value = "";
+await messageLinkFilter.dispatch("input");
+byId.get("discord-archive-query").value = "pagination fixture";
+await byId.get("discord-archive-query").dispatch("input");
+byId.get("discord-search-author").value = "Harbor";
+await byId.get("discord-search-author").dispatch("input");
+await byId.get("btn-search-saved-discord").click();
+const newestMatches = byId.get("btn-discord-newest-matches");
+const olderMatches = byId.get("btn-discord-older-matches");
+if (!newestMatches.disabled || olderMatches.disabled || !collectText(archiveResults).includes("Newest result")) {
+  throw new Error("The newest page must offer older matches when they exist");
+}
+await olderMatches.click();
+const olderRequest = archiveSearchCalls.at(-1);
+if (olderRequest.query !== "pagination fixture" || olderRequest.author !== "Harbor" ||
+    olderRequest.before?.message_id !== "102" || olderRequest.before?.channel_id !== "101" ||
+    !olderMatches.disabled || newestMatches.disabled || !collectText(archiveResults).includes("Older result") ||
+    document.activeElement !== byId.get("discord-archive-status")) {
+  throw new Error("Older matches must carry the search criteria and cursor through the final page");
+}
+await newestMatches.click();
+if (archiveSearchCalls.at(-1).before || !collectText(archiveResults).includes("Newest result")) {
+  throw new Error("Newest matches must restart the current search");
+}
+byId.get("discord-archive-query").value = "";
+await byId.get("discord-archive-query").dispatch("input");
+if (!byId.get("discord-search-pages").classList.contains("hidden")) {
+  throw new Error("Editing a search filter must clear the old page controls");
+}
+byId.get("discord-search-author").value = "";
+await byId.get("discord-search-author").dispatch("input");
+const thread = {
+  ...archive, channel: { id: "105", name: "Weather Thread", type: "GuildPublicThread",
+    categoryId: "101", category: "General Archive" },
+  messages: [
+    { ...archive.messages[0], id: "106", content: "Thread reply", reference: { messageId: "102", channelId: "101" } },
+    { ...archive.messages[0], id: "107", content: "Uncaptured parent message",
+      reference: { messageId: "999", channelId: "101" } },
+  ],
+};
+await chooseArchive(thread);
+archiveConsent.checked = true;
+await archiveConsent.dispatch("change");
+await byId.get("btn-save-discord-archive").click();
+const parentChannel = byId.get("btn-open-discord-parent");
+if (parentChannel.classList.contains("hidden")) {
+  throw new Error("A saved thread must expose its saved parent channel");
+}
+const threadRow = (text) => findNodes(archiveResults, (node) =>
+  node.tagName === "ARTICLE" && collectText(node).includes(text))[0];
+await referenceButtons(threadRow("Uncaptured parent message"))[0].click();
+if (!collectText(byId.get("toast-container")).includes("referenced message was not captured") ||
+    !collectText(archiveResults).includes("Thread reply")) {
+  throw new Error("A missing target in a saved channel must keep the source view and explain the gap");
+}
+await referenceButtons(threadRow("Thread reply"))[0].click();
+if (focusedArchiveRequests.at(-1)?.channel_id !== "101" || focusedArchiveRequests.at(-1)?.message_id !== "102" ||
+    !collectText(archiveResults).includes("Coral forecast") || collectText(archiveResults).includes("Thread reply")) {
+  throw new Error("A cross-channel reference must open the matching saved message");
+}
+savedChannelPicker.value = "100/105";
+await savedChannelPicker.dispatch("change");
+await byId.get("btn-open-saved-discord").click();
+await parentChannel.click();
+if (!byId.get("discord-archive-status").textContent.includes("#General Archive") ||
+    !collectText(archiveResults).includes("Unrelated text") || !parentChannel.classList.contains("hidden")) {
+  throw new Error("Opening a saved thread parent must show the full channel");
+}
+const snapshotContents = {
+  author: "Harbor", timestamp: "2026-11-26T00:00:00Z", text: "Current forecast",
+  edited_at: null, reference: null, attachments: [],
+};
+const channelSnapshot = {
+  format: "wobbegong.discord-channel", version: 1,
+  archive: {
+    guild_id: "100", channel_id: "120", channel_type: "GuildTextChat",
+    server: "Fixture server", channel: "From another vault", parent_id: null, parent: null,
+    entries: [
+      { id: "121", ...snapshotContents, previous_versions: [{ ...snapshotContents, text: "Earlier forecast" }] },
+      { id: "118", ...snapshotContents, text: "Older nearby note",
+        previous_versions: [{ ...snapshotContents, text: "Earlier revision of nearby note" }] },
+      { id: "122", ...snapshotContents, text: "Newer nearby note", previous_versions: [] },
+    ],
+  },
+};
+const savedCount = savedDiscordCalls.length;
+await chooseArchive(channelSnapshot, firstArchivePart);
+if (!byId.get("discord-archive-status").textContent.includes("on its own")) {
+  throw new Error("A Wobbegong channel export should be selected on its own");
+}
+await chooseArchive(channelSnapshot);
+await byId.get("btn-save-discord-archive").click();
+if (savedDiscordCalls.length !== savedCount || !collectText(archiveResults).includes("Earlier forecast") ||
+    collectText(archiveResults).includes("Erase saved message")) {
+  throw new Error("The local snapshot preview must show earlier history and require fresh consent");
+}
+archiveConsent.checked = true;
+await archiveConsent.dispatch("change");
+await byId.get("btn-save-discord-archive").click();
+const savedSnapshot = savedDiscordCalls.at(-1);
+if (savedDiscordCalls.length !== savedCount + 1 || savedSnapshot.authorized_to_retain !== true ||
+    savedSnapshot.snapshot?.archive.entries.find(({ id }) => id === "121").previous_versions[0].text !== "Earlier forecast" ||
+    !collectText(archiveResults).includes("Current forecast")) {
+  throw new Error("The archive picker must send the selected snapshot and show the saved channel");
+}
+byId.get("discord-archive-query").value = "historical fixture";
+await byId.get("discord-archive-query").dispatch("input");
+await byId.get("btn-search-saved-discord").click();
+const excerptSelectors = findNodes(archiveResults, (node) => node.tagName === "INPUT" && node.type === "checkbox");
+const excerptActions = byId.get("discord-excerpt-actions");
+const copyExcerpts = findNodes(excerptActions, (node) =>
+  node.tagName === "BUTTON" && node.textContent === "Copy selected excerpts as JSON")[0];
+if (excerptSelectors.length !== 2 || !copyExcerpts?.disabled) {
+  throw new Error("Copying excerpts must require a selection from the displayed results");
+}
+const clipboardBeforeExcerpts = clipboardWrites.length;
+const callsBeforeExcerpts = archiveSearchCalls.length;
+const readsBeforeExcerpts = focusedArchiveRequests.length;
+excerptSelectors[0].checked = true;
+await excerptSelectors[0].dispatch("change");
+if (copyExcerpts.disabled || clipboardWrites.length !== clipboardBeforeExcerpts) {
+  throw new Error("Selecting an excerpt must only enable explicit copying");
+}
+await copyExcerpts.click();
+const excerpts = JSON.parse(clipboardWrites.at(-1));
+const selectedExcerpt = excerpts.excerpts[0];
+if (clipboardWrites.length !== clipboardBeforeExcerpts + 1 ||
+    excerpts.format !== "wobbegong.discord-search-excerpts" || excerpts.version !== 1 ||
+    excerpts.excerpts.length !== 1 || selectedExcerpt.excerpt !== "Earlier forecast" ||
+    selectedExcerpt.guild_id !== "100" || selectedExcerpt.channel_id !== "120" ||
+    selectedExcerpt.message_id !== "121" || selectedExcerpt.observation_id !== "a".repeat(64) ||
+    selectedExcerpt.previous_version !== true || clipboardWrites.at(-1).includes("historical fixture") ||
+    archiveSearchCalls.length !== callsBeforeExcerpts || focusedArchiveRequests.length !== readsBeforeExcerpts) {
+  throw new Error("Copy must use only the selected excerpt and its saved version without opening the message");
+}
+navigator.clipboard.writeText = async () => { throw new Error("Clipboard access denied"); };
+await copyExcerpts.click();
+const manualExcerpt = findNodes(excerptActions, (node) =>
+  node.getAttribute("aria-label") === "Copy archive excerpts manually")[0];
+if (manualExcerpt?.value !== clipboardWrites.at(-1) || document.activeElement !== manualExcerpt) {
+  throw new Error("A denied copy must offer the selected JSON for manual copying");
+}
+let rejectExcerptCopy;
+navigator.clipboard.writeText = () => new Promise((_resolve, reject) => { rejectExcerptCopy = reject; });
+const pendingExcerptCopy = copyExcerpts.click();
+const earlierHit = findNodes(archiveResults, (node) => node.tagName === "BUTTON" && node.textContent === "Open message")[0];
+await earlierHit.click();
+rejectExcerptCopy(new Error("Clipboard access denied"));
+await pendingExcerptCopy;
+navigator.clipboard.writeText = writeToClipboard;
+if (manualExcerpt.value || findNodes(excerptActions, (node) =>
+  node.getAttribute("aria-label") === "Copy archive excerpts manually").length) {
+  throw new Error("Leaving the search results must clear manual copies and suppress late clipboard fallbacks");
+}
+const earlierRow = archiveResults.children[0];
+if (!collectText(earlierRow).includes("Matched earlier observed version") ||
+    !collectText(earlierRow).includes("Earlier forecast") || collectText(earlierRow).includes("Current forecast") ||
+    !collectText(archiveResults.children[1]).includes("Current forecast") ||
+    focusedArchiveRequests.at(-1)?.observation_id !== "a".repeat(64) || document.activeElement !== earlierRow) {
+  throw new Error("Opening a historical result must put the matching version first and focus it");
+}
+const showArchiveContext = byId.get("btn-show-discord-context");
+const beforeContext = archiveOpenCalls.length;
+if (showArchiveContext.classList.contains("hidden") || showArchiveContext.textContent !== "Show nearby messages") {
+  throw new Error("A focused match must offer nearby messages");
+}
+await showArchiveContext.click();
+const withContext = collectText(archiveResults);
+if (focusedArchiveRequests.at(-1)?.context !== 5 || focusedArchiveRequests.at(-1)?.observation_id !== "a".repeat(64) ||
+    archiveOpenCalls.length !== beforeContext || !withContext.includes("Older nearby note") ||
+    !withContext.includes("Newer nearby note") || withContext.includes("Earlier revision of nearby note") ||
+    !collectText(document.activeElement).includes("Matched earlier observed version")) {
+  throw new Error("The context read must retain the matched version, show nearby latest versions, and focus the match");
+}
+const eraseNeighbor = findNodes(archiveResults.children[0], (node) =>
+  node.tagName === "BUTTON" && node.textContent === "Erase all saved versions")[0];
+await eraseNeighbor.click();
+if (collectText(archiveResults).includes("Newer nearby note") ||
+    !collectText(archiveResults).includes("Earlier forecast") ||
+    !collectText(archiveResults).includes("Older nearby note")) {
+  throw new Error("Erasing a neighbor must clear it and keep the focused archive context");
+}
+await showArchiveContext.click();
+if (focusedArchiveRequests.at(-1)?.context !== 0 || focusedArchiveRequests.at(-1)?.observation_id !== "a".repeat(64) ||
+    collectText(archiveResults).includes("Older nearby note") ||
+    !collectText(document.activeElement).includes("Matched earlier observed version")) {
+  throw new Error("Returning to one message must keep the exact saved observation and restore focus");
+}
+const eraseMessage = findNodes(archiveResults.children[1], (node) =>
+  node.tagName === "BUTTON" && node.textContent === "Erase all saved versions")[0];
+if (!eraseMessage) {
+  throw new Error("A saved message must offer explicit erasure of all versions");
+}
+await eraseMessage.click();
+if (collectText(archiveResults).includes("Current forecast") || collectText(archiveResults).includes("Earlier forecast") ||
+    !collectText(byId.get("toast-container")).includes("Message erased from this vault.")) {
+  throw new Error("Erasure must clear the saved message and its previous version from the open view");
+}
+await globalThis.document.dispatch("keydown", { key: "Escape" });
+
+await byId.get("btn-open-gifs").click();
+byId.get("gif-query").value = "coffee";
+await byId.get("gif-query").dispatch("input");
+const coffeePicks = findNodes(byId.get("gif-results"), (node) => node.tagName === "BUTTON");
+if (coffeePicks.length !== 1 || !collectText(coffeePicks[0]).includes("Coffee hug")) {
+  throw new Error("Expected a single bundled coffee GIF");
+}
+await byId.get("gif-query").dispatch("keydown", { key: "ArrowDown" });
+if (document.activeElement !== coffeePicks[0]) {
+  throw new Error("Arrow Down must move focus to the matching GIF");
+}
+await waitForUi(() => !byId.get("gif-status").textContent.includes("Searching saved GIFs"),
+  "The saved GIF search must finish");
+const updatedCoffeePick = byId.get("gif-results").children[0];
+if (updatedCoffeePick === coffeePicks[0] || document.activeElement !== updatedCoffeePick) {
+  throw new Error("Focus must stay on the bundled GIF as saved results finish loading");
+}
+await document.activeElement.click();
+if (!collectText(byId.get("compose-attachments-list")).includes("gif-coffee.gif") ||
+    !collectText(byId.get("compose-attachments-list")).includes("Relay storage limit reached")) {
+  throw new Error("The bundled GIF was not staged through the attachment flow");
+}
+await byId.get("compose-form").dispatch("submit");
+await byId.get("btn-open-gifs").click();
+const gifResults = byId.get("gif-results");
+byId.get("gif-query").value = "unavailable";
+await byId.get("gif-query").dispatch("input");
+const offlinePreview = findNodes(gifResults, (node) => node.tagName === "BUTTON" && node.textContent === "Preview");
+await offlinePreview[0].click();
+if (mediaDownloads.at(-1).local_only !== true || mediaDownloads.at(-1).cache_on_disk !== false ||
+    !collectText(gifResults).includes("No offline copy")) {
+  throw new Error("A shared GIF preview must ask for a local copy only and report a cache miss");
+}
+byId.get("gif-query").value = "gif-coffee.gif";
+await byId.get("gif-query").dispatch("input");
+const sharedCoffee = findNodes(gifResults, (node) =>
+  node.tagName === "BUTTON" && node.textContent === "gif-coffee.gif");
+if (sharedCoffee.length !== 1) {
+  throw new Error("Expected the shared GIF in the current DM");
+}
+await sharedCoffee[0].click();
+if (!collectText(byId.get("compose-attachments-list")).includes("gif-coffee.gif")) {
+  throw new Error("The existing GIF reference was not staged");
+}
+await contactButton("navigator").click();
+if (!byId.get("compose-attachments-list").classList.contains("hidden")) {
+  throw new Error("A GIF reference can only be staged in its original DM");
+}
+await byId.get("btn-open-gifs").click();
+if (collectText(gifResults).includes("gif-coffee.gif")) {
+  throw new Error("GIFs from Cara's DM must not appear in another picker");
+}
+await globalThis.document.dispatch("keydown", { key: "Escape" });
+await contactButton("cara").click();
+await byId.get("compose-form").dispatch("submit");
+if (sentAttachments.length !== 2 || sentAttachments[0].blob_cid !== sentAttachments[1].blob_cid ||
+    mediaUploads.length !== 1) {
+  throw new Error("Sending the shared GIF again must reuse its encrypted reference without uploading");
+}
+await byId.get("btn-open-gifs").click();
+byId.get("gif-query").value = "Nutation";
+await byId.get("gif-query").dispatch("input");
+if (commonsRequests.length) {
+  throw new Error("Typing in the GIF picker must not contact Commons");
+}
+await byId.get("btn-search-commons-gifs").click();
+const commonsButton = (prefix) => findNodes(gifResults, (node) =>
+  node.tagName === "BUTTON" && node.getAttribute("aria-label") === prefix + " Nutation.gif")[0];
+if (!commonsButton("Add") || commonsRequests.length !== 1 || !commonsRequests[0].body.user_consented) {
+  throw new Error("An explicit Commons search must fetch metadata before any acquisition");
+}
+await discardPendingCommonsDraft("/api/v1/media/commons/acquire", commonsButton("Add"), async () => {
+  byId.get("gif-query").value = "different search";
+  await byId.get("gif-query").dispatch("input");
+  byId.get("gif-query").value = "Nutation";
+  await byId.get("gif-query").dispatch("input");
+});
+await byId.get("btn-search-commons-gifs").click();
+await commonsButton("Add").click();
+await byId.get("compose-form").dispatch("submit");
+if (commonsRequests.length !== 3 || commonsRequests.at(-1).body.revision !== "7".repeat(40) ||
+    sentAttachments.at(-1).commons_source?.license !== "CC0") {
+  throw new Error("The selected revision and its provenance must travel with the encrypted attachment");
+}
+await byId.get("btn-open-gifs").click();
+byId.get("gif-query").value = "Nutation";
+await byId.get("gif-query").dispatch("input");
+await byId.get("btn-search-commons-gifs").click();
+await commonsButton("Reuse").click();
+await byId.get("compose-form").dispatch("submit");
+if (commonsRequests.filter(({ path }) => path.endsWith("/acquire")).length !== 1 ||
+    sentAttachments.at(-1).blob_cid !== sentAttachments.at(-2).blob_cid) {
+  throw new Error("Reusing an earlier Commons choice in its DM must not reacquire the file");
+}
+
+const gifFileLink = "https://commons.wikimedia.org/wiki/File:Nutation.gif";
+const commonsAttach = byId.get("btn-attach-commons-file");
+const commonsCheck = byId.get("btn-check-commons-file");
+const previousCommonsRequests = commonsRequests.length;
+const originalCommonsAttachment = sentAttachments.at(-1);
+byId.get("compose-input").value = gifFileLink;
+await byId.get("compose-input").dispatch("input");
+if (commonsAttach.classList.contains("hidden") || commonsAttach.textContent !== "Reuse from this DM") {
+  throw new Error("An earlier attachment from the pasted Commons page must be directly reusable");
+}
+await commonsAttach.click();
+await byId.get("compose-form").dispatch("submit");
+if (commonsRequests.length !== previousCommonsRequests ||
+    sentAttachments.at(-1).blob_cid !== originalCommonsAttachment.blob_cid) {
+  throw new Error("Pasted-link reuse must stage the exact prior ciphertext reference without any Commons request");
+}
+await contactButton("navigator").click();
+byId.get("compose-input").value = gifFileLink;
+await byId.get("compose-input").dispatch("input");
+if (commonsRequests.length !== previousCommonsRequests || !commonsAttach.classList.contains("hidden") ||
+    commonsCheck.textContent !== "Check Commons GIF") {
+  throw new Error("Pasting a Commons URL in a different DM must neither fetch nor reuse the old attachment");
+}
+await commonsCheck.click();
+if (commonsRequests.length !== previousCommonsRequests + 1 ||
+    commonsRequests.at(-1).path !== "/api/v1/media/commons/preview" ||
+    commonsRequests.at(-1).body.url !== gifFileLink || !commonsRequests.at(-1).body.user_consented ||
+    commonsAttach.textContent !== "Attach selected version") {
+  throw new Error("Checking a pasted Commons GIF URL must request metadata with explicit consent");
+}
+await discardPendingCommonsDraft("/api/v1/media/commons/acquire", commonsAttach, async () => {
+  await contactButton("cara").click();
+});
+await contactButton("navigator").click();
+byId.get("compose-input").value = gifFileLink;
+await byId.get("compose-input").dispatch("input");
+await commonsCheck.click();
+await commonsAttach.click();
+if (commonsRequests.length !== previousCommonsRequests + 3 || !commonsRequests.at(-1).path.endsWith("/acquire") ||
+    commonsRequests.at(-1).body.revision !== "7".repeat(40)) {
+  throw new Error("Only choosing to attach should request the selected revision");
+}
+await byId.get("compose-form").dispatch("submit");
+await contactButton("cara").click();
+
+// Search for a Commons video, reuse a saved revision, and acquire a new one.
+const videoPickerProviderCalls = commonsRequests.length;
+const mediaQuery = byId.get("gif-query");
+const mediaResults = byId.get("gif-results");
+const searchCommons = byId.get("btn-search-commons-gifs");
+const openverseSearch = byId.get("btn-search-openverse");
+const pickVideo = (label) => findNodes(mediaResults,
+  (item) => item.tagName === "BUTTON" && item.textContent === label)[0];
+const removeVideoDraft = (label) => findNodes(byId.get("compose-attachments-list"),
+  (item) => item.tagName === "BUTTON" && item.getAttribute("aria-label") === "Remove " + label + " from draft")[0].click();
+await byId.get("btn-open-commons-videos").click();
+mediaQuery.value = "small clips";
+await mediaQuery.dispatch("input");
+if (commonsRequests.length !== videoPickerProviderCalls ||
+    byId.get("gif-picker-title").textContent !== "Find a video" ||
+    !byId.get("openverse-media-search").classList.contains("hidden") || !openverseSearch.disabled) {
+  throw new Error("Opening and typing in the video picker must keep the search local");
+}
+await searchCommons.click();
+if (commonsRequests.at(-1).path !== "/api/v1/media/commons/video/search" ||
+    commonsRequests.at(-1).body.user_consented !== true ||
+    !collectText(mediaResults).includes("12 s")) {
+  throw new Error("The explicit video search must send consent and display useful metadata");
+}
+await pickVideo("Cached clip").click();
+if (commonsRequests.length !== videoPickerProviderCalls + 1) {
+  throw new Error("Selecting a saved video revision must look for local copies first");
+}
+await pickVideo("I have permission. Add copy").click();
+if (commonsRequests.length !== videoPickerProviderCalls + 1 ||
+    savedCommonsCalls.at(-1).body.expected_revision.revision !== savedCommonsSource.revision ||
+    !collectText(byId.get("compose-attachments-list")).includes(savedCommonsAttachment.filename)) {
+  throw new Error("The video picker must stage the exact reused revision without reacquiring from Commons");
+}
+await removeVideoDraft(savedCommonsAttachment.filename);
+
+await byId.get("btn-open-commons-videos").click();
+mediaQuery.value = "small clips";
+await mediaQuery.dispatch("input");
+await searchCommons.click();
+await pickVideo("New clip").click();
+if (commonsRequests.at(-1).path !== "/api/v1/media/commons/video/acquire" ||
+    commonsRequests.at(-1).body.page_id !== 41 || commonsRequests.at(-1).body.revision !== "7".repeat(40) ||
+    !collectText(byId.get("compose-attachments-list")).includes("Fixture.webm")) {
+  throw new Error("A new video must be acquired from its explicit selected revision");
+}
+await removeVideoDraft("Fixture.webm");
+
+// Each extra provider page requires an explicit action, including after an empty page.
+const moreWikimedia = () => pickVideo("More Wikimedia results");
+const beforePagedVideo = commonsRequests.length;
+await byId.get("btn-open-commons-videos").click();
+mediaQuery.value = "paged video";
+await mediaQuery.dispatch("input");
+await searchCommons.click();
+if (commonsRequests.length !== beforePagedVideo + 1 || commonsRequests.at(-1).body.offset !== 0 ||
+    !pickVideo("Cached clip") || pickVideo("New clip") || !moreWikimedia()) {
+  throw new Error("A Wikimedia search must show the first page without automatically requesting more");
+}
+await moreWikimedia().click();
+if (commonsRequests.length !== beforePagedVideo + 2 || !pickVideo("Cached clip") || !moreWikimedia() ||
+    !byId.get("gif-status").textContent.includes("Try again")) {
+  throw new Error("A failed continuation must preserve the displayed page and allow a retry");
+}
+await moreWikimedia().click();
+const retryPage = commonsRequests.at(-1).body;
+if (commonsRequests.length !== beforePagedVideo + 3 || retryPage.offset !== 24 ||
+    retryPage.query !== "paged video" || retryPage.user_consented !== true ||
+    moreWikimedia() || !pickVideo("New clip") ||
+    findNodes(mediaResults, (item) => item.tagName === "BUTTON" && item.textContent === "Cached clip").length !== 1) {
+  throw new Error("An explicit retry must append new matches without duplicating prior results");
+}
+
+const beforePagedGif = commonsRequests.length;
+await byId.get("btn-open-gifs").click();
+mediaQuery.value = "paged GIF";
+await mediaQuery.dispatch("input");
+await searchCommons.click();
+if (commonsRequests.length !== beforePagedGif + 1 ||
+    !byId.get("gif-status").textContent.includes("No new eligible") || !moreWikimedia()) {
+  throw new Error("An empty eligible page must still allow the user to get more GIF results");
+}
+await moreWikimedia().click();
+if (commonsRequests.length !== beforePagedGif + 2 || commonsRequests.at(-1).body.offset !== 12 ||
+    commonsRequests.at(-1).body.user_consented !== true ||
+    !pickVideo(archivedGif.filename) || moreWikimedia()) {
+  throw new Error("The continued GIF search must show eligible results from the next page");
+}
+
+const providerBeforeOfflineSearch = commonsRequests.length;
+await byId.get("btn-open-commons-videos").click();
+const videoOfflineOnly = byId.get("gif-offline-only");
+videoOfflineOnly.checked = true;
+await videoOfflineOnly.dispatch("change");
+mediaQuery.value = "uploaded clip";
+await mediaQuery.dispatch("input");
+await waitForUi(() => pickVideo("Play saved video"),
+  "An uploaded video without Commons provenance must appear in offline search");
+await pickVideo("Play saved video").click();
+const uploadedPlayer = byId.get("saved-video-player").children[0];
+if (uploadedPlayer.src !== "/media/video/" + uploadedVideoEntry.message_id + "/0/local" ||
+    commonsRequests.length !== providerBeforeOfflineSearch) {
+  throw new Error("An uploaded video should use its original local-only stream");
+}
+await byId.get("btn-close-saved-video").click();
+const sendsBeforeVideoStage = sentAttachments.length;
+await pickVideo("Add to draft").click();
+if (savedVideoStages.length || !pickVideo("I have permission. Add copy")) {
+  throw new Error("Adding a video from another DM must show confirmation before requesting bytes");
+}
+await pickVideo("I have permission. Add copy").click();
+if (savedVideoStages.length !== 1 || savedVideoStages[0].blob_cid !== uploadedVideoEntry.blob_cid ||
+    savedVideoStages[0].contact_id !== "WBG0:peer_bob_99" ||
+    savedVideoStages[0].user_consented !== true || savedVideoStages[0].allow_relay !== false ||
+    !collectText(byId.get("compose-attachments-list")).includes(uploadedVideoEntry.filename) ||
+    sentAttachments.length !== sendsBeforeVideoStage || commonsRequests.length !== providerBeforeOfflineSearch) {
+  throw new Error("A confirmed cross-DM video must add a local copy without sending or contacting a provider");
+}
+await removeVideoDraft(uploadedVideoEntry.filename);
+await byId.get("btn-open-commons-videos").click();
+mediaQuery.value = "uploaded clip";
+await mediaQuery.dispatch("input");
+await waitForUi(() => pickVideo("Open original message"), "An upload should still link to the original message");
+exerciseNavigatorHistory = true;
+await pickVideo("Open original message").click();
+exerciseNavigatorHistory = false;
+if (byId.get("conv-title").textContent !== "navigator" ||
+    !document.activeElement?.classList.contains("attachment-card") ||
+    !collectText(document.activeElement).includes(uploadedVideoEntry.filename)) {
+  throw new Error("Opening an uploaded search result should focus the original attachment");
+}
+await byId.get("btn-open-commons-videos").click();
+mediaQuery.value = "uploaded clip";
+await mediaQuery.dispatch("input");
+await waitForUi(() => pickVideo("Add to draft"), "The saved video should be reusable in its original DM");
+await pickVideo("Add to draft").click();
+if (!collectText(byId.get("compose-attachments-list")).includes(uploadedVideoEntry.filename) ||
+    savedVideoStages.length !== 1 || sentVideoReferences.length) {
+  throw new Error("Staging a video from this DM must avoid copying bytes or sending");
+}
+await byId.get("compose-form").dispatch("submit");
+if (sentVideoReferences.length !== 1 || sentVideoReferences[0].message_id !== uploadedVideoEntry.message_id ||
+    sentVideoReferences[0].attachment_index !== 0 || sentVideoReferences[0].blob_cid !== uploadedVideoEntry.blob_cid ||
+    sentAttachments.length !== sendsBeforeVideoStage || commonsRequests.length !== providerBeforeOfflineSearch) {
+  throw new Error("Sending a video from this DM must submit its saved reference without transferring the video");
+}
+await contactButton("cara").click();
+
+await byId.get("btn-open-commons-videos").click();
+videoOfflineOnly.checked = true;
+await videoOfflineOnly.dispatch("change");
+mediaQuery.value = "shelf";
+await mediaQuery.dispatch("input");
+await waitForUi(() => pickVideo(archivedCommonsEntry.filename),
+  "The video picker must search older saved revisions without contacting Wikimedia");
+if (!byId.get("commons-gif-search").classList.contains("hidden") ||
+    savedVideoCalls.at(-1).video_filter.offline_only !== true ||
+    commonsRequests.length !== providerBeforeOfflineSearch) {
+  throw new Error("Offline video search should only use the vault");
+}
+const savedVideoPlayer = byId.get("saved-video-player");
+const localVideoButton = pickVideo("Play saved video");
+await localVideoButton.click();
+const localVideo = savedVideoPlayer.children[0];
+if (localVideo.src !== "/media/video/" + archivedCommonsEntry.message_id + "/2/local" ||
+    localVideo.paused || !byId.get("compose-attachments-list").classList.contains("hidden")) {
+  throw new Error("Saved playback should read from the local-only stream and leave the draft alone");
+}
+await byId.get("btn-close-saved-video").click();
+if (localVideo.src || !localVideo.paused || savedVideoPlayer.children.length ||
+    document.activeElement !== localVideoButton) {
+  throw new Error("Closing the player should clear the video and return focus");
+}
+await pickVideo(archivedCommonsEntry.filename).click();
+if (!collectText(byId.get("compose-attachments-list")).includes(archivedCommonsEntry.filename)) {
+  throw new Error("A saved current-DM video should stage its existing reference");
+}
+await removeVideoDraft(archivedCommonsEntry.filename);
+
+await byId.get("btn-open-commons-videos").click();
+mediaQuery.value = "shelf";
+await mediaQuery.dispatch("input");
+await waitForUi(() => pickVideo("More videos"), "Saved video search should offer later result pages");
+await pickVideo("More videos").click();
+await pickVideo(savedCommonsAttachment.filename).click();
+await pickVideo("I have permission. Add copy").click();
+if (commonsRequests.length !== providerBeforeOfflineSearch ||
+    savedCommonsCalls.at(-1).body.allow_relay !== false ||
+    !collectText(byId.get("compose-attachments-list")).includes(savedCommonsAttachment.filename)) {
+  throw new Error("An authorized cross-DM video copy should stage without a provider or relay request");
+}
+await removeVideoDraft(savedCommonsAttachment.filename);
+
+await byId.get("btn-open-commons-videos").click();
+mediaQuery.value = "relay shelf";
+await mediaQuery.dispatch("input");
+await waitForUi(() => savedVideoCalls.at(-1).video_filter.query === "relay shelf",
+  "The picker should search saved references first");
+if (pickVideo("Play from relay")) {
+  throw new Error("Relay playback must require the relay candidate filter");
+}
+const includeVideoRelays = byId.get("gif-include-relays");
+includeVideoRelays.checked = true;
+await includeVideoRelays.dispatch("change");
+await waitForUi(() => pickVideo("Play from relay"), "The opted-in relay result should offer playback");
+const saveDmVideos = byId.get("save-dm-videos");
+if (saveDmVideos.checked || pickerVideoSaveCalls.length) {
+  throw new Error("Offline saving must start disabled and leave saved local playback alone");
+}
+saveDmVideos.checked = true;
+await saveDmVideos.dispatch("change");
+await pickVideo("Play from relay").click();
+const relayVideo = savedVideoPlayer.children[0];
+if (relayVideo.src !== "/media/video/relay-commons-message/0" ||
+    commonsRequests.length !== providerBeforeOfflineSearch ||
+    pickerVideoSaveCalls.at(-1)?.action !== "start-video-save-if-idle" ||
+    pickerVideoSaveCalls.at(-1)?.priorSource ||
+    localStore.get("wbg_ui_pref_save_dm_videos") !== "1") {
+  throw new Error("The picker must persist consent and start saving before opening relay playback");
+}
+const keepPickerVideo = byId.get("btn-saved-video-keep");
+const savePickerProgress = byId.get("btn-saved-video-retain");
+const pickerStorageNote = byId.get("saved-video-storage-status");
+await savePickerProgress.click();
+await keepPickerVideo.click();
+if (pickerVideoSaveCalls.at(-1).action !== "keep-offline" ||
+    pickerVideoSaveCalls.at(-1).body.user_consented !== true ||
+    !pickerStorageNote.textContent.includes("Not enough local storage")) {
+  throw new Error("Keeping a picker clip must request verified storage with consent and display a quota failure");
+}
+await savePickerProgress.click();
+if (pickerVideoSaveCalls.at(-1).action !== "video-save-while-playing" ||
+    pickerVideoSaveCalls.at(-1).body.enabled !== true ||
+    !pickerStorageNote.textContent.includes("1 of 3") ||
+    savePickerProgress.textContent !== "Cancel save as you watch") {
+  throw new Error("Save as you watch must show the progress of the current clip");
+}
+await savePickerProgress.click();
+if (pickerVideoSaveCalls.at(-1).body.enabled !== false) {
+  throw new Error("Cancelling retention must stop saving the current clip");
+}
+await savePickerProgress.click();
+pickerVideoStorage = { ...pickerVideoStorage, available_chunks: 3, save_failure: "quota" };
+await waitForUi(() => keepPickerVideo.textContent === "Retry saving offline",
+  "Completed stages held by the quota should offer a retry");
+await keepPickerVideo.click();
+if (pickerVideoSaveCalls.at(-1).action !== "retry-video-save" ||
+    !pickerStorageNote.textContent.includes("Available offline") ||
+    relayVideo.src !== "/media/video/relay-commons-message/0" ||
+    commonsRequests.length !== providerBeforeOfflineSearch ||
+    !byId.get("compose-attachments-list").classList.contains("hidden")) {
+  throw new Error("Retry should save the staged file without restarting playback or changing the message draft");
+}
+const pickerSavesBeforeReplay = pickerVideoSaveCalls.length;
+await pickVideo("Play saved video").click();
+const replayedVideo = savedVideoPlayer.children[0];
+if (replayedVideo.src !== "/media/video/relay-commons-message/0/local" || !relayVideo.paused ||
+    pickerVideoSaveCalls.length !== pickerSavesBeforeReplay) {
+  throw new Error("Once saved, the picker should replay using the local-only stream");
+}
+saveDmVideos.checked = false;
+await saveDmVideos.dispatch("change");
+videoOfflineOnly.checked = true;
+await videoOfflineOnly.dispatch("change");
+if (replayedVideo.src || !replayedVideo.paused || savedVideoPlayer.children.length) {
+  throw new Error("Turning on offline mode should clear the video player");
+}
+await waitForUi(() => pickVideo("Play saved video"), "The stored video should appear in offline-only results");
+await byId.get("btn-quota-dismiss").click();
+await byId.get("modal-backdrop").click();
+
+const beforeImageSearch = commonsRequests.length;
+await byId.get("btn-open-images").click();
+mediaQuery.value = "local survey";
+videoOfflineOnly.checked = true;
+await videoOfflineOnly.dispatch("change");
+await waitForUi(() => pickVideo("Add to draft"), "An offline WebP should be available in Images");
+if (!savedImageCalls.at(-1)?.offline_only || !searchCommons.disabled || !openverseSearch.disabled ||
+    commonsRequests.length !== beforeImageSearch || pickVideo("Play saved video")) {
+  throw new Error("Offline Images must search saved stills without contacting a provider");
+}
+const stillPreview = () => findNodes(gifResults, (node) =>
+  node.tagName === "IMG" && node.src?.startsWith("blob:"))[0];
+await pickVideo("Preview").click();
+if (!stillPreview() || savedImageTransfers.at(-1).body.blob_cid !== uploadedImageEntry.blob_cid ||
+    savedImageTransfers.at(-1).body.allow_relay) {
+  throw new Error("Previewing an offline image must use the saved reference and a local read");
+}
+await pickVideo("Add to draft").click();
+if (savedImageStages.length || !pickVideo("I have permission. Add copy")) {
+  throw new Error("Copying a still image from another DM must require confirmation");
+}
+await pickVideo("I have permission. Add copy").click();
+if (savedImageStages.length !== 1 || savedImageStages[0].blob_cid !== uploadedImageEntry.blob_cid ||
+    savedImageStages[0].allow_relay || !savedImageStages[0].user_consented ||
+    !collectText(byId.get("compose-attachments-list")).includes(uploadedImageEntry.filename) ||
+    commonsRequests.length !== beforeImageSearch) {
+  throw new Error("Image reuse must stage the existing local bytes after consent");
+}
+await findNodes(byId.get("compose-attachments-list"), (node) =>
+  node.tagName === "BUTTON" && node.getAttribute("aria-label") === "Remove Local survey.webp from draft")[0].click();
+await byId.get("btn-open-images").click();
+const transfersBeforeRelayImage = savedImageTransfers.length;
+mediaQuery.value = "harbor";
+await mediaQuery.dispatch("input");
+await waitForUi(() => savedImageCalls.at(-1)?.query === "harbor", "Image search should look in the saved vault");
+if (pickVideo("Preview from relay")) {
+  throw new Error("A missing image copy must require relay opt-in");
+}
+const imageRelayFilter = byId.get("gif-include-relays");
+imageRelayFilter.checked = true;
+await imageRelayFilter.dispatch("change");
+await waitForUi(() => pickVideo("Preview from relay"), "The relay image should offer a session preview");
+if (savedImageTransfers.length !== transfersBeforeRelayImage) {
+  throw new Error("Finding a relay result must leave the file unopened");
+}
+await pickVideo("Preview from relay").click();
+const openedStill = stillPreview();
+const relayImageRequest = savedImageTransfers.at(-1).body;
+if (!openedStill || !relayImageRequest.allow_relay || !relayImageRequest.user_consented ||
+    relayImageRequest.blob_cid !== relayImageEntry.blob_cid ||
+    !collectText(gifResults).includes("Open for this session") || relayImageOnDisk) {
+  throw new Error("The relay image must preview after consent without saving to disk");
+}
+const keepStill = pickVideo("Keep offline");
+keepStill.focus();
+await keepStill.click();
+if (stillPreview() !== openedStill || !relayImageOnDisk ||
+    savedImageTransfers.length !== transfersBeforeRelayImage + 2 ||
+    !savedImageTransfers.at(-1).path.endsWith("/keep-offline") ||
+    document.activeElement !== pickVideo("Hide preview") ||
+    commonsRequests.length !== beforeImageSearch) {
+  throw new Error("Keeping an image offline must preserve the preview and use the saved attachment route");
+}
+await globalThis.document.dispatch("keydown", { key: "Escape" });
+if (!revokedObjectUrls.includes(openedStill.src) || stillPreview()) {
+  throw new Error("Closing the Images picker must release its preview URL");
+}
+await byId.get("btn-open-images").click();
+mediaQuery.value = "survey photo";
+await mediaQuery.dispatch("input");
+if (commonsRequests.length !== beforeImageSearch || openverseSearch.disabled ||
+    byId.get("openverse-media-search").classList.contains("hidden")) {
+  throw new Error("Typing an image search must stay on the device");
+}
+await searchCommons.click();
+if (commonsRequests.at(-1).path !== "/api/v1/media/commons/images/search" ||
+    commonsRequests.at(-1).body.provider !== "wikimedia" ||
+    !commonsRequests.at(-1).body.user_consented || !pickVideo("Survey photo")) {
+  throw new Error("Image search must request Commons with explicit consent and display an eligible result");
+}
+await openverseSearch.click();
+if (commonsRequests.length !== beforeImageSearch + 2 ||
+    commonsRequests.at(-1).path !== "/api/v1/media/commons/images/search" ||
+    commonsRequests.at(-1).body.provider !== "openverse" ||
+    !commonsRequests.at(-1).body.user_consented || commonsRequests.at(-1).body.offset !== 0 ||
+    pickVideo("Survey photo") || !pickVideo("More Openverse results")) {
+  throw new Error("Openverse images must use their own consented search and pagination");
+}
+await pickVideo("More Openverse results").click();
+if (commonsRequests.length !== beforeImageSearch + 3 ||
+    commonsRequests.at(-1).path !== "/api/v1/media/commons/images/search" ||
+    commonsRequests.at(-1).body.provider !== "openverse" || commonsRequests.at(-1).body.offset !== 12 ||
+    !pickVideo("Survey photo") || !byId.get("gif-status").textContent.includes("verified by Wikimedia Commons")) {
+  throw new Error("Openverse image results must use the selected provider's next page");
+}
+await pickVideo("Survey photo").click();
+if (commonsRequests.length !== beforeImageSearch + 4 ||
+    commonsRequests.at(-1).path !== "/api/v1/media/commons/jpeg/acquire" ||
+    commonsRequests.at(-1).body.revision !== "7".repeat(40) ||
+    !collectText(byId.get("compose-attachments-list")).includes("Fixture.jpg")) {
+  throw new Error("Selecting the still image must acquire its exact revision through the JPEG route");
+}
+await findNodes(byId.get("compose-attachments-list"), (node) =>
+  node.tagName === "BUTTON" && node.getAttribute("aria-label") === "Remove Fixture.jpg from draft")[0].click();
+
+const beforeArchivedReuse = commonsRequests.length;
+const beforeArchivedUploads = mediaUploads.length;
+const beforeArchivedLookup = savedCommonsCalls.length;
+byId.get("compose-input").value = archivedCommonsUrl;
+await byId.get("compose-input").dispatch("input");
+await waitForUi(() => !commonsAttach.classList.contains("hidden") &&
+  commonsAttach.textContent === "Reuse from this DM", "A Commons link must find older saved messages in the same DM");
+if (savedCommonsCalls.length !== beforeArchivedLookup + 1 ||
+    savedCommonsCalls.at(-1).body.commons_filter.current_contact_id !== "WBG0:peer_bob_99" ||
+    commonsCheck.textContent !== "Check current Commons revision") {
+  throw new Error("An older current DM reference must be preferred before searching other conversations");
+}
+await commonsAttach.click();
+if (!collectText(byId.get("compose-attachments-list")).includes(archivedCommonsEntry.filename) ||
+    sentCommonsReferences.length || !byId.get("compose-commons-file").classList.contains("hidden")) {
+  throw new Error("Reusing an archived Commons attachment must stage one reference without sending immediately");
+}
+await byId.get("compose-form").dispatch("submit");
+const [archivedReuse] = sentCommonsReferences;
+if (sentCommonsReferences.length !== 1 || archivedReuse.message_id !== archivedCommonsEntry.message_id ||
+    archivedReuse.attachment_index !== archivedCommonsEntry.attachment_index ||
+    archivedReuse.blob_cid !== archivedCommonsEntry.blob_cid || archivedReuse.url !== archivedCommonsUrl ||
+    commonsRequests.length !== beforeArchivedReuse || mediaUploads.length !== beforeArchivedUploads) {
+  throw new Error("Sending an archived Commons attachment must reuse its exact reference without an upload or provider request");
+}
+
+const beforeArchivedGifSearch = commonsRequests.length;
+const beforeArchivedGifLookup = savedCommonsCalls.length;
+await byId.get("btn-open-gifs").click();
+byId.get("gif-query").value = "Archived GIF";
+await byId.get("gif-query").dispatch("input");
+await byId.get("btn-search-commons-gifs").click();
+const archivedGifChoice = findNodes(gifResults, (node) =>
+  node.tagName === "BUTTON" && node.getAttribute("aria-label") === "Add Archived.gif")[0];
+await archivedGifChoice.click();
+const archivedGifLookups = savedCommonsCalls.slice(beforeArchivedGifLookup);
+if (archivedGifLookups.length !== 2 || archivedGifLookups.some(({ body }) =>
+    body.commons_filter.current_contact_id !== "WBG0:peer_bob_99") ||
+    archivedGifLookups[1].body.after?.row_id !== archivedGifCursor.row_id ||
+    commonsRequests.length !== beforeArchivedGifSearch + 1 ||
+    !collectText(byId.get("compose-attachments-list")).includes(archivedGif.filename) ||
+    sentCommonsReferences.length !== 1) {
+  throw new Error("Choosing a Commons GIF must page through its DM history before reacquiring or sending it");
+}
+await byId.get("compose-form").dispatch("submit");
+const reusedGif = sentCommonsReferences.at(-1);
+if (sentCommonsReferences.length !== 2 || reusedGif.message_id !== archivedGif.message_id ||
+    reusedGif.attachment_index !== archivedGif.attachment_index || reusedGif.blob_cid !== archivedGif.blob_cid ||
+    reusedGif.url !== archivedGif.commons_source.page_url || mediaUploads.length !== beforeArchivedUploads) {
+  throw new Error("Choosing a Commons GIF must stage the exact saved revision and reuse its encrypted reference");
+}
+
+const beforeOpenverse = commonsRequests.length;
+await byId.get("btn-open-gifs").click();
+byId.get("gif-query").value = "categorized GIFs";
+await byId.get("gif-query").dispatch("input");
+byId.get("gif-offline-only").checked = true;
+await byId.get("gif-offline-only").dispatch("change");
+await openverseSearch.click();
+if (!openverseSearch.disabled || commonsRequests.length !== beforeOpenverse) {
+  throw new Error("Offline-only GIF search must never contact Openverse");
+}
+byId.get("gif-offline-only").checked = false;
+await byId.get("gif-offline-only").dispatch("change");
+if (openverseSearch.disabled || commonsRequests.length !== beforeOpenverse) {
+  throw new Error("Typing and changing the filter must keep the search local");
+}
+await openverseSearch.click();
+if (commonsRequests.length !== beforeOpenverse + 1 ||
+    commonsRequests.at(-1).body.provider !== "openverse" || commonsRequests.at(-1).body.offset !== 0 ||
+    commonsRequests.at(-1).body.user_consented !== true || !pickVideo("More Openverse results")) {
+  throw new Error("The explicit Openverse search must keep its own continuation");
+}
+await pickVideo("More Openverse results").click();
+if (commonsRequests.length !== beforeOpenverse + 2 || commonsRequests.at(-1).body.provider !== "openverse" ||
+    commonsRequests.at(-1).body.offset !== 12 || !pickVideo(archivedGif.filename) ||
+    !byId.get("gif-status").textContent.includes("verified by Wikimedia Commons")) {
+  throw new Error("The next Openverse page must show only verified Wikimedia choices");
+}
+const openverseUploads = mediaUploads.length;
+await pickVideo(archivedGif.filename).click();
+if (commonsRequests.length !== beforeOpenverse + 2 || mediaUploads.length !== openverseUploads ||
+    !collectText(byId.get("compose-attachments-list")).includes(archivedGif.filename)) {
+  throw new Error("An Openverse match should reuse the exact saved Wikimedia revision without reacquiring");
+}
+await removeVideoDraft(archivedGif.filename);
+
+for (const useRelay of [false, true]) {
+  sharedCommonsGifOnDisk = !useRelay;
+  const beforeProvider = commonsRequests.length;
+  const beforeTransfers = sharedCommonsTransfers.length;
+  await byId.get("btn-open-gifs").click();
+  byId.get("gif-query").value = "Shared GIF";
+  await byId.get("gif-query").dispatch("input");
+  byId.get("gif-include-relays").checked = useRelay;
+  await byId.get("gif-include-relays").dispatch("change");
+  await byId.get("btn-search-commons-gifs").click();
+  const choice = findNodes(gifResults, (node) =>
+    node.tagName === "BUTTON" && node.getAttribute("aria-label") === "Add Shared.gif")[0];
+  await choice.click();
+  const reviewAction = useRelay ? "I have permission. Try relay" : "I have permission. Add copy";
+  const findAction = (label) => findNodes(gifResults, (node) =>
+    node.tagName === "BUTTON" && node.textContent === label)[0];
+  if (!findAction(reviewAction) || sharedCommonsTransfers.length !== beforeTransfers ||
+      commonsRequests.length !== beforeProvider + 1 ||
+      savedCommonsCalls.at(-1).body.commons_filter.include_relay_candidates !== useRelay) {
+    throw new Error("Choosing a Commons GIF must offer the exact saved copy and wait for permission");
+  }
+  await findAction(reviewAction).click();
+  const request = sharedCommonsTransfers.at(-1);
+  if (sharedCommonsTransfers.length !== beforeTransfers + 1 || request.allow_relay !== useRelay ||
+      request.user_consented !== true || request.contact_id !== "WBG0:peer_bob_99" ||
+      request.expected_revision.page_id !== sharedCommonsGif.commons_source.page_id ||
+      request.expected_revision.revision !== sharedCommonsGif.commons_source.revision ||
+      commonsRequests.length !== beforeProvider + 1) {
+    throw new Error("The confirmed share must pin the revision and avoid a follow-up provider request");
+  }
+  if (useRelay) {
+    if (!findAction("Check Wikimedia and add") ||
+        !byId.get("gif-status").textContent.includes("Could not add the saved GIF")) {
+      throw new Error("An unavailable relay copy must keep the download as a separate choice");
+    }
+    await globalThis.document.dispatch("keydown", { key: "Escape" });
+  } else {
+    const draft = byId.get("compose-attachments-list");
+    if (!collectText(draft).includes(sharedCommonsGif.filename)) {
+      throw new Error("The newly encrypted local copy must appear in the current draft");
+    }
+    await findNodes(draft, (node) =>
+      node.tagName === "BUTTON" && node.getAttribute("aria-label") === "Remove Shared.gif from draft")[0].click();
+  }
+}
+
+for (const [format, filename] of [["png", "Fixture.png"], ["jpeg", "Fixture.jpg"]]) {
+  const before = commonsRequests.length;
+  const url = "https://commons.wikimedia.org/wiki/File:" + filename;
+  const endpoint = "/api/v1/media/commons/" + format;
+  byId.get("compose-input").value = url;
+  await byId.get("compose-input").dispatch("input");
+  if (commonsRequests.length !== before || commonsCheck.textContent !== "Check Commons image") {
+    throw new Error("Pasting a Commons image must offer a consented metadata check without contacting Commons");
+  }
+  await commonsCheck.click();
+  if (commonsRequests.at(-1).path !== endpoint + "/preview" ||
+      !commonsRequests.at(-1).body.user_consented || commonsAttach.textContent !== "Attach selected version") {
+    throw new Error("Checking a Commons image must preview the matching format with consent");
+  }
+  await commonsAttach.click();
+  if (commonsRequests.length !== before + 2 || commonsRequests.at(-1).path !== endpoint + "/acquire" ||
+      !commonsRequests.at(-1).body.user_consented || commonsRequests.at(-1).body.revision !== "7".repeat(40) ||
+      !collectText(byId.get("compose-attachments-list")).includes(filename)) {
+    throw new Error("Attaching a Commons image must stage the selected revision after separate consent");
+  }
+  await byId.get("compose-form").dispatch("submit");
+  if (sentAttachments.at(-1).mime !== "image/" + format || sentAttachments.at(-1).commons_source.page_url !== url) {
+    throw new Error("The Commons image's type and attribution must travel with the DM attachment");
+  }
+}
+
+const commonsBeforePastedCache = commonsRequests.length;
+const sentBeforePastedCache = sentAttachments.length;
+byId.get("compose-input").value = savedCommonsUrl;
+await byId.get("compose-input").dispatch("input");
+for (let attempt = 0; attempt < 10 && commonsAttach.textContent !== "Add saved copy"; attempt += 1) {
+  await new Promise((resolve) => setTimeout(resolve, 30));
+}
+if (commonsAttach.textContent !== "Add saved copy" || commonsAttach.classList.contains("hidden") ||
+    commonsRequests.length !== commonsBeforePastedCache ||
+    savedCommonsCalls.at(-1).body.commons_filter.url !== savedCommonsUrl ||
+    !savedCommonsCalls.at(-1).body.commons_filter.include_relay_candidates) {
+  throw new Error("Pasted Commons video should discover another DM's saved copy locally");
+}
+await commonsAttach.click();
+if (commonsAttach.textContent !== "I have permission. Add copy" ||
+    savedCommonsCalls.at(-1).path.endsWith("/stage-saved-commons")) {
+  throw new Error("Pasted Commons reuse needs permission before staging");
+}
+await discardPendingCommonsDraft("/api/v1/messages/saved-commons-message/attachments/1/stage-saved-commons",
+  commonsAttach, async () => {
+    byId.get("compose-input").value = "";
+    await byId.get("compose-input").dispatch("input");
+  });
+byId.get("compose-input").value = savedCommonsUrl;
+await byId.get("compose-input").dispatch("input");
+await waitForUi(() => commonsAttach.textContent === "Add saved copy", "The saved Commons link should be reusable again");
+await commonsAttach.click();
+await commonsAttach.click();
+if (!savedCommonsCalls.at(-1).body.user_consented ||
+    savedCommonsCalls.at(-1).body.allow_relay !== false ||
+    !collectText(byId.get("compose-attachments-list")).includes("cached-clip.webm") ||
+    commonsRequests.length !== commonsBeforePastedCache || sentAttachments.length !== sentBeforePastedCache) {
+  throw new Error("The saved video should stage a new copy without provider contact or an automatic send");
+}
+await findNodes(byId.get("compose-attachments-list"), (node) =>
+  node.tagName === "BUTTON" && node.classList.contains("banner-close"))[0].click();
+byId.get("compose-input").value = relayCommonsUrl;
+await byId.get("compose-input").dispatch("input");
+for (let attempt = 0; attempt < 10 && commonsAttach.textContent !== "Try relay copy"; attempt += 1) {
+  await new Promise((resolve) => setTimeout(resolve, 30));
+}
+if (commonsAttach.textContent !== "Try relay copy" ||
+    commonsRequests.length !== commonsBeforePastedCache ||
+    savedCommonsCalls.at(-1).body.commons_filter.url !== relayCommonsUrl) {
+  throw new Error("A saved reference with no local copy should offer relay reuse without provider contact");
+}
+await commonsAttach.click();
+if (commonsAttach.textContent !== "I have permission. Try relay" ||
+    savedCommonsCalls.at(-1).path.endsWith("/stage-saved-commons")) {
+  throw new Error("A candidate must not fetch bytes until relay reuse is confirmed");
+}
+await commonsAttach.click();
+if (!savedCommonsCalls.at(-1).body.allow_relay || !savedCommonsCalls.at(-1).body.user_consented ||
+    !collectText(byId.get("compose-attachments-list")).includes("relay-clip.webm") ||
+    commonsRequests.length !== commonsBeforePastedCache || sentAttachments.length !== sentBeforePastedCache) {
+  throw new Error("Relay reuse should stage a fresh copy without provider contact or an automatic send");
+}
+await findNodes(byId.get("compose-attachments-list"), (node) =>
+  node.tagName === "BUTTON" && node.classList.contains("banner-close"))[0].click();
+byId.get("compose-input").value = "";
+await byId.get("compose-input").dispatch("input");
+
+const commonsBeforeSaved = commonsRequests.length;
+const beforeSavedSend = sentAttachments.length;
+await byId.get("btn-open-gifs").click();
+byId.get("gif-query").value = "lantern";
+await byId.get("gif-query").dispatch("input");
+const savedControl = (label) => findNodes(gifResults, (node) => node.tagName === "BUTTON" &&
+  (node.getAttribute("aria-label") === label || node.textContent === label))[0];
+for (let attempt = 0; attempt < 10 && !savedControl("Preview saved saved-lantern.gif"); attempt += 1) {
+  await new Promise((resolve) => setTimeout(resolve, 30));
+}
+if (!savedControl("Preview saved saved-lantern.gif") ||
+    savedGifCalls.at(-1).body.gif_filter.query !== "lantern" ||
+    savedGifCalls.at(-1).body.gif_filter.current_contact_id !== "WBG0:peer_bob_99" ||
+    commonsRequests.length !== commonsBeforeSaved) {
+  throw new Error("Searching the picker must show saved matches without contacting Commons");
+}
+await savedControl("Preview saved saved-lantern.gif").click();
+if (!savedGifCalls.at(-1).path.endsWith("/preview-saved-gif") ||
+    !savedControl("Hide preview of saved-lantern.gif")) {
+  throw new Error("Saved GIF preview must use the message-scoped local route");
+}
+await savedControl("Add saved saved-lantern.gif from navigator").click();
+const permit = savedControl("I have permission. Add copy");
+if (permit.disabled || savedGifCalls.at(-1).path.endsWith("/stage-saved-gif")) {
+  throw new Error("A saved GIF must wait for the permission confirmation");
+}
+await permit.click();
+if (!savedGifCalls.at(-1).body.user_consented ||
+    savedGifCalls.at(-1).body.allow_relay ||
+    !collectText(byId.get("compose-attachments-list")).includes("saved-lantern.gif") ||
+    sentAttachments.length !== beforeSavedSend) {
+  throw new Error("Confirming a saved GIF must stage its new copy in the draft without sending");
+}
+const beforeDraftRemoval = draftReleaseCalls.length;
+await findNodes(byId.get("compose-attachments-list"), (node) =>
+  node.tagName === "BUTTON" && node.classList.contains("banner-close"))[0].click();
+if (draftReleaseCalls.length !== beforeDraftRemoval + 1 ||
+    draftReleaseCalls.at(-1).blob_cid !== savedGifAttachment.blob_cid ||
+    draftReleaseCalls.at(-1).draft_release_token !== "fixture-draft-release" ||
+    !byId.get("compose-attachments-list").classList.contains("hidden")) {
+  throw new Error("Removing a new draft copy must release its local cleanup protection");
+}
+await byId.get("btn-open-gifs").click();
+byId.get("gif-query").value = "lantern";
+await byId.get("gif-query").dispatch("input");
+const offlineGifFilter = byId.get("gif-offline-only");
+const includeRelayGifs = byId.get("gif-include-relays");
+includeRelayGifs.checked = true;
+offlineGifFilter.checked = true;
+await offlineGifFilter.dispatch("change");
+await waitForUi(() => savedControl("Preview saved saved-lantern.gif"),
+  "Offline-only search must show verified local copies");
+await byId.get("btn-search-commons-gifs").click();
+const offlineQuery = savedGifCalls.at(-1).body.gif_filter;
+if (!offlineQuery.offline_only || offlineQuery.include_relay_candidates ||
+    savedControl("Add older-lantern.gif from this DM") ||
+    !byId.get("gif-relay-filter").classList.contains("hidden") ||
+    !byId.get("commons-gif-search").classList.contains("hidden") ||
+    commonsRequests.length !== commonsBeforeSaved) {
+  throw new Error("Offline-only search must exclude missing copies and provider and relay controls");
+}
+offlineGifFilter.checked = false;
+includeRelayGifs.checked = false;
+await offlineGifFilter.dispatch("change");
+for (let attempt = 0; attempt < 12 && !savedControl("Add older-lantern.gif from this DM"); attempt += 1) {
+  await new Promise((resolve) => setTimeout(resolve, 30));
+}
+const transfersBeforeOlderGif = mediaUploads.length;
+const olderGif = savedControl("Add older-lantern.gif from this DM");
+if (!olderGif) {
+  throw new Error("The picker must show matching GIFs outside the loaded timeline");
+}
+await olderGif.click();
+if (!collectText(byId.get("compose-attachments-list")).includes("older-lantern.gif") ||
+    sentGifReferences.length || commonsRequests.length !== commonsBeforeSaved) {
+  throw new Error("Selecting an older GIF must stage it without contacting a provider or sending");
+}
+await byId.get("compose-form").dispatch("submit");
+if (sentGifReferences.length !== 1 || sentGifReferences[0].message_id !== "older-gif-from-this-dm" ||
+    sentGifReferences[0].attachment_index !== 2 || sentGifReferences[0].blob_cid !== "WBG0:older-gif" ||
+    mediaUploads.length !== transfersBeforeOlderGif || sentAttachments.length !== beforeSavedSend) {
+  throw new Error("Sending an older GIF must send only its scope-checked reference");
+}
+
+await byId.get("btn-open-gifs").click();
+byId.get("gif-query").value = "festival";
+await byId.get("gif-query").dispatch("input");
+const relayGifFilter = byId.get("gif-include-relays");
+const relayGifLabel = "Try relay copy of festival.gif from navigator";
+await waitForUi(() => savedGifCalls.at(-1).body.gif_filter?.query === "festival",
+  "The initial GIF search must complete");
+if (relayGifFilter.checked || savedGifCalls.at(-1).body.gif_filter.include_relay_candidates ||
+    savedControl(relayGifLabel) || commonsRequests.length !== commonsBeforeSaved) {
+  throw new Error("The GIF picker must start with a local-only search");
+}
+relayGifFilter.checked = true;
+await relayGifFilter.dispatch("change");
+await waitForUi(() => savedControl(relayGifLabel), "An opted-in search must display the saved relay candidate");
+await savedControl(relayGifLabel).click();
+const fetchGif = savedControl("I have permission. Try relay");
+if (!fetchGif || fetchGif.disabled || savedGifCalls.at(-1).path.endsWith("/stage-saved-gif") ||
+    savedControl("Preview saved festival.gif")) {
+  throw new Error("Selecting a candidate must ask before fetching a relay copy");
+}
+await fetchGif.click();
+if (!savedGifCalls.at(-1).body.user_consented || !savedGifCalls.at(-1).body.allow_relay ||
+    !collectText(byId.get("compose-attachments-list")).includes("festival.gif") ||
+    commonsRequests.length !== commonsBeforeSaved || sentAttachments.length !== beforeSavedSend ||
+    relayGifFilter.checked) {
+  throw new Error("Relay reuse must stage an attachment, preserve the draft, and reset the picker");
+}
+await findNodes(byId.get("compose-attachments-list"), (node) =>
+  node.tagName === "BUTTON" && node.classList.contains("banner-close"))[0].click();
+
+await byId.get("btn-open-gifs").click();
+byId.get("gif-query").value = "festival";
+await byId.get("gif-query").dispatch("input");
+const keepFestival = () => savedControl("Keep festival.gif offline");
+const beforeOfflineGif = savedGifCalls.length;
+relayGifFilter.checked = true;
+await relayGifFilter.dispatch("change");
+await waitForUi(keepFestival, "Opting into relay candidates must offer an offline save");
+if (savedGifCalls.slice(beforeOfflineGif).some(({ path }) => path !== "/api/v1/media/list-local")) {
+  throw new Error("Listing potential GIF copies must not fetch the attachment");
+}
+const relayFestivalPreview = savedControl("Preview festival.gif from relay");
+holdFestivalGifPreview = true;
+const startedRelayPreview = savedGifCalls.length;
+const pendingRelayPreview = relayFestivalPreview.click();
+await waitForUi(() => finishFestivalGifPreview, "The relay preview must start after an explicit click");
+await savedControl("More GIFs").click();
+if (!savedControl("Preview festival.gif from relay")?.disabled ||
+    !savedControl("Preview saved older-festival.gif")) {
+  throw new Error("Loading an older page must keep the exact pending preview and append new results");
+}
+holdFestivalGifPreview = false;
+finishFestivalGifPreview();
+await pendingRelayPreview;
+const gifImage = () => findNodes(gifResults, (node) => node.tagName === "IMG" && node.src?.startsWith("blob:"))[0];
+const relayGifImage = gifImage();
+const relayRequests = savedGifCalls.slice(startedRelayPreview).filter(({ path }) => path.endsWith("/preview-relay-gif"));
+if (relayRequests.length !== 1 || relayRequests[0].body.user_consented !== true || !relayGifImage ||
+    !savedControl("Hide preview of festival.gif") || !collectText(gifResults).includes("Open for this session") ||
+    festivalGifOnDisk || !byId.get("compose-attachments-list").classList.contains("hidden") ||
+    commonsRequests.length !== commonsBeforeSaved) {
+  throw new Error("A relay GIF preview must be explicit, session-only and independent of draft staging");
+}
+await keepFestival().click();
+const saveFestivalPath = "/api/v1/messages/relay-gif-message/attachments/0/keep-offline";
+if (savedGifCalls.at(-1).path !== saveFestivalPath || !savedGifCalls.at(-1).body.user_consented ||
+    keepFestival().disabled || !collectText(gifResults).includes("Not enough local storage") || festivalGifOnDisk) {
+  throw new Error("Quota failure must keep the GIF eligible for an explicit retry");
+}
+await byId.get("btn-quota-dismiss").click();
+festivalGifQuotaFull = false;
+keepFestival().focus();
+const callsBeforeKeeping = savedGifCalls.length;
+await keepFestival().click();
+const offlineFestivalHide = savedControl("Hide preview of festival.gif");
+if (!offlineFestivalHide || !keepFestival().disabled ||
+    document.activeElement !== offlineFestivalHide || gifImage() !== relayGifImage ||
+    revokedObjectUrls.includes(relayGifImage.src) || savedGifCalls.length !== callsBeforeKeeping + 1 ||
+    !collectText(gifResults).includes("Available offline") ||
+    !byId.get("compose-attachments-list").classList.contains("hidden") ||
+    commonsRequests.length !== commonsBeforeSaved) {
+  throw new Error("Keeping a GIF offline must preserve its preview, focus and status without a second preview request");
+}
+await offlineFestivalHide.click();
+if (!revokedObjectUrls.includes(relayGifImage.src) || gifImage()) {
+  throw new Error("Hiding the preview must release its browser copy");
+}
+await savedControl("Preview saved festival.gif").click();
+if (!savedGifCalls.at(-1).path.endsWith("/preview-saved-gif") || !savedControl("Hide preview of festival.gif")) {
+  throw new Error("The saved relay GIF must preview from its message-scoped local copy");
+}
+const previousGifUrl = gifImage().src;
+offlineGifFilter.checked = true;
+await offlineGifFilter.dispatch("change");
+await waitForUi(() => savedControl("Preview saved festival.gif"),
+  "The newly saved GIF must appear in the offline-only results");
+if (savedControl("Preview festival.gif from relay") || gifImage() || !revokedObjectUrls.includes(previousGifUrl)) {
+  throw new Error("Changing the offline filter must clear the prior preview and exclude relay actions");
+}
+festivalGifOnDisk = false;
+await savedControl("Preview saved festival.gif").click();
+if (!keepFestival().classList.contains("hidden") || !keepFestival().disabled ||
+    !collectText(gifResults).includes("No offline copy on this device.")) {
+  throw new Error("Losing a local GIF must never expose relay retrieval in offline-only mode");
+}
+festivalGifOnDisk = true;
+await savedControl("Preview saved festival.gif").click();
+const deletedGifUrl = gifImage().src;
+const deleteGifSource = await globalThis.fetch(baseUrl + "/api/v1/messages/relay-gif-message/delete", {
+  method: "POST", headers: { Cookie: cookieHeader, "X-Wbg-Ui-Request": "1", "Content-Type": "application/json" },
+  body: "{}",
+});
+if (!deleteGifSource.ok) {
+  throw new Error("Could not emit fixture source deletion");
+}
+await waitForUi(() => revokedObjectUrls.includes(deletedGifUrl) && !gifImage(),
+  "Deletion of the source message must revoke its open GIF preview");
+await globalThis.document.dispatch("keydown", { key: "Escape" });
+if (offlineGifFilter.checked) throw new Error("Closing the GIF picker must reset its offline-only filter");
+
+const mediaInput = byId.get("media-file-input");
+const mediaButton = byId.get("btn-attach-media");
+const attachmentList = byId.get("compose-attachments-list");
+const uploadCount = mediaUploads.length;
+const pickerFile = new File(["picker"], "picker-file.txt", { type: "text/plain" });
+await mediaButton.click();
+await contactButton("navigator").click();
+mediaInput.files = [pickerFile];
+await mediaInput.dispatch("change");
+if (mediaUploads.length !== uploadCount || !attachmentList.classList.contains("hidden")) {
+  throw new Error("A file chooser result must stay in its opening conversation");
+}
+await contactButton("cara").click();
+await mediaButton.click();
+mediaInput.files = [pickerFile];
+await mediaInput.dispatch("change");
+const droppedFile = new File(["drop"], "dropped-file.txt", { type: "text/plain" });
+await byId.get("compose-dock").dispatch("drop", { dataTransfer: { files: [droppedFile] } });
+if (!collectText(attachmentList).includes(pickerFile.name) || !collectText(attachmentList).includes(droppedFile.name)) {
+  throw new Error("Picked and dropped files must stage in the originating DM");
+}
+const clipboardFile = new File(["image"], lateImageDraft.attachment.filename, { type: "image/png" });
+const pendingPaste = byId.get("compose-input").dispatch("paste", { clipboardData: { files: [clipboardFile] } });
+await waitForUi(() => finishManualUpload, "The pasted image upload should be pending");
+await contactButton("navigator").click();
+const beforeLateRelease = draftReleaseCalls.length;
+finishManualUpload();
+await pendingPaste;
+const releasedUpload = draftReleaseCalls.at(-1);
+if (!attachmentList.classList.contains("hidden") || draftReleaseCalls.length !== beforeLateRelease + 1 ||
+    releasedUpload.blob_cid !== lateImageDraft.attachment.blob_cid ||
+    releasedUpload.draft_release_token !== lateImageDraft.draft_release_token) {
+  throw new Error("A late upload must release its draft copy when the user switches DMs");
+}
+await contactButton("cara").click();
+if (collectText(attachmentList).includes(clipboardFile.name) || !collectText(attachmentList).includes(pickerFile.name) ||
+    !collectText(attachmentList).includes(droppedFile.name)) {
+  throw new Error("Returning to the DM must show its existing attachments and omit the abandoned upload");
+}
+for (const remove of findNodes(attachmentList, (node) => node.classList?.contains("banner-close"))) {
+  await remove.click();
+}
+
+const mainComposer = byId.get("compose-input");
+const mainForm = byId.get("compose-form");
+const replyBanner = byId.get("compose-reply-banner");
+const embedPreview = byId.get("compose-embed-preview");
+const targetMessage = findNodes(byId.get("message-timeline"), (node) =>
+  node.dataset?.messageId === "seed-read-msg-1")[0];
+await findNodes(targetMessage, (node) => node.tagName === "BUTTON" && node.textContent === "Reply")[0].click();
+mainComposer.value = delayedDraftText;
+await mainComposer.dispatch("input");
+await byId.get("btn-consent-compose-unfurl").click();
+await waitForUi(() => !embedPreview.classList.contains("hidden"), "Cara's preview should stage with explicit consent");
+await contactButton("navigator").click();
+if (mainComposer.value || !replyBanner.classList.contains("hidden") || !embedPreview.classList.contains("hidden")) {
+  throw new Error("A conversation switch must hide the other DM's text, reply, and preview");
+}
+mainComposer.value = "Unsent text for Navigator";
+await mainComposer.dispatch("input");
+await contactButton("cara").click();
+if (mainComposer.value !== delayedDraftText || replyBanner.classList.contains("hidden") ||
+    embedPreview.classList.contains("hidden")) {
+  throw new Error("Returning to a conversation must restore the same draft and its context");
+}
+const pendingDraft = mainForm.dispatch("submit");
+await waitForUi(() => finishDraftSend, "Cara's send should remain in flight");
+await mainForm.dispatch("submit");
+if (!byId.get("btn-send-message").disabled || scopedDraftSends.length !== 1 ||
+    scopedDraftSends[0].body.reply_to_id !== "seed-read-msg-1" ||
+    !scopedDraftSends[0].body.embed || scopedDraftSends[0].path !== "/api/v1/dms/WBG0%3Apeer_bob_99/send-once") {
+  throw new Error("One pending request must carry the original draft and only its recipient, reply and preview");
+}
+mainComposer.value = "New text for Cara";
+await mainComposer.dispatch("input");
+await contactButton("navigator").click();
+if (byId.get("btn-send-message").disabled) {
+  throw new Error("Another conversation must remain available while Cara's send is pending");
+}
+finishDraftSend();
+await pendingDraft;
+if (mainComposer.value !== "Unsent text for Navigator") {
+  throw new Error("A late send response must not erase another conversation's draft");
+}
+mainComposer.value = "";
+await mainComposer.dispatch("input");
+await contactButton("cara").click();
+if (mainComposer.value !== "New text for Cara" || !replyBanner.classList.contains("hidden") ||
+    !embedPreview.classList.contains("hidden")) {
+  throw new Error("A successful send must consume its reply and preview and preserve newer text");
+}
+mainComposer.value = "";
+await mainComposer.dispatch("input");
+
+mainComposer.value = uncertainDmText;
+await mainComposer.dispatch("input");
+await mainForm.dispatch("submit");
+if (!committedDmResponse?.message?.message_id || mainComposer.value !== uncertainDmText ||
+    !collectText(byId.get("toast-container")).includes("Send this draft unchanged to retry the same DM")) {
+  throw new Error("A lost send response must preserve the draft and explain how to retry");
+}
+await mainForm.dispatch("submit");
+if (mainComposer.value || uncertainDmOperations.length !== 2 || !/^[0-9a-f]{32}$/.test(uncertainDmOperations[0]) ||
+    uncertainDmOperations[0] !== uncertainDmOperations[1]) {
+  throw new Error("Retrying the unchanged draft must reuse the original local send operation");
+}
+
+const videoRequests = () => mediaDownloads.filter(({ attachment }) => attachment.mime === "video/webm");
+const attachmentCard = (name) => findNodes(byId.get("message-timeline"), (node) =>
+  node.classList?.contains("attachment-card") && collectText(node).includes(name))[0];
+const gifRequests = (name = "unavailable.gif") =>
+  mediaDownloads.filter(({ attachment }) => attachment.filename === name);
+const gifButton = (label, name = "unavailable.gif") => findNodes(attachmentCard(name), (node) =>
+  node.tagName === "BUTTON" && node.textContent === label)[0];
+if (!gifRequests().length || gifRequests().some((request) => !request.local_only)) {
+  throw new Error("Browsing and previewing the received GIF must only check the local copy");
+}
+if (attachmentRelayChecks.length) {
+  throw new Error("Browsing the conversation must not probe attachment replicas");
+}
+const downloadsBeforeRelayCheck = mediaDownloads.length;
+await gifButton("Check relay copies").click();
+const gifRelayNote = collectText(byId.get("toast-container"));
+const gifRelayDetails = findNodes(attachmentCard("unavailable.gif"), (node) =>
+  node.getAttribute?.("aria-label") === "Last relay check")[0];
+if (attachmentRelayChecks.length !== 1 || attachmentRelayChecks[0].method !== "POST" ||
+    attachmentRelayChecks[0].path !== "/api/v1/messages/seed-read-msg-1/attachments/0/check-relays" ||
+    !attachmentRelayChecks[0].body.include_details || !gifRelayDetails ||
+    !collectText(gifRelayDetails.children[0]).includes(restoreRelaySpec.split("#")[0]) ||
+    !collectText(gifRelayDetails.children[0]).includes("Unchecked") ||
+    !collectText(gifRelayDetails.children[1]).includes("standby.thedead.dog:8080") ||
+    !collectText(gifRelayDetails.children[1]).includes("Reported expired") ||
+    !gifRelayNote.includes("expired copy") || !gifRelayNote.includes("could not be checked") ||
+    mediaDownloads.length !== downloadsBeforeRelayCheck) {
+  throw new Error("Checking a received GIF must report relay availability without downloading it");
+}
+const quotaNotice = byId.get("media-quota-notice");
+await gifButton("Open and keep offline").click();
+const firstGifTransfer = gifRequests().filter((request) => !request.local_only);
+if (firstGifTransfer.length !== 1 || firstGifTransfer[0].cache_on_disk !== true ||
+    quotaNotice.classList.contains("hidden") ||
+    !byId.get("media-quota-message").textContent.includes("Opened for this session") ||
+    !collectText(attachmentCard("unavailable.gif")).includes("Open for this session")) {
+  throw new Error("The first open must request offline storage once and keep playback on a quota failure");
+}
+await byId.get("btn-quota-dismiss").click();
+offlineCacheFailure = "storage";
+await gifButton("Keep offline").click();
+if (!quotaNotice.classList.contains("hidden") ||
+    !collectText(byId.get("toast-container")).includes("offline copy could not be saved")) {
+  throw new Error("A storage error with another cause must not claim a quota failure");
+}
+await gifButton("Keep offline").click();
+if (gifRequests().at(-1).cache_on_disk !== true ||
+    !collectText(attachmentCard("unavailable.gif")).includes("Available offline on this device")) {
+  throw new Error("Keeping the received GIF must explicitly request an offline copy");
+}
+const preferOffline = byId.get("cache-downloaded-media");
+preferOffline.checked = true;
+await preferOffline.dispatch("change");
+if (!gifButton("Open and keep offline", "preview.gif").className.includes("btn-primary")) {
+  throw new Error("The offline preference must highlight the offline action");
+}
+await gifButton("Open for this session", "preview.gif").click();
+const sessionGifTransfers = gifRequests("preview.gif").filter((request) => !request.local_only);
+if (sessionGifTransfers.length !== 1 || sessionGifTransfers[0].cache_on_disk !== false ||
+    !collectText(attachmentCard("preview.gif")).includes("Open for this session")) {
+  throw new Error("Choosing a session-only GIF must skip disk storage even when the offline action is highlighted");
+}
+preferOffline.checked = false;
+await preferOffline.dispatch("change");
+if (videoRequests().length || videoCopyStatusCalls.length) {
+  throw new Error("Browsing the DM must not open attached video or check its local copy");
+}
+const openSession = findNodes(attachmentCard("session.webm"), (node) =>
+  node.tagName === "BUTTON" && node.textContent === "Open video for this session")[0];
+await openSession.click();
+const sessionPlayer = byId.get("watch-video");
+if (videoRequests().length || sessionPlayer.src !== "/media/video/seed-read-msg-1/1") {
+  throw new Error("Session playback must use the message-scoped range route without a full preview request");
+}
+await sessionPlayer.dispatch("loadedmetadata");
+const videoCopyNote = byId.get("watch-copy-status");
+const keepOffline = byId.get("btn-watch-save-offline");
+const checkVideoRelays = byId.get("btn-watch-check-relays");
+if (videoCopyStatusCalls[0] !== "/api/v1/messages/seed-read-msg-1/attachments/1/video-copy-status" ||
+    !videoCopyNote.textContent.includes("1 of 2 parts") || keepOffline.classList.contains("hidden")) {
+  throw new Error("The player should show a partial local copy without downloading the video");
+}
+if (videoRelayChecks.length || checkVideoRelays.classList.contains("hidden")) {
+  throw new Error("Reporting a partial local copy should offer a relay check without starting one");
+}
+await checkVideoRelays.click();
+const relayCopyNote = byId.get("watch-relay-status");
+const watchRelayDetails = byId.get("watch-relay-details");
+if (videoRelayChecks[0]?.path !== "/api/v1/messages/seed-read-msg-1/attachments/1/check-video-relays" ||
+    videoRelayChecks[0].method !== "POST" || !videoRelayChecks[0].body.include_details ||
+    !collectText(watchRelayDetails).includes("standby.thedead.dog:8080") ||
+    !relayCopyNote.textContent.includes("expired copy") ||
+    !relayCopyNote.textContent.includes("could not be checked") || videoRequests().length) {
+  throw new Error("An explicit relay check should report expiry and unanswered peers without a download");
+}
+const saveWatchVideo = byId.get("btn-watch-save-progress");
+if (videoRetentionCalls.length || saveWatchVideo.classList.contains("hidden")) {
+  throw new Error("Saving while watching must be offered without starting implicitly");
+}
+await saveWatchVideo.click();
+if (videoRetentionCalls[0]?.path !== "/api/v1/messages/seed-read-msg-1/attachments/1/video-save-while-playing" ||
+    !videoRetentionCalls[0]?.body.enabled || !videoCopyNote.textContent.includes("Saving as you watch") ||
+    videoRequests().length || sessionPlayer.src !== "/media/video/seed-read-msg-1/1") {
+  throw new Error("Save as you watch must opt into caching without opening a second stream");
+}
+videoCopyStatus = { saved_chunks: 0, available_chunks: 2, total_chunks: 2, saving_while_playing: true, save_failure: "quota" };
+await sessionPlayer.dispatch("progress");
+if (!videoCopyNote.textContent.includes("Free up local storage") ||
+    keepOffline.textContent !== "Retry saving offline") {
+  throw new Error("Playback must explain that the completed session copy could not fit");
+}
+await keepOffline.click();
+if (videoSaveRetries[0]?.path !== "/api/v1/messages/seed-read-msg-1/attachments/1/retry-video-save" ||
+    videoSaveRetries[0].method !== "POST" || keepOffline.textContent !== "Retry saving offline" ||
+    videoRequests().length) {
+  throw new Error("Retrying a full quota must keep the staged copy and avoid downloading it again");
+}
+await saveWatchVideo.click();
+if (videoRetentionCalls[1]?.body.enabled !== false || saveWatchVideo.textContent !== "Save as you watch") {
+  throw new Error("The user must be able to cancel staging");
+}
+videoCopyStatus = { saved_chunks: 0, available_chunks: 2, total_chunks: 2 };
+await sessionPlayer.dispatch("seeked");
+if (!videoCopyNote.textContent.includes("available for this session") || keepOffline.classList.contains("hidden")) {
+  throw new Error("A complete session copy still needs a choice to save it offline");
+}
+if (!checkVideoRelays.classList.contains("hidden") || !relayCopyNote.classList.contains("hidden")) {
+  throw new Error("A complete session copy should hide the relay check and its earlier status");
+}
+videoCopyStatus = { saved_chunks: 0, available_chunks: 2, total_chunks: 2, saving_while_playing: true, save_failure: "quota" };
+await sessionPlayer.dispatch("seeked");
+retryVideoSaveFits = true;
+const sourceBeforeRetry = sessionPlayer.src;
+sessionPlayer.currentTime = 12;
+await keepOffline.click();
+if (!videoCopyNote.textContent.includes("Available offline on this device") ||
+    !keepOffline.classList.contains("hidden") || videoSaveRetries.length !== 2 ||
+    videoRequests().length || sessionPlayer.src !== sourceBeforeRetry || sessionPlayer.currentTime !== 12) {
+  throw new Error("Saving the staged video must preserve playback and avoid a second download");
+}
+await globalThis.document.dispatch("keydown", { key: "Escape" });
+videoCopyStatus = { saved_chunks: 0, available_chunks: 1, total_chunks: 2 };
+const saveFromAttachment = findNodes(attachmentCard("session.webm"), (node) =>
+  node.tagName === "BUTTON" && node.textContent === "Save as you watch")[0];
+await saveFromAttachment.click();
+if (videoRetentionCalls.at(-1)?.body.enabled !== true ||
+    videoRetentionCalls.at(-1)?.priorSource === "/media/video/seed-read-msg-1/1" ||
+    sessionPlayer.src !== "/media/video/seed-read-msg-1/1" ||
+    !videoCopyNote.textContent.includes("Saving as you watch") || videoRequests().length) {
+  throw new Error("Starting from the attachment card must enable saving before requesting ranges");
+}
+await sessionPlayer.dispatch("error");
+await byId.get("btn-watch-open-full").click();
+if (!sessionPlayer.src.startsWith("blob:") || videoRequests().at(-1).cache_on_disk !== false ||
+    !byId.get("btn-watch-open-full").classList.contains("hidden") ||
+    !videoCopyNote.textContent.includes("Free up local storage") || keepOffline.textContent !== "Retry saving offline") {
+  throw new Error("The full-file fallback must refresh the active offline save and show a quota retry");
+}
+const fullFileSource = sessionPlayer.src;
+retryVideoSaveFits = false;
+await keepOffline.click();
+if (videoRequests().length !== 1 || videoSaveRetries.length !== 3 || sessionPlayer.src !== fullFileSource ||
+    keepOffline.textContent !== "Retry saving offline") {
+  throw new Error("Retrying the full-file save must reuse the staged bytes and leave playback open");
+}
+await globalThis.document.dispatch("keydown", { key: "Escape" });
+saveDmVideos.checked = true;
+await saveDmVideos.dispatch("change");
+const playAndSave = () => findNodes(attachmentCard("quota.webm"), (node) =>
+  node.tagName === "BUTTON" && node.textContent === "Play and save as you watch")[0];
+const quotaVideoPath = "/media/video/seed-read-msg-1/3";
+videoCopyStatus = { saved_chunks: 0, available_chunks: 1, total_chunks: 2 };
+await playAndSave().click();
+if (!videoRetentionCalls.at(-1)?.path.endsWith("/3/start-video-save-if-idle") ||
+    videoRetentionCalls.at(-1)?.priorSource ||
+    sessionPlayer.src !== quotaVideoPath ||
+    !videoCopyNote.textContent.includes("Saving as you watch")) {
+  throw new Error("A DM video must arm the opted-in save before opening the stream");
+}
+await globalThis.document.dispatch("keydown", { key: "Escape" });
+videoSaveBusy = true;
+videoCopyStatus = { saved_chunks: 0, available_chunks: 1, total_chunks: 2 };
+await playAndSave().click();
+if (sessionPlayer.src !== quotaVideoPath ||
+    !collectText(byId.get("toast-container")).includes("Another video is already saving")) {
+  throw new Error("An occupied save slot must leave the new video playable");
+}
+await globalThis.document.dispatch("keydown", { key: "Escape" });
+videoSaveBusy = false;
+saveDmVideos.checked = false;
+await saveDmVideos.dispatch("change");
+const openOffline = findNodes(attachmentCard("offline.webm"), (node) =>
+  node.tagName === "BUTTON" && node.textContent === "Open and keep offline")[0];
+await openOffline.click();
+const offlinePlayback = findNodes(attachmentCard("offline.webm"), (node) => node.tagName === "VIDEO")[0];
+if (!offlinePlayback?.controls || !offlinePlayback.playsInline || !offlinePlayback.src.startsWith("blob:") ||
+    videoRequests().at(-1).cache_on_disk !== true ||
+    !collectText(attachmentCard("offline.webm")).includes("Available offline on this device")) {
+  throw new Error("The verified video must use the selected offline policy and open inline");
+}
+if (videoRequests().length !== 2) {
+  throw new Error("Each video open must request the attachment once");
+}
+const restoreRelay = findNodes(attachmentCard("offline.webm"), (node) =>
+  node.tagName === "BUTTON" && node.textContent === "Restore relay copy")[0];
+const restoreDetails = restoreRelay?.parentNode;
+const relayDestination = findNodes(restoreDetails, (node) => node.getAttribute("aria-label") === "Relay destination")[0];
+if (relayRestoreCalls.length || !relayDestination || !restoreRelay.disabled) {
+  throw new Error("An offline attachment must ask the owner to select a restore destination");
+}
+restoreDetails.open = true;
+await restoreDetails.dispatch("toggle");
+const chosenSpec = restoreRelaySpec;
+if (!relayDestination.children.some((option) => option.value === chosenSpec)) {
+  throw new Error("The relay restore picker must list the available pinned destination");
+}
+relayDestination.value = chosenSpec;
+await relayDestination.dispatch("change");
+await restoreRelay.click();
+if (relayRestoreCalls.length !== 1 ||
+    relayRestoreCalls[0].path !== "/api/v1/messages/seed-read-msg-1/attachments/2/restore-relay-copy-to" ||
+    !relayRestoreCalls[0].body.user_consented || relayRestoreCalls[0].body.relay_spec !== chosenSpec ||
+    videoRequests().length !== 2) {
+  throw new Error("Restoring to one relay must use the selected key and the stored attachment");
+}
+if (!collectText(byId.get("toast-container")).includes("Earliest stated relay expiry")) {
+  throw new Error("Restoring an expiring relay copy must show its stated deadline");
+}
+relayDestination.value = "all";
+await relayDestination.dispatch("change");
+nextRelayReport = { replicas_stored: 1, relays_attempted: 2, relays_paused: 1, relays_without_space: 0 };
+await restoreRelay.click();
+if (relayRestoreCalls.length !== 2 ||
+    relayRestoreCalls[1].path !== "/api/v1/messages/seed-read-msg-1/attachments/2/restore-relay-copy" ||
+    relayRestoreCalls[1].body.relay_spec !== undefined || videoRequests().length !== 2) {
+  throw new Error("The all-relay restore must require choosing that destination");
+}
+const partialCopyText = collectText(byId.get("toast-container"));
+if (!partialCopyText.includes("Relay copy confirmed by 1 relay. 1 relay paused uploads.")) {
+  throw new Error("A paused relay must be reported alongside the confirmed copy");
+}
+const copyBetweenRelays = findNodes(attachmentCard("session.webm"), (node) =>
+  node.tagName === "BUTTON" && node.textContent === "Copy between relays")[0];
+const handoffDetails = copyBetweenRelays?.parentNode;
+const source = findNodes(handoffDetails, (node) => node.getAttribute("aria-label") === "Copy source")[0];
+const destination = findNodes(handoffDetails, (node) => node.getAttribute("aria-label") === "Relay destination")[0];
+handoffDetails.open = true;
+await handoffDetails.dispatch("toggle");
+if (!copyBetweenRelays.disabled || source.children.some((option) => option.value === "device")) {
+  throw new Error("A session-only attachment must wait for a source relay");
+}
+if (!source.children.find((option) => option.value === chosenSpec)?.textContent.includes("Unchecked") ||
+    !source.children.find((option) => option.value === handoffDestinationSpec)?.textContent.includes("Reported expired")) {
+  throw new Error("Handoff choices must match the last availability report by exact relay pin");
+}
+source.value = chosenSpec;
+await source.dispatch("change");
+if (!copyBetweenRelays.disabled ||
+    destination.children.some((option) => option.value === chosenSpec || option.value === "all")) {
+  throw new Error("A handoff must require a distinct destination");
+}
+destination.value = handoffDestinationSpec;
+await destination.dispatch("change");
+await copyBetweenRelays.click();
+const handoff = relayRestoreCalls.at(-1);
+if (relayRestoreCalls.length !== 3 ||
+    handoff.path !== "/api/v1/messages/seed-read-msg-1/attachments/1/handoff-relay-copy" ||
+    handoff.body.source_relay !== chosenSpec || handoff.body.destination_relay !== handoffDestinationSpec ||
+    !handoff.body.user_consented || videoRequests().length !== 2) {
+  throw new Error("A handoff must use both selected relay pins without fetching video into the browser");
+}
+nextRelayReport = { replicas_stored: 0, relays_attempted: 1, relays_paused: 1, relays_without_space: 0 };
+await copyBetweenRelays.click();
+if (!collectText(byId.get("toast-container")).includes("No relay confirmed this copy. 1 relay paused uploads")) {
+  throw new Error("A paused destination must be reported as the cause of the failed copy");
+}
+source.value = "auto";
+await source.dispatch("change");
+if (copyBetweenRelays.textContent !== "Repair relay copy" ||
+    destination.children.some((option) => option.value === "all")) {
+  throw new Error("Automatic source selection must still require a single destination");
+}
+nextRelayReport = { replicas_stored: 1, relays_attempted: 1, relays_without_space: 0 };
+await copyBetweenRelays.click();
+const repair = relayRestoreCalls.at(-1);
+if (repair.path !== "/api/v1/messages/seed-read-msg-1/attachments/1/repair-relay-copy" ||
+    repair.body.relay_spec !== handoffDestinationSpec || !repair.body.user_consented ||
+    repair.body.source_relay !== undefined || videoRequests().length !== 2) {
+  throw new Error("Repair must send only the selected destination without fetching video into the browser");
+}
+const scheduleRepair = findNodes(handoffDetails, (node) => node.tagName === "BUTTON" &&
+  node.textContent === "Schedule repair…")[0];
+await scheduleRepair.click();
+const scheduleForm = byId.get("relay-repair-form");
+const scheduleDestination = byId.get("relay-repair-destination");
+const scheduleButton = byId.get("btn-schedule-relay-repair");
+await scheduleForm.dispatch("submit");
+if (relayScheduleCalls.length || !scheduleButton.disabled || scheduleDestination.value ||
+    scheduleDestination.children.some((option) => option.value === "all")) {
+  throw new Error("Opening background repair must require choosing one destination before submitting");
+}
+scheduleDestination.value = handoffDestinationSpec;
+await scheduleDestination.dispatch("change");
+if (scheduleButton.disabled) {
+  throw new Error("A connected destination must enable scheduling");
+}
+await scheduleForm.dispatch("submit");
+const relaySchedules = byId.get("relay-repair-list");
+if (relayScheduleCalls.length !== 1 ||
+    relayScheduleCalls[0].path !== "/api/v1/messages/seed-read-msg-1/attachments/1/schedule-relay-repair" ||
+    relayScheduleCalls[0].body.relay_spec !== handoffDestinationSpec ||
+    relayScheduleCalls[0].body.user_consented !== true ||
+    !collectText(relaySchedules).includes("Reported complete") ||
+    collectText(relaySchedules).includes(handoffDestinationSpec.split("#")[1]) || videoRequests().length !== 2) {
+  throw new Error("Scheduling must preserve the exact selected relay and display a compact, honest report");
+}
+await document.dispatch("keydown", { key: "Escape" });
+await byId.get("vault-status-pill").click();
+await byId.get("btn-manage-relay-repairs").click();
+const cancelSchedule = findNodes(relaySchedules, (node) => node.tagName === "BUTTON" &&
+  node.textContent === "Cancel repair")[0];
+if (!scheduleForm.classList.contains("hidden") || !cancelSchedule) {
+  throw new Error("Account and Vault must list existing jobs without an attachment selected");
+}
+await cancelSchedule.click();
+if (relayScheduleCalls.length !== 2 || relayScheduleCalls[1].path !== "/api/v1/media/cancel-relay-repair" ||
+    !Number.isInteger(relayScheduleCalls[1].body.id) || relaySchedules.children.length) {
+  throw new Error("Cancelling must use the job's durable ID and remove the row");
+}
+holdRelaySchedules = true;
+const lateScheduleList = byId.get("btn-refresh-relay-repairs").click();
+await waitForUi(() => releaseRelaySchedules, "The schedule list response must be in flight");
+await document.dispatch("keydown", { key: "Escape" });
+releaseRelaySchedules([{ id: 99, message_id: "closed-fixture-message", attachment_index: 0,
+  relay_spec: handoffDestinationSpec, last_result: "confirmed" }]);
+await lateScheduleList;
+if (relaySchedules.children.length || !byId.get("modal-relay-repairs").classList.contains("hidden")) {
+  throw new Error("Closing the panel must keep a late response from restoring its contents");
+}
+const shareToDm = findNodes(attachmentCard("offline.webm"), (node) =>
+  node.tagName === "BUTTON" && node.textContent === "Share to another DM")[0];
+await shareToDm.click();
+const shareContact = byId.get("attachment-share-contact");
+const shareConsent = byId.get("attachment-share-consent");
+const recipient = shareContact.children.find((option) => option.value)?.value;
+if (!recipient || shareContact.children.some((option) => option.value === "WBG0:peer_bob_99")) {
+  throw new Error("The reshare dialog must exclude the source DM");
+}
+shareContact.value = recipient;
+await shareContact.dispatch("change");
+await byId.get("attachment-share-form").dispatch("submit");
+if (attachmentShareCalls.length || !byId.get("btn-attachment-share").disabled) {
+  throw new Error("Choosing a recipient must wait for permission and explicit send");
+}
+shareConsent.checked = true;
+await shareConsent.dispatch("change");
+await byId.get("attachment-share-form").dispatch("submit");
+if (attachmentShareCalls.length !== 1 ||
+    attachmentShareCalls[0].path !== "/api/v1/messages/seed-read-msg-1/attachments/2/share-to-dm-once" ||
+    attachmentShareCalls[0].body.contact_id !== recipient || !attachmentShareCalls[0].body.user_consented ||
+    !byId.get("attachment-share-status").textContent.includes("Not enough local storage") ||
+    videoRequests().length !== 2) {
+  throw new Error("Resharing must send the approved destination and surface quota errors");
+}
+await byId.get("btn-quota-manage").click();
+if (!quotaNotice.classList.contains("hidden") || byId.get("modal-vault").classList.contains("hidden") ||
+    byId.get("local-media-inventory").classList.contains("hidden") ||
+    document.activeElement !== byId.get("btn-review-unused-media") || storageInventoryCalls.length !== 1 ||
+    !collectText(byId.get("local-media-inventory-results")).includes("Damaged copy") ||
+    storageCleanupCalls.length || removeLocalCalls.length) {
+  throw new Error("The quota notice must open the inventory without reviewing or removing any files");
+}
+const copySearch = byId.get("local-media-search-form");
+const copyFilename = byId.get("local-media-filename");
+const localCopies = byId.get("local-media-inventory-results");
+copyFilename.value = " clip ";
+await copySearch.dispatch("submit");
+if (storageInventoryCalls.at(-1).filename !== "clip" || storageInventoryCalls.at(-1).after !== null ||
+    !collectText(localCopies).includes("first-clip.webm") || collectText(localCopies).includes("Damaged copy")) {
+  throw new Error("Searching local copies must apply the filename from the start of inventory");
+}
+copyFilename.value = "unsent filter";
+await byId.get("btn-local-media-older").click();
+if (storageInventoryCalls.at(-1).filename !== "clip" || storageInventoryCalls.at(-1).after?.row_id !== 99 ||
+    !collectText(localCopies).includes("older-clip.webm") || videoRequests().length !== 2) {
+  throw new Error("Older local copies must keep the submitted filter without opening media");
+}
+copyFilename.value = "older only";
+await copySearch.dispatch("submit");
+const olderCopies = byId.get("btn-local-media-older");
+if (olderCopies.disabled || !byId.get("local-media-inventory-status").textContent.includes("Older messages")) {
+  throw new Error("An empty scan window must offer its older continuation");
+}
+await olderCopies.click();
+if (storageInventoryCalls.at(-1).filename !== "older only" ||
+    storageInventoryCalls.at(-1).after?.row_id !== 99 || !collectText(localCopies).includes("older-clip.webm")) {
+  throw new Error("Paging from an empty scan window must reach the older matching copy");
+}
+copyFilename.value = "";
+await copySearch.dispatch("submit");
+if (storageInventoryCalls.at(-1).filename !== null || storageInventoryCalls.at(-1).after !== null ||
+    !collectText(localCopies).includes("Damaged copy")) {
+  throw new Error("Clearing the filename must restore the unfiltered local inventory");
+}
+copyFilename.value = "temporary filter";
+await globalThis.document.dispatch("keydown", { key: "Escape" });
+if (copyFilename.value) throw new Error("Closing inventory must clear the filename filter");
+const removeLocal = findNodes(attachmentCard("offline.webm"), (node) =>
+  node.tagName === "BUTTON" && node.textContent === "Remove from this device")[0];
+if (removeLocalCalls.length || !removeLocal || !collectText(attachmentCard("offline.webm")).includes("only copy")) {
+  throw new Error("Removing a local copy must be an explicit action with a warning");
+}
+await removeLocal.click();
+if (removeLocalCalls.length !== 1 ||
+    removeLocalCalls[0] !== "/api/v1/messages/seed-read-msg-1/attachments/2/remove-local" ||
+    !collectText(attachmentCard("offline.webm")).includes("Open for this session") ||
+    videoRequests().length !== 2) {
+  throw new Error("Removing a local copy must preserve open playback without another download");
+}
+const keepInlineVideo = findNodes(attachmentCard("offline.webm"), (node) =>
+  node.tagName === "BUTTON" && node.textContent === "Keep offline")[0];
+if (!keepInlineVideo) {
+  throw new Error("An open video without a disk copy must still offer Keep offline");
+}
+const together = findNodes(attachmentCard("offline.webm"), (node) =>
+  node.tagName === "BUTTON" && node.textContent === "Watch together")[0];
+await together.click();
+const watchPlayer = byId.get("watch-video");
+if (watchSyncCalls.length || watchRefreshTimers.size || !watchPlayer.paused ||
+    !watchPlayer.src.startsWith("blob:") || keepOffline.classList.contains("hidden")) {
+  throw new Error("Opening the watch player must use the existing video and await consent");
+}
+dropWatchRequests = 1;
+await byId.get("btn-watch-follow").click();
+await waitForUi(() => !watchPlayer.paused, "Follow must recover after the first sync request is lost");
+if (watchPlayer.currentTime !== 8.75 || watchPlayer.playbackRate !== 1.5 || watchSyncCalls.length !== 2 ||
+    !watchSyncCalls.every((request) => request.attachment_index === 2)) {
+  throw new Error("Follow must reject other contacts, catch up at the shared speed, and retry lost requests");
+}
+const sourceBeforeWatchReconnect = watchPlayer.src;
+const requestsBeforeWatchReconnect = watchSyncCalls.length;
+const watchStream = fixtureEventStream;
+holdNextSpacesSnapshot = true;
+watchStream.abort();
+await waitForUi(() => watchPlayer.paused && byId.get("watch-status").textContent.includes("Connection lost"),
+  "An interrupted event stream must pause the active follower");
+await waitForUi(() => fixtureEventStream !== watchStream && releaseSpacesSnapshot,
+  "The watcher should wait while reconnect loads its conversation state", 2000);
+await byId.get("btn-watch-resync").click();
+if (watchSyncCalls.length !== requestsBeforeWatchReconnect || watchPlayer.src !== sourceBeforeWatchReconnect) {
+  throw new Error("The watcher must keep the same video and wait for a connected event stream before requesting an update");
+}
+releaseSpacesSnapshot();
+releaseSpacesSnapshot = null;
+await waitForUi(() => watchSyncCalls.length === requestsBeforeWatchReconnect + 1 && watchPlayer.paused &&
+    watchPlayer.currentTime === 9.5 && byId.get("watch-status").textContent.includes("Following"),
+  "The follower must stay paused at the host's fresh position after reconnecting");
+
+await byId.get("btn-watch-resync").click();
+await waitForUi(() => watchPlayer.paused && watchPlayer.currentTime === 9.5 && watchPlayer.playbackRate === 1,
+  "Sync now must apply the paused position and use normal speed for an older snapshot");
+const [previousPlaybackTimeout] = watchPlaybackTimeouts.keys();
+const beforeRelayChange = watchSyncCalls.length;
+await window.fetch("/api/v1/server/select", {
+  method: "POST",
+  headers: { "X-Wbg-Ui-Request": "1", "Content-Type": "application/json" },
+  body: JSON.stringify({ domain: "127.0.0.1:45456" }),
+});
+await waitForUi(() => watchSyncCalls.length === beforeRelayChange + 1 &&
+    byId.get("watch-status").textContent.includes("Following"),
+  "A changed relay must refresh the active follower without reloading the video");
+
+if (watchPlaybackTimeouts.size !== 1 || watchPlaybackTimeouts.has(previousPlaybackTimeout)) {
+  throw new Error("A fresh update must replace the previous playback timeout");
+}
+const [expirePlaybackUpdates] = watchPlaybackTimeouts.values();
+const watchSource = watchPlayer.src;
+const beforeNoResponse = watchSyncCalls.length;
+dropWatchRequests = 3;
+await watchPlayer.play();
+await expirePlaybackUpdates();
+if (!watchPlayer.paused || !byId.get("watch-status").textContent.includes("Playback updates stopped")) {
+  throw new Error("Missing periodic updates must pause the video and prompt the follower to resync");
+}
+await waitForUi(() => byId.get("watch-status").textContent.includes("No playback update"),
+  "A follower must show a result after its bounded retries");
+if (watchSyncCalls.length !== beforeNoResponse + 3 || watchPlaybackTimeouts.size ||
+    watchPlayer.src !== watchSource || videoRequests().length !== 2) {
+  throw new Error("Silence must trigger one bounded resync round without reopening the file");
+}
+
+await byId.get("btn-watch-resync").click();
+await waitForUi(() => watchPlaybackTimeouts.size === 1 && byId.get("watch-status").textContent.includes("Following"),
+  "A fresh reply must restore following and watch for further updates");
+const [cancelledPlaybackTimeout] = watchPlaybackTimeouts.values();
+const beforeTimeoutCancellation = watchSyncCalls.length;
+await byId.get("btn-watch-stop").click();
+await cancelledPlaybackTimeout();
+if (watchPlaybackTimeouts.size || watchSyncCalls.length !== beforeTimeoutCancellation) {
+  throw new Error("Stop syncing must cancel the timeout before it sends another request");
+}
+const beforeStop = watchSyncCalls.length;
+dropWatchRequests = 1;
+await byId.get("btn-watch-follow").click();
+await byId.get("btn-watch-stop").click();
+await new Promise((r) => setTimeout(r, 110));
+if (watchSyncCalls.length !== beforeStop + 1 ||
+    byId.get("watch-status").textContent !== "Playback controls are local.") {
+  throw new Error("Stop syncing must cancel retries and keep playback local");
+}
+await byId.get("btn-watch-share").click();
+watchPlayer.currentTime = 12;
+await watchPlayer.play();
+await watchPlayer.dispatch("play");
+await new Promise((r) => setTimeout(r, 115));
+if (!watchSyncCalls.at(-1).signal.playing || watchSyncCalls.at(-1).signal.position_ms !== 12000) {
+  throw new Error("Sharing must send the player's current position and play state");
+}
+watchPlayer.playbackRate = 1.5;
+await watchPlayer.dispatch("ratechange");
+await waitForUi(() => watchSyncCalls.at(-1).signal.rate_milli === 1500,
+  "A local speed change must send a playback snapshot");
+watchPlayer.readyState = 2;
+await watchPlayer.dispatch("waiting");
+await waitForUi(() => watchSyncCalls.at(-1).signal.playing === false,
+  "Buffering must pause followers even while the host is unpaused");
+watchPlayer.readyState = 4;
+await watchPlayer.dispatch("playing");
+await waitForUi(() => watchSyncCalls.at(-1).signal.playing === true,
+  "Playback resuming must advance followers again");
+watchPlayer.currentTime = 13;
+watchPlayer.seeking = true;
+await watchPlayer.dispatch("seeking");
+await waitForUi(() => watchSyncCalls.at(-1).signal.position_ms === 13000 &&
+  watchSyncCalls.at(-1).signal.playing === false, "Seeking must share the target without advancing");
+watchPlayer.seeking = false;
+await watchPlayer.dispatch("seeked");
+await waitForUi(() => watchSyncCalls.at(-1).signal.position_ms === 13000 &&
+  watchSyncCalls.at(-1).signal.playing === true, "A completed seek must resume the shared timeline");
+const [refreshPlayback] = watchRefreshTimers.values();
+if (watchRefreshTimers.size !== 1) {
+  throw new Error("Opt-in sharing must start one periodic playback refresh");
+}
+holdNextWatchPlayback = true;
+watchPlayer.currentTime = 15;
+const heldPlayback = refreshPlayback();
+await waitForUi(() => Boolean(releaseWatchPlayback), "The periodic playback update did not reach the transport");
+const requestsWhileHeld = watchSyncCalls.length;
+watchPlayer.currentTime = 16;
+const pendingPlayback = refreshPlayback();
+watchPlayer.currentTime = 18;
+refreshPlayback();
+watchPlayer.currentTime = 20;
+if (watchSyncCalls.at(-1).signal.position_ms !== 15000) {
+  throw new Error("The periodic refresh must sample the current position without a seek event");
+}
+releaseWatchPlayback();
+await heldPlayback;
+await pendingPlayback;
+if (watchSyncCalls.length !== requestsWhileHeld + 1 ||
+    watchSyncCalls.at(-1).signal.position_ms !== 20000) {
+  throw new Error("Recovery from a slow playback send must transmit only the latest queued state");
+}
+watchPlayer.pause();
+await refreshPlayback();
+if (watchSyncCalls.at(-1).signal.playing !== false) {
+  throw new Error("The periodic refresh must also recover a missed pause");
+}
+await globalThis.document.dispatch("keydown", { key: "Escape" });
+await new Promise((r) => setTimeout(r, 70));
+const requestsAfterClose = watchSyncCalls.length;
+await refreshPlayback();
+if (watchPlayer.src || !watchPlayer.paused || watchSyncCalls.at(-1).signal.action !== "stop" ||
+    watchRefreshTimers.size || requestsAfterClose !== watchSyncCalls.length || videoRequests().length !== 2) {
+  throw new Error("Closing the watch player must end sync and release its media element");
+}
+
+videoCopyStatus = { saved_chunks: 0, available_chunks: 1, total_chunks: 2 };
+await findNodes(attachmentCard("quota.webm"), (node) =>
+  node.tagName === "BUTTON" && node.textContent === "Open video for this session")[0].click();
+await watchPlayer.dispatch("loadedmetadata");
+if (watchPlayer.playbackRate !== 1) {
+  throw new Error("Opening a different attachment must start at its local speed");
+}
+watchPlayer.currentTime = 18;
+watchPlayer.playbackRate = 2;
+await watchPlayer.play();
+await byId.get("btn-watch-share").click();
+const [refreshQuotaPlayback] = watchRefreshTimers.values();
+const syncBeforeSwitch = watchSyncCalls.length;
+const copyChecksBeforeSwitch = videoCopyStatusCalls.length;
+offlineCacheFailure = "quota";
+await keepOffline.click();
+if (!watchPlayer.src.startsWith("blob:") || quotaNotice.classList.contains("hidden") ||
+    !videoCopyNote.textContent.includes("Complete copy available for this session") ||
+    keepOffline.classList.contains("hidden") || videoRequests().length !== 3 ||
+    videoRequests().at(-1).cache_on_disk !== true) {
+  throw new Error("A quota failure must switch to the verified file and keep the offline option available");
+}
+watchPlayer.currentTime = 0;
+watchPlayer.playbackRate = 1;
+watchPlayer.pause();
+await refreshQuotaPlayback();
+if (watchSyncCalls.length !== syncBeforeSwitch) {
+  throw new Error("Changing video sources must not send a false pause or rewind to followers");
+}
+await watchPlayer.dispatch("loadedmetadata");
+await refreshQuotaPlayback();
+if (watchPlayer.currentTime !== 18 || watchPlayer.playbackRate !== 2 || watchPlayer.paused ||
+    watchSyncCalls.at(-1).signal.position_ms !== 18000 || !watchSyncCalls.at(-1).signal.playing ||
+    watchSyncCalls.at(-1).signal.rate_milli !== 2000 ||
+    videoRequests().length !== 3 || videoCopyStatusCalls.length !== copyChecksBeforeSwitch) {
+  throw new Error("Local replay must restore playback and share its true position without another request");
+}
+await globalThis.document.dispatch("keydown", { key: "Escape" });
+await byId.get("btn-quota-dismiss").click();
+
+const findSharedVideo = byId.get("btn-find-shared-video");
+const followSharedVideo = byId.get("btn-follow-shared-video");
+async function emitSharedVideo(sequence, action, index = 1, contactId = "WBG0:peer_bob_99", videoId = null) {
+  const parse = JSON.parse;
+  let observed = false;
+  JSON.parse = (text, ...args) => {
+    const result = parse(text, ...args);
+    if (result?.event === "watch_sync" && result.data?.sequence === sequence) observed = true;
+    return result;
+  };
+  try {
+    const response = await globalThis.fetch(baseUrl + "/api/v1/dms/WBG0%3Apeer_bob_99/watch-sync", {
+      method: "POST",
+      headers: { Cookie: cookieHeader, "X-Wbg-Ui-Request": "1", "Content-Type": "application/json" },
+      body: JSON.stringify({ fixture_activity: {
+        contact_id: contactId, sequence, sent_at_ms: Date.now(), request: {
+          message_id: "seed-read-msg-1", attachment_index: index,
+          ...(videoId ? { youtube_video_id: videoId } : {}),
+          signal: { action, playing: true, position_ms: 8000 },
+        },
+      } }),
+    });
+    if (!response.ok) throw new Error("Could not send watch activity fixture");
+    await waitForUi(() => observed, "The watch activity fixture must reach the browser");
+  } finally {
+    JSON.parse = parse;
+  }
+}
+await emitSharedVideo(1000, "stop", 2);
+await emitSharedVideo(1001, "playback", 1, "WBG0:other");
+if (![findSharedVideo, followSharedVideo].every((button) => button.classList.contains("hidden"))) {
+  throw new Error("Watch activity from another DM must stay out of the current header");
+}
+const beforeFindingVideo = [videoRequests().length, videoCopyStatusCalls.length, watchSyncCalls.length];
+await emitSharedVideo(1002, "playback");
+await emitSharedVideo(1003, "stop", 2);
+if ([findSharedVideo, followSharedVideo].some((button) => button.classList.contains("hidden"))) {
+  throw new Error("A valid shared video must stay available when a different video stops");
+}
+await findSharedVideo.click();
+if (document.activeElement !== attachmentCard("session.webm") || watchPlayer.src ||
+    !byId.get("modal-watch").classList.contains("hidden") ||
+    beforeFindingVideo.join() !== [videoRequests().length, videoCopyStatusCalls.length, watchSyncCalls.length].join()) {
+  throw new Error("Finding a shared video must focus its saved attachment without opening or fetching the video");
+}
+await followSharedVideo.click();
+const joinSignal = watchSyncCalls.at(-1);
+if (byId.get("modal-watch").classList.contains("hidden") ||
+    watchSyncCalls.length !== beforeFindingVideo[2] + 1 ||
+    joinSignal?.message_id !== "seed-read-msg-1" ||
+    joinSignal.attachment_index !== 1 || joinSignal.signal.action !== "request" ||
+    !watchPlayer.src.startsWith("blob:") ||
+    videoRequests().length !== beforeFindingVideo[0]) {
+  throw new Error("Following a shared attachment must request its playback state and reuse the open copy");
+}
+await globalThis.document.dispatch("keydown", { key: "Escape" });
+holdSharedVideoHistory = true;
+const pendingJoin = followSharedVideo.click();
+await waitForUi(() => releaseSharedVideoHistory, "Following should read the original saved message");
+await emitSharedVideo(1005, "stop");
+releaseSharedVideoHistory();
+await pendingJoin;
+if (watchPlayer.src || !byId.get("modal-watch").classList.contains("hidden") ||
+    watchSyncCalls.length !== beforeFindingVideo[2] + 1) {
+  throw new Error("Stopping a share must cancel a join while the saved message is loading");
+}
+await emitSharedVideo(1004, "playback");
+if (![findSharedVideo, followSharedVideo].every((button) => button.classList.contains("hidden")) ||
+    watchActivityTimeouts.size) {
+  throw new Error("An older playback update must not bring back a stopped share");
+}
+await emitSharedVideo(1006, "playback");
+const [expireSharedActivity] = watchActivityTimeouts.values();
+expireSharedActivity();
+if (![findSharedVideo, followSharedVideo].every((button) => button.classList.contains("hidden"))) {
+  throw new Error("A share must disappear after its playback activity expires");
+}
+await emitSharedVideo(1007, "playback", 0, "WBG0:peer_bob_99", "dQw4w9WgXcQ");
+if (findSharedVideo.classList.contains("hidden") || !followSharedVideo.classList.contains("hidden")) {
+  throw new Error("A hosted link must open through its own consent flow");
+}
+await emitSharedVideo(1008, "playback");
+await contactButton("navigator").click();
+if (![findSharedVideo, followSharedVideo].every((button) => button.classList.contains("hidden")) ||
+    watchActivityTimeouts.size) {
+  throw new Error("Leaving the DM must clear its live video activity");
+}
+await contactButton("cara").click();
+
+if (fakeDocEl.dataset.theme !== "abyssal-slate") {
+  throw new Error("Expected default theme abyssal-slate, got: " + fakeDocEl.dataset.theme);
+}
+await byId.get("btn-cycle-theme").click();
+if (fakeDocEl.dataset.theme !== "midnight-oled") {
+  throw new Error("Expected second theme midnight-oled, got: " + fakeDocEl.dataset.theme);
+}
+await byId.get("btn-cycle-theme").click();
+if (fakeDocEl.dataset.theme !== "bioluminescent-reef") {
+  throw new Error("Expected third theme bioluminescent-reef, got: " + fakeDocEl.dataset.theme);
+}
+
+// 4d. Real Audible WBGPCM1 Voice Codec + Gapless AudioBufferSourceNode Playback + Deafen
+await byId.get("btn-toggle-call-deck").click();
+await byId.get("btn-call-join").click();
+holdCallRoster = true;
+const pendingCallRoster = byId.get("btn-call-refresh").click();
+await waitForUi(() => releaseCallRoster, "The call roster fixture must hold an older response");
+const rosterUpdate = await window.fetch("/api/v1/calls/frame", {
+  method: "POST",
+  headers: { "X-Wbg-Ui-Request": "1", "Content-Type": "application/json" },
+  body: JSON.stringify({
+    room_id: testCallRoom, kind: "screen",
+    data_b64: Buffer.from("call-roster-peer-joined").toString("base64"),
+  }),
+});
+const hasNewCallPeer = () => byId.get("call-audio-participant").children.some(
+  (option) => option.value === "WBG0:joined-after-refresh");
+if (!rosterUpdate.ok) throw new Error("Could not send the live roster fixture");
+await waitForUi(hasNewCallPeer, "The call roster must show the newly joined peer");
+releaseCallRoster();
+await pendingCallRoster;
+if (!hasNewCallPeer()) {
+  throw new Error("A late call roster response removed a newer participant");
+}
+await byId.get("btn-call-send-test-frame").click();
+
+const shareCanvas = byId.get("screen-share-canvas");
+const shareLightbox = byId.get("modal-lightbox");
+deferImageDecoding = true;
+async function queueScreenEvent(command, ready) {
+  const response = await window.fetch("/api/v1/calls/frame", {
+    method: "POST",
+    headers: { "X-Wbg-Ui-Request": "1", "Content-Type": "application/json" },
+    body: JSON.stringify({ room_id: testCallRoom, kind: "screen", data_b64: Buffer.from(command).toString("base64") }),
+  });
+  if (response.ok) {
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      if (ready()) return;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  }
+  throw new Error("Screen event was not handled: " + command);
+}
+async function observeScreenEvent(command, sender) {
+  const parseEvent = JSON.parse;
+  let observed = false;
+  JSON.parse = (text, ...args) => {
+    const value = parseEvent(text, ...args);
+    if (value?.event === "call_frame" && value.data?.sender_id === sender) {
+      observed = true;
+    }
+    return value;
+  };
+  try {
+    await queueScreenEvent(command, () => observed);
+  } finally {
+    JSON.parse = parseEvent;
+  }
+}
+await queueScreenEvent("first", () => deferredImages.length === 1);
+deferredImages[0].naturalWidth = 1080;
+deferredImages[0].naturalHeight = 1920;
+deferredImages[0].onload();
+await shareCanvas.click();
+if (shareCanvas.lastDrawnImage !== deferredImages[0] || shareLightbox.classList.contains("hidden")) {
+  throw new Error("Opening the first decoded share should show its image and lightbox");
+}
+if (shareCanvas.lastDrawnRect.join(",") !== "230,0,180,320") {
+  throw new Error("An incoming portrait picture should retain its shape inside the preview");
+}
+await queueScreenEvent("second", () => deferredImages.length === 2);
+if (shareCanvas.lastDrawnImage || !shareLightbox.classList.contains("hidden")) {
+  throw new Error("Switching sharers must clear the previous image and dismiss its lightbox before decoding");
+}
+const stoppedImage = deferredImages[1];
+const stoppedUrl = stoppedImage.sourceUrl;
+const lateStopDecode = stoppedImage.onload;
+await queueScreenEvent("stop", () => shareCanvas.classList.contains("hidden"));
+lateStopDecode();
+await new Promise((resolve) => setTimeout(resolve, 30));
+if (!shareCanvas.classList.contains("hidden") || shareCanvas.lastDrawnImage || deferredImages.length !== 2 ||
+    stoppedImage.sourceUrl || !revokedObjectUrls.includes(stoppedUrl)) {
+  throw new Error("A pending decode or older frame must not restore a stopped share");
+}
+
+await queueScreenEvent("resume", () => deferredImages.length === 3);
+deferredImages[2].onload();
+await shareCanvas.click();
+await queueScreenEvent("pending", () => deferredImages.length === 4);
+const pendingImage = deferredImages[3];
+const pendingUrl = pendingImage.sourceUrl;
+const lateDisconnectDecode = pendingImage.onload;
+const interrupted = fixtureEventStream;
+holdNextSpacesSnapshot = true;
+interrupted.abort();
+await waitForUi(() => shareCanvas.classList.contains("hidden"), "The event stream disconnect must clear the share");
+lateDisconnectDecode();
+if (shareCanvas.lastDrawnImage || pendingImage.sourceUrl || !revokedObjectUrls.includes(pendingUrl) ||
+    !shareLightbox.classList.contains("hidden")) {
+  throw new Error("A disconnected viewer must discard its pixels, image URL, and enlarged preview");
+}
+await waitForUi(() => fixtureEventStream !== interrupted && releaseSpacesSnapshot,
+  "The call must reconnect while the Spaces snapshot is loading", 2000);
+try {
+  await observeScreenEvent("stale-during-reconnect", "WBG0:screen-reloading");
+} finally {
+  releaseSpacesSnapshot();
+  releaseSpacesSnapshot = null;
+}
+await waitForUi(() => fixtureEventStream !== interrupted && byId.get("stream-status-label").textContent === "NDJSON Live",
+  "The event stream must reconnect after a share is cleared", 2000);
+if (!shareCanvas.classList.contains("hidden") || deferredImages.length !== 4) {
+  throw new Error("A screen frame received during reconnect must not restore the share after loading history");
+}
+await queueScreenEvent("resume-after-reconnect", () => deferredImages.length === 5);
+deferredImages[4].onload();
+await shareCanvas.click();
+await queueScreenEvent("pending-before-hide", () => deferredImages.length === 6);
+const hiddenImage = deferredImages[5];
+const hiddenUrl = hiddenImage.sourceUrl;
+const lateHiddenDecode = hiddenImage.onload;
+document.hidden = true;
+await document.dispatch("visibilitychange");
+lateHiddenDecode();
+await observeScreenEvent("while-hidden", "WBG0:screen-background");
+if (!shareCanvas.classList.contains("hidden") || shareCanvas.lastDrawnImage ||
+    !shareLightbox.classList.contains("hidden") || deferredImages.length !== 6 ||
+    hiddenImage.sourceUrl || !revokedObjectUrls.includes(hiddenUrl)) {
+  throw new Error("A hidden viewer must clear its picture, release pending decodes, and skip new pictures");
+}
+document.hidden = false;
+await document.dispatch("visibilitychange");
+if (!shareCanvas.classList.contains("hidden")) {
+  throw new Error("Returning to the tab must not restore the previous picture");
+}
+await queueScreenEvent("visible-again", () => deferredImages.length === 7);
+deferredImages[6].onload();
+if (shareCanvas.lastDrawnImage !== deferredImages[6]) {
+  throw new Error("Returning viewers must be able to see a new live picture");
+}
+await queueScreenEvent("peers-lost", () => shareCanvas.classList.contains("hidden"));
+if (shareCanvas.lastDrawnImage) {
+  throw new Error("Losing the final peer must clear the remote image while local events stay connected");
+}
+deferImageDecoding = false;
+
+let stoppedTracks = 0;
+const screenTrack = {
+  addEventListener() {},
+  getSettings() { return { displaySurface: "window" }; },
+  stop() { stoppedTracks += 1; },
+};
+const shareStream = {
+  frameSize: [1920, 1080], getVideoTracks: () => [screenTrack], getTracks: () => [screenTrack],
+};
+navigator.mediaDevices = {};
+let finishScreenPicker;
+navigator.mediaDevices.getDisplayMedia = () => new Promise((resolve) => { finishScreenPicker = resolve; });
+const stopSharingControl = byId.get("screen-sharing-control");
+const stopScreenButton = byId.get("btn-stop-screen-sharing");
+const screenStatus = byId.get("screen-sharing-status");
+const requestScreen = byId.get("btn-call-screen-toggle").click();
+await waitForUi(() => finishScreenPicker, "The screen request should await permission");
+await byId.get("btn-toggle-call-deck").click();
+if (stopSharingControl.classList.contains("hidden") || stopScreenButton.textContent !== "Cancel screen request" ||
+    !byId.get("call-deck").classList.contains("hidden")) {
+  throw new Error("A pending screen request must be cancellable outside the closed call deck");
+}
+await stopScreenButton.click();
+finishScreenPicker(shareStream);
+await requestScreen;
+if (stoppedTracks !== 1 || !stopSharingControl.classList.contains("hidden") ||
+    !shareCanvas.classList.contains("hidden") || releaseScreenStop) {
+  throw new Error("Cancelling before permission must discard the late screen stream");
+}
+await byId.get("btn-toggle-call-deck").click();
+let screenCaptureOptions;
+navigator.mediaDevices = {
+  async getDisplayMedia(options) {
+    screenCaptureOptions = options;
+    return shareStream;
+  },
+};
+await byId.get("btn-call-screen-toggle").click();
+if (stopSharingControl.classList.contains("hidden") || shareCanvas.classList.contains("hidden") ||
+    stopScreenButton.textContent !== "Stop screen sharing") {
+  throw new Error("A local capture should expose its preview and Stop control");
+}
+await waitForUi(() => shareCanvas.lastDrawnImage?.srcObject === shareStream,
+  "An active capture should draw a picture");
+if (screenCaptureOptions?.audio !== false || shareCanvas.lastDrawnRect.join(",") !== "35,0,569,320" ||
+    screenStatus.textContent !== "Sharing a window · Screen audio off · 569 × 320 · Up to 3 fps") {
+  throw new Error("The share should preserve 16:9 video and report the source, size, and audio state");
+}
+const stopSharing = byId.get("btn-stop-screen-sharing").click();
+await waitForUi(() => releaseScreenStop, "The stop signal should be awaiting its route result");
+if (stoppedTracks !== 2 || !stopSharingControl.classList.contains("hidden") ||
+    !shareCanvas.classList.contains("hidden") || screenStatus.textContent || shareCanvas.lastDrawnImage) {
+  throw new Error("Capture and its preview must stop while the route result is still pending");
+}
+releaseScreenStop();
+await stopSharing;
+if (!collectText(byId.get("toast-container")).includes("Some viewers may briefly see the last picture")) {
+  throw new Error("An incomplete stop notification must explain the idle preview");
+}
+
+const screenToggle = byId.get("btn-call-screen-toggle");
+releaseScreenStop = null;
+await screenToggle.click();
+await waitForUi(() => shareCanvas.lastDrawnImage?.srcObject === shareStream,
+  "The sender must have a live local picture before disconnecting");
+await shareCanvas.click();
+const senderStream = fixtureEventStream;
+senderStream.abort();
+await waitForUi(() => stoppedTracks === 3 && releaseScreenStop,
+  "Losing the event stream must stop the local capture and notify viewers");
+if (!stopSharingControl.classList.contains("hidden") || !shareCanvas.classList.contains("hidden") ||
+    !shareLightbox.classList.contains("hidden") || shareCanvas.lastDrawnImage || !screenToggle.disabled) {
+  throw new Error("Local capture and both previews must clear while the stop response is pending");
+}
+releaseScreenStop();
+await waitForUi(() => fixtureEventStream !== senderStream && !screenToggle.disabled,
+  "Reconnecting must let the sender choose a new share");
+if (stoppedTracks !== 3 || !stopSharingControl.classList.contains("hidden") ||
+    !shareCanvas.classList.contains("hidden")) {
+  throw new Error("Reconnecting must leave screen sharing off");
+}
+
+releaseScreenStop = null;
+finishScreenPicker = null;
+navigator.mediaDevices.getDisplayMedia = () => new Promise((resolve) => { finishScreenPicker = resolve; });
+const requestBeforePeerLoss = screenToggle.click();
+await waitForUi(() => finishScreenPicker, "A new screen request must be awaiting permission");
+await queueScreenEvent("peers-lost", () => stopSharingControl.classList.contains("hidden"));
+finishScreenPicker(shareStream);
+await requestBeforePeerLoss;
+if (stoppedTracks !== 4 || !shareCanvas.classList.contains("hidden") || releaseScreenStop) {
+  throw new Error("Losing the last peer must discard the pending selection and release a late grant");
+}
+
+const audioToggle = byId.get("btn-call-audio-toggle");
+const microphoneRequests = [];
+navigator.mediaDevices = {
+  getUserMedia() {
+    return new Promise((resolve, reject) => { microphoneRequests.push({ resolve, reject }); });
+  },
+};
+function fixtureMicrophone() {
+  const track = { readyState: "live", addEventListener() {}, stop() { this.readyState = "ended"; } };
+  const stream = { getTracks: () => [track], getAudioTracks: () => [track] };
+  return { track, stream };
+}
+
+const firstCapture = audioToggle.click();
+const pendingMicLabel = audioToggle.textContent;
+await audioToggle.click();
+const nextCapture = audioToggle.click();
+const staleMicrophone = fixtureMicrophone();
+microphoneRequests[0].resolve(staleMicrophone.stream);
+await firstCapture;
+if (staleMicrophone.track.readyState !== "ended") {
+  throw new Error("A microphone grant that arrives after cancellation must stop its track immediately");
+}
+if (pendingMicLabel !== "Cancel microphone request" || audioToggle.textContent !== pendingMicLabel) {
+  throw new Error("The microphone button must keep a newer permission request cancellable");
+}
+
+let resumeMicrophone;
+let attachedMicrophone = false;
+let startingContext;
+window.AudioContext = class extends FakeAudioContext {
+  constructor(options) {
+    super(options);
+    startingContext = this;
+    this.state = "suspended";
+  }
+  resume() { return new Promise((resolve) => { resumeMicrophone = resolve; }); }
+  createMediaStreamSource() { attachedMicrophone = true; }
+};
+const startingMicrophone = fixtureMicrophone();
+microphoneRequests[1].resolve(startingMicrophone.stream);
+await waitForUi(() => resumeMicrophone, "The audio context must be starting before leaving");
+await byId.get("btn-call-leave").click();
+resumeMicrophone();
+await nextCapture;
+if (startingMicrophone.track.readyState !== "ended" || startingContext.state !== "closed" ||
+    attachedMicrophone || audioToggle.textContent !== "Mic / Tone Off") {
+  throw new Error("Leaving must stop microphone startup even if the audio context finishes resuming");
+}
+window.AudioContext = FakeAudioContext;
+await byId.get("btn-call-join").click();
+const deniedCapture = audioToggle.click();
+microphoneRequests[2].reject(new Error("Microphone permission denied"));
+await deniedCapture;
+if (audioToggle.textContent !== "Mic / Tone Off" ||
+    !collectText(byId.get("toast-container")).includes("Microphone unavailable. Audio is off.")) {
+  throw new Error("Denying microphone permission must leave the call audio off");
+}
+const pendingMicrophoneMediaDevices = navigator.mediaDevices;
+delete navigator.mediaDevices;
+
+await audioToggle.click();
+await new Promise((r) => setTimeout(r, 160));
+
+if (audioFramesSent.length === 0) {
+  throw new Error("Expected WBGPCM1 audio frames to be transmitted");
+}
+const rawPkt = Buffer.from(audioFramesSent[0].data_b64, "base64");
+if (rawPkt.subarray(0, 7).toString("ascii") !== "WBGPCM1") {
+  throw new Error("Expected WBGPCM1 header magic on audio frame");
+}
+const pktRate = rawPkt.readUInt16LE(7);
+if (pktRate !== 8000 && pktRate !== 12000) {
+  throw new Error("Unexpected WBGPCM1 sampleRate: " + pktRate);
+}
+if (scheduledAudioSources.length === 0 || scheduledAudioSources[0].length < 512) {
+  throw new Error("Expected gapless AudioBufferSourceNode playback to be scheduled for incoming WBGPCM1 frame");
+}
+
+await byId.get("btn-call-deafen-toggle").click();
+if (byId.get("btn-call-deafen-toggle").textContent !== "Deafened") {
+  throw new Error("Expected Deafen button to toggle to Deafened");
+}
+const countAfterDeafen = scheduledAudioSources.length;
+await new Promise((r) => setTimeout(r, 110));
+if (scheduledAudioSources.length !== countAfterDeafen) {
+  throw new Error("Expected zero speaker playback scheduling while Deafened");
+}
+await byId.get("btn-call-audio-toggle").click();
+await byId.get("btn-call-deafen-toggle").click();
+
+const participantAudio = byId.get("call-participant-audio");
+const participantSelect = byId.get("call-audio-participant");
+const participantVolume = byId.get("call-participant-volume");
+const muteParticipant = byId.get("btn-mute-call-participant");
+const speakerOne = "WBG0:audio-one";
+const speakerTwo = "WBG0:audio-two";
+async function participantFrame(sender) {
+  const telemetry = byId.get("call-telemetry");
+  const before = telemetry.textContent;
+  await queueScreenEvent(`participant-audio ${sender} ${rawPkt.toString("base64")}`,
+    () => telemetry.textContent !== before);
+}
+await participantFrame(speakerOne);
+const firstSpeaker = scheduledAudioSources.at(-1);
+await participantFrame(speakerTwo);
+const secondSpeaker = scheduledAudioSources.at(-1);
+if (participantAudio.classList.contains("hidden") ||
+    participantSelect.children.map((option) => option.value).join() !== `${speakerOne},${speakerTwo}` ||
+    firstSpeaker.when !== secondSpeaker.when || firstSpeaker.gain === secondSpeaker.gain ||
+    firstSpeaker.gain.output !== secondSpeaker.gain.output) {
+  throw new Error("Participants must mix independently through the same speaker output");
+}
+participantVolume.value = "35";
+await participantVolume.dispatch("input");
+if (firstSpeaker.gain.gain.value !== 0.35 || secondSpeaker.gain.gain.value !== 1 ||
+    participantVolume.getAttribute("aria-valuetext") !== "35%") {
+  throw new Error("Changing one participant's volume must only change their queued audio");
+}
+await muteParticipant.click();
+await queueScreenEvent("participant-left", () => participantSelect.children.length === 1);
+const beforeMuted = scheduledAudioSources.length;
+await participantFrame(speakerOne);
+if (firstSpeaker.gain.output !== null || !secondSpeaker.gain.output ||
+    scheduledAudioSources.length !== beforeMuted) {
+  throw new Error("Mute must stop queued audio and survive that participant leaving and rejoining");
+}
+await participantFrame(speakerTwo);
+if (scheduledAudioSources.length !== beforeMuted + 1) {
+  throw new Error("Muting one participant must leave other participants audible");
+}
+participantSelect.value = speakerOne;
+await participantSelect.dispatch("change");
+if (muteParticipant.getAttribute("aria-pressed") !== "true" || participantVolume.value !== "35") {
+  throw new Error("Returning to a participant must show their current mute and chosen volume");
+}
+await muteParticipant.click();
+await participantFrame(speakerOne);
+const unmutedSpeaker = scheduledAudioSources.at(-1).gain;
+if (unmutedSpeaker === firstSpeaker.gain || unmutedSpeaker.gain.value !== 0.35) {
+  throw new Error("Unmuting must restore the chosen volume for new audio only");
+}
+
+const talkButton = byId.get("btn-call-push-to-talk");
+if (!talkButton.disabled) {
+  throw new Error("Hold to talk must be unavailable when there is no microphone API");
+}
+let talkProcessor;
+class TalkAudioContext extends FakeAudioContext {
+  createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+  createScriptProcessor() {
+    talkProcessor = { connect() {}, disconnect() {} };
+    return talkProcessor;
+  }
+}
+window.AudioContext = TalkAudioContext;
+const talkMic = fixtureMicrophone();
+navigator.mediaDevices = { async getUserMedia() { return talkMic.stream; } };
+talkButton.focus();
+await talkButton.dispatch("keydown", { key: " " });
+const processHeldAudio = talkProcessor.onaudioprocess;
+const beforeTalk = audioFramesSent.length;
+const microphoneSamples = { inputBuffer: { getChannelData: () => new Float32Array(2048).fill(0.25) } };
+processHeldAudio(microphoneSamples);
+if (audioFramesSent.length !== beforeTalk + 1 || !talkButton.classList.contains("btn-emerald")) {
+  throw new Error("Holding Space on the talk button must send microphone audio and indicate capture");
+}
+await talkButton.dispatch("keyup", { key: " " });
+processHeldAudio(microphoneSamples);
+if (talkMic.track.readyState !== "ended" || talkProcessor.onaudioprocess !== null ||
+    audioFramesSent.length !== beforeTalk + 1 || talkButton.classList.contains("btn-emerald")) {
+  throw new Error("Releasing the talk button must stop microphone capture and discard later samples");
+}
+
+let grantTalkPermission;
+const lateTalkMic = fixtureMicrophone();
+navigator.mediaDevices = {
+  getUserMedia() { return new Promise((resolve) => { grantTalkPermission = resolve; }); },
+};
+const pendingTalk = talkButton.dispatch("pointerdown", { button: 0, pointerId: 7, isPrimary: true });
+await talkButton.dispatch("pointerup", { pointerId: 7 });
+grantTalkPermission(lateTalkMic.stream);
+await pendingTalk;
+if (lateTalkMic.track.readyState !== "ended" || audioToggle.textContent !== "Mic / Tone Off" ||
+    audioFramesSent.length !== beforeTalk + 1) {
+  throw new Error("Granting microphone permission after a pointer release must leave the microphone off");
+}
+
+const blurTalkMic = fixtureMicrophone();
+navigator.mediaDevices = { async getUserMedia() { return blurTalkMic.stream; } };
+await talkButton.dispatch("pointerdown", { button: 0, pointerId: 8, isPrimary: true });
+for (const handleBlur of winListeners.get("blur") || []) handleBlur();
+if (blurTalkMic.track.readyState !== "ended" || talkButton.classList.contains("btn-emerald")) {
+  throw new Error("Losing window focus must stop an active held microphone");
+}
+await byId.get("btn-call-leave").click();
+if (unmutedSpeaker.output !== null) {
+  throw new Error("Leaving a call must disconnect queued participant audio");
+}
+let speakerChange;
+let speakerGain;
+window.AudioContext = class extends TalkAudioContext {
+  createGain() {
+    const node = super.createGain();
+    speakerGain ||= node;
+    return node;
+  }
+  setSinkId(deviceId) {
+    return new Promise((resolve, reject) => { speakerChange = { deviceId, resolve, reject }; });
+  }
+};
+const deviceChoices = [
+  { kind: "audioinput", deviceId: "input-headset", label: "Headset microphone" },
+  { kind: "audioinput", deviceId: "input-desk", label: "Desk microphone" },
+  { kind: "audioinput", deviceId: "input-failed", label: "Unavailable microphone" },
+  { kind: "audiooutput", deviceId: "output-headset", label: "Headset speakers" },
+  { kind: "audiooutput", deviceId: "output-desk", label: "Desk speakers" },
+  { kind: "videoinput", deviceId: "camera-device", label: "Unrelated camera" },
+];
+let deviceQueries = 0;
+const selectedInputs = [];
+navigator.mediaDevices = {
+  async enumerateDevices() { deviceQueries += 1; return deviceChoices; },
+  async getUserMedia({ audio }) {
+    const microphone = fixtureMicrophone();
+    selectedInputs.push({ id: audio.deviceId?.exact, ...microphone });
+    if (audio.deviceId?.exact === "input-failed") throw new Error("device unavailable");
+    return microphone.stream;
+  },
+};
+await byId.get("btn-call-join").click();
+const callDevices = byId.get("call-devices");
+const micDevice = byId.get("call-audio-input");
+const speakerDevice = byId.get("call-audio-output");
+if (deviceQueries || callDevices.classList.contains("hidden") || speakerDevice.disabled) {
+  throw new Error("Device enumeration must wait for the joined caller to open Call devices");
+}
+callDevices.open = true;
+await callDevices.dispatch("toggle");
+if (!collectText(micDevice).includes("Headset microphone") || !collectText(speakerDevice).includes("Desk speakers") ||
+    collectText(micDevice).includes("Unrelated camera")) {
+  throw new Error("The audio device choices must show only their respective audio inputs and outputs");
+}
+micDevice.value = "input-headset";
+await micDevice.dispatch("change");
+if (selectedInputs.length) throw new Error("Selecting an idle microphone must not start capture");
+await audioToggle.click();
+micDevice.value = "input-desk";
+await micDevice.dispatch("change");
+if (selectedInputs.map(({ id }) => id).join() !== "input-headset,input-desk" ||
+    selectedInputs[0].track.readyState !== "ended" || audioToggle.textContent !== "Mic / Tone Live") {
+  throw new Error("Switching live microphones must stop the old stream and request only the chosen device");
+}
+micDevice.value = "input-failed";
+await micDevice.dispatch("change");
+if (selectedInputs.length !== 3 || selectedInputs.at(-1).id !== "input-failed" ||
+    selectedInputs[1].track.readyState !== "ended" || audioToggle.textContent !== "Mic / Tone Off") {
+  throw new Error("A failed microphone switch must leave capture off");
+}
+
+speakerDevice.value = "output-headset";
+const switchingSpeaker = speakerDevice.dispatch("change");
+if (speakerChange.deviceId !== "output-headset" || speakerGain.gain.value !== 0 || !speakerDevice.disabled) {
+  throw new Error("Playback must be muted while the chosen output is being applied");
+}
+speakerChange.resolve();
+await switchingSpeaker;
+speakerDevice.value = "output-desk";
+const failingSpeaker = speakerDevice.dispatch("change");
+speakerChange.reject(new Error("permission denied"));
+await failingSpeaker;
+if (speakerDevice.value !== "output-headset" || speakerGain.gain.value !== 1) {
+  throw new Error("A rejected speaker selection must retain the previous output");
+}
+deviceChoices.splice(deviceChoices.findIndex(({ deviceId }) => deviceId === "output-headset"), 1);
+await callDevices.dispatch("toggle");
+if (speakerGain.gain.value !== 0 || speakerDevice.selectedIndex !== -1 ||
+    !byId.get("call-audio-device-status").textContent.includes("Speaker unavailable")) {
+  throw new Error("An unplugged selected speaker must pause playback until the caller chooses an output");
+}
+speakerDevice.value = "";
+const restoreSpeaker = speakerDevice.dispatch("change");
+speakerChange.resolve();
+await restoreSpeaker;
+if (speakerGain.gain.value !== 1) throw new Error("Explicitly choosing the default speaker must resume playback");
+await byId.get("btn-call-leave").click();
+if (callDevices.open || micDevice.children.length !== 1 || speakerDevice.children.length !== 1) {
+  throw new Error("Leaving a call must clear the old device names and choices");
+}
+window.AudioContext = FakeAudioContext;
+delete navigator.mediaDevices;
+await byId.get("btn-call-join").click();
+if (!participantAudio.classList.contains("hidden") || participantSelect.children.length) {
+  throw new Error("Leaving a call must clear its participant controls");
+}
+await participantFrame(speakerOne);
+if (participantVolume.value !== "100" || muteParticipant.getAttribute("aria-pressed") !== "false") {
+  throw new Error("Participant audio preferences must reset for a newly joined call");
+}
+
+const previousCustomRoom = byId.get("call-custom-room-input").value;
+await byId.get("btn-call-leave").click();
+await contactButton("cara").click();
+byId.get("call-custom-room-input").value = "";
+let permitCamera;
+const cameraRequests = [];
+const cameraChoices = [
+  { kind: "videoinput", deviceId: "camera-front", label: "Front camera" },
+  { kind: "videoinput", deviceId: "camera-back", label: "Rear camera" },
+];
+navigator.mediaDevices = {
+  async enumerateDevices() { return cameraChoices; },
+  getUserMedia(options) {
+    if (options.audio !== false || !options.video) throw new Error("Camera consent must exclude microphone capture");
+    cameraRequests.push(options.video.deviceId?.exact);
+    return new Promise((resolve) => { permitCamera = resolve; });
+  },
+};
+await byId.get("btn-call-join").click();
+const startCamera = byId.get("btn-call-camera-toggle");
+const cameraSelect = byId.get("call-camera-input");
+const cameraControl = byId.get("call-camera-device");
+if (!startCamera.disabled || cameraRequests.length || !cameraControl.classList.contains("hidden")) {
+  throw new Error("Joining alone must leave camera sharing and its selector unavailable");
+}
+await queueScreenEvent("camera-peer-joined", () => !startCamera.disabled);
+callDevices.open = true;
+await callDevices.dispatch("toggle");
+if (cameraControl.classList.contains("hidden") || !collectText(cameraSelect).includes("Front camera") ||
+    !collectText(cameraSelect).includes("Rear camera")) {
+  throw new Error("Call devices must list available cameras in a verified DM call");
+}
+cameraSelect.value = "camera-front";
+await cameraSelect.dispatch("change");
+if (cameraRequests.length) throw new Error("Choosing a camera must wait for Start camera before capture");
+const firstCamera = startCamera.click();
+await waitForUi(() => permitCamera, "Camera permission was not requested");
+await byId.get("btn-stop-camera-sharing").click();
+let cameraTracksStopped = 0;
+const cameraTrack = { addEventListener() {}, stop() { cameraTracksStopped += 1; } };
+const cameraStream = { getVideoTracks: () => [cameraTrack], getTracks: () => [cameraTrack] };
+permitCamera(cameraStream);
+await firstCamera;
+if (cameraTracksStopped !== 1 || cameraFramesSent.length || !byId.get("camera-sharing-actions").classList.contains("hidden")) {
+  throw new Error("Canceling camera permission must discard a late stream without a frame");
+}
+permitCamera = null;
+const cameraStart = startCamera.click();
+await waitForUi(() => permitCamera, "The second camera request did not start");
+const cameraPreview = byId.get("call-local-camera");
+cameraPreview.videoWidth = 320;
+cameraPreview.videoHeight = 240;
+permitCamera(cameraStream);
+await cameraStart;
+await waitForUi(() => cameraFramesSent.some((frame) => frame.data_b64), "A camera picture was not sent");
+if (cameraPreview.srcObject !== cameraStream || startCamera.getAttribute("aria-pressed") !== "true" ||
+    cameraRequests.join() !== "camera-front,camera-front") {
+  throw new Error("The camera preview must show only after consent");
+}
+const remoteCamera = byId.get("call-remote-camera");
+await queueScreenEvent("camera-picture", () => Boolean(remoteCamera.src));
+const cameraUrl = remoteCamera.src;
+await queueScreenEvent("camera-stop", () => !remoteCamera.src);
+await new Promise((resolve) => setTimeout(resolve, 40));
+if (remoteCamera.src || !revokedObjectUrls.includes(cameraUrl) || cameraPreview.srcObject !== cameraStream) {
+  throw new Error("A remote camera stop must reject stale pictures and preserve local capture");
+}
+cameraSelect.value = "camera-back";
+await cameraSelect.dispatch("change");
+if (cameraTracksStopped !== 2 || cameraRequests.length !== 2 || cameraPreview.srcObject ||
+    cameraFramesSent.at(-1)?.data_b64 !== "") {
+  throw new Error("Changing cameras must stop the previous stream without starting the new one");
+}
+permitCamera = null;
+const startRearCamera = startCamera.click();
+await waitForUi(() => permitCamera, "The selected rear camera was not requested");
+permitCamera(cameraStream);
+await startRearCamera;
+if (cameraRequests.at(-1) !== "camera-back" || cameraPreview.srcObject !== cameraStream) {
+  throw new Error("Restart must request the selected camera exactly");
+}
+const beforeHiddenStop = cameraFramesSent.length;
+document.hidden = true;
+await document.dispatch("visibilitychange");
+await waitForUi(() => cameraFramesSent.length > beforeHiddenStop && cameraFramesSent.at(-1)?.data_b64 === "",
+  "Hiding a camera sender must send a new stop");
+if (cameraTracksStopped !== 3 || cameraPreview.srcObject ||
+    !byId.get("call-camera-panel").classList.contains("hidden")) {
+  throw new Error("Hiding the call must release the camera and clear its preview");
+}
+document.hidden = false;
+await document.dispatch("visibilitychange");
+await waitForUi(() => !startCamera.disabled, "The previous camera stop must finish before another capture");
+permitCamera = null;
+const restartCamera = startCamera.click();
+await waitForUi(() => permitCamera, "The camera did not start again after becoming visible");
+permitCamera(cameraStream);
+await restartCamera;
+const removedCamera = cameraChoices.pop();
+await callDevices.dispatch("toggle");
+if (cameraTracksStopped !== 4 || cameraPreview.srcObject || !startCamera.disabled ||
+    !collectText(cameraSelect).includes("Selected camera unavailable") || cameraRequests.length !== 4) {
+  throw new Error("Losing the selected camera must stop capture and preserve the unavailable selection");
+}
+cameraChoices.push(removedCamera);
+await callDevices.dispatch("toggle");
+await waitForUi(() => !startCamera.disabled, "A returned camera should be available to start again");
+if (cameraRequests.length !== 4 || cameraPreview.srcObject) {
+  throw new Error("A returned camera must wait for explicit consent to share again");
+}
+await byId.get("btn-call-leave").click();
+if (cameraSelect.value || cameraSelect.children.length !== 1) {
+  throw new Error("Leaving a call must clear the selected camera and its choices");
+}
+delete navigator.mediaDevices;
+byId.get("call-custom-room-input").value = previousCustomRoom;
+await byId.get("btn-call-join").click();
+
+// 5. Create Space, create channel, and join Space (regression guard for normalizeSpace)
+byId.get("create-space-name").value = "Reef Lab";
+await byId.get("create-space-form").dispatch("submit");
+await new Promise((r) => setTimeout(r, 60));
+if (byId.get("space-header-title").textContent !== "Reef Lab") {
+  throw new Error("Expected Space header 'Reef Lab', got: " + byId.get("space-header-title").textContent);
+}
+byId.get("create-channel-name").value = "general";
+byId.get("create-channel-kind").value = "text";
+await byId.get("create-channel-form").dispatch("submit");
+await new Promise((r) => setTimeout(r, 60));
+if (byId.get("conv-title").textContent !== "general") {
+  throw new Error("Expected channel title 'general', got: " + byId.get("conv-title").textContent);
+}
+if (!byId.get("modal-backdrop").classList.contains("hidden")) {
+  await byId.get("modal-backdrop").click();
+}
+await byId.get("tab-btn-members").click();
+byId.get("space-invite-contact-manual").value = "WBG0:contact_fixture";
+await byId.get("space-invite-form").dispatch("submit");
+const spaceInvite = byId.get("space-invite-code-out");
+navigator.clipboard.writeText = async () => { throw new Error("Clipboard access denied"); };
+await byId.get("btn-copy-space-invite").click();
+navigator.clipboard.writeText = writeToClipboard;
+const manualSpaceInvite = document.activeElement;
+const fullSpaceInvite = manualSpaceInvite.value;
+if (!manualSpaceInvite.classList.contains("manual-code-copy") || !fullSpaceInvite.startsWith("WBG0:space_inv_") ||
+    spaceInvite.textContent !== fullSpaceInvite.slice(0, 13) + "…" + fullSpaceInvite.slice(-6) ||
+    manualSpaceInvite.selectionStart !== 0 || manualSpaceInvite.selectionEnd !== fullSpaceInvite.length) {
+  throw new Error("Clipboard denial should select the full Space invite");
+}
+byId.get("join-space-code").value = "WBG0:space_inv_test";
+await byId.get("join-space-form").dispatch("submit");
+await new Promise((r) => setTimeout(r, 60));
+if (spaceInvite.textContent || manualSpaceInvite.value) {
+  throw new Error("Changing Spaces must clear the invite display and manual copy field");
+}
+if (byId.get("space-header-title").textContent !== "Joined Mesh Guild") {
+  throw new Error("Expected joined Space title 'Joined Mesh Guild', got: " + byId.get("space-header-title").textContent);
+}
+
+mainComposer.value = "Previously saved fixture channel history";
+await mainComposer.dispatch("input");
+await mainForm.dispatch("submit");
+const channelTimeline = byId.get("message-timeline");
+await waitForUi(() => collectText(channelTimeline).includes("Previously saved fixture channel history"),
+  "The joined Space must show locally available history");
+await byId.get("btn-open-search").click();
+timelineSearch.value = "fixture channel";
+await timelineSearch.dispatch("input");
+const searchChannel = byId.get("btn-search-saved-channel");
+if (searchChannel.classList.contains("hidden") || searchChannel.disabled) {
+  throw new Error("An open Space channel must offer saved message search");
+}
+await searchChannel.click();
+const savedChannelHit = findNodes(byId.get("search-results-list"), (node) => node.tagName === "BUTTON" &&
+  collectText(node).includes("Previously saved fixture channel history"))[0];
+if (!savedChannelHit || byId.get("timeline-search-status").textContent !== "1 saved channel match.") {
+  throw new Error("Saved channel search must display the daemon's matching excerpt");
+}
+await savedChannelHit.click();
+if (!findNodes(channelTimeline, (node) => node.classList?.contains("msg-highlight-flash")).length) {
+  throw new Error("A saved channel result must reopen and highlight the matching message");
+}
+const joinedChannel = (name) => findNodes(byId.get("channels-list"), (node) =>
+  node.tagName === "BUTTON" && collectText(node).includes(name))[0];
+await joinedChannel("notes").click();
+mainComposer.value = "Notes from fixture channel";
+await mainComposer.dispatch("input");
+await mainForm.dispatch("submit");
+await joinedChannel("general").click();
+await byId.get("btn-open-search").click();
+timelineSearch.value = "fixture channel";
+await timelineSearch.dispatch("input");
+const searchSpace = byId.get("btn-search-saved-space");
+await searchSpace.click();
+const savedSpaceHits = findNodes(byId.get("search-results-list"), (node) => node.tagName === "BUTTON");
+const notesHit = savedSpaceHits.find((node) => collectText(node).includes("Notes from fixture channel"));
+if (savedSpaceHits.length !== 2 || !notesHit || !collectText(notesHit).includes("notes") ||
+    byId.get("timeline-search-status").textContent !== "2 saved Space matches.") {
+  throw new Error("Search this Space must show matching messages with their channels");
+}
+await notesHit.click();
+if (!findNodes(channelTimeline, (node) => node.classList?.contains("msg-highlight-flash") &&
+    collectText(node).includes("Notes from fixture channel")).length) {
+  throw new Error("A saved Space result must open and highlight its message in the other channel");
+}
+await byId.get("btn-open-search").click();
+timelineSearch.value = "fixture channel";
+await timelineSearch.dispatch("input");
+await searchSpace.click();
+mainComposer.value = "End fixture Space access";
+await mainComposer.dispatch("input");
+await mainForm.dispatch("submit");
+const visibleSpace = (name) => findNodes(byId.get("rail-spaces-list"),
+  (node) => node.title?.startsWith(name + " (")).length > 0;
+await waitForUi(() => !visibleSpace("Joined Mesh Guild"),
+  "A removal event must leave the affected Space");
+if (collectText(channelTimeline).includes("Previously saved fixture channel history") ||
+    collectText(channelTimeline).includes("End fixture Space access") ||
+    collectText(byId.get("search-results-list")).includes("Previously saved fixture channel history") ||
+    collectText(byId.get("search-results-list")).includes("Notes from fixture channel") ||
+    !byId.get("modal-search").classList.contains("hidden") ||
+    mainComposer.value === "End fixture Space access" ||
+    !visibleSpace("Reef Lab")) {
+  throw new Error("Removal must clear history, search results, and drafts while preserving other Spaces");
+}
+
+byId.get("join-space-code").value = "WBG0:another_space_invite";
+await byId.get("join-space-form").dispatch("submit");
+mainComposer.value = "Saved before the event gap";
+await mainComposer.dispatch("input");
+await mainForm.dispatch("submit");
+const gapMessage = findNodes(channelTimeline, (node) => node.dataset?.messageId &&
+  collectText(node).includes("Saved before the event gap"))[0];
+if (!gapMessage) {
+  throw new Error("The second joined Space must show the original message before reconnecting");
+}
+const offlineEdit = await window.fetch("/api/v1/messages/" + encodeURIComponent(gapMessage.dataset.messageId) + "/edit", {
+  method: "POST", headers: { "X-Wbg-Ui-Request": "1", "Content-Type": "application/json" },
+  body: JSON.stringify({ body: "Edited while the stream was down" }),
+});
+if (!offlineEdit.ok || !collectText(channelTimeline).includes("Saved before the event gap")) {
+  throw new Error("The fixture must save the edit without sending it to the browser");
+}
+const firstGap = fixtureEventStream;
+firstGap.abort();
+await waitForUi(() => fixtureEventStream !== firstGap &&
+  byId.get("stream-status-label").textContent === "NDJSON Live" &&
+  collectText(channelTimeline).includes("Edited while the stream was down"),
+  "Reconnect must refresh the active channel's edited history", 2500);
+
+await byId.get("btn-open-search").click();
+timelineSearch.value = "Edited while the stream was down";
+await timelineSearch.dispatch("input");
+await searchChannel.click();
+if (!collectText(byId.get("search-results-list")).includes("Edited while the stream was down")) {
+  throw new Error("The fixture must display a channel search result before it loses access");
+}
+mainComposer.value = "End fixture Space access without an event";
+await mainComposer.dispatch("input");
+await mainForm.dispatch("submit");
+if (!visibleSpace("Joined Mesh Guild")) {
+  throw new Error("The fixture must miss the Space removal on the event stream");
+}
+const missedRemoval = fixtureEventStream;
+missedRemoval.abort();
+await waitForUi(() => fixtureEventStream !== missedRemoval &&
+  byId.get("stream-status-label").textContent === "NDJSON Live" && !visibleSpace("Joined Mesh Guild"),
+  "Reconnect must discover the missed removal from the current Space list", 2500);
+if (collectText(channelTimeline).includes("Edited while the stream was down") ||
+    collectText(byId.get("search-results-list")).includes("Edited while the stream was down") ||
+    !byId.get("modal-search").classList.contains("hidden") || !visibleSpace("Reef Lab")) {
+  throw new Error("Reconnect must clear revoked history and search results while preserving other Spaces");
+}
+
+await contactButton("navigator").click();
+mainComposer.value = "An offscreen draft before lock";
+await mainComposer.dispatch("input");
+await contactButton("cara").click();
+byId.get("compose-input").value = gifFileLink;
+await byId.get("compose-input").dispatch("input");
+const commonsSource = byId.get("commons-file-source");
+if (!collectText(commonsSource).includes("Fixture author")) {
+  throw new Error("The source row should show the earlier attachment's attribution before lock");
+}
+await byId.get("btn-accept-invite-open").click();
+inviteCode.value = "WBG0:delayed_fixture";
+byId.get("accept-invite-alias").value = "Volatile nickname";
+const delayedInvite = inviteForm.dispatch("submit");
+if (!finishDelayedInvite || !byId.get("btn-submit-invite").disabled) {
+  throw new Error("Pending invite acceptance must hold the submit button");
+}
+await byId.get("btn-open-gifs").click();
+byId.get("gif-query").value = "sprinting";
+await byId.get("gif-query").dispatch("input");
+byId.get("thread-compose-input").value = "A private reply draft";
+holdNextSpacesSnapshot = true;
+fixtureEventStream.abort();
+await waitForUi(() => releaseSpacesSnapshot, "The reconnect snapshot must remain in flight", 2500);
+holdNextVaultStatus = true;
+const staleStatus = byId.get("capability-override-form").dispatch("submit");
+await waitForUi(() => releaseVaultStatus, "The old unlocked status must remain in flight");
+await byId.get("btn-open-gifs").click();
+byId.get("gif-query").value = "sprinting";
+await byId.get("gif-query").dispatch("input");
+navigator.mediaDevices = pendingMicrophoneMediaDevices;
+const captureAcrossLock = audioToggle.click();
+await openPendingDms.click();
+holdPendingDms = true;
+const pendingDmsAcrossLock = byId.get("btn-refresh-pending-dms").click();
+await waitForUi(() => releasePendingDms, "The pending delivery request must be in flight");
+const ownerLock = await window.fetch("/api/v1/account/lock", {
+  method: "POST", headers: { "X-Wbg-Ui-Request": "1", "Content-Type": "application/json" }, body: "{}",
+});
+if (!ownerLock.ok) {
+  throw new Error("The independent owner lock request must succeed");
+}
+await waitForUi(() => document.body.classList.contains("vault-locked"),
+  "The other browser must lock while its reconnect snapshot is still in flight");
+releasePendingDms();
+await pendingDmsAcrossLock;
+if (!openPendingDms.disabled || !pendingDmsModal.classList.contains("hidden") ||
+    pendingDmsList.children.length || byId.get("pending-dms-status").textContent) {
+  throw new Error("Lock must clear pending delivery and ignore the old vault response");
+}
+const lockedMicrophone = fixtureMicrophone();
+microphoneRequests.at(-1).resolve(lockedMicrophone.stream);
+await captureAcrossLock;
+if (lockedMicrophone.track.readyState !== "ended") {
+  throw new Error("A microphone grant that arrives after a vault lock must stop its track immediately");
+}
+delete navigator.mediaDevices;
+releaseSpacesSnapshot();
+releaseVaultStatus();
+finishDelayedInvite();
+await delayedInvite;
+await staleStatus;
+if (byId.get("compose-input").value || byId.get("thread-compose-input").value) {
+  throw new Error("A vault lock must clear private drafts from both composers");
+}
+if (!composerConnection.classList.contains("hidden") || composerConnectionStatus.textContent) {
+  throw new Error("A vault lock must clear DM composer connection feedback");
+}
+if (generated.value || byId.get("generated-invite-expiry").textContent) {
+  throw new Error("Invite code and deadline must clear on lock");
+}
+if (inviteCode.value || byId.get("accept-invite-alias").value || inviteFeedback.textContent ||
+    !byId.get("modal-verify").classList.contains("hidden") ||
+    collectText(byId.get("contacts-list")).includes("Stale contact") ||
+    byId.get("btn-submit-invite").disabled) {
+  throw new Error("Lock must clear the invite form and ignore a late acceptance response");
+}
+
+if (byId.get("vault-status-label").textContent !== "Vault Locked" ||
+    !document.body.classList.contains("vault-locked") ||
+    unlockOption.getAttribute("aria-pressed") !== "true" ||
+    createOption.getAttribute("aria-pressed") !== "false") {
+  throw new Error("Vault did not lock cleanly");
+}
+if (gifResults.children.length || byId.get("gif-query").value) {
+  throw new Error("GIF results and search text must clear on lock");
+}
+if (commonsSource.children.length || byId.get("commons-file-details").textContent) {
+  throw new Error("Commons attachment attribution and preview details must clear on lock");
+}
+if (!vaultDiscovery.classList.contains("found") || !vaultDiscovery.textContent.includes("Vault files found") ||
+    byId.get("gate-unlock-button").disabled || !byId.get("gate-create-button").disabled ||
+    !vaultHelp.classList.contains("hidden")) {
+  throw new Error("A found vault must show green, enable unlock and hide the recovery help");
+}
+byId.get("gate-unlock-passphrase").value = "wrong-fixture-passphrase";
+await byId.get("gate-unlock-form").dispatch("submit");
+if (!vaultDiscovery.classList.contains("problem") || !vaultDiscovery.textContent.includes("could not be unlocked") ||
+    byId.get("gate-unlock-passphrase").value) {
+  throw new Error("Unlock failure must show permanent red feedback and clear the passphrase input");
+}
+byId.get("gate-unlock-passphrase").value = "invalid-vault-fixture";
+await byId.get("gate-unlock-form").dispatch("submit");
+if (!vaultDiscovery.classList.contains("problem") || vaultDiscovery.classList.contains("found") ||
+    !vaultDiscovery.textContent.includes("Invalid Wobbegong vault") || vaultHelp.classList.contains("hidden")) {
+  throw new Error("An authenticated database with the wrong schema must show an invalid vault message and help");
+}
+if (byId.get("sec-blob-count").textContent !== "0") {
+  throw new Error("Decrypted blob URLs were not zeroed on lock");
+}
+if (collectText(byId.get("discord-archive-results")).trim() || byId.get("discord-archive-query").value) {
+  throw new Error("Discord archive text and search must clear on lock");
+}
+if (Object.keys(archiveFilters).some((id) => byId.get(id).value) ||
+    byId.get("discord-search-latest").checked) {
+  throw new Error("Discord archive filters must clear on lock");
+}
+if (byId.get("btn-gate-disconnect-browser").classList.contains("hidden")) {
+  throw new Error("A paired browser must be able to disconnect from the locked screen");
+}
+const lockedBrowserSession = byId.get("gate-browser-session");
+if (lockedBrowserSession.classList.contains("hidden") ||
+    lockedBrowserSession.textContent !== "Browser session 1234abcd5678ef90") {
+  throw new Error("The locked screen must identify its own paired browser session");
+}
+const ownerUnlock = await window.fetch("/api/v1/account/unlock", {
+  method: "POST", headers: { "X-Wbg-Ui-Request": "1", "Content-Type": "application/json" },
+  body: JSON.stringify({ passphrase: "strong-passphrase-99" }),
+});
+if (!ownerUnlock.ok) {
+  throw new Error("The independent owner must be able to reopen the same vault");
+}
+await byId.get("capability-override-form").dispatch("submit");
+if (!document.body.classList.contains("vault-locked") ||
+    byId.get("vault-status-label").textContent !== "Vault Locked") {
+  throw new Error("Refreshing status after an owner unlock must keep this browser locked");
+}
+
+holdNextVaultUnlock = true;
+byId.get("gate-unlock-passphrase").value = "strong-passphrase-99";
+const delayedUnlock = byId.get("gate-unlock-form").dispatch("submit");
+await waitForUi(() => releaseVaultUnlock, "The previous unlock response must remain in flight");
+const lockAgain = await window.fetch("/api/v1/account/lock", {
+  method: "POST", headers: { "X-Wbg-Ui-Request": "1", "Content-Type": "application/json" }, body: "{}",
+});
+if (!lockAgain.ok) {
+  throw new Error("The independent owner must be able to lock the vault again");
+}
+await byId.get("capability-override-form").dispatch("submit");
+releaseVaultUnlock();
+await delayedUnlock;
+if (!document.body.classList.contains("vault-locked") ||
+    !collectText(byId.get("toast-container")).includes("Vault was locked while this request was in progress")) {
+  throw new Error("A delayed unlock response must be rejected after a newer lock");
+}
+
+byId.get("gate-unlock-passphrase").value = "strong-passphrase-99";
+await byId.get("gate-unlock-form").dispatch("submit");
+if (document.body.classList.contains("vault-locked")) {
+  throw new Error("The disconnect fixture requires a previously unlocked browser");
+}
+await contactButton("navigator").click();
+if (mainComposer.value) {
+  throw new Error("A vault lock must discard drafts from conversations out of view");
+}
+await byId.get("vault-status-pill").click();
+const disconnectBrowser = byId.get("btn-vault-disconnect-browser");
+if (disconnectBrowser.classList.contains("hidden") || browserDisconnects.length) {
+  throw new Error("A paired browser should offer an explicit disconnect action in Account and Vault");
+}
+const vaultBrowserSession = byId.get("vault-browser-session");
+if (vaultBrowserSession.classList.contains("hidden") || vaultBrowserSession.textContent !== lockedBrowserSession.textContent) {
+  throw new Error("Account and Vault must display the same browser session ID");
+}
+await disconnectBrowser.click();
+if (browserDisconnects.length !== 1 || browserDisconnects[0].method !== "DELETE" || browserDisconnects[0].hasBody) {
+  throw new Error("Disconnect must explicitly end only the current browser session");
+}
+if (browserNavigations.join() !== "/" || !document.body.classList.contains("vault-locked") ||
+    collectText(byId.get("contacts-list")).includes("cara")) {
+  throw new Error("A disconnected browser must clear vault data and return to pairing");
+}
+if (lockedBrowserSession.textContent || vaultBrowserSession.textContent) {
+  throw new Error("Disconnecting must clear the previous browser session ID");
+}
+
+const youtubeWindow = {};
+youtubeWindow.parent = youtubeWindow;
+const makeYouTubeControls = runInNewContext(fs.readFileSync(youtubeJsPath, "utf8") + "\nyoutubeWatchControls;", {
+  window: youtubeWindow, document: { documentElement: { dataset: {} } },
+  URL, clearInterval, setInterval, performance: { now: () => 1000 },
+});
+const selectedYouTubeVideo = "9bZkp7q19f0";
+let youtubeVideo = selectedYouTubeVideo;
+let youtubeState = -1;
+const youtubeActions = [];
+const youtubeController = makeYouTubeControls({
+  getVideoUrl: () => "https://www.youtube.com/watch?v=" + youtubeVideo,
+  getPlayerState: () => youtubeState,
+  getCurrentTime: () => 0,
+  getDuration: () => 60,
+  pauseVideo() { youtubeActions.push("pause"); youtubeState = 2; },
+  seekTo(position) { youtubeActions.push(position); },
+  playVideo() { youtubeActions.push("play"); },
+}, selectedYouTubeVideo, () => {});
+const youtubeHold = { type: "wbg-youtube-watch-hold" };
+const youtubeSnapshot = { type: "wbg-youtube-watch-apply", positionMs: 12000, playing: true };
+youtubeController.command({ type: "wbg-youtube-watch-mode", mode: "follow" });
+youtubeController.command(youtubeSnapshot);
+youtubeController.command(youtubeHold);
+youtubeState = 1;
+youtubeController.stateChanged(youtubeState);
+if (youtubeActions.length) {
+  throw new Error("Holding an unstarted YouTube player must discard the queued host state without touching playback");
+}
+youtubeState = 3;
+youtubeController.command(youtubeHold);
+youtubeController.command(youtubeSnapshot);
+if (youtubeActions.join() !== "pause,12,play") {
+  throw new Error("A buffering YouTube follower must pause and accept the next fresh playback snapshot");
+}
+youtubeVideo = "xvFZjo5PgG0";
+youtubeController.command(youtubeHold);
+if (youtubeActions.length !== 3) throw new Error("A hold must leave an unrelated YouTube video alone");
+process.exit(0);
+""",
+            encoding="utf-8",
+        )
+
+        proc = subprocess.run(
+            [
+                node_bin,
+                str(harness_js),
+                str(CLIENT_DIR / "ui" / "index.html"),
+                str(CLIENT_DIR / "ui" / "app.js"),
+                f"http://127.0.0.1:{self.gateway.server_port}",
+                cookie_hdr,
+                str(CLIENT_DIR / "ui" / "youtube-player.js"),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15.0,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, f"STDOUT: {proc.stdout}\nSTDERR: {proc.stderr}")
+
+
+    def test_gif_previews_respect_reduced_motion_and_alt_text(self) -> None:
+        try:
+            from playwright.sync_api import expect, sync_playwright
+        except ImportError:
+            self.skipTest("Python Playwright is unavailable")
+        from test_real_browser_e2e import locate_chromium_executable
+
+        daemon = self.mock_daemon.state
+        daemon.account = {"account_id": "WBG0:motion_test", "alias": "Motion test"}
+        daemon.passphrase = "gif-motion-test-passphrase"
+        contact_id = "WBG0:motion_peer"
+        daemon.contacts[contact_id] = {"contact_id": contact_id, "alias": "Motion peer"}
+        gif = (CLIENT_DIR / "ui" / "gif-coffee.gif").read_bytes()
+        attachment = {
+            "blob_cid": "WBG0:motion_gif", "media_key": "WBG0:motion_key",
+            "filename": "shared-coffee.gif", "mime": "image/gif",
+            "total_bytes": len(gif), "chunk_count": 1,
+            "alt_text": "A smiling cup of coffee.",
+        }
+        gif_data = base64.b64encode(gif).decode("ascii")
+        daemon.media_blobs[attachment["blob_cid"]] = {
+            "media_key": attachment["media_key"], "filename": attachment["filename"],
+            "mime": attachment["mime"], "data_b64": gif_data,
+        }
+        daemon.offline_media.add(attachment["blob_cid"])
+        message = {
+            "message_id": "motion-message", "sender_id": contact_id, "body": "Shared GIF",
+            "scope_id": contact_id, "scope_kind": "dm", "receipt_state": "ReadByRecipient",
+            "created_at_ms": 100, "attachments": [attachment],
+        }
+        daemon.dm_messages[contact_id] = [message]
+        daemon.messages_index[message["message_id"]] = message
+
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(
+                executable_path=locate_chromium_executable(), args=["--no-sandbox"],
+            )
+            page = browser.new_page(reduced_motion="reduce")
+            page.set_default_timeout(4000)
+            bundled_requests = []
+            page.on("request", lambda request: bundled_requests.append(request.url)
+                    if request.url.endswith("/gif-coffee.gif") else None)
+            page.route("**/api/v1/media/list-local", lambda route: route.fulfill(json={
+                "entries": [{
+                    "message_id": "saved-motion-message", "attachment_index": 0, "stored_bytes": len(gif),
+                    "filename": "saved-coffee.gif", "blob_cid": "WBG0:saved_motion_gif",
+                    "conversation": "Other conversation", "alt_text": "An illustrated coffee cup.",
+                }],
+                "next": None,
+            }))
+            page.route("**/saved-motion-message/attachments/0/preview-saved-gif", lambda route: route.fulfill(json={
+                "mime": "image/gif", "data_b64": gif_data, "available_offline": True,
+            }))
+
+            def check_animation_controls(container, name, description):
+                frame = container.get_by_role("img", name=description)
+                animated = container.locator(".gif-motion-preview img")
+                expect(frame).to_be_visible()
+                self.assertIsNone(animated.get_attribute("src"))
+                container.get_by_role("button", name=f"Play animation for {name}").click()
+                expect(animated).to_be_visible()
+                expect(animated).to_have_attribute("src", re.compile(r"^blob:"))
+                expect(animated).to_have_attribute("alt", description)
+                expect(animated).to_have_js_property("naturalWidth", int.from_bytes(gif[6:8], "little"))
+                container.get_by_role("button", name=f"Stop animation for {name}").click()
+                expect(frame).to_be_visible()
+                self.assertIsNone(animated.get_attribute("src"))
+
+            page.goto(self.gateway.ui_url)
+            page.locator("#gate-unlock-passphrase").fill(daemon.passphrase)
+            page.get_by_role("button", name="Unlock vault", exact=True).click()
+            page.locator("#contacts-list").get_by_text("Motion peer", exact=True).click()
+            shared = page.locator('[data-message-id="motion-message"]')
+            check_animation_controls(shared, "shared-coffee.gif", attachment["alt_text"])
+            shared.get_by_role("button", name="Play animation for shared-coffee.gif").click()
+            shared.get_by_role("img", name=attachment["alt_text"]).click()
+            expect(page.locator("#lightbox-img")).to_have_attribute("alt", attachment["alt_text"])
+            page.locator("#modal-lightbox [data-close-modal]").click()
+            expect(page.locator("#lightbox-img")).to_have_attribute("alt", "Decrypted full-size preview")
+
+            open_picker = page.get_by_role("button", name="Find a GIF")
+            open_picker.click()
+            picker = page.get_by_role("dialog", name="Find a GIF")
+            bundled = picker.get_by_role("button", name=re.compile("Coffee hug"))
+            expect(bundled.locator("canvas")).to_be_visible()
+            self.assertIsNone(bundled.locator("img").get_attribute("src"))
+            picker.get_by_role("button", name="Preview saved saved-coffee.gif").click()
+            saved = picker.locator(".gif-result").filter(has_text="saved-coffee.gif")
+            check_animation_controls(saved, "saved-coffee.gif", "An illustrated coffee cup.")
+            self.assertEqual(len(bundled_requests), 1)
+            picker.get_by_role("button", name="Close", exact=True).click()
+            expect(picker.locator(".gif-motion-preview")).to_have_count(0)
+
+            page.emulate_media(reduced_motion="no-preference")
+            open_picker.click()
+            expect(bundled.locator("img")).to_have_attribute("src", "/gif-coffee.gif")
+            expect(bundled.locator("canvas")).to_have_count(0)
+            bundled.click()
+            draft_description = "A cup of coffee hugs a person."
+            page.get_by_role("textbox", name="Alt text for gif-coffee.gif").fill(draft_description)
+            with page.expect_request(lambda request: "/api/v1/dms/" in request.url
+                                     and request.url.endswith(("/send", "/send-once"))) as queued:
+                page.get_by_role("button", name="Send Sealed", exact=True).click()
+            self.assertEqual(queued.value.post_data_json["attachments"][0]["alt_text"], draft_description)
+            expect(page.get_by_role("img", name=draft_description)).to_be_visible()
+            page.close()
+            browser.close()
+
+    def test_phone_chat_navigation_and_visibility_receipts(self) -> None:
+        try:
+            from playwright.sync_api import expect, sync_playwright
+        except ImportError:
+            self.skipTest("Python Playwright is unavailable")
+        from test_real_browser_e2e import locate_chromium_executable
+
+        daemon = self.mock_daemon.state
+        daemon.account = {"account_id": "WBG0:phone_test", "alias": "Phone test"}
+        daemon.passphrase = "phone-layout-test-passphrase"
+        contact_id = "WBG0:" + "Ph0ne-peer_" * 8
+        daemon.contacts[contact_id] = {
+            "contact_id": contact_id, "alias": "Phone peer",
+            "verified": True, "safety_code": SAFETY_CODE_FIXTURE,
+        }
+        saved = {
+            "message_id": "phone-saved", "sender_id": contact_id, "body": "Saved message",
+            "scope_id": contact_id, "receipt_state": "DeliveredToRecipient", "created_at_ms": 100,
+        }
+        incoming = dict(saved, message_id="phone-delivered",
+                        body="Arrived while the list was open", created_at_ms=102)
+        replayed = dict(saved, message_id="phone-replayed",
+                        body="Replayed before the event stream", created_at_ms=101)
+        old_unread = dict(saved, message_id="phone-first-unread",
+                          body="Unread on an older page", created_at_ms=1)
+        context = [
+            dict(saved, message_id=f"phone-context-{i}", body=f"Older context {i}",
+                 receipt_state="ReadByRecipient", created_at_ms=i + 2)
+            for i in range(32)
+        ]
+        daemon.dm_messages[contact_id] = [old_unread, *context, saved]
+        daemon.messages_index[old_unread["message_id"]] = old_unread
+        daemon.messages_index[saved["message_id"]] = saved
+
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(
+                executable_path=locate_chromium_executable(), args=["--no-sandbox"],
+            )
+            page = browser.new_page(viewport={"width": 360, "height": 640}, has_touch=True)
+            page.set_default_timeout(4000)
+
+            def replay_before_subscribe(route):
+                daemon.dm_messages[contact_id].append(replayed)
+                daemon.messages_index[replayed["message_id"]] = replayed
+                route.continue_()
+
+            page.route("**/api/v1/events", replay_before_subscribe, times=1)
+            page.goto(self.gateway.ui_url)
+            page.locator("#gate-unlock-passphrase").fill(daemon.passphrase)
+            with page.expect_response(lambda response: response.url.endswith("/messages")):
+                page.get_by_role("button", name="Unlock vault", exact=True).tap()
+
+            chats = page.locator("#btn-phone-chats")
+            sidebar = page.get_by_role("complementary", name="Conversations")
+            expect(chats).to_have_attribute("aria-expanded", "true")
+            expect(sidebar).to_be_visible()
+            expect(page.get_by_role("log")).to_be_hidden()
+            page.wait_for_function(
+                "() => document.querySelector('#stream-status-label').textContent === 'NDJSON Live'"
+            )
+
+            daemon.dm_messages[contact_id].append(incoming)
+            daemon.messages_index[incoming["message_id"]] = incoming
+            daemon.publish_event("dm_message", {"contact_id": contact_id, "message": incoming})
+            expect(chats).to_have_text("Chats (4)")
+            self.assertEqual(saved["receipt_state"], "DeliveredToRecipient")
+            self.assertEqual(replayed["receipt_state"], "DeliveredToRecipient")
+            self.assertEqual(incoming["receipt_state"], "DeliveredToRecipient")
+
+            def read_for(message_id: str):
+                return lambda response: (
+                    response.ok and response.url.endswith("/read")
+                    and response.request.post_data_json["message_id"] == message_id
+                )
+
+            with page.expect_response(read_for(saved["message_id"])), \
+                 page.expect_response(read_for(replayed["message_id"])), \
+                 page.expect_response(read_for(incoming["message_id"])):
+                chats.tap()
+            expect(chats).to_have_text("Chats (1)")
+            expect(sidebar).to_be_hidden()
+            expect(page.get_by_role("heading", name="Phone peer")).to_be_focused()
+            expect(page.get_by_text(replayed["body"], exact=True)).to_be_visible()
+            expect(page.get_by_text(incoming["body"], exact=True)).to_be_visible()
+            self.assertTrue(page.locator("#compose-form").evaluate("(form) => form.scrollWidth <= form.clientWidth"))
+            page.get_by_role("button", name="Find an image").tap()
+            image_picker = page.get_by_role("dialog", name="Find an image")
+            expect(image_picker.get_by_role("searchbox", name="Search images")).to_be_focused()
+            image_picker.get_by_role("button", name="Close", exact=True).tap()
+            with page.expect_response(read_for(old_unread["message_id"])):
+                page.get_by_role("button", name="First unread", exact=True).tap()
+            oldest_card = page.locator('[data-message-id="phone-first-unread"]')
+            expect(oldest_card).to_be_focused()
+            expect(oldest_card).to_contain_text(old_unread["body"])
+            expect(page.get_by_text("Older context 0", exact=True)).to_be_visible()
+            expect(chats).to_have_text("Chats")
+            page.get_by_role("button", name="Go to latest", exact=True).tap()
+            expect(page.get_by_text(incoming["body"], exact=True)).to_be_visible()
+            compose = page.get_by_role("textbox", name="Message", exact=True)
+            assert compose.bounding_box()["width"] >= 200
+            compose.fill("Reply from the phone layout")
+            page.get_by_role("button", name="Send Sealed", exact=True).tap()
+            expect(page.get_by_text("Reply from the phone layout", exact=True)).to_be_visible()
+
+            page.get_by_role("button", name="Inspector", exact=True).tap()
+            expect(page.get_by_role("button", name="Close inspector")).to_be_focused()
+            expect(page.get_by_role("log")).to_be_hidden()
+            code = page.get_by_role("button", name="Copy conversation ID")
+            expect(code).to_have_text(f"{contact_id[:13]}…{contact_id[-6:]}")
+            self.assertLess(code.bounding_box()["width"], 200)
+            page.evaluate("""() => {
+                window.denyCopy = [];
+                Object.defineProperty(navigator, 'clipboard', {
+                    value: { writeText: () => new Promise((_, reject) => window.denyCopy.push(reject)) },
+                    configurable: true,
+                });
+            }""")
+            code.tap()
+            code.tap()
+            page.evaluate("() => window.denyCopy.reverse().forEach(deny => deny(new Error('denied')))")
+            manual_code = page.get_by_role("textbox", name="Copy contact ID manually")
+            expect(manual_code).to_have_count(1)
+            expect(manual_code).to_be_focused()
+            expect(manual_code).to_have_value(contact_id)
+            page.get_by_role("button", name="Close inspector").tap()
+            expect(manual_code).to_have_count(0)
+            expect(page.get_by_role("log")).to_be_visible()
+            chats.tap()
+            expect(sidebar).to_be_visible()
+            page.locator("#btn-create-invite-open").tap()
+            page.locator("#btn-generate-invite").tap()
+            invite_code = page.locator("#generated-invite-code")
+            expect(invite_code).to_be_visible()
+            invite_field = invite_code.bounding_box()
+            invite_copy = page.locator("#btn-copy-invite-code").bounding_box()
+            self.assertLess(abs(invite_field["y"] + invite_field["height"] / 2
+                                - invite_copy["y"] - invite_copy["height"] / 2), 2)
+            self.assertLessEqual(invite_copy["x"] + invite_copy["width"], 360)
+            page.get_by_role("button", name="Close contact dialog").tap()
+            sidebar.get_by_role("button", name=re.compile("Phone peer")).tap()
+            expect(page.get_by_role("log")).to_be_visible()
+
+            page.set_viewport_size({"width": 1280, "height": 800})
+            expect(chats).to_be_hidden()
+            expect(sidebar).to_be_visible()
+            expect(page.get_by_role("log")).to_be_visible()
+            browser.close()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -1,0 +1,25 @@
+[package]
+name = "wobbegong-client-core-stdio-host"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "AGPL-3.0-or-later"
+description = "Strict experimental stdio projection for the synthetic Linux ClientCoreApi"
+readme = "README.md"
+
+[features]
+default = []
+response-lifetime-evidence = ["wobbegong-client-core-api/response-lifetime-evidence"]
+
+[[bin]]
+name = "wobbegong-client-core-host"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.150"
+wobbegong-client-core-api = { path = "../client-core-api" }
+
+[lints]
+workspace = true

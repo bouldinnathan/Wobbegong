@@ -1,0 +1,29 @@
+[package]
+name = "wobbegong-carrier-quic"
+description = "Production-disabled Quinn profile and private path for Wobbegong sealed carriers"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+readme = "README.md"
+
+[features]
+experimental-private-network = ["dep:rustls", "dep:tokio", "dep:zeroize"]
+
+[dependencies]
+quinn = { version = "=0.11.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rustls = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+wobbegong-carrier-api = { path = "../carrier-api" }
+zeroize = { workspace = true, optional = true }
+
+[dev-dependencies]
+wobbegong-secure-wire = { path = "../secure-wire" }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "warn"
+pedantic = "warn"
+

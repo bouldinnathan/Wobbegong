@@ -1,0 +1,15 @@
+# Search-noise guard for ripgrep and the agent tools built on it. Git still
+# tracks these files. Each one is huge, single-line or machine-written, so one
+# ordinary search hit can print megabytes into an agent's context.
+# To search one on purpose, name it: rg PATTERN docs/agent-log/
+/docs/project-tasks.v1.json
+/docs/task-history/
+/docs/agent-log/
+/third_party/
+/clients/linux-slint-rust-candidate/vendor/
+/packaging/linux-gtk-private-libraries/glycin.json
+/packaging/linux-gtk-private-libraries/pango.json
+/packaging/linux-gtk-private-libraries/glycin22/manifest.json
+/packaging/linux-portal-backend/pipewire-client-node/source-manifest.json
+*.lock
+/docs/PROJECT_PLAN.md

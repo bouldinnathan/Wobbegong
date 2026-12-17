@@ -1,0 +1,18 @@
+[package]
+name = "wobbegong-secure-client-contract"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Nondefault untrusted secure-client command codec evidence"
+readme = "README.md"
+
+[features]
+default = []
+command-contract-evidence = []
+response-contract-evidence = ["command-contract-evidence"]
+renderer-startup-evidence = ["response-contract-evidence"]
+display-bootstrap-v2-evidence = []
+
+[lints]
+workspace = true

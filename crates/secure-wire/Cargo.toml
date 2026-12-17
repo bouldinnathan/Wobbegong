@@ -1,0 +1,14 @@
+[package]
+name = "wobbegong-secure-wire"
+description = "Strict bounded canonical carrier-envelope wire types for Wobbegong Secure Text v1"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "warn"
+pedantic = "warn"

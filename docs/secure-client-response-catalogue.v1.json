@@ -1,0 +1,961 @@
+{
+  "schema": "wobbegong-secure-client-response-catalogue-v1",
+  "status": "candidate",
+  "wire_protocol": "experimental-response-control-codec-v1",
+  "runtime_exposed": false,
+  "native_join_implemented": false,
+  "resource_owner_implemented": false,
+  "command_domain": "org.wobbegong.secure-client.command",
+  "command_version": 1,
+  "limits": {
+    "max_attachments": 4,
+    "max_profiles": 4,
+    "max_pending_per_attachment": 8,
+    "max_request_records_per_attachment": 64,
+    "max_subscriptions_per_attachment": 2,
+    "max_views_per_attachment": 8,
+    "max_intents_per_attachment": 4,
+    "max_resource_references_per_attachment": 256,
+    "max_record_bytes": 65536,
+    "max_text_bytes": 8192,
+    "max_retained_bytes_per_attachment": 1048576,
+    "max_retained_bytes_global": 4194304,
+    "max_page_items": 64,
+    "max_recovery_conversations": 32,
+    "max_response_ms": 5000,
+    "max_draft_ms": 60000,
+    "max_confirmation_ms": 60000,
+    "max_operation_ms": 30000,
+    "max_control_records_per_attachment": 4,
+    "max_control_record_bytes": 1024,
+    "max_control_retained_bytes_per_attachment": 8192,
+    "max_control_work_ms": 5000,
+    "control_invalidation_slots_reserved": 1
+  },
+  "lifecycle_states": [
+    "Locked",
+    "Unlocking",
+    "Unlocked",
+    "Unavailable",
+    "Fenced"
+  ],
+  "refusals": [
+    "Unsupported",
+    "Invalid",
+    "Limit",
+    "Busy",
+    "Stale",
+    "Closed",
+    "Locked",
+    "Unavailable",
+    "Fenced",
+    "NotAuthorized",
+    "Expired",
+    "Cancelled",
+    "Indeterminate"
+  ],
+  "effect_dispositions": [
+    "NotApplicable",
+    "NotApplied",
+    "Committed",
+    "Indeterminate"
+  ],
+  "application_dispositions": [
+    "Applied",
+    "AlreadyApplied"
+  ],
+  "propagation_states": [
+    "NotStarted",
+    "Pending",
+    "Partial",
+    "DeclaredTargetsSatisfied",
+    "Indeterminate"
+  ],
+  "cleanup_states": [
+    "Unacknowledged",
+    "Quiesced"
+  ],
+  "controls": [
+    {
+      "name": "ConsumeView",
+      "input": [
+        "view-token"
+      ],
+      "effect": "one-current-publication",
+      "available": false
+    },
+    {
+      "name": "ReleaseView",
+      "input": [
+        "view-token"
+      ],
+      "effect": "discard-view-only",
+      "available": false
+    },
+    {
+      "name": "AcknowledgeTerminal",
+      "input": [
+        "request-ref",
+        "terminal-token"
+      ],
+      "effect": "retire-request-and-unconsumed-views",
+      "available": false
+    },
+    {
+      "name": "StopObservation",
+      "input": [
+        "subscription-token"
+      ],
+      "effect": "end-subscription-only",
+      "available": false
+    },
+    {
+      "name": "ReleaseResource",
+      "input": [
+        "typed-resource-ref"
+      ],
+      "effect": "retire-reference-only",
+      "available": false
+    }
+  ],
+  "records": [
+    {
+      "name": "RequestRejected",
+      "fields": [
+        "attachment",
+        "request-number",
+        "command",
+        "refusal"
+      ],
+      "contains_user_payload": false,
+      "loggable": false,
+      "budget_class": "data"
+    },
+    {
+      "name": "RequestAccepted",
+      "fields": [
+        "attachment",
+        "request-number",
+        "command",
+        "request-ref"
+      ],
+      "contains_user_payload": false,
+      "loggable": false,
+      "budget_class": "data"
+    },
+    {
+      "name": "TerminalNotice",
+      "fields": [
+        "attachment",
+        "request-number",
+        "command",
+        "request-ref",
+        "terminal-token",
+        "completion",
+        "effect",
+        "optional-refusal",
+        "optional-view-token"
+      ],
+      "contains_user_payload": false,
+      "loggable": false,
+      "budget_class": "data"
+    },
+    {
+      "name": "ViewReady",
+      "fields": [
+        "attachment",
+        "request-number",
+        "command",
+        "view-token",
+        "view-kind",
+        "projection-generation"
+      ],
+      "contains_user_payload": false,
+      "loggable": false,
+      "budget_class": "data"
+    },
+    {
+      "name": "ViewDelivery",
+      "fields": [
+        "attachment",
+        "control-number",
+        "view-token",
+        "projection-generation",
+        "remaining-age-ms",
+        "view-kind",
+        "payload"
+      ],
+      "contains_user_payload": true,
+      "loggable": false,
+      "budget_class": "data"
+    },
+    {
+      "name": "ViewUnavailable",
+      "fields": [
+        "attachment",
+        "control-number",
+        "refusal"
+      ],
+      "contains_user_payload": false,
+      "loggable": false,
+      "budget_class": "control"
+    },
+    {
+      "name": "ObservationUpdate",
+      "fields": [
+        "attachment",
+        "subscription-token",
+        "sequence",
+        "view-token",
+        "view-kind",
+        "projection-generation"
+      ],
+      "contains_user_payload": false,
+      "loggable": false,
+      "budget_class": "data"
+    },
+    {
+      "name": "ObservationEnded",
+      "fields": [
+        "attachment",
+        "subscription-token",
+        "sequence",
+        "reason"
+      ],
+      "contains_user_payload": false,
+      "loggable": false,
+      "budget_class": "control"
+    },
+    {
+      "name": "Invalidation",
+      "fields": [
+        "attachment",
+        "projection-generation",
+        "lifecycle-state",
+        "terminal"
+      ],
+      "contains_user_payload": false,
+      "loggable": false,
+      "budget_class": "control"
+    },
+    {
+      "name": "ControlReceipt",
+      "fields": [
+        "attachment",
+        "control-number",
+        "control",
+        "disposition"
+      ],
+      "contains_user_payload": false,
+      "loggable": false,
+      "budget_class": "control"
+    }
+  ],
+  "views": [
+    {
+      "name": "profile-list",
+      "fields": [
+        "entries[0..4]{profile-ref,ordinal:1..4}"
+      ]
+    },
+    {
+      "name": "lifecycle",
+      "fields": [
+        "state:lifecycle-state"
+      ]
+    },
+    {
+      "name": "initialization",
+      "fields": [
+        "state:lifecycle-state",
+        "progress:initialized|reconciled|reconciliation-required"
+      ]
+    },
+    {
+      "name": "lock-status",
+      "fields": [
+        "state:lifecycle-state",
+        "cleanup:cleanup-state"
+      ]
+    },
+    {
+      "name": "lifecycle-subscription",
+      "fields": [
+        "subscription-token:nonzero-bytes16",
+        "initial-sequence:1",
+        "state:lifecycle-state"
+      ]
+    },
+    {
+      "name": "detached",
+      "fields": [
+        "cleanup:cleanup-state"
+      ]
+    },
+    {
+      "name": "contact-comparison",
+      "fields": [
+        "intent-ref",
+        "safety-code:bytes32",
+        "comparison:unconfirmed"
+      ]
+    },
+    {
+      "name": "contact",
+      "fields": [
+        "contact-ref",
+        "application:application-disposition"
+      ]
+    },
+    {
+      "name": "conversation",
+      "fields": [
+        "conversation-ref",
+        "contact-ref"
+      ]
+    },
+    {
+      "name": "message-page",
+      "fields": [
+        "conversation-ref",
+        "items[0..64]{ordinal:1..64,author:self|peer,body:utf8[1..8192],optional-owned-event-ref}",
+        "optional-cursor-ref"
+      ]
+    },
+    {
+      "name": "search-page",
+      "fields": [
+        "conversation-ref",
+        "query:utf8[1..256]",
+        "items[0..64]{ordinal:1..64,author:self|peer,body:utf8[1..8192],optional-owned-event-ref}",
+        "optional-cursor-ref"
+      ]
+    },
+    {
+      "name": "draft-preview",
+      "fields": [
+        "draft-ref",
+        "conversation-ref",
+        "body:utf8[1..8192]"
+      ]
+    },
+    {
+      "name": "operation",
+      "fields": [
+        "operation-ref",
+        "application:application-disposition",
+        "delivery:delivery-state"
+      ]
+    },
+    {
+      "name": "delivery-subscription",
+      "fields": [
+        "subscription-token:nonzero-bytes16",
+        "initial-sequence:1",
+        "operation-ref",
+        "delivery:delivery-state"
+      ]
+    },
+    {
+      "name": "cancellation",
+      "fields": [
+        "target-request-ref",
+        "disposition:cancelled-before-effect|cancellation-requested|already-terminal|unknown-target",
+        "target-effect:effect-disposition"
+      ]
+    },
+    {
+      "name": "recovery-preview",
+      "fields": [
+        "intent-ref",
+        "target-device:bytes32",
+        "conversation-refs[1..32]",
+        "range-start:u64",
+        "range-end:u64",
+        "live-count:u32",
+        "tombstone-count:u32"
+      ]
+    },
+    {
+      "name": "recovery-outcome",
+      "fields": [
+        "operation-ref",
+        "application:application-disposition",
+        "propagation:propagation-state"
+      ]
+    },
+    {
+      "name": "revocation-preview",
+      "fields": [
+        "intent-ref",
+        "device-ref",
+        "target-device:bytes32",
+        "target-is-current-device:bool"
+      ]
+    },
+    {
+      "name": "revocation-outcome",
+      "fields": [
+        "operation-ref",
+        "application:application-disposition",
+        "propagation:propagation-state"
+      ]
+    },
+    {
+      "name": "deletion-preview",
+      "fields": [
+        "intent-ref",
+        "owned-event-ref",
+        "conversation-ref",
+        "preview:utf8[0..256]",
+        "remote-erasure:not-guaranteed"
+      ]
+    },
+    {
+      "name": "deletion-outcome",
+      "fields": [
+        "operation-ref",
+        "application:application-disposition",
+        "propagation:propagation-state",
+        "remote-erasure:not-guaranteed"
+      ]
+    },
+    {
+      "name": "redacted-diagnostics",
+      "fields": [
+        "profiles:0..4",
+        "pending:0..8",
+        "retained-requests:0..64",
+        "views:0..8",
+        "subscriptions:0..2",
+        "resource-references:0..256",
+        "lifecycle:lifecycle-state"
+      ]
+    },
+    {
+      "name": "inert-navigation",
+      "fields": [
+        "action:profile|conversation|settings|dismiss",
+        "optional-profile-ref",
+        "optional-conversation-ref"
+      ]
+    },
+    {
+      "name": "lifecycle-observation",
+      "fields": [
+        "state:lifecycle-state",
+        "terminal:bool"
+      ]
+    },
+    {
+      "name": "delivery-observation",
+      "fields": [
+        "operation-ref",
+        "delivery:delivery-state"
+      ]
+    },
+    {
+      "name": "conversation-list",
+      "fields": [
+        "entries[0..32]{conversation-ref,ordinal:1..32,peer-identity:bytes32}",
+        "optional-cursor-ref"
+      ]
+    },
+    {
+      "name": "history-import",
+      "fields": [
+        "history-candidate-ref",
+        "received-bytes:0..147456",
+        "total-bytes:1..147456",
+        "complete:bool"
+      ]
+    },
+    {
+      "name": "contact-operation-list",
+      "fields": [
+        "entries[0..32]{contact-operation-ref,ordinal:1..32,peer-identity:bytes32,phase:contact-operation-phase}",
+        "optional-cursor-ref"
+      ]
+    },
+    {
+      "name": "contact-abandonment-preview",
+      "fields": [
+        "intent-ref",
+        "contact-operation-ref",
+        "peer-identity:bytes32"
+      ]
+    },
+    {
+      "name": "contact-abandonment-outcome",
+      "fields": [
+        "contact-operation-ref"
+      ]
+    },
+    {
+      "name": "recovery-candidate",
+      "fields": [
+        "recovery-candidate-ref",
+        "target-device:bytes32",
+        "expiry-bucket:u64"
+      ]
+    },
+    {
+      "name": "contact-invitation",
+      "fields": [
+        "contact-invitation-ref",
+        "offset:0..147988",
+        "total-bytes:1..147988",
+        "bytes:1..32768",
+        "complete:bool"
+      ]
+    }
+  ],
+  "delivery_states": [
+    "LocalQueued",
+    "SubmissionIndeterminate",
+    "CarrierAccepted",
+    "CarrierStored",
+    "CarrierPartial",
+    "RecipientAcknowledged",
+    "CancellationIndeterminate",
+    "CancellationTooLate",
+    "Cancelled",
+    "Expired",
+    "BlockedByPolicy",
+    "Unavailable"
+  ],
+  "resource_kinds": [
+    {
+      "name": "Profile",
+      "kind": 1,
+      "max_live": 4,
+      "owner": "trusted-registry-generation"
+    },
+    {
+      "name": "Contact",
+      "kind": 2,
+      "max_live": 32,
+      "owner": "profile-authorization-and-history"
+    },
+    {
+      "name": "Conversation",
+      "kind": 3,
+      "max_live": 32,
+      "owner": "profile-authorization-and-contact"
+    },
+    {
+      "name": "Cursor",
+      "kind": 4,
+      "max_live": 8,
+      "owner": "exact-query-and-snapshot"
+    },
+    {
+      "name": "Draft",
+      "kind": 5,
+      "max_live": 8,
+      "owner": "immutable-draft-and-conversation"
+    },
+    {
+      "name": "Operation",
+      "kind": 6,
+      "max_live": 64,
+      "owner": "authorized-durable-operation-lookup"
+    },
+    {
+      "name": "Request",
+      "kind": 7,
+      "max_live": 64,
+      "owner": "attachment-request-record"
+    },
+    {
+      "name": "Intent",
+      "kind": 8,
+      "max_live": 4,
+      "owner": "immutable-confirmation-target"
+    },
+    {
+      "name": "HistoryCandidate",
+      "kind": 9,
+      "max_live": 4,
+      "owner": "admitted-core-history-resource"
+    },
+    {
+      "name": "RecoveryCandidate",
+      "kind": 10,
+      "max_live": 4,
+      "owner": "admitted-core-recovery-resource"
+    },
+    {
+      "name": "Range",
+      "kind": 11,
+      "max_live": 4,
+      "owner": "core-recovery-range-selection"
+    },
+    {
+      "name": "Device",
+      "kind": 12,
+      "max_live": 64,
+      "owner": "current-authenticated-device-history"
+    },
+    {
+      "name": "OwnedEvent",
+      "kind": 13,
+      "max_live": 64,
+      "owner": "authorized-current-owned-event"
+    },
+    {
+      "name": "ContactOperation",
+      "kind": 14,
+      "max_live": 32,
+      "owner": "authenticated-contact-journal-snapshot"
+    },
+    {
+      "name": "ContactInvitation",
+      "kind": 15,
+      "max_live": 4,
+      "owner": "parent-owned-bounded-invitation-file"
+    }
+  ],
+  "proposed_enumerations": [
+    {
+      "name": "ListContacts",
+      "input": "optional-cursor-and-count-1..64",
+      "output": "bounded-current-contact-refs",
+      "available": false
+    },
+    {
+      "name": "ListDevices",
+      "input": "optional-cursor-and-count-1..64",
+      "output": "bounded-current-device-refs-and-bytes32-identifiers",
+      "available": false
+    },
+    {
+      "name": "ListOperations",
+      "input": "conversation-ref-optional-cursor-and-count-1..64",
+      "output": "bounded-authorized-durable-operation-refs",
+      "available": false
+    }
+  ],
+  "invariants": {
+    "no_native_rust_object_serialization": true,
+    "request_numbers_never_reused": true,
+    "acceptance_precedes_effects": true,
+    "rejection_never_applies_effects": true,
+    "terminal_ack_is_not_message_ack": true,
+    "terminal_ack_never_deletes_durable_operation": true,
+    "release_never_cancels_or_deletes": true,
+    "subscription_installation_is_terminal": true,
+    "observation_does_not_renew_idle": true,
+    "lifecycle_observation_requires_selected_controller": true,
+    "lifecycle_observation_survives_same_profile_lock": true,
+    "delivery_observation_ends_on_authorization_loss": true,
+    "cancel_pending_is_not_unsubscribe": true,
+    "view_consume_reauthorizes": true,
+    "view_deadline_never_restarts": true,
+    "every_lifecycle_notification_invalidates": true,
+    "resource_identity_never_retargets": true,
+    "unpublished_references_not_resolvable": true,
+    "discarded_unpublished_view_releases_reservations": true,
+    "issued_references_publish_atomically_with_consume": true,
+    "reserved_resources_count_toward_limits": true,
+    "reference_budgets_include_candidates": true,
+    "byte_budgets_include_backing_and_queued_copies": true,
+    "control_reserve_never_authorizes_work": true,
+    "interrupted_may_have_committed": true,
+    "cleanup_state_is_not_inferred_from_locked": true,
+    "recipient_ack_requires_endpoint_evidence": true,
+    "local_durable_claim_enabled": false,
+    "physical_separation_claim_enabled": false,
+    "view_payload_is_not_control_budget": true,
+    "urgent_slot_never_lent_to_data": true
+  },
+  "response_wire_allocation_enabled": true,
+  "control_wire_allocation_enabled": true,
+  "allocation_scope": "experimental-syntax-only",
+  "observation_end_reasons": [
+    "Stopped",
+    "AuthorizationLost",
+    "ProfileChanged",
+    "Unavailable",
+    "Fenced",
+    "Expired",
+    "SequenceExhausted"
+  ],
+  "independent_security_review_complete": false,
+  "completion_states": [
+    "Succeeded",
+    "Refused"
+  ],
+  "control_dispositions": [
+    "Applied",
+    "NoCurrentTarget",
+    "Refused"
+  ],
+  "commands": [
+    {
+      "name": "ListProfiles",
+      "request_opcode": 1,
+      "view": "profile-list",
+      "effect": "not-applicable",
+      "available": false
+    },
+    {
+      "name": "SelectProfile",
+      "request_opcode": 2,
+      "view": "lifecycle",
+      "effect": "not-applicable",
+      "available": false
+    },
+    {
+      "name": "CreateIdentity",
+      "request_opcode": 3,
+      "view": "initialization",
+      "effect": "persistent",
+      "available": false
+    },
+    {
+      "name": "ResumeInitialization",
+      "request_opcode": 4,
+      "view": "initialization",
+      "effect": "persistent",
+      "available": false
+    },
+    {
+      "name": "Unlock",
+      "request_opcode": 5,
+      "view": "lifecycle",
+      "effect": "not-applicable",
+      "available": false
+    },
+    {
+      "name": "Lock",
+      "request_opcode": 6,
+      "view": "lock-status",
+      "effect": "not-applicable",
+      "available": false
+    },
+    {
+      "name": "ObserveLifecycle",
+      "request_opcode": 7,
+      "view": "lifecycle-subscription",
+      "effect": "not-applicable",
+      "available": false
+    },
+    {
+      "name": "Detach",
+      "request_opcode": 8,
+      "view": "detached",
+      "effect": "not-applicable",
+      "available": false
+    },
+    {
+      "name": "VerifyContact",
+      "request_opcode": 9,
+      "view": "contact-comparison",
+      "effect": "not-applicable",
+      "available": false
+    },
+    {
+      "name": "ConfirmContact",
+      "request_opcode": 10,
+      "view": "contact",
+      "effect": "persistent",
+      "available": false
+    },
+    {
+      "name": "SelectConversation",
+      "request_opcode": 11,
+      "view": "conversation",
+      "effect": "not-applicable",
+      "available": false
+    },
+    {
+      "name": "ReadPage",
+      "request_opcode": 12,
+      "view": "message-page",
+      "effect": "not-applicable",
+      "available": false
+    },
+    {
+      "name": "Search",
+      "request_opcode": 13,
+      "view": "search-page",
+      "effect": "not-applicable",
+      "available": false
+    },
+    {
+      "name": "PrepareDraft",
+      "request_opcode": 14,
+      "view": "draft-preview",
+      "effect": "not-applicable",
+      "available": false
+    },
+    {
+      "name": "SendDm",
+      "request_opcode": 15,
+      "view": "operation",
+      "effect": "persistent",
+      "available": false
+    },
+    {
+      "name": "ObserveDelivery",
+      "request_opcode": 16,
+      "view": "delivery-subscription",
+      "effect": "not-applicable",
+      "available": false
+    },
+    {
+      "name": "CancelPending",
+      "request_opcode": 17,
+      "view": "cancellation",
+      "effect": "not-applicable",
+      "available": false
+    },
+    {
+      "name": "Retry",
+      "request_opcode": 18,
+      "view": "operation",
+      "effect": "persistent",
+      "available": false
+    },
+    {
+      "name": "PrepareRecovery",
+      "request_opcode": 19,
+      "view": "recovery-preview",
+      "effect": "not-applicable",
+      "available": false
+    },
+    {
+      "name": "ConfirmRecovery",
+      "request_opcode": 20,
+      "view": "recovery-outcome",
+      "effect": "persistent",
+      "available": false
+    },
+    {
+      "name": "PrepareRevocation",
+      "request_opcode": 21,
+      "view": "revocation-preview",
+      "effect": "not-applicable",
+      "available": false
+    },
+    {
+      "name": "RevokeDevice",
+      "request_opcode": 22,
+      "view": "revocation-outcome",
+      "effect": "persistent",
+      "available": false
+    },
+    {
+      "name": "PrepareDeletion",
+      "request_opcode": 23,
+      "view": "deletion-preview",
+      "effect": "not-applicable",
+      "available": false
+    },
+    {
+      "name": "DeleteOwned",
+      "request_opcode": 24,
+      "view": "deletion-outcome",
+      "effect": "persistent",
+      "available": false
+    },
+    {
+      "name": "ExportDiagnostics",
+      "request_opcode": 25,
+      "view": "redacted-diagnostics",
+      "effect": "not-applicable",
+      "available": false
+    },
+    {
+      "name": "OpenExternalAction",
+      "request_opcode": 26,
+      "view": "inert-navigation",
+      "effect": "not-applicable",
+      "available": false
+    },
+    {
+      "name": "ListConversations",
+      "request_opcode": 27,
+      "view": "conversation-list",
+      "effect": "not-applicable",
+      "available": false
+    },
+    {
+      "name": "BeginHistoryImport",
+      "request_opcode": 28,
+      "view": "history-import",
+      "effect": "not-applicable",
+      "available": false
+    },
+    {
+      "name": "AppendHistoryImport",
+      "request_opcode": 29,
+      "view": "history-import",
+      "effect": "not-applicable",
+      "available": false
+    },
+    {
+      "name": "FinishHistoryImport",
+      "request_opcode": 30,
+      "view": "history-import",
+      "effect": "not-applicable",
+      "available": false
+    },
+    {
+      "name": "ListContactOperations",
+      "request_opcode": 31,
+      "view": "contact-operation-list",
+      "effect": "not-applicable",
+      "available": false
+    },
+    {
+      "name": "PrepareContactAbandonment",
+      "request_opcode": 32,
+      "view": "contact-abandonment-preview",
+      "effect": "not-applicable",
+      "available": false
+    },
+    {
+      "name": "AbandonContactOperation",
+      "request_opcode": 33,
+      "view": "contact-abandonment-outcome",
+      "effect": "persistent",
+      "available": false
+    },
+    {
+      "name": "RegisterRecoveryCandidate",
+      "request_opcode": 34,
+      "view": "recovery-candidate",
+      "effect": "prepare",
+      "available": false
+    },
+    {
+      "name": "IssueContactInvitation",
+      "request_opcode": 35,
+      "view": "contact-invitation",
+      "effect": "prepare",
+      "available": false
+    },
+    {
+      "name": "ReadContactInvitation",
+      "request_opcode": 36,
+      "view": "contact-invitation",
+      "effect": "read",
+      "available": false
+    },
+    {
+      "name": "ReleaseContactInvitation",
+      "request_opcode": 37,
+      "view": "contact-invitation",
+      "effect": "attachment",
+      "available": false
+    }
+  ],
+  "contact_operation_phases": [
+    "prepared",
+    "applied",
+    "already-applied",
+    "abandoned"
+  ]
+}

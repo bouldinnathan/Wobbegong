@@ -1,0 +1,21 @@
+[package]
+name = "wobbegong-linux-native-notifications"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dependencies]
+zbus = "=6.2.1"
+async-io = "=2.6.0"
+futures-lite = "=2.6.1"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "warn"
+pedantic = "warn"

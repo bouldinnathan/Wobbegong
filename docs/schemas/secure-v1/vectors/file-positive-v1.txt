@@ -1,0 +1,27 @@
+format=wobbegong-file-vectors-v1
+verification=structural-only; all bytes synthetic; no manifest authentication or HPKE known-answer claim
+
+; Independent Python hashlib/hmac mathematical projection fixture uses FILE-BUNDLE-001
+; with its digest/MAC replaced by these values and standalone PUBLIC TEST key77 repeated32.
+; This is NOT an HPKE exporter-derived key or sender-authentication fixture.
+manifest_projection_digest=dbcfce882945e887426da983ba4c933cad1f93ee01546f6d1511c821e7ea0db2
+manifest_projection_authenticator=1734465444e77026d342b162ed8205a75a0cf28b8a09de5aabba45a9a384b67e
+manifest_digest_projection_bytes=1087
+manifest_auth_projection_bytes=1120
+manifest_auth_projection_sha256=f24077e1087846e6f9650a38f236e09c8973afbedce8beb1f3f2e8d17cf27f8b
+authenticated_fixture_sha256=8a62a29d16fb600baa444a776298e6d9024580adfc16d8088639d871017a610c
+
+vector=FILE-BUNDLE-001
+schema=physical-file-bundle-v1
+expect=accept
+segments=HEX(a7000e01010250),REPEAT(11,16),HEX(03182a0481590400a700010101020003182a045820),REPEAT(22,32),HEX(0543aabbcc065903ca),REPEAT(00,970),HEX(055820),REPEAT(22,32),HEX(065820),REPEAT(33,32)
+
+vector=FILE-PACKAGE-001
+schema=encrypted-file-package-v1
+expect=accept
+segments=HEX(a600181e01080250),REPEAT(11,16),HEX(03182a045820),REPEAT(55,32),HEX(0551),REPEAT(66,17)
+
+vector=FILE-PAYLOAD-001
+schema=file-package-payload-v1
+expect=accept
+segments=HEX(a400181f010802590465),REF(FILE-BUNDLE-001),HEX(03815820),REPEAT(44,32)

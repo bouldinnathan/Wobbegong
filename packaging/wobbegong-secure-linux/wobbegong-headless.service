@@ -1,0 +1,20 @@
+[Unit]
+Description=Wobbegong headless client
+StartLimitIntervalSec=30s
+StartLimitBurst=4
+
+[Service]
+Type=notify
+TimeoutStartSec=30s
+Environment="WBG_HEADLESS_PROGRAM=%h/.local/wobbegong-secure-private/bin/wobbegong"
+Environment=WBG_HEADLESS_UI_PORT=28421
+Environment=WBG_HEADLESS_OFFLINE_FLAG=--offline
+EnvironmentFile=-%E/wobbegong/headless.env
+ExecStart=/usr/bin/env -- ${WBG_HEADLESS_PROGRAM} $WBG_HEADLESS_OFFLINE_FLAG --no-open --ui-port ${WBG_HEADLESS_UI_PORT} --service-vault-file "%E/wobbegong/headless-vault.path"
+Restart=on-failure
+RestartSec=2s
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

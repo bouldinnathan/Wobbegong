@@ -1,0 +1,101 @@
+--- a/atk-adaptor/adaptors/socket-adaptor.c
++++ b/atk-adaptor/adaptors/socket-adaptor.c
+@@ -26,6 +26,7 @@
+ #include <droute/droute.h>
+ 
+ #include "accessible-stateset.h"
++#include "accessible-register.h"
+ #include "bridge.h"
+ #include "introspection.h"
+ #include "object.h"
+@@ -57,6 +58,25 @@
+   return NULL;
+ }
+ 
++
++/* Same-process embedding must not synchronously call this connection itself.
++ * Hold the registered socket across the direct component callback. A vanished
++ * or non-socket local target is refused without falling back to self IPC. */
++static gboolean
++lookup_local_socket (DBusMessage *message, AtkComponent **socket)
++{
++  GObject *object;
++  *socket = NULL;
++  if (!message ||
++      g_strcmp0 (dbus_message_get_destination (message),
++                 dbus_bus_get_unique_name (spi_global_app_data->bus)) != 0)
++    return FALSE;
++  object = spi_global_register_path_to_object (dbus_message_get_path (message));
++  if (object && ATK_IS_SOCKET (object))
++    *socket = ATK_COMPONENT (g_object_ref (object));
++  return TRUE;
++}
++
+ static void
+ atspi_plug_component_get_extents (AtkComponent *component, gint *x, gint *y, gint *width, gint *height, AtkCoordType coord_type)
+ {
+@@ -68,6 +88,22 @@
+   DBusMessageIter iter, iter_struct;
+   dbus_int32_t tmp;
+ 
++  AtkComponent *local_socket;
++
++  if (lookup_local_socket (message, &local_socket))
++    {
++      if (x) *x = -1;
++      if (y) *y = -1;
++      if (width) *width = -1;
++      if (height) *height = -1;
++      if (local_socket)
++        {
++          atk_component_get_extents (local_socket, x, y, width, height, coord_type);
++          g_object_unref (local_socket);
++        }
++      dbus_message_unref (message);
++      return;
++    }
+   dbus_error_init (&error);
+   dbus_message_append_args (message, DBUS_TYPE_UINT32, &coord_type_dbus, DBUS_TYPE_INVALID);
+   reply = dbus_connection_send_with_reply_and_block (spi_global_app_data->bus,
+@@ -117,6 +153,20 @@
+   DBusError error;
+   dbus_int32_t x_dbus, y_dbus;
+ 
++  AtkComponent *local_socket;
++
++  if (lookup_local_socket (message, &local_socket))
++    {
++      if (x) *x = -1;
++      if (y) *y = -1;
++      if (local_socket)
++        {
++          atk_component_get_position (local_socket, x, y, coord_type);
++          g_object_unref (local_socket);
++        }
++      dbus_message_unref (message);
++      return;
++    }
+   dbus_error_init (&error);
+   dbus_message_append_args (message, DBUS_TYPE_UINT32, &coord_type_dbus, DBUS_TYPE_INVALID);
+   reply = dbus_connection_send_with_reply_and_block (spi_global_app_data->bus,
+@@ -154,6 +204,20 @@
+   DBusError error;
+   dbus_uint32_t width_dbus, height_dbus;
+ 
++  AtkComponent *local_socket;
++
++  if (lookup_local_socket (message, &local_socket))
++    {
++      if (width) *width = -1;
++      if (height) *height = -1;
++      if (local_socket)
++        {
++          atk_component_get_size (local_socket, width, height);
++          g_object_unref (local_socket);
++        }
++      dbus_message_unref (message);
++      return;
++    }
+   dbus_error_init (&error);
+   reply = dbus_connection_send_with_reply_and_block (spi_global_app_data->bus,
+                                                      message, -1, &error);

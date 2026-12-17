@@ -1,0 +1,498 @@
+//! Restore a relay replica from an authorized DM's device or relay copy.
+
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use serde::Deserialize;
+use tokio::{sync::watch, task::JoinHandle};
+use wbg_crypto::{
+    AttachmentCapability, BlobCid, MEDIA_CHUNK_BYTES, MediaKey, SUITE_TAG, decrypt_media_chunk,
+};
+use wbg_overlay::{ReplicaAvailability, RouteHop};
+use wbg_vault::{BlockStore, MessageScopeKind, RelayRepairJob, VaultDb};
+use zeroize::Zeroizing;
+
+use crate::error::{DaemonError, Result};
+use crate::replicas::{MAX_STAGED_BYTES, TAG_BYTES};
+use crate::service::{
+    DaemonCore, UnlockedRuntime, media_replica_handle, parse_wbg0_or_hex_32, unix_ms,
+};
+use crate::types::{AttachmentRef, MediaReplicationReport};
+
+const REPAIR_RECHECK_MS: u64 = 10 * 60 * 1000;
+const REPAIR_TICK: Duration = Duration::from_secs(15);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RestoreRelayCopyRequest {
+    pub(crate) user_consented: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RestoreRelayCopyToRequest {
+    pub(crate) user_consented: bool,
+    pub(crate) relay_spec: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HandoffRelayCopyRequest {
+    pub(crate) user_consented: bool,
+    pub(crate) source_relay: String,
+    pub(crate) destination_relay: String,
+    pub(crate) expected_vault_lock_generation: Option<u64>,
+}
+
+pub(crate) enum RelayCopyRoute {
+    Local(Option<String>),
+    ChooseSource(String),
+    BetweenRelays {
+        source: String,
+        destination: String,
+        expected_vault_lock_generation: Option<u64>,
+    },
+}
+
+enum RepairSource {
+    Local,
+    Relay(RouteHop),
+    LocalOrRelay(Vec<RouteHop>),
+}
+
+pub(crate) struct ReplicaRepairAccess<'a> {
+    vault: Weak<VaultDb>,
+    message_id: &'a str,
+    index: usize,
+    attachment: AttachmentRef,
+    job_id: Option<i64>,
+}
+
+pub(crate) fn dm_attachment(
+    rt: &UnlockedRuntime,
+    message_id: &str,
+    index: usize,
+) -> Result<(String, AttachmentRef)> {
+    let message = rt
+        .vault
+        .get_message(message_id)?
+        .filter(|message| !message.deleted && message.scope_kind == MessageScopeKind::Dm)
+        .ok_or_else(|| DaemonError::NotFound("DM attachment".into()))?;
+    if (message.sender_id != rt.account_id_str && message.sender_id != message.scope_id)
+        || rt.vault.get_contact(&message.scope_id)?.is_none()
+    {
+        return Err(DaemonError::Forbidden("DM contact is unavailable".into()));
+    }
+    let attachments: Vec<AttachmentRef> =
+        serde_json::from_str(&message.attachments_json).unwrap_or_default();
+    let attachment = attachments
+        .into_iter()
+        .nth(index)
+        .ok_or_else(|| DaemonError::NotFound("DM attachment".into()))?;
+    Ok((message.scope_id.clone(), attachment))
+}
+
+pub(crate) fn validate_replica_extent(attachment: &AttachmentRef) -> Result<u64> {
+    let ciphertext_bytes = attachment
+        .total_bytes
+        .saturating_add(u64::from(attachment.chunk_count) * TAG_BYTES as u64);
+    if u64::from(attachment.chunk_count)
+        != attachment
+            .total_bytes
+            .div_ceil(MEDIA_CHUNK_BYTES as u64)
+            .max(1)
+        || ciphertext_bytes > MAX_STAGED_BYTES as u64
+    {
+        return Err(DaemonError::InvalidInput("invalid replica size".into()));
+    }
+    Ok(ciphertext_bytes)
+}
+
+fn repair_capability(attachment: &AttachmentRef) -> Result<AttachmentCapability> {
+    validate_replica_extent(attachment)?;
+    let cid = parse_wbg0_or_hex_32(&attachment.blob_cid)?;
+    let key = Zeroizing::new(parse_wbg0_or_hex_32(&attachment.media_key)?);
+    Ok(AttachmentCapability {
+        suite: SUITE_TAG,
+        blob_cid: BlobCid(cid),
+        media_key: MediaKey::from_bytes(*key),
+        mime: attachment.mime.clone(),
+        total_bytes: attachment.total_bytes,
+        chunk_count: attachment.chunk_count,
+        sha256_or_b3: [0; 32],
+    })
+}
+
+fn read_verified_ciphertext(
+    store: &BlockStore,
+    cap: &AttachmentCapability,
+) -> Result<Vec<Vec<u8>>> {
+    let mut digest = blake3::Hasher::new();
+    let mut chunks = Vec::with_capacity(cap.chunk_count as usize);
+    for index in 0..cap.chunk_count {
+        let ciphertext = store
+            .get_chunk(cap.blob_cid.as_bytes(), index)?
+            .ok_or_else(|| DaemonError::NotFound("complete local attachment".into()))?;
+        let _authenticated = Zeroizing::new(decrypt_media_chunk(cap, index, &ciphertext)?);
+        digest.update(&ciphertext);
+        chunks.push(ciphertext);
+    }
+    if digest.finalize().as_bytes() != cap.blob_cid.as_bytes() {
+        return Err(DaemonError::InvalidInput(
+            "local attachment digest mismatch".into(),
+        ));
+    }
+    Ok(chunks)
+}
+
+fn connected_relay(relays: &[RouteHop], spec: &str) -> Result<RouteHop> {
+    // Use the negotiated address and key from the live peer table.
+    relays
+        .iter()
+        .find(|hop| hop.to_peer_spec() == spec.trim())
+        .cloned()
+        .ok_or(DaemonError::RelayKeyMismatch)
+}
+
+impl DaemonCore {
+    pub(crate) async fn check_replica_repair(
+        &self,
+        access: &ReplicaRepairAccess<'_>,
+    ) -> Result<()> {
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        if !access.vault.ptr_eq(&Arc::downgrade(&rt.vault)) {
+            return Err(DaemonError::VaultLocked);
+        }
+        if let Some(id) = access.job_id
+            && !rt.vault.has_relay_repair(id)?
+        {
+            return Err(DaemonError::Conflict("relay repair was cancelled".into()));
+        }
+        if dm_attachment(rt, access.message_id, access.index)?.1 != access.attachment {
+            return Err(DaemonError::Conflict(
+                "attachment changed during restore".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn fetch_repair_ciphertext(
+        &self,
+        sources: &[RouteHop],
+        handle: [u8; 32],
+        cap: &AttachmentCapability,
+        access: &ReplicaRepairAccess<'_>,
+    ) -> Result<Vec<Vec<u8>>> {
+        let mut digest = blake3::Hasher::new();
+        let mut chunks = Vec::with_capacity(cap.chunk_count as usize);
+        for index in 0..cap.chunk_count {
+            let (ciphertext, _plaintext) = self
+                .fetch_authenticated_media_chunk(sources, handle, index, cap, || {
+                    self.check_replica_repair(access)
+                })
+                .await?;
+            digest.update(&ciphertext);
+            chunks.push(ciphertext);
+        }
+        if digest.finalize().as_bytes() != cap.blob_cid.as_bytes() {
+            return Err(DaemonError::NotFound("verified source relay copy".into()));
+        }
+        Ok(chunks)
+    }
+
+    async fn read_local_repair(&self, cap: &AttachmentCapability) -> Result<Vec<Vec<u8>>> {
+        let store = Arc::clone(&self.blockstore);
+        let cap = cap.clone();
+        tokio::task::spawn_blocking(move || read_verified_ciphertext(&store, &cap))
+            .await
+            .map_err(|_| DaemonError::Io)?
+    }
+
+    pub(crate) async fn restore_relay_copy(
+        &self,
+        message_id: &str,
+        index: usize,
+        user_consented: bool,
+        route: RelayCopyRoute,
+    ) -> Result<MediaReplicationReport> {
+        if !user_consented {
+            return Err(DaemonError::ConsentRequired);
+        }
+        let access = {
+            let guard = self.unlocked.lock().await;
+            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            if let RelayCopyRoute::BetweenRelays {
+                expected_vault_lock_generation: Some(generation),
+                ..
+            } = &route
+                && *self.subscribe_vault_locks().borrow() != *generation
+            {
+                return Err(DaemonError::VaultLocked);
+            }
+            ReplicaRepairAccess {
+                vault: Arc::downgrade(&rt.vault),
+                message_id,
+                index,
+                attachment: dm_attachment(rt, message_id, index)?.1,
+                job_id: None,
+            }
+        };
+        let relays = self.overlay.relay_peers().await;
+        let (source, destinations) = match route {
+            RelayCopyRoute::Local(None) => (RepairSource::Local, relays),
+            RelayCopyRoute::Local(Some(spec)) => {
+                (RepairSource::Local, vec![connected_relay(&relays, &spec)?])
+            }
+            RelayCopyRoute::ChooseSource(spec) => {
+                let destination = connected_relay(&relays, &spec)?;
+                let sources = relays
+                    .into_iter()
+                    .filter(|source| source.hop_pk != destination.hop_pk)
+                    .collect();
+                (RepairSource::LocalOrRelay(sources), vec![destination])
+            }
+            RelayCopyRoute::BetweenRelays {
+                source,
+                destination,
+                ..
+            } => {
+                let source = connected_relay(&relays, &source)?;
+                let destination = connected_relay(&relays, &destination)?;
+                if source.hop_pk == destination.hop_pk {
+                    return Err(DaemonError::InvalidInput(
+                        "choose two different relays".into(),
+                    ));
+                }
+                (RepairSource::Relay(source), vec![destination])
+            }
+        };
+        let _permit = self
+            .attachment_transfer_slot
+            .try_acquire()
+            .map_err(|_| DaemonError::Conflict("another attachment transfer is running".into()))?;
+        let cap = repair_capability(&access.attachment)?;
+        let handle = media_replica_handle(cap.blob_cid.as_bytes(), &cap.media_key);
+        self.transfer_repair(source, &destinations, &access, &cap, handle)
+            .await
+    }
+
+    async fn transfer_repair(
+        &self,
+        source: RepairSource,
+        destinations: &[RouteHop],
+        access: &ReplicaRepairAccess<'_>,
+        cap: &AttachmentCapability,
+        handle: [u8; 32],
+    ) -> Result<MediaReplicationReport> {
+        let chunks = match source {
+            RepairSource::Local => self.read_local_repair(cap).await?,
+            RepairSource::Relay(relay) => {
+                self.fetch_repair_ciphertext(&[relay], handle, cap, access)
+                    .await?
+            }
+            RepairSource::LocalOrRelay(candidates) => {
+                if let Ok(chunks) = self.read_local_repair(cap).await {
+                    chunks
+                } else {
+                    self.check_replica_repair(access).await?;
+                    let ciphertext_bytes = validate_replica_extent(&access.attachment)?;
+                    let sources: Vec<_> = self
+                        .probe_relay_availability(candidates.clone(), handle, ciphertext_bytes)
+                        .await
+                        .into_iter()
+                        .filter(|(_, status)| *status == ReplicaAvailability::Complete)
+                        .map(|(index, _)| candidates[index].clone())
+                        .collect();
+                    self.check_replica_repair(access).await?;
+                    if sources.is_empty() {
+                        return Err(DaemonError::NotFound("complete source copy".into()));
+                    }
+                    self.fetch_repair_ciphertext(&sources, handle, cap, access)
+                        .await?
+                }
+            }
+        };
+        self.replicate_media_chunks(handle, &chunks, destinations, Some(access))
+            .await
+    }
+
+    pub(crate) async fn schedule_relay_repair(
+        &self,
+        message_id: &str,
+        index: usize,
+        request: RestoreRelayCopyToRequest,
+    ) -> Result<i64> {
+        if !request.user_consented {
+            return Err(DaemonError::ConsentRequired);
+        }
+        let relays = self.overlay.relay_peers().await;
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        let destination = connected_relay(&relays, &request.relay_spec)?;
+        let (_, attachment) = dm_attachment(rt, message_id, index)?;
+        let cap = repair_capability(&attachment)?;
+        let handle = media_replica_handle(cap.blob_cid.as_bytes(), &cap.media_key);
+        let id = rt
+            .vault
+            .schedule_relay_repair(
+                message_id,
+                index,
+                &destination.to_peer_spec(),
+                &handle,
+                unix_ms(),
+            )?
+            .ok_or_else(|| {
+                DaemonError::Conflict("relay repair schedule already holds 16 entries".into())
+            })?;
+        self.relay_repair_notify.notify_one();
+        Ok(id)
+    }
+
+    pub(crate) async fn list_relay_repairs(&self) -> Result<Vec<RelayRepairJob>> {
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        Ok(rt.vault.list_relay_repairs()?)
+    }
+
+    pub(crate) async fn cancel_relay_repair(&self, id: i64) -> Result<()> {
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        if !rt.vault.cancel_relay_repair(id)? {
+            return Err(DaemonError::NotFound("scheduled relay repair".into()));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn spawn_relay_repair_worker(
+        core: Arc<Self>,
+        mut shutdown: watch::Receiver<bool>,
+    ) -> JoinHandle<()> {
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(REPAIR_TICK);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = shutdown.changed() => break,
+                    () = async {
+                        tokio::select! {
+                            _ = ticker.tick() => {}
+                            () = core.relay_repair_notify.notified() => {}
+                        }
+                        let _ = core.run_due_relay_repair().await;
+                    } => {}
+                }
+            }
+        })
+    }
+
+    async fn run_due_relay_repair(&self) -> Result<()> {
+        let now = unix_ms();
+        let next = now.saturating_add(REPAIR_RECHECK_MS);
+        let (job, vault, attachment) = {
+            let guard = self.unlocked.lock().await;
+            let Some(rt) = guard.as_ref() else {
+                return Ok(());
+            };
+            let Some(job) = rt
+                .vault
+                .list_relay_repairs()?
+                .into_iter()
+                .next()
+                .filter(|job| job.next_check_ms <= now)
+            else {
+                return Ok(());
+            };
+            // Commit the next due time before initiating network work.
+            rt.vault.record_relay_repair(job.id, next, "checking")?;
+            match dm_attachment(rt, &job.message_id, job.attachment_index) {
+                Ok((_, attachment)) => (job, Arc::downgrade(&rt.vault), attachment),
+                Err(DaemonError::NotFound(_) | DaemonError::Forbidden(_)) => {
+                    rt.vault.cancel_relay_repair(job.id)?;
+                    return Ok(());
+                }
+                Err(err) => return Err(err),
+            }
+        };
+        let access = ReplicaRepairAccess {
+            vault,
+            message_id: &job.message_id,
+            index: job.attachment_index,
+            attachment,
+            job_id: Some(job.id),
+        };
+        let cap = repair_capability(&access.attachment)?;
+        let handle = media_replica_handle(cap.blob_cid.as_bytes(), &cap.media_key);
+        let outcome = if job.attachment_handle != handle {
+            "attachment_changed"
+        } else {
+            self.check_scheduled_destination(&job.relay_spec, &access, &cap, handle)
+                .await
+        };
+        let guard = self.unlocked.lock().await;
+        if let Some(rt) = guard.as_ref()
+            && access.vault.ptr_eq(&Arc::downgrade(&rt.vault))
+        {
+            if outcome == "attachment_changed" {
+                rt.vault.cancel_relay_repair(job.id)?;
+            } else {
+                rt.vault.record_relay_repair(job.id, next, outcome)?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn check_scheduled_destination(
+        &self,
+        spec: &str,
+        access: &ReplicaRepairAccess<'_>,
+        cap: &AttachmentCapability,
+        handle: [u8; 32],
+    ) -> &'static str {
+        let relays = self.overlay.relay_peers().await;
+        let Ok(destination) = connected_relay(&relays, spec) else {
+            return "destination_unavailable";
+        };
+        let Ok(_permit) = self.attachment_transfer_slot.try_acquire() else {
+            return "transfer_busy";
+        };
+        if self.check_replica_repair(access).await.is_err() {
+            return "interrupted";
+        }
+        let Ok(ciphertext_bytes) = validate_replica_extent(&access.attachment) else {
+            return "attachment_changed";
+        };
+        let reports = self
+            .probe_relay_availability(vec![destination.clone()], handle, ciphertext_bytes)
+            .await;
+        match reports.first() {
+            Some((_, ReplicaAvailability::Complete)) => return "reported_complete",
+            None => return "destination_unchecked",
+            _ => {}
+        }
+        if self.check_replica_repair(access).await.is_err() {
+            return "interrupted";
+        }
+        let candidates = relays
+            .into_iter()
+            .filter(|relay| relay.hop_pk != destination.hop_pk)
+            .collect();
+        match self
+            .transfer_repair(
+                RepairSource::LocalOrRelay(candidates),
+                &[destination],
+                access,
+                cap,
+                handle,
+            )
+            .await
+        {
+            Ok(report) if report.replicas_stored == 1 => "confirmed",
+            Ok(report) if report.relays_paused == Some(1) => "destination_paused",
+            Ok(report) if report.relays_without_space == 1 => "destination_full",
+            Err(DaemonError::NotFound(_)) => "source_unavailable",
+            _ => "unconfirmed",
+        }
+    }
+}

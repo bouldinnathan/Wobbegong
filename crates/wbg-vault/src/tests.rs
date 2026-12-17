@@ -1,0 +1,1615 @@
+use super::*;
+use std::fs;
+use tempfile::TempDir;
+
+const DISK_CANARIES: &[&[u8]] = &[
+    b"CANARY_ACCOUNT_ALIAS_ALPHA_9911",
+    b"CANARY_IDENTITY_SECRET_KEY_BYTES_8822",
+    b"CANARY_ROUTE_SECRET_BLOB_7733",
+    b"CANARY_SIGNED_PREKEY_SECRET_6644",
+    b"CANARY_ONETIME_PREKEY_SECRET_5555",
+    b"CANARY_CONTACT_ALIAS_BOB_4466",
+    b"CANARY_CONTACT_DHT_CAP_SECRET_3377",
+    b"CANARY_DOUBLE_RATCHET_STATE_2288",
+    b"CANARY_SPACE_SECRET_CLUB_1199",
+    b"CANARY_EPOCH_KEY_SECRET_0011",
+    b"CANARY_CHANNEL_NAME_OPS_2233",
+    b"CANARY_SENDER_KEY_CHAIN_3344",
+    b"CANARY_TOP_SECRET_MESSAGE_BODY_4455",
+    b"CANARY_ATTACHMENT_MEDIA_KEY_5566",
+    b"CANARY_UNFURLED_EMBED_TITLE_6677",
+    b"CANARY_OUTBOX_PACKET_7788",
+];
+
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+fn sample_account(alias: &str, seq_floor: u64) -> LocalAccountRecord {
+    LocalAccountRecord {
+        account_id: "WBG0:acct_alice_self_certifying_id".to_string(),
+        alias: alias.to_string(),
+        identity_seed_or_keys_blob: b"CANARY_IDENTITY_SECRET_KEY_BYTES_8822".to_vec(),
+        route_secret_blob: b"CANARY_ROUTE_SECRET_BLOB_7733".to_vec(),
+        local_seq_floor: seq_floor,
+        created_at_ms: 1_700_000_000_000,
+    }
+}
+
+#[test]
+fn account_setup_resumes_from_matching_prepared_salt() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path();
+    let marker = path.join(".vault-setup-salt");
+    let salt_path = path.join(VAULT_SALT_FILENAME);
+    let salt = [17; VAULT_SALT_LEN];
+    let passphrase = b"setup-retry-fixture";
+    let account = sample_account("Setup retry", 1);
+    let key = PreKeyRecord {
+        prekey_id: 1,
+        kind: PreKeyKind::Signed,
+        secret_bytes: vec![0x22; 32],
+        public_bytes: vec![0x33; 32],
+        sig_bytes: vec![0x44; 64],
+        consumed: false,
+    };
+    fs::write(&salt_path, salt).unwrap();
+    assert_eq!(VaultDb::inspect_files(path), VaultFiles::Invalid);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&salt_path, &marker).unwrap();
+        assert_eq!(VaultDb::inspect_files(path), VaultFiles::Invalid);
+        fs::remove_file(&marker).unwrap();
+    }
+    fs::write(&marker, [19; VAULT_SALT_LEN]).unwrap();
+    assert_eq!(VaultDb::inspect_files(path), VaultFiles::Invalid);
+    assert!(matches!(
+        VaultDb::create_initialized(path, passphrase, &account, std::slice::from_ref(&key)),
+        Err(VaultError::AlreadyExists)
+    ));
+    assert_eq!(fs::read(&salt_path).unwrap(), salt);
+    assert!(!path.join(VAULT_DB_FILENAME).exists());
+
+    // This is the on-disk state if setup stops after publishing the salt.
+    fs::write(&marker, salt).unwrap();
+    assert_eq!(VaultDb::inspect_files(path), VaultFiles::Missing);
+    assert!(matches!(
+        VaultDb::open_existing(path, passphrase),
+        Err(VaultError::NotInitialized)
+    ));
+    let vault = VaultDb::create_initialized(path, passphrase, &account, std::slice::from_ref(&key))
+        .unwrap();
+    assert_eq!(vault.get_local_account().unwrap().unwrap(), account);
+    assert_eq!(vault.list_prekeys().unwrap(), vec![key.clone()]);
+    assert_eq!(fs::read(&salt_path).unwrap(), salt);
+    assert!(!marker.exists());
+    drop(vault);
+
+    // A stop after publishing the database can leave the marker behind.
+    fs::write(&marker, salt).unwrap();
+    assert_eq!(VaultDb::inspect_files(path), VaultFiles::Found);
+    assert!(matches!(
+        VaultDb::create_initialized(path, passphrase, &account, &[]),
+        Err(VaultError::AlreadyExists)
+    ));
+    assert!(matches!(
+        VaultDb::open_existing(path, b"wrong-passphrase"),
+        Err(VaultError::InvalidPassphrase)
+    ));
+    assert!(marker.exists());
+    let reopened = VaultDb::open_existing(path, passphrase).unwrap();
+    assert_eq!(reopened.get_local_account().unwrap().unwrap(), account);
+    assert_eq!(reopened.list_prekeys().unwrap(), vec![key]);
+    assert!(!marker.exists());
+}
+
+fn sample_message(
+    id: &str,
+    scope_kind: MessageScopeKind,
+    scope_id: &str,
+    body: &str,
+) -> MessageRecord {
+    MessageRecord {
+        message_id: id.to_string(),
+        scope_kind,
+        scope_id: scope_id.to_string(),
+        thread_root_id: None,
+        reply_to_id: None,
+        sender_id: "WBG0:acct_alice_self_certifying_id".to_string(),
+        sender_alias: "alice".to_string(),
+        body: body.to_string(),
+        attachments_json: r#"[{"blob_cid":"aa","media_key":"CANARY_ATTACHMENT_MEDIA_KEY_5566"}]"#
+            .to_string(),
+        embed_json: r#"{"title":"CANARY_UNFURLED_EMBED_TITLE_6677"}"#.to_string(),
+        receipt_state: ReceiptState::QueuedLocal,
+        deleted: false,
+        edited_at_ms: None,
+        created_at_ms: 1_700_000_010_000,
+    }
+}
+
+fn populate_canary_vault(vault: &VaultDb) {
+    vault
+        .put_local_account(&sample_account("CANARY_ACCOUNT_ALIAS_ALPHA_9911", 7))
+        .expect("put local_account");
+    vault
+        .put_prekey(&PreKeyRecord {
+            prekey_id: 1,
+            kind: PreKeyKind::Signed,
+            secret_bytes: b"CANARY_SIGNED_PREKEY_SECRET_6644".to_vec(),
+            public_bytes: vec![0x11; 32],
+            sig_bytes: vec![0x22; 64],
+            consumed: false,
+        })
+        .expect("put signed prekey");
+    vault
+        .put_prekey(&PreKeyRecord {
+            prekey_id: 1,
+            kind: PreKeyKind::OneTime,
+            secret_bytes: b"CANARY_ONETIME_PREKEY_SECRET_5555".to_vec(),
+            public_bytes: vec![0x33; 32],
+            sig_bytes: Vec::new(),
+            consumed: false,
+        })
+        .expect("put one-time prekey");
+    vault
+        .upsert_contact(&ContactRecord {
+            contact_id: "WBG0:bob_id".to_string(),
+            alias: "CANARY_CONTACT_ALIAS_BOB_4466".to_string(),
+            descriptor_cbor: vec![0xa1, 0x01, 0x02],
+            safety_code: "12345-67890-11111-22222-33333-44444-55555-66666-77777-88888-99999-00000"
+                .to_string(),
+            verified: true,
+            route_blob: vec![0x99; 48],
+            dht_record_cap_opt: Some(b"CANARY_CONTACT_DHT_CAP_SECRET_3377".to_vec()),
+            updated_at_ms: 1_700_000_001_000,
+        })
+        .expect("upsert contact");
+    vault
+        .put_dm_session(&DmSessionRecord {
+            contact_id: "WBG0:bob_id".to_string(),
+            ratchet_state_bytes: b"CANARY_DOUBLE_RATCHET_STATE_2288".to_vec(),
+            updated_at_ms: 1_700_000_002_000,
+        })
+        .expect("put dm_session");
+    vault
+        .put_space(&SpaceRecord {
+            space_id: "space-alpha".to_string(),
+            name: "CANARY_SPACE_SECRET_CLUB_1199".to_string(),
+            owner_id: "WBG0:acct_alice_self_certifying_id".to_string(),
+            epoch: 0,
+            epoch_key_bytes: b"CANARY_EPOCH_KEY_SECRET_0011____".to_vec(),
+            dht_cap: vec![0x55; 64],
+            member_ids_json: r#"["WBG0:acct_alice_self_certifying_id","WBG0:bob_id"]"#.to_string(),
+            revoked_ids_json: "[]".to_string(),
+            created_at_ms: 1_700_000_003_000,
+        })
+        .expect("put space");
+    vault
+        .put_channel(&ChannelRecord {
+            channel_id: "chan-ops".to_string(),
+            space_id: "space-alpha".to_string(),
+            name: "CANARY_CHANNEL_NAME_OPS_2233".to_string(),
+            kind: ChannelKind::Text,
+            created_at_ms: 1_700_000_004_000,
+        })
+        .expect("put channel");
+    vault
+        .put_sender_key(&SenderKeyRecord {
+            space_id: "space-alpha".to_string(),
+            channel_id: "chan-ops".to_string(),
+            epoch: 0,
+            author_id: "WBG0:acct_alice_self_certifying_id".to_string(),
+            state_bytes: b"CANARY_SENDER_KEY_CHAIN_3344".to_vec(),
+            updated_at_ms: 1_700_000_005_000,
+        })
+        .expect("put sender_key");
+    assert!(
+        vault
+            .put_message(&sample_message(
+                "msg-canary-1",
+                MessageScopeKind::Dm,
+                "WBG0:bob_id",
+                "CANARY_TOP_SECRET_MESSAGE_BODY_4455",
+            ))
+            .expect("put message")
+    );
+    vault
+        .enqueue_outbox(&OutboxEntry {
+            entry_id: "outbox-1".to_string(),
+            target_id: "WBG0:bob_id".to_string(),
+            packet_bytes: b"CANARY_OUTBOX_PACKET_7788".to_vec(),
+            attempts: 0,
+            next_retry_ms: 1_700_000_006_000,
+            created_at_ms: 1_700_000_006_000,
+        })
+        .expect("enqueue outbox");
+}
+
+#[test]
+fn sqlcipher_in_memory_and_constants_smoke() {
+    let vault = VaultDb::open_in_memory(b"in-memory-passphrase").expect("open in-memory vault");
+    let cipher_ver = vault.cipher_version().expect("query cipher_version");
+    assert!(!cipher_ver.is_empty());
+    assert_eq!(DEFAULT_BLOCKSTORE_QUOTA_BYTES, 268_435_456);
+    assert_eq!(DEFAULT_MAX_CHUNK_BYTES, 66_000);
+}
+
+#[test]
+fn sqlcipher_raw_disk_file_contains_zero_plaintext_canaries() {
+    let dir = TempDir::new().expect("create tempdir");
+    let passphrase = b"correct-horse-battery-staple-wbg0";
+    let db_path = dir.path().join(VAULT_DB_FILENAME);
+    let salt_path = dir.path().join(VAULT_SALT_FILENAME);
+
+    {
+        let vault = VaultDb::open(dir.path(), passphrase).expect("open on-disk vault");
+        populate_canary_vault(&vault);
+        vault
+            .remember_verified_dm_route("WBG0:bob_id", 15, b"current route")
+            .unwrap();
+
+        let live_bytes = fs::read(&db_path).expect("read live vault.db");
+        assert!(live_bytes.len() >= 4096);
+        assert_ne!(&live_bytes[..16], b"SQLite format 3\0");
+        for canary in DISK_CANARIES {
+            assert!(!contains_subslice(&live_bytes, canary));
+        }
+    }
+
+    assert!(VaultDb::exists(dir.path()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&db_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(&salt_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    let closed_bytes = fs::read(&db_path).expect("read closed vault.db");
+    let salt_bytes = fs::read(&salt_path).expect("read vault.salt");
+    assert_eq!(salt_bytes.len(), VAULT_SALT_LEN);
+    for canary in DISK_CANARIES {
+        assert!(!contains_subslice(&closed_bytes, canary));
+        assert!(!contains_subslice(&salt_bytes, canary));
+    }
+
+    let reopened = VaultDb::open_existing(dir.path(), passphrase).expect("reopen vault");
+    reopened
+        .remember_verified_dm_route("WBG0:bob_id", 14, b"old route")
+        .unwrap();
+    reopened
+        .remember_verified_dm_route("WBG0:bob_id", 15, b"equal sequence")
+        .unwrap();
+    assert_eq!(
+        reopened.verified_dm_route("WBG0:bob_id").unwrap(),
+        Some((15, b"current route".to_vec()))
+    );
+    let acct = reopened.get_local_account().unwrap().unwrap();
+    assert_eq!(acct.alias, "CANARY_ACCOUNT_ALIAS_ALPHA_9911");
+    assert_eq!(acct.local_seq_floor, 7);
+    let msg = reopened.get_message("msg-canary-1").unwrap().unwrap();
+    assert_eq!(msg.body, "CANARY_TOP_SECRET_MESSAGE_BODY_4455");
+}
+
+#[test]
+fn wrong_passphrase_and_corrupted_salt_rejected_cleanly() {
+    let dir = TempDir::new().expect("create tempdir");
+    assert!(!VaultDb::exists(dir.path()));
+    assert!(matches!(
+        VaultDb::open_existing(dir.path(), b"any").unwrap_err(),
+        VaultError::NotInitialized
+    ));
+
+    {
+        let vault = VaultDb::create_new(dir.path(), b"right-passphrase").expect("create_new");
+        vault
+            .put_local_account(&sample_account("alice", 1))
+            .expect("put account");
+    }
+
+    assert!(matches!(
+        VaultDb::create_new(dir.path(), b"right-passphrase").unwrap_err(),
+        VaultError::AlreadyExists
+    ));
+    assert!(matches!(
+        VaultDb::open(dir.path(), b"wrong-passphrase").unwrap_err(),
+        VaultError::InvalidPassphrase
+    ));
+    assert!(matches!(
+        VaultDb::open_existing(dir.path(), b"wrong-passphrase").unwrap_err(),
+        VaultError::InvalidPassphrase
+    ));
+
+    let salt_path = dir.path().join(VAULT_SALT_FILENAME);
+    let orig_salt = fs::read(&salt_path).expect("read salt");
+    let mut flipped_salt = orig_salt.clone();
+    flipped_salt[0] ^= 0x01;
+    fs::write(&salt_path, &flipped_salt).expect("write flipped salt");
+    assert!(matches!(
+        VaultDb::open_existing(dir.path(), b"right-passphrase").unwrap_err(),
+        VaultError::InvalidPassphrase
+    ));
+
+    fs::write(&salt_path, b"short").expect("write short salt");
+    assert!(matches!(
+        VaultDb::open(dir.path(), b"right-passphrase").unwrap_err(),
+        VaultError::CorruptVault(_)
+    ));
+
+    fs::write(&salt_path, &orig_salt).expect("restore salt");
+    let ok_vault = VaultDb::open_existing(dir.path(), b"right-passphrase").expect("unlock");
+    assert_eq!(
+        ok_vault.get_local_account().unwrap().unwrap().alias,
+        "alice"
+    );
+}
+
+#[test]
+fn invalid_locked_vault_candidates_fail_file_inspection() {
+    let dir = TempDir::new().unwrap();
+    let db = dir.path().join(VAULT_DB_FILENAME);
+    fs::write(dir.path().join(VAULT_SALT_FILENAME), [0x23; VAULT_SALT_LEN]).unwrap();
+    let mut plaintext = vec![0; 4096];
+    plaintext[..16].copy_from_slice(b"SQLite format 3\0");
+    for invalid in [vec![0x89; 512], vec![0; 4096], vec![0x89; 4097], plaintext] {
+        fs::write(&db, &invalid).unwrap();
+        assert_eq!(VaultDb::inspect_files(dir.path()), VaultFiles::Invalid);
+        assert!(matches!(
+            VaultDb::open_existing(dir.path(), b"fixture").unwrap_err(),
+            VaultError::CorruptVault(_)
+        ));
+        assert_eq!(fs::read(&db).unwrap(), invalid);
+    }
+}
+
+#[test]
+fn open_existing_rejects_a_different_encrypted_database_before_migration() {
+    let dir = TempDir::new().unwrap();
+    let db = dir.path().join(VAULT_DB_FILENAME);
+    let passphrase = b"encrypted database fixture";
+    let salt = [0x23; VAULT_SALT_LEN];
+    fs::write(dir.path().join(VAULT_SALT_FILENAME), salt).unwrap();
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let key = derive_vault_key(passphrase, &salt).unwrap();
+        let raw_key = crate::kdf::format_sqlcipher_raw_key(&key);
+        conn.pragma_update(None, "key", raw_key.as_str()).unwrap();
+        conn.execute_batch("CREATE TABLE unrelated_app (value TEXT);")
+            .unwrap();
+    }
+    let before = fs::read(&db).unwrap();
+    assert_eq!(VaultDb::inspect_files(dir.path()), VaultFiles::Found);
+    let result = VaultDb::open_existing(dir.path(), passphrase);
+    assert!(
+        fs::read(&db).unwrap() == before,
+        "unlock changed an unrelated database"
+    );
+    assert!(matches!(result, Err(VaultError::CorruptVault(_))));
+}
+
+#[test]
+fn debug_implementations_redact_all_secret_fields() {
+    let acct = sample_account("alice", 10);
+    assert!(!format!("{acct:?}").contains("CANARY_IDENTITY"));
+    assert!(!format!("{acct:?}").contains("CANARY_ROUTE"));
+
+    let prekey = PreKeyRecord {
+        prekey_id: 7,
+        kind: PreKeyKind::Signed,
+        secret_bytes: b"SECRET_PREKEY_MATERIAL".to_vec(),
+        public_bytes: vec![1; 32],
+        sig_bytes: vec![2; 64],
+        consumed: false,
+    };
+    assert!(!format!("{prekey:?}").contains("SECRET_PREKEY_MATERIAL"));
+
+    let contact = ContactRecord {
+        contact_id: "c1".to_string(),
+        alias: "bob".to_string(),
+        descriptor_cbor: vec![1, 2],
+        safety_code: "11111".to_string(),
+        verified: false,
+        route_blob: b"SECRET_ROUTE_BLOB".to_vec(),
+        dht_record_cap_opt: Some(b"SECRET_DHT_CAP".to_vec()),
+        updated_at_ms: 1,
+    };
+    let contact_dbg = format!("{contact:?}");
+    assert!(!contact_dbg.contains("SECRET_ROUTE_BLOB"));
+    assert!(!contact_dbg.contains("SECRET_DHT_CAP"));
+
+    let session = DmSessionRecord {
+        contact_id: "c1".to_string(),
+        ratchet_state_bytes: b"SECRET_RATCHET_CHAIN".to_vec(),
+        updated_at_ms: 1,
+    };
+    assert!(!format!("{session:?}").contains("SECRET_RATCHET_CHAIN"));
+
+    let space = SpaceRecord {
+        space_id: "s1".to_string(),
+        name: "general".to_string(),
+        owner_id: "o1".to_string(),
+        epoch: 1,
+        epoch_key_bytes: b"SECRET_EPOCH_KEY".to_vec(),
+        dht_cap: b"SECRET_SPACE_CAP".to_vec(),
+        member_ids_json: "[]".to_string(),
+        revoked_ids_json: "[]".to_string(),
+        created_at_ms: 1,
+    };
+    let space_dbg = format!("{space:?}");
+    assert!(!space_dbg.contains("SECRET_EPOCH_KEY"));
+    assert!(!space_dbg.contains("SECRET_SPACE_CAP"));
+
+    let msg = sample_message("m1", MessageScopeKind::Dm, "c1", "SECRET_BODY_TEXT");
+    let msg_dbg = format!("{msg:?}");
+    assert!(!msg_dbg.contains("SECRET_BODY_TEXT"));
+    assert!(!msg_dbg.contains("CANARY_ATTACHMENT_MEDIA_KEY_5566"));
+}
+
+#[test]
+fn local_seq_floor_and_concurrent_one_time_prekey_consumption() {
+    let vault = VaultDb::open_in_memory(b"seq-and-prekey-test").expect("open");
+    assert!(matches!(
+        vault.local_seq_floor().unwrap_err(),
+        VaultError::NoLocalAccount
+    ));
+
+    vault
+        .put_local_account(&sample_account("alice", 100))
+        .expect("put account");
+    assert_eq!(vault.local_seq_floor().unwrap(), 100);
+    assert_eq!(vault.next_local_seq().unwrap(), 101);
+    assert_eq!(vault.next_local_seq().unwrap(), 102);
+    assert_eq!(vault.bump_local_seq_floor(50).unwrap(), 152);
+    assert!(matches!(
+        vault.bump_local_seq_floor(u64::MAX).unwrap_err(),
+        VaultError::CounterOverflow
+    ));
+
+    for (kind, id, sk) in [
+        (PreKeyKind::Signed, 1u32, 0xAAu8),
+        (PreKeyKind::OneTime, 1u32, 0xDDu8),
+        (PreKeyKind::OneTime, 2u32, 0x77u8),
+    ] {
+        vault
+            .put_prekey(&PreKeyRecord {
+                prekey_id: id,
+                kind,
+                secret_bytes: vec![sk; 32],
+                public_bytes: vec![0xBB; 32],
+                sig_bytes: if kind == PreKeyKind::Signed {
+                    vec![0xCC; 64]
+                } else {
+                    Vec::new()
+                },
+                consumed: false,
+            })
+            .expect("put prekey");
+    }
+    assert_eq!(vault.list_unconsumed_one_time_prekeys().unwrap().len(), 2);
+
+    let first = vault.consume_one_time_prekey(1).unwrap().unwrap();
+    assert!(first.consumed);
+    assert_eq!(first.secret_bytes, vec![0xDD; 32]);
+    assert!(vault.consume_one_time_prekey(1).unwrap().is_none());
+
+    let persisted = vault.get_prekey(PreKeyKind::OneTime, 1).unwrap().unwrap();
+    assert!(persisted.consumed);
+    assert!(persisted.secret_bytes.is_empty());
+    assert_eq!(
+        vault.latest_signed_prekey().unwrap().unwrap().secret_bytes,
+        vec![0xAA; 32]
+    );
+
+    let winners = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..8)
+            .map(|_| scope.spawn(|| vault.consume_one_time_prekey(2).unwrap()))
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(winners.len(), 1);
+    assert_eq!(winners[0].secret_bytes, vec![0x77; 32]);
+}
+
+#[test]
+fn contact_safety_code_constant_time_verification() {
+    let vault = VaultDb::open_in_memory(b"contacts").expect("open");
+    let code = "12345-67890-13579-24680-11223-33445-55667-77889-99001-22334-44556-66778";
+    vault
+        .upsert_contact(&ContactRecord {
+            contact_id: "WBG0:peer_1".to_string(),
+            alias: "Peer One".to_string(),
+            descriptor_cbor: vec![0x01, 0x02],
+            safety_code: code.to_string(),
+            verified: false,
+            route_blob: vec![0x10; 16],
+            dht_record_cap_opt: None,
+            updated_at_ms: 100,
+        })
+        .expect("upsert");
+
+    assert!(
+        !vault
+            .verify_contact_safety_code("WBG0:peer_1", "00000-wrong", 200)
+            .unwrap()
+    );
+    assert!(!vault.get_contact("WBG0:peer_1").unwrap().unwrap().verified);
+
+    assert!(
+        vault
+            .verify_contact_safety_code("WBG0:peer_1", code, 300)
+            .unwrap()
+    );
+    let verified = vault.get_contact("WBG0:peer_1").unwrap().unwrap();
+    assert!(verified.verified);
+    assert_eq!(verified.updated_at_ms, 300);
+}
+
+#[test]
+fn spaces_channels_and_sender_keys_epoch_lifecycle() {
+    let vault = VaultDb::open_in_memory(b"spaces").expect("open");
+    let mut space = SpaceRecord {
+        space_id: "sp-1".to_string(),
+        name: "Ungovernable Guild".to_string(),
+        owner_id: "WBG0:alice".to_string(),
+        epoch: 0,
+        epoch_key_bytes: vec![0x41; 32],
+        dht_cap: vec![0x42; 48],
+        member_ids_json: r#"["WBG0:alice","WBG0:peer_1","WBG0:mallory"]"#.to_string(),
+        revoked_ids_json: "[]".to_string(),
+        created_at_ms: 500,
+    };
+    vault.put_space(&space).expect("put space epoch 0");
+    assert_eq!(space.member_ids().unwrap().len(), 3);
+
+    for (cid, name, kind) in [
+        ("ch-text", "general", ChannelKind::Text),
+        ("ch-media", "clips", ChannelKind::Media),
+        ("ch-voice", "lounge", ChannelKind::Voice),
+    ] {
+        vault
+            .put_channel(&ChannelRecord {
+                channel_id: cid.to_string(),
+                space_id: "sp-1".to_string(),
+                name: name.to_string(),
+                kind,
+                created_at_ms: 510,
+            })
+            .expect("put channel");
+    }
+    assert_eq!(vault.list_channels_for_space("sp-1").unwrap().len(), 3);
+
+    vault
+        .put_sender_key(&SenderKeyRecord {
+            space_id: "sp-1".to_string(),
+            channel_id: "ch-text".to_string(),
+            epoch: 0,
+            author_id: "WBG0:mallory".to_string(),
+            state_bytes: vec![0x01; 64],
+            updated_at_ms: 520,
+        })
+        .expect("sk epoch 0");
+
+    space.epoch = 1;
+    space.epoch_key_bytes = vec![0x99; 32];
+    space.member_ids_json = r#"["WBG0:alice","WBG0:peer_1"]"#.to_string();
+    space.revoked_ids_json = r#"["WBG0:mallory"]"#.to_string();
+    vault.put_space(&space).expect("put space epoch 1");
+    assert_eq!(space.revoked_ids().unwrap(), vec!["WBG0:mallory"]);
+
+    vault
+        .put_sender_key(&SenderKeyRecord {
+            space_id: "sp-1".to_string(),
+            channel_id: "ch-text".to_string(),
+            epoch: 1,
+            author_id: "WBG0:alice".to_string(),
+            state_bytes: vec![0x02; 64],
+            updated_at_ms: 600,
+        })
+        .expect("sk epoch 1");
+
+    assert_eq!(vault.prune_sender_keys_before_epoch("sp-1", 1).unwrap(), 1);
+    assert!(
+        vault
+            .get_sender_key("sp-1", "ch-text", 0, "WBG0:mallory")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        vault
+            .get_sender_key("sp-1", "ch-text", 1, "WBG0:alice")
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn honest_receipt_state_transitions_never_conflate_carrier_with_recipient() {
+    let vault = VaultDb::open_in_memory(b"honest-receipts").expect("open");
+    vault
+        .put_message(&sample_message(
+            "msg-r1",
+            MessageScopeKind::Dm,
+            "WBG0:bob",
+            "hello bob",
+        ))
+        .expect("insert msg");
+
+    assert!(!ReceiptState::QueuedLocal.is_recipient_confirmed());
+    assert!(!ReceiptState::AcceptedByCarrier.is_recipient_confirmed());
+    assert!(ReceiptState::DeliveredToRecipient.is_recipient_confirmed());
+    assert!(ReceiptState::ReadByRecipient.is_recipient_confirmed());
+
+    let after_carrier = vault.record_carrier_acceptance("msg-r1").unwrap();
+    assert_eq!(after_carrier, ReceiptState::AcceptedByCarrier);
+    assert!(!after_carrier.is_recipient_confirmed());
+
+    assert!(matches!(
+        vault
+            .record_recipient_receipt("msg-r1", ReceiptState::AcceptedByCarrier)
+            .unwrap_err(),
+        VaultError::InvalidReceiptTransition { .. }
+    ));
+
+    assert_eq!(
+        vault
+            .record_recipient_receipt("msg-r1", ReceiptState::DeliveredToRecipient)
+            .unwrap(),
+        ReceiptState::DeliveredToRecipient
+    );
+    assert_eq!(
+        vault.record_carrier_acceptance("msg-r1").unwrap(),
+        ReceiptState::DeliveredToRecipient
+    );
+    assert!(matches!(
+        vault
+            .transition_message_receipt("msg-r1", ReceiptState::AcceptedByCarrier)
+            .unwrap_err(),
+        VaultError::InvalidReceiptTransition {
+            current: ReceiptState::DeliveredToRecipient,
+            attempted: ReceiptState::AcceptedByCarrier,
+        }
+    ));
+    let mut pending_read = OutboxEntry {
+        entry_id: "ack-3:msg-r1".into(),
+        target_id: "WBG0:bob".into(),
+        packet_bytes: vec![1],
+        attempts: 0,
+        next_retry_ms: u64::MAX,
+        created_at_ms: 100,
+    };
+    assert!(vault.commit_dm_read("msg-r1", Some(&pending_read)).is_err());
+    assert!(!vault.has_outbox_entry(&pending_read.entry_id).unwrap());
+    assert_eq!(
+        vault.get_message("msg-r1").unwrap().unwrap().receipt_state,
+        ReceiptState::DeliveredToRecipient
+    );
+    pending_read.next_retry_ms = 100;
+    vault.commit_dm_read("msg-r1", Some(&pending_read)).unwrap();
+    assert_eq!(
+        vault.get_message("msg-r1").unwrap().unwrap().receipt_state,
+        ReceiptState::ReadByRecipient
+    );
+    let backed_off = vault
+        .mark_outbox_attempt(&pending_read.entry_id, 1000)
+        .unwrap()
+        .unwrap();
+    vault.commit_dm_read("msg-r1", Some(&pending_read)).unwrap();
+    assert_eq!(
+        vault.get_outbox_entry(&pending_read.entry_id).unwrap(),
+        Some(backed_off)
+    );
+}
+
+#[test]
+fn dm_attachment_search_uses_current_contacts_and_excludes_other_messages() {
+    use crate::vault::AttachmentInventoryFilter;
+
+    let dir = TempDir::new().unwrap();
+    let vault = VaultDb::open(dir.path(), b"attachment-search-fixture").unwrap();
+    populate_canary_vault(&vault);
+    let alice = "WBG0:acct_alice_self_certifying_id";
+    let bob = "WBG0:bob_id";
+    let carol = "WBG0:carol_id";
+    let mut contact = vault.get_contact(bob).unwrap().unwrap();
+    contact.contact_id = carol.to_owned();
+    vault.upsert_contact(&contact).unwrap();
+    for (id, kind, scope, sender) in [
+        ("bob-file", MessageScopeKind::Dm, bob, alice),
+        ("carol-file", MessageScopeKind::Dm, carol, carol),
+        ("space-file", MessageScopeKind::Channel, bob, alice),
+        ("other-author", MessageScopeKind::Dm, bob, carol),
+        (
+            "unknown-contact",
+            MessageScopeKind::Dm,
+            "WBG0:unknown",
+            alice,
+        ),
+        ("deleted-file", MessageScopeKind::Dm, bob, alice),
+    ] {
+        let mut message = sample_message(id, kind, scope, "fixture");
+        message.sender_id = sender.to_owned();
+        message.attachments_json =
+            r#"[{"filename":"coral-photo.png","total_bytes":10}]"#.to_owned();
+        vault.put_message(&message).unwrap();
+    }
+    vault
+        .apply_tombstone("deleted-file", alice, 1_700_000_099_000)
+        .unwrap();
+    let search = |contact_id| {
+        vault
+            .list_attachment_inventory_rows(
+                None,
+                24,
+                Some(AttachmentInventoryFilter::Dm {
+                    contact_id,
+                    account_id: alice,
+                    query: Some("PHOTO"),
+                }),
+            )
+            .unwrap()
+            .into_iter()
+            .map(|row| row.message_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(search(None), ["carol-file", "bob-file"]);
+    assert_eq!(search(Some(bob)), ["bob-file"]);
+    vault.delete_contact(carol).unwrap();
+    assert_eq!(search(None), ["bob-file"]);
+}
+
+#[test]
+fn reactions_and_tombstones_block_out_of_order_message_resurrection() {
+    let dir = TempDir::new().expect("tempdir");
+    let vault = VaultDb::open(dir.path(), b"tombstone-vault").expect("open");
+
+    vault
+        .put_message(&sample_message(
+            "msg-del-1",
+            MessageScopeKind::Channel,
+            "chan-1",
+            "SENSITIVE_BODY_TO_BE_REDACTED",
+        ))
+        .expect("insert msg-del-1");
+
+    vault
+        .set_reaction("msg-del-1", "WBG0:bob", "🔥", false)
+        .unwrap();
+    vault
+        .set_reaction("msg-del-1", "WBG0:alice", "🔥", false)
+        .unwrap();
+    vault
+        .set_reaction("msg-del-1", "WBG0:alice", "🔥", false)
+        .unwrap();
+    let counts = vault
+        .set_reaction("msg-del-1", "WBG0:carol", "🛡️", false)
+        .unwrap();
+    let fire = counts.iter().find(|r| r.emoji == "🔥").unwrap();
+    assert_eq!(fire.count, 2);
+    assert_eq!(fire.sender_ids, vec!["WBG0:alice", "WBG0:bob"]);
+
+    let after_remove = vault
+        .set_reaction("msg-del-1", "WBG0:bob", "🔥", true)
+        .unwrap();
+    assert_eq!(
+        after_remove.iter().find(|r| r.emoji == "🔥").unwrap().count,
+        1
+    );
+
+    vault
+        .apply_tombstone("msg-del-1", "WBG0:alice", 1_700_000_099_000)
+        .expect("apply tombstone");
+    let redacted = vault.get_message("msg-del-1").unwrap().unwrap();
+    assert!(redacted.deleted && redacted.body.is_empty());
+    assert_eq!(redacted.attachments_json, "[]");
+    assert!(redacted.embed_json.is_empty());
+    assert!(vault.get_reaction_counts("msg-del-1").unwrap().is_empty());
+
+    assert!(
+        !vault
+            .put_message(&sample_message(
+                "msg-del-1",
+                MessageScopeKind::Channel,
+                "chan-1",
+                "RESURRECTED_PLAINTEXT_ATTACK",
+            ))
+            .unwrap()
+    );
+    assert!(
+        vault
+            .get_message("msg-del-1")
+            .unwrap()
+            .unwrap()
+            .body
+            .is_empty()
+    );
+    assert!(matches!(
+        vault
+            .set_reaction("msg-del-1", "WBG0:bob", "👀", false)
+            .unwrap_err(),
+        VaultError::Tombstoned(_)
+    ));
+
+    // Tombstone arriving BEFORE message on out-of-order sync:
+    vault
+        .apply_tombstone("msg-pre-tombstoned", "WBG0:alice", 1_700_000_100_000)
+        .unwrap();
+    assert!(
+        !vault
+            .put_message(&sample_message(
+                "msg-pre-tombstoned",
+                MessageScopeKind::Channel,
+                "chan-1",
+                "LATE_ARRIVING_TOMBSTONED_CANARY_9999",
+            ))
+            .unwrap()
+    );
+
+    let raw_db = fs::read(dir.path().join(VAULT_DB_FILENAME)).unwrap();
+    assert!(!contains_subslice(
+        &raw_db,
+        b"LATE_ARRIVING_TOMBSTONED_CANARY_9999"
+    ));
+    assert!(!contains_subslice(&raw_db, b"RESURRECTED_PLAINTEXT_ATTACK"));
+}
+
+#[test]
+fn outbound_dm_rolls_back_before_retry_packet_can_be_stored() {
+    let dir = TempDir::new().unwrap();
+    let passphrase = b"outbound-dm-test";
+    let vault = VaultDb::open(dir.path(), passphrase).unwrap();
+    let receipt_key = [13; 32];
+    let operation = (&[15; 16], &[31; 32]);
+    let mut session = DmSessionRecord {
+        contact_id: "WBG0:peer".into(),
+        ratchet_state_bytes: vec![1],
+        updated_at_ms: 1,
+    };
+    vault.put_dm_session(&session).unwrap();
+    let previous_session = session.clone();
+    session.ratchet_state_bytes = vec![2];
+    session.updated_at_ms = 2;
+
+    let msg = sample_message(
+        "dm-1",
+        MessageScopeKind::Dm,
+        &session.contact_id,
+        "queued reply",
+    );
+    let mut outbox = OutboxEntry {
+        entry_id: "dm:dm-1".into(),
+        target_id: session.contact_id.clone(),
+        packet_bytes: vec![42],
+        attempts: 0,
+        next_retry_ms: u64::MAX,
+        created_at_ms: msg.created_at_ms,
+    };
+    assert!(
+        vault
+            .commit_outbound_dm_with_operation(
+                &session,
+                &msg,
+                &outbox,
+                &receipt_key,
+                Some(operation)
+            )
+            .is_err()
+    );
+    assert_eq!(
+        vault.get_dm_session(&session.contact_id).unwrap(),
+        Some(previous_session)
+    );
+    assert!(vault.get_message(&msg.message_id).unwrap().is_none());
+    assert!(vault.dm_receipt_key(&msg.message_id).unwrap().is_none());
+    assert!(vault.list_outbox_entries().unwrap().is_empty());
+    assert!(vault.get_dm_send_operation(operation.0).unwrap().is_none());
+
+    outbox.next_retry_ms = msg.created_at_ms;
+    vault
+        .commit_outbound_dm_with_operation(&session, &msg, &outbox, &receipt_key, Some(operation))
+        .unwrap();
+    assert_eq!(
+        vault.get_dm_session(&session.contact_id).unwrap().as_ref(),
+        Some(&session)
+    );
+    assert_eq!(
+        vault.get_message(&msg.message_id).unwrap().as_ref(),
+        Some(&msg)
+    );
+    assert_eq!(
+        vault.get_outbox_entry(&outbox.entry_id).unwrap().as_ref(),
+        Some(&outbox)
+    );
+    drop(vault);
+    let vault = VaultDb::open_existing(dir.path(), passphrase).unwrap();
+    assert_eq!(
+        vault.get_dm_send_operation(operation.0).unwrap(),
+        Some((msg.message_id.clone(), Some(operation.1.to_vec())))
+    );
+    assert_eq!(
+        vault.dm_receipt_key(&msg.message_id).unwrap().as_deref(),
+        Some(&receipt_key)
+    );
+    let state = vault
+        .commit_dm_receipt(&msg.message_id, ReceiptState::ReadByRecipient)
+        .unwrap();
+    assert_eq!(state, ReceiptState::ReadByRecipient);
+    assert!(vault.get_outbox_entry(&outbox.entry_id).unwrap().is_none());
+
+    let msg = sample_message(
+        "dm-2",
+        MessageScopeKind::Dm,
+        &session.contact_id,
+        "cancelled reply",
+    );
+    outbox.entry_id = "dm:dm-2".into();
+    vault
+        .commit_outbound_dm(&session, &msg, &outbox, &receipt_key)
+        .unwrap();
+    assert!(vault.has_outbox_entry(&outbox.entry_id).unwrap());
+    vault
+        .apply_tombstone(&msg.message_id, &msg.sender_id, msg.created_at_ms)
+        .unwrap();
+    assert!(!vault.has_outbox_entry(&outbox.entry_id).unwrap());
+    assert!(vault.get_message(&msg.message_id).unwrap().unwrap().deleted);
+}
+
+#[test]
+fn inbound_dm_does_not_consume_ratchet_if_message_storage_fails() {
+    let vault = VaultDb::open_in_memory(b"inbound-dm-test").unwrap();
+    let mut contact = ContactRecord {
+        contact_id: "WBG0:peer".into(),
+        alias: "Peer".into(),
+        descriptor_cbor: vec![1],
+        safety_code: "12345".into(),
+        verified: true,
+        route_blob: vec![1],
+        dht_record_cap_opt: None,
+        updated_at_ms: 1,
+    };
+    let mut session = DmSessionRecord {
+        contact_id: contact.contact_id.clone(),
+        ratchet_state_bytes: vec![1],
+        updated_at_ms: 1,
+    };
+    vault.commit_inbound_dm(&session, &contact, None).unwrap();
+    let previous_contact = contact.clone();
+    let previous_session = session.clone();
+    contact.route_blob = vec![2];
+    contact.updated_at_ms = 2;
+    session.ratchet_state_bytes = vec![2];
+    session.updated_at_ms = 2;
+
+    let mut msg = sample_message(
+        "dm-2",
+        MessageScopeKind::Dm,
+        &session.contact_id,
+        "incoming reply",
+    );
+    msg.sender_id = session.contact_id.clone();
+    msg.receipt_state = ReceiptState::DeliveredToRecipient;
+    let timestamp = msg.created_at_ms;
+    let receipt_key = [31; 32];
+    msg.created_at_ms = u64::MAX;
+    assert!(
+        vault
+            .commit_inbound_dm(&session, &contact, Some((&msg, Some(&receipt_key))))
+            .is_err()
+    );
+    assert_eq!(
+        vault.get_contact(&contact.contact_id).unwrap(),
+        Some(previous_contact)
+    );
+    assert_eq!(
+        vault.get_dm_session(&session.contact_id).unwrap(),
+        Some(previous_session)
+    );
+    assert!(vault.get_message(&msg.message_id).unwrap().is_none());
+    assert!(vault.dm_receipt_key(&msg.message_id).unwrap().is_none());
+
+    msg.created_at_ms = timestamp;
+    vault
+        .commit_inbound_dm(&session, &contact, Some((&msg, Some(&receipt_key))))
+        .unwrap();
+    assert_eq!(
+        vault.get_contact(&contact.contact_id).unwrap().as_ref(),
+        Some(&contact)
+    );
+    assert_eq!(
+        vault.get_dm_session(&session.contact_id).unwrap().as_ref(),
+        Some(&session)
+    );
+    assert_eq!(vault.get_message(&msg.message_id).unwrap(), Some(msg));
+}
+
+#[test]
+fn outbox_journal_retry_backoff_and_ack_lifecycle() {
+    let vault = VaultDb::open_in_memory(b"outbox-test").expect("open");
+    vault
+        .enqueue_outbox(&OutboxEntry {
+            entry_id: "e-due".to_string(),
+            target_id: "WBG0:bob".to_string(),
+            packet_bytes: vec![0xAA; 1024],
+            attempts: 0,
+            next_retry_ms: 1_000,
+            created_at_ms: 900,
+        })
+        .unwrap();
+    vault
+        .enqueue_outbox(&OutboxEntry {
+            entry_id: "e-future".to_string(),
+            target_id: "WBG0:carol".to_string(),
+            packet_bytes: vec![0xBB; 1024],
+            attempts: 0,
+            next_retry_ms: 5_000,
+            created_at_ms: 950,
+        })
+        .unwrap();
+
+    let due_at_1500 = vault.due_outbox_entries(1_500).unwrap();
+    assert_eq!(due_at_1500.len(), 1);
+    assert_eq!(due_at_1500[0].entry_id, "e-due");
+
+    let bumped = vault.mark_outbox_attempt("e-due", 6_000).unwrap().unwrap();
+    assert_eq!(bumped.attempts, 1);
+    assert_eq!(bumped.next_retry_ms, 6_000);
+
+    let due_at_5000 = vault.due_outbox_entries(5_000).unwrap();
+    assert_eq!(due_at_5000.len(), 1);
+    assert_eq!(due_at_5000[0].entry_id, "e-future");
+
+    assert!(vault.ack_outbox_entry("e-due").unwrap());
+    assert!(!vault.ack_outbox_entry("e-due").unwrap());
+    assert!(vault.get_outbox_entry("e-due").unwrap().is_none());
+    assert_eq!(vault.list_outbox_entries().unwrap().len(), 1);
+}
+
+#[test]
+fn dht_records_cache_survives_restart_and_enforces_monotonic_seq() {
+    let dir = TempDir::new().expect("tempdir");
+    let rec_hex = "ab".repeat(32);
+    let owner_pk = [0x42u8; 32];
+    let schema_cbor = vec![0xa1, 0x66, b's', b'i', b'n', b'g', b'l', b'e', 0x04];
+
+    {
+        let vault = VaultDb::open(dir.path(), b"dht-cache-pass").expect("open");
+        assert!(matches!(
+            vault.put_dht_subkey(&rec_hex, 0, 1, &[0x01]).unwrap_err(),
+            VaultError::NotFound(_)
+        ));
+
+        vault
+            .put_dht_record(&rec_hex, &owner_pk, &schema_cbor)
+            .unwrap();
+        vault
+            .put_dht_record(&rec_hex, &owner_pk, &schema_cbor)
+            .unwrap();
+        assert!(matches!(
+            vault
+                .put_dht_record(&rec_hex, &[0x99u8; 32], &schema_cbor)
+                .unwrap_err(),
+            VaultError::DhtRecordConflict(_)
+        ));
+
+        vault
+            .put_dht_subkey(&rec_hex, 0, 5, b"signed-subkey-seq-5")
+            .unwrap();
+        assert!(matches!(
+            vault
+                .put_dht_subkey(&rec_hex, 0, 5, b"replay-seq-5")
+                .unwrap_err(),
+            VaultError::StaleDhtSubkey {
+                existing_seq: 5,
+                attempted_seq: 5
+            }
+        ));
+        assert!(matches!(
+            vault
+                .put_dht_subkey(&rec_hex, 0, 4, b"rollback-seq-4")
+                .unwrap_err(),
+            VaultError::StaleDhtSubkey {
+                existing_seq: 5,
+                attempted_seq: 4
+            }
+        ));
+        vault
+            .put_dht_subkey(&rec_hex, 0, 6, b"signed-subkey-seq-6")
+            .unwrap();
+    }
+
+    let reopened = VaultDb::open_existing(dir.path(), b"dht-cache-pass").unwrap();
+    assert_eq!(
+        reopened.get_dht_record(&rec_hex).unwrap().unwrap().owner_pk,
+        owner_pk
+    );
+    let sub = reopened.get_dht_subkey(&rec_hex, 0).unwrap().unwrap();
+    assert_eq!(sub.seq, 6);
+    assert_eq!(sub.signed_subkey_cbor, b"signed-subkey-seq-6");
+}
+
+#[test]
+fn reclaiming_attachments_preserves_other_blobs_and_current_drafts() {
+    let dir = TempDir::new().unwrap();
+    let active = [2; 16];
+    let old = [1; 16];
+    let cid = |data: &[u8]| *blake3::hash(data).as_bytes();
+    let store = BlockStore::open_default(dir.path()).unwrap();
+    for (payload, session) in [
+        (b"active".as_slice(), Some(&active)),
+        (b"abandoned".as_slice(), Some(&old)),
+        (b"referenced".as_slice(), None),
+        (b"history".as_slice(), None),
+    ] {
+        store
+            .put_attachment_blob(&cid(payload), &[payload], session)
+            .unwrap();
+    }
+    store.put_chunk(&cid(b"abandoned"), 1, b"damaged").unwrap();
+    store
+        .put_verified_blob(&cid(b"history"), &[b"history"])
+        .unwrap();
+    store
+        .put_verified_blob(&cid(b"legacy"), &[b"legacy"])
+        .unwrap();
+    store
+        .put_attachment_blob(&cid(b"legacy"), &[b"legacy"], None)
+        .unwrap();
+    store.put_opaque_replica(&[42; 32], &[b"relay"]).unwrap();
+    let timed_relay = cid(b"timed relay");
+    store
+        .put_opaque_replica_with_deadline(&timed_relay, &[b"timed relay"], Some(500))
+        .unwrap();
+    let unknown = [43; 32];
+    store.put_chunk(&unknown, 0, b"unknown block").unwrap();
+    assert!(
+        store
+            .local_attachment_copy(&timed_relay, 11)
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        store.delete_attachment_copy(&timed_relay),
+        Err(VaultError::ChunkConflict)
+    ));
+    assert!(store.local_attachment_copy(&unknown, 13).unwrap().is_none());
+    assert!(matches!(
+        store.delete_attachment_copy(&unknown),
+        Err(VaultError::BlobCidMismatch)
+    ));
+    let before = store.used_bytes().unwrap();
+    drop(store);
+
+    let store = BlockStore::open_default(dir.path()).unwrap();
+    let live = [cid(b"referenced")].into_iter().collect();
+    let copy = store
+        .local_attachment_copy(&cid(b"abandoned"), 9)
+        .unwrap()
+        .unwrap();
+    assert!(copy.damaged);
+    assert_eq!(copy.stored_bytes, 16);
+    let expected = [(cid(b"abandoned"), copy.stored_bytes)];
+    let removed = store
+        .reclaim_attachment_batch(&live, &active, 128, |batch| {
+            assert_eq!(batch, expected);
+            true
+        })
+        .unwrap();
+    assert_eq!(removed, expected);
+    assert_eq!(store.used_bytes().unwrap(), before - copy.stored_bytes);
+    assert!(store.get_chunk(&[42; 32], 0).unwrap().is_some());
+    assert_eq!(
+        store
+            .opaque_replica_chunk(&timed_relay, 0)
+            .unwrap()
+            .unwrap()
+            .1,
+        Some(500)
+    );
+}
+
+#[test]
+fn offline_attachment_repair_checks_digest_and_growth_before_replacing_blocks() {
+    let chunks = [b"first".as_slice(), b"second".as_slice()];
+    let damaged = b"xxxxx";
+    let cid = *blake3::hash(b"firstsecond").as_bytes();
+    let store = BlockStore::open_in_memory(11, 64).unwrap();
+    store.put_chunk(&cid, 0, damaged).unwrap();
+    store.put_chunk(&cid, 1, chunks[1]).unwrap();
+    assert!(matches!(
+        store.save_offline_attachment(&cid, &[damaged.as_slice(), chunks[1]]),
+        Err(VaultError::BlobCidMismatch)
+    ));
+    assert_eq!(
+        store.get_chunk(&cid, 0).unwrap().as_deref(),
+        Some(damaged.as_slice())
+    );
+    store.save_offline_attachment(&cid, &chunks).unwrap();
+    assert_eq!(store.used_bytes().unwrap(), 11);
+    assert_eq!(
+        store.get_chunk(&cid, 0).unwrap().as_deref(),
+        Some(chunks[0])
+    );
+    assert_eq!(
+        store.get_chunk(&cid, 1).unwrap().as_deref(),
+        Some(chunks[1])
+    );
+
+    let full = BlockStore::open_in_memory(10, 64).unwrap();
+    full.put_chunk(&cid, 0, damaged).unwrap();
+    full.put_chunk(&[5; 32], 0, b"other").unwrap();
+    assert!(matches!(
+        full.save_offline_attachment(&cid, &chunks),
+        Err(VaultError::QuotaExceeded)
+    ));
+    assert_eq!(full.used_bytes().unwrap(), 10);
+    assert_eq!(
+        full.get_chunk(&cid, 0).unwrap().as_deref(),
+        Some(damaged.as_slice())
+    );
+    assert!(full.get_chunk(&cid, 1).unwrap().is_none());
+}
+
+#[test]
+fn offline_attachment_reservation_covers_growth_and_preserves_quota_after_changes() {
+    let chunks = [b"first".as_slice(), b"second".as_slice()];
+    let cid = *blake3::hash(b"firstsecond").as_bytes();
+    let store = BlockStore::open_in_memory(11, 64).unwrap();
+    store.put_chunk(&cid, 0, b"xxxxx").unwrap();
+
+    let held = store.reserve_offline_attachment(cid, 11).unwrap();
+    assert_eq!(store.usage_with_reservations().unwrap(), (5, 6));
+    assert!(matches!(
+        store.put_chunk(&[1; 32], 0, b"x"),
+        Err(VaultError::QuotaExceeded)
+    ));
+    // If the old bytes are removed during a fetch, another write can use
+    // those bytes. The save must respect the current net growth at commit.
+    store.delete_blob(&cid).unwrap();
+    store.put_chunk(&[1; 32], 0, b"other").unwrap();
+    assert!(matches!(
+        store.save_reserved_offline_attachment(&chunks, held),
+        Err(VaultError::QuotaExceeded)
+    ));
+    assert_eq!(store.usage_with_reservations().unwrap(), (5, 0));
+    assert!(store.get_chunk(&cid, 0).unwrap().is_none());
+    assert_eq!(store.get_chunk(&[1; 32], 0).unwrap().unwrap(), b"other");
+
+    store.delete_blob(&[1; 32]).unwrap();
+    let held = store.reserve_offline_attachment(cid, 11).unwrap();
+    store
+        .save_reserved_offline_attachment(&chunks, held)
+        .unwrap();
+    assert_eq!(store.usage_with_reservations().unwrap(), (11, 0));
+    let already_present = store.reserve_offline_attachment(cid, 11).unwrap();
+    assert_eq!(store.usage_with_reservations().unwrap(), (11, 0));
+    store
+        .save_reserved_offline_attachment(&chunks, already_present)
+        .unwrap();
+}
+
+#[test]
+fn live_block_quota_preserves_stored_bytes_and_transfer_reservations() {
+    let store = BlockStore::open_in_memory(12, 64).unwrap();
+    let saved = [1; 32];
+    store.put_chunk(&saved, 0, b"first").unwrap();
+    let pending = *blake3::hash(b"second").as_bytes();
+    let held = store.reserve_offline_attachment(pending, 6).unwrap();
+
+    assert!(matches!(
+        store.set_max_total_bytes(10),
+        Err(VaultError::QuotaInUse)
+    ));
+    assert_eq!(store.quota_usage().unwrap(), (12, 5, 6));
+    store.set_max_total_bytes(11).unwrap();
+    assert_eq!(store.quota_usage().unwrap(), (11, 5, 6));
+    assert!(matches!(
+        store.put_chunk(&[2; 32], 0, b"x"),
+        Err(VaultError::QuotaExceeded)
+    ));
+    store
+        .save_reserved_offline_attachment(&[b"second"], held)
+        .unwrap();
+
+    store.set_max_total_bytes(5).unwrap();
+    assert_eq!(store.quota_usage().unwrap(), (5, 11, 0));
+    assert_eq!(store.get_chunk(&saved, 0).unwrap().unwrap(), b"first");
+    assert_eq!(store.get_chunk(&pending, 0).unwrap().unwrap(), b"second");
+    assert!(matches!(
+        store.reserve_attachment_bytes(1),
+        Err(VaultError::QuotaExceeded)
+    ));
+    store.set_max_total_bytes(12).unwrap();
+    assert_eq!(store.quota_usage().unwrap(), (12, 11, 0));
+    store.put_chunk(&[2; 32], 0, b"x").unwrap();
+}
+
+#[test]
+fn reserved_attachment_requires_matching_store_and_size() {
+    let bytes = b"test ciphertext";
+    let size = bytes.len() as u64;
+    let cid = blake3::hash(bytes);
+    let store = BlockStore::open_in_memory(size, 64).unwrap();
+    let other = BlockStore::open_in_memory(size, 64).unwrap();
+    let mismatch = store.reserve_attachment_bytes(size - 1).unwrap();
+    assert!(matches!(
+        store.put_reserved_attachment_blob(cid.as_bytes(), &[bytes], None, mismatch),
+        Err(VaultError::InvalidInput(_))
+    ));
+    assert_eq!(store.usage_with_reservations().unwrap(), (0, 0));
+    let borrowed = other.reserve_attachment_bytes(size).unwrap();
+    assert!(matches!(
+        store.put_reserved_attachment_blob(cid.as_bytes(), &[bytes], None, borrowed),
+        Err(VaultError::InvalidInput(_))
+    ));
+    assert_eq!(other.usage_with_reservations().unwrap(), (0, 0));
+
+    let reserved = store.reserve_attachment_bytes(size).unwrap();
+    assert!(matches!(
+        store.reserve_replica_bytes(1, 0),
+        Err(VaultError::QuotaExceeded)
+    ));
+    store
+        .put_reserved_attachment_blob(cid.as_bytes(), &[bytes], None, reserved)
+        .unwrap();
+    assert_eq!(store.usage_with_reservations().unwrap(), (size, 0));
+    assert!(
+        store
+            .local_attachment_copy(cid.as_bytes(), size)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn isolated_blockstore_enforces_chunk_size_total_quota_and_cid_integrity() {
+    let dir = TempDir::new().expect("blockstore tempdir");
+    let default_store = BlockStore::open_default(dir.path().join("default").as_path()).unwrap();
+    assert_eq!(
+        default_store.max_total_bytes(),
+        DEFAULT_BLOCKSTORE_QUOTA_BYTES
+    );
+    assert_eq!(default_store.max_chunk_bytes(), DEFAULT_MAX_CHUNK_BYTES);
+    assert!(matches!(
+        default_store
+            .put_chunk(&[0xAAu8; 32], 0, &vec![0x55u8; DEFAULT_MAX_CHUNK_BYTES + 1])
+            .unwrap_err(),
+        VaultError::ChunkTooLarge
+    ));
+
+    let bounded_dir = dir.path().join("bounded");
+    let store = BlockStore::open(&bounded_dir, 1_000, 600).unwrap();
+    let cid_a = [0x01u8; 32];
+    let cid_b = [0x02u8; 32];
+
+    assert!(matches!(
+        store.put_chunk(&cid_a, 0, &[0u8; 601]).unwrap_err(),
+        VaultError::ChunkTooLarge
+    ));
+    assert!(matches!(
+        store.put_chunk(&cid_a, 0, &[]).unwrap_err(),
+        VaultError::InvalidInput(_)
+    ));
+
+    store.put_chunk(&cid_a, 0, &[0x11u8; 600]).unwrap();
+    store.put_chunk(&cid_a, 1, &[0x22u8; 400]).unwrap();
+    assert_eq!(store.used_bytes().unwrap(), 1_000);
+    assert_eq!(store.chunk_count().unwrap(), 2);
+
+    assert!(matches!(
+        store.put_chunk(&cid_b, 0, &[0x33u8; 1]).unwrap_err(),
+        VaultError::QuotaExceeded
+    ));
+    store.put_chunk(&cid_a, 0, &[0x11u8; 600]).unwrap();
+    assert_eq!(store.used_bytes().unwrap(), 1_000);
+    assert!(matches!(
+        store.put_chunk(&cid_a, 0, &[0x99u8; 600]).unwrap_err(),
+        VaultError::ChunkConflict
+    ));
+
+    assert!(matches!(
+        store.delete_verified_blob(&cid_a),
+        Err(VaultError::BlobCidMismatch)
+    ));
+    assert_eq!(store.used_bytes().unwrap(), 1_000);
+    assert_eq!(store.delete_blob(&cid_a).unwrap(), 2);
+    assert_eq!(store.used_bytes().unwrap(), 0);
+
+    let chunk0 = vec![0xABu8; 500];
+    let chunk1 = vec![0xCDu8; 450];
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&chunk0);
+    hasher.update(&chunk1);
+    let real_cid: [u8; 32] = *hasher.finalize().as_bytes();
+
+    assert!(matches!(
+        store
+            .put_verified_blob(&[0xFFu8; 32], &[&chunk0, &chunk1])
+            .unwrap_err(),
+        VaultError::BlobCidMismatch
+    ));
+    let chunk2_over = vec![0xEFu8; 100];
+    let mut over_hasher = blake3::Hasher::new();
+    over_hasher.update(&chunk0);
+    over_hasher.update(&chunk1);
+    over_hasher.update(&chunk2_over);
+    let over_cid: [u8; 32] = *over_hasher.finalize().as_bytes();
+    assert!(matches!(
+        store
+            .put_verified_blob(&over_cid, &[&chunk0, &chunk1, &chunk2_over])
+            .unwrap_err(),
+        VaultError::QuotaExceeded
+    ));
+    assert_eq!(store.used_bytes().unwrap(), 0);
+
+    store
+        .put_verified_blob(&real_cid, &[&chunk0, &chunk1])
+        .unwrap();
+    assert_eq!(store.used_bytes().unwrap(), 950);
+    drop(store);
+
+    let reopened = BlockStore::open(&bounded_dir, 1_000, 600).unwrap();
+    assert!(reopened.has_chunk(&real_cid, 0).unwrap());
+    assert_eq!(reopened.get_chunk(&real_cid, 1).unwrap().unwrap(), chunk1);
+    assert_eq!(reopened.get_blob_chunks(&real_cid).unwrap().len(), 2);
+}
+
+#[test]
+fn message_edit_checks_author_and_refuses_tombstoned_messages() {
+    let src_dir = TempDir::new().unwrap();
+    let vault = VaultDb::create_new(src_dir.path(), b"edit-vault-pass").unwrap();
+    vault
+        .put_local_account(&sample_account("alice", 10))
+        .unwrap();
+
+    let msg = sample_message(
+        "msg-edit-1",
+        MessageScopeKind::Dm,
+        "WBG0:bob",
+        "original body",
+    );
+    vault.put_message(&msg).unwrap();
+
+    // Missing message returns Ok(false)
+    assert!(
+        !vault
+            .edit_message(
+                "msg-unknown",
+                "WBG0:acct_alice_self_certifying_id",
+                "x",
+                1_700_000_020_000
+            )
+            .unwrap()
+    );
+
+    // Non-author edit is refused
+    assert!(matches!(
+        vault
+            .edit_message("msg-edit-1", "WBG0:mallory", "spoofed", 1_700_000_020_000)
+            .unwrap_err(),
+        VaultError::InvalidInput(_)
+    ));
+
+    // Author edit succeeds
+    assert!(
+        vault
+            .edit_message(
+                "msg-edit-1",
+                "WBG0:acct_alice_self_certifying_id",
+                "edited body v1",
+                1_700_000_020_000,
+            )
+            .unwrap()
+    );
+    let updated = vault.get_message("msg-edit-1").unwrap().unwrap();
+    assert_eq!(updated.body, "edited body v1");
+    assert_eq!(updated.edited_at_ms, Some(1_700_000_020_000));
+
+    // Stale/equal edit timestamp is ignored cleanly
+    assert!(
+        !vault
+            .edit_message(
+                "msg-edit-1",
+                "WBG0:acct_alice_self_certifying_id",
+                "stale edit",
+                1_700_000_019_000,
+            )
+            .unwrap()
+    );
+    // Out-of-order replay of original unedited message does not clobber newer edit
+    vault.put_message(&msg).unwrap();
+    assert_eq!(
+        vault.get_message("msg-edit-1").unwrap().unwrap().body,
+        "edited body v1"
+    );
+
+    // Tombstone clears body & edited_at_ms and blocks further edits
+    vault
+        .apply_tombstone(
+            "msg-edit-1",
+            "WBG0:acct_alice_self_certifying_id",
+            1_700_000_030_000,
+        )
+        .unwrap();
+    let redacted = vault.get_message("msg-edit-1").unwrap().unwrap();
+    assert!(redacted.deleted);
+    assert!(redacted.body.is_empty());
+    assert_eq!(redacted.edited_at_ms, None);
+    assert!(matches!(
+        vault
+            .edit_message(
+                "msg-edit-1",
+                "WBG0:acct_alice_self_certifying_id",
+                "post-delete edit",
+                1_700_000_040_000,
+            )
+            .unwrap_err(),
+        VaultError::Tombstoned(_)
+    ));
+}
+
+#[test]
+fn relay_dht_store_persists_ciphertexts_without_plaintext_canaries() {
+    use ed25519_dalek::SigningKey;
+    use wbg_dht::{DhtEngine, HANDLE_DIRECTORY_SUBKEY, derive_handle_lookup_capability};
+
+    let dir = TempDir::new().unwrap();
+    let relay_dht_dir = dir.path().join("relay-dht");
+    let alice_sk = SigningKey::from_bytes(&[0x5Au8; 32]);
+    let mallory_sk = SigningKey::from_bytes(&[0x6Bu8; 32]);
+    let canary_handle = "alice@thedead.dog";
+    let canary_card = b"CANARY_SECRET_HANDLE_DIRECTORY_CARD_PAYLOAD_9876";
+
+    let cap = derive_handle_lookup_capability(canary_handle).unwrap();
+    let schema_cbor = cap.schema.to_canonical_cbor().unwrap();
+    let entry = cap
+        .seal_subkey(HANDLE_DIRECTORY_SUBKEY, 1, &alice_sk, canary_card)
+        .unwrap();
+    let entry_cbor = entry.to_cbor_bytes().unwrap();
+
+    {
+        let store = RelayDhtStore::open(&relay_dht_dir).unwrap();
+        store
+            .put_record(cap.record_id.as_bytes(), &cap.owner_pk, &schema_cbor)
+            .unwrap();
+        store
+            .put_subkey(
+                cap.record_id.as_bytes(),
+                entry.subkey,
+                entry.seq,
+                &entry_cbor,
+            )
+            .unwrap();
+        assert_eq!(store.record_count().unwrap(), 1);
+        assert_eq!(store.subkey_count().unwrap(), 1);
+    }
+
+    let db_bytes = fs::read(relay_dht_dir.join(RELAY_DHT_DB_FILENAME)).unwrap();
+    assert!(!contains_subslice(&db_bytes, canary_card));
+    assert!(!contains_subslice(&db_bytes, canary_handle.as_bytes()));
+
+    let restarted_engine = DhtEngine::new();
+    let reopened = RelayDhtStore::open(&relay_dht_dir).unwrap();
+    assert_eq!(reopened.load_into_engine(&restarted_engine).unwrap(), 1);
+
+    let fetched = restarted_engine
+        .get_subkey(cap.record_id, HANDLE_DIRECTORY_SUBKEY)
+        .unwrap();
+    assert_eq!(cap.open_subkey(&fetched).unwrap(), canary_card);
+
+    // FirstClaimant pinning survives relay restart!
+    let hijack = cap
+        .seal_subkey(HANDLE_DIRECTORY_SUBKEY, 99, &mallory_sk, b"hijack")
+        .unwrap();
+    assert!(matches!(
+        restarted_engine.put_subkey(hijack),
+        Err(wbg_dht::DhtError::UnauthorizedWriter { subkey: 0 })
+    ));
+}

@@ -1,0 +1,93 @@
+[package]
+name = "wobbegong-secure-client-session"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Nondefault owned Linux encrypted client protocol composition"
+readme = "README.md"
+
+[features]
+default = []
+linux-display-transcript-v2-evidence = ["dep:contract", "contract/display-bootstrap-v2-evidence", "dep:sha2"]
+linux-display-exchange-v2-evidence = ["linux-display-transcript-v2-evidence", "linux-protocol-owner-evidence", "channel/linux-display-pipe-owner-v2-evidence", "channel/tls-material-issuer-evidence"]
+linux-protocol-owner-evidence = ["dep:channel", "dep:contract", "dep:rustix", "dep:zeroize"]
+linux-renderer-startup-evidence = ["linux-protocol-owner-evidence", "contract/renderer-startup-evidence"]
+linux-retained-storage-evidence = ["linux-protocol-owner-evidence"]
+linux-request-client-evidence = ["linux-retained-storage-evidence"]
+linux-client-view-evidence = ["linux-request-client-evidence", "dep:age"]
+linux-core-session-evidence = ["linux-client-view-evidence", "dep:getrandom"]
+linux-core-profile-evidence = ["linux-core-session-evidence", "dep:profiles"]
+linux-core-unlock-intent-evidence = ["linux-core-profile-evidence"]
+linux-client-artifact-evidence = ["dep:rustix", "dep:sha2"]
+linux-child-owner-evidence = ["linux-client-artifact-evidence", "rustix/net", "rustix/process"]
+linux-client-exec-evidence = ["linux-child-owner-evidence", "dep:nix"]
+linux-client-attachment-evidence = ["linux-core-session-evidence", "linux-child-owner-evidence", "channel/tls-material-issuer-evidence", "rustix/pipe"]
+linux-process-tests = ["linux-client-attachment-evidence", "linux-client-exec-evidence"]
+linux-gui-peer-evidence = ["linux-client-view-evidence", "linux-child-owner-evidence", "channel/tls-material-issuer-evidence", "rustix/stdio"]
+linux-gui-peer-tests = ["linux-gui-peer-evidence", "linux-process-tests"]
+
+[[bin]]
+name = "wobbegong-client-launcher-peer-fixture"
+path = "tests/support/launcher-peer.rs"
+required-features = ["linux-process-tests"]
+test = false
+bench = false
+
+[[bin]]
+name = "wobbegong-closure-notice-peer-fixture"
+path = "tests/support/closure-notice-peer.rs"
+required-features = ["linux-process-tests"]
+test = false
+bench = false
+
+[[bin]]
+name = "wobbegong-closure-notice-desktop-peer-fixture"
+path = "tests/support/closure-notice-desktop-peer.rs"
+required-features = ["linux-process-tests"]
+test = false
+bench = false
+
+[[bin]]
+name = "wobbegong-client-exec-evidence"
+path = "src/bin/client-exec-evidence.rs"
+required-features = ["linux-client-exec-evidence"]
+test = false
+bench = false
+
+[[bin]]
+name = "wobbegong-gui-peer-fixture"
+path = "tests/support/gui-peer.rs"
+required-features = ["linux-gui-peer-tests"]
+test = false
+bench = false
+
+[[bin]]
+name = "wobbegong-renderer-peer-fixture"
+path = "tests/support/renderer-peer.rs"
+required-features = ["linux-gui-peer-tests", "linux-renderer-startup-evidence"]
+test = false
+bench = false
+
+[target.'cfg(target_os = "linux")'.dependencies]
+profiles = { package = "wobbegong-secure-repository-linux", path = "../secure-repository-linux", default-features = false, features = ["profile-registry-evidence"], optional = true }
+nix = { version = "=0.29.0", default-features = false, features = ["fs", "process"], optional = true }
+getrandom = { version = "=0.4.3", default-features = false, features = [], optional = true }
+age = { package = "wobbegong-secure-client-age", path = "../secure-client-age", default-features = false, features = ["linux-view-age-evidence"], optional = true }
+channel = { package = "wobbegong-secure-client-channel", path = "../secure-client-channel", default-features = false, features = ["linux-pipe-owner-evidence"], optional = true }
+contract = { package = "wobbegong-secure-client-contract", path = "../secure-client-contract", default-features = false, features = ["response-contract-evidence"], optional = true }
+rustix = { version = "=1.1.6", default-features = false, features = ["std", "fs", "time", "event"], optional = true }
+sha2 = { version = "=0.10.9", default-features = false, features = [], optional = true }
+zeroize = { version = "=1.9.0", default-features = false, features = ["alloc"], optional = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+repository = { package = "wobbegong-secure-repository", path = "../secure-repository", default-features = false }
+rustix = { version = "=1.1.6", default-features = false, features = ["std", "fs", "pipe", "net", "process", "thread"] }
+
+[[example]]
+name = "namespace-clock-probe"
+path = "tests/support/namespace-clock-probe.rs"
+required-features = ["linux-client-view-evidence"]
+
+[lints]
+workspace = true

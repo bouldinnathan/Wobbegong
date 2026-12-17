@@ -1,0 +1,644 @@
+//! Bounded relay staging. Only complete opaque replicas are committed to disk.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use wbg_crypto::MEDIA_CHUNK_BYTES;
+use wbg_overlay::ReplicaAvailability;
+use wbg_vault::blockstore::BlockReservation;
+use wbg_vault::{BlockStore, VaultError};
+
+pub(crate) const TAG_BYTES: usize = 16;
+const FULL_CHUNK_BYTES: usize = MEDIA_CHUNK_BYTES + TAG_BYTES;
+pub(crate) const MAX_STAGED_BYTES: usize = 64 * 1024 * 1024;
+const MAX_STAGED_REPLICAS: usize = 32;
+const STAGE_IDLE: Duration = Duration::from_secs(30);
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum StageRefusal {
+    Rejected,
+    StorageQuota,
+    UploadsPaused,
+}
+
+struct PendingReplica {
+    last_progress: Instant,
+    ciphertext_bytes: usize,
+    chunks: Vec<Vec<u8>>,
+    reservation: BlockReservation,
+}
+
+pub(crate) struct ReplicaChunk {
+    pub(crate) handle: [u8; 32],
+    pub(crate) chunk_index: u32,
+    pub(crate) ciphertext_bytes: u64,
+    pub(crate) data: Vec<u8>,
+    pub(crate) accept_expiring: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct ReplicaStaging {
+    pending: HashMap<[u8; 32], PendingReplica>,
+    retention_ms: Option<u64>,
+    local_reserve_bytes: u64,
+    uploads_paused: bool,
+}
+
+impl ReplicaStaging {
+    pub(crate) fn new(retention_ms: Option<u64>, local_reserve_bytes: u64) -> Self {
+        Self {
+            pending: HashMap::new(),
+            retention_ms,
+            local_reserve_bytes,
+            uploads_paused: false,
+        }
+    }
+
+    pub(crate) fn uploads_paused(&self) -> bool {
+        self.uploads_paused
+    }
+
+    pub(crate) fn set_uploads_paused(&mut self, paused: bool) {
+        self.uploads_paused = paused;
+    }
+
+    pub(crate) fn expire(&mut self, now: Instant) {
+        self.pending
+            .retain(|_, replica| now.duration_since(replica.last_progress) < STAGE_IDLE);
+    }
+
+    pub(crate) fn reserved_bytes(&self) -> usize {
+        self.pending
+            .values()
+            .map(|replica| replica.ciphertext_bytes)
+            .sum()
+    }
+
+    pub(crate) fn free_upload_slots(&self) -> usize {
+        MAX_STAGED_REPLICAS.saturating_sub(self.pending.len())
+    }
+
+    pub(crate) fn new_copy_limit_bytes(&self, reserved_bytes: usize) -> usize {
+        if self.uploads_paused || self.free_upload_slots() == 0 {
+            return 0;
+        }
+        MAX_STAGED_BYTES.saturating_sub(reserved_bytes)
+    }
+
+    pub(crate) fn stage(
+        &mut self,
+        store: &BlockStore,
+        chunk: ReplicaChunk,
+        now: Instant,
+        now_ms: u64,
+    ) -> Result<Option<u64>, StageRefusal> {
+        use StageRefusal::{Rejected, StorageQuota, UploadsPaused};
+
+        self.expire(now);
+        let ReplicaChunk {
+            handle,
+            chunk_index,
+            ciphertext_bytes,
+            data,
+            accept_expiring,
+        } = chunk;
+        let total = usize::try_from(ciphertext_bytes).map_err(|_| Rejected)?;
+        let index = chunk_index as usize;
+        if !(TAG_BYTES..=MAX_STAGED_BYTES).contains(&total)
+            || index >= total.div_ceil(FULL_CHUNK_BYTES)
+        {
+            return Err(Rejected);
+        }
+        let remaining = total - index * FULL_CHUNK_BYTES;
+        let expected = remaining.min(FULL_CHUNK_BYTES);
+        if data.len() != expected || expected < TAG_BYTES || (index > 0 && expected == TAG_BYTES) {
+            return Err(Rejected);
+        }
+
+        let undated_key = replica_storage_key(&handle);
+        if let Some(existing) = store
+            .get_chunk(&undated_key, chunk_index)
+            .map_err(|_| Rejected)?
+        {
+            return (existing == data).then_some(None).ok_or(Rejected);
+        }
+
+        let expiring_key = expiring_replica_storage_key(&handle);
+        if let Some((existing, expiry)) = store
+            .opaque_replica_chunk(&expiring_key, chunk_index)
+            .map_err(|_| Rejected)?
+        {
+            let deadline = expiry.ok_or(Rejected)?;
+            if deadline <= now_ms {
+                store
+                    .prune_expired_opaque_replica(&expiring_key, now_ms)
+                    .map_err(|_| Rejected)?;
+            } else {
+                return (existing == data && accept_expiring)
+                    .then_some(Some(deadline))
+                    .ok_or(Rejected);
+            }
+        }
+
+        if self.retention_ms.is_some() && !accept_expiring {
+            return Err(Rejected);
+        }
+        if !self.pending.contains_key(&handle) {
+            if index != 0 {
+                return Err(Rejected);
+            }
+            if self.uploads_paused {
+                return Err(UploadsPaused);
+            }
+            let reserved = self.reserved_bytes();
+            if total > self.new_copy_limit_bytes(reserved) {
+                return Err(Rejected);
+            }
+            if (total + reserved) as u64
+                > store
+                    .max_total_bytes()
+                    .saturating_sub(self.local_reserve_bytes)
+            {
+                return Err(StorageQuota);
+            }
+            let reserve =
+                || store.reserve_replica_bytes(ciphertext_bytes, self.local_reserve_bytes);
+            let reservation = match reserve() {
+                Err(VaultError::QuotaExceeded) => {
+                    store
+                        .prune_expired_opaque_replicas(now_ms)
+                        .map_err(|_| Rejected)?;
+                    reserve()
+                }
+                result => result,
+            }
+            .map_err(replica_storage_refusal)?;
+            self.pending.insert(
+                handle,
+                PendingReplica {
+                    last_progress: now,
+                    ciphertext_bytes: total,
+                    chunks: Vec::with_capacity(total.div_ceil(FULL_CHUNK_BYTES)),
+                    reservation,
+                },
+            );
+        }
+        let replica = self.pending.get_mut(&handle).ok_or(Rejected)?;
+        if replica.ciphertext_bytes != total || index > replica.chunks.len() {
+            return Err(Rejected);
+        }
+        if let Some(existing) = replica.chunks.get(index) {
+            return (*existing == data).then_some(None).ok_or(Rejected);
+        }
+        replica.chunks.push(data);
+        replica.last_progress = now;
+        if remaining > FULL_CHUNK_BYTES {
+            return Ok(None);
+        }
+        let replica = self.pending.remove(&handle).ok_or(Rejected)?;
+        let deadline = self
+            .retention_ms
+            .map(|duration| now_ms.saturating_add(duration));
+        store
+            .put_reserved_opaque_replica(
+                if deadline.is_some() {
+                    &expiring_key
+                } else {
+                    &undated_key
+                },
+                &replica.chunks,
+                deadline,
+                replica.reservation,
+            )
+            .map_err(replica_storage_refusal)
+    }
+}
+
+fn replica_storage_refusal(err: VaultError) -> StageRefusal {
+    match err {
+        VaultError::QuotaExceeded => StageRefusal::StorageQuota,
+        _ => StageRefusal::Rejected,
+    }
+}
+
+fn replica_storage_key(handle: &[u8; 32]) -> [u8; 32] {
+    blake3::derive_key("wbg.v1.media.replica-storage-key", handle)
+}
+
+fn expiring_replica_storage_key(handle: &[u8; 32]) -> [u8; 32] {
+    // Older relay builds cannot serve these copies without checking the deadline.
+    blake3::derive_key("wbg.v2.media.expiring-replica-storage-key", handle)
+}
+
+pub(crate) fn replica_availability(
+    store: &BlockStore,
+    handle: &[u8; 32],
+    ciphertext_bytes: u64,
+    now_ms: u64,
+) -> Option<ReplicaAvailability> {
+    if !(TAG_BYTES as u64..=MAX_STAGED_BYTES as u64).contains(&ciphertext_bytes) {
+        return None;
+    }
+    let expected_chunks = ciphertext_bytes.div_ceil(FULL_CHUNK_BYTES as u64);
+    let mut expired = false;
+    for (key, timed) in [
+        (replica_storage_key(handle), false),
+        (expiring_replica_storage_key(handle), true),
+        (
+            blake3::derive_key("wbg.v0.media.replica-storage-key", handle),
+            false,
+        ),
+    ] {
+        let (chunks, bytes, deadline) = store
+            .opaque_replica_extent(&key, expected_chunks, now_ms)
+            .ok()?;
+        if timed {
+            let Some(deadline) = deadline else {
+                continue;
+            };
+            if deadline <= now_ms {
+                expired = true;
+                continue;
+            }
+        }
+        if chunks > 0 {
+            return Some(if chunks == expected_chunks && bytes == ciphertext_bytes {
+                ReplicaAvailability::Complete
+            } else {
+                ReplicaAvailability::Partial
+            });
+        }
+    }
+    Some(if expired {
+        ReplicaAvailability::Expired
+    } else {
+        ReplicaAvailability::Missing
+    })
+}
+
+pub(crate) fn replica_chunk(
+    store: &BlockStore,
+    handle: &[u8; 32],
+    index: u32,
+    now_ms: u64,
+) -> Option<Vec<u8>> {
+    let undated_key = replica_storage_key(handle);
+    if let Some(chunk) = store.get_chunk(&undated_key, index).ok()? {
+        return Some(chunk);
+    }
+    let expiring_key = expiring_replica_storage_key(handle);
+    if let Some((chunk, Some(deadline))) = store.opaque_replica_chunk(&expiring_key, index).ok()?
+        && deadline > now_ms
+    {
+        return Some(chunk);
+    }
+    if index != 0
+        && (store.has_chunk(&undated_key, 0).ok()?
+            || store
+                .opaque_replica_chunk(&expiring_key, 0)
+                .ok()?
+                .is_some_and(|(_, expiry)| expiry.is_some_and(|deadline| deadline > now_ms)))
+    {
+        return None;
+    }
+    let legacy = blake3::derive_key("wbg.v0.media.replica-storage-key", handle);
+    store.get_chunk(&legacy, index).ok().flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use StageRefusal::{Rejected, StorageQuota};
+
+    fn stage(
+        staging: &mut ReplicaStaging,
+        store: &BlockStore,
+        handle: [u8; 32],
+        chunk_index: u32,
+        ciphertext_bytes: u64,
+        data: Vec<u8>,
+        now: Instant,
+    ) -> Result<Option<u64>, StageRefusal> {
+        staging.stage(
+            store,
+            ReplicaChunk {
+                handle,
+                chunk_index,
+                ciphertext_bytes,
+                data,
+                accept_expiring: true,
+            },
+            now,
+            100,
+        )
+    }
+
+    #[test]
+    fn interrupted_replica_reserves_room_but_stores_no_chunks() {
+        let total = (FULL_CHUNK_BYTES + TAG_BYTES + 1) as u64;
+        let store = BlockStore::open_in_memory(total, FULL_CHUNK_BYTES).unwrap();
+        let mut staging = ReplicaStaging::default();
+        let handle = [1; 32];
+        let other = [2; 32];
+        let head = vec![3; FULL_CHUNK_BYTES];
+        let tail = vec![4; TAG_BYTES + 1];
+        let now = Instant::now();
+        assert_eq!(
+            stage(&mut staging, &store, handle, 0, total, head.clone(), now),
+            Ok(None)
+        );
+        assert_eq!(
+            stage(&mut staging, &store, handle, 0, total, head.clone(), now),
+            Ok(None)
+        );
+        assert_eq!(
+            stage(
+                &mut staging,
+                &store,
+                handle,
+                0,
+                total,
+                vec![5; FULL_CHUNK_BYTES],
+                now
+            ),
+            Err(Rejected)
+        );
+        assert!(replica_chunk(&store, &handle, 0, 100).is_none());
+        let usage = store.relay_storage_usage(100).unwrap();
+        assert_eq!(
+            (usage.used_bytes, usage.active_copies, usage.active_bytes),
+            (0, 0, 0)
+        );
+        assert_eq!(staging.reserved_bytes() as u64, total);
+        assert_eq!(
+            stage(&mut staging, &store, other, 0, total, head.clone(), now),
+            Err(StorageQuota)
+        );
+
+        let later = now + STAGE_IDLE;
+        assert_eq!(
+            stage(&mut staging, &store, handle, 1, total, tail.clone(), later),
+            Err(Rejected)
+        );
+        assert_eq!(staging.reserved_bytes(), 0);
+        assert!(stage(&mut staging, &store, other, 0, total, head.clone(), later).is_ok());
+        assert!(stage(&mut staging, &store, other, 1, total, tail.clone(), later).is_ok());
+        assert!(stage(&mut staging, &store, other, 1, total, tail.clone(), later).is_ok());
+        assert_eq!(staging.reserved_bytes(), 0);
+        let usage = store.relay_storage_usage(100).unwrap();
+        assert_eq!(
+            (usage.used_bytes, usage.active_copies, usage.active_bytes),
+            (total, 1, total)
+        );
+        assert_eq!(replica_chunk(&store, &other, 0, 100), Some(head));
+        assert_eq!(replica_chunk(&store, &other, 1, 100), Some(tail));
+    }
+
+    #[test]
+    fn local_writes_cannot_spend_a_pending_replica_reservation() {
+        let total = (FULL_CHUNK_BYTES + TAG_BYTES + 1) as u64;
+        let store = BlockStore::open_in_memory(total, FULL_CHUNK_BYTES).unwrap();
+        let mut staging = ReplicaStaging::default();
+        let now = Instant::now();
+        let handle = [3; 32];
+        assert!(
+            stage(
+                &mut staging,
+                &store,
+                handle,
+                0,
+                total,
+                vec![6; FULL_CHUNK_BYTES],
+                now
+            )
+            .is_ok()
+        );
+        assert!(matches!(
+            store.put_chunk(&[7; 32], 0, &[8]),
+            Err(VaultError::QuotaExceeded)
+        ));
+        let local = [8_u8];
+        let local_cid = blake3::hash(&local);
+        assert!(matches!(
+            store.put_attachment_blob(local_cid.as_bytes(), &[local], None),
+            Err(VaultError::QuotaExceeded)
+        ));
+        assert_eq!(store.used_bytes().unwrap(), 0);
+        assert!(replica_chunk(&store, &handle, 0, 100).is_none());
+        let tail = vec![9; TAG_BYTES + 1];
+        assert_eq!(
+            stage(&mut staging, &store, handle, 1, total, tail.clone(), now),
+            Ok(None)
+        );
+        assert_eq!(store.used_bytes().unwrap(), total);
+        assert_eq!(staging.reserved_bytes(), 0);
+        assert_eq!(
+            replica_chunk(&store, &handle, 0, 100),
+            Some(vec![6; FULL_CHUNK_BYTES])
+        );
+        assert_eq!(replica_chunk(&store, &handle, 1, 100), Some(tail));
+    }
+
+    #[test]
+    fn legacy_replicas_remain_readable() {
+        let store = BlockStore::open_in_memory(100, FULL_CHUNK_BYTES).unwrap();
+        let handle = [4; 32];
+        let legacy = blake3::derive_key("wbg.v0.media.replica-storage-key", &handle);
+        let bytes = vec![1; TAG_BYTES + 1];
+        store.put_chunk(&legacy, 0, &bytes).unwrap();
+        assert_eq!(
+            replica_availability(&store, &handle, bytes.len() as u64 + 1, 100),
+            Some(ReplicaAvailability::Partial)
+        );
+        assert_eq!(replica_chunk(&store, &handle, 0, 100), Some(bytes));
+        let usage = store.relay_storage_usage(100).unwrap();
+        assert_eq!(usage.used_bytes, (TAG_BYTES + 1) as u64);
+        assert_eq!((usage.active_copies, usage.active_bytes), (0, 0));
+    }
+
+    #[test]
+    fn reclaim_reports_one_bounded_batch_and_preserves_live_copies() {
+        let store = BlockStore::open_in_memory(4_096, FULL_CHUNK_BYTES).unwrap();
+        let data = [5; TAG_BYTES + 1];
+        let size = data.len() as u64;
+        for expired in 1..=33 {
+            store
+                .put_opaque_replica_with_deadline(&[expired; 32], &[data], Some(200))
+                .unwrap();
+        }
+        let live = [100; 32];
+        store
+            .put_opaque_replica_with_deadline(&live, &[data], Some(300))
+            .unwrap();
+        let undated = [101; 32];
+        store.put_opaque_replica(&undated, &[data]).unwrap();
+        let local = blake3::hash(&data);
+        store
+            .put_attachment_blob(local.as_bytes(), &[data], None)
+            .unwrap();
+
+        let before = store.relay_storage_usage(200).unwrap();
+        assert_eq!(before.used_bytes, 36 * size);
+        assert_eq!((before.active_copies, before.active_bytes), (2, 2 * size));
+        assert_eq!(before.expired_bytes, 33 * size);
+        assert_eq!(before.next_expiry_ms, Some(300));
+        let batch = store.prune_expired_opaque_replicas(200).unwrap();
+        assert_eq!(batch.replicas_removed, 32);
+        assert_eq!(batch.ciphertext_bytes_freed, 32 * size);
+        assert_eq!(store.relay_storage_usage(200).unwrap().expired_bytes, size);
+        let remainder = store.prune_expired_opaque_replicas(200).unwrap();
+        assert_eq!(remainder.replicas_removed, 1);
+        assert_eq!(remainder.ciphertext_bytes_freed, size);
+        assert_eq!(
+            store
+                .prune_expired_opaque_replicas(200)
+                .unwrap()
+                .replicas_removed,
+            0
+        );
+
+        let after = store.relay_storage_usage(200).unwrap();
+        assert_eq!(after.used_bytes, 3 * size);
+        assert_eq!((after.active_copies, after.active_bytes), (2, 2 * size));
+        assert_eq!(after.expired_bytes, 0);
+        assert_eq!(after.next_expiry_ms, Some(300));
+        assert_eq!(
+            store.opaque_replica_extent(&[1; 32], 1, 201).unwrap(),
+            (0, 0, Some(200))
+        );
+        for key in [live, undated, *local.as_bytes()] {
+            assert_eq!(store.get_chunk(&key, 0).unwrap(), Some(data.to_vec()));
+        }
+        assert!(matches!(
+            store.delete_attachment_copy(&undated),
+            Err(VaultError::ChunkConflict)
+        ));
+        assert_eq!(store.delete_blob(&undated).unwrap(), 1);
+        let after_removal = store.relay_storage_usage(200).unwrap();
+        assert_eq!(
+            (after_removal.active_copies, after_removal.active_bytes),
+            (1, size)
+        );
+    }
+
+    #[test]
+    fn replica_deadline_survives_restart_and_pruning_returns_quota() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = vec![5; TAG_BYTES + 1];
+        let total = bytes.len() as u64;
+        let quota = total * 2;
+        let store = BlockStore::open(dir.path(), quota, FULL_CHUNK_BYTES).unwrap();
+        let older = [6; 32];
+        let expiring = [7; 32];
+        let replacement = [8; 32];
+        let now = Instant::now();
+        let mut staging = ReplicaStaging::default();
+        assert_eq!(
+            stage(&mut staging, &store, older, 0, total, bytes.clone(), now),
+            Ok(None)
+        );
+
+        let upload = |handle, accept_expiring| ReplicaChunk {
+            handle,
+            chunk_index: 0,
+            ciphertext_bytes: total,
+            data: bytes.clone(),
+            accept_expiring,
+        };
+        let mut staging = ReplicaStaging::new(Some(100), 0);
+        assert_eq!(
+            staging.stage(&store, upload(older, false), now, 1_000),
+            Ok(None)
+        );
+        assert_eq!(
+            staging.stage(&store, upload(expiring, false), now, 1_000),
+            Err(Rejected)
+        );
+        assert_eq!(store.used_bytes().unwrap(), total);
+        assert_eq!(
+            staging.stage(&store, upload(expiring, true), now, 1_000),
+            Ok(Some(1_100))
+        );
+        assert_eq!(
+            staging.stage(&store, upload(expiring, true), now, 1_090),
+            Ok(Some(1_100))
+        );
+        assert_eq!(store.used_bytes().unwrap(), quota);
+        drop(store);
+
+        let store = BlockStore::open(dir.path(), quota, FULL_CHUNK_BYTES).unwrap();
+        let before_expiry = store.relay_storage_usage(1_099).unwrap();
+        assert_eq!(
+            (before_expiry.active_copies, before_expiry.active_bytes),
+            (2, quota)
+        );
+        let at_expiry = store.relay_storage_usage(1_100).unwrap();
+        assert_eq!(
+            (at_expiry.active_copies, at_expiry.active_bytes),
+            (1, total)
+        );
+        assert_eq!(at_expiry.expired_bytes, total);
+        assert!(!store.has_chunk(&replica_storage_key(&expiring), 0).unwrap());
+        let mut undated = ReplicaStaging::default();
+        assert_eq!(
+            undated.stage(&store, upload(expiring, false), now, 1_099),
+            Err(Rejected)
+        );
+        assert_eq!(
+            replica_chunk(&store, &expiring, 0, 1_099),
+            Some(bytes.clone())
+        );
+        assert_eq!(
+            replica_availability(&store, &expiring, total, 1_099),
+            Some(ReplicaAvailability::Complete)
+        );
+        assert_eq!(
+            staging.stage(&store, upload(replacement, true), now, 1_099),
+            Err(StorageQuota)
+        );
+        assert_eq!(store.used_bytes().unwrap(), quota);
+        assert!(replica_chunk(&store, &expiring, 0, 1_100).is_none());
+        assert_eq!(
+            replica_availability(&store, &expiring, total, 1_100),
+            Some(ReplicaAvailability::Expired)
+        );
+        assert_eq!(
+            staging.stage(&store, upload(replacement, true), now, 1_100),
+            Ok(Some(1_200))
+        );
+        assert_eq!(store.used_bytes().unwrap(), quota);
+        drop(store);
+        let store = BlockStore::open(dir.path(), quota, FULL_CHUNK_BYTES).unwrap();
+        assert_eq!(
+            replica_availability(&store, &expiring, total, 1_101),
+            Some(ReplicaAvailability::Expired)
+        );
+        assert_eq!(
+            replica_availability(&store, &replacement, total, 1_101),
+            Some(ReplicaAvailability::Complete)
+        );
+        assert_eq!(
+            replica_availability(&store, &[9; 32], total, 1_101),
+            Some(ReplicaAvailability::Missing)
+        );
+        let beyond_notice = 1_100 + 24 * 60 * 60 * 1_000;
+        assert_eq!(
+            replica_availability(&store, &expiring, total, beyond_notice),
+            Some(ReplicaAvailability::Missing)
+        );
+        assert_eq!(replica_chunk(&store, &older, 0, 1_100), Some(bytes.clone()));
+        assert_eq!(
+            staging.stage(&store, upload(expiring, true), now, 1_200),
+            Ok(Some(1_300))
+        );
+        assert_eq!(store.used_bytes().unwrap(), quota);
+        assert_eq!(
+            replica_availability(&store, &expiring, total, 1_200),
+            Some(ReplicaAvailability::Complete)
+        );
+        assert_eq!(
+            replica_availability(&store, &replacement, total, 1_200),
+            Some(ReplicaAvailability::Expired)
+        );
+    }
+}

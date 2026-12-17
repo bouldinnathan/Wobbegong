@@ -1,0 +1,22 @@
+[package]
+name = "wobbegong-capacity-bank"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "AGPL-3.0-or-later"
+description = "Fail-closed adapters and durable service-source claims across Wobbegong trust domains"
+
+[dependencies]
+hex = "0.4.3"
+thiserror = "2.0.18"
+wobbegong-federation-clearing = { path = "../federation-clearing" }
+wobbegong-federation-economics = { path = "../federation-economics" }
+wobbegong-federation-mint = { path = "../federation-mint" }
+wobbegong-federation-state-store = { path = "../federation-state-store" }
+wobbegong-relay-pool = { path = "../relay-pool" }
+wobbegong-resource-ledger = { path = "../resource-ledger" }
+wobbegong-work-verification = { path = "../work-verification" }
+
+[lints]
+workspace = true

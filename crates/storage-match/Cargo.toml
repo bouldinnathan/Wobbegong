@@ -1,0 +1,10 @@
+[package]
+name = "wobbegong-storage-match"
+description = "Verified class-preserving one-for-one cooperative storage accounting"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true

@@ -1,0 +1,146 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://wobbegong.invalid/experimental/m0-json-projections/storage-evidence/v0",
+  "title": "StorageEvidence experimental M0 JSON projection",
+  "description": "Projection of the current public wobbegong_storage_match::StorageEvidence value. Validation of this JSON does not authenticate or admit the evidence.",
+  "$comment": "QUARANTINED: projection-only, non-wire, non-canonical, experimental, unstable, and ineligible for schema-registry promotion. The canonical_message Rust helper, injected verifier, account state, and durable global one-use coordinator remain authoritative for M0 behavior.",
+  "x-wobbegong-projection": {
+    "maturity": "experimental-m0-projection",
+    "normative_protocol": false,
+    "wire_encoding": false,
+    "canonical_encoding": false,
+    "registry_status_change": false,
+    "rust_source": "crates/storage-match/src/lib.rs::StorageEvidence",
+    "platform_order": [
+      "linux-desktop",
+      "grapheneos-no-google",
+      "android",
+      "apple"
+    ],
+    "moratoria": [
+      "crypto-economic",
+      "workload-safety"
+    ]
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "evidence_id",
+    "assignment_use_id",
+    "object_lease_commitment",
+    "contributor",
+    "assignment_owner",
+    "class",
+    "provider_bytes",
+    "interval_start_ms",
+    "interval_end_ms",
+    "challenge_epoch",
+    "quality_numerator",
+    "quality_denominator",
+    "verified_at_ms",
+    "holdback_until_ms",
+    "assignment",
+    "audit"
+  ],
+  "properties": {
+    "evidence_id": {
+      "$ref": "#/$defs/nonzero_u128_decimal"
+    },
+    "assignment_use_id": {
+      "$ref": "#/$defs/nonzero_u128_decimal"
+    },
+    "object_lease_commitment": {
+      "$ref": "#/$defs/nonzero_hex32"
+    },
+    "contributor": {
+      "$ref": "#/$defs/nonzero_hex32"
+    },
+    "assignment_owner": {
+      "$ref": "#/$defs/nonzero_hex32"
+    },
+    "class": {
+      "$ref": "#/$defs/storage_class"
+    },
+    "provider_bytes": {
+      "$ref": "#/$defs/nonzero_u64_decimal"
+    },
+    "interval_start_ms": {
+      "$ref": "#/$defs/u64_decimal"
+    },
+    "interval_end_ms": {
+      "$ref": "#/$defs/nonzero_u64_decimal"
+    },
+    "challenge_epoch": {
+      "$ref": "#/$defs/nonzero_u64_decimal"
+    },
+    "quality_numerator": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295,
+      "x-rust-type": "u32"
+    },
+    "quality_denominator": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295,
+      "x-rust-type": "u32"
+    },
+    "verified_at_ms": {
+      "$ref": "#/$defs/nonzero_u64_decimal"
+    },
+    "holdback_until_ms": {
+      "$ref": "#/$defs/nonzero_u64_decimal"
+    },
+    "assignment": {
+      "enum": [
+        "IndependentlyAssigned",
+        "SelfSelectedOrUnproven"
+      ]
+    },
+    "audit": {
+      "enum": [
+        "Passed",
+        "FailedOrInconclusive"
+      ]
+    }
+  },
+  "$defs": {
+    "u64_decimal": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "maxLength": 20,
+      "x-rust-type": "u64",
+      "x-rust-maximum": "18446744073709551615"
+    },
+    "nonzero_u64_decimal": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,19}$",
+      "maxLength": 20,
+      "x-rust-type": "u64",
+      "x-rust-maximum": "18446744073709551615"
+    },
+    "nonzero_u128_decimal": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,38}$",
+      "maxLength": 39,
+      "x-rust-type": "u128",
+      "x-rust-maximum": "340282366920938463463374607431768211455"
+    },
+    "nonzero_hex32": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "not": {
+        "const": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "x-rust-type": "[u8; 32]",
+      "x-json-projection-encoding": "lowercase-hex"
+    },
+    "storage_class": {
+      "enum": [
+        "Cold",
+        "Durable",
+        "AlwaysOnMailbox"
+      ]
+    }
+  }
+}

@@ -1,0 +1,107 @@
+{
+  "schema": "wobbegong-progress-v1",
+  "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
+  "baseline_task_count": 10,
+  "updated_at": "2026-12-16T11:38:01Z",
+  "milestones": [
+    {
+      "id": "ALPHA",
+      "title": "Usable private Alpha",
+      "status": "in_progress",
+      "note": "E2E implementation is being integrated on dev and testing. Human admission is pending."
+    },
+    {
+      "id": "BETA",
+      "title": "Broader invited Beta",
+      "status": "todo",
+      "note": "Begin after Alpha use identifies the important fixes."
+    },
+    {
+      "id": "PRODUCTION",
+      "title": "Reviewed public release",
+      "status": "todo",
+      "note": "Promotion requires the production security and release decisions."
+    }
+  ],
+  "tasks": [
+    {
+      "id": "A-01",
+      "milestone": "ALPHA",
+      "title": "Integrate the E2E application on dev and testing",
+      "status": "done",
+      "note": "E2E source and staging tools are on dev/testing; focused Rust, UI, PIDFD, and board checks pass."
+    },
+    {
+      "id": "A-02",
+      "milestone": "ALPHA",
+      "title": "Make account, invite, encrypted DM, restart, and offline delivery work end to end",
+      "status": "done",
+      "note": "Verified invites and encrypted DMs work across restart and temporary disconnect. Read receipts, unread counts and DM mute persist. First unread and saved search open older history. The composer distinguishes queued offline delivery from reconnecting updates. Pending delivery opens from either location and refreshes after a receipt, deletion or reconnect. Retry uses the saved encrypted packet. Browser regression passed."
+    },
+    {
+      "id": "A-03",
+      "milestone": "ALPHA",
+      "title": "Make recovery safe for invited humans",
+      "status": "done",
+      "note": "At 9129f7a, clean 8-binary opt-in native installs on disposable Arch and Ubuntu passed account-only and selected-history recovery, fresh lost-device revocation with verified live receipt and exact signed history, foreign-notice refusal without owner loss, and orderly Lock/rebind/Detach. Synthetic, manually pinned paths only; A-04 network review, A-05 distributable signing, and A-06 owner admission remain open."
+    },
+    {
+      "id": "A-04",
+      "milestone": "ALPHA",
+      "title": "Close network and local security boundaries",
+      "status": "done",
+      "note": "Bounded Linux source review at 6a2a826: ordinary daemon control and overlay stay on numeric loopback; desktop UI now requires owner pairing; bootstrap proves hop-key possession; public handles require opt-in and cached claims are not republished after opt-out. Native private QUIC remains pinned recovery-only. Focused integrated checks passed. Shared-host browser and public or cross-host human WBG0 use remain closed; A-07 owns cross-host admission, A-05 packaging, and A-06 owner decision."
+    },
+    {
+      "id": "A-05",
+      "milestone": "ALPHA",
+      "title": "Package and qualify the desktop Alpha candidate",
+      "status": "done",
+      "note": "Owner accepted signed local and disposable-guest qualification on 2026-12-06. Paired Linux x86-64 and ARM64 archives and SBOMs at 0feedecc passed verification, ordinary vault lifecycle, and native package checks. Hosted CI was billing-blocked. A-07 and A-06 cover cross-host messaging and exact-build admission."
+    },
+    {
+      "id": "A-06",
+      "milestone": "ALPHA",
+      "title": "Run the Alpha transition review",
+      "status": "done",
+      "note": "Owner closed A-06 on 2026-12-13 for Linux x86-64 candidate ce44115 (pin SHA256:rfMEvB9Cu5JeQzcxiY3FGeykdws3Kk5P+XyMObOR9Og; pinned_remote_relays=true, experimental_remote=false, THIRD_PARTY_NOTICES.txt bundled, CycloneDX licenses populated; cross-host E2E and negative boundaries passed on Manjaro/Ubuntu). External pre-handoff records (bit-loop rights, GIF provenance, per-tester PRIVATE_TESTING.md v1 acceptance) stay outside the repo before delivery."
+    },
+    {
+      "id": "B-01",
+      "milestone": "BETA",
+      "title": "Fix Alpha feedback and finish selected media and community flows",
+      "status": "in_progress",
+      "note": "Ubuntu verified invite copy, screen-share teardown, call-roster merging and the edited-DM fix. Linux checks passed desktop install, unclaimed router reconnect and encrypted DM forwarding. One-paste curl passed from a signed HTTPS fixture. Private delivery needs an approved hosted archive. Native Windows, router ownership and verified history, broader browser/device acceptance, community features and media review remain open."
+    },
+    {
+      "id": "B-02",
+      "milestone": "BETA",
+      "title": "Run the Beta transition review",
+      "status": "todo",
+      "note": "Verify the Beta candidate for the broader invited audience."
+    },
+    {
+      "id": "P-01",
+      "milestone": "PRODUCTION",
+      "title": "Complete independent security review and production hardening",
+      "status": "in_progress",
+      "note": "Public Linux package revision 0.1.0-2 removes workstation build paths and uses isolated Arch build metadata. Signature and Ubuntu glibc compatibility metadata checks passed. Broader production hardening continues under this task."
+    },
+    {
+      "id": "P-02",
+      "milestone": "PRODUCTION",
+      "title": "Run the production transition review and promote main",
+      "status": "done",
+      "note": "Owner confirmed distribution rights and authorized public Linux 0.1.0. Application source is a6739f7. The public distribution repository serves signed native packages, opt-in automatic updates, and the install commands."
+    },
+    {
+      "id": "A-07",
+      "milestone": "ALPHA",
+      "title": "Admit a pinned cross-host messaging path for invited Alpha",
+      "status": "done",
+      "note": "Owner confirmed A-07 complete on 2026-12-06. A-06 records the exact candidate commit, the pinned cross-host path, and verification results for the invited Alpha build.",
+      "why": "Ordinary WBG0 builds only dial loopback, while the remote feature is limited to disposable tests; invited accounts on different hosts cannot exchange DMs.",
+      "cost": "Estimated 3-5 developer days for bounded transport admission and adversarial checks, plus exact-build verification during A-06."
+    }
+  ]
+}

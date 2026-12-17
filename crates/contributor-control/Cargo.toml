@@ -1,0 +1,11 @@
+[package]
+name = "wobbegong-contributor-control"
+description = "Local-only, off-by-default contributor control-plane state model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+readme = "README.md"
+
+[lints]
+workspace = true

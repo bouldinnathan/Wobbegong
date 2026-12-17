@@ -1,0 +1,184 @@
+#!/bin/sh
+set -eu
+PATH=/usr/bin:/bin
+export PATH
+umask 077
+
+fail() {
+  printf '%s\n' "Wobbegong portable install failed: $1" >&2
+  exit 1
+}
+
+case $0 in */*) _wb_script_dir=${0%/*} ;; *) _wb_script_dir=. ;; esac
+_wb_script_dir=$(CDPATH= cd -P -- "$_wb_script_dir" && pwd) || fail "cannot resolve bundle directory"
+
+_wb_check_bundle() {
+  _wb_expected=$(/usr/bin/mktemp /tmp/wobbegong-bundle-expected.XXXXXXXX) || fail "cannot create check file"
+  _wb_actual=$(/usr/bin/mktemp /tmp/wobbegong-bundle-actual.XXXXXXXX) || {
+    /bin/rm -f -- "$_wb_expected"
+    fail "cannot create check file"
+  }
+  trap '/bin/rm -f -- "$_wb_expected" "$_wb_actual"' 0 1 2 3 15
+  LC_ALL=C /usr/bin/sort "$_wb_script_dir/FILES" >"$_wb_expected" || fail "cannot read FILES"
+  (
+    cd "$_wb_script_dir"
+    /usr/bin/find . -mindepth 1 -printf '%y %P\n' | LC_ALL=C /usr/bin/sort
+  ) >"$_wb_actual" || fail "cannot enumerate bundle"
+  _wb_expected_digest=$(/usr/bin/sha256sum "$_wb_expected" | /usr/bin/awk '{print $1}')
+  _wb_actual_digest=$(/usr/bin/sha256sum "$_wb_actual" | /usr/bin/awk '{print $1}')
+  [ "$_wb_expected_digest" = "$_wb_actual_digest" ] || fail "bundle contains missing or unexpected entries"
+  if /usr/bin/find "$_wb_script_dir" -mindepth 1 ! -type d ! -type f -print -quit | /usr/bin/grep -q .; then
+    fail "bundle contains a link or special file"
+  fi
+  (cd "$_wb_script_dir" && /usr/bin/sha256sum -c MANIFEST.sha256 >/dev/null) || fail "bundle digest check failed"
+  /bin/rm -f -- "$_wb_expected" "$_wb_actual"
+  trap - 0 1 2 3 15
+}
+
+_wb_mode=install
+_wb_prefix=
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    --check)
+      [ "$_wb_mode" = install ] || fail "--check may be supplied only once"
+      _wb_mode=check
+      shift
+      ;;
+    --prefix)
+      [ "$#" -ge 2 ] || fail "--prefix requires an absolute path"
+      [ -z "$_wb_prefix" ] || fail "--prefix may be supplied only once"
+      _wb_prefix=$2
+      shift 2
+      ;;
+    -h|--help)
+      printf '%s\n' "Usage: ./install.sh [--check] [--prefix /fresh/private/prefix]"
+      exit 0
+      ;;
+    *) fail "unknown argument" ;;
+  esac
+done
+
+_wb_check_bundle
+[ "$_wb_mode" = check ] && {
+  printf '%s\n' "Wobbegong private portable bundle checks passed."
+  exit 0
+}
+
+[ "$(/usr/bin/id -u)" -ne 0 ] || fail "run this private portable installer as an unprivileged user"
+[ -x /usr/bin/python3 ] || fail "Python 3.10 or newer is required at /usr/bin/python3"
+/usr/bin/python3 -I -B -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' || \
+  fail "Python 3.10 or newer is required"
+
+if [ -z "$_wb_prefix" ]; then
+  [ -n "${HOME:-}" ] || fail "HOME is unavailable; pass --prefix"
+  case $HOME in /*) ;; *) fail "HOME must be absolute" ;; esac
+  _wb_home=$(CDPATH= cd -P -- "$HOME" && pwd) || fail "HOME is unavailable"
+  _wb_parent=$_wb_home/.local
+  /bin/mkdir -p -- "$_wb_parent" || fail "cannot create the private install parent"
+  _wb_parent=$(CDPATH= cd -P -- "$_wb_parent" && pwd) || fail "cannot resolve the install parent"
+  _wb_prefix=$_wb_parent/@PACKAGE@
+else
+  case $_wb_prefix in
+    /*) ;;
+    *) fail "--prefix must be absolute" ;;
+  esac
+  case $_wb_prefix/ in *'/../'*|*'/./'*|*'//'*) fail "--prefix must be canonical" ;; esac
+  _wb_name=${_wb_prefix##*/}
+  _wb_parent=${_wb_prefix%/*}
+  [ -n "$_wb_name" ] && [ -d "$_wb_parent" ] || fail "the explicit prefix parent must already exist"
+  _wb_parent=$(CDPATH= cd -P -- "$_wb_parent" && pwd) || fail "cannot resolve the prefix parent"
+  [ "$_wb_prefix" = "$_wb_parent/$_wb_name" ] || fail "--prefix may not traverse a symlink or alias"
+fi
+
+case $_wb_prefix in /|/bin|/etc|/home|/opt|/tmp|/usr|/var|"${HOME:-}") fail "refusing a broad install prefix" ;; esac
+_wb_name=${_wb_prefix##*/}
+case $_wb_name in ''|.|..|*[!A-Za-z0-9._-]*) fail "the install-prefix name is unsupported" ;; esac
+/usr/bin/python3 -I -B - "$_wb_parent" <<'WOBBEGONG_CHECK_PARENT' || fail "the prefix parent must be a private user-owned directory"
+import os
+import stat
+import sys
+
+path = sys.argv[1]
+value = os.lstat(path)
+mode = stat.S_IMODE(value.st_mode)
+valid = (
+    stat.S_ISDIR(value.st_mode)
+    and not stat.S_ISLNK(value.st_mode)
+    and value.st_uid == os.geteuid()
+    and mode & 0o700 == 0o700
+    and mode & 0o7022 == 0
+)
+child = value
+current = path
+trusted_owners = {0, os.geteuid(), os.lstat("/").st_uid}
+while valid and current != "/":
+    parent = os.path.dirname(current)
+    parent_value = os.lstat(parent)
+    parent_mode = stat.S_IMODE(parent_value.st_mode)
+    valid = (
+        stat.S_ISDIR(parent_value.st_mode)
+        and not stat.S_ISLNK(parent_value.st_mode)
+        and parent_value.st_uid in trusted_owners
+    )
+    if valid and parent_mode & 0o022:
+        valid = bool(parent_mode & stat.S_ISVTX) and child.st_uid in (0, os.geteuid())
+    child = parent_value
+    current = parent
+raise SystemExit(0 if valid else 1)
+WOBBEGONG_CHECK_PARENT
+[ ! -e "$_wb_prefix" ] && [ ! -L "$_wb_prefix" ] || fail "the install prefix must not already exist"
+
+_wb_work=$(/usr/bin/mktemp -d "$_wb_parent/.@PACKAGE@.install.XXXXXXXX") || fail "cannot create install staging directory"
+case $_wb_work in "$_wb_parent"/.@PACKAGE@.install.*) ;; *) fail "unexpected staging path" ;; esac
+trap '/bin/rm -rf -- "$_wb_work"' 0 1 2 3 15
+/bin/cp -R -- "$_wb_script_dir/payload/." "$_wb_work/" || fail "cannot copy the bounded payload"
+/usr/bin/find "$_wb_work" -type d -exec /bin/chmod 0755 -- {} + || fail "cannot set directory modes"
+/usr/bin/find "$_wb_work" -type f -exec /bin/chmod 0644 -- {} + || fail "cannot set file modes"
+/bin/chmod 0755 \
+  "$_wb_work/bin/wobbegong-local" \
+  "$_wb_work/bin/wobbegong-headless" \
+  "$_wb_work/lib/@PACKAGE@/wobbegong-local" \
+  "$_wb_work/lib/@PACKAGE@/wobbegong-headless" || fail "cannot set launcher modes"
+/usr/bin/python3 -I -B - "$_wb_work" "$_wb_prefix" <<'WOBBEGONG_RENAME_NOREPLACE' || \
+  fail "cannot atomically claim the fresh install prefix"
+import ctypes
+import errno
+import os
+import stat
+import sys
+
+source, destination = sys.argv[1:]
+before = os.lstat(source)
+if not stat.S_ISDIR(before.st_mode) or stat.S_ISLNK(before.st_mode):
+    raise SystemExit(1)
+library = ctypes.CDLL(None, use_errno=True)
+try:
+    renameat2 = library.renameat2
+except AttributeError:
+    raise SystemExit(1)
+renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+renameat2.restype = ctypes.c_int
+if renameat2(-100, os.fsencode(source), -100, os.fsencode(destination), 1) != 0:
+    error = ctypes.get_errno()
+    if error in (errno.EEXIST, errno.ENOTEMPTY):
+        raise SystemExit(2)
+    raise OSError(error, os.strerror(error))
+after = os.lstat(destination)
+if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
+    raise SystemExit(1)
+marker = os.path.join(destination, ".wobbegong-local-prototype-root")
+marker_stat = os.lstat(marker)
+if not stat.S_ISREG(marker_stat.st_mode) or stat.S_ISLNK(marker_stat.st_mode):
+    raise SystemExit(1)
+WOBBEGONG_RENAME_NOREPLACE
+trap - 0 1 2 3 15
+
+_wb_run_command=$(/usr/bin/python3 -I -B -c \
+  'import shlex, sys; print(shlex.join([sys.argv[1], "--port", "0"]))' \
+  "$_wb_prefix/bin/wobbegong-local") || fail "cannot render the launch command"
+_wb_verify_command=$(/usr/bin/python3 -I -B -c \
+  'import shlex, sys; print(shlex.join(["/usr/bin/python3", "-I", "-B", sys.argv[1], "--prefix", sys.argv[2]]))' \
+  "$_wb_script_dir/verify_installed.py" "$_wb_prefix") || fail "cannot render the verification command"
+printf '%s\n' "Installed @PACKAGE@ @FULL_VERSION@ (private plaintext prototype)."
+printf '%s\n' "Run: $_wb_run_command"
+printf '%s\n' "Verify: $_wb_verify_command"

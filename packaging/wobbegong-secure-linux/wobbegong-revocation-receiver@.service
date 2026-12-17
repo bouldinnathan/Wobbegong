@@ -1,0 +1,19 @@
+[Unit]
+Description=Wobbegong private revocation receiver (%i)
+StartLimitIntervalSec=60s
+StartLimitBurst=4
+
+[Service]
+Type=notify
+NotifyAccess=main
+EnvironmentFile=%E/wobbegong/private-recovery/%i.env
+ExecStart="%h/.local/wobbegong-native-recovery/bin/wobbegong-device-recovery" --config ${WBG_RECOVERY_PROFILE} --slot ${WBG_RECOVERY_SLOT} serve-revocations-over-quic --path-config ${WBG_RECOVERY_PATH}
+TimeoutStartSec=20s
+TimeoutStopSec=75s
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

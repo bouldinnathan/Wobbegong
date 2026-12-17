@@ -1,0 +1,4436 @@
+//! Headless `SQLCipher` 4 endpoint vault (`VaultDb`) and typed CRUD operations.
+
+use crate::error::{Result, VaultError};
+use crate::kdf::{
+    DERIVED_KEY_LEN, VAULT_SALT_LEN, derive_vault_key, format_sqlcipher_raw_key, generate_salt,
+};
+use crate::models::{
+    ChannelKind, ChannelRecord, ContactRecord, DhtRecordHeader, DhtSubkeyEntry, DmSearchCursor,
+    DmSearchMatch, DmSearchPage, DmSessionRecord, LocalAccountRecord, MessageRecord,
+    MessageScopeKind, OutboxEntry, PendingDm, PendingDmRetry, PreKeyKind, PreKeyRecord,
+    ReactionSummary, ReceiptState, RelayRepairJob, SavedMessageMatch, SavedMessageSearchPage,
+    SenderKeyRecord, SpaceRecord, SpaceSearchMatch, TombstoneRecord,
+};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs;
+use std::io::{ErrorKind, Read, Write};
+use std::ops::RangeInclusive;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
+use subtle::ConstantTimeEq;
+use tempfile::NamedTempFile;
+use zeroize::Zeroizing;
+
+/// Default filename for the `SQLCipher` 4 database inside a vault directory.
+pub const VAULT_DB_FILENAME: &str = "vault.db";
+
+/// Default filename for the 16-byte `Argon2id` salt inside a vault directory.
+pub const VAULT_SALT_FILENAME: &str = "vault.salt";
+
+/// Maximum saved Discord channels in one vault.
+pub const DISCORD_ARCHIVE_CHANNEL_LIMIT: i64 = 32;
+/// Maximum combined serialized payload bytes for saved Discord channels.
+pub const DISCORD_ARCHIVE_STORAGE_LIMIT: i64 = 64 * 1024 * 1024;
+
+const SETUP_SALT_FILENAME: &str = ".vault-setup-salt";
+const VAULT_PAGE_BYTES: u32 = 4096;
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+// Earlier clients counted from 1 in RAM. Keep persisted call sequences well
+// above those counters and within the browser's exact integer range.
+const FIRST_DURABLE_CALL_SEQ: u64 = 1 << 48;
+const MAX_CALL_SEQ: u64 = (1 << 53) - 1;
+const CALL_SEQ_RESERVATION: u64 = 256;
+
+/// What the vault files look like before authenticating them with a passphrase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VaultFiles {
+    /// Account setup can start or resume before the database is published.
+    Missing,
+    /// Both files have the expected basic format.
+    Found,
+    /// One or both vault files are incomplete, unreadable, linked, or plaintext.
+    Invalid,
+}
+
+/// One attachment reference from a retained message, in local insertion order.
+pub struct AttachmentInventoryRow {
+    /// Local SQLite row identifier used for paging.
+    pub row_id: i64,
+    /// Position of the attachment within its message.
+    pub index: u32,
+    /// Message identifier.
+    pub message_id: String,
+    /// Conversation kind.
+    pub scope_kind: MessageScopeKind,
+    /// Conversation identifier.
+    pub scope_id: String,
+    /// Encoded ciphertext digest, excluding the media key.
+    pub blob_cid: String,
+    /// Filename display label.
+    pub filename: String,
+    /// Declared content type.
+    pub mime: String,
+    /// Declared plaintext size, or a negative value for invalid metadata.
+    pub plaintext_bytes: i64,
+}
+
+/// Optional filters for finding saved attachments.
+pub enum AttachmentInventoryFilter<'a> {
+    /// Search saved conversation attachments by filename.
+    Filename {
+        /// Filename substring.
+        query: &'a str,
+    },
+    /// Search attachment names in authorized direct conversations.
+    Dm {
+        /// Restrict the search to this contact when provided.
+        contact_id: Option<&'a str>,
+        /// Local account, which may also have sent attachments in this DM.
+        account_id: &'a str,
+        /// Optional filename substring.
+        query: Option<&'a str>,
+    },
+    /// Look up GIFs by filename.
+    Gif {
+        /// Filename substring.
+        query: &'a str,
+        /// Exclude this DM when searching only other conversations.
+        exclude_contact_id: Option<&'a str>,
+    },
+    /// Look up playable video attachments in authorized DMs by filename.
+    Video {
+        /// Filename substring.
+        query: &'a str,
+        /// Exclude this DM when searching only other conversations.
+        exclude_contact_id: Option<&'a str>,
+        /// Local account, which may also have sent videos in these DMs.
+        account_id: &'a str,
+    },
+    /// Look up still image attachments in authorized DMs by filename.
+    Image {
+        /// Filename substring.
+        query: &'a str,
+        /// Exclude this DM when searching only other conversations.
+        exclude_contact_id: Option<&'a str>,
+        /// Local account, which may also have sent images in these DMs.
+        account_id: &'a str,
+    },
+    /// Look up attachments carrying a given Commons file page.
+    Commons {
+        /// Canonical file page URL.
+        page_url: &'a str,
+        /// Expected GIF or WebM attachment type.
+        mime: &'a str,
+        /// Search this DM only.
+        contact_id: Option<&'a str>,
+        /// Exclude this DM from the search.
+        exclude_contact_id: Option<&'a str>,
+    },
+    /// Look up an exact Commons revision in direct messages.
+    CommonsRevision {
+        /// Wikimedia Commons page identifier.
+        page_id: i64,
+        /// Lowercase revision digest.
+        revision: &'a str,
+        /// Expected attachment type.
+        mime: &'a str,
+    },
+}
+
+const SCHEMA_SQL: &str = r"
+CREATE TABLE IF NOT EXISTS local_account (
+    singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
+    account_id TEXT NOT NULL,
+    alias TEXT NOT NULL,
+    identity_seed_or_keys_blob BLOB NOT NULL,
+    route_secret_blob BLOB NOT NULL,
+    local_seq_floor INTEGER NOT NULL CHECK (local_seq_floor >= 0),
+    created_at_ms INTEGER NOT NULL CHECK (created_at_ms >= 0)
+);
+
+CREATE TABLE IF NOT EXISTS call_sequence_reservations (
+    room_key BLOB PRIMARY KEY CHECK (length(room_key) = 32),
+    reserved_through INTEGER NOT NULL CHECK (reserved_through >= 0)
+);
+
+CREATE TABLE IF NOT EXISTS prekeys (
+    kind TEXT NOT NULL CHECK (kind IN ('signed', 'one_time')),
+    prekey_id INTEGER NOT NULL CHECK (prekey_id >= 0),
+    secret_bytes BLOB NOT NULL,
+    public_bytes BLOB NOT NULL,
+    sig_bytes BLOB NOT NULL,
+    consumed INTEGER NOT NULL CHECK (consumed IN (0, 1)),
+    PRIMARY KEY (kind, prekey_id)
+);
+
+CREATE TABLE IF NOT EXISTS contacts (
+    contact_id TEXT PRIMARY KEY,
+    alias TEXT NOT NULL,
+    descriptor_cbor BLOB NOT NULL,
+    safety_code TEXT NOT NULL,
+    verified INTEGER NOT NULL CHECK (verified IN (0, 1)),
+    route_blob BLOB NOT NULL,
+    dht_record_cap_opt BLOB,
+    updated_at_ms INTEGER NOT NULL CHECK (updated_at_ms >= 0)
+);
+
+CREATE TABLE IF NOT EXISTS dm_sessions (
+    contact_id TEXT PRIMARY KEY,
+    ratchet_state_bytes BLOB NOT NULL,
+    updated_at_ms INTEGER NOT NULL CHECK (updated_at_ms >= 0)
+);
+
+CREATE TABLE IF NOT EXISTS muted_dm_alerts (
+    contact_id TEXT PRIMARY KEY NOT NULL REFERENCES contacts(contact_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS verified_dm_routes (
+    contact_id TEXT PRIMARY KEY NOT NULL REFERENCES contacts(contact_id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL CHECK (seq > 0),
+    signed_announcement BLOB NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS accepted_contact_invites (
+    record_id BLOB PRIMARY KEY CHECK (length(record_id) = 32),
+    expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms >= 0)
+);
+
+CREATE TABLE IF NOT EXISTS spaces (
+    space_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    epoch INTEGER NOT NULL CHECK (epoch >= 0),
+    epoch_key_bytes BLOB NOT NULL,
+    dht_cap BLOB NOT NULL,
+    member_ids_json TEXT NOT NULL,
+    revoked_ids_json TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL CHECK (created_at_ms >= 0)
+);
+
+CREATE TABLE IF NOT EXISTS channels (
+    channel_id TEXT PRIMARY KEY,
+    space_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('text', 'media', 'voice')),
+    created_at_ms INTEGER NOT NULL CHECK (created_at_ms >= 0)
+);
+CREATE INDEX IF NOT EXISTS idx_channels_space ON channels(space_id, created_at_ms);
+
+CREATE TABLE IF NOT EXISTS sender_keys (
+    space_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    epoch INTEGER NOT NULL CHECK (epoch >= 0),
+    author_id TEXT NOT NULL,
+    state_bytes BLOB NOT NULL,
+    updated_at_ms INTEGER NOT NULL CHECK (updated_at_ms >= 0),
+    PRIMARY KEY (space_id, channel_id, epoch, author_id)
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+    message_id TEXT PRIMARY KEY,
+    scope_kind TEXT NOT NULL CHECK (scope_kind IN ('dm', 'channel')),
+    scope_id TEXT NOT NULL,
+    thread_root_id TEXT,
+    reply_to_id TEXT,
+    sender_id TEXT NOT NULL,
+    sender_alias TEXT NOT NULL,
+    body TEXT NOT NULL,
+    attachments_json TEXT NOT NULL,
+    embed_json TEXT NOT NULL,
+    receipt_state TEXT NOT NULL CHECK (
+        receipt_state IN (
+            'queued_local',
+            'accepted_by_carrier',
+            'delivered_to_recipient',
+            'read_by_recipient'
+        )
+    ),
+    deleted INTEGER NOT NULL CHECK (deleted IN (0, 1)),
+    edited_at_ms INTEGER CHECK (edited_at_ms IS NULL OR edited_at_ms >= 0),
+    created_at_ms INTEGER NOT NULL CHECK (created_at_ms >= 0)
+);
+CREATE INDEX IF NOT EXISTS idx_messages_scope ON messages(scope_kind, scope_id, created_at_ms);
+CREATE INDEX IF NOT EXISTS idx_messages_dm_history
+    ON messages(scope_id, created_at_ms DESC, message_id DESC) WHERE scope_kind = 'dm';
+CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(scope_id, thread_root_id, created_at_ms);
+CREATE INDEX IF NOT EXISTS idx_messages_dm_search_time ON messages(created_at_ms DESC, message_id DESC)
+    WHERE scope_kind = 'dm' AND deleted = 0 AND body <> '';
+CREATE INDEX IF NOT EXISTS idx_messages_channel_search
+    ON messages(scope_id, created_at_ms DESC, message_id DESC)
+    WHERE scope_kind = 'channel' AND deleted = 0 AND body <> '';
+CREATE INDEX IF NOT EXISTS idx_messages_pending_dm
+    ON messages(sender_id, created_at_ms DESC, message_id DESC)
+    WHERE scope_kind = 'dm' AND deleted = 0 AND receipt_state IN ('queued_local', 'accepted_by_carrier');
+CREATE INDEX IF NOT EXISTS idx_messages_unread_dm_by_time
+    ON messages(scope_id, created_at_ms, message_id)
+    WHERE scope_kind = 'dm' AND sender_id = scope_id AND deleted = 0
+      AND receipt_state <> 'read_by_recipient';
+DROP INDEX IF EXISTS idx_messages_unread_dm;
+
+CREATE TABLE IF NOT EXISTS relay_repairs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id TEXT NOT NULL REFERENCES messages(message_id) ON DELETE CASCADE,
+    attachment_index INTEGER NOT NULL CHECK (attachment_index >= 0),
+    relay_spec TEXT NOT NULL,
+    attachment_handle BLOB NOT NULL CHECK (length(attachment_handle) = 32),
+    next_check_ms INTEGER NOT NULL CHECK (next_check_ms >= 0),
+    last_result TEXT NOT NULL,
+    UNIQUE(message_id, attachment_index, relay_spec, attachment_handle)
+);
+
+CREATE TRIGGER IF NOT EXISTS delete_tombstoned_relay_repairs
+AFTER UPDATE OF deleted ON messages WHEN NEW.deleted = 1
+BEGIN
+    DELETE FROM relay_repairs WHERE message_id = NEW.message_id;
+END;
+
+CREATE TABLE IF NOT EXISTS dm_receipt_keys (
+    message_id TEXT PRIMARY KEY,
+    receipt_key BLOB NOT NULL CHECK (length(receipt_key) = 32),
+    FOREIGN KEY (message_id) REFERENCES messages(message_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS dm_send_operations (
+    operation_id BLOB PRIMARY KEY NOT NULL CHECK (length(operation_id) = 16),
+    message_id TEXT NOT NULL UNIQUE,
+    request_digest BLOB CHECK (length(request_digest) = 32)
+);
+
+CREATE TABLE IF NOT EXISTS reactions (
+    message_id TEXT NOT NULL,
+    sender_id TEXT NOT NULL,
+    emoji TEXT NOT NULL,
+    PRIMARY KEY (message_id, sender_id, emoji)
+);
+CREATE INDEX IF NOT EXISTS idx_reactions_message ON reactions(message_id);
+
+CREATE TABLE IF NOT EXISTS tombstones (
+    message_id TEXT PRIMARY KEY,
+    deleted_by TEXT NOT NULL,
+    deleted_at_ms INTEGER NOT NULL CHECK (deleted_at_ms >= 0)
+);
+
+CREATE TABLE IF NOT EXISTS outbox_journal (
+    entry_id TEXT PRIMARY KEY,
+    target_id TEXT NOT NULL,
+    packet_bytes BLOB NOT NULL,
+    attempts INTEGER NOT NULL CHECK (attempts >= 0),
+    next_retry_ms INTEGER NOT NULL CHECK (next_retry_ms >= 0),
+    created_at_ms INTEGER NOT NULL CHECK (created_at_ms >= 0)
+);
+CREATE INDEX IF NOT EXISTS idx_outbox_due ON outbox_journal(next_retry_ms, created_at_ms);
+
+CREATE TABLE IF NOT EXISTS dht_records (
+    record_id_hex TEXT PRIMARY KEY,
+    owner_pk BLOB NOT NULL CHECK (length(owner_pk) = 32),
+    schema_cbor BLOB NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS dht_subkeys (
+    record_id_hex TEXT NOT NULL,
+    subkey INTEGER NOT NULL CHECK (subkey >= 0 AND subkey <= 65535),
+    seq INTEGER NOT NULL CHECK (seq >= 0),
+    signed_subkey_cbor BLOB NOT NULL,
+    PRIMARY KEY (record_id_hex, subkey),
+    FOREIGN KEY (record_id_hex) REFERENCES dht_records(record_id_hex) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS discord_archives (
+    guild_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    label TEXT NOT NULL,
+    archive BLOB NOT NULL,
+    PRIMARY KEY (guild_id, channel_id)
+);
+
+CREATE TABLE IF NOT EXISTS discord_archive_erasures (
+    guild_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    message_marker BLOB NOT NULL CHECK (length(message_marker) = 32),
+    PRIMARY KEY (guild_id, channel_id, message_marker)
+);
+";
+
+/// Headless-safe `SQLCipher` 4 endpoint state database.
+///
+/// Requires zero desktop secret-service / GNOME Keyring daemons: keys are derived
+/// directly from a passphrase and 16-byte `vault.salt` via `Argon2id` and applied
+/// via `PRAGMA key = "x'<64-hex>'"` prior to any schema read or write.
+pub struct VaultDb {
+    conn: Mutex<Connection>,
+    vault_dir: Option<PathBuf>,
+    passphrase_check: PassphraseCheck,
+}
+
+enum SavedMessageScope<'a> {
+    Dms(Option<&'a str>),
+    Channel(&'a str),
+    Space(&'a str),
+}
+
+struct PassphraseCheck {
+    salt: [u8; VAULT_SALT_LEN],
+    verifier: Zeroizing<[u8; 32]>,
+}
+
+fn passphrase_verifier(key: &[u8; DERIVED_KEY_LEN]) -> Zeroizing<[u8; 32]> {
+    Zeroizing::new(blake3::derive_key(
+        "wbg.v0.vault-session-passphrase-check",
+        key,
+    ))
+}
+
+impl fmt::Debug for VaultDb {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VaultDb")
+            .field("in_memory", &self.vault_dir.is_none())
+            .finish_non_exhaustive()
+    }
+}
+
+impl VaultDb {
+    /// Checks the named vault files and setup marker without opening a database.
+    #[must_use]
+    pub fn inspect_files(dir: &Path) -> VaultFiles {
+        let db = dir.join(VAULT_DB_FILENAME);
+        let salt = dir.join(VAULT_SALT_FILENAME);
+        let (mut db, salt) = match (open_vault_reader(&db), open_vault_reader(&salt)) {
+            (Ok(None), Ok(None)) => {
+                return if read_setup_salt(dir).is_ok() {
+                    VaultFiles::Missing
+                } else {
+                    VaultFiles::Invalid
+                };
+            }
+            (Ok(Some(db)), Ok(Some(salt))) => (db, salt),
+            (Ok(None), Ok(Some(salt))) => {
+                return match (read_setup_salt(dir), read_salt(salt)) {
+                    (Ok(Some(expected)), Ok(actual)) if expected == actual => VaultFiles::Missing,
+                    _ => VaultFiles::Invalid,
+                };
+            }
+            _ => return VaultFiles::Invalid,
+        };
+        let page_bytes = u64::from(VAULT_PAGE_BYTES);
+        if !db.metadata().is_ok_and(|metadata| {
+            metadata.len() >= page_bytes && metadata.len().is_multiple_of(page_bytes)
+        }) || read_salt(salt).is_err()
+        {
+            return VaultFiles::Invalid;
+        }
+
+        let mut header = [0; 16];
+        if db.read_exact(&mut header).is_ok()
+            && &header != b"SQLite format 3\0"
+            && header != [0; 16]
+        {
+            VaultFiles::Found
+        } else {
+            VaultFiles::Invalid
+        }
+    }
+
+    /// Returns `true` if both `vault.db` and `vault.salt` exist in `dir`.
+    #[must_use]
+    pub fn exists(dir: &Path) -> bool {
+        dir.join(VAULT_DB_FILENAME).is_file() && dir.join(VAULT_SALT_FILENAME).is_file()
+    }
+
+    /// Opens an existing `SQLCipher` vault in `dir` or initializes a new one if
+    /// `vault.db` does not yet exist.
+    ///
+    /// Supplying the wrong `passphrase` for an existing `vault.db` fails cleanly
+    /// with [`VaultError::InvalidPassphrase`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::InvalidPassphrase`] if unlocking fails,
+    /// [`VaultError::CorruptVault`] if `vault.salt` is missing/malformed for an
+    /// existing `vault.db`, or I/O / `SQLCipher` errors.
+    pub fn open(dir: &Path, passphrase: &[u8]) -> Result<Self> {
+        fs::create_dir_all(dir)?;
+        set_dir_permissions_0700(dir)?;
+
+        let db_path = dir.join(VAULT_DB_FILENAME);
+        let salt_path = dir.join(VAULT_SALT_FILENAME);
+        let db_exists_non_empty = vault_file_metadata(&db_path)?.is_some_and(|file| file.len() > 0);
+        let salt_exists = vault_file_metadata(&salt_path)?.is_some();
+
+        let salt = if db_exists_non_empty || salt_exists {
+            read_exact_salt(&salt_path)?
+        } else {
+            let fresh_salt = generate_salt()?;
+            write_atomic_0600(&salt_path, &fresh_salt)?;
+            fresh_salt
+        };
+
+        let (conn, passphrase_check) =
+            open_and_unlock_file(&db_path, passphrase, salt, OpenFlags::default())?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+            vault_dir: Some(dir.to_path_buf()),
+            passphrase_check,
+        })
+    }
+
+    /// Creates a brand-new `SQLCipher` vault in `dir`, failing if either vault file exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::AlreadyExists`] if either vault file already exists, or
+    /// crypto / I/O / `SQLCipher` errors.
+    pub fn create_new(dir: &Path, passphrase: &[u8]) -> Result<Self> {
+        let db_path = dir.join(VAULT_DB_FILENAME);
+        if Self::inspect_files(dir) != VaultFiles::Missing
+            || vault_file_metadata(&dir.join(SETUP_SALT_FILENAME))?.is_some()
+        {
+            return Err(VaultError::AlreadyExists);
+        }
+        fs::create_dir_all(dir)?;
+        set_dir_permissions_0700(dir)?;
+
+        let salt_path = dir.join(VAULT_SALT_FILENAME);
+        let fresh_salt = generate_salt()?;
+        write_atomic_0600(&salt_path, &fresh_salt)?;
+
+        let (conn, passphrase_check) =
+            open_and_unlock_file(&db_path, passphrase, fresh_salt, OpenFlags::default())?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+            vault_dir: Some(dir.to_path_buf()),
+            passphrase_check,
+        })
+    }
+
+    /// Publishes a newly initialized vault for an owner holding the directory lease.
+    /// Before the database is published, setup can be retried using its saved salt.
+    ///
+    /// # Errors
+    /// Returns an error for existing vault data, an invalid setup marker, or a
+    /// failure to initialize or publish the files.
+    pub fn create_initialized(
+        dir: &Path,
+        passphrase: &[u8],
+        account: &LocalAccountRecord,
+        initial_prekeys: &[PreKeyRecord],
+    ) -> Result<Self> {
+        if Self::inspect_files(dir) != VaultFiles::Missing {
+            return Err(VaultError::AlreadyExists);
+        }
+        fs::create_dir_all(dir)?;
+        set_dir_permissions_0700(dir)?;
+        let salt = match read_setup_salt(dir)? {
+            Some(salt) => salt,
+            None => {
+                let salt = generate_salt()?;
+                write_new_setup_file(dir, SETUP_SALT_FILENAME, &salt)?;
+                salt
+            }
+        };
+        sync_setup_directory(dir)?;
+
+        let derived = derive_vault_key(passphrase, &salt)?;
+        let raw_key = format_sqlcipher_raw_key(&derived);
+        let staged = tempfile::Builder::new()
+            .prefix(".vault-setup-db-")
+            .tempfile_in(dir)?
+            .into_temp_path();
+        let mut conn = open_vault_file(&staged, raw_key.as_str(), OpenFlags::default())?;
+        Self::initialize_local_account(&mut conn, account, initial_prekeys)?;
+        conn.close().map_err(|(_, error)| error)?;
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&staged)?
+            .sync_all()?;
+
+        let salt_path = dir.join(VAULT_SALT_FILENAME);
+        if vault_file_metadata(&salt_path)?.is_none() {
+            write_new_setup_file(dir, VAULT_SALT_FILENAME, &salt)?;
+        } else if read_exact_salt(&salt_path)? != salt {
+            return Err(VaultError::AlreadyExists);
+        }
+        sync_setup_directory(dir)?;
+        let db_path = dir.join(VAULT_DB_FILENAME);
+        staged
+            .persist_noclobber(&db_path)
+            .map_err(|error| error.error)?;
+        sync_setup_directory(dir)?;
+
+        if vault_file_metadata(&db_path)?.is_none() {
+            return Err(VaultError::NotInitialized);
+        }
+        let flags = OpenFlags::default() & !OpenFlags::SQLITE_OPEN_CREATE;
+        let conn = open_vault_file(&db_path, raw_key.as_str(), flags)?;
+        clear_setup_salt(dir, salt);
+        Ok(Self {
+            conn: Mutex::new(conn),
+            vault_dir: Some(dir.to_path_buf()),
+            passphrase_check: PassphraseCheck {
+                salt,
+                verifier: passphrase_verifier(&derived),
+            },
+        })
+    }
+
+    /// Opens an existing `SQLCipher` vault in `dir` after checking its account schema.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::NotInitialized`] when neither vault file exists,
+    /// [`VaultError::CorruptVault`] if the files or account schema are invalid, or
+    /// [`VaultError::InvalidPassphrase`] if SQLCipher cannot authenticate the key.
+    pub fn open_existing(dir: &Path, passphrase: &[u8]) -> Result<Self> {
+        let db_path = dir.join(VAULT_DB_FILENAME);
+        let salt_path = dir.join(VAULT_SALT_FILENAME);
+        match Self::inspect_files(dir) {
+            VaultFiles::Missing => return Err(VaultError::NotInitialized),
+            VaultFiles::Invalid => {
+                return Err(VaultError::CorruptVault(
+                    "vault.db and vault.salt are incomplete or invalid".to_string(),
+                ));
+            }
+            VaultFiles::Found => {}
+        }
+        let salt = read_exact_salt(&salt_path)?;
+        let flags = OpenFlags::default() & !OpenFlags::SQLITE_OPEN_CREATE;
+        let (conn, passphrase_check) = open_and_unlock_file(&db_path, passphrase, salt, flags)?;
+        clear_setup_salt(dir, salt);
+        Ok(Self {
+            conn: Mutex::new(conn),
+            vault_dir: Some(dir.to_path_buf()),
+            passphrase_check,
+        })
+    }
+
+    /// Opens an ephemeral in-memory `SQLCipher` vault unlocked via `Argon2id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] if `Argon2id` derivation or `SQLCipher` initialization fails.
+    pub fn open_in_memory(passphrase: &[u8]) -> Result<Self> {
+        let salt = generate_salt()?;
+        let derived = derive_vault_key(passphrase, &salt)?;
+        let raw_key = format_sqlcipher_raw_key(&derived);
+        let conn = Connection::open_in_memory()?;
+        unlock_connection(&conn, raw_key.as_str())?;
+        initialize_connection(&conn)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+            vault_dir: None,
+            passphrase_check: PassphraseCheck {
+                salt,
+                verifier: passphrase_verifier(&derived),
+            },
+        })
+    }
+
+    /// Checks the passphrase against this open connection's authenticated vault key.
+    ///
+    /// # Errors
+    /// Returns an error if key derivation fails or the passphrase does not match.
+    pub fn verify_passphrase(&self, passphrase: &[u8]) -> Result<()> {
+        let derived = derive_vault_key(passphrase, &self.passphrase_check.salt)?;
+        let candidate = passphrase_verifier(&derived);
+        if bool::from(
+            candidate
+                .as_slice()
+                .ct_eq(self.passphrase_check.verifier.as_slice()),
+        ) {
+            Ok(())
+        } else {
+            Err(VaultError::InvalidPassphrase)
+        }
+    }
+
+    /// Queries the active `SQLCipher` library version string on this vault connection.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] if the mutex is poisoned or the pragma query fails.
+    pub fn cipher_version(&self) -> Result<String> {
+        let conn = self.lock_conn()?;
+        let version: String = conn.pragma_query_value(None, "cipher_version", |row| row.get(0))?;
+        Ok(version)
+    }
+
+    fn lock_conn(&self) -> Result<MutexGuard<'_, Connection>> {
+        self.conn.lock().map_err(|_| VaultError::LockPoisoned)
+    }
+
+    /// Records recurring consent, returning the existing ID on an identical retry.
+    ///
+    /// A full schedule returns `None`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a vault error on a failed write or invalid index or timestamp.
+    pub fn schedule_relay_repair(
+        &self,
+        message_id: &str,
+        attachment_index: usize,
+        relay_spec: &str,
+        attachment_handle: &[u8; 32],
+        now_ms: u64,
+    ) -> Result<Option<i64>> {
+        const MAX_JOBS: i64 = 16;
+        let now_ms = u64_to_sql(now_ms, "next_check_ms")?;
+        let index = i64::try_from(attachment_index)
+            .map_err(|_| VaultError::InvalidInput("attachment index out of range".into()))?;
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing = tx
+            .query_row(
+                "SELECT id FROM relay_repairs WHERE message_id = ?1 AND attachment_index = ?2
+             AND relay_spec = ?3 AND attachment_handle = ?4",
+                params![message_id, index, relay_spec, attachment_handle],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if existing.is_some() {
+            return Ok(existing);
+        }
+        let count: i64 =
+            tx.query_row("SELECT count(*) FROM relay_repairs", [], |row| row.get(0))?;
+        if count >= MAX_JOBS {
+            return Ok(None);
+        }
+        tx.execute(
+            "INSERT INTO relay_repairs
+                (message_id, attachment_index, relay_spec, attachment_handle, next_check_ms, last_result)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'scheduled')",
+            params![message_id, index, relay_spec, attachment_handle, now_ms],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(Some(id))
+    }
+
+    /// Lists locally authorized repairs in next-check order.
+    ///
+    /// # Errors
+    ///
+    /// Returns a vault error if the database cannot be read.
+    pub fn list_relay_repairs(&self) -> Result<Vec<RelayRepairJob>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, message_id, attachment_index, relay_spec, attachment_handle,
+                    next_check_ms, last_result
+             FROM relay_repairs ORDER BY next_check_ms, id",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let attachment_index: i64 = row.get(2)?;
+            let next_check_ms: i64 = row.get(5)?;
+            Ok(RelayRepairJob {
+                id: row.get(0)?,
+                message_id: row.get(1)?,
+                attachment_index: usize::try_from(attachment_index)
+                    .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(2, attachment_index))?,
+                relay_spec: row.get(3)?,
+                attachment_handle: row.get(4)?,
+                next_check_ms: u64::try_from(next_check_ms)
+                    .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(5, next_check_ms))?,
+                last_result: row.get(6)?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
+    }
+
+    /// Checks whether this specific consent still exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns a vault error if the database cannot be read.
+    pub fn has_relay_repair(&self, id: i64) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM relay_repairs WHERE id = ?1)",
+            [id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Reserves the next retry time and records a local outcome if consent still exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns a vault error if the write failed or the timestamp is out of range.
+    pub fn record_relay_repair(&self, id: i64, next_check_ms: u64, outcome: &str) -> Result<()> {
+        let next_check_ms = u64_to_sql(next_check_ms, "next_check_ms")?;
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE relay_repairs SET next_check_ms = ?2, last_result = ?3 WHERE id = ?1",
+            params![id, next_check_ms, outcome],
+        )?;
+        Ok(())
+    }
+
+    /// Cancels a schedule by its local ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns a vault error if the deletion fails.
+    pub fn cancel_relay_repair(&self, id: i64) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        Ok(conn.execute("DELETE FROM relay_repairs WHERE id = ?1", [id])? != 0)
+    }
+
+    /// Lists saved personal Discord channels as `(guild_id, channel_id, label)`.
+    ///
+    /// # Errors
+    /// Returns a vault error if the database cannot be read.
+    pub fn list_discord_archives(&self) -> Result<Vec<(String, String, String)>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT guild_id, channel_id, label FROM discord_archives
+             ORDER BY label COLLATE NOCASE, guild_id, channel_id",
+        )?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Returns the stored payload bytes counted against the personal archive allowance.
+    ///
+    /// # Errors
+    /// Returns a vault error if the database cannot be read.
+    pub fn discord_archive_payload_bytes(&self) -> Result<i64> {
+        Ok(self.lock_conn()?.query_row(
+            "SELECT COALESCE(SUM(length(archive)), 0) FROM discord_archives",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Reads the encrypted vault's archive payload for one saved channel.
+    ///
+    /// # Errors
+    /// Returns a vault error if the database cannot be read.
+    pub fn get_discord_archive(&self, guild_id: &str, channel_id: &str) -> Result<Option<Vec<u8>>> {
+        let conn = self.lock_conn()?;
+        Ok(conn
+            .query_row(
+                "SELECT archive FROM discord_archives WHERE guild_id = ?1 AND channel_id = ?2",
+                params![guild_id, channel_id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Replaces one personal archive atomically within the vault's archive allowance.
+    ///
+    /// # Errors
+    /// Returns an error if storing the archive would exceed the channel or byte limit,
+    /// or the database cannot commit the update.
+    pub fn put_discord_archive(
+        &self,
+        guild_id: &str,
+        channel_id: &str,
+        label: &str,
+        archive: &[u8],
+    ) -> Result<()> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (channels, bytes): (i64, i64) = tx.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(length(archive)), 0) FROM discord_archives
+             WHERE guild_id != ?1 OR channel_id != ?2",
+            params![guild_id, channel_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let archive_bytes =
+            i64::try_from(archive.len()).map_err(|_| VaultError::CounterOverflow)?;
+        if channels >= DISCORD_ARCHIVE_CHANNEL_LIMIT
+            || archive_bytes > DISCORD_ARCHIVE_STORAGE_LIMIT.saturating_sub(bytes)
+        {
+            return Err(VaultError::ArchiveStorageFull);
+        }
+        tx.execute(
+            "INSERT INTO discord_archives (guild_id, channel_id, label, archive) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(guild_id, channel_id) DO UPDATE SET label = excluded.label, archive = excluded.archive",
+            params![guild_id, channel_id, label, archive],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Reads the local reimport exclusions for this Discord channel.
+    ///
+    /// # Errors
+    /// Returns a vault error if the database cannot be read.
+    pub fn discord_archive_erasure_markers(
+        &self,
+        guild_id: &str,
+        channel_id: &str,
+    ) -> Result<BTreeSet<Vec<u8>>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT message_marker FROM discord_archive_erasures
+             WHERE guild_id = ?1 AND channel_id = ?2",
+        )?;
+        let rows = stmt.query_map(params![guild_id, channel_id], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Commits the shortened archive and its reimport exclusion together.
+    ///
+    /// # Errors
+    /// Returns a vault error if the database cannot commit the removal.
+    pub fn erase_discord_archive_message(
+        &self,
+        guild_id: &str,
+        channel_id: &str,
+        marker: &[u8; 32],
+        archive: &[u8],
+    ) -> Result<bool> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let updated = tx.execute(
+            "UPDATE discord_archives SET archive = ?3 WHERE guild_id = ?1 AND channel_id = ?2",
+            params![guild_id, channel_id, archive],
+        )?;
+        if updated == 0 {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO discord_archive_erasures (guild_id, channel_id, message_marker)
+             VALUES (?1, ?2, ?3)",
+            params![guild_id, channel_id, marker],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Removes one saved personal channel archive.
+    ///
+    /// # Errors
+    /// Returns a vault error if the database cannot commit the removal.
+    pub fn delete_discord_archive(&self, guild_id: &str, channel_id: &str) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        Ok(conn.execute(
+            "DELETE FROM discord_archives WHERE guild_id = ?1 AND channel_id = ?2",
+            params![guild_id, channel_id],
+        )? != 0)
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. local_account & local_seq_floor
+    // -------------------------------------------------------------------------
+
+    fn initialize_local_account(
+        conn: &mut Connection,
+        account: &LocalAccountRecord,
+        initial_prekeys: &[PreKeyRecord],
+    ) -> Result<()> {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let has_account: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM local_account WHERE singleton_id = 1)",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_account {
+            return Err(VaultError::AlreadyExists);
+        }
+        for prekey in initial_prekeys {
+            Self::write_prekey(&tx, prekey)?;
+        }
+        Self::write_local_account(&tx, account)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Inserts or replaces the singleton `local_account` row.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on integer conversion or `SQLCipher` write failure.
+    pub fn put_local_account(&self, account: &LocalAccountRecord) -> Result<()> {
+        let conn = self.lock_conn()?;
+        Self::write_local_account(&conn, account)
+    }
+
+    fn write_local_account(conn: &Connection, account: &LocalAccountRecord) -> Result<()> {
+        let seq_floor = u64_to_sql(account.local_seq_floor, "local_seq_floor")?;
+        let created_at = u64_to_sql(account.created_at_ms, "created_at_ms")?;
+        conn.execute(
+            "INSERT INTO local_account (
+                singleton_id, account_id, alias, identity_seed_or_keys_blob,
+                route_secret_blob, local_seq_floor, created_at_ms
+             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(singleton_id) DO UPDATE SET
+                account_id = excluded.account_id,
+                alias = excluded.alias,
+                identity_seed_or_keys_blob = excluded.identity_seed_or_keys_blob,
+                route_secret_blob = excluded.route_secret_blob,
+                local_seq_floor = excluded.local_seq_floor,
+                created_at_ms = excluded.created_at_ms",
+            params![
+                account.account_id,
+                account.alias,
+                account.identity_seed_or_keys_blob,
+                account.route_secret_blob,
+                seq_floor,
+                created_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Reads the singleton `local_account` row if initialized.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read or column conversion failure.
+    pub fn get_local_account(&self) -> Result<Option<LocalAccountRecord>> {
+        let conn = self.lock_conn()?;
+        let row = conn
+            .query_row(LOCAL_ACCOUNT_SELECT, [], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                    row.get::<_, Vec<u8>>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, i64>(5)?,
+                ))
+            })
+            .optional()?;
+
+        row.map(
+            |(account_id, alias, identity_blob, route_blob, seq_i64, created_i64)| {
+                Ok(LocalAccountRecord {
+                    account_id,
+                    alias,
+                    identity_seed_or_keys_blob: identity_blob,
+                    route_secret_blob: route_blob,
+                    local_seq_floor: sql_to_u64(seq_i64, "local_seq_floor")?,
+                    created_at_ms: sql_to_u64(created_i64, "created_at_ms")?,
+                })
+            },
+        )
+        .transpose()
+    }
+
+    /// Updates the local account display alias.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::NoLocalAccount`] if no local account exists.
+    pub fn update_local_alias(&self, alias: &str) -> Result<()> {
+        let conn = self.lock_conn()?;
+        let changed = conn.execute(
+            "UPDATE local_account SET alias = ?1 WHERE singleton_id = 1",
+            params![alias],
+        )?;
+        if changed == 0 {
+            return Err(VaultError::NoLocalAccount);
+        }
+        Ok(())
+    }
+
+    /// Updates the local account inbound route secret blob.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::NoLocalAccount`] if no local account exists.
+    pub fn update_local_route_secret(&self, route_secret_blob: &[u8]) -> Result<()> {
+        let conn = self.lock_conn()?;
+        let changed = conn.execute(
+            "UPDATE local_account SET route_secret_blob = ?1 WHERE singleton_id = 1",
+            params![route_secret_blob],
+        )?;
+        if changed == 0 {
+            return Err(VaultError::NoLocalAccount);
+        }
+        Ok(())
+    }
+
+    /// Reads the current persisted `local_seq_floor` from `local_account`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::NoLocalAccount`] if no local account exists.
+    pub fn local_seq_floor(&self) -> Result<u64> {
+        let conn = self.lock_conn()?;
+        let raw: Option<i64> = conn
+            .query_row(
+                "SELECT local_seq_floor FROM local_account WHERE singleton_id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let val = raw.ok_or(VaultError::NoLocalAccount)?;
+        sql_to_u64(val, "local_seq_floor")
+    }
+
+    /// Atomically increments `local_seq_floor` by `1` and returns the newly allocated sequence number.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::NoLocalAccount`] if no local account exists, or
+    /// [`VaultError::CounterOverflow`] on integer overflow.
+    pub fn next_local_seq(&self) -> Result<u64> {
+        self.bump_local_seq_floor(1)
+    }
+
+    /// Atomically adds `delta` to `local_seq_floor` and returns the new value.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::NoLocalAccount`] if no local account exists, or
+    /// [`VaultError::CounterOverflow`] on integer overflow.
+    pub fn bump_local_seq_floor(&self, delta: u64) -> Result<u64> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current_i64: Option<i64> = tx
+            .query_row(
+                "SELECT local_seq_floor FROM local_account WHERE singleton_id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let current = sql_to_u64(
+            current_i64.ok_or(VaultError::NoLocalAccount)?,
+            "local_seq_floor",
+        )?;
+        let updated = current
+            .checked_add(delta)
+            .ok_or(VaultError::CounterOverflow)?;
+        let updated_i64 = u64_to_sql(updated, "local_seq_floor")?;
+        tx.execute(
+            "UPDATE local_account SET local_seq_floor = ?1 WHERE singleton_id = 1",
+            params![updated_i64],
+        )?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    /// Commits a range of outbound call sequences for one canonical wire room.
+    /// A restarted endpoint skips the remaining numbers of any prior reservation.
+    ///
+    /// # Errors
+    /// Returns an error on database failure or if the exact browser sequence range is exhausted.
+    pub fn reserve_call_sequences(&self, wire_room_id: &str) -> Result<RangeInclusive<u64>> {
+        let key = blake3::derive_key("wbg.v0.vault-call-counter-room", wire_room_id.as_bytes());
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let stored: Option<i64> = tx
+            .query_row(
+                "SELECT reserved_through FROM call_sequence_reservations WHERE room_key = ?1",
+                [key.as_slice()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let floor = stored
+            .map(|value| sql_to_u64(value, "call sequence"))
+            .transpose()?
+            .unwrap_or(FIRST_DURABLE_CALL_SEQ - 1);
+        let last = floor
+            .checked_add(CALL_SEQ_RESERVATION)
+            .filter(|last| *last <= MAX_CALL_SEQ)
+            .ok_or(VaultError::CounterOverflow)?;
+        tx.execute(
+            "INSERT INTO call_sequence_reservations (room_key, reserved_through) VALUES (?1, ?2)
+             ON CONFLICT(room_key) DO UPDATE SET reserved_through = excluded.reserved_through",
+            params![key.as_slice(), u64_to_sql(last, "call sequence")?],
+        )?;
+        tx.commit()?;
+        Ok(floor + 1..=last)
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. prekeys (with atomic consume_one_time_prekey)
+    // -------------------------------------------------------------------------
+
+    /// Inserts or updates a signed or one-time X3DH prekey record.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on `SQLCipher` failure.
+    pub fn put_prekey(&self, prekey: &PreKeyRecord) -> Result<()> {
+        let conn = self.lock_conn()?;
+        Self::write_prekey(&conn, prekey)
+    }
+
+    fn write_prekey(conn: &Connection, prekey: &PreKeyRecord) -> Result<()> {
+        conn.execute(
+            "INSERT INTO prekeys (kind, prekey_id, secret_bytes, public_bytes, sig_bytes, consumed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(kind, prekey_id) DO UPDATE SET
+                secret_bytes = excluded.secret_bytes,
+                public_bytes = excluded.public_bytes,
+                sig_bytes = excluded.sig_bytes,
+                consumed = excluded.consumed",
+            params![
+                prekey.kind.as_str(),
+                i64::from(prekey.prekey_id),
+                prekey.secret_bytes,
+                prekey.public_bytes,
+                prekey.sig_bytes,
+                bool_to_sql(prekey.consumed),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Fetches a specific prekey by `(kind, prekey_id)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn get_prekey(&self, kind: PreKeyKind, prekey_id: u32) -> Result<Option<PreKeyRecord>> {
+        let conn = self.lock_conn()?;
+        let row = conn
+            .query_row(
+                "SELECT kind, prekey_id, secret_bytes, public_bytes, sig_bytes, consumed
+                 FROM prekeys WHERE kind = ?1 AND prekey_id = ?2",
+                params![kind.as_str(), i64::from(prekey_id)],
+                read_prekey_tuple,
+            )
+            .optional()?;
+        row.map(tuple_to_prekey).transpose()
+    }
+
+    /// Returns the most recent unconsumed signed prekey (highest `prekey_id`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn latest_signed_prekey(&self) -> Result<Option<PreKeyRecord>> {
+        let conn = self.lock_conn()?;
+        let row = conn
+            .query_row(
+                "SELECT kind, prekey_id, secret_bytes, public_bytes, sig_bytes, consumed
+                 FROM prekeys
+                 WHERE kind = 'signed' AND consumed = 0
+                 ORDER BY prekey_id DESC LIMIT 1",
+                [],
+                read_prekey_tuple,
+            )
+            .optional()?;
+        row.map(tuple_to_prekey).transpose()
+    }
+
+    /// Lists all unconsumed one-time prekeys ordered by `prekey_id ASC`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn list_unconsumed_one_time_prekeys(&self) -> Result<Vec<PreKeyRecord>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT kind, prekey_id, secret_bytes, public_bytes, sig_bytes, consumed
+             FROM prekeys
+             WHERE kind = 'one_time' AND consumed = 0
+             ORDER BY prekey_id ASC",
+        )?;
+        let rows = stmt.query_map([], read_prekey_tuple)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(tuple_to_prekey(row?)?);
+        }
+        Ok(out)
+    }
+
+    /// Lists all prekeys (`signed` and `one_time`) in deterministic order.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn list_prekeys(&self) -> Result<Vec<PreKeyRecord>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT kind, prekey_id, secret_bytes, public_bytes, sig_bytes, consumed
+             FROM prekeys ORDER BY kind ASC, prekey_id ASC",
+        )?;
+        let rows = stmt.query_map([], read_prekey_tuple)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(tuple_to_prekey(row?)?);
+        }
+        Ok(out)
+    }
+
+    /// Atomically marks `one_time` prekey `prekey_id` as consumed and returns its
+    /// secret material once.
+    ///
+    /// Subsequent calls for the same `prekey_id` return `Ok(None)`, preventing
+    /// one-time prekey reuse across concurrent or replayed X3DH handshakes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] if the transaction fails.
+    pub fn consume_one_time_prekey(&self, prekey_id: u32) -> Result<Option<PreKeyRecord>> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let row = tx
+            .query_row(
+                "SELECT kind, prekey_id, secret_bytes, public_bytes, sig_bytes, consumed
+                 FROM prekeys
+                 WHERE kind = 'one_time' AND prekey_id = ?1 AND consumed = 0",
+                params![i64::from(prekey_id)],
+                read_prekey_tuple,
+            )
+            .optional()?;
+
+        let Some(raw) = row else {
+            tx.commit()?;
+            return Ok(None);
+        };
+
+        let mut record = tuple_to_prekey(raw)?;
+        if !Self::clear_one_time_prekey(&tx, prekey_id)? {
+            tx.commit()?;
+            return Ok(None);
+        }
+        tx.commit()?;
+        record.consumed = true;
+        Ok(Some(record))
+    }
+
+    fn clear_one_time_prekey(conn: &Connection, prekey_id: u32) -> Result<bool> {
+        let empty_secret: [u8; 0] = [];
+        Ok(conn.execute(
+            "UPDATE prekeys SET consumed = 1, secret_bytes = ?1
+             WHERE kind = 'one_time' AND prekey_id = ?2 AND consumed = 0",
+            params![empty_secret.as_slice(), i64::from(prekey_id)],
+        )? != 0)
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. contacts
+    // -------------------------------------------------------------------------
+
+    /// Inserts or updates a peer `ContactRecord`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database write failure.
+    pub fn upsert_contact(&self, contact: &ContactRecord) -> Result<()> {
+        let conn = self.lock_conn()?;
+        Self::write_contact(&conn, contact)
+    }
+
+    fn write_contact(conn: &Connection, contact: &ContactRecord) -> Result<()> {
+        let updated_at = u64_to_sql(contact.updated_at_ms, "updated_at_ms")?;
+        conn.execute(
+            "INSERT INTO contacts (
+                contact_id, alias, descriptor_cbor, safety_code,
+                verified, route_blob, dht_record_cap_opt, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(contact_id) DO UPDATE SET
+                alias = excluded.alias,
+                descriptor_cbor = excluded.descriptor_cbor,
+                safety_code = excluded.safety_code,
+                verified = excluded.verified,
+                route_blob = excluded.route_blob,
+                dht_record_cap_opt = excluded.dht_record_cap_opt,
+                updated_at_ms = excluded.updated_at_ms",
+            params![
+                contact.contact_id,
+                contact.alias,
+                contact.descriptor_cbor,
+                contact.safety_code,
+                bool_to_sql(contact.verified),
+                contact.route_blob,
+                contact.dht_record_cap_opt,
+                updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Fetches a single contact by `contact_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn get_contact(&self, contact_id: &str) -> Result<Option<ContactRecord>> {
+        let conn = self.lock_conn()?;
+        let row = conn
+            .query_row(
+                "SELECT contact_id, alias, descriptor_cbor, safety_code,
+                        verified, route_blob, dht_record_cap_opt, updated_at_ms
+                 FROM contacts WHERE contact_id = ?1",
+                params![contact_id],
+                read_contact_tuple,
+            )
+            .optional()?;
+        row.map(tuple_to_contact).transpose()
+    }
+
+    /// Lists all contacts ordered by `alias ASC, contact_id ASC`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn list_contacts(&self) -> Result<Vec<ContactRecord>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT contact_id, alias, descriptor_cbor, safety_code,
+                    verified, route_blob, dht_record_cap_opt, updated_at_ms
+             FROM contacts ORDER BY alias ASC, contact_id ASC",
+        )?;
+        let rows = stmt.query_map([], read_contact_tuple)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(tuple_to_contact(row?)?);
+        }
+        Ok(out)
+    }
+
+    /// Lists the contacts whose desktop and sound alerts are muted in this vault.
+    ///
+    /// # Errors
+    /// Returns an error on database read failure.
+    pub fn muted_dm_alerts(&self) -> Result<Vec<String>> {
+        let conn = self.lock_conn()?;
+        Self::read_muted_dm_alerts(&conn)
+    }
+
+    /// Changes one DM alert preference and returns the committed list of muted contacts.
+    ///
+    /// # Errors
+    /// Returns an error on database failure.
+    pub fn set_dm_alerts_muted(&self, contact_id: &str, muted: bool) -> Result<Vec<String>> {
+        let conn = self.lock_conn()?;
+        let tx = conn.unchecked_transaction()?;
+        if muted {
+            tx.execute(
+                "INSERT INTO muted_dm_alerts (contact_id) VALUES (?1)
+                 ON CONFLICT(contact_id) DO NOTHING",
+                params![contact_id],
+            )?;
+        } else {
+            tx.execute(
+                "DELETE FROM muted_dm_alerts WHERE contact_id = ?1",
+                params![contact_id],
+            )?;
+        }
+        let contacts = Self::read_muted_dm_alerts(&tx)?;
+        tx.commit()?;
+        Ok(contacts)
+    }
+
+    fn read_muted_dm_alerts(conn: &Connection) -> Result<Vec<String>> {
+        let mut stmt =
+            conn.prepare("SELECT contact_id FROM muted_dm_alerts ORDER BY contact_id")?;
+        let contacts = stmt.query_map([], |row| row.get(0))?;
+        Ok(contacts.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Loads the last identity-verified route announcement and its rollback floor.
+    ///
+    /// # Errors
+    /// Returns an error on database failure or an invalid stored sequence.
+    pub fn verified_dm_route(&self, contact_id: &str) -> Result<Option<(u64, Vec<u8>)>> {
+        let conn = self.lock_conn()?;
+        let row: Option<(i64, Vec<u8>)> = conn
+            .query_row(
+                "SELECT seq, signed_announcement FROM verified_dm_routes WHERE contact_id = ?1",
+                [contact_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        row.map(|(seq, bytes)| Ok((sql_to_u64(seq, "route seq")?, bytes)))
+            .transpose()
+    }
+
+    /// Remembers a route after the caller has authenticated its author and sequence.
+    /// An older or equal sequence leaves the cached announcement intact.
+    ///
+    /// # Errors
+    /// Returns an error on database failure or an out-of-range sequence.
+    pub fn remember_verified_dm_route(
+        &self,
+        contact_id: &str,
+        seq: u64,
+        announcement: &[u8],
+    ) -> Result<()> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO verified_dm_routes (contact_id, seq, signed_announcement)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(contact_id) DO UPDATE SET
+                 seq = excluded.seq, signed_announcement = excluded.signed_announcement
+             WHERE excluded.seq > verified_dm_routes.seq",
+            params![contact_id, u64_to_sql(seq, "route seq")?, announcement],
+        )?;
+        Ok(())
+    }
+
+    /// Sets the `verified` flag on an existing contact.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database write failure.
+    pub fn set_contact_verified(
+        &self,
+        contact_id: &str,
+        verified: bool,
+        updated_at_ms: u64,
+    ) -> Result<bool> {
+        let ts = u64_to_sql(updated_at_ms, "updated_at_ms")?;
+        let conn = self.lock_conn()?;
+        let changed = conn.execute(
+            "UPDATE contacts SET verified = ?1, updated_at_ms = ?2 WHERE contact_id = ?3",
+            params![bool_to_sql(verified), ts, contact_id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Verifies `candidate_safety_code` in constant time against the contact's persisted
+    /// `safety_code` and marks `verified = true` when matched.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::NotFound`] if `contact_id` does not exist.
+    pub fn verify_contact_safety_code(
+        &self,
+        contact_id: &str,
+        candidate_safety_code: &str,
+        updated_at_ms: u64,
+    ) -> Result<bool> {
+        let ts = u64_to_sql(updated_at_ms, "updated_at_ms")?;
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let stored_code: Option<String> = tx
+            .query_row(
+                "SELECT safety_code FROM contacts WHERE contact_id = ?1",
+                params![contact_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let expected = stored_code.ok_or_else(|| VaultError::NotFound(contact_id.to_string()))?;
+        let matched = expected
+            .as_bytes()
+            .ct_eq(candidate_safety_code.as_bytes())
+            .into();
+        if matched {
+            tx.execute(
+                "UPDATE contacts SET verified = 1, updated_at_ms = ?1 WHERE contact_id = ?2",
+                params![ts, contact_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(matched)
+    }
+
+    /// Deletes a contact record by `contact_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database failure.
+    pub fn delete_contact(&self, contact_id: &str) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        let removed = conn.execute(
+            "DELETE FROM contacts WHERE contact_id = ?1",
+            params![contact_id],
+        )?;
+        Ok(removed > 0)
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. dm_sessions
+    // -------------------------------------------------------------------------
+
+    /// Persists or updates a 1:1 Double Ratchet session state for `contact_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database write failure.
+    pub fn put_dm_session(&self, session: &DmSessionRecord) -> Result<()> {
+        let conn = self.lock_conn()?;
+        Self::write_dm_session(&conn, session)
+    }
+
+    /// Checks this vault's durable invite replay marker.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the marker cannot be read.
+    pub fn has_accepted_contact_invite(&self, record_id: &[u8; 32]) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM accepted_contact_invites WHERE record_id = ?1)",
+            params![record_id.as_slice()],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Installs an accepted invitation and its replay marker in one transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an expired/replayed offer, an existing contact, or a write failure.
+    pub fn commit_accepted_contact_invite(
+        &self,
+        record_id: &[u8; 32],
+        expires_at_ms: u64,
+        contact: &ContactRecord,
+        session: &DmSessionRecord,
+    ) -> Result<()> {
+        if expires_at_ms <= session.updated_at_ms {
+            return Err(VaultError::InvalidInput("contact invite expired".into()));
+        }
+        let expires = u64_to_sql(expires_at_ms, "expires_at_ms")?;
+        let now = u64_to_sql(session.updated_at_ms, "updated_at_ms")?;
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM accepted_contact_invites WHERE expires_at_ms <= ?1",
+            params![now],
+        )?;
+        let inserted = tx.execute(
+            "INSERT INTO accepted_contact_invites (record_id, expires_at_ms) VALUES (?1, ?2)
+             ON CONFLICT(record_id) DO NOTHING",
+            params![record_id.as_slice(), expires],
+        )?;
+        if inserted == 0 {
+            return Err(VaultError::InvalidInput(
+                "contact invite already accepted".into(),
+            ));
+        }
+        Self::write_new_invite_contact(&tx, contact, session)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Installs a verified response and consumes its reserved prekey atomically.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a spent prekey, an existing contact, or a write failure.
+    pub fn commit_contact_invite_response(
+        &self,
+        one_time_prekey_id: u32,
+        contact: &ContactRecord,
+        session: &DmSessionRecord,
+    ) -> Result<()> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !Self::clear_one_time_prekey(&tx, one_time_prekey_id)? {
+            return Err(VaultError::InvalidInput(
+                "invite one-time prekey already used".into(),
+            ));
+        }
+        Self::write_new_invite_contact(&tx, contact, session)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn write_new_invite_contact(
+        conn: &Connection,
+        contact: &ContactRecord,
+        session: &DmSessionRecord,
+    ) -> Result<()> {
+        if session.contact_id != contact.contact_id {
+            return Err(VaultError::InvalidInput(
+                "invite session does not match contact".into(),
+            ));
+        }
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM contacts WHERE contact_id = ?1)
+                    OR EXISTS(SELECT 1 FROM dm_sessions WHERE contact_id = ?1)",
+            params![contact.contact_id],
+            |row| row.get(0),
+        )?;
+        if exists {
+            return Err(VaultError::InvalidInput("contact already exists".into()));
+        }
+        Self::write_contact(conn, contact)?;
+        Self::write_dm_session(conn, session)
+    }
+
+    fn write_dm_session(conn: &Connection, session: &DmSessionRecord) -> Result<()> {
+        let ts = u64_to_sql(session.updated_at_ms, "updated_at_ms")?;
+        conn.execute(
+            "INSERT INTO dm_sessions (contact_id, ratchet_state_bytes, updated_at_ms)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(contact_id) DO UPDATE SET
+                ratchet_state_bytes = excluded.ratchet_state_bytes,
+                updated_at_ms = excluded.updated_at_ms",
+            params![session.contact_id, session.ratchet_state_bytes, ts],
+        )?;
+        Ok(())
+    }
+
+    /// Atomically stores an outgoing DM, its receipt key, advanced ratchet, and retry packet.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a mismatched scope, an existing message or outbox ID,
+    /// a tombstone, or a database write failure.
+    pub fn commit_outbound_dm(
+        &self,
+        session: &DmSessionRecord,
+        msg: &MessageRecord,
+        outbox: &OutboxEntry,
+        receipt_key: &[u8; 32],
+    ) -> Result<()> {
+        self.commit_outbound_dm_with_operation(session, msg, outbox, receipt_key, None)
+    }
+
+    /// Atomically stores an outgoing DM and an optional local operation ID and request digest.
+    ///
+    /// # Errors
+    ///
+    /// Also refuses an operation ID that already belongs to another send.
+    pub fn commit_outbound_dm_with_operation(
+        &self,
+        session: &DmSessionRecord,
+        msg: &MessageRecord,
+        outbox: &OutboxEntry,
+        receipt_key: &[u8; 32],
+        operation: Option<(&[u8; 16], &[u8; 32])>,
+    ) -> Result<()> {
+        if msg.scope_kind != MessageScopeKind::Dm
+            || msg.scope_id != session.contact_id
+            || msg.scope_id != outbox.target_id
+            || msg.receipt_state != ReceiptState::QueuedLocal
+            || msg.deleted
+        {
+            return Err(VaultError::InvalidInput(
+                "invalid outgoing DM records".into(),
+            ));
+        }
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::require_new_message_id(&tx, &msg.message_id)?;
+        let outbox_exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM outbox_journal WHERE entry_id = ?1)",
+            params![outbox.entry_id],
+            |row| row.get(0),
+        )?;
+        if outbox_exists {
+            return Err(VaultError::InvalidInput("outbox ID already exists".into()));
+        }
+        Self::write_dm_session(&tx, session)?;
+        if !Self::write_message(&tx, msg)? {
+            return Err(VaultError::Tombstoned(msg.message_id.clone()));
+        }
+        Self::insert_dm_receipt_key(&tx, &msg.message_id, receipt_key)?;
+        if let Some((id, digest)) = operation {
+            tx.execute(
+                "INSERT INTO dm_send_operations (operation_id, message_id, request_digest) VALUES (?1, ?2, ?3)",
+                params![id.as_slice(), msg.message_id, digest.as_slice()],
+            )?;
+        }
+        Self::write_outbox_entry(&tx, outbox)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Looks up a committed send. A tombstoned send retains only its message ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation cannot be read.
+    pub fn get_dm_send_operation(
+        &self,
+        id: &[u8; 16],
+    ) -> Result<Option<(String, Option<Vec<u8>>)>> {
+        self.lock_conn()?
+            .query_row(
+                "SELECT message_id, request_digest FROM dm_send_operations WHERE operation_id = ?1",
+                [id.as_slice()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    /// Atomically advances an inbound DM session, updates contact state, and
+    /// stores the authenticated chat and its optional receipt key when present.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for mismatched records, an existing message ID, or a
+    /// database write failure.
+    pub fn commit_inbound_dm(
+        &self,
+        session: &DmSessionRecord,
+        contact: &ContactRecord,
+        chat: Option<(&MessageRecord, Option<&[u8; 32]>)>,
+    ) -> Result<()> {
+        if session.contact_id != contact.contact_id
+            || chat.is_some_and(|(msg, _)| {
+                msg.scope_kind != MessageScopeKind::Dm
+                    || msg.scope_id != contact.contact_id
+                    || msg.sender_id != contact.contact_id
+                    || msg.receipt_state != ReceiptState::DeliveredToRecipient
+            })
+        {
+            return Err(VaultError::InvalidInput(
+                "invalid incoming DM records".into(),
+            ));
+        }
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::write_contact(&tx, contact)?;
+        Self::write_dm_session(&tx, session)?;
+        if let Some((msg, receipt_key)) = chat {
+            Self::require_new_message_id(&tx, &msg.message_id)?;
+            Self::write_message(&tx, msg)?;
+            if let Some(receipt_key) = receipt_key {
+                Self::insert_dm_receipt_key(&tx, &msg.message_id, receipt_key)?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn insert_dm_receipt_key(
+        conn: &Connection,
+        message_id: &str,
+        receipt_key: &[u8; 32],
+    ) -> Result<()> {
+        conn.execute(
+            "INSERT INTO dm_receipt_keys (message_id, receipt_key) VALUES (?1, ?2)",
+            params![message_id, receipt_key.as_slice()],
+        )?;
+        Ok(())
+    }
+
+    /// Returns the receipt key for a stored DM when one was committed with it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the vault cannot read the key or its length is invalid.
+    pub fn dm_receipt_key(&self, message_id: &str) -> Result<Option<Zeroizing<[u8; 32]>>> {
+        let conn = self.lock_conn()?;
+        let bytes = conn
+            .query_row(
+                "SELECT receipt_key FROM dm_receipt_keys WHERE message_id = ?1",
+                params![message_id],
+                |row| row.get::<_, Vec<u8>>(0),
+            )
+            .optional()?
+            .map(Zeroizing::new);
+        bytes
+            .map(|bytes| {
+                let mut key = Zeroizing::new([0u8; 32]);
+                if bytes.len() != key.len() {
+                    return Err(VaultError::CorruptVault(
+                        "invalid DM receipt key length".into(),
+                    ));
+                }
+                key.copy_from_slice(&bytes);
+                Ok(key)
+            })
+            .transpose()
+    }
+
+    fn require_new_message_id(conn: &Connection, message_id: &str) -> Result<()> {
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE message_id = ?1)",
+            params![message_id],
+            |row| row.get(0),
+        )?;
+        if exists {
+            return Err(VaultError::InvalidInput("message ID already exists".into()));
+        }
+        Ok(())
+    }
+
+    /// Fetches the persisted Double Ratchet session state for `contact_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn get_dm_session(&self, contact_id: &str) -> Result<Option<DmSessionRecord>> {
+        let conn = self.lock_conn()?;
+        let row = conn
+            .query_row(
+                "SELECT contact_id, ratchet_state_bytes, updated_at_ms
+                 FROM dm_sessions WHERE contact_id = ?1",
+                params![contact_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Vec<u8>>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        row.map(|(cid, bytes, ts)| {
+            Ok(DmSessionRecord {
+                contact_id: cid,
+                ratchet_state_bytes: bytes,
+                updated_at_ms: sql_to_u64(ts, "updated_at_ms")?,
+            })
+        })
+        .transpose()
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. spaces & channels
+    // -------------------------------------------------------------------------
+
+    /// Inserts or updates a `SpaceRecord` (including epoch key rotations & revocations).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database write failure.
+    pub fn put_space(&self, space: &SpaceRecord) -> Result<()> {
+        let epoch = u64_to_sql(space.epoch, "epoch")?;
+        let created_at = u64_to_sql(space.created_at_ms, "created_at_ms")?;
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO spaces (
+                space_id, name, owner_id, epoch, epoch_key_bytes,
+                dht_cap, member_ids_json, revoked_ids_json, created_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(space_id) DO UPDATE SET
+                name = excluded.name,
+                owner_id = excluded.owner_id,
+                epoch = excluded.epoch,
+                epoch_key_bytes = excluded.epoch_key_bytes,
+                dht_cap = excluded.dht_cap,
+                member_ids_json = excluded.member_ids_json,
+                revoked_ids_json = excluded.revoked_ids_json,
+                created_at_ms = excluded.created_at_ms",
+            params![
+                space.space_id,
+                space.name,
+                space.owner_id,
+                epoch,
+                space.epoch_key_bytes,
+                space.dht_cap,
+                space.member_ids_json,
+                space.revoked_ids_json,
+                created_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Fetches a Space by `space_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn get_space(&self, space_id: &str) -> Result<Option<SpaceRecord>> {
+        let conn = self.lock_conn()?;
+        let row = conn
+            .query_row(
+                "SELECT space_id, name, owner_id, epoch, epoch_key_bytes,
+                        dht_cap, member_ids_json, revoked_ids_json, created_at_ms
+                 FROM spaces WHERE space_id = ?1",
+                params![space_id],
+                read_space_tuple,
+            )
+            .optional()?;
+        row.map(tuple_to_space).transpose()
+    }
+
+    /// Lists all Spaces ordered by `created_at_ms ASC, space_id ASC`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn list_spaces(&self) -> Result<Vec<SpaceRecord>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT space_id, name, owner_id, epoch, epoch_key_bytes,
+                    dht_cap, member_ids_json, revoked_ids_json, created_at_ms
+             FROM spaces ORDER BY created_at_ms ASC, space_id ASC",
+        )?;
+        let rows = stmt.query_map([], read_space_tuple)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(tuple_to_space(row?)?);
+        }
+        Ok(out)
+    }
+
+    /// Removes managed channel history and keys, retaining the owner and epoch
+    /// so an older invitation cannot restore access.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database failure or if the epoch is out of range.
+    pub fn record_space_revocation(&self, space_id: &str, epoch: u64) -> Result<()> {
+        let epoch = u64_to_sql(epoch, "epoch")?;
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let updated = tx.execute(
+            "UPDATE spaces SET name = '', epoch = ?2, epoch_key_bytes = X'',
+                    dht_cap = X'', member_ids_json = '[]', revoked_ids_json = '[]'
+             WHERE space_id = ?1 AND epoch < ?2",
+            params![space_id, epoch],
+        )?;
+        if updated > 0 {
+            tx.execute(
+                "DELETE FROM reactions WHERE message_id IN (
+                    SELECT message_id FROM messages WHERE scope_kind = 'channel'
+                    AND scope_id IN (SELECT channel_id FROM channels WHERE space_id = ?1)
+                )",
+                params![space_id],
+            )?;
+            tx.execute(
+                "DELETE FROM messages WHERE scope_kind = 'channel'
+                 AND scope_id IN (SELECT channel_id FROM channels WHERE space_id = ?1)",
+                params![space_id],
+            )?;
+            tx.execute(
+                "DELETE FROM sender_keys WHERE space_id = ?1",
+                params![space_id],
+            )?;
+            tx.execute(
+                "DELETE FROM channels WHERE space_id = ?1",
+                params![space_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Deletes a Space together with its Channels and `SenderKeys`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database failure.
+    pub fn delete_space(&self, space_id: &str) -> Result<bool> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM sender_keys WHERE space_id = ?1",
+            params![space_id],
+        )?;
+        tx.execute(
+            "DELETE FROM channels WHERE space_id = ?1",
+            params![space_id],
+        )?;
+        let removed = tx.execute("DELETE FROM spaces WHERE space_id = ?1", params![space_id])?;
+        tx.commit()?;
+        Ok(removed > 0)
+    }
+
+    /// Inserts or updates a `ChannelRecord`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database write failure.
+    pub fn put_channel(&self, channel: &ChannelRecord) -> Result<()> {
+        let created_at = u64_to_sql(channel.created_at_ms, "created_at_ms")?;
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO channels (channel_id, space_id, name, kind, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(channel_id) DO UPDATE SET
+                space_id = excluded.space_id,
+                name = excluded.name,
+                kind = excluded.kind,
+                created_at_ms = excluded.created_at_ms",
+            params![
+                channel.channel_id,
+                channel.space_id,
+                channel.name,
+                channel.kind.as_str(),
+                created_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Fetches a single channel by `channel_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn get_channel(&self, channel_id: &str) -> Result<Option<ChannelRecord>> {
+        let conn = self.lock_conn()?;
+        let row = conn
+            .query_row(
+                "SELECT channel_id, space_id, name, kind, created_at_ms
+                 FROM channels WHERE channel_id = ?1",
+                params![channel_id],
+                read_channel_tuple,
+            )
+            .optional()?;
+        row.map(tuple_to_channel).transpose()
+    }
+
+    /// Lists all channels belonging to `space_id` ordered by `created_at_ms ASC, channel_id ASC`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn list_channels_for_space(&self, space_id: &str) -> Result<Vec<ChannelRecord>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT channel_id, space_id, name, kind, created_at_ms
+             FROM channels WHERE space_id = ?1
+             ORDER BY created_at_ms ASC, channel_id ASC",
+        )?;
+        let rows = stmt.query_map(params![space_id], read_channel_tuple)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(tuple_to_channel(row?)?);
+        }
+        Ok(out)
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. sender_keys
+    // -------------------------------------------------------------------------
+
+    /// Inserts or updates a `SenderKeyRecord` keyed by `(space_id, channel_id, epoch, author_id)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database write failure.
+    pub fn put_sender_key(&self, record: &SenderKeyRecord) -> Result<()> {
+        let epoch = u64_to_sql(record.epoch, "epoch")?;
+        let ts = u64_to_sql(record.updated_at_ms, "updated_at_ms")?;
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO sender_keys (space_id, channel_id, epoch, author_id, state_bytes, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(space_id, channel_id, epoch, author_id) DO UPDATE SET
+                state_bytes = excluded.state_bytes,
+                updated_at_ms = excluded.updated_at_ms",
+            params![
+                record.space_id,
+                record.channel_id,
+                epoch,
+                record.author_id,
+                record.state_bytes,
+                ts,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Fetches `state_bytes` and metadata for `(space_id, channel_id, epoch, author_id)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn get_sender_key(
+        &self,
+        space_id: &str,
+        channel_id: &str,
+        epoch: u64,
+        author_id: &str,
+    ) -> Result<Option<SenderKeyRecord>> {
+        let epoch_sql = u64_to_sql(epoch, "epoch")?;
+        let conn = self.lock_conn()?;
+        let row = conn
+            .query_row(
+                "SELECT space_id, channel_id, epoch, author_id, state_bytes, updated_at_ms
+                 FROM sender_keys
+                 WHERE space_id = ?1 AND channel_id = ?2 AND epoch = ?3 AND author_id = ?4",
+                params![space_id, channel_id, epoch_sql, author_id],
+                read_sender_key_tuple,
+            )
+            .optional()?;
+        row.map(tuple_to_sender_key).transpose()
+    }
+
+    /// Lists all `SenderKey` records for a `(space_id, channel_id, epoch)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn list_sender_keys_for_channel(
+        &self,
+        space_id: &str,
+        channel_id: &str,
+        epoch: u64,
+    ) -> Result<Vec<SenderKeyRecord>> {
+        let epoch_sql = u64_to_sql(epoch, "epoch")?;
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT space_id, channel_id, epoch, author_id, state_bytes, updated_at_ms
+             FROM sender_keys
+             WHERE space_id = ?1 AND channel_id = ?2 AND epoch = ?3
+             ORDER BY author_id ASC",
+        )?;
+        let rows = stmt.query_map(
+            params![space_id, channel_id, epoch_sql],
+            read_sender_key_tuple,
+        )?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(tuple_to_sender_key(row?)?);
+        }
+        Ok(out)
+    }
+
+    /// Purges obsolete `sender_keys` rows for `space_id` strictly older than `min_epoch`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database failure.
+    pub fn prune_sender_keys_before_epoch(&self, space_id: &str, min_epoch: u64) -> Result<usize> {
+        let min_sql = u64_to_sql(min_epoch, "min_epoch")?;
+        let conn = self.lock_conn()?;
+        let removed = conn.execute(
+            "DELETE FROM sender_keys WHERE space_id = ?1 AND epoch < ?2",
+            params![space_id, min_sql],
+        )?;
+        Ok(removed)
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. messages, honest ReceiptState transitions, reactions & tombstones
+    // -------------------------------------------------------------------------
+
+    /// Inserts or updates a `MessageRecord`, enforcing tombstone anti-resurrection.
+    ///
+    /// Returns `Ok(true)` if the message was stored normally, or `Ok(false)` if a
+    /// tombstone exists for `msg.message_id` (in which case plaintext `body`,
+    /// `attachments_json`, and `embed_json` are strictly redacted and never resurrected).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database failure.
+    pub fn put_message(&self, msg: &MessageRecord) -> Result<bool> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let stored = Self::write_message(&tx, msg)?;
+        tx.commit()?;
+        Ok(stored)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn write_message(conn: &Connection, msg: &MessageRecord) -> Result<bool> {
+        let created_at = u64_to_sql(msg.created_at_ms, "created_at_ms")?;
+        let edited_at_sql = msg
+            .edited_at_ms
+            .map(|ts| u64_to_sql(ts, "edited_at_ms"))
+            .transpose()?;
+        let has_tombstone: bool = conn
+            .query_row(
+                "SELECT 1 FROM tombstones WHERE message_id = ?1",
+                params![msg.message_id],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+
+        let existing_state: Option<(String, i64, Option<i64>, String)> = conn
+            .query_row(
+                "SELECT receipt_state, deleted, edited_at_ms, body FROM messages WHERE message_id = ?1",
+                params![msg.message_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?;
+
+        let already_deleted = existing_state
+            .as_ref()
+            .is_some_and(|(_, del, _, _)| *del != 0);
+
+        let effective_receipt = if let Some((ref prev_str, _, _, _)) = existing_state {
+            let prev = ReceiptState::from_str(prev_str)?;
+            prev.max(msg.receipt_state)
+        } else {
+            msg.receipt_state
+        };
+
+        if has_tombstone || already_deleted || msg.deleted {
+            conn.execute(
+                "INSERT INTO messages (
+                    message_id, scope_kind, scope_id, thread_root_id, reply_to_id,
+                    sender_id, sender_alias, body, attachments_json, embed_json,
+                    receipt_state, deleted, edited_at_ms, created_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, '', '[]', '', ?8, 1, NULL, ?9)
+                 ON CONFLICT(message_id) DO UPDATE SET
+                    body = '',
+                    attachments_json = '[]',
+                    embed_json = '',
+                    receipt_state = ?8,
+                    deleted = 1,
+                    edited_at_ms = NULL",
+                params![
+                    msg.message_id,
+                    msg.scope_kind.as_str(),
+                    msg.scope_id,
+                    msg.thread_root_id,
+                    msg.reply_to_id,
+                    msg.sender_id,
+                    msg.sender_alias,
+                    effective_receipt.as_str(),
+                    created_at,
+                ],
+            )?;
+            return Ok(false);
+        }
+
+        let (effective_body, effective_edited_sql): (&str, Option<i64>) =
+            if let Some((_, _, Some(prev_edit_i64), ref prev_body)) = existing_state {
+                let prev_edit_ms = sql_to_u64(prev_edit_i64, "edited_at_ms")?;
+                match msg.edited_at_ms {
+                    Some(incoming_edit_ms) if incoming_edit_ms >= prev_edit_ms => {
+                        (msg.body.as_str(), edited_at_sql)
+                    }
+                    _ => (prev_body.as_str(), Some(prev_edit_i64)),
+                }
+            } else {
+                (msg.body.as_str(), edited_at_sql)
+            };
+
+        conn.execute(
+            "INSERT INTO messages (
+                message_id, scope_kind, scope_id, thread_root_id, reply_to_id,
+                sender_id, sender_alias, body, attachments_json, embed_json,
+                receipt_state, deleted, edited_at_ms, created_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, ?12, ?13)
+             ON CONFLICT(message_id) DO UPDATE SET
+                thread_root_id = excluded.thread_root_id,
+                reply_to_id = excluded.reply_to_id,
+                sender_alias = excluded.sender_alias,
+                body = ?8,
+                attachments_json = excluded.attachments_json,
+                embed_json = excluded.embed_json,
+                receipt_state = ?11,
+                edited_at_ms = ?12",
+            params![
+                msg.message_id,
+                msg.scope_kind.as_str(),
+                msg.scope_id,
+                msg.thread_root_id,
+                msg.reply_to_id,
+                msg.sender_id,
+                msg.sender_alias,
+                effective_body,
+                msg.attachments_json,
+                msg.embed_json,
+                effective_receipt.as_str(),
+                effective_edited_sql,
+                created_at,
+            ],
+        )?;
+        Ok(true)
+    }
+
+    /// Applies an author-authenticated message body edit (`new_body`, `edited_at_ms`).
+    ///
+    /// Refuses edits targeting tombstoned/deleted messages ([`VaultError::Tombstoned`])
+    /// or messages authored by a different `sender_id` ([`VaultError::InvalidInput`]).
+    /// Returns `Ok(true)` if the stored message was updated, or `Ok(false)` if `message_id`
+    /// is not yet stored or already carries an equal-or-newer `edited_at_ms`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::Tombstoned`] if `message_id` is tombstoned/deleted,
+    /// [`VaultError::InvalidInput`] if `sender_id` does not match the original author,
+    /// or [`VaultError`] on database failure.
+    pub fn edit_message(
+        &self,
+        message_id: &str,
+        sender_id: &str,
+        new_body: &str,
+        edited_at_ms: u64,
+    ) -> Result<bool> {
+        let edit_sql = u64_to_sql(edited_at_ms, "edited_at_ms")?;
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+        let has_tombstone: bool = tx
+            .query_row(
+                "SELECT 1 FROM tombstones WHERE message_id = ?1",
+                params![message_id],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if has_tombstone {
+            return Err(VaultError::Tombstoned(message_id.to_string()));
+        }
+
+        let existing: Option<(String, i64, Option<i64>)> = tx
+            .query_row(
+                "SELECT sender_id, deleted, edited_at_ms FROM messages WHERE message_id = ?1",
+                params![message_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+
+        let Some((stored_sender, deleted_i64, prev_edit_opt)) = existing else {
+            tx.commit()?;
+            return Ok(false);
+        };
+
+        if deleted_i64 != 0 {
+            return Err(VaultError::Tombstoned(message_id.to_string()));
+        }
+
+        let author_matches: bool = stored_sender.as_bytes().ct_eq(sender_id.as_bytes()).into();
+        if !author_matches {
+            return Err(VaultError::InvalidInput(
+                "message edit sender_id does not match original author".to_string(),
+            ));
+        }
+
+        if let Some(prev_i64) = prev_edit_opt {
+            let prev_ms = sql_to_u64(prev_i64, "edited_at_ms")?;
+            if edited_at_ms <= prev_ms {
+                tx.commit()?;
+                return Ok(false);
+            }
+        }
+
+        tx.execute(
+            "UPDATE messages SET body = ?1, edited_at_ms = ?2 WHERE message_id = ?3 AND deleted = 0",
+            params![new_body, edit_sql, message_id],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Fetches a single message by `message_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn get_message(&self, message_id: &str) -> Result<Option<MessageRecord>> {
+        let conn = self.lock_conn()?;
+        let row = conn
+            .query_row(
+                "SELECT message_id, scope_kind, scope_id, thread_root_id, reply_to_id,
+                        sender_id, sender_alias, body, attachments_json, embed_json,
+                        receipt_state, deleted, edited_at_ms, created_at_ms
+                 FROM messages WHERE message_id = ?1",
+                params![message_id],
+                read_message_tuple,
+            )
+            .optional()?;
+        row.map(tuple_to_message).transpose()
+    }
+
+    /// Lists a bounded page of attachments from live messages. Pages proceed
+    /// from newest inserted message to oldest, keeping attachment order.
+    /// Optional reuse filters constrain the search to direct messages.
+    ///
+    /// # Errors
+    ///
+    /// Returns a vault error on database or row decoding failure.
+    pub fn list_attachment_inventory_rows(
+        &self,
+        after: Option<(i64, u32)>,
+        limit: u32,
+        filter: Option<AttachmentInventoryFilter<'_>>,
+    ) -> Result<Vec<AttachmentInventoryRow>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT m.rowid, a.key, m.message_id, m.scope_kind, m.scope_id,
+                    COALESCE(CAST(substr(json_extract(a.value, '$.blob_cid'), 1, 129) AS TEXT), ''),
+                    COALESCE(CAST(substr(json_extract(a.value, '$.filename'), 1, 256) AS TEXT), ''),
+                    COALESCE(CAST(substr(json_extract(a.value, '$.mime'), 1, 128) AS TEXT), ''),
+                    CASE WHEN typeof(json_extract(a.value, '$.total_bytes')) = 'integer'
+                         THEN json_extract(a.value, '$.total_bytes') ELSE -1 END
+             FROM messages m
+             CROSS JOIN json_each(CASE WHEN json_valid(m.attachments_json)
+                  THEN m.attachments_json ELSE '[]' END) a
+             WHERE m.deleted = 0 AND m.attachments_json NOT IN ('', '[]')
+               AND m.rowid <= ?1 AND (m.rowid < ?1 OR a.key > ?2)
+               AND typeof(a.key) = 'integer' AND a.type = 'object'
+               AND (?6 IS NULL OR instr(
+                    lower(COALESCE(json_extract(a.value, '$.filename'), '')), lower(?6)) > 0)
+               AND ((?4 IS NULL AND ?10 IS NULL AND ?11 IS NULL) OR (m.scope_kind = 'dm'
+                    AND (?5 IS NULL OR m.scope_id != ?5)
+                    AND (?10 IS NULL OR m.scope_id = ?10)
+                    AND (?11 IS NULL OR (
+                        (m.sender_id = ?11 OR m.sender_id = m.scope_id)
+                        AND EXISTS (SELECT 1 FROM contacts c WHERE c.contact_id = m.scope_id)))
+                    AND (?4 IS NULL OR json_extract(a.value, '$.mime') = ?4)
+                    AND (NOT ?12 OR json_extract(a.value, '$.mime') IN
+                        ('video/webm', 'video/mp4', 'video/ogg'))
+                    AND (NOT ?13 OR json_extract(a.value, '$.mime') IN
+                        ('image/png', 'image/jpeg', 'image/webp'))
+                    AND (?7 IS NULL OR
+                        replace(json_extract(a.value, '$.commons_source.page_url'), '%20', '_') = ?7)
+                    AND (?8 IS NULL OR (json_extract(a.value, '$.commons_source.page_id') = ?8
+                        AND lower(json_extract(a.value, '$.commons_source.revision')) = ?9))))
+             ORDER BY m.rowid DESC, a.key ASC LIMIT ?3",
+        )?;
+        let (row_id, index) = after.map_or((i64::MAX, -1), |(row, index)| (row, i64::from(index)));
+        let video_only = matches!(&filter, Some(AttachmentInventoryFilter::Video { .. }));
+        let image_only = matches!(&filter, Some(AttachmentInventoryFilter::Image { .. }));
+        let (mime, excluded_dm, query, url, page_id, revision, contact_id, account_id) =
+            match filter {
+                None => (None, None, None, None, None, None, None, None),
+                Some(AttachmentInventoryFilter::Filename { query }) => {
+                    (None, None, Some(query), None, None, None, None, None)
+                }
+                Some(AttachmentInventoryFilter::Dm {
+                    contact_id,
+                    account_id,
+                    query,
+                }) => (
+                    None,
+                    None,
+                    query,
+                    None,
+                    None,
+                    None,
+                    contact_id,
+                    Some(account_id),
+                ),
+                Some(AttachmentInventoryFilter::Gif {
+                    query,
+                    exclude_contact_id,
+                }) => (
+                    Some("image/gif"),
+                    exclude_contact_id,
+                    Some(query),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ),
+                Some(
+                    AttachmentInventoryFilter::Video {
+                        query,
+                        exclude_contact_id,
+                        account_id,
+                    }
+                    | AttachmentInventoryFilter::Image {
+                        query,
+                        exclude_contact_id,
+                        account_id,
+                    },
+                ) => (
+                    None,
+                    exclude_contact_id,
+                    Some(query),
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(account_id),
+                ),
+                Some(AttachmentInventoryFilter::Commons {
+                    page_url,
+                    mime,
+                    contact_id,
+                    exclude_contact_id,
+                }) => (
+                    Some(mime),
+                    exclude_contact_id,
+                    None,
+                    Some(page_url),
+                    None,
+                    None,
+                    contact_id,
+                    None,
+                ),
+                Some(AttachmentInventoryFilter::CommonsRevision {
+                    page_id,
+                    revision,
+                    mime,
+                }) => (
+                    Some(mime),
+                    None,
+                    None,
+                    None,
+                    Some(page_id),
+                    Some(revision),
+                    None,
+                    None,
+                ),
+            };
+        let mut rows = stmt.query(params![
+            row_id,
+            index,
+            limit,
+            mime,
+            excluded_dm,
+            query,
+            url,
+            page_id,
+            revision,
+            contact_id,
+            account_id,
+            video_only,
+            image_only
+        ])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            out.push(AttachmentInventoryRow {
+                row_id: row.get(0)?,
+                index: row.get(1)?,
+                message_id: row.get(2)?,
+                scope_kind: MessageScopeKind::from_str(&row.get::<_, String>(3)?)?,
+                scope_id: row.get(4)?,
+                blob_cid: row.get(5)?,
+                filename: row.get(6)?,
+                mime: row.get(7)?,
+                plaintext_bytes: row.get(8)?,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Returns distinct attachment digests retained by live messages, including
+    /// messages committed to the local outbox. The scan never returns media keys.
+    ///
+    /// # Errors
+    ///
+    /// Returns a vault error if the database or attachment metadata is unreadable.
+    pub fn list_live_attachment_cids(&self) -> Result<Vec<String>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT json_extract(a.value, '$.blob_cid')
+             FROM messages m CROSS JOIN json_each(
+                 CASE WHEN m.attachments_json = '' THEN '[]' ELSE m.attachments_json END
+             ) a
+             WHERE m.deleted = 0 AND m.attachments_json NOT IN ('', '[]')
+               AND a.type = 'object'
+               AND json_type(a.value, '$.blob_cid') = 'text'",
+        )?;
+        let values = stmt.query_map([], |row| row.get(0))?;
+        values
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Lists messages in `(scope_kind, scope_id)` ordered by `created_at_ms ASC, message_id ASC`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn list_messages(
+        &self,
+        scope_kind: MessageScopeKind,
+        scope_id: &str,
+    ) -> Result<Vec<MessageRecord>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT message_id, scope_kind, scope_id, thread_root_id, reply_to_id,
+                    sender_id, sender_alias, body, attachments_json, embed_json,
+                    receipt_state, deleted, edited_at_ms, created_at_ms
+             FROM messages
+             WHERE scope_kind = ?1 AND scope_id = ?2
+             ORDER BY created_at_ms ASC, message_id ASC",
+        )?;
+        let rows = stmt.query_map(params![scope_kind.as_str(), scope_id], read_message_tuple)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(tuple_to_message(row?)?);
+        }
+        Ok(out)
+    }
+
+    /// Convenience helper listing 1:1 DM messages for `contact_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn list_dm_messages(&self, contact_id: &str) -> Result<Vec<MessageRecord>> {
+        self.list_messages(MessageScopeKind::Dm, contact_id)
+    }
+
+    /// Counts unread messages from current DM contacts without reading message bodies.
+    ///
+    /// # Errors
+    /// Returns a vault error if the counts cannot be read.
+    pub fn unread_dm_counts(&self) -> Result<BTreeMap<String, u64>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT m.scope_id, count(*) FROM messages m
+             JOIN contacts c ON c.contact_id = m.scope_id
+             WHERE m.scope_kind = 'dm' AND m.sender_id = m.scope_id AND m.deleted = 0
+               AND m.receipt_state <> 'read_by_recipient'
+             GROUP BY m.scope_id",
+        )?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let mut counts = BTreeMap::new();
+        for row in rows {
+            let (contact_id, count) = row?;
+            counts.insert(contact_id, sql_to_u64(count, "unread count")?);
+        }
+        Ok(counts)
+    }
+
+    /// Returns a bounded page starting at a given DM or the first unread DM.
+    /// The flag indicates whether an earlier history page exists.
+    ///
+    /// # Errors
+    /// Returns a vault error if the database cannot be read.
+    pub fn dm_history_from(
+        &self,
+        contact_id: &str,
+        message_id: Option<&str>,
+        limit: u16,
+    ) -> Result<(Vec<MessageRecord>, bool)> {
+        let start_filter = if message_id.is_some() {
+            "AND message_id = ?3"
+        } else {
+            "AND sender_id = scope_id AND deleted = 0 AND receipt_state <> 'read_by_recipient'"
+        };
+        let sql = format!(
+            "WITH start AS (
+                SELECT created_at_ms, message_id FROM messages
+                WHERE scope_kind = 'dm' AND scope_id = ?1 {start_filter}
+                  AND EXISTS (SELECT 1 FROM contacts WHERE contact_id = ?1)
+                ORDER BY created_at_ms, message_id LIMIT 1
+             )
+             SELECT message_id, scope_kind, scope_id, thread_root_id, reply_to_id,
+                    sender_id, sender_alias, body, attachments_json, embed_json,
+                    receipt_state, deleted, edited_at_ms, created_at_ms,
+                    EXISTS (
+                        SELECT 1 FROM messages WHERE scope_kind = 'dm' AND scope_id = ?1
+                        AND (created_at_ms, message_id) < (SELECT created_at_ms, message_id FROM start)
+                    ) AS has_older
+             FROM messages WHERE scope_kind = 'dm' AND scope_id = ?1
+               AND (created_at_ms, message_id) >= (SELECT created_at_ms, message_id FROM start)
+             ORDER BY created_at_ms, message_id LIMIT ?2",
+        );
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(&sql)?;
+        let mut rows = if let Some(message_id) = message_id {
+            stmt.query(params![contact_id, limit, message_id])?
+        } else {
+            stmt.query(params![contact_id, limit])?
+        };
+        let mut messages = Vec::with_capacity(usize::from(limit));
+        let mut has_older = false;
+        while let Some(row) = rows.next()? {
+            if messages.is_empty() {
+                has_older = row.get("has_older")?;
+            }
+            messages.push(tuple_to_message(read_message_tuple(row)?)?);
+        }
+        Ok((messages, has_older))
+    }
+
+    /// Lists the newest saved messages for a contact, optionally before or at a cursor.
+    ///
+    /// # Errors
+    /// Returns a vault error if the cursor or database cannot be read.
+    pub fn list_dm_message_page(
+        &self,
+        contact_id: &str,
+        boundary: Option<&DmSearchCursor>,
+        inclusive: bool,
+        limit: u16,
+    ) -> Result<Vec<MessageRecord>> {
+        let filter = match (boundary, inclusive) {
+            (None, _) => "",
+            (Some(_), true) => " AND (created_at_ms, message_id) <= (?3, ?4)",
+            (Some(_), false) => " AND (created_at_ms, message_id) < (?3, ?4)",
+        };
+        let sql = format!(
+            "SELECT message_id, scope_kind, scope_id, thread_root_id, reply_to_id,
+                    sender_id, sender_alias, body, attachments_json, embed_json,
+                    receipt_state, deleted, edited_at_ms, created_at_ms
+             FROM messages WHERE scope_kind = 'dm' AND scope_id = ?1{filter}
+             ORDER BY created_at_ms DESC, message_id DESC LIMIT ?2"
+        );
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(&sql)?;
+        let mut rows = if let Some(cursor) = boundary {
+            stmt.query(params![
+                contact_id,
+                limit,
+                u64_to_sql(cursor.created_at_ms, "created_at_ms")?,
+                cursor.message_id
+            ])?
+        } else {
+            stmt.query(params![contact_id, limit])?
+        };
+        let mut page = Vec::with_capacity(usize::from(limit));
+        while let Some(row) = rows.next()? {
+            page.push(tuple_to_message(read_message_tuple(row)?)?);
+        }
+        Ok(page)
+    }
+
+    /// Reads unconfirmed outgoing DMs and their retry schedule without reading message bodies.
+    ///
+    /// # Errors
+    /// Returns an error if the database or cursor cannot be read.
+    pub fn list_pending_dms(
+        &self,
+        sender_id: &str,
+        before: Option<&DmSearchCursor>,
+        limit: u16,
+    ) -> Result<Vec<PendingDm>> {
+        let boundary = if before.is_some() {
+            " AND (m.created_at_ms, m.message_id) < (?3, ?4)"
+        } else {
+            ""
+        };
+        let sql = format!(
+            "SELECT m.message_id, m.scope_id, m.receipt_state, m.created_at_ms,
+                    o.attempts, o.next_retry_ms
+             FROM messages m
+             LEFT JOIN outbox_journal o ON o.entry_id = 'dm:' || m.message_id AND o.target_id = m.scope_id
+             WHERE m.sender_id = ?1 AND m.scope_kind = 'dm' AND m.deleted = 0
+               AND m.receipt_state IN ('queued_local', 'accepted_by_carrier'){boundary}
+             ORDER BY m.created_at_ms DESC, m.message_id DESC LIMIT ?2"
+        );
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(&sql)?;
+        let mut rows = if let Some(before) = before {
+            let time = u64_to_sql(before.created_at_ms, "created_at_ms")?;
+            stmt.query(params![sender_id, limit, time, before.message_id])?
+        } else {
+            stmt.query(params![sender_id, limit])?
+        };
+        let mut messages = Vec::with_capacity(usize::from(limit));
+        while let Some(row) = rows.next()? {
+            let retry = match row.get::<_, Option<i64>>(4)? {
+                Some(attempts) => Some(PendingDmRetry {
+                    attempts: sql_to_u32(attempts, "attempts")?,
+                    next_retry_ms: sql_to_u64(row.get(5)?, "next_retry_ms")?,
+                }),
+                None => None,
+            };
+            messages.push(PendingDm {
+                message_id: row.get(0)?,
+                contact_id: row.get(1)?,
+                receipt_state: row.get::<_, String>(2)?.parse()?,
+                created_at_ms: sql_to_u64(row.get(3)?, "created_at_ms")?,
+                retry,
+            });
+        }
+        Ok(messages)
+    }
+
+    /// Finds the 32 newest matching text DMs attached to saved contacts.
+    ///
+    /// `cancelled` is checked between rows so a locked or closed vault can stop the scan.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the vault cannot read the saved messages.
+    pub fn search_dm_messages(
+        &self,
+        query: &str,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Vec<DmSearchMatch>> {
+        Ok(self
+            .search_dm_message_page(query, None, None, cancelled)?
+            .matches)
+    }
+
+    /// Finds up to 32 matching text DMs before the supplied boundary.
+    ///
+    /// A contact filter narrows the scan within the same unlocked vault.
+    /// `cancelled` is checked between rows.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the cursor cannot be represented or reading fails.
+    pub fn search_dm_message_page(
+        &self,
+        query: &str,
+        contact_id: Option<&str>,
+        before: Option<&DmSearchCursor>,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<DmSearchPage> {
+        self.search_saved_message_page(
+            query,
+            SavedMessageScope::Dms(contact_id),
+            before,
+            cancelled,
+            |contact_id, mut hit| DmSearchMatch {
+                message_id: std::mem::take(&mut hit.message_id),
+                contact_id,
+                sender_id: std::mem::take(&mut hit.sender_id),
+                sender_alias: std::mem::take(&mut hit.sender_alias),
+                excerpt: std::mem::take(&mut hit.excerpt),
+                created_at_ms: hit.created_at_ms,
+            },
+        )
+    }
+
+    /// Finds the next page of saved text matches within an authorized channel.
+    ///
+    /// The caller is responsible for verifying current channel access.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the cursor cannot be represented or reading fails.
+    pub fn search_channel_message_page(
+        &self,
+        query: &str,
+        channel_id: &str,
+        before: Option<&DmSearchCursor>,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<SavedMessageSearchPage<SavedMessageMatch>> {
+        self.search_saved_message_page(
+            query,
+            SavedMessageScope::Channel(channel_id),
+            before,
+            cancelled,
+            |_, hit| hit,
+        )
+    }
+
+    /// Finds the next page of saved text matches in channels of one Space.
+    ///
+    /// The caller is responsible for verifying current Space membership.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the cursor cannot be represented or reading fails.
+    pub fn search_space_message_page(
+        &self,
+        query: &str,
+        space_id: &str,
+        before: Option<&DmSearchCursor>,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<SavedMessageSearchPage<SpaceSearchMatch>> {
+        self.search_saved_message_page(
+            query,
+            SavedMessageScope::Space(space_id),
+            before,
+            cancelled,
+            |channel_id, message| SpaceSearchMatch {
+                channel_id,
+                message,
+            },
+        )
+    }
+
+    fn search_saved_message_page<M>(
+        &self,
+        query: &str,
+        scope: SavedMessageScope<'_>,
+        before: Option<&DmSearchCursor>,
+        cancelled: impl Fn() -> bool,
+        match_for_scope: impl Fn(String, SavedMessageMatch) -> M,
+    ) -> Result<SavedMessageSearchPage<M>> {
+        const MAX_HITS: usize = 32;
+        const PAGE_LIMIT: usize = 128;
+        const SELECT_ROWS: &str =
+            "SELECT m.message_id, m.scope_id, m.sender_id, m.sender_alias, m.body,
+                    m.created_at_ms, m.thread_root_id FROM messages m";
+        let (scope_filter, scope_id) = match scope {
+            SavedMessageScope::Dms(None) => (
+                "JOIN contacts c ON c.contact_id = m.scope_id WHERE m.scope_kind = 'dm'",
+                None,
+            ),
+            SavedMessageScope::Dms(Some(contact_id)) => (
+                "JOIN contacts c ON c.contact_id = m.scope_id
+                 WHERE m.scope_kind = 'dm' AND m.scope_id = ?",
+                Some(contact_id),
+            ),
+            SavedMessageScope::Channel(channel_id) => (
+                "WHERE m.scope_kind = 'channel' AND m.scope_id = ?",
+                Some(channel_id),
+            ),
+            SavedMessageScope::Space(space_id) => (
+                "JOIN channels ch ON ch.channel_id = m.scope_id
+                 WHERE m.scope_kind = 'channel' AND ch.space_id = ?",
+                Some(space_id),
+            ),
+        };
+        let term = Zeroizing::new(query.to_lowercase());
+        let mut hits = Vec::with_capacity(MAX_HITS + 1);
+        let mut page_end = None;
+        let mut before = before
+            .map(|cursor| {
+                Ok::<_, VaultError>((
+                    u64_to_sql(cursor.created_at_ms, "created_at_ms")?,
+                    cursor.message_id.clone(),
+                ))
+            })
+            .transpose()?;
+        while !cancelled() && hits.len() <= MAX_HITS {
+            // Release the connection between pages so writes can proceed during a long scan.
+            let conn = self.lock_conn()?;
+            let boundary = if before.is_some() {
+                " AND (m.created_at_ms, m.message_id) < (?, ?)"
+            } else {
+                ""
+            };
+            let sql = format!(
+                "{SELECT_ROWS} {scope_filter} AND m.deleted = 0 AND m.body <> ''{boundary}
+                 ORDER BY m.created_at_ms DESC, m.message_id DESC LIMIT {PAGE_LIMIT}"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let mut messages = match (scope_id, before.as_ref()) {
+                (Some(scope), Some((time, id))) => stmt.query(params![scope, time, id])?,
+                (Some(scope), None) => stmt.query(params![scope])?,
+                (None, Some((time, id))) => stmt.query(params![time, id])?,
+                (None, None) => stmt.query([])?,
+            };
+            let mut scanned = 0;
+            while !cancelled()
+                && hits.len() <= MAX_HITS
+                && let Some(row) = messages.next()?
+            {
+                let time: i64 = row.get(5)?;
+                let id: String = row.get(0)?;
+                before = Some((time, id.clone()));
+                scanned += 1;
+                let alias = Zeroizing::new(row.get::<_, String>(3)?);
+                let body = Zeroizing::new(row.get::<_, String>(4)?);
+                let lowered = Zeroizing::new(body.to_lowercase());
+                let body_match = lowered.find(term.as_str());
+                if body_match.is_some()
+                    || Zeroizing::new(alias.to_lowercase()).contains(term.as_str())
+                {
+                    let created_at_ms = sql_to_u64(time, "created_at_ms")?;
+                    if hits.len() + 1 == MAX_HITS {
+                        page_end = Some(DmSearchCursor {
+                            created_at_ms,
+                            message_id: id.clone(),
+                        });
+                    }
+                    hits.push(match_for_scope(
+                        row.get(1)?,
+                        SavedMessageMatch {
+                            message_id: id,
+                            thread_root_id: row.get(6)?,
+                            sender_id: row.get(2)?,
+                            sender_alias: alias.to_string(),
+                            excerpt: dm_search_excerpt(&body, body_match),
+                            created_at_ms,
+                        },
+                    ));
+                }
+            }
+            if scanned < PAGE_LIMIT {
+                break;
+            }
+        }
+        let next = if hits.len() > MAX_HITS {
+            hits.pop();
+            page_end
+        } else {
+            None
+        };
+        Ok(SavedMessageSearchPage {
+            matches: hits,
+            next,
+        })
+    }
+
+    /// Convenience helper listing Space channel messages for `channel_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn list_channel_messages(&self, channel_id: &str) -> Result<Vec<MessageRecord>> {
+        self.list_messages(MessageScopeKind::Channel, channel_id)
+    }
+
+    /// Lists messages belonging to a thread (`thread_root_id`) inside `channel_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn list_thread_messages(
+        &self,
+        channel_id: &str,
+        thread_root_id: &str,
+    ) -> Result<Vec<MessageRecord>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT message_id, scope_kind, scope_id, thread_root_id, reply_to_id,
+                    sender_id, sender_alias, body, attachments_json, embed_json,
+                    receipt_state, deleted, edited_at_ms, created_at_ms
+             FROM messages
+             WHERE scope_kind = 'channel' AND scope_id = ?1
+               AND (message_id = ?2 OR thread_root_id = ?2)
+             ORDER BY created_at_ms ASC, message_id ASC",
+        )?;
+        let rows = stmt.query_map(params![channel_id, thread_root_id], read_message_tuple)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(tuple_to_message(row?)?);
+        }
+        Ok(out)
+    }
+
+    /// Transitions a message's `ReceiptState`, rejecting backwards regressions.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::NotFound`] if `message_id` does not exist, or
+    /// [`VaultError::InvalidReceiptTransition`] if `next < current`.
+    pub fn transition_message_receipt(
+        &self,
+        message_id: &str,
+        next: ReceiptState,
+    ) -> Result<ReceiptState> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let raw: Option<String> = tx
+            .query_row(
+                "SELECT receipt_state FROM messages WHERE message_id = ?1",
+                params![message_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let current_str = raw.ok_or_else(|| VaultError::NotFound(message_id.to_string()))?;
+        let current = ReceiptState::from_str(&current_str)?;
+        if !current.can_transition_to(next) {
+            return Err(VaultError::InvalidReceiptTransition {
+                current,
+                attempted: next,
+            });
+        }
+        if next > current {
+            tx.execute(
+                "UPDATE messages SET receipt_state = ?1 WHERE message_id = ?2",
+                params![next.as_str(), message_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(next)
+    }
+
+    /// Records carrier/relay acceptance (`AcceptedByCarrier`) without ever conflating
+    /// relay queuing with recipient decryption.
+    ///
+    /// If the message has already progressed to `DeliveredToRecipient` or
+    /// `ReadByRecipient` via an out-of-order end-to-end ack, its higher state is preserved.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::NotFound`] if `message_id` does not exist.
+    pub fn record_carrier_acceptance(&self, message_id: &str) -> Result<ReceiptState> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let raw: Option<String> = tx
+            .query_row(
+                "SELECT receipt_state FROM messages WHERE message_id = ?1",
+                params![message_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let current_str = raw.ok_or_else(|| VaultError::NotFound(message_id.to_string()))?;
+        let current = ReceiptState::from_str(&current_str)?;
+        let updated = current.max(ReceiptState::AcceptedByCarrier);
+        if updated > current {
+            tx.execute(
+                "UPDATE messages SET receipt_state = ?1 WHERE message_id = ?2",
+                params![updated.as_str(), message_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    /// Records an authenticated end-to-end recipient receipt (`DeliveredToRecipient` or
+    /// `ReadByRecipient`), monotonically advancing state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::InvalidReceiptTransition`] if `recipient_state` is not a
+    /// recipient-confirmed state (`DeliveredToRecipient` or `ReadByRecipient`), or
+    /// [`VaultError::NotFound`] if `message_id` is absent.
+    pub fn record_recipient_receipt(
+        &self,
+        message_id: &str,
+        recipient_state: ReceiptState,
+    ) -> Result<ReceiptState> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let updated = Self::write_recipient_receipt(&tx, message_id, recipient_state)?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    /// Records a local read and its pending receipt in one transaction.
+    ///
+    /// A repeated request keeps any pending receipt's retry schedule.
+    /// Older DMs without a receipt key can be read locally with no outbox entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a missing message or a database failure.
+    pub fn commit_dm_read(&self, message_id: &str, receipt: Option<&OutboxEntry>) -> Result<()> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::write_recipient_receipt(&tx, message_id, ReceiptState::ReadByRecipient)?;
+        if let Some(entry) = receipt {
+            let pending: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM outbox_journal WHERE entry_id = ?1)",
+                [&entry.entry_id],
+                |row| row.get(0),
+            )?;
+            if !pending {
+                Self::write_outbox_entry(&tx, entry)?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Records a verified DM receipt and clears the corresponding retry in one transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid receipt state, missing message, or database failure.
+    pub fn commit_dm_receipt(
+        &self,
+        message_id: &str,
+        recipient_state: ReceiptState,
+    ) -> Result<ReceiptState> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let updated = Self::write_recipient_receipt(&tx, message_id, recipient_state)?;
+        tx.execute(
+            "DELETE FROM outbox_journal WHERE entry_id = ?1",
+            params![format!("dm:{message_id}")],
+        )?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    fn write_recipient_receipt(
+        conn: &Connection,
+        message_id: &str,
+        recipient_state: ReceiptState,
+    ) -> Result<ReceiptState> {
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT receipt_state FROM messages WHERE message_id = ?1",
+                params![message_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let current_str = raw.ok_or_else(|| VaultError::NotFound(message_id.to_string()))?;
+        let current = ReceiptState::from_str(&current_str)?;
+        if !recipient_state.is_recipient_confirmed() {
+            return Err(VaultError::InvalidReceiptTransition {
+                current,
+                attempted: recipient_state,
+            });
+        }
+        let updated = current.max(recipient_state);
+        if updated > current {
+            conn.execute(
+                "UPDATE messages SET receipt_state = ?1 WHERE message_id = ?2",
+                params![updated.as_str(), message_id],
+            )?;
+        }
+        Ok(updated)
+    }
+
+    /// Adds or removes `(message_id, sender_id, emoji)` and returns the updated
+    /// aggregated reaction counts for `message_id`.
+    ///
+    /// Adding reactions to a tombstoned message is rejected with [`VaultError::Tombstoned`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::Tombstoned`] if `message_id` has been deleted and `remove == false`,
+    /// or [`VaultError`] on database failure.
+    pub fn set_reaction(
+        &self,
+        message_id: &str,
+        sender_id: &str,
+        emoji: &str,
+        remove: bool,
+    ) -> Result<Vec<ReactionSummary>> {
+        if emoji.trim().is_empty() {
+            return Err(VaultError::InvalidInput(
+                "reaction emoji must not be empty".to_string(),
+            ));
+        }
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if remove {
+            tx.execute(
+                "DELETE FROM reactions WHERE message_id = ?1 AND sender_id = ?2 AND emoji = ?3",
+                params![message_id, sender_id, emoji],
+            )?;
+        } else {
+            let tombstoned: bool = tx
+                .query_row(
+                    "SELECT 1 FROM tombstones WHERE message_id = ?1",
+                    params![message_id],
+                    |_| Ok(true),
+                )
+                .optional()?
+                .unwrap_or(false);
+            if tombstoned {
+                return Err(VaultError::Tombstoned(message_id.to_string()));
+            }
+            tx.execute(
+                "INSERT OR IGNORE INTO reactions (message_id, sender_id, emoji)
+                 VALUES (?1, ?2, ?3)",
+                params![message_id, sender_id, emoji],
+            )?;
+        }
+        let summaries = query_reaction_counts_conn(&tx, message_id)?;
+        tx.commit()?;
+        Ok(summaries)
+    }
+
+    /// Computes aggregated per-emoji reaction counts and sorted `sender_ids` for `message_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn get_reaction_counts(&self, message_id: &str) -> Result<Vec<ReactionSummary>> {
+        let conn = self.lock_conn()?;
+        query_reaction_counts_conn(&conn, message_id)
+    }
+
+    /// Records a deletion tombstone `(message_id, deleted_by, deleted_at_ms)`,
+    /// immediately redacts any stored message `body` / `attachments_json` / `embed_json`,
+    /// clears reactions on `message_id`, and permanently blocks future resurrection.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database failure.
+    pub fn apply_tombstone(
+        &self,
+        message_id: &str,
+        deleted_by: &str,
+        deleted_at_ms: u64,
+    ) -> Result<TombstoneRecord> {
+        let ts = u64_to_sql(deleted_at_ms, "deleted_at_ms")?;
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+        tx.execute(
+            "INSERT INTO tombstones (message_id, deleted_by, deleted_at_ms)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(message_id) DO NOTHING",
+            params![message_id, deleted_by, ts],
+        )?;
+
+        tx.execute(
+            "UPDATE messages
+             SET body = '', attachments_json = '[]', embed_json = '', deleted = 1, edited_at_ms = NULL
+             WHERE message_id = ?1",
+            params![message_id],
+        )?;
+
+        tx.execute(
+            "DELETE FROM reactions WHERE message_id = ?1",
+            params![message_id],
+        )?;
+        tx.execute(
+            "UPDATE dm_send_operations SET request_digest = NULL WHERE message_id = ?1",
+            params![message_id],
+        )?;
+        tx.execute(
+            "DELETE FROM outbox_journal WHERE entry_id = ?1
+             AND EXISTS (
+                SELECT 1 FROM messages WHERE message_id = ?2 AND scope_kind = 'dm' AND sender_id = ?3
+             )",
+            params![format!("dm:{message_id}"), message_id, deleted_by],
+        )?;
+
+        let stored = tx.query_row(
+            "SELECT message_id, deleted_by, deleted_at_ms
+             FROM tombstones WHERE message_id = ?1",
+            params![message_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
+        )?;
+        tx.commit()?;
+        Ok(TombstoneRecord {
+            message_id: stored.0,
+            deleted_by: stored.1,
+            deleted_at_ms: sql_to_u64(stored.2, "deleted_at_ms")?,
+        })
+    }
+
+    /// Fetches a tombstone by `message_id`, if present.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn get_tombstone(&self, message_id: &str) -> Result<Option<TombstoneRecord>> {
+        let conn = self.lock_conn()?;
+        let row = conn
+            .query_row(
+                "SELECT message_id, deleted_by, deleted_at_ms
+                 FROM tombstones WHERE message_id = ?1",
+                params![message_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        row.map(|(id, by, ts)| {
+            Ok(TombstoneRecord {
+                message_id: id,
+                deleted_by: by,
+                deleted_at_ms: sql_to_u64(ts, "deleted_at_ms")?,
+            })
+        })
+        .transpose()
+    }
+
+    // -------------------------------------------------------------------------
+    // 8. outbox_journal
+    // -------------------------------------------------------------------------
+
+    /// Enqueues (or replaces) a retryable outbound packet in `outbox_journal`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database write failure.
+    pub fn enqueue_outbox(&self, entry: &OutboxEntry) -> Result<()> {
+        let conn = self.lock_conn()?;
+        Self::write_outbox_entry(&conn, entry)
+    }
+
+    fn write_outbox_entry(conn: &Connection, entry: &OutboxEntry) -> Result<()> {
+        let next_retry = u64_to_sql(entry.next_retry_ms, "next_retry_ms")?;
+        let created_at = u64_to_sql(entry.created_at_ms, "created_at_ms")?;
+        conn.execute(
+            "INSERT INTO outbox_journal (
+                entry_id, target_id, packet_bytes, attempts, next_retry_ms, created_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(entry_id) DO UPDATE SET
+                target_id = excluded.target_id,
+                packet_bytes = excluded.packet_bytes,
+                attempts = excluded.attempts,
+                next_retry_ms = excluded.next_retry_ms,
+                created_at_ms = excluded.created_at_ms",
+            params![
+                entry.entry_id,
+                entry.target_id,
+                entry.packet_bytes,
+                i64::from(entry.attempts),
+                next_retry,
+                created_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Returns all outbox entries whose `next_retry_ms <= now_ms`, ordered by
+    /// `next_retry_ms ASC, created_at_ms ASC, entry_id ASC`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn due_outbox_entries(&self, now_ms: u64) -> Result<Vec<OutboxEntry>> {
+        let now_sql = u64_to_sql(now_ms, "now_ms")?;
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT entry_id, target_id, packet_bytes, attempts, next_retry_ms, created_at_ms
+             FROM outbox_journal
+             WHERE next_retry_ms <= ?1
+             ORDER BY next_retry_ms ASC, created_at_ms ASC, entry_id ASC",
+        )?;
+        let rows = stmt.query_map(params![now_sql], read_outbox_tuple)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(tuple_to_outbox(row?)?);
+        }
+        Ok(out)
+    }
+
+    /// Makes a saved packet eligible to retry now without changing it or its attempt count.
+    ///
+    /// # Errors
+    /// Returns an error if the retry time is out of range or the database write fails.
+    pub fn expedite_outbox_retry(
+        &self,
+        entry_id: &str,
+        target_id: &str,
+        now_ms: u64,
+    ) -> Result<bool> {
+        let now_sql = u64_to_sql(now_ms, "now_ms")?;
+        let conn = self.lock_conn()?;
+        let matched = conn.execute(
+            "UPDATE outbox_journal SET next_retry_ms = MIN(next_retry_ms, ?1)
+             WHERE entry_id = ?2 AND target_id = ?3",
+            params![now_sql, entry_id, target_id],
+        )?;
+        Ok(matched != 0)
+    }
+
+    /// Atomically increments `attempts` by `1` and schedules `next_retry_ms` for `entry_id`.
+    ///
+    /// Returns the updated [`OutboxEntry`] if `entry_id` exists, or `Ok(None)` if absent.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::CounterOverflow`] if `attempts` overflows `u32`, or
+    /// [`VaultError`] on database failure.
+    pub fn mark_outbox_attempt(
+        &self,
+        entry_id: &str,
+        next_retry_ms: u64,
+    ) -> Result<Option<OutboxEntry>> {
+        let retry_sql = u64_to_sql(next_retry_ms, "next_retry_ms")?;
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing = tx
+            .query_row(
+                "SELECT entry_id, target_id, packet_bytes, attempts, next_retry_ms, created_at_ms
+                 FROM outbox_journal WHERE entry_id = ?1",
+                params![entry_id],
+                read_outbox_tuple,
+            )
+            .optional()?;
+        let Some(raw) = existing else {
+            tx.commit()?;
+            return Ok(None);
+        };
+        let mut entry = tuple_to_outbox(raw)?;
+        entry.attempts = entry
+            .attempts
+            .checked_add(1)
+            .ok_or(VaultError::CounterOverflow)?;
+        entry.next_retry_ms = next_retry_ms;
+
+        tx.execute(
+            "UPDATE outbox_journal
+             SET attempts = ?1, next_retry_ms = ?2
+             WHERE entry_id = ?3",
+            params![i64::from(entry.attempts), retry_sql, entry_id],
+        )?;
+        tx.commit()?;
+        Ok(Some(entry))
+    }
+
+    /// Acknowledges and removes `entry_id` from `outbox_journal`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database failure.
+    pub fn ack_outbox_entry(&self, entry_id: &str) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        let removed = conn.execute(
+            "DELETE FROM outbox_journal WHERE entry_id = ?1",
+            params![entry_id],
+        )?;
+        Ok(removed > 0)
+    }
+
+    /// Checks if a retry is pending without reading the encrypted packet.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn has_outbox_entry(&self, entry_id: &str) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM outbox_journal WHERE entry_id = ?1)",
+            params![entry_id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Fetches a single outbox entry by `entry_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn get_outbox_entry(&self, entry_id: &str) -> Result<Option<OutboxEntry>> {
+        let conn = self.lock_conn()?;
+        let row = conn
+            .query_row(
+                "SELECT entry_id, target_id, packet_bytes, attempts, next_retry_ms, created_at_ms
+                 FROM outbox_journal WHERE entry_id = ?1",
+                params![entry_id],
+                read_outbox_tuple,
+            )
+            .optional()?;
+        row.map(tuple_to_outbox).transpose()
+    }
+
+    /// Lists all pending outbox journal entries.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn list_outbox_entries(&self) -> Result<Vec<OutboxEntry>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT entry_id, target_id, packet_bytes, attempts, next_retry_ms, created_at_ms
+             FROM outbox_journal ORDER BY created_at_ms ASC, entry_id ASC",
+        )?;
+        let rows = stmt.query_map([], read_outbox_tuple)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(tuple_to_outbox(row?)?);
+        }
+        Ok(out)
+    }
+
+    // -------------------------------------------------------------------------
+    // 9. dht_records & dht_subkeys (local restart-persistent DHT cache)
+    // -------------------------------------------------------------------------
+
+    /// Registers or verifies a cached DHT record descriptor `(record_id_hex, owner_pk, schema_cbor)`.
+    ///
+    /// Rejects conflicting `owner_pk` or `schema_cbor` mutations for an existing `record_id_hex`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::DhtRecordConflict`] if an existing descriptor differs, or
+    /// [`VaultError`] on database failure.
+    pub fn put_dht_record(
+        &self,
+        record_id_hex: &str,
+        owner_pk: &[u8; 32],
+        schema_cbor: &[u8],
+    ) -> Result<()> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::put_dht_record_on(&tx, record_id_hex, owner_pk, schema_cbor)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn put_dht_record_on(
+        conn: &Connection,
+        record_id_hex: &str,
+        owner_pk: &[u8; 32],
+        schema_cbor: &[u8],
+    ) -> Result<()> {
+        let existing: Option<(Vec<u8>, Vec<u8>)> = conn
+            .query_row(
+                "SELECT owner_pk, schema_cbor FROM dht_records WHERE record_id_hex = ?1",
+                params![record_id_hex],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+
+        if let Some((prev_owner, prev_schema)) = existing {
+            if prev_owner.as_slice() != owner_pk.as_slice() || prev_schema.as_slice() != schema_cbor
+            {
+                return Err(VaultError::DhtRecordConflict(record_id_hex.to_string()));
+            }
+            return Ok(());
+        }
+
+        conn.execute(
+            "INSERT INTO dht_records (record_id_hex, owner_pk, schema_cbor)
+             VALUES (?1, ?2, ?3)",
+            params![record_id_hex, owner_pk.as_slice(), schema_cbor],
+        )?;
+        Ok(())
+    }
+
+    /// Fetches a cached DHT record descriptor by `record_id_hex`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn get_dht_record(&self, record_id_hex: &str) -> Result<Option<DhtRecordHeader>> {
+        let conn = self.lock_conn()?;
+        let row: Option<(String, Vec<u8>, Vec<u8>)> = conn
+            .query_row(
+                "SELECT record_id_hex, owner_pk, schema_cbor
+                 FROM dht_records WHERE record_id_hex = ?1",
+                params![record_id_hex],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        row.map(|(id, pk_vec, schema_cbor)| {
+            let owner_pk: [u8; 32] = pk_vec
+                .try_into()
+                .map_err(|_| VaultError::CorruptVault("dht_records.owner_pk != 32B".into()))?;
+            Ok(DhtRecordHeader {
+                record_id_hex: id,
+                owner_pk,
+                schema_cbor,
+            })
+        })
+        .transpose()
+    }
+
+    /// Lists all cached DHT record descriptors.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn list_dht_records(&self) -> Result<Vec<DhtRecordHeader>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT record_id_hex, owner_pk, schema_cbor
+             FROM dht_records ORDER BY record_id_hex ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (record_id_hex, pk_vec, schema_cbor) = row?;
+            let owner_pk: [u8; 32] = pk_vec
+                .try_into()
+                .map_err(|_| VaultError::CorruptVault("dht_records.owner_pk != 32B".into()))?;
+            out.push(DhtRecordHeader {
+                record_id_hex,
+                owner_pk,
+                schema_cbor,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Stores a signed DHT subkey `(record_id_hex, subkey, seq, signed_subkey_cbor)`,
+    /// enforcing strict monotonic sequence advancement (`seq > existing_seq`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError::NotFound`] if `record_id_hex` is unregistered, or
+    /// [`VaultError::StaleDhtSubkey`] if `seq <= existing_seq`.
+    pub fn put_dht_subkey(
+        &self,
+        record_id_hex: &str,
+        subkey: u16,
+        seq: u64,
+        signed_subkey_cbor: &[u8],
+    ) -> Result<()> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::put_dht_subkey_on(&tx, record_id_hex, subkey, seq, signed_subkey_cbor)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn put_dht_subkey_on(
+        conn: &Connection,
+        record_id_hex: &str,
+        subkey: u16,
+        seq: u64,
+        signed_subkey_cbor: &[u8],
+    ) -> Result<()> {
+        let seq_sql = u64_to_sql(seq, "seq")?;
+        let subkey_sql = i64::from(subkey);
+        let record_exists: bool = conn
+            .query_row(
+                "SELECT 1 FROM dht_records WHERE record_id_hex = ?1",
+                params![record_id_hex],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if !record_exists {
+            return Err(VaultError::NotFound(format!(
+                "dht_record {record_id_hex} not registered"
+            )));
+        }
+
+        let prev_seq_raw: Option<i64> = conn
+            .query_row(
+                "SELECT seq FROM dht_subkeys WHERE record_id_hex = ?1 AND subkey = ?2",
+                params![record_id_hex, subkey_sql],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        if let Some(prev_i64) = prev_seq_raw {
+            let existing_seq = sql_to_u64(prev_i64, "seq")?;
+            if seq <= existing_seq {
+                return Err(VaultError::StaleDhtSubkey {
+                    existing_seq,
+                    attempted_seq: seq,
+                });
+            }
+        }
+
+        conn.execute(
+            "INSERT INTO dht_subkeys (record_id_hex, subkey, seq, signed_subkey_cbor)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(record_id_hex, subkey) DO UPDATE SET
+                seq = excluded.seq,
+                signed_subkey_cbor = excluded.signed_subkey_cbor",
+            params![record_id_hex, subkey_sql, seq_sql, signed_subkey_cbor],
+        )?;
+        Ok(())
+    }
+
+    /// Retires the invite's reserved prekey and records its signed owner notice atomically.
+    ///
+    /// Returns false when the key has already been consumed.
+    ///
+    /// # Errors
+    ///
+    /// Returns a vault error if any part of the transaction fails.
+    pub fn revoke_contact_invite(
+        &self,
+        prekey_id: u32,
+        owner_pk: &[u8; 32],
+        schema_cbor: &[u8],
+        notice: &DhtSubkeyEntry,
+    ) -> Result<bool> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !Self::clear_one_time_prekey(&tx, prekey_id)? {
+            return Ok(false);
+        }
+        Self::put_dht_record_on(&tx, &notice.record_id_hex, owner_pk, schema_cbor)?;
+        Self::put_dht_subkey_on(
+            &tx,
+            &notice.record_id_hex,
+            notice.subkey,
+            notice.seq,
+            &notice.signed_subkey_cbor,
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Fetches a single cached DHT subkey entry `(record_id_hex, subkey)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn get_dht_subkey(
+        &self,
+        record_id_hex: &str,
+        subkey: u16,
+    ) -> Result<Option<DhtSubkeyEntry>> {
+        let conn = self.lock_conn()?;
+        let row = conn
+            .query_row(
+                "SELECT record_id_hex, subkey, seq, signed_subkey_cbor
+                 FROM dht_subkeys WHERE record_id_hex = ?1 AND subkey = ?2",
+                params![record_id_hex, i64::from(subkey)],
+                read_dht_subkey_tuple,
+            )
+            .optional()?;
+        row.map(tuple_to_dht_subkey).transpose()
+    }
+
+    /// Lists all cached subkey entries for `record_id_hex` ordered by `subkey ASC`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn list_dht_subkeys(&self, record_id_hex: &str) -> Result<Vec<DhtSubkeyEntry>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT record_id_hex, subkey, seq, signed_subkey_cbor
+             FROM dht_subkeys WHERE record_id_hex = ?1 ORDER BY subkey ASC",
+        )?;
+        let rows = stmt.query_map(params![record_id_hex], read_dht_subkey_tuple)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(tuple_to_dht_subkey(row?)?);
+        }
+        Ok(out)
+    }
+
+    /// Lists all cached DHT subkey entries across all records.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VaultError`] on database read failure.
+    pub fn list_all_dht_subkeys(&self) -> Result<Vec<DhtSubkeyEntry>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT record_id_hex, subkey, seq, signed_subkey_cbor
+             FROM dht_subkeys ORDER BY record_id_hex ASC, subkey ASC",
+        )?;
+        let rows = stmt.query_map([], read_dht_subkey_tuple)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(tuple_to_dht_subkey(row?)?);
+        }
+        Ok(out)
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Internal SQLCipher unlock & conversion helpers
+// -----------------------------------------------------------------------------
+
+fn open_and_unlock_file(
+    db_path: &Path,
+    passphrase: &[u8],
+    salt: [u8; VAULT_SALT_LEN],
+    flags: OpenFlags,
+) -> Result<(Connection, PassphraseCheck)> {
+    let derived = derive_vault_key(passphrase, &salt)?;
+    let raw_key = format_sqlcipher_raw_key(&derived);
+    let conn = open_vault_file(db_path, raw_key.as_str(), flags)?;
+    Ok((
+        conn,
+        PassphraseCheck {
+            salt,
+            verifier: passphrase_verifier(&derived),
+        },
+    ))
+}
+
+fn open_vault_file(db_path: &Path, raw_key: &str, flags: OpenFlags) -> Result<Connection> {
+    let parent = db_path
+        .parent()
+        .ok_or_else(|| VaultError::InvalidInput("database path needs a parent directory".into()))?;
+    let name = db_path
+        .file_name()
+        .ok_or_else(|| VaultError::InvalidInput("database path needs a filename".into()))?;
+    // Resolve a directory alias before SQLite checks the database path for links.
+    let db_path = fs::canonicalize(parent)?.join(name);
+    let conn = Connection::open_with_flags(&db_path, flags | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+    unlock_connection(&conn, raw_key)?;
+    if !flags.contains(OpenFlags::SQLITE_OPEN_CREATE) {
+        validate_existing_schema(&conn)?;
+    }
+    set_file_permissions_0600(&db_path)?;
+    initialize_connection(&conn)?;
+    set_file_permissions_0600(&db_path)?;
+    Ok(conn)
+}
+
+fn unlock_connection(conn: &Connection, raw_key_spec: &str) -> Result<()> {
+    let _ = conn.pragma_update(None, "cipher_log_level", "NONE");
+    conn.pragma_update(None, "key", raw_key_spec)?;
+    conn.pragma_update(None, "cipher_page_size", VAULT_PAGE_BYTES)?;
+    // Immediately probe sqlite_master before any schema checks so an invalid
+    // passphrase fails SQLCipher page-1 HMAC authentication cleanly.
+    conn.query_row("SELECT count(*) FROM sqlite_master;", [], |row| {
+        row.get::<_, i64>(0)
+    })
+    .map_err(map_unlock_error)?;
+    Ok(())
+}
+
+const LOCAL_ACCOUNT_SELECT: &str =
+    "SELECT account_id, alias, identity_seed_or_keys_blob, route_secret_blob,
+            local_seq_floor, created_at_ms
+     FROM local_account WHERE singleton_id = 1";
+
+fn validate_existing_schema(conn: &Connection) -> Result<()> {
+    let account_table: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'local_account')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !account_table || conn.prepare(LOCAL_ACCOUNT_SELECT).is_err() {
+        return Err(VaultError::CorruptVault(
+            "database lacks the Wobbegong account schema".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn initialize_connection(conn: &Connection) -> Result<()> {
+    conn.busy_timeout(Duration::from_millis(5_000))?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    conn.pragma_update(None, "secure_delete", "ON")?;
+    conn.pragma_update(None, "synchronous", "FULL")?;
+    conn.execute_batch(SCHEMA_SQL)?;
+    ensure_messages_edited_at_column(conn)?;
+    Ok(())
+}
+
+fn ensure_messages_edited_at_column(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(messages)")?;
+    let cols = stmt.query_map([], |row| row.get::<_, String>(1))?;
+    for col in cols {
+        if col? == "edited_at_ms" {
+            return Ok(());
+        }
+    }
+    conn.execute_batch("ALTER TABLE messages ADD COLUMN edited_at_ms INTEGER;")?;
+    Ok(())
+}
+
+fn map_unlock_error(err: rusqlite::Error) -> VaultError {
+    if let rusqlite::Error::SqliteFailure(ffi_err, _) = &err
+        && ffi_err.code == rusqlite::ErrorCode::NotADatabase
+    {
+        return VaultError::InvalidPassphrase;
+    }
+    VaultError::Sqlite(err)
+}
+
+fn vault_file_metadata(path: &Path) -> Result<Option<fs::Metadata>> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    validate_vault_file(path, &metadata)?;
+    Ok(Some(metadata))
+}
+
+fn open_vault_reader(path: &Path) -> Result<Option<fs::File>> {
+    #[cfg(unix)]
+    let file = {
+        use rustix::fs::{Mode, OFlags, open};
+        open(
+            path,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map(fs::File::from)
+        .map_err(std::io::Error::from)
+    };
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+    };
+    #[cfg(not(any(unix, windows)))]
+    let file = {
+        if vault_file_metadata(path)?.is_none() {
+            return Ok(None);
+        }
+        fs::File::open(path)
+    };
+    let file = match file {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    validate_vault_file(path, &file.metadata()?)?;
+    Ok(Some(file))
+}
+
+fn validate_vault_file(path: &Path, metadata: &fs::Metadata) -> Result<()> {
+    #[cfg(not(unix))]
+    let _ = path;
+    if !metadata.is_file() {
+        return Err(VaultError::CorruptVault(
+            "expected a regular vault file".into(),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // A file alias bypasses the daemon lease, which protects the vault folder.
+        if path.ends_with(VAULT_DB_FILENAME) && metadata.nlink() != 1 {
+            return Err(VaultError::CorruptVault(
+                "the vault database is hard-linked".into(),
+            ));
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(VaultError::CorruptVault(
+                "the vault file is a reparse point".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn read_exact_salt(salt_path: &Path) -> Result<[u8; VAULT_SALT_LEN]> {
+    let file = open_vault_reader(salt_path)?
+        .ok_or_else(|| VaultError::CorruptVault("unable to read vault.salt".into()))?;
+    read_salt(file)
+}
+
+fn read_salt(file: fs::File) -> Result<[u8; VAULT_SALT_LEN]> {
+    let mut bytes = Vec::with_capacity(VAULT_SALT_LEN + 1);
+    file.take((VAULT_SALT_LEN + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| VaultError::CorruptVault("unable to read vault.salt".into()))?;
+    bytes.try_into().map_err(|_| {
+        VaultError::CorruptVault(format!(
+            "vault.salt must contain exactly {VAULT_SALT_LEN} bytes",
+        ))
+    })
+}
+
+fn read_setup_salt(dir: &Path) -> Result<Option<[u8; VAULT_SALT_LEN]>> {
+    let marker = dir.join(SETUP_SALT_FILENAME);
+    open_vault_reader(&marker)?.map(read_salt).transpose()
+}
+
+fn clear_setup_salt(dir: &Path, salt: [u8; VAULT_SALT_LEN]) {
+    if read_setup_salt(dir).ok().flatten() == Some(salt)
+        && fs::remove_file(dir.join(SETUP_SALT_FILENAME)).is_ok()
+    {
+        let _ = sync_setup_directory(dir);
+    }
+}
+
+fn write_new_setup_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
+    let mut staged = NamedTempFile::new_in(dir)?;
+    staged.write_all(bytes)?;
+    staged.as_file().sync_all()?;
+    drop(
+        staged
+            .persist_noclobber(dir.join(name))
+            .map_err(|error| error.error)?,
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+fn sync_setup_directory(dir: &Path) -> Result<()> {
+    Ok(fs::File::open(dir)?.sync_all()?)
+}
+
+#[cfg(not(unix))]
+fn sync_setup_directory(_dir: &Path) -> Result<()> {
+    Ok(())
+}
+
+fn write_atomic_0600(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| VaultError::InvalidInput("target path has no parent directory".into()))?;
+    let mut staged = NamedTempFile::new_in(parent)?;
+    staged.write_all(bytes)?;
+    staged.as_file().sync_all()?;
+    staged.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_dir_permissions_0700(dir: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn set_dir_permissions_0700(_dir: &Path) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_file_permissions_0600(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    if path.exists() {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn set_file_permissions_0600(_path: &Path) -> Result<()> {
+    Ok(())
+}
+
+const fn bool_to_sql(flag: bool) -> i64 {
+    if flag { 1 } else { 0 }
+}
+
+fn dm_search_excerpt(body: &str, lowercase_match: Option<usize>) -> String {
+    const MAX_CHARS: usize = 160;
+    const BEFORE_MATCH: usize = 40;
+    let start = lowercase_match
+        .and_then(|offset| {
+            let mut lowercase_end = 0;
+            body.chars().position(|ch| {
+                lowercase_end += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+                offset < lowercase_end
+            })
+        })
+        .unwrap_or_default()
+        .saturating_sub(BEFORE_MATCH);
+    let mut excerpt = String::new();
+    if start > 0 {
+        excerpt.push('…');
+    }
+    let mut remaining = body.chars().skip(start);
+    excerpt.extend(remaining.by_ref().take(MAX_CHARS - usize::from(start > 0)));
+    if remaining.next().is_some() {
+        excerpt.pop();
+        excerpt.push('…');
+    }
+    excerpt
+}
+
+fn u64_to_sql(value: u64, field: &str) -> Result<i64> {
+    i64::try_from(value)
+        .map_err(|_| VaultError::InvalidInput(format!("{field}={value} exceeds SQLite i64::MAX")))
+}
+
+fn sql_to_u64(value: i64, field: &str) -> Result<u64> {
+    u64::try_from(value)
+        .map_err(|_| VaultError::CorruptVault(format!("negative integer {value} in {field}")))
+}
+
+fn sql_to_u32(value: i64, field: &str) -> Result<u32> {
+    u32::try_from(value)
+        .map_err(|_| VaultError::CorruptVault(format!("out-of-range u32 {value} in {field}")))
+}
+
+fn sql_to_u16(value: i64, field: &str) -> Result<u16> {
+    u16::try_from(value)
+        .map_err(|_| VaultError::CorruptVault(format!("out-of-range u16 {value} in {field}")))
+}
+
+fn query_reaction_counts_conn(conn: &Connection, message_id: &str) -> Result<Vec<ReactionSummary>> {
+    let mut stmt = conn.prepare(
+        "SELECT emoji, sender_id FROM reactions
+         WHERE message_id = ?1
+         ORDER BY emoji ASC, sender_id ASC",
+    )?;
+    let rows = stmt.query_map(params![message_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut grouped: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for row in rows {
+        let (emoji, sender_id) = row?;
+        grouped.entry(emoji).or_default().push(sender_id);
+    }
+    Ok(grouped
+        .into_iter()
+        .map(|(emoji, sender_ids)| ReactionSummary {
+            count: sender_ids.len(),
+            emoji,
+            sender_ids,
+        })
+        .collect())
+}
+
+type RawPreKeyTuple = (String, i64, Vec<u8>, Vec<u8>, Vec<u8>, i64);
+
+fn read_prekey_tuple(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawPreKeyTuple> {
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+        row.get(5)?,
+    ))
+}
+
+fn tuple_to_prekey(raw: RawPreKeyTuple) -> Result<PreKeyRecord> {
+    Ok(PreKeyRecord {
+        kind: PreKeyKind::from_str(&raw.0)?,
+        prekey_id: sql_to_u32(raw.1, "prekey_id")?,
+        secret_bytes: raw.2,
+        public_bytes: raw.3,
+        sig_bytes: raw.4,
+        consumed: raw.5 != 0,
+    })
+}
+
+type RawContactTuple = (
+    String,
+    String,
+    Vec<u8>,
+    String,
+    i64,
+    Vec<u8>,
+    Option<Vec<u8>>,
+    i64,
+);
+
+fn read_contact_tuple(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawContactTuple> {
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+        row.get(5)?,
+        row.get(6)?,
+        row.get(7)?,
+    ))
+}
+
+fn tuple_to_contact(raw: RawContactTuple) -> Result<ContactRecord> {
+    Ok(ContactRecord {
+        contact_id: raw.0,
+        alias: raw.1,
+        descriptor_cbor: raw.2,
+        safety_code: raw.3,
+        verified: raw.4 != 0,
+        route_blob: raw.5,
+        dht_record_cap_opt: raw.6,
+        updated_at_ms: sql_to_u64(raw.7, "updated_at_ms")?,
+    })
+}
+
+type RawSpaceTuple = (
+    String,
+    String,
+    String,
+    i64,
+    Vec<u8>,
+    Vec<u8>,
+    String,
+    String,
+    i64,
+);
+
+fn read_space_tuple(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawSpaceTuple> {
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+        row.get(5)?,
+        row.get(6)?,
+        row.get(7)?,
+        row.get(8)?,
+    ))
+}
+
+fn tuple_to_space(raw: RawSpaceTuple) -> Result<SpaceRecord> {
+    Ok(SpaceRecord {
+        space_id: raw.0,
+        name: raw.1,
+        owner_id: raw.2,
+        epoch: sql_to_u64(raw.3, "epoch")?,
+        epoch_key_bytes: raw.4,
+        dht_cap: raw.5,
+        member_ids_json: raw.6,
+        revoked_ids_json: raw.7,
+        created_at_ms: sql_to_u64(raw.8, "created_at_ms")?,
+    })
+}
+
+type RawChannelTuple = (String, String, String, String, i64);
+
+fn read_channel_tuple(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawChannelTuple> {
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+    ))
+}
+
+fn tuple_to_channel(raw: RawChannelTuple) -> Result<ChannelRecord> {
+    Ok(ChannelRecord {
+        channel_id: raw.0,
+        space_id: raw.1,
+        name: raw.2,
+        kind: ChannelKind::from_str(&raw.3)?,
+        created_at_ms: sql_to_u64(raw.4, "created_at_ms")?,
+    })
+}
+
+type RawSenderKeyTuple = (String, String, i64, String, Vec<u8>, i64);
+
+fn read_sender_key_tuple(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawSenderKeyTuple> {
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+        row.get(5)?,
+    ))
+}
+
+fn tuple_to_sender_key(raw: RawSenderKeyTuple) -> Result<SenderKeyRecord> {
+    Ok(SenderKeyRecord {
+        space_id: raw.0,
+        channel_id: raw.1,
+        epoch: sql_to_u64(raw.2, "epoch")?,
+        author_id: raw.3,
+        state_bytes: raw.4,
+        updated_at_ms: sql_to_u64(raw.5, "updated_at_ms")?,
+    })
+}
+
+type RawMessageTuple = (
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    Option<i64>,
+    i64,
+);
+
+fn read_message_tuple(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawMessageTuple> {
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+        row.get(5)?,
+        row.get(6)?,
+        row.get(7)?,
+        row.get(8)?,
+        row.get(9)?,
+        row.get(10)?,
+        row.get(11)?,
+        row.get(12)?,
+        row.get(13)?,
+    ))
+}
+
+fn tuple_to_message(raw: RawMessageTuple) -> Result<MessageRecord> {
+    Ok(MessageRecord {
+        message_id: raw.0,
+        scope_kind: MessageScopeKind::from_str(&raw.1)?,
+        scope_id: raw.2,
+        thread_root_id: raw.3,
+        reply_to_id: raw.4,
+        sender_id: raw.5,
+        sender_alias: raw.6,
+        body: raw.7,
+        attachments_json: raw.8,
+        embed_json: raw.9,
+        receipt_state: ReceiptState::from_str(&raw.10)?,
+        deleted: raw.11 != 0,
+        edited_at_ms: raw
+            .12
+            .map(|ts| sql_to_u64(ts, "edited_at_ms"))
+            .transpose()?,
+        created_at_ms: sql_to_u64(raw.13, "created_at_ms")?,
+    })
+}
+
+type RawOutboxTuple = (String, String, Vec<u8>, i64, i64, i64);
+
+fn read_outbox_tuple(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawOutboxTuple> {
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+        row.get(5)?,
+    ))
+}
+
+fn tuple_to_outbox(raw: RawOutboxTuple) -> Result<OutboxEntry> {
+    Ok(OutboxEntry {
+        entry_id: raw.0,
+        target_id: raw.1,
+        packet_bytes: raw.2,
+        attempts: sql_to_u32(raw.3, "attempts")?,
+        next_retry_ms: sql_to_u64(raw.4, "next_retry_ms")?,
+        created_at_ms: sql_to_u64(raw.5, "created_at_ms")?,
+    })
+}
+
+type RawDhtSubkeyTuple = (String, i64, i64, Vec<u8>);
+
+fn read_dht_subkey_tuple(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawDhtSubkeyTuple> {
+    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+}
+
+fn tuple_to_dht_subkey(raw: RawDhtSubkeyTuple) -> Result<DhtSubkeyEntry> {
+    Ok(DhtSubkeyEntry {
+        record_id_hex: raw.0,
+        subkey: sql_to_u16(raw.1, "subkey")?,
+        seq: sql_to_u64(raw.2, "seq")?,
+        signed_subkey_cbor: raw.3,
+    })
+}

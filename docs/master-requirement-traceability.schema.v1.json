@@ -1,0 +1,270 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://wobbegong.invalid/schemas/master-requirement-traceability.schema.v1.json",
+  "title": "Wobbegong master requirement traceability ledger",
+  "description": "Governance-only documentation coverage and delivery-status projection; not product, protocol, platform-support, or release evidence.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract_id",
+    "contract_version",
+    "snapshot_date",
+    "source",
+    "source_sha256",
+    "classification",
+    "authority",
+    "evidence_binding",
+    "aggregate",
+    "platform_order",
+    "moratoria",
+    "parent_scope_bindings",
+    "requirements"
+  ],
+  "properties": {
+    "contract_id": {
+      "const": "org.wobbegong.master-requirement-traceability/v1"
+    },
+    "contract_version": {
+      "const": 1
+    },
+    "snapshot_date": {
+      "const": "2026-08-02"
+    },
+    "source": {
+      "const": "MASTER_BUILD_PROMPT.md"
+    },
+    "source_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "classification": {
+      "const": "documentation-coverage-ledger-not-product-or-release-evidence"
+    },
+    "authority": {
+      "const": "MASTER_BUILD_PROMPT.md remains authoritative; this ledger only maps requirement families to maintained evidence and unresolved gates."
+    },
+    "evidence_binding": {
+      "const": "normalized nonempty regular non-symlink path presence; cited file content requires semantic review and is not hashed by this ledger"
+    },
+    "aggregate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requirement_group_count",
+        "documentation_covered_count",
+        "delivery_complete_count",
+        "delivery_status_counts",
+        "active_native_stage",
+        "later_platform_implementation_authorized"
+      ],
+      "properties": {
+        "requirement_group_count": {
+          "const": 56
+        },
+        "documentation_covered_count": {
+          "const": 56
+        },
+        "delivery_complete_count": {
+          "const": 0
+        },
+        "delivery_status_counts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "environment_blocked",
+            "moratorium_gated",
+            "open",
+            "owner_decision",
+            "partial_synthetic",
+            "present_documentary"
+          ],
+          "properties": {
+            "environment_blocked": {
+              "const": 0
+            },
+            "moratorium_gated": {
+              "const": 2
+            },
+            "open": {
+              "const": 36
+            },
+            "owner_decision": {
+              "const": 1
+            },
+            "partial_synthetic": {
+              "const": 7
+            },
+            "present_documentary": {
+              "const": 10
+            }
+          }
+        },
+        "active_native_stage": {
+          "const": "linux_desktop"
+        },
+        "later_platform_implementation_authorized": {
+          "const": false
+        }
+      }
+    },
+    "platform_order": {
+      "const": [
+        "linux_desktop",
+        "grapheneos_no_google",
+        "broader_android",
+        "apple"
+      ]
+    },
+    "moratoria": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "prefixItems": [
+        {
+          "$ref": "#/$defs/cryptoMoratorium"
+        },
+        {
+          "$ref": "#/$defs/workloadMoratorium"
+        }
+      ],
+      "items": false
+    },
+    "parent_scope_bindings": {
+      "const": [
+        {
+          "source_heading": "20. Phased delivery plan",
+          "child_id_prefix": "section20.",
+          "child_count": 6
+        },
+        {
+          "source_heading": "21. Measurable acceptance tests",
+          "child_id_prefix": "section21.",
+          "child_count": 11
+        }
+      ]
+    },
+    "requirements": {
+      "type": "array",
+      "minItems": 56,
+      "maxItems": 56,
+      "items": {
+        "$ref": "#/$defs/requirement"
+      }
+    }
+  },
+  "$defs": {
+    "cryptoMoratorium": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "status", "independent_from"],
+      "properties": {
+        "id": {
+          "const": "crypto-economic"
+        },
+        "status": {
+          "const": "active"
+        },
+        "independent_from": {
+          "const": "workload-safety"
+        }
+      }
+    },
+    "workloadMoratorium": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "status", "independent_from"],
+      "properties": {
+        "id": {
+          "const": "workload-safety"
+        },
+        "status": {
+          "const": "active"
+        },
+        "independent_from": {
+          "const": "crypto-economic"
+        }
+      }
+    },
+    "requirement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "source_heading",
+        "requirement_family",
+        "documentation_evidence",
+        "documentation_coverage",
+        "delivery_status",
+        "blocker_class",
+        "claim_permitted",
+        "next_gate"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*(?:\\.[a-z][a-z0-9_]*)+$",
+          "maxLength": 128
+        },
+        "source_heading": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "requirement_family": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "documentation_evidence": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]*$",
+            "maxLength": 256
+          }
+        },
+        "documentation_coverage": {
+          "const": "covered"
+        },
+        "delivery_status": {
+          "enum": [
+            "present/documentary",
+            "partial/synthetic",
+            "open",
+            "environment-blocked",
+            "owner-decision",
+            "moratorium-gated"
+          ]
+        },
+        "blocker_class": {
+          "enum": [
+            "decision",
+            "environment",
+            "evidence",
+            "implementation",
+            "moratorium",
+            "owner-decision",
+            "review"
+          ]
+        },
+        "claim_permitted": {
+          "enum": [
+            "blocker-status-only",
+            "bounded-synthetic-evidence-only",
+            "decision-required-only",
+            "documentary-presence-only",
+            "specification-or-valueless-model-only"
+          ]
+        },
+        "next_gate": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      }
+    }
+  }
+}

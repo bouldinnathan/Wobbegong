@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "source_path": "flutter/shell/platform/linux/fl_accessible_text_field.cc",
+  "source_sha256": "09cedb4f18a49a6db6df81d735879457b88344ef14154a4ee0933572b13b1331",
+  "output_sha256": "a924bf8fb3f018b5ccadc30532e0262f9dec10ca4254f5da4f7607ef8a7e76b2",
+  "patch_sha256": "d001073143e6cbe15990851357c5c7d1e30a073b3cd4cb5d9b897d329f0d2026",
+  "flutter_checkout_revision": "4cf24164269a5ebf0c16a028a00727d0e77bbb05",
+  "sdk_engine_version": "5f77625673248ee5846fbcaf5d3e1a3878386fd7",
+  "license_sha256": "89519eca6f7b9529b35bdddd623a58c3af06a88c458dbd6531ddb4675acf75a9",
+  "scope": "One-file engine-source overlay only; not complete engine dependency closure, build or production acceptance"
+}

@@ -1,0 +1,24 @@
+#!/usr/bin/env python3
+"""Source-tree launcher for the loopback-only local client."""
+
+import os
+import sys
+
+if sys.version_info < (3, 10):
+    raise SystemExit("Wobbegong Local requires Python 3.10 or newer.")
+
+if not sys.flags.isolated:
+    os.execv(
+        sys.executable,
+        [sys.executable, "-I", os.path.abspath(__file__), *sys.argv[1:]],
+    )
+
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve(strict=True).parent))
+
+from wobbegong_local.server import main
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

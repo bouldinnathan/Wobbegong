@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark">
+    <meta
+      name="description"
+      content="Wobbegong local-first community and messaging prototype"
+    >
+    <title>Wobbegong Local</title>
+    <link rel="stylesheet" href="styles.css">
+    <script src="app.js" defer></script>
+    <script src="demo-state.js" defer></script>
+    <script src="session.js" defer></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#conversation">Skip to conversation</a>
+
+    <div class="app-shell" id="appShell">
+      <nav class="community-rail" aria-label="Communities">
+        <div class="brand-mark" aria-label="Wobbegong home" title="Wobbegong">
+          <span aria-hidden="true">W</span>
+        </div>
+        <div class="rail-separator" aria-hidden="true"></div>
+        <div class="community-list" id="communityList"></div>
+        <button
+          class="rail-button rail-button-add"
+          id="newCommunityButton"
+          type="button"
+          aria-label="Create a community"
+          title="Create a community"
+        >
+          <span aria-hidden="true">+</span>
+        </button>
+        <button
+          class="rail-button rail-button-settings"
+          id="openSettingsButton"
+          type="button"
+          aria-label="Open settings"
+          title="Settings"
+        >
+          <span aria-hidden="true">&#9881;</span>
+        </button>
+      </nav>
+
+      <aside class="channel-sidebar" id="channelSidebar" aria-label="Rooms and direct messages">
+        <header class="community-header">
+          <button
+            class="community-menu-button"
+            id="communityMenuButton"
+            type="button"
+            aria-haspopup="menu"
+            aria-expanded="false"
+          >
+            <span class="community-header-copy">
+              <span class="eyebrow">Community</span>
+              <strong id="communityTitle">Loading…</strong>
+            </span>
+            <span aria-hidden="true">&#8964;</span>
+          </button>
+        </header>
+
+        <div class="sidebar-scroll">
+          <button class="quick-action" id="inviteButton" type="button">
+            <span class="quick-action-icon" aria-hidden="true">+</span>
+            Invite people
+          </button>
+
+          <nav class="channel-navigation" aria-label="Community rooms">
+            <div id="channelGroups"></div>
+          </nav>
+
+          <section class="dm-section" aria-labelledby="dmHeading">
+            <div class="section-heading-row">
+              <h2 id="dmHeading">Direct messages</h2>
+              <button
+                class="icon-button small"
+                id="newDmButton"
+                type="button"
+                aria-label="Start a direct message"
+                title="Start a direct message"
+              >+</button>
+            </div>
+            <div id="dmList"></div>
+          </section>
+        </div>
+
+        <section class="voice-tray" id="voiceTray" aria-label="Voice controls">
+          <div class="voice-summary">
+            <span class="voice-pulse" aria-hidden="true"></span>
+            <span>
+              <strong id="voiceStatus">Voice disconnected</strong>
+              <small id="voiceDetail">Preview only · no audio session</small>
+            </span>
+          </div>
+          <div class="voice-controls">
+            <button class="icon-button" id="microphoneButton" type="button" aria-pressed="false" aria-label="Mute microphone" title="Mute microphone">
+              <span aria-hidden="true">&#9835;</span>
+            </button>
+            <button class="icon-button" id="headphonesButton" type="button" aria-pressed="false" aria-label="Deafen audio" title="Deafen audio">
+              <span aria-hidden="true">&#9680;</span>
+            </button>
+            <button class="icon-button" id="voiceInfoButton" type="button" aria-label="Voice connection details" title="Voice connection details">
+              <span aria-hidden="true">i</span>
+            </button>
+          </div>
+        </section>
+
+        <section class="account-panel" aria-label="Current profile">
+          <div class="avatar avatar-self" aria-hidden="true">YO</div>
+          <div class="account-copy">
+            <strong id="profileName">You</strong>
+            <span id="profileHandle">local profile</span>
+          </div>
+          <button class="icon-button" id="accountSettingsButton" type="button" aria-label="Profile settings" title="Profile settings">
+            <span aria-hidden="true">&#9881;</span>
+          </button>
+        </section>
+      </aside>
+
+      <main class="conversation" id="conversation" tabindex="-1">
+        <header class="conversation-header">
+          <button
+            class="icon-button mobile-only"
+            id="openChannelsButton"
+            type="button"
+            aria-label="Open room list"
+            aria-controls="channelSidebar"
+            aria-expanded="false"
+          >
+            <span aria-hidden="true">&#9776;</span>
+          </button>
+          <div class="room-title-block">
+            <div class="room-title-line">
+              <span class="room-kind-icon" id="roomKindIcon" aria-hidden="true">#</span>
+              <h1 id="roomTitle">Loading…</h1>
+            </div>
+            <p id="roomTopic">Opening your local community…</p>
+          </div>
+          <div class="header-actions">
+            <button class="header-action" id="talkButton" type="button" title="Talk in this room">
+              <span aria-hidden="true">&#9654;</span><span class="wide-label"> Talk</span>
+            </button>
+            <button class="icon-button" id="notificationButton" type="button" aria-label="Notification rule: mentions only" title="Notification rule: mentions only">
+              <span aria-hidden="true">&#9673;</span>
+            </button>
+            <button class="icon-button" id="pinnedButton" type="button" aria-label="Show pinned messages" title="Pinned messages">
+              <span aria-hidden="true">&#9670;</span>
+            </button>
+            <button class="icon-button" id="toggleMembersButton" type="button" aria-label="Hide member list" aria-controls="memberPanel" aria-expanded="true" title="Toggle member list">
+              <span aria-hidden="true">&#9783;</span>
+            </button>
+            <button class="search-trigger" id="searchButton" type="button" aria-keyshortcuts="Control+F Meta+F">
+              <span>Search</span>
+              <kbd>Ctrl F</kbd>
+            </button>
+          </div>
+        </header>
+
+        <section class="security-strip" id="securityStrip" aria-label="Conversation security and route">
+          <div class="security-status">
+            <span class="status-dot status-dot-warning" aria-hidden="true"></span>
+            <strong id="confidentialityLabel">Local prototype</strong>
+            <span aria-hidden="true">·</span>
+            <span id="routeLabel">This device only</span>
+          </div>
+          <p id="securityExplanation">
+            Messages are stored as local plaintext demo data. E2EE and network delivery are not active.
+          </p>
+          <button class="text-button" id="securityDetailsButton" type="button">Details</button>
+        </section>
+
+        <section class="message-surface" aria-label="Conversation timeline">
+          <div class="timeline-status" id="timelineStatus" role="status" aria-live="polite"></div>
+          <ol class="message-list" id="messageList" aria-label="Messages"></ol>
+          <button class="jump-latest" id="jumpLatestButton" type="button" hidden>
+            Jump to latest
+          </button>
+        </section>
+
+        <section class="reply-bar" id="replyBar" aria-label="Replying to message" hidden>
+          <span>Replying to <strong id="replyAuthor"></strong></span>
+          <button class="icon-button small" id="cancelReplyButton" type="button" aria-label="Cancel reply">&#215;</button>
+        </section>
+
+        <form class="composer" id="composerForm">
+          <button class="composer-button" id="attachmentButton" type="button" aria-label="Add an attachment" title="Attachments are not implemented">
+            <span aria-hidden="true">+</span>
+          </button>
+          <label class="sr-only" for="messageInput">Message</label>
+          <textarea
+            id="messageInput"
+            name="message"
+            rows="1"
+            maxlength="4000"
+            placeholder="Message #general"
+            aria-describedby="composerHint composerCount"
+            required
+          ></textarea>
+          <div class="composer-tools">
+            <button class="composer-tool" id="codeButton" type="button" aria-label="Insert a code block" title="Insert a code block">&lt;/&gt;</button>
+            <button class="composer-tool" id="emojiButton" type="button" aria-label="Choose emoji" title="Emoji">&#9786;</button>
+            <button class="send-button" id="sendButton" type="submit" aria-label="Send message">
+              <span aria-hidden="true">&#10148;</span>
+            </button>
+          </div>
+          <div class="composer-meta">
+            <span id="composerHint">Enter to send · Shift+Enter for a new line</span>
+            <span id="composerCount">0 / 4000</span>
+          </div>
+        </form>
+      </main>
+
+      <aside class="member-panel" id="memberPanel" aria-label="Members">
+        <div class="member-panel-header">
+          <div>
+            <span class="eyebrow">Room context</span>
+            <h2>Members</h2>
+          </div>
+          <button class="icon-button small mobile-only" id="closeMembersButton" type="button" aria-label="Close member list">&#215;</button>
+        </div>
+        <div class="member-list" id="memberList"></div>
+        <section class="context-card" aria-labelledby="roomDetailsHeading">
+          <h3 id="roomDetailsHeading">Room details</h3>
+          <dl>
+            <div><dt>Retention</dt><dd id="retentionValue">Local demo</dd></div>
+            <div><dt>Local index</dt><dd id="indexValue">On this device</dd></div>
+            <div><dt>Recording</dt><dd>Off</dd></div>
+          </dl>
+        </section>
+      </aside>
+    </div>
+
+    <div class="mobile-scrim" id="mobileScrim" hidden></div>
+    <div class="live-region" id="liveRegion" role="status" aria-live="polite" aria-atomic="true"></div>
+
+    <dialog class="modal search-modal" id="searchDialog" aria-labelledby="searchDialogTitle">
+      <form method="dialog" class="modal-shell">
+        <header class="modal-header">
+          <div>
+            <span class="eyebrow">Local index</span>
+            <h2 id="searchDialogTitle">Search messages</h2>
+          </div>
+          <button class="icon-button" value="cancel" aria-label="Close search">&#215;</button>
+        </header>
+        <div class="search-input-wrap">
+          <label class="sr-only" for="searchInput">Search this room</label>
+          <span aria-hidden="true">&#8981;</span>
+          <input id="searchInput" type="search" maxlength="120" autocomplete="off" placeholder="Search this room">
+          <kbd>Esc</kbd>
+        </div>
+        <p class="search-scope" id="searchScope">Only this device is searched.</p>
+        <div class="search-results" id="searchResults" aria-live="polite"></div>
+      </form>
+    </dialog>
+
+    <dialog class="modal command-modal" id="commandDialog" aria-labelledby="commandDialogTitle">
+      <form method="dialog" class="modal-shell command-shell">
+        <header class="command-input-wrap">
+          <span aria-hidden="true">&#8981;</span>
+          <label class="sr-only" for="commandInput" id="commandDialogTitle">Command palette</label>
+          <input
+            id="commandInput"
+            autocomplete="off"
+            placeholder="Where would you like to go?"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-controls="commandList"
+            aria-expanded="true"
+          >
+          <kbd>Esc</kbd>
+        </header>
+        <div class="command-list" id="commandList" role="listbox" aria-label="Commands"></div>
+      </form>
+    </dialog>
+
+    <dialog class="modal" id="settingsDialog" aria-labelledby="settingsDialogTitle">
+      <form method="dialog" class="modal-shell settings-shell">
+        <header class="modal-header">
+          <div>
+            <span class="eyebrow">Local preferences</span>
+            <h2 id="settingsDialogTitle">Settings</h2>
+          </div>
+          <button class="icon-button" value="cancel" aria-label="Close settings">&#215;</button>
+        </header>
+        <nav class="settings-tabs" aria-label="Settings sections">
+          <button type="button" class="settings-tab active" data-settings-tab="appearance">Appearance</button>
+          <button type="button" class="settings-tab" data-settings-tab="privacy">Privacy &amp; safety</button>
+          <button type="button" class="settings-tab" data-settings-tab="contribution">Contribution lab</button>
+        </nav>
+        <div class="settings-content" id="settingsContent"></div>
+      </form>
+    </dialog>
+
+    <dialog class="modal detail-modal" id="detailsDialog" aria-labelledby="detailsDialogTitle">
+      <form method="dialog" class="modal-shell">
+        <header class="modal-header">
+          <div>
+            <span class="eyebrow">Plain-language security</span>
+            <h2 id="detailsDialogTitle">What this prototype protects</h2>
+          </div>
+          <button class="icon-button" value="cancel" aria-label="Close details">&#215;</button>
+        </header>
+        <div class="detail-grid">
+          <article>
+            <span class="detail-icon safe" aria-hidden="true">&#10003;</span>
+            <div><h3>Local by default</h3><p>The development server binds to your device and makes no outbound connection.</p></div>
+          </article>
+          <article>
+            <span class="detail-icon caution" aria-hidden="true">!</span>
+            <div><h3>Not encrypted at rest</h3><p>Prototype messages are ordinary JSON. Do not enter secrets or sensitive conversation.</p></div>
+          </article>
+          <article>
+            <span class="detail-icon caution" aria-hidden="true">!</span>
+            <div><h3>No E2EE or delivery yet</h3><p>The labels preview the intended product language; no identity keys, peers, or homeserver exist in this slice.</p></div>
+          </article>
+        </div>
+        <div class="modal-footer"><button class="primary-button" value="ok">Got it</button></div>
+      </form>
+    </dialog>
+  </body>
+</html>

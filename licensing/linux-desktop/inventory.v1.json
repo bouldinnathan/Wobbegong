@@ -1,0 +1,1104 @@
+{
+  "artifacts": [
+    {
+      "distribution_authorized": false,
+      "evidence": [
+        "crates/client-core-api/Cargo.toml",
+        "crates/client-core-api/README.md"
+      ],
+      "id": "client-core-api",
+      "installable": false,
+      "kind": "rust-library",
+      "license": {
+        "expression": "AGPL-3.0-or-later",
+        "source": "crates/client-core-api/Cargo.toml",
+        "status": "declared_in_manifest"
+      },
+      "path": "crates/client-core-api",
+      "path_kind": "directory",
+      "public_release": false,
+      "signed": false
+    },
+    {
+      "distribution_authorized": false,
+      "evidence": [
+        "crates/client-core-stdio-host/Cargo.toml",
+        "crates/client-core-stdio-host/README.md"
+      ],
+      "id": "client-core-stdio-host",
+      "installable": false,
+      "kind": "rust-binary",
+      "license": {
+        "expression": "AGPL-3.0-or-later",
+        "source": "crates/client-core-stdio-host/Cargo.toml",
+        "status": "declared_in_manifest"
+      },
+      "path": "crates/client-core-stdio-host",
+      "path_kind": "directory",
+      "public_release": false,
+      "signed": false
+    },
+    {
+      "distribution_authorized": false,
+      "evidence": [
+        "clients/linux-desktop-spike-fixture/README.md",
+        "clients/linux-desktop-spike-fixture/fixture.v1.json",
+        "clients/linux-desktop-spike-fixture/fixture.v2.json",
+        "clients/linux-desktop-spike-fixture/fixture.v3.json"
+      ],
+      "id": "linux-desktop-spike-fixture",
+      "installable": false,
+      "kind": "python-test-fixture",
+      "license": {
+        "expression": null,
+        "source": "LICENSE_POLICY.md",
+        "status": "unknown_in_repository"
+      },
+      "path": "clients/linux-desktop-spike-fixture",
+      "path_kind": "directory",
+      "public_release": false,
+      "signed": false
+    },
+    {
+      "distribution_authorized": false,
+      "evidence": [
+        "clients/linux-gtk4-spike/README.md",
+        "clients/linux-gtk4-spike/wobbegong-linux-spike"
+      ],
+      "id": "linux-gtk4-spike",
+      "installable": false,
+      "kind": "python-gtk-shell",
+      "license": {
+        "expression": null,
+        "source": "LICENSE_POLICY.md",
+        "status": "unknown_in_repository"
+      },
+      "path": "clients/linux-gtk4-spike",
+      "path_kind": "directory",
+      "public_release": false,
+      "signed": false
+    },
+    {
+      "distribution_authorized": false,
+      "evidence": [
+        "clients/linux-qt6-qml-spike/README.md",
+        "clients/linux-qt6-qml-spike/app/app.pro"
+      ],
+      "id": "linux-qt6-qml-spike",
+      "installable": false,
+      "kind": "cpp-qt-qml-preprobe",
+      "license": {
+        "expression": null,
+        "source": "LICENSE_POLICY.md",
+        "status": "unknown_in_repository"
+      },
+      "path": "clients/linux-qt6-qml-spike",
+      "path_kind": "directory",
+      "public_release": false,
+      "signed": false
+    },
+    {
+      "distribution_authorized": false,
+      "evidence": [
+        "packaging/linux-spike-staging/README.md",
+        "packaging/linux-spike-staging/stage.py"
+      ],
+      "id": "linux-spike-staging",
+      "installable": false,
+      "kind": "internal-staging-fixture",
+      "license": {
+        "expression": null,
+        "source": "LICENSE_POLICY.md",
+        "status": "unknown_in_repository"
+      },
+      "path": "packaging/linux-spike-staging",
+      "path_kind": "directory",
+      "public_release": false,
+      "signed": false
+    }
+  ],
+  "dependencies": [
+    {
+      "checksum": "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06",
+      "evidence": [
+        "Cargo.lock"
+      ],
+      "id": "cargo-bitflags",
+      "license": {
+        "expression": "MIT OR Apache-2.0",
+        "source": "external-package-manifest-observation:bitflags@2.13.2",
+        "status": "declared_in_external_metadata"
+      },
+      "name": "bitflags",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "2.13.2"
+    },
+    {
+      "checksum": "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb",
+      "evidence": [
+        "Cargo.lock"
+      ],
+      "id": "cargo-errno",
+      "license": {
+        "expression": "MIT OR Apache-2.0",
+        "source": "external-package-manifest-observation:errno@0.3.14",
+        "status": "declared_in_external_metadata"
+      },
+      "name": "errno",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "0.3.14"
+    },
+    {
+      "checksum": "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682",
+      "evidence": [
+        "Cargo.lock"
+      ],
+      "id": "cargo-itoa",
+      "license": {
+        "expression": "MIT OR Apache-2.0",
+        "source": "external-package-manifest-observation:itoa@1.0.18",
+        "status": "declared_in_external_metadata"
+      },
+      "name": "itoa",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "1.0.18"
+    },
+    {
+      "checksum": "b5b646652bf6661599e1da8901b3b9522896f01e736bad5f723fe7a3a27f899d",
+      "evidence": [
+        "Cargo.lock"
+      ],
+      "id": "cargo-libc",
+      "license": {
+        "expression": "MIT OR Apache-2.0",
+        "source": "external-package-manifest-observation:libc@0.2.183",
+        "status": "declared_in_external_metadata"
+      },
+      "name": "libc",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "0.2.183"
+    },
+    {
+      "checksum": "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53",
+      "evidence": [
+        "Cargo.lock"
+      ],
+      "id": "cargo-linux-raw-sys",
+      "license": {
+        "expression": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+        "source": "external-package-manifest-observation:linux-raw-sys@0.12.1",
+        "status": "declared_in_external_metadata"
+      },
+      "name": "linux-raw-sys",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "0.12.1"
+    },
+    {
+      "checksum": "f8ca58f447f06ed17d5fc4043ce1b10dd205e060fb3ce5b979b8ed8e59ff3f79",
+      "evidence": [
+        "Cargo.lock"
+      ],
+      "id": "cargo-memchr",
+      "license": {
+        "expression": "Unlicense OR MIT",
+        "source": "external-package-manifest-observation:memchr@2.8.0",
+        "status": "declared_in_external_metadata"
+      },
+      "name": "memchr",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "2.8.0"
+    },
+    {
+      "checksum": "8fd00f0bb2e90d81d1044c2b32617f68fcb9fa3bb7640c23e9c748e53fb30934",
+      "evidence": [
+        "Cargo.lock"
+      ],
+      "id": "cargo-proc-macro2",
+      "license": {
+        "expression": "MIT OR Apache-2.0",
+        "source": "external-package-manifest-observation:proc-macro2@1.0.106",
+        "status": "declared_in_external_metadata"
+      },
+      "name": "proc-macro2",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "1.0.106"
+    },
+    {
+      "checksum": "41f2619966050689382d2b44f664f4bc593e129785a36d6ee376ddf37259b924",
+      "evidence": [
+        "Cargo.lock"
+      ],
+      "id": "cargo-quote",
+      "license": {
+        "expression": "MIT OR Apache-2.0",
+        "source": "external-package-manifest-observation:quote@1.0.45",
+        "status": "declared_in_external_metadata"
+      },
+      "name": "quote",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "1.0.45"
+    },
+    {
+      "checksum": "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa",
+      "evidence": [
+        "Cargo.lock"
+      ],
+      "id": "cargo-rustix",
+      "license": {
+        "expression": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+        "source": "external-package-manifest-observation:rustix@1.1.6",
+        "status": "declared_in_external_metadata"
+      },
+      "name": "rustix",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "1.1.6"
+    },
+    {
+      "checksum": "9a8e94ea7f378bd32cbbd37198a4a91436180c5bb472411e48b5ec2e2124ae9e",
+      "evidence": [
+        "Cargo.lock"
+      ],
+      "id": "cargo-serde",
+      "license": {
+        "expression": "MIT OR Apache-2.0",
+        "source": "external-package-manifest-observation:serde@1.0.228",
+        "status": "declared_in_external_metadata"
+      },
+      "name": "serde",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "1.0.228"
+    },
+    {
+      "checksum": "41d385c7d4ca58e59fc732af25c3983b67ac852c1a25000afe1175de458b67ad",
+      "evidence": [
+        "Cargo.lock"
+      ],
+      "id": "cargo-serde-core",
+      "license": {
+        "expression": "MIT OR Apache-2.0",
+        "source": "external-package-manifest-observation:serde_core@1.0.228",
+        "status": "declared_in_external_metadata"
+      },
+      "name": "serde_core",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "1.0.228"
+    },
+    {
+      "checksum": "d540f220d3187173da220f885ab66608367b6574e925011a9353e4badda91d79",
+      "evidence": [
+        "Cargo.lock"
+      ],
+      "id": "cargo-serde-derive",
+      "license": {
+        "expression": "MIT OR Apache-2.0",
+        "source": "external-package-manifest-observation:serde_derive@1.0.228",
+        "status": "declared_in_external_metadata"
+      },
+      "name": "serde_derive",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "1.0.228"
+    },
+    {
+      "checksum": "e8014e44b4736ed0538adeecded0fce2a272f22dc9578a7eb6b2d9993c74cfb9",
+      "evidence": [
+        "Cargo.lock"
+      ],
+      "id": "cargo-serde-json",
+      "license": {
+        "expression": "MIT OR Apache-2.0",
+        "source": "external-package-manifest-observation:serde_json@1.0.150",
+        "status": "declared_in_external_metadata"
+      },
+      "name": "serde_json",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "1.0.150"
+    },
+    {
+      "checksum": "e665b8803e7b1d2a727f4023456bbbbe74da67099c585258af0ad9c5013b9b99",
+      "evidence": [
+        "Cargo.lock"
+      ],
+      "id": "cargo-syn",
+      "license": {
+        "expression": "MIT OR Apache-2.0",
+        "source": "external-package-manifest-observation:syn@2.0.117",
+        "status": "declared_in_external_metadata"
+      },
+      "name": "syn",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "2.0.117"
+    },
+    {
+      "checksum": "e6e4313cd5fcd3dad5cafa179702e2b244f760991f45397d14d4ebf38247da75",
+      "evidence": [
+        "Cargo.lock"
+      ],
+      "id": "cargo-unicode-ident",
+      "license": {
+        "expression": "(MIT OR Apache-2.0) AND Unicode-3.0",
+        "source": "external-package-manifest-observation:unicode-ident@1.0.24",
+        "status": "declared_in_external_metadata"
+      },
+      "name": "unicode-ident",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "1.0.24"
+    },
+    {
+      "checksum": "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5",
+      "evidence": [
+        "Cargo.lock"
+      ],
+      "id": "cargo-windows-link",
+      "license": {
+        "expression": "MIT OR Apache-2.0",
+        "source": "external-package-manifest-observation:windows-link@0.2.1",
+        "status": "declared_in_external_metadata"
+      },
+      "name": "windows-link",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "0.2.1"
+    },
+    {
+      "checksum": "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc",
+      "evidence": [
+        "Cargo.lock"
+      ],
+      "id": "cargo-windows-sys",
+      "license": {
+        "expression": "MIT OR Apache-2.0",
+        "source": "external-package-manifest-observation:windows-sys@0.61.2",
+        "status": "declared_in_external_metadata"
+      },
+      "name": "windows-sys",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "0.61.2"
+    },
+    {
+      "checksum": "b8848ee67ecc8aedbaf3e4122217aff892639231befc6a1b58d29fff4c2cabaa",
+      "evidence": [
+        "Cargo.lock"
+      ],
+      "id": "cargo-zmij",
+      "license": {
+        "expression": "MIT",
+        "source": "external-package-manifest-observation:zmij@1.0.21",
+        "status": "declared_in_external_metadata"
+      },
+      "name": "zmij",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "version": "1.0.21"
+    },
+    {
+      "checksum": null,
+      "evidence": [
+        "clients/linux-qt6-qml-spike/README.md"
+      ],
+      "id": "system-gcc",
+      "license": {
+        "expression": null,
+        "source": "LICENSE_POLICY.md",
+        "status": "unknown_in_repository"
+      },
+      "name": "GCC",
+      "source": "host-observation",
+      "version": "16.1.1"
+    },
+    {
+      "checksum": null,
+      "evidence": [
+        "clients/linux-gtk4-spike/README.md"
+      ],
+      "id": "system-glib-gio",
+      "license": {
+        "expression": null,
+        "source": "LICENSE_POLICY.md",
+        "status": "unknown_in_repository"
+      },
+      "name": "GLib/GIO",
+      "source": "host-observation",
+      "version": "2.88.2"
+    },
+    {
+      "checksum": null,
+      "evidence": [
+        "clients/linux-qt6-qml-spike/README.md"
+      ],
+      "id": "system-gnu-make",
+      "license": {
+        "expression": null,
+        "source": "LICENSE_POLICY.md",
+        "status": "unknown_in_repository"
+      },
+      "name": "GNU Make",
+      "source": "host-observation",
+      "version": "4.4.1"
+    },
+    {
+      "checksum": null,
+      "evidence": [
+        "clients/linux-gtk4-spike/README.md"
+      ],
+      "id": "system-gtk",
+      "license": {
+        "expression": null,
+        "source": "LICENSE_POLICY.md",
+        "status": "unknown_in_repository"
+      },
+      "name": "GTK",
+      "source": "host-observation",
+      "version": "4.22.4"
+    },
+    {
+      "checksum": null,
+      "evidence": [
+        "clients/linux-qt6-qml-spike/README.md"
+      ],
+      "id": "system-linux-kernel-exec-memfd",
+      "license": {
+        "expression": null,
+        "source": "LICENSE_POLICY.md",
+        "status": "unknown_in_repository"
+      },
+      "name": "Linux MFD_EXEC/F_SEAL_EXEC runtime",
+      "source": "runtime-requirement",
+      "version": "6.3-or-newer"
+    },
+    {
+      "checksum": null,
+      "evidence": [
+        "clients/linux-gtk4-spike/README.md"
+      ],
+      "id": "system-pygobject",
+      "license": {
+        "expression": null,
+        "source": "LICENSE_POLICY.md",
+        "status": "unknown_in_repository"
+      },
+      "name": "PyGObject",
+      "source": "host-observation",
+      "version": "3.56.3"
+    },
+    {
+      "checksum": null,
+      "evidence": [
+        "clients/linux-gtk4-spike/README.md"
+      ],
+      "id": "system-python",
+      "license": {
+        "expression": null,
+        "source": "LICENSE_POLICY.md",
+        "status": "unknown_in_repository"
+      },
+      "name": "Python",
+      "source": "host-observation",
+      "version": "3.14.6"
+    },
+    {
+      "checksum": null,
+      "evidence": [
+        "clients/linux-qt6-qml-spike/README.md"
+      ],
+      "id": "system-qmake",
+      "license": {
+        "expression": null,
+        "source": "LICENSE_POLICY.md",
+        "status": "unknown_in_repository"
+      },
+      "name": "qmake",
+      "source": "host-observation",
+      "version": "3.1"
+    },
+    {
+      "checksum": null,
+      "evidence": [
+        "clients/linux-qt6-qml-spike/README.md",
+        "clients/linux-qt6-qml-spike/app/app.pro"
+      ],
+      "id": "system-qt",
+      "license": {
+        "expression": null,
+        "source": "LICENSE_POLICY.md",
+        "status": "unknown_in_repository"
+      },
+      "name": "Qt Core/GUI/QML/Quick/Quick Controls 2",
+      "source": "host-observation",
+      "version": "6.11.1"
+    }
+  ],
+  "limitations": [
+    "external-license-strings-are-metadata-observations-not-verified-full-texts",
+    "no-compatibility-conclusion",
+    "no-distribution-authorization",
+    "no-provenance-signature-or-reproducibility-evidence",
+    "not-a-complete-sbom",
+    "system-transitive-dependency-closure-incomplete"
+  ],
+  "policy_gaps": [
+    {
+      "evidence": [
+        "LICENSE_POLICY.md"
+      ],
+      "id": "asset-branding-license-policy",
+      "status": "unresolved"
+    },
+    {
+      "evidence": [
+        "LICENSE_POLICY.md",
+        "clients/linux-gtk4-spike/README.md",
+        "clients/linux-qt6-qml-spike/README.md"
+      ],
+      "id": "client-license-policy",
+      "status": "unresolved"
+    },
+    {
+      "evidence": [
+        "CONTRIBUTING.md",
+        "LICENSE_POLICY.md"
+      ],
+      "id": "contribution-dco-cla-policy",
+      "status": "unresolved"
+    },
+    {
+      "evidence": [
+        "LICENSE_POLICY.md"
+      ],
+      "id": "outbound-project-license-policy",
+      "status": "unresolved"
+    },
+    {
+      "evidence": [
+        "LICENSE_POLICY.md"
+      ],
+      "id": "root-license-text",
+      "status": "unresolved"
+    },
+    {
+      "evidence": [
+        "LICENSE_POLICY.md"
+      ],
+      "id": "spec-schema-test-vector-license-policy",
+      "status": "unresolved"
+    },
+    {
+      "evidence": [
+        "LICENSE_POLICY.md",
+        "packaging/linux-spike-staging/README.md"
+      ],
+      "id": "staging-distribution-authorization",
+      "status": "unresolved"
+    },
+    {
+      "evidence": [
+        "LICENSE_POLICY.md"
+      ],
+      "id": "third-party-notice-process",
+      "status": "unresolved"
+    },
+    {
+      "evidence": [
+        "GOVERNANCE.md",
+        "LICENSE_POLICY.md"
+      ],
+      "id": "trademark-conformance-policy",
+      "status": "unresolved"
+    }
+  ],
+  "schema": "org.wobbegong.linux-desktop-license-inventory/v1",
+  "scope": {
+    "crypto_economic_moratorium": "active",
+    "distribution_authorized": false,
+    "inventory_kind": "source-evidence-only",
+    "later_platform_work": false,
+    "legal_compatibility_conclusion": false,
+    "package_publication": false,
+    "platform": "linux-desktop-only",
+    "public_release": false,
+    "workload_safety_moratorium": "active"
+  },
+  "workspace_packages": [
+    {
+      "license": {
+        "expression": null,
+        "source": "crates/wbg-crypto/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "crates/wbg-crypto/Cargo.toml",
+      "name": "wbg-crypto",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "crates/wbg-daemon/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "crates/wbg-daemon/Cargo.toml",
+      "name": "wbg-daemon",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "crates/wbg-dht/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "crates/wbg-dht/Cargo.toml",
+      "name": "wbg-dht",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "crates/wbg-e2e-tests/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "crates/wbg-e2e-tests/Cargo.toml",
+      "name": "wbg-e2e-tests",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "crates/wbg-overlay/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "crates/wbg-overlay/Cargo.toml",
+      "name": "wbg-overlay",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "crates/wbg-vault/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "crates/wbg-vault/Cargo.toml",
+      "name": "wbg-vault",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": "AGPL-3.0-or-later",
+        "source": "crates/capacity-bank/Cargo.toml",
+        "status": "declared_in_manifest"
+      },
+      "manifest": "crates/capacity-bank/Cargo.toml",
+      "name": "wobbegong-capacity-bank",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "crates/carrier-api/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "crates/carrier-api/Cargo.toml",
+      "name": "wobbegong-carrier-api",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "crates/carrier-file/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "crates/carrier-file/Cargo.toml",
+      "name": "wobbegong-carrier-file",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "crates/carrier-host/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "crates/carrier-host/Cargo.toml",
+      "name": "wobbegong-carrier-host",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "crates/carrier-quic/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "crates/carrier-quic/Cargo.toml",
+      "name": "wobbegong-carrier-quic",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": "AGPL-3.0-or-later",
+        "source": "crates/client-core-api/Cargo.toml",
+        "status": "declared_in_manifest"
+      },
+      "manifest": "crates/client-core-api/Cargo.toml",
+      "name": "wobbegong-client-core-api",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": "AGPL-3.0-or-later",
+        "source": "crates/client-core-stdio-host/Cargo.toml",
+        "status": "declared_in_manifest"
+      },
+      "manifest": "crates/client-core-stdio-host/Cargo.toml",
+      "name": "wobbegong-client-core-stdio-host",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "crates/contributor-control/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "crates/contributor-control/Cargo.toml",
+      "name": "wobbegong-contributor-control",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "crates/contributor-service/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "crates/contributor-service/Cargo.toml",
+      "name": "wobbegong-contributor-service",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": "AGPL-3.0-or-later",
+        "source": "crates/federation-clearing/Cargo.toml",
+        "status": "declared_in_manifest"
+      },
+      "manifest": "crates/federation-clearing/Cargo.toml",
+      "name": "wobbegong-federation-clearing",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": "AGPL-3.0-or-later",
+        "source": "crates/federation-economics/Cargo.toml",
+        "status": "declared_in_manifest"
+      },
+      "manifest": "crates/federation-economics/Cargo.toml",
+      "name": "wobbegong-federation-economics",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": "AGPL-3.0-or-later",
+        "source": "crates/federation-mint/Cargo.toml",
+        "status": "declared_in_manifest"
+      },
+      "manifest": "crates/federation-mint/Cargo.toml",
+      "name": "wobbegong-federation-mint",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": "AGPL-3.0-or-later",
+        "source": "crates/federation-recycling/Cargo.toml",
+        "status": "declared_in_manifest"
+      },
+      "manifest": "crates/federation-recycling/Cargo.toml",
+      "name": "wobbegong-federation-recycling",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": "AGPL-3.0-or-later",
+        "source": "crates/federation-state-store/Cargo.toml",
+        "status": "declared_in_manifest"
+      },
+      "manifest": "crates/federation-state-store/Cargo.toml",
+      "name": "wobbegong-federation-state-store",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "clients/linux-gtk4-rust-candidate/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "clients/linux-gtk4-rust-candidate/Cargo.toml",
+      "name": "wobbegong-gtk-rust-candidate",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "clients/linux-candidate-model/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "clients/linux-candidate-model/Cargo.toml",
+      "name": "wobbegong-linux-candidate-model",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "crates/messaging-core/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "crates/messaging-core/Cargo.toml",
+      "name": "wobbegong-messaging-core",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "crates/parser-fuzz-harnesses/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "crates/parser-fuzz-harnesses/Cargo.toml",
+      "name": "wobbegong-parser-fuzz-harnesses",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": "AGPL-3.0-or-later",
+        "source": "crates/platform-policy/Cargo.toml",
+        "status": "declared_in_manifest"
+      },
+      "manifest": "crates/platform-policy/Cargo.toml",
+      "name": "wobbegong-platform-policy",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "crates/protocol/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "crates/protocol/Cargo.toml",
+      "name": "wobbegong-protocol",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "crates/relay-pool/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "crates/relay-pool/Cargo.toml",
+      "name": "wobbegong-relay-pool",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": "Apache-2.0 OR MIT",
+        "source": "crates/resource-ledger/Cargo.toml",
+        "status": "declared_in_manifest"
+      },
+      "manifest": "crates/resource-ledger/Cargo.toml",
+      "name": "wobbegong-resource-ledger",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "crates/secure-client-age/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "crates/secure-client-age/Cargo.toml",
+      "name": "wobbegong-secure-client-age",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "crates/secure-client-channel/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "crates/secure-client-channel/Cargo.toml",
+      "name": "wobbegong-secure-client-channel",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "crates/secure-client-contract/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "crates/secure-client-contract/Cargo.toml",
+      "name": "wobbegong-secure-client-contract",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "crates/secure-client-gtk-control/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "crates/secure-client-gtk-control/Cargo.toml",
+      "name": "wobbegong-secure-client-gtk-control",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "crates/secure-client-session/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "crates/secure-client-session/Cargo.toml",
+      "name": "wobbegong-secure-client-session",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "crates/secure-endpoint/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "crates/secure-endpoint/Cargo.toml",
+      "name": "wobbegong-secure-endpoint",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "crates/secure-foundation-tests/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "crates/secure-foundation-tests/Cargo.toml",
+      "name": "wobbegong-secure-foundation-tests",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "crates/secure-group/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "crates/secure-group/Cargo.toml",
+      "name": "wobbegong-secure-group",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "crates/secure-identity/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "crates/secure-identity/Cargo.toml",
+      "name": "wobbegong-secure-identity",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "crates/secure-identity-wire/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "crates/secure-identity-wire/Cargo.toml",
+      "name": "wobbegong-secure-identity-wire",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "crates/secure-recovery-wire/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "crates/secure-recovery-wire/Cargo.toml",
+      "name": "wobbegong-secure-recovery-wire",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "crates/secure-repository/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "crates/secure-repository/Cargo.toml",
+      "name": "wobbegong-secure-repository",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "crates/secure-repository-linux/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "crates/secure-repository-linux/Cargo.toml",
+      "name": "wobbegong-secure-repository-linux",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "crates/secure-wire/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "crates/secure-wire/Cargo.toml",
+      "name": "wobbegong-secure-wire",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "crates/storage-match/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "crates/storage-match/Cargo.toml",
+      "name": "wobbegong-storage-match",
+      "publish": false,
+      "version": "0.1.0"
+    },
+    {
+      "license": {
+        "expression": null,
+        "source": "crates/work-verification/Cargo.toml",
+        "status": "unknown_in_repository"
+      },
+      "manifest": "crates/work-verification/Cargo.toml",
+      "name": "wobbegong-work-verification",
+      "publish": false,
+      "version": "0.1.0"
+    }
+  ]
+}

@@ -1,0 +1,152 @@
+[workspace]
+members = [
+    "clients/linux-candidate-model",
+    "clients/linux-gtk4-rust-candidate",
+    "crates/capacity-bank",
+    "crates/carrier-api",
+    "crates/carrier-file",
+    "crates/carrier-host",
+    "crates/carrier-quic",
+    "crates/client-core-api",
+    "crates/client-core-stdio-host",
+    "crates/contributor-control",
+    "crates/contributor-service",
+    "crates/federation-clearing",
+    "crates/federation-economics",
+    "crates/federation-mint",
+    "crates/federation-recycling",
+    "crates/federation-state-store",
+    "crates/messaging-core",
+    "crates/parser-fuzz-harnesses",
+    "crates/platform-policy",
+    "crates/protocol",
+    "crates/relay-pool",
+    "crates/resource-ledger",
+    "crates/secure-client-age",
+    "crates/secure-client-channel",
+    "crates/secure-client-contract",
+    "crates/secure-client-gtk-control",
+    "crates/secure-client-session",
+    "crates/secure-endpoint",
+    "crates/secure-foundation-tests",
+    "crates/secure-group",
+    "crates/secure-identity",
+    "crates/secure-identity-wire",
+    "crates/secure-recovery-wire",
+    "crates/secure-repository",
+    "crates/secure-repository-linux",
+    "crates/secure-wire",
+    "crates/storage-match",
+    "crates/wbg-crypto",
+    "crates/wbg-daemon",
+    "crates/wbg-dht",
+    "crates/wbg-e2e-tests",
+    "crates/wbg-overlay",
+    "crates/wbg-vault",
+    "crates/work-verification",
+]
+resolver = "3"
+exclude = ["third_party/oo7-0.5.0", "clients/linux-native-capture", "third_party/vodozemac-0.10.0", "testing/pickle_cleanup", "third_party/libspa-0.10.1", "third_party/openmls_rust_crypto-0.6.0", "third_party/openmls_basic_credential-0.6.0", "third_party/libcrux-platform-0.0.4", "third_party/wobbegong-linux-pidfd-ancillary-0.1.0", "testing/pidfd_ancillary"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+
+[workspace.dependencies]
+argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "std", "password-hash", "zeroize"] }
+base64 = { version = "=0.22.1", default-features = false, features = ["std"] }
+blake3 = { version = "1.5.5", default-features = false, features = ["std", "zeroize"] }
+bytes = { version = "=1.12.1", default-features = false, features = ["std"] }
+chacha20poly1305 = { version = "=0.10.1", default-features = false, features = ["alloc", "std", "getrandom", "rand_core"] }
+ciborium = { version = "0.2.2", default-features = true }
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std", "rand_core", "zeroize", "serde"] }
+futures-util = { version = "=0.3.34", default-features = false, features = ["alloc", "std"] }
+getrandom = { version = "=0.2.17", default-features = false, features = ["std"] }
+hex = { version = "=0.4.3", default-features = false, features = ["alloc", "std"] }
+hkdf = { version = "=0.12.4", default-features = false, features = ["std"] }
+hmac = { version = "=0.12.1", default-features = false, features = ["std"] }
+quinn = { version = "=0.11.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rand = { version = "=0.8.8", default-features = false, features = ["alloc", "std", "std_rng", "getrandom"] }
+rand_core = { version = "=0.6.4", default-features = false, features = ["alloc", "std"] }
+rcgen = { version = "=0.14.10", default-features = false, features = ["ring", "zeroize"] }
+rpassword = "=7.5.5"
+rusqlite = { version = "=0.42.0", default-features = false, features = ["bundled-sqlcipher-vendored-openssl", "limits"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["std", "ring"] }
+rustls-pki-types = { version = "=1.15.1", default-features = false, features = ["std"] }
+reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls-webpki-roots"] }
+gif = "=0.13.3"
+png = "=0.18.1"
+zune-core = { version = "=0.5.1", default-features = false }
+zune-jpeg = { version = "=0.5.15", default-features = false, features = ["std"] }
+sha1 = "=0.10.6"
+serde = { version = "=1.0.228", default-features = false, features = ["std", "derive"] }
+serde_json = { version = "=1.0.150", default-features = false, features = ["std"] }
+sha2 = { version = "=0.10.9", default-features = false, features = ["std"] }
+subtle = { version = "=2.6.1", default-features = false, features = ["std"] }
+tempfile = { version = "=3.27.0" }
+thiserror = { version = "=2.0.21", default-features = false, features = ["std"] }
+tokio = { version = "=1.54.1", default-features = false, features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "fs", "signal"] }
+x25519-dalek = { version = "=2.0.1", default-features = false, features = ["alloc", "getrandom", "static_secrets", "reusable_secrets", "zeroize", "serde"] }
+zeroize = { version = "=1.9.0", default-features = false, features = ["alloc", "std", "derive"] }
+wobbegong-carrier-api = { path = "crates/carrier-api" }
+wobbegong-secure-wire = { path = "crates/secure-wire" }
+wbg-crypto = { path = "crates/wbg-crypto" }
+wbg-dht = { path = "crates/wbg-dht" }
+wbg-vault = { path = "crates/wbg-vault" }
+wbg-overlay = { path = "crates/wbg-overlay" }
+wbg-daemon = { path = "crates/wbg-daemon" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = "warn"
+pedantic = "warn"
+
+# Routine tests favor compile speed and retain runtime correctness checks.
+# Ordinary builds of test helper binaries: line tables keep backtraces while
+# keeping each binary under the 64 MiB cap the native/GTK runners enforce.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+# Optimize third-party dependencies only (hashing, ciphers, key derivation).
+# Workspace crates stay unoptimized for fast incremental compiles. Unoptimized
+# SHA-256 over staged test executables alone exceeded fixed 5-second protocol
+# budgets in the native contact tests.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.test.package."*"]
+opt-level = 2
+
+# Level 1, not 0: the native/GTK composition tests run real protocol deadlines
+# (5-second handshakes, a 40-second contact ceremony) that unoptimized workspace
+# code cannot meet. A one-file rebuild costs the same at either level.
+[profile.test]
+opt-level = 1
+debug = "line-tables-only"
+incremental = true
+codegen-units = 256
+lto = "off"
+overflow-checks = true
+debug-assertions = true
+
+# Light optimization for larger functional runs; native timing acceptance uses release.
+[profile.test-fast]
+inherits = "test"
+opt-level = 1
+
+[profile.release]
+overflow-checks = true
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+[patch.crates-io]
+openmls_rust_crypto = { path = "third_party/openmls_rust_crypto-0.6.0" }
+openmls_basic_credential = { path = "third_party/openmls_basic_credential-0.6.0" }
+libcrux-platform = { path = "third_party/libcrux-platform-0.0.4" }
+vodozemac = { path = "third_party/vodozemac-0.10.0" }
+libspa = { path = "third_party/libspa-0.10.1" }

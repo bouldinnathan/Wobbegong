@@ -1,0 +1,1237 @@
+# Voice, video, and screen sharing
+
+Wobbegong intends to support low-latency voice, video, push-to-talk, screen
+sharing, and consented recording/transcription while keeping media content
+encrypted from TURN servers, SFUs, carriers, and ordinary homeservers.
+
+The Wobbegong Secure prototype supports encrypted attachment playback, voice
+and browser screen sharing. The reviewed WebRTC, TURN/SFU, native camera
+capture and measured latency work described below is still planned.
+
+## Private-alpha feature order — 2026-10-18
+
+The [delivery plan](PRIVATE_ALPHA_PLAN.md) starts with accounts and encrypted
+text DMs. Static images, GIFs, uploaded video, link previews and the rest of the
+[media roadmap](ROADMAP.md#media-reuse-and-provider-contact) follow.
+Uploaded video playback is a separate milestone from real-time camera/video
+capture. Every feature retains its encryption, resource, consent and admission
+requirements; accepting the order implements none of them.
+
+For embeds, keep the existing provider-neutral and click-to-contact contract.
+Playback does not imply an archival download. Uploaded media and permitted
+sources may use explicitly bounded encrypted caches; provider media needs its
+own current permissions and policy review. A private/deleted/unreachable YouTube
+video must be represented honestly when no permitted cached copy is available.
+The existing no-download/no-bypass YouTube profile below remains in force.
+
+## Reusable encrypted attachments
+
+The prototype can reuse an attachment reference within its original DM. A
+preview can use memory only, with an option to keep newly fetched ciphertext
+on the device. An uploaded original, any existing ciphertext, and an explicit
+decrypted export have separate lifetimes.
+
+Images, GIFs, and audio preview automatically only when a verified copy is
+already on the device. Choose **Open for this session** or **Open and keep
+offline** to fetch from an available relay when needed. The offline option
+saves the encrypted copy within your local quota. You can highlight it in
+**Account and Vault**. Choose **Keep offline** to save a file you already
+opened for the session. For smaller files opened from a relay, the app can reuse
+verified ciphertext from its shared 8 MiB session cache when saving. The
+cache is cleared when the vault locks. Playback and full-file downloads skip
+chunks that fail authentication and try another available local or connected
+relay copy. **Keep offline** verifies the complete ciphertext and its
+recorded digest before replacing a damaged disk copy. A repair can reuse
+the quota charged to that copy. If the replacement needs more space than
+is available, the repaired bytes can still play for the session.
+
+Choose **Share to another DM** on a saved attachment, then select an existing
+contact and confirm you have permission to share the file. Wobbegong verifies
+the available encrypted copy on this device or a connected relay. It encrypts
+the file with a fresh key for the selected DM and queues it there. The filename
+and any stored source attribution travel with the new copy. This path uses the
+existing encrypted bytes without contacting the original provider. Wobbegong
+reserves enough local quota for the complete new copy before reading the
+source. If the copy cannot fit, it leaves existing copies in place. A failed
+transfer releases its reservation. The send stays queued until the recipient
+confirms delivery, even when a relay has already stored the encrypted file.
+
+Headless clients can use
+`wbg media share-to-dm MESSAGE_ID ATTACHMENT_INDEX CONTACT_ID --consent`.
+The attachment index starts at zero.
+
+If a browser share loses its response, retry from the same dialog with the
+same recipient. The daemon returns the original message if it was saved,
+including after a daemon restart. If you close the dialog or lock the vault,
+check the destination DM before sharing the file again.
+
+On the CLI, generate one ID before sharing:
+
+```sh
+wbg_share_id=$(wbg dm new-send-id)
+```
+
+Keep that ID and repeat only the share command if the response is lost.
+
+```sh
+wbg media share-to-dm MESSAGE_ID ATTACHMENT_INDEX CONTACT_ID --consent \
+  --operation-id "$wbg_share_id"
+```
+
+Use a fresh ID for an intentional new share. A response with
+`"replayed": true` shows the original message and performs no new relay
+copy or attachment fetch. Use **Check relay copies** for current availability.
+
+### Encrypted media storage
+
+The default local quota is 256 MiB of encrypted block payloads. Database
+overhead and other vault data also use disk space. At the quota, new uploads
+and offline copies need space. Available relay copies can still be
+opened for the session. A local quota failure offers **Manage local copies**.
+If a lower cap leaves existing storage above the limit, **Account and Vault**
+shows how far over it is. Existing copies remain readable. `wbg status`
+reports the excess as `over_quota_bytes`, excluding active reservations.
+The **Keep offline** action in the saved video and GIF pickers checks and
+holds the additional quota before it fetches missing bytes from a relay.
+If the copy cannot fit, free space and retry. Playback can still open it
+for the current session.
+**Account and Vault** shows how much space is reserved for active attachment
+copies. Headless operators can see the same number in `wbg status` while a
+reservation is active.
+Use that action or open **Vault → Manage local copies** to see saved
+attachments and their encrypted sizes. A copy marked **Damaged copy** still
+uses quota and can be removed from this device. To find a file by name, enter
+part of its filename and choose **Search copies**. The search includes
+older messages and ignores capitalization for ASCII letters. Clear the field
+and search again to see all local copies. Each page looks past recent
+references without saved bytes and repeated references to the same copy.
+Use **Older messages** to continue through earlier attachments when available.
+Choose **Remove local copy** and confirm to free the
+local bytes. Other messages using the same file lose their offline copy on
+this device. Relay copies keep their own retention policy.
+
+The WebM, MP4, and Ogg player checks this device for a saved copy and any
+parts cached during the current session. The check sends no request to a
+relay or provider. Playback can fetch missing parts from connected relays.
+Overlapping playback requests for the same part share the first successful
+relay fetch while the vault remains unlocked. Each request checks access to
+its own message before using the cached part.
+Once the complete file opens, the player uses its verified browser copy
+and resumes at the current position. That copy stays playable for the session
+if there is too little storage to save it. Use **Keep offline** on the opened
+video or in **Watch together** to try saving it within your quota.
+For shared DM attachments, playback speed follows the host from 0.25× to 4×
+when the browser supports the selected speed. Late followers catch up at the
+shared speed. If the host buffers or seeks, followers hold at the reported
+position until the host resumes. Switching to the complete local copy
+preserves speed along with playback position.
+
+Choose **Save as you watch** on a DM video card or in the player to keep
+the authenticated parts it plays. Wobbegong saves a verified offline copy when
+all parts are available and fit the quota. You can seek and replay available
+parts while saving. If you skip part of the video, use **Keep offline** to fetch the
+remaining parts. One video of up to 64 MiB of ciphertext can be staged per
+unlocked vault. You can resume a partially staged video after closing the
+player or choose **Cancel save as you watch** to stop. Locking the vault
+discards the stage. If the quota is full, the staged copy can still play
+for the session. After freeing space, choose **Retry saving offline** to save
+the complete stage from the host's cache without downloading the video again
+or changing the playback position.
+If the range player fails, **Open full file** also completes an active
+**Save as you watch** job with the verified bytes. The player can continue
+using the full file while you free space and retry the staged save.
+
+In **Account and Vault**, enable **Automatically save DM videos as I watch**
+to start saving when you play a WebM, MP4, or Ogg attachment from a DM or
+from the video picker. The preference starts off and is saved in this browser.
+Already saved videos play from their existing copy. If another video has an
+active save, playback continues for the session and the first save keeps its
+progress. Choose **Cancel save as you watch** for an individual video. Turn off
+the preference to stop starting new saves. The same quota and retry controls
+apply.
+
+Choose **Check relay copies** on an attachment card, or in the video player
+when the device lacks a complete copy. Connected relays report complete,
+incomplete, expired, or missing copies. Older or unresponsive relays may show
+as unchecked. The action sends the opaque replica handle and expected
+encrypted length. It downloads no file and makes no provider request.
+A relay reports availability. Opening the file verifies the downloaded data.
+The last check lists each relay by address and shortened pinned key. The
+same report labels the source and destination choices under **Relay copy**.
+On the CLI, add `--details` to list the full connected relay specs alongside
+the availability reports.
+
+```sh
+wbg media check-relays MESSAGE_ID ATTACHMENT_INDEX --details
+```
+
+Choose **Review unused copies** to see the bytes available to reclaim from
+tracked attachments with no saved message. Choose **Remove reviewed copies**
+to reclaim that batch. Picked, pasted, and dropped files belong to the
+conversation where you added them. If an upload finishes while you are in
+another conversation, its copy goes to **Review unused copies**. Removing a
+staged attachment from the composer also makes the unused copy reviewable.
+Copies still in a draft stay protected until the vault locks, and standalone
+uploads from past sessions can appear in the review. Keep the original files
+you still need.
+The review can also include damaged copies with a recorded attachment role.
+Copies referenced by saved messages and queued sends,
+opaque relay replicas, and Space history stay protected. Older blocks
+without a recorded storage role can still count toward the quota.
+
+On a headless host, select the same vault as the running daemon. Unlock it,
+then run these commands to check quota usage, list saved copies, and preview
+unused bytes. If `wbg` is outside your shell's path, use
+`"$HOME/.local/bin/wbg"` for a source install or
+`"$HOME/.local/wobbegong-secure-private/bin/wbg"` for the Linux test archive.
+
+```sh
+wbg status
+wbg media list-local
+wbg media list-local --filename 'clip'
+wbg media cleanup-preview
+```
+
+If `list-local` returns a `next` object, pass its `row_id` and `index` as
+`--after ROW_ID:INDEX` with the same filename filter to list the next page.
+A damaged local copy has `"damaged": true` and its charged `stored_bytes`.
+
+In the browser, open **Search** or press **Ctrl+K**, then select **Find
+attachments**. Use **All DM conversations** to search across contacts, or
+choose one conversation. Enter part of a filename or leave the field blank
+to see the latest files. Use **Older saved matches** to continue. Select a
+result to jump to the exact attachment and choose how to open or keep it.
+Search reads saved metadata, including files whose bytes are missing from
+this device.
+
+On the CLI, list saved DM attachments across contacts or get a contact ID
+from `wbg contacts list` to narrow the search. The list makes no relay
+request and shows no media keys, content digests, or message text.
+
+```sh
+wbg media list --filename 'clip'
+wbg media list CONTACT_ID
+wbg media list CONTACT_ID --filename 'clip'
+```
+
+The filename filter matches a substring and ignores capitalization for ASCII
+letters. Results come newest saved message first, up to 24 references at a
+time. Use the `next` cursor with `--after ROW_ID:INDEX` and the same filename
+filter for the next page. Use the returned `message_id` and `attachment_index`
+with the commands below. Every message using a removed file loses its offline
+copy on this device.
+
+```sh
+wbg media check-relays MESSAGE_ID ATTACHMENT_INDEX
+wbg media keep-offline MESSAGE_ID ATTACHMENT_INDEX --consent
+wbg media remove-local MESSAGE_ID ATTACHMENT_INDEX --consent
+```
+
+**Keep offline** reuses verified local or session data and fetches any
+missing parts from connected relays. After verifying the complete file, it
+saves an encrypted copy within the vault's quota. The command reports
+`{"available_offline":true}` whether the complete copy was already on disk
+or was just saved. It returns an error if the data is unavailable or the
+copy cannot fit. It writes no decrypted file and makes no provider request.
+
+Use the same message ID and attachment index to export a decrypted file.
+Choose a new destination in a directory you trust. The export is outside
+the vault and has owner-only permissions on Unix.
+
+```sh
+wbg media export MESSAGE_ID ATTACHMENT_INDEX --output 'attachment.webm'
+```
+
+The command uses a complete copy on this device or in the current session
+cache. Add `--from-relays` to fetch missing parts from connected relays.
+The export uses no original provider and leaves the vault's offline storage
+unchanged. It refuses to replace an existing file and prints only the byte
+count and success status.
+
+To reclaim unused copies, review the count and ciphertext bytes from
+`cleanup-preview`. Then run `wbg media cleanup PREVIEW_ID --consent` with
+that output's `preview_id`. If the reviewed copies change, get a fresh
+preview before retrying. Cleanup retains copies referenced by messages or
+current drafts, along with relay replicas and Space history.
+
+#### Return freed database space to the system
+
+Deleting local copies makes their space reusable inside the encrypted block
+store. To shrink the database file after removing copies, stop Wobbegong for
+that vault and run this command with your usual vault selection.
+
+```sh
+wbg media compact
+```
+
+The command reports the database file size before and after compaction and the
+bytes reclaimed. It retains saved blocks and relay expiry records. SQLite can
+need up to twice the original file size in temporary free space.
+[SQLite compaction](https://www.sqlite.org/lang_vacuum.html#how_vacuum_works)
+
+For an installed Linux user service with a saved vault selection, run these
+commands on the host.
+
+```sh
+if systemctl --user stop wobbegong-headless.service; then
+  wbg --service-vault media compact ||
+    printf '%s\n' 'Compaction failed. Restarting Wobbegong.'
+  systemctl --user start wobbegong-headless.service
+fi
+```
+
+#### Change the media limit
+
+On the desktop or headless host, use `wbg` with the same vault selection as
+the launcher or daemon. Start Wobbegong with that data directory once before
+saving a limit. Check the saved value, then save a different cap in MiB.
+
+```sh
+wbg media limit
+wbg media limit 512 && wbg media limit apply
+```
+
+The first change saves the cap for future startups. **Apply** reads the
+saved cap through owner IPC and changes it on the running daemon. If the
+command reports `media_limit_in_use`, wait for active transfers to finish
+and rerun `wbg media limit apply`. The running cap stays in effect until
+the change succeeds. A relay's cap must cover its configured local reserve.
+The owner can also apply a saved cap by restarting without a quota override.
+An explicit startup flag such as `--media-quota-mib 256` selects the initial
+cap until an owner applies the saved setting.
+
+If the Linux user service has a saved vault selection, use these commands.
+
+```sh
+wbg --service-vault media limit 512 && wbg --service-vault media limit apply
+```
+
+Run `wbg media limit default && wbg media limit apply` with the same vault
+selection to return to the default of 256 MiB. Saving the default also clears
+a malformed limit file. Existing encrypted blocks stay readable when you
+lower the cap. New uploads and offline saves need space within the new limit.
+**Account and Vault** shows the running and saved caps when they differ.
+In `wbg status`, look for `quota_bytes` and `configured_quota_bytes`.
+
+#### Inspect relay storage
+
+On a relay, `wbg status` reports `relay_active_copies` and
+`relay_active_bytes` in `media_storage`. **Account and Vault** shows the same
+totals as tracked live relay copies. They include complete, unexpired copies
+with a recorded relay storage role. Pending uploads and expired bytes appear
+separately. Undated copies stored before role tracking remain readable and
+count toward overall quota. Use these figures for capacity planning. Host
+credit is still part of the later storage roadmap.
+
+The same views show free relay upload slots and the ciphertext byte ceiling
+for one new copy. In `wbg status`, these are `relay_free_upload_slots` and
+`relay_new_copy_limit_bytes`. The ceiling includes staging reservations and
+the local disk reserve. It reaches zero when uploads are paused, every
+staging slot is busy, or there is no usable quota. Reclaiming expired copies
+can free additional space under the existing retention policy.
+
+#### Pause new relay uploads
+
+On the host, run these commands with the same vault selection as the running
+`wbgd --relay`. Pause takes effect immediately and survives restart.
+
+```sh
+wbg media relay-uploads pause
+wbg media relay-uploads
+```
+
+Uploads that already reserved space can finish. The relay keeps serving stored
+copies through their existing retention and continues forwarding messages.
+`wbg status` includes `relay_uploads_paused`. The reported free capacity can be
+used again after you resume.
+
+Updated senders report paused uploads separately from out-of-space failures.
+The CLI reports these refusals under `relays_paused`. Each one uses an
+attempt. The sender can keep trying other connected relays within its
+configured limit.
+
+```sh
+wbg media relay-uploads resume
+```
+
+#### Reserve local space on a relay
+
+On a node used for both local attachments and relay hosting, add
+`--relay-local-reserve-mib 64` to the `wbgd --relay` startup command.
+For example, with the daemon stopped, this starts a loopback relay with
+a 256 MiB encrypted block quota and a 64 MiB reserve.
+
+```sh
+wbgd --relay --media-quota-mib 256 --relay-local-reserve-mib 64
+```
+
+New incoming copies must leave 64 MiB free after accounting for saved blocks
+and pending uploads. Local attachments may use that space. Existing relay
+copies remain available under their original retention. Omit the reserve flag
+on the next start to allow incoming copies to use all remaining space.
+`wbg status` and **Account and Vault** show the reserve and the quota
+remaining for new relay uploads.
+
+#### Limit automatic relay copies
+
+On the desktop or headless host, use `wbg` with the same vault selection as
+the launcher. Read the saved setting, then set a limit for the next startup.
+
+```sh
+wbg media relay-limit
+wbg media relay-limit 2
+```
+
+Restart Wobbegong to use the saved limit. For a Linux user service with
+an explicitly selected vault, paste the following from a shell that has
+`wbg` on its path.
+
+```sh
+wbg --service-vault media relay-limit 2 &&
+  systemctl --user restart wobbegong-headless.service &&
+  wbg --service-vault ui access-code
+```
+
+Use the new browser access code and unlock the same vault after restarting.
+
+Start `wobbegong` or `wbgd` with `--media-relay-limit 2` to override the
+saved setting for one run. Each new encrypted attachment contacts at most
+that many connected relays, starting with the primary. A refusal or lost
+connection uses one attempt and can leave fewer copies. Set the limit to
+`0` to keep new uploads on this device until you explicitly restore a relay
+copy. Run
+`wbg media relay-limit default` and restart to try every connected relay.
+If the saved setting is unreadable, automatic relay copies are off at startup
+unless you supply an override. **Account and Vault** and `wbg status` show
+the active limit and flag a saved change or an unreadable setting.
+
+Recipients without a local copy need to reach a relay that has one.
+Open **Relay copy** on a DM attachment with a complete local copy. Choose
+one connected relay or **All connected relays**, then select **Restore relay
+copy**. If the selected relay disconnects or its key changes before the
+restore starts, choose a destination again.
+
+On headless hosts, copy the exact entry from
+`relay_connections.restore_targets` in `wbg status`. Pass it to the CLI to
+restore on that relay. Omit `--relay` to intentionally restore to all connected
+relays.
+
+```sh
+wbg media restore-relay-copy MESSAGE_ID ATTACHMENT_INDEX --relay 'HOST:PORT#KEY' --consent
+```
+
+The automatic limit applies to new uploads, provider imports, and freshly
+encrypted DM shares. Existing copies keep their retention, and Space history
+uses its own placement path.
+
+#### Copy between relays
+
+To copy an attachment from a departing relay, open **Relay copy** on the DM
+attachment. Choose the source and a different connected destination, then
+select **Copy between relays**. Wobbegong verifies the complete encrypted
+copy before sending it. The transfer uses memory, works when the local
+media quota is full, and can carry up to 64 MiB of ciphertext. The source
+copy stays available through its existing retention.
+
+On a headless host, get both relay entries from
+`relay_connections.restore_targets` in `wbg status`.
+
+```sh
+wbg media handoff-relay-copy MESSAGE_ID ATTACHMENT_INDEX \
+  --from 'SOURCE_HOST:PORT#KEY' --to 'DESTINATION_HOST:PORT#KEY' --consent
+```
+
+For several files, run `wbg media list --filename 'clip'` and select the
+message and attachment index pairs you want to move. Use up to 16 pairs
+in one command after reviewing which files and relays you selected.
+
+```sh
+wbg media handoff-relay-copies FIRST_MESSAGE_ID 0 SECOND_MESSAGE_ID 2 \
+  --from 'SOURCE_HOST:PORT#KEY' --to 'DESTINATION_HOST:PORT#KEY' --consent
+```
+
+The batch copies one file at a time. It continues past a missing source copy
+and stops if the destination pauses uploads, a relay pin changes, or the
+vault locks. The JSON report lists confirmed transfers, failures and any
+unattempted files. Exit status is `0` when the destination acknowledges every
+copy and `1` for a partial or unsuccessful transfer. The source retains
+its copies under its own retention policy.
+
+To choose the source automatically, select **Find a copy on this device or
+connected relays** under **Relay copy**, choose one destination, and select
+**Repair relay copy**. The daemon tries the device's saved copy first. If it
+cannot verify that copy, it asks the other connected relays for availability
+and tries those that report a complete copy. The daemons exchange opaque
+replica handles and encrypted chunks. Wobbegong authenticates the chunks and
+verifies the complete file before uploading it to the selected relay.
+
+```sh
+wbg media repair-relay-copy MESSAGE_ID ATTACHMENT_INDEX \
+  --to 'DESTINATION_HOST:PORT#KEY' --consent
+```
+
+The command reports confirmation, a pause, or a quota refusal from the
+destination. Exit status `0` means the destination acknowledged the complete
+copy. This is a one-time repair.
+
+#### Maintain a relay copy in the background
+
+In a DM attachment's **Relay copy** menu, choose **Schedule repair…**.
+Select one connected destination and choose **Schedule repair**. Open
+**Account and Vault → Manage relay repairs** to review all schedules, refresh
+their status, or cancel a repair.
+
+To schedule from a terminal, use the exact relay entry from
+`relay_connections.restore_targets` in `wbg status`.
+
+```sh
+wbg media schedule-relay-repair MESSAGE_ID ATTACHMENT_INDEX \
+  --to 'DESTINATION_HOST:PORT#KEY' --consent
+wbg media relay-repairs
+```
+
+The vault stores up to 16 schedules and retains them across daemon restarts.
+After unlock, the daemon checks due schedules one at a time, at most once
+per attachment and destination every ten minutes. It attempts repair when
+the destination reports a missing, partial, or expired copy. The same
+source verification, upload limits, and retention rules apply as for a
+one-time repair. A destination that cannot be checked is retried later.
+`reported_complete` is the relay's availability report. `confirmed` means
+the destination acknowledged the complete upload during a repair.
+
+Use the ID printed by the list command to cancel a schedule.
+
+```sh
+wbg media cancel-relay-repair SCHEDULE_ID
+```
+
+Locking the vault, cancelling the schedule, or deleting the message
+prevents further chunks from being submitted under that authorization.
+A chunk already submitted can still finish.
+
+### Images in direct messages
+
+Choose **Images** in a DM to find PNG, JPEG, and WebP attachments by filename
+in saved DMs. **Available offline only** shows images with all parts on this
+device. Choose **Preview** to read the copy on this device.
+To view a missing copy, enable **Include copies that may be on connected
+relays** and choose **Preview from relay**. The preview opens in the picker
+for this session. **Keep offline** saves a verified encrypted copy and
+reuses any parts still in the session cache. The preview stays open while
+you save or load more results. Closing the picker releases its preview.
+**Open original message** takes you back to the attachment in its DM.
+
+**Add to draft** reuses the existing reference from the current DM. For a
+match from another DM, confirm permission to make a fresh encrypted copy.
+The new draft copy counts toward your media quota.
+
+Use **Alt text (optional)** below an image or GIF in the draft to describe it
+for screen reader users. The description travels inside the encrypted DM or
+Space message and labels the image in the timeline, preview, and still frame.
+When you reuse a saved image, you can keep, edit, or clear its description for
+the new message. A direct **Share to another DM** includes the original
+description.
+
+To find a new image, enter a query and choose **Search Wikimedia Commons**.
+Wikimedia receives your query and the host's IP address. Results show
+eligible CC0 or public domain PNG and JPEG file pages with their dimensions
+and size. Search exchanges metadata. Selecting a result looks for the same
+revision in your saved DMs first. For a new copy, Wobbegong verifies and saves
+the selected revision as an encrypted attachment. [Wikimedia file search](https://www.mediawiki.org/wiki/Help:CirrusSearch/en#file_properties_search)
+
+**Search Openverse** looks for the same eligible PNG and JPEG formats in a
+second catalog. Openverse receives your query and the Wobbegong host's IP
+address. Wikimedia receives the matching file IDs and the host's IP address
+to verify the current metadata. Choose **More Openverse results** to see
+another page. Selecting a verified result uses the same encrypted reuse or
+acquisition workflow. Both provider searches are disabled in offline-only
+mode. [Openverse image search](https://api.openverse.org/v1/#tag/images/operation/images_search)
+
+### GIFs and Commons media
+
+The composer GIF picker searches three GIFs bundled from Pablo Stanley's
+Open Doodles collection (dog, coffee, and sprinting). Browsing the picker
+makes no provider request. Selecting a GIF uses ordinary encrypted attachment
+staging. Received previews stay session-only unless the reader opts into a
+local ciphertext copy. The bundle is one small reference collection per
+installation. It does not reserve copies on other nodes or earn contribution
+credit. [Original animations](https://www.opendoodles.com/) · [CC0 license](https://www.opendoodles.com/about)
+
+When your device requests reduced motion, the bundled GIF picker shows still
+frames. Saved GIF previews and opened GIF attachments also start with a still
+frame. Choose **Play animation** to see it move or **Stop animation** to return
+to the still frame. The controls use the same opened copy.
+
+In a DM, the GIF picker searches older messages in the current conversation
+by filename. Use the arrow keys to move between results. Focus stays on the
+same result as more matches load. Choose **More GIFs** to look further back.
+A result marked **From this DM** adds the existing encrypted attachment
+reference without uploading a new copy. Playback still depends on an available
+copy.
+
+Choose **Available offline only** to browse the bundled library and verified
+GIF copies saved on this device. The picker hides relay candidates and
+Wikimedia Commons search while this filter is on. Adding a GIF follows your
+configured relay-copy policy.
+
+The picker also searches by filename for complete copies saved from your
+other DMs. **Preview** reads the copy on this device. Select the
+GIF and confirm your permission to share it to put a freshly encrypted copy
+in the current draft. **Send Sealed** sends the message when you're ready.
+Adding the copy uses local media quota and can replicate ciphertext to connected
+relays. This flow uses the saved bytes without a new request to the provider.
+
+If you choose a Wikimedia Commons result, the picker checks the current DM's
+saved history for that exact revision, including messages outside the visible
+timeline. If it finds a matching attachment, it adds the existing reference
+without another request to Wikimedia or a new encrypted copy. Playback depends
+on an available copy of the original attachment.
+If the current DM has no match, the picker can offer the exact revision from
+another DM. Confirm permission to make a fresh encrypted copy from this
+device, or try a connected relay if you enabled **Include copies that may be
+on connected relays**. If the saved copy is unavailable, retry or choose
+**Check Wikimedia and add** to contact Wikimedia again.
+
+If the GIF was shared in another DM and you no longer have the local bytes,
+select **Include copies that may be on connected relays**. This searches
+references in your unlocked vault. Choose a match and confirm permission
+to try connected relays. If an authenticated copy is available, Wobbegong
+adds a freshly encrypted attachment to your draft without contacting the
+original provider. The new copy uses your local media quota, reserved before
+the relay fetch starts.
+
+Choose **Preview from relay** on a saved result to see the GIF for this
+session. Wobbegong verifies the copy and can reuse small copies from its
+bounded session cache until the vault locks. An open saved-result preview
+stays visible as more matches load or when **Keep offline** finishes.
+Changing the search or closing the picker releases that browser preview.
+Use **Keep offline** if you want the GIF available after restart.
+
+**Search Openverse** is another GIF discovery option. The query goes to
+Openverse, then Wikimedia Commons checks the matching file IDs. Both see the
+host's IP address. The picker offers only Wikimedia GIFs whose current
+metadata confirms eligibility. Choose **More Openverse results** to try the
+next page. Selecting a match uses the same saved-revision lookup and
+encrypted attachment flow as a Wikimedia search. [Openverse API](https://api.openverse.org/v1/) ·
+[Openverse terms](https://docs.openverse.org/terms_of_service)
+
+To save a GIF without adding it to the draft, choose **Keep offline** in the
+picker. The app uses the saved message's attachment and can fetch a verified
+copy from connected relays. The GIF then previews locally and can be reused
+from the picker. If your vault is at its media quota, open **Vault → Manage
+local copies**, free space, and retry. Searching and enabling relay candidates
+read your local history. **Keep offline** makes no request to the original
+provider.
+
+Where a source permits redistribution, the
+[media integration design](../MASTER_BUILD_PROMPT.md#13-youtube-and-media-provider-integration)
+adds authorized one-time acquisition and peer reuse. Keep the source and
+permission metadata encrypted. A peer cache may expire or disappear, so
+show unavailable content honestly and never substitute a provider fetch
+without consent. Fund verified durable copies separately from optional caches.
+
+Paste a Wikimedia Commons GIF, PNG, JPEG, or WebM file page link into a DM.
+Choose **Check Commons image** for a PNG or JPEG to see its reuse label and
+size. Each still image must be marked CC0 or public domain and fit within
+8 MiB, 4,096 pixels per side, and 4,194,304 pixels total. Animated PNGs
+are excluded. **Attach selected version** confirms the revision and size
+with Commons, then reserves space for the complete encrypted copy. If it
+cannot fit, Wobbegong offers **Manage local copies** before requesting file
+bytes. A failed transfer releases the reservation. Locking the vault cancels
+pending Commons checks and downloads and releases their pending reservations.
+After reserving space, Wobbegong looks for verified local bytes from an
+earlier draft or a saved DM.
+If those bytes are missing, Wobbegong can retrieve an encrypted copy from
+connected relays using that attachment's existing access. It checks the bytes
+against the selected revision and downloads from Commons if no usable copy
+responds within the relay deadline. When an attachment
+in the active DM already has that file page as its source, **Reuse from this DM**
+finds it even if its message is outside the loaded timeline. This stages the
+existing reference without uploading a duplicate or contacting Commons. A
+recipient still needs an available encrypted copy to play it. **Check current
+Commons revision** contacts Commons to look for a newer version.
+
+If the file page matches an attachment from another DM, Wobbegong checks its
+saved history on your device. Choose **Add saved copy** when the file is on
+your device or **Try relay copy** when the history has a reference and the
+bytes may still be on a connected relay. Confirm permission to stage a fresh
+encrypted copy in the current draft. Wobbegong checks the bytes against the
+saved revision and carries its attribution into the draft.
+If a relay copy is unavailable, retry or choose **Check current Commons
+revision** to contact Commons separately.
+
+In a DM, choose **Video** to find saved WebM, MP4, and Ogg video attachments by
+filename across your DMs, including older messages. **Available offline only**
+shows files with a complete set of chunks on this device and hides provider
+search. Wobbegong authenticates the bytes when it opens or copies a video.
+Enable **Include copies that may be on connected relays** to try another DM's
+saved reference when its bytes are missing locally.
+
+Choose **Add to draft** for an uploaded video or select a Commons video's
+filename. A match from the current DM reuses its existing attachment reference
+without saving another copy. For a clip from another DM, confirm permission
+to make a fresh encrypted copy from this device or an opted-in relay. That
+copy counts toward your media quota. Send the draft when ready.
+**Open original message** still takes you to the uploaded attachment.
+
+Choose **Play saved video** to preview a stored clip in the picker. This
+playback reads authenticated parts from disk and stops if a part is missing
+or damaged. Choose **Play from relay** on an opted-in relay result to play
+through connected relays. Both actions use the saved attachment without
+contacting Wikimedia or adding anything to the draft.
+
+While playing a relay copy, choose **Save as you watch** to retain the parts
+that arrive during playback. **Keep offline** reuses the cached parts and
+fetches any that are missing. The daemon verifies the complete encrypted
+copy before saving it within the media quota. If quota blocks a complete
+staged copy, free space in **Vault → Manage local copies** and choose
+**Retry saving offline**. Retrying a stage uses the parts already collected.
+After saving, **Play saved video** opens the copy from disk.
+
+For new results, enter a query and choose **Search Wikimedia Commons**.
+That action sends your query and the Wobbegong host's IP address to Wikimedia.
+Choose **More Wikimedia results** to send the same query again for the next
+page. This can find matches after a page with no eligible results. Earlier
+matches stay visible. Results show eligible GIFs and WebM clips with reuse
+information. Video results include running time and size. Choosing a result
+checks the exact revision in saved DMs.
+
+When there is no saved match, choosing a result verifies the revision and
+downloads it into the encrypted vault under the media quota. If a selected
+saved copy fails, **Check Wikimedia and add** makes a fresh provider request.
+Sent copies use the attachment player and can be kept for offline replay.
+[Commons file search](https://www.mediawiki.org/wiki/Help:CirrusSearch/en#filemime)
+
+### Voice notes
+
+In a DM, choose **Voice** and allow microphone access. **Stop recording**
+releases the microphone so you can listen to the clip. Choose **Attach voice
+note**, then **Send Sealed** to send it. Recordings stop after 60 seconds and
+are limited to 1 MiB. The preview stays in browser memory. Attaching it uses
+the encrypted media quota and can place sealed copies on connected relays.
+Close the recorder, switch conversations, or lock the vault to discard the
+preview before attaching. Recording and playback depend on browser support.
+
+## Security and availability model
+
+The target is endpoint-to-endpoint content protection over replaceable network
+paths:
+
+```text
+capture -> encode -> endpoint protected frame -> WebRTC/TURN/SFU/edge
+                                             -> authorized endpoint -> decode
+```
+
+DTLS-SRTP protects a WebRTC hop, but an ordinary SFU can access encoded media.
+Wobbegong therefore requires an additional reviewed encoded-frame E2EE layer,
+expected to use SFrame or an equivalent standardized construction. Relays may
+receive only the protected frame plus the minimum authenticated routing,
+deadline, congestion, simulcast/SVC, and fanout metadata approved by the media
+protocol.
+
+The design does not hide that endpoints can record, forward, or capture media
+through the OS or external hardware. It also does not promise a call when every
+compatible path is blocked, participants are offline, or an OS denies capture
+or background execution.
+
+## Call and signaling state
+
+Signaling is an authenticated native event family carried over the ordinary
+E2EE control/event protocol. A call state machine must bind:
+
+- call, room/community, and membership epoch;
+- initiating and participating device credentials;
+- role (`speaker`, `listener`, moderator, recorder, transcription endpoint,
+  media edge) and authorization proof;
+- media session and sender epochs, supported codecs/layers, and transport
+  candidates permitted by local route policy;
+- per-track mute, subscription, screen-share, and consent state;
+- selected direct/TURN/SFU/edge topology and bounded failover generation; and
+- leave, removal, rekey, expiry, and terminal call state.
+
+Homeservers may assist with durable signaling but do not become media-key or
+membership authority merely by forwarding events. Concurrent joins/leaves and
+membership changes must have deterministic ordering under the room's declared
+state-authority model. Stale or replayed signaling cannot restore a removed
+device or an old media epoch.
+
+## Sender keys and protected frames
+
+Each sender/track/call epoch has distinct media key material and counter space.
+The authenticated frame context includes the exact call, membership/sender
+epoch, sender device, track, codec configuration, layer, key ID, and frame
+counter plus the narrowly allowed clear routing metadata.
+
+A sender persists counter allocation crash-safely. If recovery cannot prove
+that the next counter is unused, it allocates a new key and key ID before
+protecting new encoded content. A retry or multipath duplicate may resend the
+byte-identical saved protected frame with the same key/counter; it may never
+protect different content under that pair. Receivers reject duplicate,
+out-of-window, cross-sender, cross-track, cross-call, and cross-epoch frames.
+
+SFrame's surrounding sender authentication and membership binding must be
+explicitly specified and tested; naming SFrame alone is not a complete group
+media protocol.
+
+## Topology
+
+### Direct and operated paths
+
+Small calls may use direct WebRTC when every participant's route/privacy policy
+allows peer address exposure and measured uplink is sufficient. Relay-by-
+default privacy should remain available. ICE candidate gathering must obey the
+selected policy: an anonymity-only mode never gathers or sends clearnet host,
+server-reflexive, or direct candidates.
+
+TURN provides connectivity and IP shielding but consumes relay bandwidth.
+Larger calls use a reviewed SFU. Neither function is a trusted content
+endpoint, and each reservation is bounded by participants, tracks/layers,
+bitrate, bytes, duration, connection count, and fanout.
+
+### Cooperative media edges
+
+An explicitly opted-in capable desktop may run an isolated keyless SFrame edge
+after current reachability, sustainable upload, churn, and physical reservation
+checks. A listener is never silently promoted because it joined or viewed a
+stream.
+
+A publisher sends one protected simulcast/SVC set and at most one explicitly
+budgeted standby. Ingress and edges enforce the same fanout and egress limits.
+Excess listeners may form an authenticated acyclic bounded-depth tree/DAG whose
+branches receive only subscribed protected layers. The topology is bound to the
+call epoch; parents and children authenticate, loops and duplicates are
+rejected, congestion feedback is bounded, and a failed edge triggers a measured
+reparent/failover policy.
+
+Publisher upload is proportional to encoded layers, and aggregate delivery is
+proportional to listeners times selected layers. An everyone-publishes/
+everyone-watches grid can approach quadratic aggregate demand; the product must
+admit fewer publishers/layers/listeners or show degradation rather than claim
+automatic scale.
+
+## Codec and media baseline
+
+The final codec matrix is a measured ADR decision. Selection must consider:
+
+- royalty/patent and open-implementation constraints;
+- browser, Linux, GrapheneOS, Android, iOS, and macOS hardware acceleration;
+- low-delay behavior, loss recovery, DTX/FEC, scalability/simulcast, and screen
+  content;
+- CPU/GPU, memory, battery, thermal, binary-size, and driver stability;
+- color, HDR, alpha, resolution, and accessibility requirements; and
+- interoperability and safe-decoder maintenance.
+
+At minimum, every supported target needs a required audio baseline and a
+required video baseline, plus explicit optional codecs. A peer advertises exact
+decode/encode and hardware/software capabilities; negotiation chooses an
+intersection inside the authenticated transcript. Unsupported codecs or
+profiles fail visibly and never trigger an unprotected transcoding service.
+
+An SFU forwards protected encoded layers and normally does not transcode. A
+transcoding/recording endpoint is a conspicuous authorized decrypting
+participant with its own keys, retention, output recipients, and call rekey.
+
+## Audio behavior
+
+The client must implement input/output device selection and quick switching,
+mute, deafen, push-to-talk, voice activity where enabled, per-user volume and
+local mute, echo cancellation, noise handling, gain, DTX/FEC, jitter buffering,
+and route changes without misstating security state. Voice activation exposes
+an obvious threshold meter. Noise suppression and automatic gain control can be
+disabled, and music mode is a separately selected capture/processing profile.
+
+Priority-speaker policy and commander/whisper equivalents require explicit room
+policy and visible sender/recipient state. They do not create moderation,
+membership, or decrypting authority, and they cannot silently override a local
+mute, deafen state, or safety control.
+
+Push-to-talk and mute/deafen shortcuts are platform capabilities, not protocol
+assumptions. Global input hooks may be unavailable or restricted on Wayland,
+sandboxed packages, mobile platforms, or when accessibility permissions are
+denied. The feature matrix must show whether a shortcut is app-focused,
+portal-mediated, global, conflicted, experimental, or unsupported. Mobile uses
+visible platform-appropriate controls instead of claiming global hotkeys.
+
+Audio capture indicators and OS permissions remain visible. Muting must stop
+media at the earliest reliable capture/encode boundary and update authenticated
+call state; it cannot prevent a compromised OS or device from recording.
+
+While waiting for browser microphone permission, the call button reads
+**Cancel microphone request**. Canceling, leaving the call, or locking the
+vault closes the microphone stream even if permission arrives later. Denying
+permission leaves call audio off.
+
+In a browser call, press and hold **Hold to talk** with a mouse or touch, or
+focus it and hold **Space**. Wobbegong opens the microphone for each hold.
+The highlighted button means the microphone is live. Releasing or moving
+focus away stops capture. Closing the call controls, switching tabs, or
+losing the event stream also ends the hold. If permission arrives after you
+release the button, hold it again to talk.
+
+Open **Call devices** in a joined call to choose a microphone or speaker.
+The browser may show more choices after you allow microphone access.
+Changing the microphone while it is live stops the old capture and opens
+the selected device. If it fails, the microphone stays off. Browsers with
+audio output switching can apply a speaker during a call. If the browser
+reports the selected speaker is unavailable, choose an output to resume
+call audio. Device choices last until you leave the call or lock the vault.
+
+Open **Participant audio** in a joined call and select a participant to set
+their playback volume or choose **Mute participant**. The controls affect
+only your browser. Other callers keep their current volume. **Deafen**
+silences everyone. Participant settings last until you leave the call
+or lock the vault.
+
+## Video and screen sharing
+
+In the browser development client, both people verify each other and join
+the same DM's call. Choose **Start camera** and grant browser permission to
+share your camera. Each person can start and stop their camera independently.
+Camera capture requests video only. The preview and **Stop camera** control
+appear while capture is active. Close the camera, leave the call, hide the
+tab, or lock the vault to release it. A lost event stream also releases it.
+Open **Call devices** to choose a camera. Your browser may list more options
+after you grant camera access. Changing or unplugging the selected camera
+stops sharing. Choose **Start camera** to share with an available device.
+Leaving the call or locking the vault clears the selection.
+
+Both endpoints need a camera-capable build. The prototype sends up to four
+320 × 240 JPEG pictures per second in a separate authenticated camera
+context. An authenticated stop clears the contact's preview. If the stop
+cannot reach them, their last picture clears after four idle seconds.
+These pictures are live call data. Wobbegong does not save them as
+attachments. Camera sharing is available in verified DM calls.
+
+The browser clears the remote screen preview when the event stream drops.
+After reconnecting, it reloads conversation state before showing newly
+received live frames. Voice and screen frames received during that reload
+are discarded.
+
+The sender's browser also stops capture if the event stream or last peer
+disconnects. The app discards any pending selection and releases tracks if
+the browser grants permission later. Viewers clear their last picture when
+the stop arrives or their preview times out. After reconnecting, choose
+**Share Screen** to start a new share.
+
+During browser screen sharing, the persistent stop control shows the type of
+surface when the browser reports it, the transmitted picture size, and that
+screen audio is off. The preview fits the whole picture into a 640 × 320
+frame at up to three frames per second. Borders preserve the source shape
+for both the sharer and viewers. Stopping capture clears the local preview
+and share details immediately.
+
+Camera and screen sources are separately authorized tracks. Starting or
+changing a screen share requires current user action and the platform's native
+capture consent. The UI shows the selected monitor/window/region, viewers,
+audio-sharing state, resolution/framerate, and a persistent stop control.
+Hardware encoding and per-application audio are capability-detected and exposed
+only where the OS path supports them. Recording or streaming state has a
+persistent accessible indicator; lack of a requested capability is explicit.
+
+Protected frames still reveal bounded routing and quality metadata. Screen
+content can expose secrets, notifications, other windows, clipboard state, and
+personal information before encryption at the endpoint; provide preview,
+window/region selection, notification suppression guidance, and a clear live
+indicator.
+
+Thumbnails, snapshots, captions, and recordings are new content objects with
+their own encryption, recipients, provenance, retention, and consent. They are
+not harmless metadata.
+
+## Recording and transcription
+
+In-app recording or transcription is disabled by default. Enabling it requires
+the room/call policy and explicit participant consent defined for the mode.
+The decrypting endpoint joins visibly, changes the recipient set, and triggers
+the required rekey before it receives frames.
+
+Its output is encrypted only to selected recipients and binds the call/track
+range, consent record, owner, destination, transformation/model/service,
+language where applicable, retention, and deletion state. Stopping/removing the
+endpoint revokes future access and rekeys; it cannot erase already received
+plaintext or outputs.
+
+Remote speech/model services are separate third-party recipients and require
+new explicit disclosure and consent. Under the workload-safety moratorium,
+private-AI execution, whether local or external, and training/fine-tuning are
+prohibited. An on-device or self-hosted label does not waive that gate.
+
+## Routing, failover, and privacy
+
+The path manager classifies media by latency and privacy requirements rather
+than forcing it through a generic reliable stream. Direct WebRTC, TURN, operated
+or cooperative SFUs/edges, and explicitly degraded experimental routes publish
+separate capabilities and measurements.
+
+Failover uses a new authenticated path/session wrapper. The same saved protected
+media frame may traverse two paths, but independent WebRTC paths keep independent
+ICE/DTLS-SRTP state. Reconnection does not change portable identity or call
+membership. The UI distinguishes direct, relayed, anonymity-routed, degraded,
+reconnecting, audio-only, and unavailable states.
+
+A TURN/SFU/edge can observe adjacent addresses, timing, call duration, bitrate,
+packet size, loss, selected layers, participant-scoped routing handles, and
+topology. It must not receive room names, stable portable identities, plaintext,
+media keys, captions, or content semantics. Padding and traffic shaping can
+reduce selected leakage but cannot make interactive media traffic-analysis
+resistant.
+
+## Quality, congestion, and resource admission
+
+Every path maintains endpoint-local measurements for latency, jitter, loss,
+throughput, congestion, availability, and recent failures. Advertised bandwidth
+is only an eligibility hint; it cannot improve positive ranking or earn credit
+without independent measured delivery.
+
+Admission reserves worst-case or policy-bounded bitrate, bytes, duration,
+connections, packet rate, CPU/GPU, memory, encoder/decoder capacity, and
+publisher/relay fanout. Local foreground communication keeps its configured
+floor before donated relay traffic. Congestion control may reduce layers,
+resolution, framerate, or video participants while preserving control and audio
+where possible.
+
+Bandwidth, battery, and low-resource modes publish their exact capture,
+encoding, video-layer, and background tradeoffs. They may reduce quality or
+disable video but do not weaken E2EE, abandon room membership, hide reconnect/
+re-ICE/rekey state, or silently enable a different route privacy class.
+
+The initial measurable target is p95 capture-to-playout below 200 ms, join-to-
+audio below two seconds, and warm reconnect within five seconds on a documented
+regional broadband test. These are target hypotheses, not current results. The
+test report must name hardware, OS, codec, bitrate, FEC/DTX, topology, geography,
+load, impairment distribution, instrumentation, and objective/human quality
+threshold. A measured ADR may revise a target.
+
+## Platform constraints and order
+
+Promotable client delivery is Linux desktop, GrapheneOS/no-Google, broader
+Android, then Apple. Platform-neutral/shared-core media research may continue,
+but later-platform native work may run early only through ADR 0004's manual,
+one-shot, aggregate-capped, disposable, nonblocking probe exception. It cannot
+become recurring CI, retained product work, or support evidence.
+
+- **Linux desktop:** use PipeWire/portal capture where required; test compositor
+  differences, device changes, sandbox permissions, hardware codecs, and
+  shortcut/overlay limitations.
+- **GrapheneOS:** no-Google startup and normal calling; user-visible foreground
+  service/CallStyle/Telecom behavior; explicit microphone/camera/screen consent;
+  Doze, force-stop, reboot, profile, VPN lockdown, and notification denial on
+  supported physical Pixels.
+- **Broader Android:** retain the no-Google path while adding optional FCM and a
+  declared API/OEM/power-management/device matrix.
+- **iOS:** integrate AVAudioSession, CallKit, WebRTC, protected-data lifecycle,
+  and opaque APNs/PushKit wake hints without claiming guaranteed background
+  delivery.
+- **macOS:** integrate native capture/privacy permissions, notifications,
+  secure storage, codecs, signing/notarization, and update behavior.
+
+Phones remain opportunistic leaves. They never count as durable storage,
+always-on media edges, relays, or validators, and contribution stops when the
+portable policy or native OS constraints fail.
+
+## Hosted-media provider adapters
+
+Hosted playback has a separate privacy boundary from native encrypted voice,
+video, files, and published broadcasts. YouTube links offer a local disclosure
+and an explicit action to open YouTube. In a browser connected directly to
+the desktop gateway, **Load YouTube player** checks the selected video's
+eligibility and opens the official player for an eligible video after consent.
+Use **Unload player** to end playback. Closing the disclosure, hiding the
+app tab, or locking the vault also unloads it. A YouTube link in a direct
+message can sync playback between the two participants. Membership sync
+remains planned.
+
+To enable eligibility checks for development, set
+`WBG_YOUTUBE_DATA_API_KEY_FILE` to an operator-owned file containing a YouTube
+Data API key. Keep the file under the account running the launcher. On Unix,
+remove group and other permissions with `chmod 600`. Restart the daemon to
+apply this setting, or remove the setting and restart to disable checks.
+The daemon sends the key in an HTTPS header and the selected video ID to
+Google. It uses the operator's API quota and keeps the response in memory for
+the request. The embedded player runs on a separate loopback origin with no
+vault API. YouTube receives the player origin as the referrer and supplies the
+controls, branding, ads, and stream. Wobbegong does not persist the stream as
+an attachment. Use **Disable YouTube integration on this device** to hide the
+player and eligibility action. The Android test app and unconfigured
+launchers offer the external link. The Python gateway and forwarded UI ports
+that do not match the gateway's bound port also offer a standalone
+eligibility check when configured.
+[YouTube audience status](https://developers.google.com/youtube/data/guides/made_for_kids_status)
+· [YouTube player requirements](https://developers.google.com/youtube/terms/required-minimum-functionality)
+· [Google API key guidance](https://docs.cloud.google.com/docs/authentication/api-keys-best-practices)
+
+The target is one provider-neutral interface with capability records for
+YouTube, PeerTube, and other lawful providers. Each record binds the provider
+and reviewed policy version, media-identifier syntax, placeholder metadata,
+player mechanism, account/credential need, quota behavior, supported control
+events, privacy disclosure, lifecycle duties, fallback reasons, disable state,
+and last policy-review date. Provider-specific behavior stays in its adapter:
+an operator must not apply YouTube assumptions to a PeerTube instance or claim
+that an instance's remote player is native Wobbegong E2EE. Loading any hosted
+player creates a direct third-party data flow outside the native room's content-
+encryption boundary.
+
+### Consent and contact boundary
+
+A plain hosted-media link initially renders a safe local placeholder. Rendering
+that placeholder MUST NOT contact YouTube, Google, a PeerTube instance, a
+thumbnail host, an analytics endpoint, or another remote provider. Remote
+contact begins only after a local user click or a specific, recorded, revocable
+opt-in for that provider. Before first contact, the UI discloses the destination
+and that the official or instance player can receive network address, device,
+origin/client, playback, and usage data under its own terms and privacy policy.
+
+Consent is local to each participant and does not follow from room membership,
+another participant loading the media, or a remote watch-party command. The UI
+keeps a visible provider/source indicator and a local stop/unload control after
+loading. Click-to-load, a reduced-contact hostname such as `youtube-nocookie`,
+or an operator proxy MUST NOT be labeled `no tracking`, anonymous, private, or
+E2EE; the product describes only the remote contacts it actually reduces.
+
+### YouTube profile
+
+The YouTube adapter MUST use the official IFrame Player API and the then-current
+required client identity, referrer, and origin handling. It MUST preserve
+YouTube source attribution, permitted title and thumbnail presentation,
+standard controls, captions, branding, advertising, age and region
+restrictions, and provider errors. It MUST obtain each embedded video's current
+`madeForKids` status through an authorized official mechanism and enforce the
+corresponding tracking and data behavior. If that status cannot be obtained or
+trusted, the client degrades to an ordinary external link instead of inferring
+it from the content.
+
+The adapter MUST NOT add hidden autoplay or a background player, separate or
+extract audio, download or restream provider media, block advertising, obscure
+controls or branding, falsify engagement, alter official player behavior, or
+proxy around age, region, account, policy, or playback restrictions. A future
+implementation must recheck the current
+[YouTube Developer Policies](https://developers.google.com/youtube/terms/developer-policies),
+[Required Minimum Functionality](https://developers.google.com/youtube/terms/required-minimum-functionality),
+[IFrame Player API](https://developers.google.com/youtube/iframe_api_reference),
+and [channel-membership API requirements](https://developers.google.com/youtube/v3/docs/members/list)
+before each release rather than treating this specification's snapshot as
+continuing authorization.
+
+### Watch parties
+
+When a contact shares a video attachment, choose **Follow shared video** in
+that DM to open the player and request the contact's current position. The
+player uses an already opened complete copy when available. Use **Find shared
+video** to jump to the original attachment or YouTube link in saved history.
+Both shortcuts stay in the current conversation and disappear when the contact
+stops sharing or playback updates expire.
+
+Both people open the same YouTube link from the saved DM and load the official
+player. One chooses **Share my playback** and the other chooses **Follow
+contact**. Each person presses Play in their own YouTube player. **Sync now**
+asks for the current position. The follower retries an unanswered request
+twice and displays when it has received no update. A relay change or event
+stream reconnect can request a fresh position while following.
+The sharing player sends a periodic position update to correct drift and
+recover missed play or pause changes. After about 24 seconds without an
+update, Wobbegong pauses the follower and makes one bounded resync attempt.
+An interrupted event connection also pauses following. The current player
+stays open and can apply a new host update when the connection returns.
+**Stop syncing** cancels pending retries, returns control to the viewer
+and leaves the player open. The player and browser may prompt a follower to
+press Play again. Guests who encounter a playback restriction can open the
+link on YouTube.
+
+A watch party exchanges only the provider media identifier, play/pause/seek
+intent, and bounded synchronization timestamps. It never proxies, downloads,
+decrypts, captures, or restreams media. Every participant loads the official
+player independently and must give clear local consent before synchronized
+playback begins. A host's or peer's play command is not local user activation
+and MUST NOT be treated as permission for autoplay where current browser,
+platform, or provider policy requires a fresh local gesture. Participants can
+leave synchronization or unload the player without leaving the room.
+
+### Channel-membership role sync
+
+Optional YouTube membership-to-role synchronization is limited to an
+authenticated creator's own memberships-enabled channel, the exact
+`youtube.channel-memberships.creator` scope, and every approval YouTube then
+requires. The adapter prefers filtered checks for users who deliberately linked
+their account over copying or retaining a full member roster. It displays the
+exact channel, membership tier, destination community role, responsible
+operator, last refresh, and failure/removal behavior. OAuth tokens live in a
+scoped secret vault and never enter room state, logs, packages, or another
+adapter. Unlink, scope loss, token expiry/revocation, membership loss or change,
+and stale-data expiry remove or suspend the derived role through an attributable
+audited transition; they never affect the portable Wobbegong identity.
+
+### Credentials, policy links, lifecycle, and fallback
+
+Each operator supplies and controls its own provider credentials and quota. No
+project-owned YouTube API key, OAuth client, media proxy, or hosted broker is a
+mandatory dependency. The system-browser OAuth flow, least-privilege scope,
+credential destination, quota owner, and revocation path must be explicit; an
+embedded credential webview is prohibited.
+
+Where required, the adapter shows the YouTube Terms of Service, an accessible
+Wobbegong product privacy policy, the Google Privacy Policy, and the Google
+permissions-management link. Its disclosure explains which API data is
+accessed, how it is used, where it is stored, who receives it, its refresh and
+retention period, and how to unlink, revoke the token, and request deletion.
+The implementation re-verifies and tests current provider deadlines before
+release, including any applicable 30-day API-data refresh and seven-day user-
+data deletion requirement; these numbers are review triggers, not a claim that
+one rule applies unchanged to every data class or future policy version.
+
+Missing or invalid credentials, exhausted quota, disabled-provider policy,
+region or age restriction, unavailable `madeForKids` status, player/API error,
+unsupported WebView, or platform policy failure degrades to a normal link with
+a specific local reason. It never enables a different provider, restreaming
+path, clearnet route, account, or privacy mode silently. Users and operators can
+disable an adapter entirely; disabling it removes embedded-player and sync
+actions without deleting the native room, portable identity, or ordinary link.
+
+Hosted-media promotion begins only in the active platform stage and requires
+policy-conformance fixtures, no-contact-before-consent network tests, accessible
+placeholder/player/fallback states, credential and deletion lifecycle tests,
+watch-party non-restreaming tests, and the declared physical-platform evidence.
+It does not advance GrapheneOS, Android, or Apple support ahead of the Linux
+gate. Hosted playback also does not lift the crypto-economic or workload-safety
+moratorium, authorize local or external private-AI execution or training/fine-
+tuning, or create a route for native private media into a third-party player.
+
+## Abuse and failure controls
+
+Before deployment, media paths must resist:
+
+- unauthorized join/subscription, stale membership, sender spoofing, frame
+  replay, counter rollback, key-ID collision, and rekey races;
+- TURN/SFU use as an open proxy, reflection/amplification source, scanning
+  service, or unbounded fanout tree;
+- forged offers, Sybil edges, looped/replayed branches, congestion fraud,
+  reservation reuse, and settlement for undelivered bytes;
+- malformed signaling, RTP/RTCP/SFrame, codec, image, caption, recording, and
+  checkpoint inputs;
+- CPU/GPU/memory/socket/packet/bitrate/fanout exhaustion and slow-client queues;
+- consent confusion for screen sharing, recording, transcription, bots, and
+  published broadcast; and
+- crash, stale restore, network change, device removal, suspended background,
+  and partial-path failure without nonce reuse or silent privacy downgrade.
+
+Open-membership Stage, recording, transcription, decrypting-bot, and published-
+broadcast states use distinct security indicators from restricted calls.
+
+## Release gates
+
+A platform may claim media support only after:
+
+1. reviewed WebRTC/TURN/SFU and encoded-frame E2EE implementations are selected;
+2. signaling, sender authentication, membership, frame, and rekey protocols have
+   canonical schemas and cross-implementation vectors;
+3. captured SFU/TURN/edge traffic remains indecipherable through join, leave,
+   removal, retry, failover, recording, and rekey tests;
+4. nonce/counter crash recovery and duplicate handling pass adversarial tests;
+5. permission, background, device, codec, accessibility, and hardware-accel
+   behavior passes on the declared physical platform matrix;
+6. latency, quality, load, failure, and cooperative-topology results are
+   published with assumptions and confidence intervals; and
+7. independent media/protocol/security review findings are remediated.
+
+See [cryptography](CRYPTOGRAPHY.md), [protocol](PROTOCOL.md),
+[platform support](PLATFORM_SUPPORT.md), and
+[the transport matrix](../TRANSPORT_AND_IMPORT_MATRIX.md).

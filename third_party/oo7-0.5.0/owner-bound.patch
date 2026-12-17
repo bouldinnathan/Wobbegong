@@ -1,0 +1,445 @@
+--- a/src/dbus/api/service.rs
++++ b/src/dbus/api/service.rs
+@@ -51,7 +51,9 @@
+         let conn = self.inner().connection();
+         Ok(stream.filter_map(move |message| async move {
+             let path = message.body().deserialize::<OwnedObjectPath>().ok()?;
+-            Collection::new(conn, path).await.ok()
++            Collection::new_at(conn, self.inner().destination().to_owned(), path)
++                .await
++                .ok()
+         }))
+     }
+ 
+@@ -73,7 +75,9 @@
+         let conn = self.inner().connection();
+         Ok(stream.filter_map(move |message| async move {
+             let path = message.body().deserialize::<OwnedObjectPath>().ok()?;
+-            Collection::new(conn, path).await.ok()
++            Collection::new_at(conn, self.inner().destination().to_owned(), path)
++                .await
++                .ok()
+         }))
+     }
+ 
+@@ -82,7 +86,12 @@
+             .inner()
+             .get_property::<Vec<ObjectPath>>("Collections")
+             .await?;
+-        Collection::from_paths(self.inner().connection(), collections_paths).await
++        Collection::from_paths(
++            self.inner().connection(),
++            collections_paths,
++            self.inner().destination().to_owned(),
++        )
++        .await
+     }
+ 
+     #[doc(alias = "OpenSession")]
+@@ -101,7 +110,12 @@
+             .map_err::<ServiceError, _>(From::from)?
+             .body()
+             .deserialize::<(OwnedValue, OwnedObjectPath)>()?;
+-        let session = Session::new(self.inner().connection(), session_path).await?;
++        let session = Session::new_at(
++            self.inner().connection(),
++            self.inner().destination().to_owned(),
++            session_path,
++        )
++        .await?;
+ 
+         let key = match algorithm {
+             Algorithm::Plain => None,
+@@ -127,14 +141,24 @@
+             .body()
+             .deserialize::<(OwnedObjectPath, OwnedObjectPath)>()?;
+ 
+-        let collection_path =
+-            if let Some(prompt) = Prompt::new(self.inner().connection(), prompt_path).await? {
+-                let response = prompt.receive_completed(window_id).await?;
+-                OwnedObjectPath::try_from(response)?
+-            } else {
+-                collection_path
+-            };
+-        Collection::new(self.inner().connection(), collection_path).await
++        let collection_path = if let Some(prompt) = Prompt::new_at(
++            self.inner().connection(),
++            self.inner().destination().to_owned(),
++            prompt_path,
++        )
++        .await?
++        {
++            let response = prompt.receive_completed(window_id).await?;
++            OwnedObjectPath::try_from(response)?
++        } else {
++            collection_path
++        };
++        Collection::new_at(
++            self.inner().connection(),
++            self.inner().destination().to_owned(),
++            collection_path,
++        )
++        .await
+     }
+ 
+     #[doc(alias = "SearchItems")]
+@@ -151,8 +175,18 @@
+             .deserialize::<(Vec<OwnedObjectPath>, Vec<OwnedObjectPath>)>()?;
+         let cnx = self.inner().connection();
+ 
+-        let unlocked_items = Item::from_paths(cnx, unlocked_item_paths).await?;
+-        let locked_items = Item::from_paths(cnx, locked_item_paths).await?;
++        let unlocked_items = Item::from_paths(
++            cnx,
++            unlocked_item_paths,
++            self.inner().destination().to_owned(),
++        )
++        .await?;
++        let locked_items = Item::from_paths(
++            cnx,
++            locked_item_paths,
++            self.inner().destination().to_owned(),
++        )
++        .await?;
+ 
+         Ok((unlocked_items, locked_items))
+     }
+@@ -171,7 +205,9 @@
+             .deserialize::<(Vec<OwnedObjectPath>, OwnedObjectPath)>()?;
+         let cnx = self.inner().connection();
+ 
+-        if let Some(prompt) = Prompt::new(cnx, prompt_path).await? {
++        if let Some(prompt) =
++            Prompt::new_at(cnx, self.inner().destination().to_owned(), prompt_path).await?
++        {
+             let response = prompt.receive_completed(window_id).await?;
+             let locked_paths = Vec::<OwnedObjectPath>::try_from(response)?;
+             unlocked_item_paths.extend(locked_paths);
+@@ -193,7 +229,9 @@
+             .deserialize::<(Vec<OwnedObjectPath>, OwnedObjectPath)>()?;
+         let cnx = self.inner().connection();
+ 
+-        if let Some(prompt) = Prompt::new(cnx, prompt_path).await? {
++        if let Some(prompt) =
++            Prompt::new_at(cnx, self.inner().destination().to_owned(), prompt_path).await?
++        {
+             let response = prompt.receive_completed(window_id).await?;
+             let locked_paths = Vec::<OwnedObjectPath>::try_from(response)?;
+             locked_item_paths.extend(locked_paths);
+@@ -222,8 +260,9 @@
+         let mut output = HashMap::with_capacity(secrets.capacity());
+         for (path, secret_inner) in secrets {
+             output.insert(
+-                Item::new(cnx, path).await?,
+-                DBusSecret::from_inner(cnx, secret_inner).await?,
++                Item::new_at(cnx, self.inner().destination().to_owned(), path).await?,
++                DBusSecret::from_inner(cnx, secret_inner, self.inner().destination().to_owned())
++                    .await?,
+             );
+         }
+ 
+@@ -241,7 +280,12 @@
+             .deserialize::<OwnedObjectPath>()?;
+ 
+         if collection_path != OwnedObjectPath::default() {
+-            let collection = Collection::new(self.inner().connection(), collection_path).await?;
++            let collection = Collection::new_at(
++                self.inner().connection(),
++                self.inner().destination().to_owned(),
++                collection_path,
++            )
++            .await?;
+             Ok(Some(collection))
+         } else {
+             Ok(None)
+--- a/src/dbus/api/collection.rs
++++ b/src/dbus/api/collection.rs
+@@ -39,7 +39,20 @@
+         P: TryInto<ObjectPath<'a>>,
+         P::Error: Into<zbus::Error>,
+     {
++        Self::new_at(connection, DESTINATION, object_path).await
++    }
++
++    pub(crate) async fn new_at<P>(
++        connection: &zbus::Connection,
++        destination: zbus::names::BusName<'a>,
++        object_path: P,
++    ) -> Result<Collection<'a>, Error>
++    where
++        P: TryInto<ObjectPath<'a>>,
++        P::Error: Into<zbus::Error>,
++    {
+         zbus::proxy::Builder::new(connection)
++            .destination(destination)?
+             .path(object_path)?
+             .build()
+             .await
+@@ -53,6 +66,7 @@
+     pub(crate) async fn from_paths<P>(
+         connection: &zbus::Connection,
+         paths: Vec<P>,
++        destination: zbus::names::BusName<'a>,
+     ) -> Result<Vec<Collection<'a>>, Error>
+     where
+         P: TryInto<ObjectPath<'a>>,
+@@ -60,7 +74,7 @@
+     {
+         let mut collections = Vec::with_capacity(paths.capacity());
+         for path in paths.into_iter() {
+-            collections.push(Self::new(connection, path).await?);
++            collections.push(Self::new_at(connection, destination.clone(), path).await?);
+         }
+         Ok(collections)
+     }
+@@ -71,7 +85,9 @@
+         let conn = self.inner().connection();
+         Ok(stream.filter_map(move |message| async move {
+             let path = message.body().deserialize::<OwnedObjectPath>().ok()?;
+-            Item::new(conn, path).await.ok()
++            Item::new_at(conn, self.inner().destination().to_owned(), path)
++                .await
++                .ok()
+         }))
+     }
+ 
+@@ -89,7 +105,9 @@
+         let conn = self.inner().connection();
+         Ok(stream.filter_map(move |message| async move {
+             let path = message.body().deserialize::<OwnedObjectPath>().ok()?;
+-            Item::new(conn, path).await.ok()
++            Item::new_at(conn, self.inner().destination().to_owned(), path)
++                .await
++                .ok()
+         }))
+     }
+ 
+@@ -98,7 +116,12 @@
+             .inner()
+             .get_property::<Vec<ObjectPath>>("Items")
+             .await?;
+-        Item::from_paths(self.inner().connection(), item_paths).await
++        Item::from_paths(
++            self.inner().connection(),
++            item_paths,
++            self.inner().destination().to_owned(),
++        )
++        .await
+     }
+ 
+     pub async fn label(&self) -> Result<String, Error> {
+@@ -136,7 +159,13 @@
+             .map_err::<ServiceError, _>(From::from)?
+             .body()
+             .deserialize::<OwnedObjectPath>()?;
+-        if let Some(prompt) = Prompt::new(self.inner().connection(), prompt_path).await? {
++        if let Some(prompt) = Prompt::new_at(
++            self.inner().connection(),
++            self.inner().destination().to_owned(),
++            prompt_path,
++        )
++        .await?
++        {
+             let _ = prompt.receive_completed(window_id).await?;
+         }
+         Ok(())
+@@ -154,7 +183,12 @@
+             .map_err::<ServiceError, _>(From::from)?;
+ 
+         let item_paths = msg.body().deserialize::<Vec<OwnedObjectPath>>()?;
+-        Item::from_paths(self.inner().connection(), item_paths).await
++        Item::from_paths(
++            self.inner().connection(),
++            item_paths,
++            self.inner().destination().to_owned(),
++        )
++        .await
+     }
+ 
+     #[doc(alias = "CreateItem")]
+@@ -175,13 +209,20 @@
+             .body()
+             .deserialize::<(OwnedObjectPath, OwnedObjectPath)>()?;
+         let cnx = self.inner().connection();
+-        let item_path = if let Some(prompt) = Prompt::new(cnx, prompt_path).await? {
++        let item_path = if let Some(prompt) =
++            Prompt::new_at(cnx, self.inner().destination().to_owned(), prompt_path).await?
++        {
+             let response = prompt.receive_completed(window_id).await?;
+             OwnedObjectPath::try_from(response)?
+         } else {
+             item_path
+         };
+-        Item::new(self.inner().connection(), item_path).await
++        Item::new_at(
++            self.inner().connection(),
++            self.inner().destination().to_owned(),
++            item_path,
++        )
++        .await
+     }
+ }
+ 
+--- a/src/dbus/api/item.rs
++++ b/src/dbus/api/item.rs
+@@ -35,7 +35,20 @@
+         P: TryInto<ObjectPath<'a>>,
+         P::Error: Into<zbus::Error>,
+     {
++        Self::new_at(connection, DESTINATION, object_path).await
++    }
++
++    pub(crate) async fn new_at<P>(
++        connection: &zbus::Connection,
++        destination: zbus::names::BusName<'a>,
++        object_path: P,
++    ) -> Result<Item<'a>, Error>
++    where
++        P: TryInto<ObjectPath<'a>>,
++        P::Error: Into<zbus::Error>,
++    {
+         zbus::proxy::Builder::new(connection)
++            .destination(destination)?
+             .path(object_path)?
+             .build()
+             .await
+@@ -45,6 +58,7 @@
+     pub(crate) async fn from_paths<P>(
+         connection: &zbus::Connection,
+         paths: Vec<P>,
++        destination: zbus::names::BusName<'a>,
+     ) -> Result<Vec<Item<'a>>, Error>
+     where
+         P: TryInto<ObjectPath<'a>>,
+@@ -52,7 +66,7 @@
+     {
+         let mut items = Vec::with_capacity(paths.capacity());
+         for path in paths.into_iter() {
+-            items.push(Self::new(connection, path).await?);
++            items.push(Self::new_at(connection, destination.clone(), path).await?);
+         }
+         Ok(items)
+     }
+@@ -110,7 +124,13 @@
+             .map_err::<ServiceError, _>(From::from)?
+             .body()
+             .deserialize::<OwnedObjectPath>()?;
+-        if let Some(prompt) = Prompt::new(self.inner().connection(), prompt_path).await? {
++        if let Some(prompt) = Prompt::new_at(
++            self.inner().connection(),
++            self.inner().destination().to_owned(),
++            prompt_path,
++        )
++        .await?
++        {
+             let _ = prompt.receive_completed(window_id).await?;
+         }
+         Ok(())
+@@ -125,7 +145,12 @@
+             .map_err::<ServiceError, _>(From::from)?
+             .body()
+             .deserialize::<super::secret::DBusSecretInner>()?;
+-        DBusSecret::from_inner(self.inner().connection(), inner).await
++        DBusSecret::from_inner(
++            self.inner().connection(),
++            inner,
++            self.inner().destination().to_owned(),
++        )
++        .await
+     }
+ 
+     #[doc(alias = "SetSecret")]
+--- a/src/dbus/api/session.rs
++++ b/src/dbus/api/session.rs
+@@ -31,7 +31,20 @@
+         P: TryInto<ObjectPath<'a>>,
+         P::Error: Into<zbus::Error>,
+     {
++        Self::new_at(connection, DESTINATION, object_path).await
++    }
++
++    pub(crate) async fn new_at<P>(
++        connection: &zbus::Connection,
++        destination: zbus::names::BusName<'a>,
++        object_path: P,
++    ) -> Result<Session<'a>, Error>
++    where
++        P: TryInto<ObjectPath<'a>>,
++        P::Error: Into<zbus::Error>,
++    {
+         zbus::proxy::Builder::new(connection)
++            .destination(destination)?
+             .path(object_path)?
+             .build()
+             .await
+--- a/src/dbus/api/prompt.rs
++++ b/src/dbus/api/prompt.rs
+@@ -36,10 +36,23 @@
+         P: TryInto<ObjectPath<'a>>,
+         P::Error: Into<zbus::Error>,
+     {
++        Self::new_at(connection, DESTINATION, object_path).await
++    }
++
++    pub(crate) async fn new_at<P>(
++        connection: &zbus::Connection,
++        destination: zbus::names::BusName<'a>,
++        object_path: P,
++    ) -> Result<Option<Prompt<'a>>, Error>
++    where
++        P: TryInto<ObjectPath<'a>>,
++        P::Error: Into<zbus::Error>,
++    {
+         let path = object_path.try_into().map_err(Into::into)?;
+         if path != ObjectPath::default() {
+             Ok(Some(
+                 zbus::proxy::Builder::new(connection)
++                    .destination(destination)?
+                     .path(path)?
+                     .build()
+                     .await?,
+--- a/src/dbus/api/secret.rs
++++ b/src/dbus/api/secret.rs
+@@ -57,9 +57,10 @@
+     pub(crate) async fn from_inner(
+         cnx: &zbus::Connection,
+         inner: DBusSecretInner,
++        destination: zbus::names::BusName<'a>,
+     ) -> Result<Self, Error> {
+         Ok(Self {
+-            session: Arc::new(Session::new(cnx, inner.0).await?),
++            session: Arc::new(Session::new_at(cnx, destination.to_owned(), inner.0).await?),
+             parameters: inner.1,
+             value: inner.2,
+             content_type: inner.3,
+--- a/src/dbus/service.rs
++++ b/src/dbus/service.rs
+@@ -74,7 +74,27 @@
+     async fn with_algorithm(algorithm: Algorithm) -> Result<Service<'a>, Error> {
+         let cnx = zbus::Connection::session().await?;
+         let service = Arc::new(api::Service::new(&cnx).await?);
+-
++        Self::with_service(service, algorithm).await
++    }
++
++    /// Open an encrypted session addressed to an explicitly selected unique owner.
++    /// The caller must authenticate this owner on this same connection before use.
++    /// Descendant proxies retain this destination; no plaintext fallback is used.
++    pub async fn encrypted_for_owner(
++        connection: &zbus::Connection,
++        owner: zbus::names::OwnedUniqueName,
++    ) -> Result<Service<'a>, Error> {
++        let service: api::Service<'a> = zbus::proxy::Builder::new(connection)
++            .destination(owner)?
++            .build()
++            .await?;
++        Self::with_service(Arc::new(service), Algorithm::Encrypted).await
++    }
++
++    async fn with_service(
++        service: Arc<api::Service<'a>>,
++        algorithm: Algorithm,
++    ) -> Result<Service<'a>, Error> {
+         let (aes_key, session) = match algorithm {
+             Algorithm::Plain => {
+                 #[cfg(feature = "tracing")]

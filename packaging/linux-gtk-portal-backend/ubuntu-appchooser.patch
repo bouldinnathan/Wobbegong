@@ -1,0 +1,176 @@
+From: Alessandro Astone <alessandro.astone@canonical.com>
+Date: Fri, 4 Oct 2024 11:56:26 +0200
+Subject: appchooser: Launch snap-store instead of gnome-software
+
+---
+ src/appchooserdialog.c  | 80 +++++++++++++++++++++++++++++++++++++++++++++----
+ src/appchooserdialog.ui |  4 +--
+ 2 files changed, 76 insertions(+), 8 deletions(-)
+
+diff --git a/src/appchooserdialog.c b/src/appchooserdialog.c
+index 1bbe9c7..ca7cc6a 100644
+--- a/src/appchooserdialog.c
++++ b/src/appchooserdialog.c
+@@ -34,6 +34,8 @@
+ #define LOCATION_MAX_LENGTH 40
+ #define INITIAL_LIST_SIZE 3
+ 
++#define APP_CENTER_DESKTOP "snap-store_snap-store.desktop"
++
+ struct _AppChooserDialog {
+   GtkWindow parent;
+ 
+@@ -42,11 +44,13 @@ struct _AppChooserDialog {
+   GtkWidget *cancel_button;
+   GtkWidget *open_button;
+   GtkWidget *find_software_button;
++  GtkWidget *find_software_label;
+   GtkWidget *list;
+   GtkWidget *heading;
+   GtkWidget *stack;
+   GtkWidget *empty_box;
+   GtkWidget *empty_label;
++  GtkWidget *empty_image;
+ 
+   char *content_type;
+ 
+@@ -229,11 +233,27 @@ launch_software (AppChooserDialog *dialog)
+     show_error_dialog (_("Failed to start Software"), error->message, GTK_WINDOW (dialog));
+ }
+ 
++static void
++launch_app_center (AppChooserDialog *dialog, GDesktopAppInfo *app_center)
++{
++  g_autoptr(GdkAppLaunchContext) context = NULL;
++  g_autoptr(GError) error = NULL;
++
++  context = gdk_display_get_app_launch_context (gdk_display_get_default ());
++  g_app_info_launch (G_APP_INFO (app_center), NULL, G_APP_LAUNCH_CONTEXT (context), &error);
++  if (error)
++    show_error_dialog (_("Failed to start App Center"), error->message, GTK_WINDOW (dialog));
++}
++
+ static void
+ find_in_software (GtkWidget *button,
+                   AppChooserDialog *dialog)
+ {
+-  launch_software (dialog);
++  g_autoptr(GDesktopAppInfo) app_center = g_desktop_app_info_new (APP_CENTER_DESKTOP);
++  if (app_center != NULL)
++    launch_app_center (dialog, app_center);
++  else
++    launch_software (dialog);
+ }
+ 
+ static gboolean
+@@ -280,11 +300,13 @@ app_chooser_dialog_class_init (AppChooserDialogClass *class)
+   gtk_widget_class_bind_template_child (widget_class, AppChooserDialog, cancel_button);
+   gtk_widget_class_bind_template_child (widget_class, AppChooserDialog, open_button);
+   gtk_widget_class_bind_template_child (widget_class, AppChooserDialog, find_software_button);
++  gtk_widget_class_bind_template_child (widget_class, AppChooserDialog, find_software_label);
+   gtk_widget_class_bind_template_child (widget_class, AppChooserDialog, list);
+   gtk_widget_class_bind_template_child (widget_class, AppChooserDialog, heading);
+   gtk_widget_class_bind_template_child (widget_class, AppChooserDialog, stack);
+   gtk_widget_class_bind_template_child (widget_class, AppChooserDialog, empty_box);
+   gtk_widget_class_bind_template_child (widget_class, AppChooserDialog, empty_label);
++  gtk_widget_class_bind_template_child (widget_class, AppChooserDialog, empty_image);
+ 
+   gtk_widget_class_bind_template_callback (widget_class, row_activated);
+   gtk_widget_class_bind_template_callback (widget_class, row_selected);
+@@ -363,6 +385,35 @@ more_pressed (GtkGestureMultiPress *gesture,
+     show_more (dialog);
+ }
+ 
++static void
++set_app_center_icon (AppChooserDialog *dialog, GDesktopAppInfo *info)
++{
++  gtk_image_set_from_icon_name (GTK_IMAGE (dialog->empty_image), "app-center-symbolic", GTK_ICON_SIZE_DIALOG);
++
++  g_autofree char *icon_path = g_desktop_app_info_get_string (info, "Icon");
++  if (icon_path == NULL)
++    return;
++
++  if (g_path_is_absolute (icon_path))
++    {
++      g_autoptr(GError) error = NULL;
++      g_autoptr(GdkPixbuf) icon = gdk_pixbuf_new_from_file (icon_path, &error);
++      if (error)
++        {
++          g_warning ("Failed to load App Center icon: %s", error->message);
++          return;
++        }
++
++      gint size = gtk_image_get_pixel_size (GTK_IMAGE (dialog->empty_image));
++      g_autoptr(GdkPixbuf) icon_scaled = gdk_pixbuf_scale_simple (icon, size, size, GDK_INTERP_BILINEAR);
++      gtk_image_set_from_pixbuf (GTK_IMAGE (dialog->empty_image), icon_scaled);
++    }
++  else
++    {
++      gtk_image_set_from_icon_name (GTK_IMAGE (dialog->empty_image), icon_path, GTK_ICON_SIZE_DIALOG);
++    }
++}
++
+ AppChooserDialog *
+ app_chooser_dialog_new (const char **choices,
+                         const char *default_id,
+@@ -397,20 +448,37 @@ app_chooser_dialog_new (const char **choices,
+   n_choices = g_strv_length ((char **)choices);
+   if (n_choices == 0)
+     {
++      g_autoptr(GDesktopAppInfo) app_center = g_desktop_app_info_new (APP_CENTER_DESKTOP);
++      const char *app_center_name = NULL;
++
++      if (app_center != NULL)
++        {
++          g_autofree char *label = NULL;
++
++          app_center_name = g_app_info_get_display_name (G_APP_INFO (app_center));
++          app_center_name = app_center_name ? app_center_name : "App Center";
++          label = g_strdup_printf (_("Find more in %s"), app_center_name);
++          gtk_label_set_label (GTK_LABEL (dialog->find_software_label), label);
++          set_app_center_icon (dialog, app_center);
++        }
++
+       gtk_widget_show (dialog->empty_box);
+       gtk_stack_set_visible_child_name (GTK_STACK (dialog->stack), "empty");
+       gtk_widget_grab_default (dialog->find_software_button);
++      g_autofree char *label = NULL;
+       if (location)
+         {
+-          g_autofree char *label = NULL;
+-
+-          label = g_strdup_printf (_("No apps installed that can open “%s”. You can find more applications in Software"), short_location);
+-          gtk_label_set_label (GTK_LABEL (dialog->empty_label), label);
++          label = app_center
++            ? g_strdup_printf (_("No apps installed that can open “%s”. You can find more apps in %s."), short_location, app_center_name)
++            : g_strdup_printf (_("No apps installed that can open “%s”. You can find more apps in Software"), short_location);
+         }
+       else
+         {
+-          gtk_label_set_label (GTK_LABEL (dialog->empty_label), _("No suitable app installed. You can find more applications in Software."));
++          label = app_center
++            ? g_strdup_printf (_("No suitable app installed. You can find more apps in %s."), app_center_name)
++            : g_strdup (_("No suitable app installed. You can find more apps in Software."));
+         }
++      gtk_label_set_label (GTK_LABEL (dialog->empty_label), label);
+     }
+   else
+     {
+diff --git a/src/appchooserdialog.ui b/src/appchooserdialog.ui
+index 1dbb1c4..1805581 100644
+--- a/src/appchooserdialog.ui
++++ b/src/appchooserdialog.ui
+@@ -150,11 +150,11 @@
+                             <child>
+                               <object class="GtkImage">
+                                 <property name="visible">1</property>
+-                                <property name="icon-name">org.gnome.Software-symbolic</property>
++                                <property name="icon-name">system-search-symbolic</property>
+                               </object>
+                             </child>
+                             <child>
+-                              <object class="GtkLabel">
++                              <object class="GtkLabel" id="find_software_label">
+                                 <property name="visible">1</property>
+                                 <property name="label" translatable="yes">_Find More in Software</property>
+                                 <property name="use-underline">1</property>

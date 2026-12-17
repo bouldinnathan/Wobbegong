@@ -1,0 +1,593 @@
+//! `wbgd` — Wobbegong E2EE headless node daemon entrypoint.
+//!
+//! Spawns the `WBG0` sealed overlay transport, zero-knowledge DHT & isolated `BlockStore`
+//! RPC handlers, background outbox/sync workers, and capability-gated `127.0.0.1` HTTP/1.1 IPC
+//! server (`<data-dir>/daemon-ipc.json`).
+
+#![forbid(unsafe_code)]
+
+use std::env;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use wbg_daemon::{
+    DaemonConfig, DaemonError, DaemonHandle, parse_media_quota_mib, parse_media_relay_limit,
+    parse_strict_loopback_ipc_addr, parse_vault_profile,
+};
+use wbg_overlay::node::is_relay_advertise_addr;
+use wbg_overlay::onion::parse_peer_spec;
+
+#[cfg(target_os = "linux")]
+#[path = "wobbegong/systemd.rs"]
+mod systemd;
+
+enum CliAction {
+    Help,
+    Version,
+    Run(DaemonConfig),
+    RunRouter(DaemonConfig, String, [u8; 32]),
+    CheckRouter,
+}
+
+fn parse_cli_args<I>(args: I) -> std::result::Result<CliAction, &'static str>
+where
+    I: IntoIterator<Item = String>,
+{
+    let mut data_dir = None;
+    let mut profile = None;
+    let mut quota_bytes = None;
+    let mut media_relay_limit = None;
+    let mut listen_addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
+    let mut overlay_interface = None;
+    let mut relay_advertise_addr = None;
+    let mut ipc_addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
+    let mut relay_enabled = false;
+    let mut retention_hours = None;
+    let mut local_reserve = None;
+    let mut bootstrap_relays: Vec<String> = Vec::new();
+    let mut offline = false;
+    let mut no_relay_discovery = false;
+    let mut publish_public_handles = false;
+    let mut allow_pinned_remote_relays = false;
+    let mut managed_router = false;
+    let mut check_router = false;
+
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(CliAction::Help),
+            "-V" | "--version" => return Ok(CliAction::Version),
+            "--relay" => {
+                relay_enabled = true;
+            }
+            "--managed-router" => managed_router = true,
+            "--check-router-config" => check_router = true,
+            "--relay-retention-hours" => {
+                let value = iter
+                    .next()
+                    .ok_or("missing value for --relay-retention-hours")?;
+                retention_hours = Some(parse_retention_hours(&value)?);
+            }
+            "--relay-local-reserve-mib" => {
+                let value = iter
+                    .next()
+                    .ok_or("missing value for --relay-local-reserve-mib")?;
+                local_reserve = Some(parse_relay_local_reserve(&value)?);
+            }
+            "--offline" => {
+                offline = true;
+            }
+            "--no-relay-discovery" => {
+                no_relay_discovery = true;
+            }
+            "--publish-public-handles" => {
+                publish_public_handles = true;
+            }
+            "--allow-pinned-remote-relays" => {
+                allow_pinned_remote_relays = true;
+            }
+            "--bootstrap-relay" => {
+                let val = iter.next().ok_or("missing value for --bootstrap-relay")?;
+                if val.trim().is_empty() || val.contains('?') {
+                    return Err("invalid --bootstrap-relay value");
+                }
+                bootstrap_relays.push(val.trim().to_string());
+            }
+            "--data-dir" => {
+                let val = iter.next().ok_or("missing value for --data-dir")?;
+                if val.trim().is_empty() {
+                    return Err("--data-dir must not be empty");
+                }
+                data_dir = Some(PathBuf::from(val));
+            }
+            "--profile" => {
+                let val = iter.next().ok_or("missing value for --profile")?;
+                profile = Some(parse_vault_profile(&val)?);
+            }
+            "--media-quota-mib" => {
+                let value = iter.next().ok_or("missing value for --media-quota-mib")?;
+                quota_bytes = Some(parse_media_quota_mib(&value)?);
+            }
+            "--media-relay-limit" => {
+                let value = iter.next().ok_or("missing value for --media-relay-limit")?;
+                media_relay_limit = Some(parse_media_relay_limit(&value)?);
+            }
+            "--listen-addr" => {
+                let val = iter.next().ok_or("missing value for --listen-addr")?;
+                listen_addr = val
+                    .trim()
+                    .parse::<SocketAddr>()
+                    .map_err(|_| "invalid --listen-addr socket address")?;
+            }
+            "--overlay-interface" => {
+                overlay_interface =
+                    Some(iter.next().ok_or("missing value for --overlay-interface")?);
+            }
+            "--relay-advertise-addr" => {
+                let val = iter
+                    .next()
+                    .ok_or("missing value for --relay-advertise-addr")?;
+                relay_advertise_addr = Some(parse_relay_advertise_addr(&val)?);
+            }
+            "--ipc-addr" => {
+                let val = iter.next().ok_or("missing value for --ipc-addr")?;
+                ipc_addr = parse_strict_loopback_ipc_addr(&val).map_err(
+                    |_| "refusing non-loopback --ipc-addr; strictly 127.0.0.1:<port> is required",
+                )?;
+            }
+            _ if arg.starts_with("--data-dir=") => {
+                let val = &arg["--data-dir=".len()..];
+                if val.trim().is_empty() {
+                    return Err("--data-dir must not be empty");
+                }
+                data_dir = Some(PathBuf::from(val));
+            }
+            _ if arg.starts_with("--profile=") => {
+                profile = Some(parse_vault_profile(&arg["--profile=".len()..])?);
+            }
+            _ if arg.starts_with("--media-quota-mib=") => {
+                quota_bytes = Some(parse_media_quota_mib(&arg["--media-quota-mib=".len()..])?);
+            }
+            _ if arg.starts_with("--media-relay-limit=") => {
+                media_relay_limit = Some(parse_media_relay_limit(
+                    &arg["--media-relay-limit=".len()..],
+                )?);
+            }
+            _ if arg.starts_with("--relay-retention-hours=") => {
+                retention_hours = Some(parse_retention_hours(
+                    &arg["--relay-retention-hours=".len()..],
+                )?);
+            }
+            _ if arg.starts_with("--relay-local-reserve-mib=") => {
+                local_reserve = Some(parse_relay_local_reserve(
+                    &arg["--relay-local-reserve-mib=".len()..],
+                )?);
+            }
+            _ if arg.starts_with("--listen-addr=") => {
+                let val = &arg["--listen-addr=".len()..];
+                listen_addr = val
+                    .trim()
+                    .parse::<SocketAddr>()
+                    .map_err(|_| "invalid --listen-addr socket address")?;
+            }
+            _ if arg.starts_with("--overlay-interface=") => {
+                overlay_interface = Some(arg["--overlay-interface=".len()..].to_owned());
+            }
+            _ if arg.starts_with("--relay-advertise-addr=") => {
+                relay_advertise_addr = Some(parse_relay_advertise_addr(
+                    &arg["--relay-advertise-addr=".len()..],
+                )?);
+            }
+            _ if arg.starts_with("--ipc-addr=") => {
+                let val = &arg["--ipc-addr=".len()..];
+                ipc_addr = parse_strict_loopback_ipc_addr(val).map_err(
+                    |_| "refusing non-loopback --ipc-addr; strictly 127.0.0.1:<port> is required",
+                )?;
+            }
+            _ if arg.starts_with("--bootstrap-relay=") => {
+                let val = &arg["--bootstrap-relay=".len()..];
+                if val.trim().is_empty() || val.contains('?') {
+                    return Err("invalid --bootstrap-relay value");
+                }
+                bootstrap_relays.push(val.trim().to_string());
+            }
+            _ => return Err("unknown CLI flag; pass --help for usage"),
+        }
+    }
+
+    if check_router && !managed_router {
+        return Err("--check-router-config requires --managed-router");
+    }
+    let router_pin = if managed_router {
+        if data_dir.as_ref().is_none_or(|path| !path.is_absolute()) || profile.is_some() {
+            return Err("a managed router requires its own absolute --data-dir");
+        }
+        if !relay_enabled || !allow_pinned_remote_relays || offline || publish_public_handles {
+            return Err("a managed router requires pinned relay mode without handle publication");
+        }
+        if !is_relay_advertise_addr(listen_addr) {
+            return Err("a managed router requires an explicit numeric listen address and port");
+        }
+        let [pin] = bootstrap_relays.as_slice() else {
+            return Err("a managed router requires one approved --bootstrap-relay HOST:PORT#KEY");
+        };
+        let Ok((_, Some(key))) = parse_peer_spec(pin) else {
+            return Err("a managed router requires a bootstrap relay with a key pin");
+        };
+        Some((pin.clone(), key))
+    } else {
+        None
+    };
+
+    let mut cfg = DaemonConfig::with_discovered_vault(data_dir, profile.as_deref());
+    cfg.media_relay_limit = media_relay_limit;
+    cfg.listen_addr = listen_addr;
+    cfg.overlay_interface = overlay_interface;
+    cfg.ipc_addr = ipc_addr;
+    cfg.relay_enabled = relay_enabled;
+    cfg.managed_router = managed_router;
+    if relay_advertise_addr.is_some() && !relay_enabled {
+        return Err("--relay-advertise-addr requires --relay");
+    }
+    cfg.relay_advertise_addr = relay_advertise_addr;
+    if retention_hours.is_some() && !relay_enabled {
+        return Err("--relay-retention-hours requires --relay");
+    }
+    cfg.relay_retention_hours = retention_hours;
+    cfg.reconnect_saved_relays = !offline;
+    cfg.automatic_relay_discovery = !(offline || no_relay_discovery);
+    cfg.publish_public_handles = publish_public_handles;
+    cfg.allow_pinned_remote_relays = allow_pinned_remote_relays;
+    if let Some(quota) = quota_bytes {
+        cfg.media_quota_bytes = quota;
+    }
+    if !offline {
+        cfg.bootstrap_relays = bootstrap_relays;
+    }
+    cfg.validate().map_err(|err| match err {
+        DaemonError::RemoteTransportDisabled if cfg.overlay_interface.is_some() => {
+            "--overlay-interface requires Linux and an experimental-remote disposable-test build"
+        }
+        DaemonError::RemoteTransportDisabled if cfg.allow_pinned_remote_relays => {
+            "non-loopback --bootstrap-relay requires an explicit #KEY pin when --allow-pinned-remote-relays is enabled"
+        }
+        DaemonError::RemoteTransportDisabled => {
+            "remote overlay requires --allow-pinned-remote-relays with #KEY-pinned relays (or an experimental-remote disposable-test build)"
+        }
+        _ => "refusing non-loopback --ipc-addr; strictly 127.0.0.1:<port> is required",
+    })?;
+    if quota_bytes.is_none() && !cfg.requires_explicit_vault() {
+        cfg.load_saved_media_quota().map_err(|_| {
+            "saved media limit is invalid or unreadable. Run wbg media limit default for this directory."
+        })?;
+    }
+    if let Some(bytes) = local_reserve {
+        if !relay_enabled {
+            return Err("--relay-local-reserve-mib requires --relay");
+        }
+        if bytes > cfg.media_quota_bytes {
+            return Err("--relay-local-reserve-mib exceeds the media quota");
+        }
+        cfg.relay_local_reserve_bytes = bytes;
+    }
+    Ok(match router_pin {
+        Some(_) if check_router => CliAction::CheckRouter,
+        Some((pin, key)) => CliAction::RunRouter(cfg, pin, key),
+        None => CliAction::Run(cfg),
+    })
+}
+
+fn parse_relay_advertise_addr(value: &str) -> std::result::Result<SocketAddr, &'static str> {
+    value
+        .parse::<SocketAddr>()
+        .ok()
+        .filter(|addr| is_relay_advertise_addr(*addr))
+        .ok_or("--relay-advertise-addr requires a numeric unicast IP and nonzero port")
+}
+
+fn parse_retention_hours(value: &str) -> std::result::Result<std::num::NonZeroU32, &'static str> {
+    value
+        .parse()
+        .map_err(|_| "--relay-retention-hours requires a positive whole number")
+}
+
+fn parse_relay_local_reserve(value: &str) -> std::result::Result<u64, &'static str> {
+    parse_media_quota_mib(value)
+        .map_err(|_| "--relay-local-reserve-mib requires a positive whole number of MiB")
+}
+
+fn usage_text() -> &'static str {
+    concat!(
+        "Usage: wbgd [OPTIONS]\n\n",
+        "Options:\n",
+        "  --data-dir <DIR>              Node state directory\n",
+        "  --profile <NAME>             Named local account profile\n",
+        "  --media-quota-mib <MiB>       Override the saved block limit (default: 256)\n",
+        "  --media-relay-limit <0-32>   Limit relays contacted per new attachment (default: all)\n",
+        "  --listen-addr <HOST:PORT>     Overlay P2P listen address (default: 127.0.0.1:0)\n",
+        "  --overlay-interface <NAME>  Bind experimental Linux TCP overlay to a network interface\n",
+        "  --ipc-addr <127.0.0.1:PORT>   Loopback HTTP/1.1 IPC bind address (default: 127.0.0.1:0)\n",
+        "  --relay                       Enable blind onion relay, zero-knowledge DHT & BlockStore hosting\n",
+        "  --managed-router              Maintain a connection to one configured pinned relay\n",
+        "  --check-router-config         Validate managed router arguments without starting it\n",
+        "  --relay-advertise-addr <IP:PORT>  Advertise a forwarded endpoint in an experimental relay build\n",
+        "  --relay-retention-hours <N>   Expire new opaque copies after N hours (requires --relay)\n",
+        "  --relay-local-reserve-mib <MiB>  Leave space for local attachments (requires --relay)\n",
+        "  --bootstrap-relay <ADDR>      Auto-connect to a blind relay endpoint (repeatable)\n",
+        "  --allow-pinned-remote-relays  Allow non-loopback overlay and explicitly #KEY-pinned remote relays\n",
+        "  --offline                     Skip relay discovery and automatic bootstrap or saved-relay connections\n",
+        "  --no-relay-discovery          Reconnect to saved relays without discovering additional endpoints\n",
+        "  --publish-public-handles      Publish guessable user@domain identity and route cards\n",
+        "  -h, --help                    Print help\n",
+        "  -V, --version                 Print version\n"
+    )
+}
+
+async fn wait_for_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut sigterm) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = sigterm.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+async fn maintain_router_connection(handle: &DaemonHandle, pin: &str, key: [u8; 32]) {
+    let overlay = handle.overlay();
+    let mut timer = tokio::time::interval(Duration::from_secs(15));
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        timer.tick().await;
+        if overlay
+            .relay_peers()
+            .await
+            .iter()
+            .any(|hop| hop.hop_pk == key)
+        {
+            continue;
+        }
+        if let Ok(peer) = overlay.connect_relay(pin).await {
+            overlay
+                .keep_relay_for_reconnect(&peer.addr, peer.hop_x25519_pk)
+                .await;
+        }
+    }
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let parsed = match parse_cli_args(env::args().skip(1)) {
+        Ok(action) => action,
+        Err(msg) => {
+            eprintln!("wbgd error: {msg}");
+            return ExitCode::from(2);
+        }
+    };
+
+    let router_pin = match &parsed {
+        CliAction::RunRouter(_, pin, key) => Some((pin.clone(), *key)),
+        _ => None,
+    };
+    match parsed {
+        CliAction::Help => {
+            print!("{}", usage_text());
+            ExitCode::SUCCESS
+        }
+        CliAction::Version => {
+            println!("wbgd {}", wbg_daemon::build_version_label());
+            ExitCode::SUCCESS
+        }
+        CliAction::CheckRouter => ExitCode::SUCCESS,
+        CliAction::Run(config) | CliAction::RunRouter(config, _, _) => {
+            if let Some(error) = config.vault_selection_error() {
+                eprintln!("wbgd error: {error}");
+                return ExitCode::from(2);
+            }
+            let handle = match DaemonHandle::spawn(config).await {
+                Ok(handle) => handle,
+                Err(err @ DaemonError::DataDirInUse) => {
+                    eprintln!("wbgd error: {err}. Stop it before starting this instance.");
+                    return ExitCode::from(1);
+                }
+                Err(err @ DaemonError::InvalidVaultLock) => {
+                    eprintln!("wbgd error: {err}. Check the selected vault directory.");
+                    return ExitCode::from(1);
+                }
+                Err(DaemonError::Overlay(wbg_overlay::OverlayError::Transport(
+                    reason @ ("tcp interface bind failed" | "invalid TCP interface name"),
+                ))) => {
+                    eprintln!("wbgd error: {reason}");
+                    return ExitCode::from(1);
+                }
+                Err(_) => {
+                    eprintln!("wbgd error: failed to initialize daemon");
+                    return ExitCode::from(1);
+                }
+            };
+            if let Some((pin, key)) = router_pin {
+                #[cfg(target_os = "linux")]
+                if systemd::notify_ready("Router listening for pinned overlay traffic").is_err() {
+                    eprintln!("wbgd error: failed to report router readiness to systemd");
+                    handle.shutdown().await;
+                    return ExitCode::from(1);
+                }
+                tokio::select! {
+                    () = maintain_router_connection(&handle, &pin, key) => {},
+                    () = wait_for_shutdown_signal() => {},
+                }
+            } else {
+                wait_for_shutdown_signal().await;
+            }
+            handle.shutdown().await;
+            ExitCode::SUCCESS
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_reserve_requires_relay_and_fits_saved_quota() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::File::create(dir.path().join("daemon.lock")).unwrap();
+        wbg_daemon::write_saved_media_limit(dir.path(), std::num::NonZeroU32::new(48)).unwrap();
+        let data_dir = format!("--data-dir={}", dir.path().display());
+        assert_eq!(
+            parse_cli_args([data_dir.clone(), "--relay-local-reserve-mib=48".into()]).err(),
+            Some("--relay-local-reserve-mib requires --relay")
+        );
+        assert_eq!(
+            parse_cli_args([
+                data_dir.clone(),
+                "--relay".into(),
+                "--relay-local-reserve-mib=49".into()
+            ])
+            .err(),
+            Some("--relay-local-reserve-mib exceeds the media quota")
+        );
+        let Ok(CliAction::Run(config)) = parse_cli_args([
+            data_dir,
+            "--relay".into(),
+            "--relay-local-reserve-mib".into(),
+            "48".into(),
+        ]) else {
+            panic!("expected a valid relay reserve");
+        };
+        assert_eq!(config.media_quota_bytes, 48 * 1024 * 1024);
+        assert_eq!(config.relay_local_reserve_bytes, config.media_quota_bytes);
+    }
+
+    #[test]
+    fn offline_disables_automatic_relay_connections() {
+        let Ok(CliAction::Run(connected)) = parse_cli_args(Vec::<String>::new()) else {
+            panic!("expected default configuration");
+        };
+        assert!(connected.reconnect_saved_relays);
+        assert!(connected.automatic_relay_discovery);
+        assert!(!connected.publish_public_handles);
+        let Ok(CliAction::Run(public)) = parse_cli_args(["--publish-public-handles".to_string()])
+        else {
+            panic!("expected public handle opt-in");
+        };
+        assert!(public.publish_public_handles);
+        let Ok(CliAction::Run(offline)) = parse_cli_args(vec![
+            "--offline".to_string(),
+            "--bootstrap-relay".to_string(),
+            "127.0.0.1:8080".to_string(),
+        ]) else {
+            panic!("expected offline configuration");
+        };
+        assert!(!offline.reconnect_saved_relays);
+        assert!(!offline.automatic_relay_discovery);
+        assert!(offline.bootstrap_relays.is_empty());
+    }
+
+    #[test]
+    fn overlay_interface_requires_experimental_linux_build() {
+        let parsed = parse_cli_args(["--overlay-interface=lo".to_string()]);
+        if cfg!(all(target_os = "linux", feature = "experimental-remote")) {
+            let Ok(CliAction::Run(config)) = parsed else {
+                panic!("expected Linux overlay interface configuration");
+            };
+            assert_eq!(config.overlay_interface.as_deref(), Some("lo"));
+        } else {
+            assert_eq!(
+                parsed.err(),
+                Some(
+                    "--overlay-interface requires Linux and an experimental-remote disposable-test build"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn advertised_endpoint_requires_experimental_relay_and_unicast_address() {
+        assert_eq!(
+            parse_cli_args(["--relay-advertise-addr=127.0.0.1:8080".to_string()]).err(),
+            Some("--relay-advertise-addr requires --relay")
+        );
+        for invalid in [
+            "0.0.0.0:8080",
+            "127.0.0.1:0",
+            "224.0.0.1:8080",
+            "255.255.255.255:8080",
+            "[fe80::1%2]:8080",
+        ] {
+            assert!(parse_relay_advertise_addr(invalid).is_err());
+        }
+        let parsed = parse_cli_args([
+            "--relay".to_string(),
+            "--relay-advertise-addr=127.0.0.1:8080".to_string(),
+        ]);
+        if cfg!(feature = "experimental-remote") {
+            let Ok(CliAction::Run(config)) = parsed else {
+                panic!("expected a forwarded relay endpoint in an experimental build");
+            };
+            assert_eq!(
+                config.relay_advertise_addr,
+                Some("127.0.0.1:8080".parse().unwrap())
+            );
+        } else {
+            assert_eq!(
+                parsed.err(),
+                Some(
+                    "remote overlay requires --allow-pinned-remote-relays with #KEY-pinned relays (or an experimental-remote disposable-test build)"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn pinned_remote_relays_cli_requires_explicit_opt_in_and_key_pins() {
+        let key = "11".repeat(32);
+        let pinned_a = format!("198.51.100.1:8080#{key}");
+        let pinned_b = format!("198.51.100.2:8080#{}", "22".repeat(32));
+
+        // Bare remote bootstrap relay is rejected even with --allow-pinned-remote-relays
+        // unless experimental-remote is compiled in.
+        let bare = parse_cli_args([
+            "--allow-pinned-remote-relays".to_string(),
+            "--bootstrap-relay=198.51.100.1:8080".to_string(),
+        ]);
+        if !cfg!(feature = "experimental-remote") {
+            assert_eq!(
+                bare.err(),
+                Some(
+                    "non-loopback --bootstrap-relay requires an explicit #KEY pin when --allow-pinned-remote-relays is enabled"
+                )
+            );
+        }
+
+        // Multiple #KEY-pinned relays + non-loopback listen + relay-advertise-addr succeed
+        // while --ipc-addr still enforces 127.0.0.1.
+        let Ok(CliAction::Run(cfg)) = parse_cli_args([
+            "--allow-pinned-remote-relays".to_string(),
+            "--relay".to_string(),
+            "--listen-addr=198.51.100.10:8080".to_string(),
+            "--relay-advertise-addr=198.51.100.10:8080".to_string(),
+            format!("--bootstrap-relay={pinned_a}"),
+            format!("--bootstrap-relay={pinned_b}"),
+        ]) else {
+            panic!("expected pinned remote relay configuration to parse");
+        };
+        assert!(cfg.allow_pinned_remote_relays);
+        assert_eq!(cfg.bootstrap_relays, vec![pinned_a, pinned_b]);
+        assert!(
+            parse_cli_args([
+                "--allow-pinned-remote-relays".to_string(),
+                "--ipc-addr=0.0.0.0:18420".to_string(),
+            ])
+            .is_err()
+        );
+    }
+}

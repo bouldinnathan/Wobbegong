@@ -1,0 +1,599 @@
+{
+  "registry_format": "org.wobbegong.schema-registry/v1",
+  "purpose": "Machine-readable documentation and evidence inventory; not a Wobbegong wire schema or protocol.",
+  "version": 1,
+  "reviewed_at": "2026-08-02",
+  "normative_protocol": false,
+  "source_requirement": "MASTER_BUILD_PROMPT.md#19-required-repository-artifacts",
+  "human_projection": "docs/SCHEMA_CATALOG.md",
+  "entry_count": 107,
+  "counts": {
+    "published_schema": 1,
+    "rust_only_unstable": 9,
+    "absent": 97
+  },
+  "entries": [
+    {
+      "name": "Integration capability records",
+      "group": "interface",
+      "status": "published_schema",
+      "artifact": "schemas/integration-capabilities.v1.yaml"
+    },
+    {
+      "name": "OpenAPI",
+      "group": "interface",
+      "status": "absent"
+    },
+    {
+      "name": "Event contract",
+      "group": "interface",
+      "status": "absent"
+    },
+    {
+      "name": "WIT interfaces",
+      "group": "interface",
+      "status": "absent"
+    },
+    {
+      "name": "Extension manifest",
+      "group": "interface",
+      "status": "absent"
+    },
+    {
+      "name": "Protocol schema",
+      "group": "interface",
+      "status": "rust_only_unstable",
+      "evidence": "crates/protocol/src/lib.rs",
+      "compile_evidence": "crates/protocol/tests/schema_catalog_public_api.rs",
+      "evidence_symbols": [
+        "CiphertextFrame",
+        "OpaqueEnvelope"
+      ]
+    },
+    {
+      "name": "ContributionOffer",
+      "group": "physical_capacity_storage_mailbox_swarm_relay",
+      "status": "absent"
+    },
+    {
+      "name": "InstallationResourceLedger",
+      "group": "physical_capacity_storage_mailbox_swarm_relay",
+      "status": "rust_only_unstable",
+      "evidence": "crates/resource-ledger/src/ledger.rs",
+      "compile_evidence": "crates/resource-ledger/tests/schema_catalog_public_api.rs",
+      "evidence_symbols": [
+        "InstallationResourceLedger"
+      ]
+    },
+    {
+      "name": "InstallationResourceReservation",
+      "group": "physical_capacity_storage_mailbox_swarm_relay",
+      "status": "absent"
+    },
+    {
+      "name": "ProviderCapacityLedger",
+      "group": "physical_capacity_storage_mailbox_swarm_relay",
+      "status": "absent"
+    },
+    {
+      "name": "ProviderCapacityReservation",
+      "group": "physical_capacity_storage_mailbox_swarm_relay",
+      "status": "absent"
+    },
+    {
+      "name": "StorageServiceClass",
+      "group": "physical_capacity_storage_mailbox_swarm_relay",
+      "status": "absent"
+    },
+    {
+      "name": "ProviderProbationRecord",
+      "group": "physical_capacity_storage_mailbox_swarm_relay",
+      "status": "absent"
+    },
+    {
+      "name": "StorageLease",
+      "group": "physical_capacity_storage_mailbox_swarm_relay",
+      "status": "absent"
+    },
+    {
+      "name": "PlacementManifest",
+      "group": "physical_capacity_storage_mailbox_swarm_relay",
+      "status": "absent"
+    },
+    {
+      "name": "RepairCapability",
+      "group": "physical_capacity_storage_mailbox_swarm_relay",
+      "status": "absent"
+    },
+    {
+      "name": "MailboxCapability",
+      "group": "physical_capacity_storage_mailbox_swarm_relay",
+      "status": "absent"
+    },
+    {
+      "name": "MailboxRequestEndpoint",
+      "group": "physical_capacity_storage_mailbox_swarm_relay",
+      "status": "absent"
+    },
+    {
+      "name": "MailboxRequestEnvelope",
+      "group": "physical_capacity_storage_mailbox_swarm_relay",
+      "status": "absent"
+    },
+    {
+      "name": "MailboxDeliveryCapability",
+      "group": "physical_capacity_storage_mailbox_swarm_relay",
+      "status": "absent"
+    },
+    {
+      "name": "ProviderRecord",
+      "group": "physical_capacity_storage_mailbox_swarm_relay",
+      "status": "absent"
+    },
+    {
+      "name": "CacheCapability",
+      "group": "physical_capacity_storage_mailbox_swarm_relay",
+      "status": "absent"
+    },
+    {
+      "name": "SwarmOffer",
+      "group": "physical_capacity_storage_mailbox_swarm_relay",
+      "status": "absent"
+    },
+    {
+      "name": "RelayOffer",
+      "group": "physical_capacity_storage_mailbox_swarm_relay",
+      "status": "rust_only_unstable",
+      "evidence": "crates/relay-pool/src/lib.rs",
+      "compile_evidence": "crates/relay-pool/tests/schema_catalog_public_api.rs",
+      "evidence_symbols": [
+        "RelayOffer"
+      ]
+    },
+    {
+      "name": "RelayPoolPolicy",
+      "group": "physical_capacity_storage_mailbox_swarm_relay",
+      "status": "absent"
+    },
+    {
+      "name": "TunnelLease",
+      "group": "physical_capacity_storage_mailbox_swarm_relay",
+      "status": "absent"
+    },
+    {
+      "name": "RelayReservation",
+      "group": "physical_capacity_storage_mailbox_swarm_relay",
+      "status": "rust_only_unstable",
+      "evidence": "crates/relay-pool/src/lib.rs",
+      "compile_evidence": "crates/relay-pool/tests/schema_catalog_public_api.rs",
+      "evidence_symbols": [
+        "RelayReservation"
+      ]
+    },
+    {
+      "name": "PathHealth",
+      "group": "physical_capacity_storage_mailbox_swarm_relay",
+      "status": "absent"
+    },
+    {
+      "name": "ResourcePolicy",
+      "group": "physical_capacity_storage_mailbox_swarm_relay",
+      "status": "absent"
+    },
+    {
+      "name": "DurabilityPressureState",
+      "group": "physical_capacity_storage_mailbox_swarm_relay",
+      "status": "absent"
+    },
+    {
+      "name": "ControlPlaneQuotaPolicy",
+      "group": "physical_capacity_storage_mailbox_swarm_relay",
+      "status": "absent"
+    },
+    {
+      "name": "RelayAssignment",
+      "group": "physical_capacity_storage_mailbox_swarm_relay",
+      "status": "absent"
+    },
+    {
+      "name": "CustodyPolicy",
+      "group": "recovery_custody",
+      "status": "absent"
+    },
+    {
+      "name": "SeparationManifest",
+      "group": "recovery_custody",
+      "status": "absent"
+    },
+    {
+      "name": "ServiceRoleProjection",
+      "group": "recovery_custody",
+      "status": "absent"
+    },
+    {
+      "name": "RecoveryAuthorizationPolicy",
+      "group": "recovery_custody",
+      "status": "absent"
+    },
+    {
+      "name": "RecoveryBootstrapBundle",
+      "group": "recovery_custody",
+      "status": "absent"
+    },
+    {
+      "name": "RecoveryStateCheckpoint",
+      "group": "recovery_custody",
+      "status": "absent"
+    },
+    {
+      "name": "RecoveryStateTransition",
+      "group": "recovery_custody",
+      "status": "absent"
+    },
+    {
+      "name": "GuardianResponse",
+      "group": "recovery_custody",
+      "status": "absent"
+    },
+    {
+      "name": "StorageEvidence",
+      "group": "accounting_evidence_matching",
+      "status": "rust_only_unstable",
+      "evidence": "crates/storage-match/src/lib.rs",
+      "compile_evidence": "crates/storage-match/tests/schema_catalog_public_api.rs",
+      "evidence_symbols": [
+        "StorageEvidence"
+      ]
+    },
+    {
+      "name": "ChallengeEpoch",
+      "group": "accounting_evidence_matching",
+      "status": "absent"
+    },
+    {
+      "name": "AuditChallengeTranscript",
+      "group": "accounting_evidence_matching",
+      "status": "absent"
+    },
+    {
+      "name": "StorageMatchAccount",
+      "group": "accounting_evidence_matching",
+      "status": "rust_only_unstable",
+      "evidence": "crates/storage-match/src/lib.rs",
+      "compile_evidence": "crates/storage-match/tests/schema_catalog_public_api.rs",
+      "evidence_symbols": [
+        "StorageMatchAccount"
+      ]
+    },
+    {
+      "name": "StorageMatchReservation",
+      "group": "accounting_evidence_matching",
+      "status": "rust_only_unstable",
+      "evidence": "crates/storage-match/src/lib.rs",
+      "compile_evidence": "crates/storage-match/tests/schema_catalog_public_api.rs",
+      "evidence_symbols": [
+        "StorageMatchReservation"
+      ]
+    },
+    {
+      "name": "StorageSlashRecord",
+      "group": "accounting_evidence_matching",
+      "status": "rust_only_unstable",
+      "evidence": "crates/storage-match/src/lib.rs",
+      "compile_evidence": "crates/storage-match/tests/schema_catalog_public_api.rs",
+      "evidence_symbols": [
+        "StorageSlashRecord"
+      ]
+    },
+    {
+      "name": "StorageSlashAppeal",
+      "group": "accounting_evidence_matching",
+      "status": "absent"
+    },
+    {
+      "name": "StorageDeficitNotice",
+      "group": "accounting_evidence_matching",
+      "status": "absent"
+    },
+    {
+      "name": "CapacityBudget",
+      "group": "accounting_evidence_matching",
+      "status": "absent"
+    },
+    {
+      "name": "FundingAllocationRecord",
+      "group": "accounting_evidence_matching",
+      "status": "absent"
+    },
+    {
+      "name": "FundingAllocationCapability",
+      "group": "accounting_evidence_matching",
+      "status": "absent"
+    },
+    {
+      "name": "EvidenceUseCommitment",
+      "group": "accounting_evidence_matching",
+      "status": "absent"
+    },
+    {
+      "name": "IssuancePermit",
+      "group": "accounting_evidence_matching",
+      "status": "absent"
+    },
+    {
+      "name": "CapacityTicket",
+      "group": "accounting_evidence_matching",
+      "status": "absent"
+    },
+    {
+      "name": "SpendWitnessAuthorization",
+      "group": "accounting_evidence_matching",
+      "status": "absent"
+    },
+    {
+      "name": "SpendRecord",
+      "group": "accounting_evidence_matching",
+      "status": "absent"
+    },
+    {
+      "name": "AccountingCheckpoint",
+      "group": "accounting_evidence_matching",
+      "status": "absent"
+    },
+    {
+      "name": "SpentCheckpoint",
+      "group": "accounting_evidence_matching",
+      "status": "absent"
+    },
+    {
+      "name": "AccountingEpochTransition",
+      "group": "accounting_evidence_matching",
+      "status": "absent"
+    },
+    {
+      "name": "ProviderComputeLedger",
+      "group": "compute",
+      "status": "absent"
+    },
+    {
+      "name": "ProviderComputeReservation",
+      "group": "compute",
+      "status": "absent"
+    },
+    {
+      "name": "ComputeRuntimePolicy",
+      "group": "compute",
+      "status": "absent"
+    },
+    {
+      "name": "ComputeVerificationPolicy",
+      "group": "compute",
+      "status": "absent"
+    },
+    {
+      "name": "WorkUnitManifest",
+      "group": "compute",
+      "status": "rust_only_unstable",
+      "evidence": "crates/work-verification/src/lib.rs",
+      "compile_evidence": "crates/work-verification/tests/schema_catalog_public_api.rs",
+      "evidence_symbols": [
+        "WorkUnitManifest"
+      ]
+    },
+    {
+      "name": "ComputeOffer",
+      "group": "compute",
+      "status": "absent"
+    },
+    {
+      "name": "ComputeAssignment",
+      "group": "compute",
+      "status": "absent"
+    },
+    {
+      "name": "ComputeEvidence",
+      "group": "compute",
+      "status": "absent"
+    },
+    {
+      "name": "ValidationRecord",
+      "group": "compute",
+      "status": "absent"
+    },
+    {
+      "name": "CapacityFederationPolicy",
+      "group": "shielded_capacity_federation",
+      "status": "absent"
+    },
+    {
+      "name": "FederationTokenGenesis",
+      "group": "shielded_capacity_federation",
+      "status": "absent"
+    },
+    {
+      "name": "ShieldedNoteCommitment",
+      "group": "shielded_capacity_federation",
+      "status": "absent"
+    },
+    {
+      "name": "FederationNullifier",
+      "group": "shielded_capacity_federation",
+      "status": "absent"
+    },
+    {
+      "name": "FederationSupplyPartition",
+      "group": "shielded_capacity_federation",
+      "status": "absent"
+    },
+    {
+      "name": "ServiceReceipt",
+      "group": "shielded_capacity_federation",
+      "status": "absent"
+    },
+    {
+      "name": "ServiceTaxSplit",
+      "group": "shielded_capacity_federation",
+      "status": "absent"
+    },
+    {
+      "name": "ValidatorEpochCompensation",
+      "group": "shielded_capacity_federation",
+      "status": "absent"
+    },
+    {
+      "name": "ServiceVerificationPolicy",
+      "group": "shielded_capacity_federation",
+      "status": "absent"
+    },
+    {
+      "name": "PrivateMarketOrder",
+      "group": "shielded_capacity_federation",
+      "status": "absent"
+    },
+    {
+      "name": "EncryptedProviderBid",
+      "group": "shielded_capacity_federation",
+      "status": "absent"
+    },
+    {
+      "name": "MarketClearingProof",
+      "group": "shielded_capacity_federation",
+      "status": "absent"
+    },
+    {
+      "name": "FederationMemberRegistration",
+      "group": "shielded_capacity_federation",
+      "status": "absent"
+    },
+    {
+      "name": "FederationMemberStatusTransition",
+      "group": "shielded_capacity_federation",
+      "status": "absent"
+    },
+    {
+      "name": "AssignmentBeneficiaryAuthorization",
+      "group": "shielded_capacity_federation",
+      "status": "absent"
+    },
+    {
+      "name": "FederationWalletState",
+      "group": "shielded_capacity_federation",
+      "status": "absent"
+    },
+    {
+      "name": "FederationWalletBackup",
+      "group": "shielded_capacity_federation",
+      "status": "absent"
+    },
+    {
+      "name": "FederationSpendRequest",
+      "group": "shielded_capacity_federation",
+      "status": "absent"
+    },
+    {
+      "name": "FederationSpendAuthorization",
+      "group": "shielded_capacity_federation",
+      "status": "absent"
+    },
+    {
+      "name": "FederationJobEscrow",
+      "group": "shielded_capacity_federation",
+      "status": "absent"
+    },
+    {
+      "name": "JobAllocation",
+      "group": "shielded_capacity_federation",
+      "status": "absent"
+    },
+    {
+      "name": "JobSettlement",
+      "group": "shielded_capacity_federation",
+      "status": "absent"
+    },
+    {
+      "name": "CommunityCapacityTreasury",
+      "group": "shielded_capacity_federation",
+      "status": "absent"
+    },
+    {
+      "name": "CapacityReservationFundingEscrow",
+      "group": "shielded_capacity_federation",
+      "status": "absent"
+    },
+    {
+      "name": "CapacityReservationContract",
+      "group": "shielded_capacity_federation",
+      "status": "absent"
+    },
+    {
+      "name": "ProviderCapacityCommitmentLock",
+      "group": "shielded_capacity_federation",
+      "status": "absent"
+    },
+    {
+      "name": "ProviderReservationBond",
+      "group": "shielded_capacity_federation",
+      "status": "absent"
+    },
+    {
+      "name": "ValidatorBond",
+      "group": "shielded_capacity_federation",
+      "status": "absent"
+    },
+    {
+      "name": "FederationCheckpointAnchorPolicy",
+      "group": "shielded_capacity_federation",
+      "status": "absent"
+    },
+    {
+      "name": "FederationClearingCheckpoint",
+      "group": "shielded_capacity_federation",
+      "status": "absent"
+    },
+    {
+      "name": "FederationClearingEpochTransition",
+      "group": "shielded_capacity_federation",
+      "status": "absent"
+    },
+    {
+      "name": "FederationClassGenesis",
+      "group": "legacy_m0_oracle",
+      "status": "absent"
+    },
+    {
+      "name": "RecyclingPool",
+      "group": "legacy_m0_oracle",
+      "status": "absent"
+    },
+    {
+      "name": "TrackableCreditSlot",
+      "group": "legacy_m0_oracle",
+      "status": "absent"
+    },
+    {
+      "name": "VerifiedRewardClaim",
+      "group": "legacy_m0_oracle",
+      "status": "absent"
+    },
+    {
+      "name": "ReclamationCandidateRoot",
+      "group": "legacy_m0_oracle",
+      "status": "absent"
+    },
+    {
+      "name": "ReclamationRandomnessCommitment",
+      "group": "legacy_m0_oracle",
+      "status": "absent"
+    },
+    {
+      "name": "ReclamationTranscript",
+      "group": "legacy_m0_oracle",
+      "status": "absent"
+    },
+    {
+      "name": "QueuedReward",
+      "group": "legacy_m0_oracle",
+      "status": "absent"
+    }
+  ]
+}

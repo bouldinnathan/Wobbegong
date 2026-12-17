@@ -1,0 +1,252 @@
+{
+  "vector_set_format": "org.wobbegong.test-vector-set.v1",
+  "id": "org.wobbegong.test-vectors.legacy-m0.federation-recycling.recycling-command.v1",
+  "version": 1,
+  "target_requirement": "legacy-m0-federation-recycling-command-codec",
+  "scope": "codec-only",
+  "encoding": {
+    "name": "recycling-command-v1",
+    "codec_version": 1,
+    "integer_encoding": "unsigned-fixed-width-big-endian",
+    "identifier_encoding": "raw-32-byte",
+    "byte_length_encoding": "u32-big-endian",
+    "collection_length_encoding": "u32-big-endian",
+    "command_kind_encoding": "u8",
+    "maximum_command_bytes": 8388608,
+    "maximum_evidence_bytes": 65536,
+    "maximum_random_words": 524288,
+    "unknown_versions": "reject",
+    "unknown_kinds": "reject",
+    "trailing_bytes": "reject"
+  },
+  "maturity": "legacy-fixture",
+  "normative_protocol": false,
+  "synthetic_only": true,
+  "legacy_fixture": true,
+  "value_bearing": false,
+  "promotion_allowed": false,
+  "schema_registry_effect": "none",
+  "moratoria": {
+    "crypto_economic": true,
+    "workload_safety": true
+  },
+  "implementation": {
+    "crate": "wobbegong-federation-recycling",
+    "source": "crates/federation-recycling/src/codec.rs",
+    "public_type": "RecyclingCommand",
+    "cross_check": "crates/federation-recycling/tests/language_neutral_vectors.rs"
+  },
+  "cases": [
+    {
+      "id": "reward-with-randomness",
+      "case_type": "positive",
+      "source": {
+        "kind": "reward",
+        "source_id_hex": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "compensation_source_id_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+        "resource_class_hex": "0101010101010101010101010101010101010101010101010101010101010101",
+        "units_decimal": "3",
+        "output_position_id_hex": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+        "beneficiary_hex": "1414141414141414141414141414141414141414141414141414141414141414",
+        "authorization_commitment_hex": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d",
+        "verification_evidence_hex": "0a",
+        "randomness": {
+          "randomness_id_hex": "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e",
+          "reclamation_epoch_decimal": "4",
+          "words_decimal": [
+            "0",
+            "1",
+            "18446744073709551615"
+          ],
+          "evidence_hex": "1e"
+        },
+        "expected_state": {
+          "revision_decimal": "0",
+          "root_hex": "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e"
+        },
+        "next_state_root_hex": "0202020202020202020202020202020202020202020202020202020202020202"
+      },
+      "input_hex": "0001010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b010101010101010101010101010101010101010101010101010101010101010100000000000000030c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c14141414141414141414141414141414141414141414141414141414141414140d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d000000010a011e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e00000000000000040000000300000000000000000000000000000001ffffffffffffffff000000011e00000000000000000e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0202020202020202020202020202020202020202020202020202020202020202",
+      "input_length": 354,
+      "input_sha256": "77eb64bd19cc6440b4f221891a75dc82913571e5c9f4c6a6bb8079c887a8af1a",
+      "expected": {
+        "decode": "accept",
+        "reencode_identical": true
+      }
+    },
+    {
+      "id": "transfer-direct-service",
+      "case_type": "positive",
+      "source": {
+        "kind": "transfer",
+        "transfer_id_hex": "2828282828282828282828282828282828282828282828282828282828282828",
+        "purpose": {
+          "kind": "direct_service",
+          "compensation_source_id_hex": "2929292929292929292929292929292929292929292929292929292929292929"
+        },
+        "resource_class_hex": "0101010101010101010101010101010101010101010101010101010101010101",
+        "input_position_id_hex": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "output_position_id_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+        "beneficiary_hex": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+        "gross_units_decimal": "2",
+        "authorization_evidence_hex": "010203",
+        "expected_state": {
+          "revision_decimal": "1",
+          "root_hex": "0202020202020202020202020202020202020202020202020202020202020202"
+        },
+        "next_state_root_hex": "0303030303030303030303030303030303030303030303030303030303030303"
+      },
+      "input_hex": "000102282828282828282828282828282828282828282828282828282828282828282801292929292929292929292929292929292929292929292929292929292929292901010101010101010101010101010101010101010101010101010101010101010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c000000000000000200000003010203000000000000000102020202020202020202020202020202020202020202020202020202020202020303030303030303030303030303030303030303030303030303030303030303",
+      "input_length": 283,
+      "input_sha256": "6033e790c0ea994d0acaf4f9444170156a14e837d86172fb3888b9ff49764270",
+      "expected": {
+        "decode": "accept",
+        "reencode_identical": true
+      }
+    },
+    {
+      "id": "lock-basic",
+      "case_type": "positive",
+      "source": {
+        "kind": "lock",
+        "lock_id_hex": "3232323232323232323232323232323232323232323232323232323232323232",
+        "obligation_id_hex": "3333333333333333333333333333333333333333333333333333333333333333",
+        "purpose_commitment_hex": "3434343434343434343434343434343434343434343434343434343434343434",
+        "terminal_epoch_decimal": "9",
+        "resource_class_hex": "0101010101010101010101010101010101010101010101010101010101010101",
+        "position_id_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+        "units_decimal": "1",
+        "authorization_evidence_hex": "0405",
+        "expected_state": {
+          "revision_decimal": "2",
+          "root_hex": "0303030303030303030303030303030303030303030303030303030303030303"
+        },
+        "next_state_root_hex": "0404040404040404040404040404040404040404040404040404040404040404"
+      },
+      "input_hex": "000103323232323232323232323232323232323232323232323232323232323232323233333333333333333333333333333333333333333333333333333333333333333434343434343434343434343434343434343434343434343434343434343434000000000000000901010101010101010101010101010101010101010101010101010101010101010b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0000000000000001000000020405000000000000000203030303030303030303030303030303030303030303030303030303030303030404040404040404040404040404040404040404040404040404040404040404",
+      "input_length": 257,
+      "input_sha256": "327c098474e74755b95b67ff24efc3b894161110113c6ec07918889c3ef7c4ac",
+      "expected": {
+        "decode": "accept",
+        "reencode_identical": true
+      }
+    },
+    {
+      "id": "release-basic",
+      "case_type": "positive",
+      "source": {
+        "kind": "release",
+        "release_id_hex": "0101010101010101010101010101010101010101010101010101010101010101",
+        "lock_id_hex": "0202020202020202020202020202020202020202020202020202020202020202",
+        "authorization_evidence_hex": "aabb",
+        "expected_state": {
+          "revision_decimal": "3",
+          "root_hex": "0404040404040404040404040404040404040404040404040404040404040404"
+        },
+        "next_state_root_hex": "0505050505050505050505050505050505050505050505050505050505050505"
+      },
+      "input_hex": "0001040101010101010101010101010101010101010101010101010101010101010101020202020202020202020202020202020202020202020202020202020202020200000002aabb000000000000000304040404040404040404040404040404040404040404040404040404040404040505050505050505050505050505050505050505050505050505050505050505",
+      "input_length": 145,
+      "input_sha256": "10172b95cd51d3c6e42e2cc0d37a8630954f59cf981c7b26703d4294446596d8",
+      "expected": {
+        "decode": "accept",
+        "reencode_identical": true
+      }
+    },
+    {
+      "id": "release-unknown-version",
+      "case_type": "negative",
+      "base_id": "release-basic",
+      "mutation": {
+        "offset": 0,
+        "delete_length": 2,
+        "insert_hex": "0002"
+      },
+      "input_hex": "0002040101010101010101010101010101010101010101010101010101010101010101020202020202020202020202020202020202020202020202020202020202020200000002aabb000000000000000304040404040404040404040404040404040404040404040404040404040404040505050505050505050505050505050505050505050505050505050505050505",
+      "input_length": 145,
+      "input_sha256": "3d2f57d729f86816a65cbb74c61cc53ee3b4b99f84238b35a9f649c26dc52eb5",
+      "expected": {
+        "decode": "reject",
+        "error_code": "unknown_version",
+        "rust_error": "UnknownVersion",
+        "detail_decimal": "2"
+      }
+    },
+    {
+      "id": "release-unknown-kind",
+      "case_type": "negative",
+      "base_id": "release-basic",
+      "mutation": {
+        "offset": 2,
+        "delete_length": 1,
+        "insert_hex": "63"
+      },
+      "input_hex": "0001630101010101010101010101010101010101010101010101010101010101010101020202020202020202020202020202020202020202020202020202020202020200000002aabb000000000000000304040404040404040404040404040404040404040404040404040404040404040505050505050505050505050505050505050505050505050505050505050505",
+      "input_length": 145,
+      "input_sha256": "3b96bf4c04587b063a888376fd356f7492847e029d6ca2742df8f20bde04d6e8",
+      "expected": {
+        "decode": "reject",
+        "error_code": "unknown_kind",
+        "rust_error": "UnknownKind",
+        "detail_decimal": "99"
+      }
+    },
+    {
+      "id": "release-truncated-final-byte",
+      "case_type": "negative",
+      "base_id": "release-basic",
+      "mutation": {
+        "offset": 144,
+        "delete_length": 1,
+        "insert_hex": ""
+      },
+      "input_hex": "0001040101010101010101010101010101010101010101010101010101010101010101020202020202020202020202020202020202020202020202020202020202020200000002aabb0000000000000003040404040404040404040404040404040404040404040404040404040404040405050505050505050505050505050505050505050505050505050505050505",
+      "input_length": 144,
+      "input_sha256": "d2f5e2e35e3de3b9e8cdf02088a86ea9b1bf71087cbdbf3085e1201f05f973f0",
+      "expected": {
+        "decode": "reject",
+        "error_code": "truncated",
+        "rust_error": "Truncated",
+        "detail_decimal": null
+      }
+    },
+    {
+      "id": "release-trailing-zero",
+      "case_type": "negative",
+      "base_id": "release-basic",
+      "mutation": {
+        "offset": 145,
+        "delete_length": 0,
+        "insert_hex": "00"
+      },
+      "input_hex": "0001040101010101010101010101010101010101010101010101010101010101010101020202020202020202020202020202020202020202020202020202020202020200000002aabb00000000000000030404040404040404040404040404040404040404040404040404040404040404050505050505050505050505050505050505050505050505050505050505050500",
+      "input_length": 146,
+      "input_sha256": "be6eb99e99249ee2aca850a0c9a7b7f3ad7a2b12474d3420e9cc97a66c453a3a",
+      "expected": {
+        "decode": "reject",
+        "error_code": "trailing_bytes",
+        "rust_error": "TrailingBytes",
+        "detail_decimal": null
+      }
+    },
+    {
+      "id": "reward-invalid-randomness-discriminant",
+      "case_type": "negative",
+      "base_id": "reward-with-randomness",
+      "mutation": {
+        "offset": 208,
+        "delete_length": 1,
+        "insert_hex": "02"
+      },
+      "input_hex": "0001010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b010101010101010101010101010101010101010101010101010101010101010100000000000000030c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c14141414141414141414141414141414141414141414141414141414141414140d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d000000010a021e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e00000000000000040000000300000000000000000000000000000001ffffffffffffffff000000011e00000000000000000e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0202020202020202020202020202020202020202020202020202020202020202",
+      "input_length": 354,
+      "input_sha256": "26158ae6e6eea5550db9fda6aaf73ee083992a5755ac6dd5025a8e27360e03cf",
+      "expected": {
+        "decode": "reject",
+        "error_code": "non_canonical",
+        "rust_error": "NonCanonical",
+        "detail_decimal": null
+      }
+    }
+  ]
+}

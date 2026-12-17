@@ -1,0 +1,1810 @@
+{
+  "schema": "wobbegong-secure-client-response-wire-registry-v1",
+  "status": "experimental-codec-evidence-only",
+  "version": 1,
+  "suite": 1,
+  "domains": {
+    "response": "org.wobbegong.secure-client.response",
+    "control": "org.wobbegong.secure-client.control",
+    "hello": "org.wobbegong.secure-client.protocol"
+  },
+  "command_domain": "org.wobbegong.secure-client.command",
+  "command_version": 1,
+  "max_record_bytes": 65536,
+  "max_control_bytes": 1024,
+  "max_depth": 5,
+  "max_decoded_items": 1024,
+  "views": [
+    {
+      "id": 1,
+      "name": "ProfileList",
+      "fields": [
+        {
+          "key": 0,
+          "name": "entries",
+          "type": "profiles"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "Lifecycle",
+      "fields": [
+        {
+          "key": 0,
+          "name": "state",
+          "type": "enum:LifecycleStateV1"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "Initialization",
+      "fields": [
+        {
+          "key": 0,
+          "name": "state",
+          "type": "enum:LifecycleStateV1"
+        },
+        {
+          "key": 1,
+          "name": "progress",
+          "type": "enum:InitializationProgressV1"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "LockStatus",
+      "fields": [
+        {
+          "key": 0,
+          "name": "state",
+          "type": "enum:LifecycleStateV1"
+        },
+        {
+          "key": 1,
+          "name": "cleanup",
+          "type": "enum:CleanupStateV1"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "name": "LifecycleSubscription",
+      "fields": [
+        {
+          "key": 0,
+          "name": "subscription_token",
+          "type": "token"
+        },
+        {
+          "key": 1,
+          "name": "initial_sequence",
+          "type": "one"
+        },
+        {
+          "key": 2,
+          "name": "state",
+          "type": "enum:LifecycleStateV1"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "name": "Detached",
+      "fields": [
+        {
+          "key": 0,
+          "name": "cleanup",
+          "type": "enum:CleanupStateV1"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "name": "ContactComparison",
+      "fields": [
+        {
+          "key": 0,
+          "name": "intent",
+          "type": "ref:Intent"
+        },
+        {
+          "key": 1,
+          "name": "safety_code",
+          "type": "bytes32"
+        },
+        {
+          "key": 2,
+          "name": "comparison",
+          "type": "zero"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "name": "Contact",
+      "fields": [
+        {
+          "key": 0,
+          "name": "contact",
+          "type": "ref:Contact"
+        },
+        {
+          "key": 1,
+          "name": "application",
+          "type": "enum:ApplicationDispositionV1"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "name": "Conversation",
+      "fields": [
+        {
+          "key": 0,
+          "name": "conversation",
+          "type": "ref:Conversation"
+        },
+        {
+          "key": 1,
+          "name": "contact",
+          "type": "ref:Contact"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "name": "MessagePage",
+      "fields": [
+        {
+          "key": 0,
+          "name": "conversation",
+          "type": "ref:Conversation"
+        },
+        {
+          "key": 1,
+          "name": "items",
+          "type": "messages"
+        },
+        {
+          "key": 2,
+          "name": "cursor",
+          "type": "optref:Cursor"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "name": "SearchPage",
+      "fields": [
+        {
+          "key": 0,
+          "name": "conversation",
+          "type": "ref:Conversation"
+        },
+        {
+          "key": 1,
+          "name": "query",
+          "type": "text:1:256"
+        },
+        {
+          "key": 2,
+          "name": "items",
+          "type": "messages"
+        },
+        {
+          "key": 3,
+          "name": "cursor",
+          "type": "optref:Cursor"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "name": "DraftPreview",
+      "fields": [
+        {
+          "key": 0,
+          "name": "draft",
+          "type": "ref:Draft"
+        },
+        {
+          "key": 1,
+          "name": "conversation",
+          "type": "ref:Conversation"
+        },
+        {
+          "key": 2,
+          "name": "body",
+          "type": "text:1:8192"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "name": "Operation",
+      "fields": [
+        {
+          "key": 0,
+          "name": "operation",
+          "type": "ref:Operation"
+        },
+        {
+          "key": 1,
+          "name": "application",
+          "type": "enum:ApplicationDispositionV1"
+        },
+        {
+          "key": 2,
+          "name": "delivery",
+          "type": "enum:DeliveryStateV1"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "name": "DeliverySubscription",
+      "fields": [
+        {
+          "key": 0,
+          "name": "subscription_token",
+          "type": "token"
+        },
+        {
+          "key": 1,
+          "name": "initial_sequence",
+          "type": "one"
+        },
+        {
+          "key": 2,
+          "name": "operation",
+          "type": "ref:Operation"
+        },
+        {
+          "key": 3,
+          "name": "delivery",
+          "type": "enum:DeliveryStateV1"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "name": "Cancellation",
+      "fields": [
+        {
+          "key": 0,
+          "name": "target_request",
+          "type": "ref:Request"
+        },
+        {
+          "key": 1,
+          "name": "disposition",
+          "type": "enum:CancellationDispositionV1"
+        },
+        {
+          "key": 2,
+          "name": "target_effect",
+          "type": "enum:EffectDispositionV1"
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "name": "RecoveryPreview",
+      "fields": [
+        {
+          "key": 0,
+          "name": "intent",
+          "type": "ref:Intent"
+        },
+        {
+          "key": 1,
+          "name": "target_device",
+          "type": "bytes32"
+        },
+        {
+          "key": 2,
+          "name": "source_device",
+          "type": "bytes32"
+        },
+        {
+          "key": 3,
+          "name": "recovery_authority",
+          "type": "bytes32"
+        },
+        {
+          "key": 4,
+          "name": "expiry_bucket",
+          "type": "uint:0:18446744073709551615"
+        },
+        {
+          "key": 5,
+          "name": "conversations",
+          "type": "recovery"
+        },
+        {
+          "key": 6,
+          "name": "range_start",
+          "type": "uint:0:18446744073709551615"
+        },
+        {
+          "key": 7,
+          "name": "range_end",
+          "type": "uint:0:18446744073709551615"
+        },
+        {
+          "key": 8,
+          "name": "live_count",
+          "type": "uint:0:4294967295"
+        },
+        {
+          "key": 9,
+          "name": "tombstone_count",
+          "type": "uint:0:4294967295"
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "name": "RecoveryOutcome",
+      "fields": [
+        {
+          "key": 0,
+          "name": "operation",
+          "type": "ref:Operation"
+        },
+        {
+          "key": 1,
+          "name": "application",
+          "type": "enum:ApplicationDispositionV1"
+        },
+        {
+          "key": 2,
+          "name": "propagation",
+          "type": "enum:PropagationStateV1"
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "name": "RevocationPreview",
+      "fields": [
+        {
+          "key": 0,
+          "name": "intent",
+          "type": "ref:Intent"
+        },
+        {
+          "key": 1,
+          "name": "device",
+          "type": "ref:Device"
+        },
+        {
+          "key": 2,
+          "name": "target_device",
+          "type": "bytes32"
+        },
+        {
+          "key": 3,
+          "name": "target_is_current_device",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "name": "RevocationOutcome",
+      "fields": [
+        {
+          "key": 0,
+          "name": "operation",
+          "type": "ref:Operation"
+        },
+        {
+          "key": 1,
+          "name": "application",
+          "type": "enum:ApplicationDispositionV1"
+        },
+        {
+          "key": 2,
+          "name": "propagation",
+          "type": "enum:PropagationStateV1"
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "name": "DeletionPreview",
+      "fields": [
+        {
+          "key": 0,
+          "name": "intent",
+          "type": "ref:Intent"
+        },
+        {
+          "key": 1,
+          "name": "event",
+          "type": "ref:OwnedEvent"
+        },
+        {
+          "key": 2,
+          "name": "conversation",
+          "type": "ref:Conversation"
+        },
+        {
+          "key": 3,
+          "name": "preview",
+          "type": "text:0:256"
+        },
+        {
+          "key": 4,
+          "name": "remote_erasure",
+          "type": "zero"
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "name": "DeletionOutcome",
+      "fields": [
+        {
+          "key": 0,
+          "name": "operation",
+          "type": "ref:Operation"
+        },
+        {
+          "key": 1,
+          "name": "application",
+          "type": "enum:ApplicationDispositionV1"
+        },
+        {
+          "key": 2,
+          "name": "propagation",
+          "type": "enum:PropagationStateV1"
+        },
+        {
+          "key": 3,
+          "name": "remote_erasure",
+          "type": "zero"
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "name": "RedactedDiagnostics",
+      "fields": [
+        {
+          "key": 0,
+          "name": "profiles",
+          "type": "uint:0:4"
+        },
+        {
+          "key": 1,
+          "name": "pending",
+          "type": "uint:0:8"
+        },
+        {
+          "key": 2,
+          "name": "retained_requests",
+          "type": "uint:0:64"
+        },
+        {
+          "key": 3,
+          "name": "views",
+          "type": "uint:0:8"
+        },
+        {
+          "key": 4,
+          "name": "subscriptions",
+          "type": "uint:0:2"
+        },
+        {
+          "key": 5,
+          "name": "resource_references",
+          "type": "uint:0:256"
+        },
+        {
+          "key": 6,
+          "name": "lifecycle",
+          "type": "enum:LifecycleStateV1"
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "name": "InertNavigation",
+      "fields": [
+        {
+          "key": 0,
+          "name": "action",
+          "type": "enum:NavigationActionV1"
+        },
+        {
+          "key": 1,
+          "name": "profile",
+          "type": "optref:Profile"
+        },
+        {
+          "key": 2,
+          "name": "conversation",
+          "type": "optref:Conversation"
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "name": "LifecycleObservation",
+      "fields": [
+        {
+          "key": 0,
+          "name": "state",
+          "type": "enum:LifecycleStateV1"
+        },
+        {
+          "key": 1,
+          "name": "terminal",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "id": 25,
+      "name": "DeliveryObservation",
+      "fields": [
+        {
+          "key": 0,
+          "name": "operation",
+          "type": "ref:Operation"
+        },
+        {
+          "key": 1,
+          "name": "delivery",
+          "type": "enum:DeliveryStateV1"
+        }
+      ]
+    },
+    {
+      "id": 26,
+      "name": "ConversationList",
+      "fields": [
+        {
+          "key": 0,
+          "name": "entries",
+          "type": "conversations"
+        },
+        {
+          "key": 1,
+          "name": "cursor",
+          "type": "optref:Cursor"
+        }
+      ]
+    },
+    {
+      "id": 27,
+      "name": "HistoryImport",
+      "fields": [
+        {
+          "key": 0,
+          "name": "candidate",
+          "type": "ref:HistoryCandidate"
+        },
+        {
+          "key": 1,
+          "name": "received_bytes",
+          "type": "uint:0:147456"
+        },
+        {
+          "key": 2,
+          "name": "total_bytes",
+          "type": "uint:1:147456"
+        },
+        {
+          "key": 3,
+          "name": "complete",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "id": 28,
+      "name": "ContactOperationList",
+      "fields": [
+        {
+          "key": 0,
+          "name": "entries",
+          "type": "contact-operations"
+        },
+        {
+          "key": 1,
+          "name": "cursor",
+          "type": "optref:Cursor"
+        }
+      ]
+    },
+    {
+      "id": 29,
+      "name": "ContactAbandonmentPreview",
+      "fields": [
+        {
+          "key": 0,
+          "name": "intent",
+          "type": "ref:Intent"
+        },
+        {
+          "key": 1,
+          "name": "operation",
+          "type": "ref:ContactOperation"
+        },
+        {
+          "key": 2,
+          "name": "peer_identity",
+          "type": "bytes32"
+        }
+      ]
+    },
+    {
+      "id": 30,
+      "name": "ContactAbandonmentOutcome",
+      "fields": [
+        {
+          "key": 0,
+          "name": "operation",
+          "type": "ref:ContactOperation"
+        }
+      ]
+    },
+    {
+      "id": 31,
+      "name": "RecoveryCandidate",
+      "fields": [
+        {
+          "key": 0,
+          "name": "candidate",
+          "type": "ref:RecoveryCandidate"
+        },
+        {
+          "key": 1,
+          "name": "target_device",
+          "type": "bytes32"
+        },
+        {
+          "key": 2,
+          "name": "expiry_bucket",
+          "type": "uint64"
+        }
+      ]
+    },
+    {
+      "id": 32,
+      "name": "ContactInvitation",
+      "fields": [
+        {
+          "key": 0,
+          "name": "invitation",
+          "type": "ref:ContactInvitation"
+        },
+        {
+          "key": 1,
+          "name": "offset",
+          "type": "uint:0:147988"
+        },
+        {
+          "key": 2,
+          "name": "total_bytes",
+          "type": "uint:1:147988"
+        },
+        {
+          "key": 3,
+          "name": "bytes",
+          "type": "bytes:1:32768"
+        },
+        {
+          "key": 4,
+          "name": "complete",
+          "type": "bool"
+        }
+      ]
+    }
+  ],
+  "records": [
+    {
+      "id": 1,
+      "name": "RequestRejected",
+      "lane": "data",
+      "fields": [
+        {
+          "key": 0,
+          "name": "request_number",
+          "type": "uint:1:18446744073709551615"
+        },
+        {
+          "key": 1,
+          "name": "command",
+          "type": "command"
+        },
+        {
+          "key": 2,
+          "name": "refusal",
+          "type": "enum:RefusalV1"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "RequestAccepted",
+      "lane": "data",
+      "fields": [
+        {
+          "key": 0,
+          "name": "request_number",
+          "type": "uint:1:18446744073709551615"
+        },
+        {
+          "key": 1,
+          "name": "command",
+          "type": "command"
+        },
+        {
+          "key": 2,
+          "name": "request",
+          "type": "ref:Request"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "TerminalNotice",
+      "lane": "data",
+      "fields": [
+        {
+          "key": 0,
+          "name": "request_number",
+          "type": "uint:1:18446744073709551615"
+        },
+        {
+          "key": 1,
+          "name": "command",
+          "type": "command"
+        },
+        {
+          "key": 2,
+          "name": "request",
+          "type": "ref:Request"
+        },
+        {
+          "key": 3,
+          "name": "terminal_token",
+          "type": "token"
+        },
+        {
+          "key": 4,
+          "name": "completion",
+          "type": "enum:CompletionV1"
+        },
+        {
+          "key": 5,
+          "name": "effect",
+          "type": "enum:EffectDispositionV1"
+        },
+        {
+          "key": 6,
+          "name": "refusal",
+          "type": "optenum:RefusalV1"
+        },
+        {
+          "key": 7,
+          "name": "view_token",
+          "type": "opttoken"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "ViewReady",
+      "lane": "data",
+      "fields": [
+        {
+          "key": 0,
+          "name": "request_number",
+          "type": "uint:1:18446744073709551615"
+        },
+        {
+          "key": 1,
+          "name": "command",
+          "type": "command"
+        },
+        {
+          "key": 2,
+          "name": "view_token",
+          "type": "token"
+        },
+        {
+          "key": 3,
+          "name": "view_kind",
+          "type": "enum:ViewKindV1"
+        },
+        {
+          "key": 4,
+          "name": "projection_generation",
+          "type": "uint:1:18446744073709551615"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "name": "ViewDelivery",
+      "lane": "data",
+      "fields": [
+        {
+          "key": 0,
+          "name": "control_number",
+          "type": "uint:1:18446744073709551615"
+        },
+        {
+          "key": 1,
+          "name": "view_token",
+          "type": "token"
+        },
+        {
+          "key": 2,
+          "name": "projection_generation",
+          "type": "uint:1:18446744073709551615"
+        },
+        {
+          "key": 3,
+          "name": "remaining_age_ms",
+          "type": "uint:1:5000"
+        },
+        {
+          "key": 4,
+          "name": "view_kind",
+          "type": "enum:ViewKindV1"
+        },
+        {
+          "key": 5,
+          "name": "payload",
+          "type": "view"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "name": "ViewUnavailable",
+      "lane": "control",
+      "fields": [
+        {
+          "key": 0,
+          "name": "control_number",
+          "type": "uint:1:18446744073709551615"
+        },
+        {
+          "key": 1,
+          "name": "refusal",
+          "type": "enum:RefusalV1"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "name": "ObservationUpdate",
+      "lane": "data",
+      "fields": [
+        {
+          "key": 0,
+          "name": "subscription_token",
+          "type": "token"
+        },
+        {
+          "key": 1,
+          "name": "sequence",
+          "type": "uint:2:18446744073709551615"
+        },
+        {
+          "key": 2,
+          "name": "view_token",
+          "type": "token"
+        },
+        {
+          "key": 3,
+          "name": "view_kind",
+          "type": "enum:ViewKindV1"
+        },
+        {
+          "key": 4,
+          "name": "projection_generation",
+          "type": "uint:1:18446744073709551615"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "name": "ObservationEnded",
+      "lane": "control",
+      "fields": [
+        {
+          "key": 0,
+          "name": "subscription_token",
+          "type": "token"
+        },
+        {
+          "key": 1,
+          "name": "sequence",
+          "type": "uint:2:18446744073709551615"
+        },
+        {
+          "key": 2,
+          "name": "reason",
+          "type": "enum:ObservationEndReasonV1"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "name": "Invalidation",
+      "lane": "control",
+      "fields": [
+        {
+          "key": 0,
+          "name": "projection_generation",
+          "type": "uint:1:18446744073709551615"
+        },
+        {
+          "key": 1,
+          "name": "state",
+          "type": "enum:LifecycleStateV1"
+        },
+        {
+          "key": 2,
+          "name": "terminal",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "name": "ControlReceipt",
+      "lane": "control",
+      "fields": [
+        {
+          "key": 0,
+          "name": "control_number",
+          "type": "uint:1:18446744073709551615"
+        },
+        {
+          "key": 1,
+          "name": "control",
+          "type": "enum:ControlKindV1"
+        },
+        {
+          "key": 2,
+          "name": "disposition",
+          "type": "enum:ControlDispositionV1"
+        }
+      ]
+    }
+  ],
+  "controls": [
+    {
+      "id": 1,
+      "name": "ConsumeView",
+      "fields": [
+        {
+          "key": 0,
+          "name": "view_token",
+          "type": "token"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "ReleaseView",
+      "fields": [
+        {
+          "key": 0,
+          "name": "view_token",
+          "type": "token"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "AcknowledgeTerminal",
+      "fields": [
+        {
+          "key": 0,
+          "name": "request",
+          "type": "ref:Request"
+        },
+        {
+          "key": 1,
+          "name": "terminal_token",
+          "type": "token"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "StopObservation",
+      "fields": [
+        {
+          "key": 0,
+          "name": "subscription_token",
+          "type": "token"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "name": "ReleaseResource",
+      "fields": [
+        {
+          "key": 0,
+          "name": "resource",
+          "type": "resource"
+        }
+      ]
+    }
+  ],
+  "enums": {
+    "ResponseKindV1": [
+      {
+        "id": 1,
+        "name": "RequestRejected"
+      },
+      {
+        "id": 2,
+        "name": "RequestAccepted"
+      },
+      {
+        "id": 3,
+        "name": "TerminalNotice"
+      },
+      {
+        "id": 4,
+        "name": "ViewReady"
+      },
+      {
+        "id": 5,
+        "name": "ViewDelivery"
+      },
+      {
+        "id": 6,
+        "name": "ViewUnavailable"
+      },
+      {
+        "id": 7,
+        "name": "ObservationUpdate"
+      },
+      {
+        "id": 8,
+        "name": "ObservationEnded"
+      },
+      {
+        "id": 9,
+        "name": "Invalidation"
+      },
+      {
+        "id": 10,
+        "name": "ControlReceipt"
+      }
+    ],
+    "ControlKindV1": [
+      {
+        "id": 1,
+        "name": "ConsumeView"
+      },
+      {
+        "id": 2,
+        "name": "ReleaseView"
+      },
+      {
+        "id": 3,
+        "name": "AcknowledgeTerminal"
+      },
+      {
+        "id": 4,
+        "name": "StopObservation"
+      },
+      {
+        "id": 5,
+        "name": "ReleaseResource"
+      }
+    ],
+    "ViewKindV1": [
+      {
+        "id": 1,
+        "name": "ProfileList"
+      },
+      {
+        "id": 2,
+        "name": "Lifecycle"
+      },
+      {
+        "id": 3,
+        "name": "Initialization"
+      },
+      {
+        "id": 4,
+        "name": "LockStatus"
+      },
+      {
+        "id": 5,
+        "name": "LifecycleSubscription"
+      },
+      {
+        "id": 6,
+        "name": "Detached"
+      },
+      {
+        "id": 7,
+        "name": "ContactComparison"
+      },
+      {
+        "id": 8,
+        "name": "Contact"
+      },
+      {
+        "id": 9,
+        "name": "Conversation"
+      },
+      {
+        "id": 10,
+        "name": "MessagePage"
+      },
+      {
+        "id": 11,
+        "name": "SearchPage"
+      },
+      {
+        "id": 12,
+        "name": "DraftPreview"
+      },
+      {
+        "id": 13,
+        "name": "Operation"
+      },
+      {
+        "id": 14,
+        "name": "DeliverySubscription"
+      },
+      {
+        "id": 15,
+        "name": "Cancellation"
+      },
+      {
+        "id": 16,
+        "name": "RecoveryPreview"
+      },
+      {
+        "id": 17,
+        "name": "RecoveryOutcome"
+      },
+      {
+        "id": 18,
+        "name": "RevocationPreview"
+      },
+      {
+        "id": 19,
+        "name": "RevocationOutcome"
+      },
+      {
+        "id": 20,
+        "name": "DeletionPreview"
+      },
+      {
+        "id": 21,
+        "name": "DeletionOutcome"
+      },
+      {
+        "id": 22,
+        "name": "RedactedDiagnostics"
+      },
+      {
+        "id": 23,
+        "name": "InertNavigation"
+      },
+      {
+        "id": 24,
+        "name": "LifecycleObservation"
+      },
+      {
+        "id": 25,
+        "name": "DeliveryObservation"
+      },
+      {
+        "id": 26,
+        "name": "ConversationList"
+      },
+      {
+        "id": 27,
+        "name": "HistoryImport"
+      },
+      {
+        "id": 28,
+        "name": "ContactOperationList"
+      },
+      {
+        "id": 29,
+        "name": "ContactAbandonmentPreview"
+      },
+      {
+        "id": 30,
+        "name": "ContactAbandonmentOutcome"
+      },
+      {
+        "id": 31,
+        "name": "RecoveryCandidate"
+      },
+      {
+        "id": 32,
+        "name": "ContactInvitation"
+      }
+    ],
+    "LifecycleStateV1": [
+      {
+        "id": 1,
+        "name": "Locked"
+      },
+      {
+        "id": 2,
+        "name": "Unlocking"
+      },
+      {
+        "id": 3,
+        "name": "Unlocked"
+      },
+      {
+        "id": 4,
+        "name": "Unavailable"
+      },
+      {
+        "id": 5,
+        "name": "Fenced"
+      }
+    ],
+    "RefusalV1": [
+      {
+        "id": 1,
+        "name": "Unsupported"
+      },
+      {
+        "id": 2,
+        "name": "Invalid"
+      },
+      {
+        "id": 3,
+        "name": "Limit"
+      },
+      {
+        "id": 4,
+        "name": "Busy"
+      },
+      {
+        "id": 5,
+        "name": "Stale"
+      },
+      {
+        "id": 6,
+        "name": "Closed"
+      },
+      {
+        "id": 7,
+        "name": "Locked"
+      },
+      {
+        "id": 8,
+        "name": "Unavailable"
+      },
+      {
+        "id": 9,
+        "name": "Fenced"
+      },
+      {
+        "id": 10,
+        "name": "NotAuthorized"
+      },
+      {
+        "id": 11,
+        "name": "Expired"
+      },
+      {
+        "id": 12,
+        "name": "Cancelled"
+      },
+      {
+        "id": 13,
+        "name": "Indeterminate"
+      }
+    ],
+    "EffectDispositionV1": [
+      {
+        "id": 1,
+        "name": "NotApplicable"
+      },
+      {
+        "id": 2,
+        "name": "NotApplied"
+      },
+      {
+        "id": 3,
+        "name": "Committed"
+      },
+      {
+        "id": 4,
+        "name": "Indeterminate"
+      }
+    ],
+    "ApplicationDispositionV1": [
+      {
+        "id": 1,
+        "name": "Applied"
+      },
+      {
+        "id": 2,
+        "name": "AlreadyApplied"
+      }
+    ],
+    "PropagationStateV1": [
+      {
+        "id": 1,
+        "name": "NotStarted"
+      },
+      {
+        "id": 2,
+        "name": "Pending"
+      },
+      {
+        "id": 3,
+        "name": "Partial"
+      },
+      {
+        "id": 4,
+        "name": "DeclaredTargetsSatisfied"
+      },
+      {
+        "id": 5,
+        "name": "Indeterminate"
+      }
+    ],
+    "CleanupStateV1": [
+      {
+        "id": 1,
+        "name": "Unacknowledged"
+      },
+      {
+        "id": 2,
+        "name": "Quiesced"
+      }
+    ],
+    "CompletionV1": [
+      {
+        "id": 1,
+        "name": "Succeeded"
+      },
+      {
+        "id": 2,
+        "name": "Refused"
+      }
+    ],
+    "ControlDispositionV1": [
+      {
+        "id": 1,
+        "name": "Applied"
+      },
+      {
+        "id": 2,
+        "name": "NoCurrentTarget"
+      },
+      {
+        "id": 3,
+        "name": "Refused"
+      }
+    ],
+    "DeliveryStateV1": [
+      {
+        "id": 1,
+        "name": "LocalQueued"
+      },
+      {
+        "id": 2,
+        "name": "SubmissionIndeterminate"
+      },
+      {
+        "id": 3,
+        "name": "CarrierAccepted"
+      },
+      {
+        "id": 4,
+        "name": "CarrierStored"
+      },
+      {
+        "id": 5,
+        "name": "CarrierPartial"
+      },
+      {
+        "id": 6,
+        "name": "RecipientAcknowledged"
+      },
+      {
+        "id": 7,
+        "name": "CancellationIndeterminate"
+      },
+      {
+        "id": 8,
+        "name": "CancellationTooLate"
+      },
+      {
+        "id": 9,
+        "name": "Cancelled"
+      },
+      {
+        "id": 10,
+        "name": "Expired"
+      },
+      {
+        "id": 11,
+        "name": "BlockedByPolicy"
+      },
+      {
+        "id": 12,
+        "name": "Unavailable"
+      }
+    ],
+    "InitializationProgressV1": [
+      {
+        "id": 1,
+        "name": "Initialized"
+      },
+      {
+        "id": 2,
+        "name": "Reconciled"
+      },
+      {
+        "id": 3,
+        "name": "ReconciliationRequired"
+      }
+    ],
+    "AuthorV1": [
+      {
+        "id": 1,
+        "name": "SelfAuthored"
+      },
+      {
+        "id": 2,
+        "name": "Peer"
+      }
+    ],
+    "CancellationDispositionV1": [
+      {
+        "id": 1,
+        "name": "CancelledBeforeEffect"
+      },
+      {
+        "id": 2,
+        "name": "CancellationRequested"
+      },
+      {
+        "id": 3,
+        "name": "AlreadyTerminal"
+      },
+      {
+        "id": 4,
+        "name": "UnknownTarget"
+      }
+    ],
+    "NavigationActionV1": [
+      {
+        "id": 1,
+        "name": "Profile"
+      },
+      {
+        "id": 2,
+        "name": "Conversation"
+      },
+      {
+        "id": 3,
+        "name": "Settings"
+      },
+      {
+        "id": 4,
+        "name": "Dismiss"
+      }
+    ],
+    "ObservationEndReasonV1": [
+      {
+        "id": 1,
+        "name": "Stopped"
+      },
+      {
+        "id": 2,
+        "name": "AuthorizationLost"
+      },
+      {
+        "id": 3,
+        "name": "ProfileChanged"
+      },
+      {
+        "id": 4,
+        "name": "Unavailable"
+      },
+      {
+        "id": 5,
+        "name": "Fenced"
+      },
+      {
+        "id": 6,
+        "name": "Expired"
+      },
+      {
+        "id": 7,
+        "name": "SequenceExhausted"
+      }
+    ],
+    "ProtocolRoleV1": [
+      {
+        "id": 1,
+        "name": "Core"
+      },
+      {
+        "id": 2,
+        "name": "Gui"
+      }
+    ],
+    "ProtocolLaneV1": [
+      {
+        "id": 1,
+        "name": "Control"
+      },
+      {
+        "id": 2,
+        "name": "Data"
+      }
+    ],
+    "ReferenceKindV1": [
+      {
+        "id": 1,
+        "name": "Profile"
+      },
+      {
+        "id": 2,
+        "name": "Contact"
+      },
+      {
+        "id": 3,
+        "name": "Conversation"
+      },
+      {
+        "id": 4,
+        "name": "Cursor"
+      },
+      {
+        "id": 5,
+        "name": "Draft"
+      },
+      {
+        "id": 6,
+        "name": "Operation"
+      },
+      {
+        "id": 7,
+        "name": "Request"
+      },
+      {
+        "id": 8,
+        "name": "Intent"
+      },
+      {
+        "id": 9,
+        "name": "HistoryCandidate"
+      },
+      {
+        "id": 10,
+        "name": "RecoveryCandidate"
+      },
+      {
+        "id": 11,
+        "name": "Range"
+      },
+      {
+        "id": 12,
+        "name": "Device"
+      },
+      {
+        "id": 13,
+        "name": "OwnedEvent"
+      },
+      {
+        "id": 14,
+        "name": "ContactOperation"
+      },
+      {
+        "id": 15,
+        "name": "ContactInvitation"
+      }
+    ],
+    "ContactOperationPhaseV1": [
+      {
+        "id": 1,
+        "name": "Prepared"
+      },
+      {
+        "id": 2,
+        "name": "Applied"
+      },
+      {
+        "id": 3,
+        "name": "AlreadyApplied"
+      },
+      {
+        "id": 4,
+        "name": "Abandoned"
+      }
+    ]
+  },
+  "command_view_mapping": [
+    {
+      "command": 1,
+      "view": 1
+    },
+    {
+      "command": 2,
+      "view": 2
+    },
+    {
+      "command": 3,
+      "view": 3
+    },
+    {
+      "command": 4,
+      "view": 3
+    },
+    {
+      "command": 5,
+      "view": 2
+    },
+    {
+      "command": 6,
+      "view": 4
+    },
+    {
+      "command": 7,
+      "view": 5
+    },
+    {
+      "command": 8,
+      "view": 6
+    },
+    {
+      "command": 9,
+      "view": 7
+    },
+    {
+      "command": 10,
+      "view": 8
+    },
+    {
+      "command": 11,
+      "view": 9
+    },
+    {
+      "command": 12,
+      "view": 10
+    },
+    {
+      "command": 13,
+      "view": 11
+    },
+    {
+      "command": 14,
+      "view": 12
+    },
+    {
+      "command": 15,
+      "view": 13
+    },
+    {
+      "command": 16,
+      "view": 14
+    },
+    {
+      "command": 17,
+      "view": 15
+    },
+    {
+      "command": 18,
+      "view": 13
+    },
+    {
+      "command": 19,
+      "view": 16
+    },
+    {
+      "command": 20,
+      "view": 17
+    },
+    {
+      "command": 21,
+      "view": 18
+    },
+    {
+      "command": 22,
+      "view": 19
+    },
+    {
+      "command": 23,
+      "view": 20
+    },
+    {
+      "command": 24,
+      "view": 21
+    },
+    {
+      "command": 25,
+      "view": 22
+    },
+    {
+      "command": 26,
+      "view": 23
+    },
+    {
+      "command": 27,
+      "view": 26
+    },
+    {
+      "command": 28,
+      "view": 27
+    },
+    {
+      "command": 29,
+      "view": 27
+    },
+    {
+      "command": 30,
+      "view": 27
+    },
+    {
+      "command": 31,
+      "view": 28
+    },
+    {
+      "command": 32,
+      "view": 29
+    },
+    {
+      "command": 33,
+      "view": 30
+    },
+    {
+      "command": 34,
+      "view": 31
+    },
+    {
+      "command": 35,
+      "view": 32
+    },
+    {
+      "command": 36,
+      "view": 32
+    },
+    {
+      "command": 37,
+      "view": 32
+    }
+  ],
+  "persistent_commands": [
+    3,
+    4,
+    10,
+    15,
+    18,
+    20,
+    22,
+    24,
+    33
+  ],
+  "runtime_enabled": false,
+  "native_join_implemented": false,
+  "independent_security_review_complete": false
+}

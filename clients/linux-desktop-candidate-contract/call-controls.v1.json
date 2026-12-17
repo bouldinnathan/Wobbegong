@@ -1,0 +1,118 @@
+{
+  "fixture_id": "org.wobbegong.synthetic-call-controls/v1",
+  "precondition": "fresh unlocked synthetic session with no active call",
+  "steps": [
+    {
+      "operation": "begin_call",
+      "arguments": {},
+      "expected": {
+        "muted": true,
+        "deafened": false,
+        "preview": false,
+        "audio_device": "built_in"
+      }
+    },
+    {
+      "operation": "mute",
+      "arguments": {
+        "value": false
+      },
+      "expected": {
+        "muted": false,
+        "deafened": false,
+        "preview": false,
+        "audio_device": "built_in"
+      }
+    },
+    {
+      "operation": "deafen",
+      "arguments": {
+        "value": true
+      },
+      "expected": {
+        "muted": false,
+        "deafened": true,
+        "preview": false,
+        "audio_device": "built_in"
+      }
+    },
+    {
+      "operation": "audio_device",
+      "arguments": {
+        "device": "headset"
+      },
+      "expected": {
+        "muted": false,
+        "deafened": true,
+        "preview": false,
+        "audio_device": "headset"
+      }
+    },
+    {
+      "operation": "preview",
+      "arguments": {
+        "value": true
+      },
+      "expected": {
+        "muted": false,
+        "deafened": true,
+        "preview": true,
+        "audio_device": "headset"
+      }
+    },
+    {
+      "operation": "preview",
+      "arguments": {
+        "value": false
+      },
+      "expected": {
+        "muted": false,
+        "deafened": true,
+        "preview": false,
+        "audio_device": "headset"
+      }
+    },
+    {
+      "operation": "mute",
+      "arguments": {
+        "value": true
+      },
+      "expected": {
+        "muted": true,
+        "deafened": true,
+        "preview": false,
+        "audio_device": "headset"
+      }
+    },
+    {
+      "operation": "deafen",
+      "arguments": {
+        "value": false
+      },
+      "expected": {
+        "muted": true,
+        "deafened": false,
+        "preview": false,
+        "audio_device": "headset"
+      }
+    },
+    {
+      "operation": "audio_device",
+      "arguments": {
+        "device": "built_in"
+      },
+      "expected": {
+        "muted": true,
+        "deafened": false,
+        "preview": false,
+        "audio_device": "built_in"
+      }
+    },
+    {
+      "operation": "end_call",
+      "arguments": {},
+      "expected": null
+    }
+  ],
+  "scope": "Fixed synthetic controls only; no native media, portal, transport or authorization."
+}

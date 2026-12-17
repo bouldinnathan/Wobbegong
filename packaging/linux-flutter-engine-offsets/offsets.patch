@@ -1,0 +1,182 @@
+--- a/flutter/shell/platform/linux/fl_accessible_text_field.cc
++++ b/flutter/shell/platform/linux/fl_accessible_text_field.cc
+@@ -6,7 +6,8 @@
+ #include "flutter/shell/platform/linux/public/flutter_linux/fl_standard_message_codec.h"
+ #include "flutter/shell/platform/linux/public/flutter_linux/fl_value.h"
+ 
+-G_DEFINE_AUTOPTR_CLEANUP_FUNC(PangoContext, g_object_unref)
++typedef PangoContext FlTextPangoContext;
++G_DEFINE_AUTOPTR_CLEANUP_FUNC(FlTextPangoContext, g_object_unref)
+ // PangoLayout g_autoptr macro weren't added until 1.49.4. Add them manually.
+ // https://gitlab.gnome.org/GNOME/pango/-/commit/0b84e14
+ #if !PANGO_VERSION_CHECK(1, 49, 4)
+@@ -60,7 +61,7 @@
+ }
+ 
+ static PangoLayout* create_pango_layout(FlAccessibleTextField* self) {
+-  g_autoptr(PangoContext) context = get_pango_context(self);
++  g_autoptr(FlTextPangoContext) context = get_pango_context(self);
+   PangoLayout* layout = pango_layout_new(context);
+   pango_layout_set_text(layout, gtk_entry_buffer_get_text(self->buffer), -1);
+   return layout;
+@@ -220,9 +221,42 @@
+                                     kFlutterSemanticsActionSetText, message);
+ }
+ 
+-static void perform_set_selection_action(FlAccessibleTextField* self,
+-                                         gint base,
+-                                         gint extent) {
++// Flutter semantics offsets count UTF-16 code units. ATK offsets count
++// Unicode characters. Store only ATK offsets locally; convert at both edges.
++// Reject offsets in the middle of a surrogate pair or outside the buffer.
++static gint utf16_to_character_offset(FlAccessibleTextField* self, gint offset) {
++  if (offset < 0) return -1;
++  const gchar* p = gtk_entry_buffer_get_text(self->buffer);
++  gint characters = 0;
++  while (offset > 0 && *p != '\0') {
++    const gint units = g_utf8_get_char(p) > 0xffff ? 2 : 1;
++    if (offset < units) return -1;
++    offset -= units;
++    ++characters;
++    p = g_utf8_next_char(p);
++  }
++  return offset == 0 ? characters : -1;
++}
++
++static gint character_to_utf16_offset(FlAccessibleTextField* self, gint offset) {
++  if (offset < 0) return -1;
++  const gchar* p = gtk_entry_buffer_get_text(self->buffer);
++  gint64 units = 0;
++  while (offset > 0 && *p != '\0') {
++    units += g_utf8_get_char(p) > 0xffff ? 2 : 1;
++    if (units > G_MAXINT) return -1;
++    --offset;
++    p = g_utf8_next_char(p);
++  }
++  return offset == 0 ? static_cast<gint>(units) : -1;
++}
++
++static gboolean perform_set_selection_action(FlAccessibleTextField* self,
++                                             gint base,
++                                             gint extent) {
++  base = character_to_utf16_offset(self, base);
++  extent = character_to_utf16_offset(self, extent);
++  if (base < 0 || extent < 0) return FALSE;
+   g_autoptr(FlValue) value = fl_value_new_map();
+   fl_value_set_string_take(value, "base", fl_value_new_int(base));
+   fl_value_set_string_take(value, "extent", fl_value_new_int(extent));
+@@ -233,6 +267,7 @@
+ 
+   fl_accessible_node_perform_action(
+       FL_ACCESSIBLE_NODE(self), kFlutterSemanticsActionSetSelection, message);
++  return TRUE;
+ }
+ 
+ // Implements GObject::dispose.
+@@ -263,6 +298,10 @@
+                                                         gint extent) {
+   g_return_if_fail(FL_IS_ACCESSIBLE_TEXT_FIELD(node));
+   FlAccessibleTextField* self = FL_ACCESSIBLE_TEXT_FIELD(node);
++
++  base = utf16_to_character_offset(self, base);
++  extent = utf16_to_character_offset(self, extent);
++  if (base < 0 || extent < 0) base = extent = -1;
+ 
+   gboolean caret_moved = extent != self->selection_extent;
+   gboolean has_selection = base != extent;
+@@ -410,8 +449,7 @@
+   g_return_val_if_fail(FL_IS_ACCESSIBLE_TEXT_FIELD(text), false);
+   FlAccessibleTextField* self = FL_ACCESSIBLE_TEXT_FIELD(text);
+ 
+-  perform_set_selection_action(self, offset, offset);
+-  return TRUE;
++  return perform_set_selection_action(self, offset, offset);
+ }
+ 
+ // Implements AtkText::get_n_selections.
+@@ -462,8 +500,7 @@
+     return FALSE;
+   }
+ 
+-  perform_set_selection_action(self, start_offset, end_offset);
+-  return TRUE;
++  return perform_set_selection_action(self, start_offset, end_offset);
+ }
+ 
+ // Implements AtkText::remove_selection.
+@@ -476,9 +513,8 @@
+     return FALSE;
+   }
+ 
+-  perform_set_selection_action(self, self->selection_extent,
+-                               self->selection_extent);
+-  return TRUE;
++  return perform_set_selection_action(self, self->selection_extent,
++                                      self->selection_extent);
+ }
+ 
+ // Implements AtkText::set_selection.
+@@ -493,8 +529,7 @@
+     return FALSE;
+   }
+ 
+-  perform_set_selection_action(self, start_offset, end_offset);
+-  return TRUE;
++  return perform_set_selection_action(self, start_offset, end_offset);
+ }
+ 
+ // Implements AtkEditableText::set_text_contents.
+@@ -515,8 +550,14 @@
+   g_return_if_fail(FL_IS_ACCESSIBLE_TEXT_FIELD(editable_text));
+   FlAccessibleTextField* self = FL_ACCESSIBLE_TEXT_FIELD(editable_text);
+ 
+-  *position +=
+-      gtk_entry_buffer_insert_text(self->buffer, *position, string, length);
++  if (position == nullptr || string == nullptr || length < -1 ||
++      character_to_utf16_offset(self, *position) < 0 ||
++      !g_utf8_validate(string, length, nullptr)) return;
++  // AtkEditableText length is bytes; GtkEntryBuffer length is characters.
++  const glong characters = g_utf8_strlen(string, length);
++  if (characters > G_MAXINT - *position) return;
++  *position += gtk_entry_buffer_insert_text(self->buffer, *position, string,
++                                            static_cast<gint>(characters));
+ 
+   perform_set_text_action(self, gtk_entry_buffer_get_text(self->buffer));
+   perform_set_selection_action(self, *position, *position);
+@@ -529,6 +570,9 @@
+   g_return_if_fail(FL_IS_ACCESSIBLE_TEXT_FIELD(editable_text));
+   FlAccessibleTextField* self = FL_ACCESSIBLE_TEXT_FIELD(editable_text);
+ 
++  if (end_pos == -1) end_pos = gtk_entry_buffer_get_length(self->buffer);
++  if (start_pos > end_pos || character_to_utf16_offset(self, start_pos) < 0 ||
++      character_to_utf16_offset(self, end_pos) < 0) return;
+   gtk_entry_buffer_delete_text(self->buffer, start_pos, end_pos - start_pos);
+ 
+   perform_set_text_action(self, gtk_entry_buffer_get_text(self->buffer));
+@@ -542,7 +586,7 @@
+   g_return_if_fail(FL_IS_ACCESSIBLE_TEXT_FIELD(editable_text));
+   FlAccessibleTextField* self = FL_ACCESSIBLE_TEXT_FIELD(editable_text);
+ 
+-  perform_set_selection_action(self, start_pos, end_pos);
++  if (!perform_set_selection_action(self, start_pos, end_pos)) return;
+ 
+   fl_accessible_node_perform_action(FL_ACCESSIBLE_NODE(editable_text),
+                                     kFlutterSemanticsActionCopy, nullptr);
+@@ -555,7 +599,7 @@
+   g_return_if_fail(FL_IS_ACCESSIBLE_TEXT_FIELD(editable_text));
+   FlAccessibleTextField* self = FL_ACCESSIBLE_TEXT_FIELD(editable_text);
+ 
+-  perform_set_selection_action(self, start_pos, end_pos);
++  if (!perform_set_selection_action(self, start_pos, end_pos)) return;
+ 
+   fl_accessible_node_perform_action(FL_ACCESSIBLE_NODE(editable_text),
+                                     kFlutterSemanticsActionCut, nullptr);
+@@ -567,7 +611,7 @@
+   g_return_if_fail(FL_IS_ACCESSIBLE_TEXT_FIELD(editable_text));
+   FlAccessibleTextField* self = FL_ACCESSIBLE_TEXT_FIELD(editable_text);
+ 
+-  perform_set_selection_action(self, position, position);
++  if (!perform_set_selection_action(self, position, position)) return;
+ 
+   fl_accessible_node_perform_action(FL_ACCESSIBLE_NODE(editable_text),
+                                     kFlutterSemanticsActionPaste, nullptr);

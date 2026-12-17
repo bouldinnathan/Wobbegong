@@ -1,0 +1,420 @@
+# Privacy
+
+Wobbegong's privacy target is to minimize what each role can learn, keep native
+conversation content encrypted before it reaches non-endpoint infrastructure,
+and make every deliberate disclosure visible and scoped. Encryption is not
+anonymity: IP addresses, account identifiers, timing, traffic volume, packet
+size, service relationships, and endpoint behavior can still be identifying.
+
+This is a design and operations specification derived from
+[`MASTER_BUILD_PROMPT.md`](../MASTER_BUILD_PROMPT.md). Wobbegong is pre-alpha;
+there is no end-user client, homeserver, native E2EE implementation, production
+cooperative network, wallet, or market. The current Rust crates implement only
+the narrow M0 boundaries described in [`ARCHITECTURE.md`](ARCHITECTURE.md).
+Nothing here is a claim that a privacy workflow is already available.
+
+## Private-alpha identity, storage and cleanup — 2026-10-18
+
+The [current plan](PRIVATE_ALPHA_PLAN.md) uses pseudonymous accounts. Identity
+confirmation compares cryptographic account keys through the existing invite
+ceremony; it requires no legal name, email, phone number or government ID.
+An owner's private tester permission is distinct from a product contact binding.
+
+Storage progresses from local testing to invited friends to untrusted hosts.
+Encrypt before transfer and withhold payload decryption keys from storage roles.
+This requirement does not claim zero-knowledge proofs or hide size/timing/address
+metadata. Declare those separate privacy limits and keep provider and key roles
+separate. Replication status needs actual scoped evidence.
+
+VM fixtures may be explicitly reset and cleaned in their owned disposable scope.
+Human testing requires a working encrypted backup/restore path with reviewed
+authority and deletion/rollback semantics. No password fallback or new recovery
+format is selected by the plan; ADR 0012 remains the implemented authority limit.
+
+Review remote object/lease expiry, renewal, grace and authorized cleanup before
+relying on shared storage. Inactivity and zero storage contribution alone do not
+authorize deletion of human identities or local history. Retain direct/local and
+control exemptions, and describe remote unknown/deletion-request states honestly.
+External media contact requires local provider consent; uploaded/permitted caches
+need explicit bounds and deletion. None of these planned behaviors is promoted
+to implemented or reviewed merely by this clarification.
+
+## Privacy principles
+
+1. **Endpoints encrypt first.** Native message bodies, files, filenames,
+   thumbnails, captions, transcripts, reactions, edits, reply relationships,
+   polls, and other semantics are encrypted before a carrier, relay, mailbox,
+   homeserver, object store, TURN server, or SFU receives them.
+2. **Every role sees only what it needs.** Use separate role-local keys,
+   capabilities, handles, identifiers, retention, and logs. No non-endpoint
+   service principal receives both content-bearing payload and a usable content
+   key for the same scope. An explicitly authorized, conspicuous decrypting
+   participant is an endpoint for its separately disclosed recipient scope or
+   epoch, not ordinary infrastructure. The only endpoint-like service exception
+   is an explicitly authorized, conspicuous decrypting task recipient for a
+   separately created manifest-bound job copy; it receives no source room/object
+   key or unrelated data and remains prohibited from external execution by the
+   active workload-safety moratorium.
+3. **Disclosure is specific and visible.** A report, bot, importer, recorder,
+   publisher, remote compute worker, rich notification, or external media
+   provider receives plaintext only after the user sees its operator, purpose,
+   fields, recipients, destination, retention, and reversibility.
+4. **No silent downgrade.** A ciphertext-only path does not fall back to
+   platform-readable content. Tor/I2P-only policy does not fall back to
+   clearnet. An available generic wake replaces rich push when the richer path
+   cannot keep content E2EE; otherwise the client exposes foreground/manual
+   sync or a queued state without promising delivery.
+5. **Local and replaceable by default.** Search, previews, diagnostics, exports,
+   telemetry inspection, and ordinary history should work locally where their
+   declared custody mode permits. No project service is mandatory.
+6. **Minimize correlation.** Use room-, contact-, path-, lease-, job-, wallet-,
+   and role-scoped pseudonyms rather than one portable identifier across every
+   plane. Rotate short-lived handles and keep semantic identifiers encrypted.
+7. **Retention is bounded and honest.** State the purpose, controlling role,
+   expiry, renewal, and deletion authority for every retained category. Never
+   describe a request, acknowledgment, key deletion, or tombstone as proof that
+   hostile or independent copies were erased.
+8. **Privacy does not erase safety or legal roles.** User-authorized evidence
+   disclosure and role-specific operator workflows replace universal scanning,
+   general monitoring, key escrow, and a content backdoor.
+
+## Role and data inventory
+
+The table describes the intended maximum normal data flow. Deployments must
+publish their actual version; a role that combines functions inherits every
+combined observer set and must not claim separation between itself.
+
+| Role | Data it may receive or retain | Native plaintext/key access | Required privacy boundary |
+| --- | --- | --- | --- |
+| Authorized endpoint | Decrypted content for joined scopes; device/room keys; local indexes; contacts; selected recovery and wallet state | Yes, for the user's authorized scopes | OS-protected secret storage, encrypted local state/search, screen-lock rules, device revocation, explicit history sharing, local retention and export controls |
+| Homeserver/community provider | Encrypted room/control envelopes, room-scoped outer authorization needed for service, queue/retention state, account and abuse metadata | No native content plaintext or content keys unless separately joined as a conspicuous decrypting endpoint | Opaque scope-limited identifiers, bounded logs/queues, no silent content index, replaceable/self-hostable role |
+| Carrier adapter or external platform | Padded ciphertext envelope, opaque path handle, expiry, required platform account/channel metadata, timing and size | No native plaintext, room keys, identity/recovery keys, address book, or another adapter's token | Sandboxed capability and token store; per-adapter metadata disclosure; unsupported when opaque transport is not permitted |
+| Directory, DHT, rendezvous, or bootstrap | Minimal public handle or blinded/capability-derived record, expiry, network query metadata | No room content, social graph, private route candidate, portable root secret, or content key | Multiple replaceable views, bounded retention, enumeration/eclipsing analysis, no global identity requirement |
+| Relay, TURN, or native tunnel hop | Adjacent route handles, lane/quota/expiry, endpoint connection metadata; TURN sees transport flow | No message/media key or arbitrary-destination authority | Reservation-scoped forwarding, no open proxy, relay-mode peer-IP protection with honest relay/network observer disclosure |
+| SFU or keyless media edge | Protected media frames and the minimum reviewed RTP/SFU metadata such as selected headers, layer/congestion information, size and timing | No usable media key or unprotected encoded frame | SFrame or reviewed equivalent, bounded forwarding role, exact media-metadata inventory |
+| Mailbox | Recipient-scoped opaque envelopes, TTL, byte/count state, put/get/ack metadata | No content key or native plaintext | Receiver-gated request path, bounded amplification and renewal, delivery/persistence states kept distinct |
+| Opaque-shard/object-storage host | One authenticated padded ciphertext shard/object, unlinkable handle, lease/audit/retrieval metadata and traffic | No object/room key, filename, plaintext hash, semantic identifier, or unrelated-object authority | Per-version random encryption, no convergent/global plaintext deduplication, bounded lease and locally scoped deletion |
+| Cache/seed | Authorized verified encrypted block ranges, short-lived object/epoch capability, TTL and egress/concurrency state | No content key; opportunistic state never establishes durability | Separate seeding consent, rotating handles, integrity checks before advertising, no portable global reputation |
+| Repair steward or placement witness | Padded inner ciphertext/shards, exact scoped source/target handles, coding commitments, topology, sizes, timing and bounded evidence | No content key, room authority, arbitrary delete/overwrite, or unrelated renewal | Cumulative read/write/egress/CPU limits, role/operator conflict rules, append-only replacement and expiring authority |
+| Recovery guardian/witness/vault | One scoped share or key-plane checkpoint; encrypted vault/catalog and pairwise handles where assigned | No corresponding payload, locator/proof join coordinate, active identity signing key, current room/call key, or room semantics | Threshold and freshness policy, role separation, encrypted responses, no plaintext-share logs, visible single-guardian escrow if selected |
+| Bot, extension, webhook, or integration | Only installed rooms/events/fields/actions, command invocation, and network destinations declared in its manifest | Only the exact plaintext permission class; continuous decrypting services are conspicuous room participants | Default deny, user and room consent, resource/egress caps, token isolation, retention declaration, permission diff and re-consent |
+| Importer/exporter/publishing endpoint | User-selected source accounts, objects, fields, date ranges, destination, provenance and selected plaintext | Yes, only for selected material on an authorized endpoint | Preview exact disclosure; encrypted personal vault first; no ambient history or silent continuous bridge; provider lifecycle rules remain applicable |
+| Push provider | Opaque wake hint and platform-required device/app routing metadata | No native content, filename, key, room, or unrestricted sender/recipient graph | Prefer an available generic wake; rich content only if device E2EE is preserved and explicitly enabled; expose delayed, denied, unavailable, foreground-only, and manual-sync states without promising delivery |
+| Compute provider/verifier | Exact manifest-listed task material, job-local key, resource/runtime policy, input/output/checkpoint metadata | Yes only for a normal job explicitly labeled with that decrypting recipient set | Independent consented recipient/operator/region limits, isolation, one-use credentials, no room/identity/recovery keys |
+| Capacity-federation validators | Future commitments, nullifiers, aggregate value transitions, contract/proof-policy commitments, state roots and finality evidence | No messages, rooms, contacts, object locators, plaintext bids, provider locations, task payloads, or personal storage-match state | Mandatory shielded profile, mature BFT, minimum ledger state, scoped disclosure only, no federation-wide viewing key |
+| Future provider selected by a market | Exact service contract and the network/job/storage metadata necessary to perform it | It may learn selected-provider and task-specific details; compute may receive declared task plaintext | Market privacy never hides required service data from the selected party; separate encrypted delivery and settlement planes |
+| Moderator or legal response role | User-selected report evidence, bounded context, reason/policy/case history, minimum account/service metadata, valid preservation material in its controlled scope | Only deliberately reported, public, or otherwise lawfully controlled plaintext; no universal room key | Need-to-know access, evidence blurring, protected identities, audit, expiry, appeal, and no central evidence warehouse by default |
+
+## Data categories and purpose limits
+
+### Identity, authentication, and recovery
+
+The portable root identity is not a global analytics identifier. Public aliases
+are optional; ordinary rooms and communities use scoped pseudonyms and
+selective continuity proofs. Devices have separate revocable keys. Passkeys
+authenticate a server session and do not replace the portable E2EE identity.
+The base protocol does not require a phone number, advertising identifier,
+government ID, or vendor account.
+
+Recovery choices have different privacy and availability costs. `Local-first`
+history keeps its encrypted data and unlock capability on authorized endpoints.
+`Remote-guarded` history deliberately adds guardian, witness, and encrypted
+vault observer sets and may lose offline access. Recovery factors and bootstrap
+bundles are user-held authority material; Wobbegong must not create a hidden
+project lookup path when they are lost.
+
+### Native content and local indexes
+
+Content, semantic headers, stable logical event IDs, relationships, filenames,
+previews, and search terms remain inside E2EE. Local databases, cached plaintext,
+and search indexes are encrypted at rest with documented screen-lock behavior,
+key lifetime, rebuild, and secure-deletion limits. A server must not silently
+build a native-room plaintext index.
+
+`Open-membership encrypted` still means carriers receive ciphertext. Publishing
+is a separate endpoint and copy with a visible destination, retention, indexing
+and irreversible-recipient warning. A new device receives old history only
+through an authorized, visible history-share or recovery action.
+
+### Delivery and network metadata
+
+Every adapter must publish what it observes. At minimum, consider endpoint IP
+or account identity, relay adjacency, room/channel or object handles required by
+the substrate, timestamps, packet sizes, rates, retry/failure behavior,
+notification metadata, and lane/modality inference. Padding, batching, cover
+traffic, rotating tags, and multiple paths can reduce some correlation but do
+not defeat a sufficiently capable timing/volume observer.
+
+The route presets communicate different observer sets:
+
+- **Private relay:** peers do not learn one another's IP addresses, but the
+  relay and networks see connection timing, volume, and endpoints.
+- **Direct P2P:** both peers explicitly consent to learning network addresses;
+  it can reduce infrastructure custody but is not the privacy-safe group
+  default.
+- **Anonymity network:** uses only permitted Tor/I2P paths and never probes
+  clearnet as fallback; local networks may still infer use of those systems.
+- **Resilient multipath:** may copy independently padded ciphertext across
+  routes, increasing bandwidth, battery, account-metadata, and intersection
+  exposure in exchange for availability.
+
+### Cooperative-capacity data
+
+Contribution is separate opt-in consent per storage, mailbox, cache, repair,
+relay, media-edge, compute, verification, guardian, or clearing role. Its UI
+must show current limits, measured use, observer metadata, useful-versus-
+advertised capacity, leases, privacy mode, pause, and drain. Installing or
+joining does not silently opt a device in, and updates/restarts never broaden
+consent.
+
+Accounting and audit records use role- and domain-scoped identifiers and must
+not contain conversation, contact, filename, content-hash, room, object-locator,
+or portable-identity fields. Personal storage matching is nontransferable and
+separate from a wallet. Provider diversity signals such as IP prefix, ASN,
+region, device, or operator key are correlation-prone heuristics, not proof of
+independence; disclose their source, freshness, and observer set.
+
+### Moderation, reports, and operational cases
+
+Private E2EE content enters a moderation or legal workflow only when an
+authorized endpoint deliberately selects it, a conspicuous decrypting endpoint
+already has access, or it exists as a separately published copy. Before a
+report, show the exact plaintext, surrounding context, provenance, recipients,
+operator, purpose, retention, and appeal/access rules. Metadata-only signals
+must stay metadata-limited.
+
+Case records retain only what the responsible operator controls and needs for
+the declared workflow. Reporter identity, small-group membership, private
+evidence, and moderator notes need separate access controls. See
+[`MODERATION.md`](MODERATION.md) and
+[`LEGAL_OPERATIONS.md`](LEGAL_OPERATIONS.md).
+
+## Metadata and unavoidable disclosure
+
+E2EE and future shielded settlement do not automatically hide:
+
+- IP addresses, carrier accounts, network routes, timing, duration, packet
+  sizes, traffic volume, retry and failure behavior;
+- IRC nick/channel/account data or external-platform object and account IDs;
+- TURN/SFU connection and necessary media-header/layer/congestion metadata;
+- mailbox, shard, repair, cache, audit, and lease traffic patterns;
+- which provider won a resource job, job size/class/deadline/locality, artifact
+  bursts, rare CPU/GPU/storage classes, small bidding cohorts, or task plaintext
+  deliberately sent to providers/verifiers;
+- wallet/network timing, scoped disclosure recipients, validator membership,
+  final roots, and aggregate ledger movements; or
+- endpoint compromise, recipient forwarding, screenshots, OS-level recording,
+  analytics performed by a deliberately contacted third party, or legally
+  compelled disclosure by a role that possesses data.
+
+Privacy labels must name the observer set and assumptions. “Encrypted,”
+“shielded,” “no-Google,” “relayed,” “self-hosted,” and “decentralized” are not
+synonyms for anonymous.
+
+## Retention and lifecycle
+
+Every retained category needs a versioned policy stating controller/operator,
+purpose, fields, scope, creation event, maximum duration or renewal rule,
+backup behavior, access roles, deletion authority, and post-expiry action. Do
+not invent one universal duration for independent communities.
+
+- Local content and encrypted search follow the user's device and room policy.
+  Ephemeral events specify both local and remote limits and their copy risks.
+- Delivery queues, prekeys, replay state, push hints, mailbox envelopes, and
+  carrier wrappers use bounded TTLs. Carrier acceptance, mailbox persistence,
+  recipient acknowledgment, and durable history are distinct states.
+- Cooperative objects use bounded leases, audits, renewals, repair authority,
+  and explicit stop-renewal. Caches and swarms have separate shorter TTL and do
+  not establish durability.
+- Logs and diagnostics are structured, bounded, and redacted. They never
+  include private content, filenames, access/OAuth tokens, invite secrets,
+  recovery codes, raw key material, wallet secrets, or unrestricted identifiers.
+- Report evidence, moderator notes, advisories, appeals, and legal cases have
+  purpose-specific access and expiry. A valid preservation hold may suspend
+  otherwise eligible deletion only inside the responsible operator's scope.
+- Import/API data follows the source-specific authorization, refresh,
+  revocation, update, and deletion policy, which must be rechecked before use.
+  An incomplete or non-forwardable source is labeled accordingly.
+- Extensions and remote services declare retention in their manifests and
+  install/consent UI. Once permitted egress sends data to a remote operator,
+  the local sandbox cannot prove downstream deletion.
+- Accounting, replay, reservation, audit, appeal, nullifier, and finality
+  records may require longer one-use/fork-rejection retention or future
+  anchor-proven compaction. Their identifiers must remain nonsemantic and their
+  policy must explain why deletion cannot occur immediately.
+- Wallet backups and future scoped disclosures are encrypted, generation-bound,
+  revocable where the protocol permits, and accompanied by copy/stale-spend
+  warnings. They are not stored as an identity-linked server balance.
+
+## Telemetry, diagnostics, and logs
+
+Telemetry and crash upload are off by default, locally inspectable before
+submission, redacted, and self-hostable. Enabling one category does not enable
+another. A future control surface must separate at least performance metrics,
+crash diagnostics, connectivity diagnostics, cooperative-capacity measurements,
+and optional product analytics, with destination and retention shown for each.
+
+No telemetry or crash path receives native content, filenames, room/contact
+identifiers, message text, invite secrets, tokens, recovery material, raw keys,
+wallet secrets, plaintext task data, or full network addresses unless the user
+deliberately creates a separately previewed support bundle that requires the
+field. Support bundles must be editable, encrypted to the named recipient,
+time-limited, case-bound, and never uploaded silently.
+
+Aggregate performance and capacity claims must publish the workload and
+measurement method while minimizing raw participant traces. Counts of users or
+nodes are not privacy-safe evidence of independent capacity and do not prove
+scale.
+
+## Remote content and third parties
+
+Native-room URLs, avatars, fonts, embeds, GIF search, link previews, and
+analytics do not contact a third party before consent. Generate link previews
+on an authorized endpoint and encrypt them to the room, or use an explicitly
+chosen privacy relay that receives only the deliberately disclosed URL.
+
+A YouTube link initially renders a safe local placeholder. Loading the official
+player requires a local opt-in and a disclosure that YouTube/Google receives
+required network, device, origin/client, and usage data. Click-to-load and a
+reduced-contact hostname must not be described as “no tracking.” Watch-party
+state does not proxy or restream media; every participant chooses whether to
+load the provider. Provider policy, child-directed status, regional/age limits,
+credentials, and quota failure degrade to a normal link.
+
+Imports use official APIs, user-requested exports, or open protocols—never
+stolen credentials, scraping, or client impersonation. Show accounts, rooms,
+date range, fields, media, expected size, API calls, destination, known
+omissions, source retention, and authorization before reading. Default to an
+encrypted personal import vault; copying into a shared room is a separate
+disclosure.
+
+## User privacy controls
+
+The future client must give people understandable controls for:
+
+- public alias/discovery versus scoped pseudonyms and exact-handle lookup;
+- verified contact/device state, history sharing, device revocation, key
+  rotation, recovery method, and `Local-first` versus `Remote-guarded` custody;
+- route preset, per-contact direct-IP consent, strict no-clearnet policy, and
+  multipath bandwidth/correlation tradeoffs;
+- local encrypted history/search, room retention, ephemeral events, export,
+  delete-for-me, authorized retraction, and remote deletion requests;
+- generic versus E2EE rich notifications and each push provider dependency;
+- per-event location sharing and separately opt-in rich presence, party/session
+  invitations, game-block synchronization, and spatial-audio hooks; these do not
+  upload a process list or infer ongoing location consent by default;
+- remote media/provider contact, URL previews, GIF search, analytics,
+  transcription, recording, publishing, and each decrypting bot/service;
+- extension permissions, destination, retention, update diffs, token revocation,
+  pause, rollback, and “view as bot”;
+- exact report evidence and context before submission;
+- contribution per role, limits and device conditions, usage, privacy profile,
+  pause, drain, and deletion/lease consequences;
+- compute job plaintext recipients, operator/region/count policy, selected data,
+  egress and checkpoint retention; and
+- future wallet backup state, one-time destinations, private quote/bid metadata,
+  and narrowly scoped disclosures.
+
+Accessibility is part of consent: the same disclosures and controls must work
+with keyboard and screen-reader paths, not only visual badges.
+
+## Deletion and its limits
+
+Deletion is scoped authorization, not a global command. Distinguish:
+
+- `delete for me`: removes eligible local copies/indexes and cannot tombstone
+  shared history or stop another person's lease;
+- room-authorized retraction or retention expiry;
+- object-owner stop-renewal and capability revocation;
+- an operator deleting data or a shard it controls;
+- a remote deletion request and a peer's acknowledgment; and
+- a valid preservation requirement inside one operator's controlled scope.
+
+When authorized, an honest implementation deletes eligible controlled
+plaintext, caches, indexes, envelopes and keys; commits the appropriate
+tombstone/rekey; stops advertising, serving, auditing, repairing and renewing;
+expires capabilities/leases; requests known-host garbage collection; and shows
+one of `local`, `remote requested`, `remote acknowledged`, `expiry pending`, or
+`remote unknown` as applicable.
+
+`Remote acknowledged` is only a peer's claim. Crypto-shredding, a tombstone,
+stop-renewal, a provider receipt, or deletion from project-controlled storage
+cannot prove erasure from recipient devices, screenshots, recordings, exports,
+hostile hosts, independent providers, external platforms, caches, or backups.
+A preservation hold must be segregated, encrypted, narrowly authorized,
+audited, reviewed, expired, and shown as preserved—not erased.
+
+## Capacity-market privacy
+
+The accepted future direction is one mandatory-shielded fixed-supply token per
+opt-in capacity federation. The settlement ledger contains only commitments,
+confidential value transitions, one-use nullifiers, contract/proof-policy
+commitments, aggregate tax/settlement state, roots, and finality evidence.
+Messages, rooms, contacts, moderation, object locators, personal storage-match
+state, plaintext bids, provider locations, and task payloads stay off-ledger.
+
+The first eligible profile has no transparent-address fallback and no
+federation-wide view key. Scoped disclosure packages reveal only deliberately
+selected job, treasury, tax, proof, or settlement facts to named recipients.
+Threshold-encrypted batched bids may protect losing values under their stated
+quorum and batch assumptions, but small cohorts, rare resources, selected
+providers, network timing, job compatibility, and authorized task plaintext
+remain correlatable.
+
+Uniform private reclamation is not implemented by ordinary Zcash/Monero-style
+notes. The position-visible M0 recycling crate exposes pseudonymous owners and
+draw effects to its coordinator and uses injected randomness. It is a valueless
+model oracle, never a privacy fallback. The first future shielded profile queues
+an empty-pool reward until a separately reviewed live-set/forced-selection
+construction has two implementations, independent review, and measured wallet
+scalability.
+
+Personal 1:1 storage matching never enters this ledger, becomes transferable,
+or gains anonymity by being called a token. A wallet balance is only a
+best-effort ability to bid, not stored physical capacity or guaranteed service.
+
+## Current implementation boundary and moratoria
+
+Current code has a portable policy evaluator and valueless local protocol,
+resource, matching, relay, work, clearing, economics, mint, recycling, and
+journaling fixtures. It has no telemetry client, privacy settings UI, encrypted
+database/search implementation, report pipeline, deletion coordinator, native
+adapter sandbox, shielded wallet, BFT network, zero-knowledge circuit, private
+auction, or production recovery service. Tests use synthetic ciphertext; no
+crate proves that caller bytes were encrypted.
+
+Two independent moratoria remain active:
+
+- the **crypto-economic moratorium** prohibits a live/value-bearing token,
+  wallet, reward, validator network, auction, bridge, cash path, slashing
+  contract, or public market; and
+- the **workload-safety moratorium** prohibits external anonymous job intake,
+  requester-supplied/arbitrary code, private AI work, and training/fine-tuning.
+
+Privacy research, specifications, synthetic valueless fixtures, deterministic
+simulations, and isolated reviewed-library experiments do not lift either gate.
+A later ADR must name the exact capability and completed review evidence.
+
+## Privacy verification gates
+
+Before a release makes a privacy claim, it must:
+
+1. publish the actual role/data-flow inventory for every deployment mode and
+   compare packet captures, service databases, object stores, backups, logs,
+   push traffic, TURN/SFU traffic, adapters, and external providers against it;
+2. prove canaries from native content, filenames, previews, captions, reactions,
+   transcripts, files and semantic relationships do not enter non-endpoint
+   artifacts outside an explicit user-authorized disclosure;
+3. test identifier unlinkability, route downgrade, direct-IP consent, generic
+   push fallback, remote-content blocking, telemetry-off behavior, log
+   redaction, local search, report preview, and decrypting-service rekey/consent;
+4. exercise export, local deletion, remote request/acknowledgment, expired
+   leases, hostile retained copies, preservation, provider lifecycle changes,
+   and every displayed deletion state;
+5. verify contributor consent never broadens across join/update/restart and
+   pause/drain leaves no undisclosed background role or resource use;
+6. publish residual metadata, small-cohort, selected-provider, endpoint,
+   recipient, platform, and traffic-analysis limitations; and
+7. obtain independent protocol/implementation and privacy/operations review
+   before claiming production confidentiality, anonymity, unlinkability, or
+   shielded-market privacy.

@@ -1,0 +1,37 @@
+[package]
+name = "wobbegong-wayland-connection-probe"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+autobins = false
+build = false
+description = "Source-only connected Wayland stream experiment, not a client"
+
+[workspace]
+resolver = "3"
+
+[features]
+default = []
+connection-experiment = []
+
+[[bin]]
+name = "wobbegong-wayland-connection-probe"
+path = "src/main.rs"
+required-features = ["connection-experiment"]
+test = true
+bench = false
+
+[dependencies]
+wayland-client = { version = "=0.31.14", default-features = false }
+rustix = { version = "=1.1.6", default-features = false, features = ["std", "event", "fs", "net", "time", "stdio", "process"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "warn"
+pedantic = "warn"
+
+[profile.dev]
+debug = 0

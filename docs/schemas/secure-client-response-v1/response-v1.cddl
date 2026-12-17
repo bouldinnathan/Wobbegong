@@ -1,0 +1,151 @@
+; Experimental syntax only; no peer admission, negotiation execution or dispatch.
+; Canonical shortest definite CBOR, exact ordered keys; README predicates are normative.
+; Size/type grammar does not prove token issuance, author/effect truth or authorization.
+secure-client-response-v1 = {
+  0: 'org.wobbegong.secure-client.response', 1: 1, 2: token,
+  (
+  (3 => 1, 4: {0: 1..18446744073709551615, 1: 1..37, 2: refusal}) // ; RequestRejected
+  (3 => 2, 4: {0: 1..18446744073709551615, 1: 1..37, 2: request-ref}) // ; RequestAccepted
+  (3 => 3, 4: {0: 1..18446744073709551615, 1: 1..37, 2: request-ref, 3: token, 4: completion, 5: effect-disposition, ? 6: refusal, ? 7: token}) // ; TerminalNotice
+  (3 => 4, 4: {0: 1..18446744073709551615, 1: 1..37, 2: token, 3: view-kind, 4: 1..18446744073709551615}) // ; ViewReady
+  (3 => 5, 4: view-delivery) // ; ViewDelivery
+  (3 => 6, 4: {0: 1..18446744073709551615, 1: refusal}) // ; ViewUnavailable
+  (3 => 7, 4: {0: token, 1: 2..18446744073709551615, 2: token, 3: view-kind, 4: 1..18446744073709551615}) // ; ObservationUpdate
+  (3 => 8, 4: {0: token, 1: 2..18446744073709551615, 2: observation-end-reason}) // ; ObservationEnded
+  (3 => 9, 4: {0: 1..18446744073709551615, 1: lifecycle-state, 2: bool}) // ; Invalidation
+  (3 => 10, 4: {0: 1..18446744073709551615, 1: control-kind, 2: control-disposition}) ; ControlReceipt
+  )
+}
+
+view-delivery = {
+  0: 1..18446744073709551615, 1: token,
+  2: 1..18446744073709551615, 3: 1..5000,
+  (
+  (4 => 1, 5: profile-list-view) // ; ProfileList
+  (4 => 2, 5: lifecycle-view) // ; Lifecycle
+  (4 => 3, 5: initialization-view) // ; Initialization
+  (4 => 4, 5: lock-status-view) // ; LockStatus
+  (4 => 5, 5: lifecycle-subscription-view) // ; LifecycleSubscription
+  (4 => 6, 5: detached-view) // ; Detached
+  (4 => 7, 5: contact-comparison-view) // ; ContactComparison
+  (4 => 8, 5: contact-view) // ; Contact
+  (4 => 9, 5: conversation-view) // ; Conversation
+  (4 => 10, 5: message-page-view) // ; MessagePage
+  (4 => 11, 5: search-page-view) // ; SearchPage
+  (4 => 12, 5: draft-preview-view) // ; DraftPreview
+  (4 => 13, 5: operation-view) // ; Operation
+  (4 => 14, 5: delivery-subscription-view) // ; DeliverySubscription
+  (4 => 15, 5: cancellation-view) // ; Cancellation
+  (4 => 16, 5: recovery-preview-view) // ; RecoveryPreview
+  (4 => 17, 5: recovery-outcome-view) // ; RecoveryOutcome
+  (4 => 18, 5: revocation-preview-view) // ; RevocationPreview
+  (4 => 19, 5: revocation-outcome-view) // ; RevocationOutcome
+  (4 => 20, 5: deletion-preview-view) // ; DeletionPreview
+  (4 => 21, 5: deletion-outcome-view) // ; DeletionOutcome
+  (4 => 22, 5: redacted-diagnostics-view) // ; RedactedDiagnostics
+  (4 => 23, 5: inert-navigation-view) // ; InertNavigation
+  (4 => 24, 5: lifecycle-observation-view) // ; LifecycleObservation
+  (4 => 25, 5: delivery-observation-view) // ; DeliveryObservation
+  (4 => 26, 5: conversation-list-view) // ; ConversationList
+  (4 => 27, 5: history-import-view) // ; HistoryImport
+  (4 => 28, 5: contact-operation-list-view) // ; ContactOperationList
+  (4 => 29, 5: contact-abandonment-preview-view) // ; ContactAbandonmentPreview
+  (4 => 30, 5: contact-abandonment-outcome-view) // ; ContactAbandonmentOutcome
+  (4 => 31, 5: recovery-candidate-view) ; RecoveryCandidate
+  (4 => 32, 5: contact-invitation-view) ; ContactInvitation
+  )
+}
+
+contact-operation-list-view = {0: [0*32 contact-operation-entry], ? 1: cursor-ref}
+contact-abandonment-preview-view = {0: intent-ref, 1: contact-operation-ref, 2: bstr .size 32}
+contact-abandonment-outcome-view = {0: contact-operation-ref}
+recovery-candidate-view = {0: recovery-candidate-ref, 1: bstr .size 32, 2: 0..18446744073709551615}
+contact-invitation-view = {0: contact-invitation-ref, 1: 0..147988, 2: 1..147988, 3: bstr .size (1..32768), 4: bool}
+
+profile-list-view = {0: [0*4 profile-entry]}
+lifecycle-view = {0: lifecycle-state}
+initialization-view = {0: lifecycle-state, 1: initialization-progress}
+lock-status-view = {0: lifecycle-state, 1: cleanup-state}
+lifecycle-subscription-view = {0: token, 1: 1, 2: lifecycle-state}
+detached-view = {0: cleanup-state}
+contact-comparison-view = {0: intent-ref, 1: bstr .size 32, 2: 0}
+contact-view = {0: contact-ref, 1: application-disposition}
+conversation-view = {0: conversation-ref, 1: contact-ref}
+message-page-view = {0: conversation-ref, 1: [0*64 message-item], ? 2: cursor-ref}
+search-page-view = {0: conversation-ref, 1: tstr .size (1..256), 2: [0*64 message-item], ? 3: cursor-ref}
+draft-preview-view = {0: draft-ref, 1: conversation-ref, 2: tstr .size (1..8192)}
+operation-view = {0: operation-ref, 1: application-disposition, 2: delivery-state}
+delivery-subscription-view = {0: token, 1: 1, 2: operation-ref, 3: delivery-state}
+cancellation-view = {0: request-ref, 1: cancellation-disposition, 2: effect-disposition}
+recovery-preview-view = {0: intent-ref, 1: bstr .size 32, 2: bstr .size 32, 3: bstr .size 32, 4: 0..18446744073709551615, 5: [1*32 conversation-ref], 6: 0..18446744073709551615, 7: 0..18446744073709551615, 8: 0..4294967295, 9: 0..4294967295}
+recovery-outcome-view = {0: operation-ref, 1: application-disposition, 2: propagation-state}
+revocation-preview-view = {0: intent-ref, 1: device-ref, 2: bstr .size 32, 3: bool}
+revocation-outcome-view = {0: operation-ref, 1: application-disposition, 2: propagation-state}
+deletion-preview-view = {0: intent-ref, 1: owned-event-ref, 2: conversation-ref, 3: tstr .size (0..256), 4: 0}
+deletion-outcome-view = {0: operation-ref, 1: application-disposition, 2: propagation-state, 3: 0}
+redacted-diagnostics-view = {0: 0..4, 1: 0..8, 2: 0..64, 3: 0..8, 4: 0..2, 5: 0..256, 6: lifecycle-state}
+inert-navigation-view = {0: navigation-action, ? 1: profile-ref, ? 2: conversation-ref}
+lifecycle-observation-view = {0: lifecycle-state, 1: bool}
+delivery-observation-view = {0: operation-ref, 1: delivery-state}
+conversation-list-view = {0: [0*32 conversation-entry], ? 1: cursor-ref}
+history-import-view = {0: history-candidate-ref, 1: 0..147456, 2: 1..147456, 3: bool}
+
+secure-client-control-v1 = {
+  0: 'org.wobbegong.secure-client.control', 1: 1, 2: token,
+  3: 1..18446744073709551615,
+  (
+  (4 => 1, 5: {0: token}) // ; ConsumeView
+  (4 => 2, 5: {0: token}) // ; ReleaseView
+  (4 => 3, 5: {0: request-ref, 1: token}) // ; AcknowledgeTerminal
+  (4 => 4, 5: {0: token}) // ; StopObservation
+  (4 => 5, 5: {0: resource-ref}) ; ReleaseResource
+  )
+}
+
+secure-client-protocol-hello-v1 = {
+  0: 'org.wobbegong.secure-client.protocol', 1: 1, 2: token,
+  3: protocol-role, 4: protocol-lane, 5: 1
+}
+
+token = bstr .size 16 ; nonzero; never authority by syntax
+profile-entry = {0: profile-ref, 1: 1..4}
+contact-operation-entry = {0: contact-operation-ref, 1: 1..32, 2: bstr .size 32, 3: contact-operation-phase}
+conversation-entry = {0: conversation-ref, 1: 1..32, 2: bstr .size 32}
+message-item = {0: 1..64, 1: author, 2: tstr .size (1..8192), ? 3: owned-event-ref}
+resource-ref = bstr .size 17 ; kind 1..14 except Request(7), nonzero tail
+profile-ref = bstr .size 17 ; kind 1, nonzero 16-byte tail
+contact-ref = bstr .size 17 ; kind 2, nonzero 16-byte tail
+conversation-ref = bstr .size 17 ; kind 3, nonzero 16-byte tail
+cursor-ref = bstr .size 17 ; kind 4, nonzero 16-byte tail
+draft-ref = bstr .size 17 ; kind 5, nonzero 16-byte tail
+operation-ref = bstr .size 17 ; kind 6, nonzero 16-byte tail
+request-ref = bstr .size 17 ; kind 7, nonzero 16-byte tail
+intent-ref = bstr .size 17 ; kind 8, nonzero 16-byte tail
+history-candidate-ref = bstr .size 17 ; kind 9, nonzero 16-byte tail
+recovery-candidate-ref = bstr .size 17 ; kind 10, nonzero 16-byte tail
+contact-invitation-ref = bstr .size 17 ; kind 15, nonzero 16-byte tail
+range-ref = bstr .size 17 ; kind 11, nonzero 16-byte tail
+device-ref = bstr .size 17 ; kind 12, nonzero 16-byte tail
+owned-event-ref = bstr .size 17 ; kind 13, nonzero 16-byte tail
+contact-operation-ref = bstr .size 17 ; kind 14, nonzero 16-byte tail
+
+response-kind = 1 / 2 / 3 / 4 / 5 / 6 / 7 / 8 / 9 / 10 ; RequestRejected, RequestAccepted, TerminalNotice, ViewReady, ViewDelivery, ViewUnavailable, ObservationUpdate, ObservationEnded, Invalidation, ControlReceipt
+control-kind = 1 / 2 / 3 / 4 / 5 ; ConsumeView, ReleaseView, AcknowledgeTerminal, StopObservation, ReleaseResource
+view-kind = 1 / 2 / 3 / 4 / 5 / 6 / 7 / 8 / 9 / 10 / 11 / 12 / 13 / 14 / 15 / 16 / 17 / 18 / 19 / 20 / 21 / 22 / 23 / 24 / 25 / 26 / 27 / 28 / 29 / 30 / 31 / 32 ; ProfileList, Lifecycle, Initialization, LockStatus, LifecycleSubscription, Detached, ContactComparison, Contact, Conversation, MessagePage, SearchPage, DraftPreview, Operation, DeliverySubscription, Cancellation, RecoveryPreview, RecoveryOutcome, RevocationPreview, RevocationOutcome, DeletionPreview, DeletionOutcome, RedactedDiagnostics, InertNavigation, LifecycleObservation, DeliveryObservation, ConversationList, HistoryImport, ContactOperationList, ContactAbandonmentPreview, ContactAbandonmentOutcome, RecoveryCandidate, ContactInvitation
+contact-operation-phase = 1 / 2 / 3 / 4 ; Prepared, Applied, AlreadyApplied, Abandoned; historical only
+lifecycle-state = 1 / 2 / 3 / 4 / 5 ; Locked, Unlocking, Unlocked, Unavailable, Fenced
+refusal = 1 / 2 / 3 / 4 / 5 / 6 / 7 / 8 / 9 / 10 / 11 / 12 / 13 ; Unsupported, Invalid, Limit, Busy, Stale, Closed, Locked, Unavailable, Fenced, NotAuthorized, Expired, Cancelled, Indeterminate
+effect-disposition = 1 / 2 / 3 / 4 ; NotApplicable, NotApplied, Committed, Indeterminate
+application-disposition = 1 / 2 ; Applied, AlreadyApplied
+propagation-state = 1 / 2 / 3 / 4 / 5 ; NotStarted, Pending, Partial, DeclaredTargetsSatisfied, Indeterminate
+cleanup-state = 1 / 2 ; Unacknowledged, Quiesced
+completion = 1 / 2 ; Succeeded, Refused
+control-disposition = 1 / 2 / 3 ; Applied, NoCurrentTarget, Refused
+delivery-state = 1 / 2 / 3 / 4 / 5 / 6 / 7 / 8 / 9 / 10 / 11 / 12 ; LocalQueued, SubmissionIndeterminate, CarrierAccepted, CarrierStored, CarrierPartial, RecipientAcknowledged, CancellationIndeterminate, CancellationTooLate, Cancelled, Expired, BlockedByPolicy, Unavailable
+initialization-progress = 1 / 2 / 3 ; Initialized, Reconciled, ReconciliationRequired
+author = 1 / 2 ; SelfAuthored, Peer
+cancellation-disposition = 1 / 2 / 3 / 4 ; CancelledBeforeEffect, CancellationRequested, AlreadyTerminal, UnknownTarget
+navigation-action = 1 / 2 / 3 / 4 ; Profile, Conversation, Settings, Dismiss
+observation-end-reason = 1 / 2 / 3 / 4 / 5 / 6 / 7 ; Stopped, AuthorizationLost, ProfileChanged, Unavailable, Fenced, Expired, SequenceExhausted
+protocol-role = 1 / 2 ; Core, Gui
+protocol-lane = 1 / 2 ; Control, Data

@@ -1,0 +1,6 @@
+[advisories]
+# OpenMLS 0.9.0 currently resolves this through its unconditional
+# hpke-rs/libcrux/hax build graph. The advisory is maintenance-only, not a
+# vulnerability. Group creation remains unconditionally closed and every
+# promotion must re-review/remove this narrow exception.
+ignore = ["RUSTSEC-2026-0173"]

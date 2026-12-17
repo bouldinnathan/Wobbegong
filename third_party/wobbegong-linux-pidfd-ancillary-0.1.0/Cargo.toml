@@ -1,0 +1,21 @@
+[package]
+name = "wobbegong-linux-pidfd-ancillary"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+description = "Narrow Linux-only owned SCM_PIDFD and SCM_CREDENTIALS receiver"
+
+[dependencies]
+libc = { version = "=0.2.183", default-features = false }
+
+[dev-dependencies]
+rustix = { version = "=1.1.6", default-features = false, features = ["fs", "net", "pipe", "process", "std", "stdio"] }
+
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = "warn"
+pedantic = "warn"

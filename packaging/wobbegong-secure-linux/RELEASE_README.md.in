@@ -1,0 +1,70 @@
+# Wobbegong
+
+Encrypted chat for Ubuntu 24.04, Debian 13, Arch Linux, and Manjaro on x86-64.
+Paste this in a terminal as your regular user. It needs `curl` and will prompt
+for administrator access and your update preference.
+
+```sh
+@INSTALL_DESKTOP@
+```
+
+Use the browser code printed by the installer, then choose a suggested name
+and set your vault passphrase. Open **Wobbegong** from your application menu
+to start it again.
+
+## Headless client
+
+On your Linux host, paste this into a terminal.
+
+```sh
+@INSTALL_HEADLESS@
+```
+
+To open or unlock the account managed by the service, run
+`wbg --service-vault ui access-code` on the host. Open
+`http://127.0.0.1:28421/` and paste the code. From another computer, use SSH
+local port forwarding to that same loopback port. Create or unlock the
+service's vault in the paired browser. A vault starts locked after restart.
+
+## Router
+
+Paste this on the router host.
+
+```sh
+@INSTALL_ROUTER@
+```
+
+At **Router listen address**, enter the host's LAN or VPN IP and the port you
+want to use, such as `192.168.1.50:19410`. For that address, allow inbound
+**TCP 19410** through the host firewall from trusted peers on your LAN or VPN.
+
+Enter the approved bootstrap relay's address and key when prompted. The
+service uses its own node identity and starts at boot.
+Check it with `systemctl --user status wobbegong-router.service`.
+
+## Updates
+
+If you installed from the former release repository, rerun the command for
+your install type once to switch your package feed to this repository.
+
+Choose automatic updates when you install. Ubuntu and Debian add the
+Wobbegong feed to `unattended-upgrades`. Arch and Manjaro schedule
+`pacman -Syu` at about 04:00 local time when enabled. That upgrades the
+**entire host**.
+Running Wobbegong processes use the new files on their next restart.
+
+Ubuntu and Debian manual update.
+
+```sh
+sudo apt-get update && sudo apt-get install --only-upgrade wobbegong
+```
+
+Arch and Manjaro manual update.
+
+```sh
+sudo pacman -Syu
+```
+
+Disable Wobbegong's automatic update setting on Ubuntu or Debian with
+`sudo rm -f /etc/apt/apt.conf.d/52wobbegong-updates`. On Arch or Manjaro, run
+`sudo systemctl disable --now wobbegong-arch-updates.timer`.

@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "upstream": {
+    "name": "openmls_basic_credential",
+    "version": "0.6.0",
+    "archive_url": "https://static.crates.io/crates/openmls_basic_credential/openmls_basic_credential-0.6.0.crate",
+    "archive_sha256": "dbd3f0c3422e7c7a8496f042b547b0c28d0793f8ba97feb401966e58196a1e40",
+    "declared_license": "MIT",
+    "original_file_sha256": {
+      ".cargo_vcs_info.json": "26bb02c3f566536e602997915fbdecec8603e7faf5a93ced6492ec658482aaa0",
+      "CHANGELOG.md": "1703a95e4d51cad70f44114b46f5762f929f6f92f80b968277c4a9c02d49f22e",
+      "Cargo.lock": "5ac9252cf5fa05408a3a333aa4c3599aa4c40d928489513e27c6a5207a96c236",
+      "Cargo.toml": "8d037934222a1f0f5d1691dea14b0aa7119a653eefe9ff82d91f880fbb569ac5",
+      "Cargo.toml.orig": "7c3a543dd6f15de34519ed9943c3b3192303e8c25fa3a9ff397e8222dbfe0c24",
+      "README.md": "965f3a6f43290d2461caef53c7c09f29002321930a0ead55cfc7fddc6b1525df",
+      "src/lib.rs": "7e2185c9dc4b03956ef850dca2a5d6ec457c5037f2b73c41065474e1880b32a7"
+    }
+  },
+  "patch_purpose": [
+    "Adapt P256/P3840.14 key generation and signatures.",
+    "Bridge old fallible OS RNG to new traits; entropy failure returns InsufficientRandomness.",
+    "Enable ML-DSA zeroize and Zeroizing temporary key material; retain entropy failure controls."
+  ],
+  "file_delta": {
+    "modified": [
+      "Cargo.toml",
+      "src/lib.rs"
+    ],
+    "added": [
+      "src/entropy_tests.rs"
+    ],
+    "omitted": []
+  },
+  "patched_file_sha256": {
+    "CHANGELOG.md": "1703a95e4d51cad70f44114b46f5762f929f6f92f80b968277c4a9c02d49f22e",
+    "Cargo.toml.orig": "7c3a543dd6f15de34519ed9943c3b3192303e8c25fa3a9ff397e8222dbfe0c24",
+    "Cargo.lock": "5ac9252cf5fa05408a3a333aa4c3599aa4c40d928489513e27c6a5207a96c236",
+    ".cargo_vcs_info.json": "26bb02c3f566536e602997915fbdecec8603e7faf5a93ced6492ec658482aaa0",
+    "README.md": "965f3a6f43290d2461caef53c7c09f29002321930a0ead55cfc7fddc6b1525df",
+    "Cargo.toml": "6e0977c339e577732377d9ec094c98a032493a63a660a3f16fdb22ad5002daad",
+    "src/lib.rs": "947a1500e5b592e20b371363ded93c78376c07557a54ac39a32b057d4d3310f0",
+    "src/entropy_tests.rs": "8550f4b29dad3274610a4efd1664bdc11089512d223b4319990a124f9550e9e4"
+  },
+  "qualification": {
+    "private_candidate": "Actual Rust1.91:25 tests and strict allfeature/alltarget Clippy passed; includes platform4 tests. Rust1.99 cross-version provider compatibility verified separately.",
+    "product": "Isolated Rust1.99 allfeature/alltarget workspace compile passed;27 default-feature library tests passed, including2known defect reproductions.",
+    "limitations": [
+      "Full Rust1.91 product qualification pending",
+      "Independent security review pending",
+      "Native/GTK/release gates pending",
+      "Four denied advisory warnings remain in product graph"
+    ]
+  },
+  "retained_evidence_root": "target/step06-dependency-remediation-20261031/crypto-provider-migration-20261107-v1",
+  "integration_task": "STEP-06.crypto-provider-integration"
+}

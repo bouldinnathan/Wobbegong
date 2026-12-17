@@ -1,0 +1,22 @@
+[package]
+name = "wobbegong-secure-repository"
+description = "Fail-closed generation-CAS encrypted repository contract for Wobbegong"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+readme = "README.md"
+
+[dependencies]
+sha2 = { version = "=0.10.9", default-features = false, features = ["std"] }
+wobbegong-carrier-api = { path = "../carrier-api" }
+
+[dev-dependencies]
+wobbegong-secure-wire = { path = "../secure-wire" }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "warn"
+pedantic = "warn"

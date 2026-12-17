@@ -1,0 +1,10 @@
+[package]
+name = "wobbegong-protocol"
+description = "Ciphertext-only carrier boundary and replay-safe envelope types for Wobbegong"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true

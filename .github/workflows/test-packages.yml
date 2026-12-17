@@ -1,0 +1,223 @@
+name: Internal test packages
+
+on:
+  push:
+    branches: [testing]
+    tags: ["wbg-test-linux-arm64-*"]
+    paths:
+      - ".github/workflows/test-packages.yml"
+      - "scripts/build_package.py"
+      - "scripts/fetch_test_package.py"
+      - "scripts/install_linux.py"
+      - "scripts/package_manifest.py"
+      - "scripts/package_sbom.py"
+      - "scripts/test_package_manifest.py"
+      - "scripts/packaged_ui.py"
+      - "scripts/smoke_desktop_package.py"
+      - "scripts/smoke_native_profile_package.py"
+      - "scripts/linux_runtime_report.py"
+      - "packaging/wobbegong-secure-*/**"
+      - "clients/wobbegong-android/**"
+      - "clients/wobbegong-secure/ui/**"
+      - "crates/wbg-*/**"
+      - "crates/carrier-api/**"
+      - "crates/secure-wire/**"
+      - "Cargo.*"
+      - "rust-toolchain.toml"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Test package to rebuild
+        type: choice
+        options: [all, linux, linux-arm64, debian, arch, android, windows]
+        default: all
+
+permissions:
+  contents: read
+
+jobs:
+  linux-package:
+    if: (github.event_name == 'push' && github.ref_type == 'branch') || inputs.target == 'all' || inputs.target == 'linux' || inputs.target == 'debian'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      WOBBEGONG_PACKAGE_TARGET: ${{ inputs.target || 'all' }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@1.91.0
+      - name: Build the Linux test archive
+        if: env.WOBBEGONG_PACKAGE_TARGET != 'debian'
+        run: python3 scripts/build_package.py linux --output-dir target/ci-linux-package --jobs 2
+      - name: Check offline package verification
+        run: python3 scripts/test_package_manifest.py
+      - name: Build and check the Debian package
+        if: env.WOBBEGONG_PACKAGE_TARGET == 'all' || env.WOBBEGONG_PACKAGE_TARGET == 'debian'
+        run: |
+          python3 scripts/build_package.py debian --output-dir target/ci-debian-package
+          package=(target/ci-debian-package/*.deb)
+          dpkg-deb --info "${package[0]}"
+          python3 scripts/smoke_desktop_package.py "${package[0]}" --commit "$GITHUB_SHA"
+      - name: Check the Linux package
+        if: env.WOBBEGONG_PACKAGE_TARGET == 'all' || env.WOBBEGONG_PACKAGE_TARGET == 'linux'
+        run: |
+          package="wobbegong-secure-private-${GITHUB_SHA:0:12}-linux-x86_64"
+          tar -xzf "target/ci-linux-package/$package.tar.gz" -C "$RUNNER_TEMP"
+          python3 scripts/smoke_desktop_package.py "$RUNNER_TEMP/$package" --commit "$GITHUB_SHA"
+      - name: Build and check the native profile archive
+        if: env.WOBBEGONG_PACKAGE_TARGET == 'all' || env.WOBBEGONG_PACKAGE_TARGET == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev libpam0g-dev libssl-dev pkg-config cmake clang
+          pkg-config --atleast-version=4.14 gtk4
+          python3 scripts/build_package.py native-profile --output-dir target/ci-native-profile-package --jobs 2
+          package="wobbegong-native-profile-private-${GITHUB_SHA:0:12}-linux-x86_64"
+          tar -xzf "target/ci-native-profile-package/$package.tar.gz" -C "$RUNNER_TEMP"
+          python3 scripts/smoke_native_profile_package.py "$RUNNER_TEMP/$package" --commit "$GITHUB_SHA"
+      - name: Collect the paired unsigned Linux candidate
+        if: env.WOBBEGONG_PACKAGE_TARGET == 'all' || env.WOBBEGONG_PACKAGE_TARGET == 'linux'
+        run: >-
+          python3 scripts/build_package.py collect --commit "$GITHUB_SHA"
+          --output-dir target/ci-paired-linux-package
+          target/ci-linux-package target/ci-native-profile-package
+      - uses: actions/upload-artifact@v4
+        if: github.event.repository.private && env.WOBBEGONG_PACKAGE_TARGET != 'debian'
+        with:
+          name: wobbegong-linux-test-package
+          path: target/ci-linux-package
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: github.event.repository.private && (env.WOBBEGONG_PACKAGE_TARGET == 'all' || env.WOBBEGONG_PACKAGE_TARGET == 'linux')
+        with:
+          name: wobbegong-paired-linux-unsigned-candidate
+          path: target/ci-paired-linux-package
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: github.event.repository.private && (env.WOBBEGONG_PACKAGE_TARGET == 'all' || env.WOBBEGONG_PACKAGE_TARGET == 'debian')
+        with:
+          name: wobbegong-debian-test-package
+          path: target/ci-debian-package
+          if-no-files-found: error
+          retention-days: 7
+  linux-arm64-package:
+    if: startsWith(github.ref, 'refs/tags/wbg-test-linux-arm64-') || inputs.target == 'linux-arm64'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@1.91.0
+      - name: Build and check the Linux ARM64 test archive
+        run: |
+          python3 scripts/build_package.py linux-arm64 --output-dir target/ci-linux-arm64-package --jobs 2
+          package="wobbegong-secure-private-${GITHUB_SHA:0:12}-linux-aarch64"
+          tar -xzf "target/ci-linux-arm64-package/$package.tar.gz" -C "$RUNNER_TEMP"
+          python3 scripts/smoke_desktop_package.py "$RUNNER_TEMP/$package" --commit "$GITHUB_SHA"
+      - uses: actions/upload-artifact@v4
+        if: github.event.repository.private
+        with:
+          name: wobbegong-linux-arm64-test-package
+          path: target/ci-linux-arm64-package
+          if-no-files-found: error
+          retention-days: 7
+  android-package:
+    if: (github.event_name == 'push' && github.ref_type == 'branch') || inputs.target == 'all' || inputs.target == 'android'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@1.91.0
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install Android command-line tools and pinned SDK packages
+        uses: android-actions/setup-android@138b5fb1cf087fdb4c5f3c621466fe304d0cf2e3 # v4.0.3
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.1 ndk;28.2.13676358'
+      - name: Build the Android test APK
+        run: python3 scripts/build_package.py android --output-dir target/ci-android-package --jobs 2
+      - uses: actions/upload-artifact@v4
+        if: github.event.repository.private
+        with:
+          name: wobbegong-android-test-package
+          path: target/ci-android-package
+          if-no-files-found: error
+          retention-days: 7
+  windows-package:
+    if: (github.event_name == 'push' && github.ref_type == 'branch') || inputs.target == 'all' || inputs.target == 'windows'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@1.91.0
+      - name: Build the Windows test ZIP
+        run: python3 scripts/build_package.py windows --output-dir target/ci-windows-package --jobs 2
+      - uses: actions/upload-artifact@v4
+        if: github.event.repository.private
+        with:
+          name: wobbegong-windows-test-package
+          path: target/ci-windows-package
+          if-no-files-found: error
+          retention-days: 7
+  arch-package:
+    if: (github.event_name == 'push' && github.ref_type == 'branch') || inputs.target == 'all' || inputs.target == 'arch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    container: archlinux:base-devel
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Prepare the Arch build environment
+        run: pacman -Syu --noconfirm --needed git python rustup
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build and check the Arch package
+        run: |
+          build_root="$(mktemp -d)"
+          git -c safe.directory="$GITHUB_WORKSPACE" clone --quiet --no-local "$GITHUB_WORKSPACE" "$build_root/source"
+          git -C "$build_root/source" checkout --quiet --detach "$GITHUB_SHA"
+          useradd --create-home --user-group wbg-build
+          chown -R wbg-build:wbg-build "$build_root"
+          (
+            cd "$build_root/source"
+            runuser -u wbg-build -- python3 scripts/build_package.py arch --output-dir target/ci-arch-package
+          )
+          package=("$build_root"/source/target/ci-arch-package/*.pkg.tar.zst)
+          pacman -Qip "${package[0]}"
+          runuser -u wbg-build -- python3 "$build_root/source/scripts/smoke_desktop_package.py" \
+            "${package[0]}" --commit "$GITHUB_SHA"
+          mkdir -p target
+          cp -a "$build_root/source/target/ci-arch-package" target/
+      - uses: actions/upload-artifact@v4
+        if: github.event.repository.private
+        with:
+          name: wobbegong-arch-test-package
+          path: target/ci-arch-package
+          if-no-files-found: error
+          retention-days: 7
+  windows-smoke:
+    needs: windows-package
+    if: github.event.repository.private && ((github.event_name == 'push' && github.ref_type == 'branch') || inputs.target == 'all' || inputs.target == 'windows')
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Check signed ZIP installation
+        run: python -m unittest discover -s scripts -p test_package_manifest.py
+      - uses: actions/download-artifact@v5
+        with:
+          name: wobbegong-windows-test-package
+          path: target/ci-windows-package
+      - name: Check the Windows package
+        shell: pwsh
+        run: |
+          $package = "wobbegong-secure-private-$($env:GITHUB_SHA.Substring(0, 12))-windows-x86_64"
+          Expand-Archive -LiteralPath "target/ci-windows-package/$package.zip" -DestinationPath $env:RUNNER_TEMP
+          python scripts/smoke_desktop_package.py (Join-Path $env:RUNNER_TEMP $package) --commit $env:GITHUB_SHA

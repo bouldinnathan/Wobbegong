@@ -1,0 +1,36 @@
+{
+  "schema": "wobbegong-local-boundary-provenance.v1",
+  "package": "wobbegong-linux-pidfd-ancillary",
+  "version": "0.1.0",
+  "source": "repository-original frozen-design implementation",
+  "platform": "linux",
+  "rust_version": "1.91",
+  "design": {
+    "path": "target/step06-graphical-launch-safe-pidfd-ancillary-design-daybreak-20261112/safe-pidfd-ancillary-design-v1.json",
+    "sha256": "70bfd73a1d68c14e6a432508bcac0cfa3f3c69c7ac932dfb3df60bf250c0f5be"
+  },
+  "fixed_authority_contract": {
+    "path": "target/step06-graphical-launch-authority-design-daybreak-20261112/graphical-launch-authority-contract-v1.json",
+    "sha256": "8546ae27c27275780dfbb7bb23a002a7a79452ac233d495a7b29c40ee9624ac3"
+  },
+  "dependency": {
+    "name": "libc",
+    "version": "0.2.183",
+    "crate_archive_sha256": "b5b646652bf6661599e1da8901b3b9522896f01e736bad5f723fe7a3a27f899d",
+    "upstream_license": "MIT OR Apache-2.0",
+    "license_scope": "upstream libc dependency only; not Wobbegong repository-original material"
+  },
+  "linux_uapi": {
+    "origin_commit": "5e2ff6704a275be009be8979af17c52361b79b89",
+    "asm_generic_socket_h_sha256": "e833d32d3d8d03732021da6968665431d693ab4effdd4d39965ff05115a4ed21",
+    "glibc_bits_socket_h_sha256": "a791222711a273ab0ef952f8c6a0e73103beff048c46966097dba1349572f42d"
+  },
+  "repository_original_license_policy": {
+    "status": "deferred-private",
+    "authority": "ADR 0017 and LICENSE_POLICY.md",
+    "public_license_selected": false,
+    "distribution_right_granted": false,
+    "statement": "Repository-original licensing remains unresolved; this metadata grants no public or private distribution right."
+  },
+  "authority": "none; safe ownership and parsing boundary only"
+}

@@ -1,0 +1,27 @@
+{
+  "registry_format": "org.wobbegong.test-vector-registry.v1",
+  "purpose": "Non-protocol evidence inventory for quarantined language-neutral test-vector sets.",
+  "version": 1,
+  "reviewed_at": "2026-08-02",
+  "normative_protocol": false,
+  "schema_registry_effect": "none",
+  "vector_set_count": 1,
+  "sets": [
+    {
+      "id": "org.wobbegong.test-vectors.legacy-m0.federation-recycling.recycling-command.v1",
+      "version": 1,
+      "target_requirement": "legacy-m0-federation-recycling-command-codec",
+      "artifact": "test-vectors/legacy-m0/federation-recycling/recycling-command-v1.json",
+      "artifact_sha256": "b07171604c6d6ce349fa47c0b62f5eb404e359c24e77bf415ea480a41cebe1c3",
+      "evidence_level": "reference-model",
+      "cross_check": "crates/federation-recycling/tests/language_neutral_vectors.rs",
+      "legacy_fixture": true,
+      "synthetic_only": true,
+      "normative_protocol": false,
+      "value_bearing": false,
+      "promotion_allowed": false,
+      "crypto_economic_moratorium": true,
+      "workload_safety_moratorium": true
+    }
+  ]
+}

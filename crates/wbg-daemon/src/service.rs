@@ -1,0 +1,7160 @@
+//! Core `wbgd` runtime: account/vault lifecycle, overlay RPC
+//! handlers (`DhtEngine` + isolated `BlockStore`), 1-shot `SlotRoster` invites (`X3DH` +
+//! `DoubleRatchetSession`), honest 4-stage DM receipts, `outbox_journal` worker, and
+//! 64 KiB encrypt-before-transfer media replication.
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::fs::File;
+use std::future::Future;
+use std::io::Cursor;
+use std::net::SocketAddr;
+use std::ops::RangeInclusive;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock, Weak};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use ed25519_dalek::SigningKey;
+use futures_util::{StreamExt, stream, stream::FuturesUnordered};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use subtle::ConstantTimeEq;
+use tokio::sync::{Mutex, MutexGuard, Notify, RwLock, Semaphore, broadcast, watch};
+use tokio::task::JoinHandle;
+use wbg_crypto::{
+    AccountId, AttachmentCapability, BlobCid, DoubleRatchetSession, IdentityDescriptor,
+    IdentityKeyPair, MediaKey, OneTimePreKeyPair, PreKeyBundle, RatchetMessage, SUITE_TAG,
+    SignedPreKeyPair, SpaceEpochKey, X3dhRecipientKeys, decode_wbg0_cbor_string, decode_wbg0_fixed,
+    decrypt_media_chunk, encode_wbg0_cbor_string, encode_wbg0_string, encrypt_media, safety_code,
+    x3dh_initiate, x3dh_respond,
+};
+use wbg_dht::{
+    DEFAULT_DIRECTORY_SUBKEY_COUNT, DIRECTORY_DESCRIPTOR_SUBKEY, DhtEngine, DhtSchema,
+    HANDLE_DIRECTORY_SUBKEY, INVITE_OFFER_SUBKEY, INVITE_RESPONSE_SUBKEY, OpaqueRecordId,
+    RecordCapability, SignedSubkey, create_contact_directory, create_contact_invite,
+    derive_handle_lookup_capability, open_invite_offer, open_invite_response, seal_invite_offer,
+    seal_invite_response,
+};
+use wbg_overlay::{
+    AppCall, AppMessage, AppReply, CallHandler, InboundAppMessage, NodePublicDescriptor,
+    OverlayConfig, OverlayError, OverlayNode, PeerEntry, PrivateRoute, ReplicaStageRefusal,
+    RouteHop, SafetyRoute, parse_peer_spec,
+};
+use wbg_vault::blockstore::{
+    BlockReservation, OfflineAttachmentReservation, ReclaimedRelayStorage,
+};
+use wbg_vault::{
+    BlockStore, ContactRecord, DEFAULT_BLOCKSTORE_QUOTA_BYTES, DEFAULT_MAX_CHUNK_BYTES,
+    DhtSubkeyEntry, DmSearchCursor, DmSearchMatch, DmSessionRecord, LocalAccountRecord,
+    MessageRecord, MessageScopeKind, OutboxEntry, PreKeyKind, PreKeyRecord, ReceiptState,
+    RelayDhtStore, SavedMessageMatch, SpaceSearchMatch, VaultDb, VaultError,
+};
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::commons_media::{
+    saved_commons_page, saved_commons_revision_matches, saved_commons_source_matches,
+};
+use crate::config::{
+    BYTES_PER_MIB, DaemonConfig, acquire_data_dir_lock, append_saved_relay, forget_saved_relay,
+    is_loopback_peer_spec, load_or_create_hop_key, load_saved_home_domain,
+    normalize_relay_endpoint, read_saved_media_limit, read_saved_media_relay_limit,
+    read_saved_relays, relay_pin_address, require_saved_relay_slot, save_connected_relay,
+    save_home_domain, saved_relay_at,
+};
+use crate::error::{DaemonError, Result};
+use crate::media_repair::{ReplicaRepairAccess, dm_attachment, validate_replica_extent};
+use crate::replicas::{
+    ReplicaChunk, ReplicaStaging, StageRefusal, replica_availability, replica_chunk,
+};
+use crate::spaces::CallReceiveState;
+use crate::types::{
+    AcceptInviteRequest, AccountActivationResponse, AccountSummary, ActiveContactInvite,
+    AttachmentRef, CommonsFileRevision, CommonsMediaSource, ConnectPeerRequest,
+    ConnectPeerResponse, ContactView, ContactsListResponse, CreateAccountRequest,
+    CreateInviteResponse, DaemonEvent, DirectX3dhBootstrap, DirectX3dhEnvelope, DmAlertsRequest,
+    DmAlertsSnapshot, DmReceiptKey, DmWirePayload, EmbedPreview, HandleDirectoryCard,
+    InviteOfferPayload, InviteResponsePayload, InviteWireToken, KnownPeerEndpoint,
+    LockAccountResponse, MarkReadRequest, MarkReadResponse, MediaCacheFailure,
+    MediaDownloadRequest, MediaDownloadResponse, MediaReplicationReport, MediaStorageStatus,
+    MediaUploadRequest, MediaUploadResponse, MessageEnvelopeResponse, MessageView,
+    MessagesListResponse, OutboxJournalTask, PassphraseRequest, PendingContactInvite,
+    PersistedIdentityBundle, RelayConnectionRole, RelayConnectionStatus, RelayConnectionsStatus,
+    RelayPinRequest, ResolveContactRequest, RouterStatus, SelectServerRequest, SendDmRequest,
+    ShareDmAttachmentRequest, ShareDmAttachmentResponse, StatusResponse, VaultStatus,
+    VerifyContactRequest, VerifyContactResponse, WATCH_LINK_NO_ATTACHMENT, WatchSyncRequest,
+    WatchSyncSignal, format_receipt_pascal,
+};
+use crate::video::{MediaChunkCache, playable_video_type};
+
+const INITIAL_ONE_TIME_PREKEYS: u32 = 16;
+const MANAGED_ROUTER_FORWARD_BYTES_PER_SEC: usize = 1024 * 1024;
+const DM_HISTORY_PAGE_SIZE: u16 = 32;
+const MAX_RECENT_COMMONS_COPIES: usize = 24;
+const MAX_STARTUP_RELAY_ATTEMPTS: usize = 4;
+const MAX_NEW_RELAYS_PER_DISCOVERY: usize = 4;
+const MAX_SAFETY_RELAY_CHECKS: usize = 2;
+const MAX_ACTIVE_CONTACT_INVITES: usize = 16;
+const CONTACT_INVITE_LIFETIME_MS: u64 = 24 * 60 * 60 * 1_000;
+const CONTACT_INVITE_CLOCK_SKEW_MS: u64 = 5 * 60 * 1_000;
+const CONTACT_INVITE_REVOCATION: &[u8] = b"wbg.contact-invite.revoked.v1";
+const INVITE_REVOCATION_RELAY_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_LOCKED_INBOUND_BUFFER: usize = 256;
+const OUTBOX_DM_ACK_RETRY_MS: u64 = 1_200;
+const MANUAL_DM_RETRY_INTERVAL: Duration = Duration::from_secs(1);
+const MAX_ACTIVE_OUTBOX_TARGETS: usize = 4;
+const WATCH_SYNC_LIFETIME_MS: u64 = 15_000;
+const WATCH_SYNC_CLOCK_SKEW_MS: u64 = 5_000;
+const MAX_WATCH_POSITION_MS: u64 = 24 * 60 * 60 * 1_000;
+const OUTBOX_PUSH_RETRY_MS: u64 = 800;
+const MAX_DM_RETRY_MS: u64 = 30_000;
+const MAX_CONTROL_PUSH_ATTEMPTS: u32 = 64;
+const DM_RECEIPT_DOMAIN: &[u8] = b"wbg.v0.dm-receipt-v1\0";
+pub(crate) const HANDLE_CLAIM_SIG_DOMAIN: &[u8] = b"wbg.v0.handle-claim-v1";
+pub(crate) const MESSAGE_EDIT_SIG_DOMAIN: &[u8] = b"wbg.v0.message-edit-sig\0";
+pub(crate) const DIRECT_X3DH_MAGIC: &[u8; 8] = b"WBG0X3DH";
+pub(crate) const DIRECT_X3DH_BOOT_MARKER: &[u8; 9] = b"WBG0XBOOT";
+
+#[derive(Serialize, Deserialize)]
+struct ContactDirectoryPayload {
+    alias: String,
+    descriptor_bytes: Vec<u8>,
+    route_bytes: Vec<u8>,
+    updated_at_ms: u64,
+}
+
+/// Unlocked in-memory cryptographic state dropped and zeroized on `account/lock` or shutdown.
+pub(crate) struct UnlockedRuntime {
+    pub(crate) vault: Arc<VaultDb>,
+    // Clients can observe the session ending without retaining the old vault.
+    pub(crate) session_lifetime: watch::Sender<()>,
+    pub(crate) discord_archives_changed: watch::Sender<()>,
+    pub(crate) account_id: AccountId,
+    pub(crate) account_id_str: String,
+    pub(crate) alias: String,
+    pub(crate) identity: IdentityKeyPair,
+    pub(crate) descriptor: IdentityDescriptor,
+    pub(crate) directory_cap: RecordCapability,
+    pub(crate) private_route: PrivateRoute,
+    /// The issuer's unconsumed offers, keyed by sealed record ID.
+    pub(crate) pending_invites: HashMap<[u8; 32], PendingContactInvite>,
+    dm_alerts_revision: u64,
+    /// Known Space co-members (`account_id -> KnownPeerEndpoint`).
+    pub(crate) known_endpoints: BTreeMap<String, KnownPeerEndpoint>,
+    /// Active call room participants (`room_id -> sorted AccountIds`).
+    pub(crate) active_calls: BTreeMap<String, BTreeSet<String>>,
+    /// Rooms the local user explicitly joined during this unlock session.
+    pub(crate) joined_calls: BTreeSet<String>,
+    /// Remaining call sequences keyed by canonical wire room and whether the call is routed.
+    pub(crate) call_tx_seq: HashMap<(String, bool), RangeInclusive<u64>>,
+    /// Per-room, sender, and epoch call replay and presentation state.
+    pub(crate) call_rx_seq: HashMap<(String, [u8; 32], u64), CallReceiveState>,
+    /// Ephemeral fallback call keys for standalone/custom local rooms.
+    pub(crate) local_room_keys: HashMap<String, SpaceEpochKey>,
+    /// Last synced Space history snapshot `BlobCid` per `(space_id, epoch)`.
+    pub(crate) last_synced_history_cid: HashMap<(String, u64), [u8; 32]>,
+    pub(crate) media_chunks: MediaChunkCache,
+    pub(crate) media_draft_session: [u8; 16],
+    pub(crate) recent_commons_copies: VecDeque<AttachmentRef>,
+}
+
+impl UnlockedRuntime {
+    fn account_summary(
+        &self,
+        home_domain: Option<&str>,
+        publish_public_handles: bool,
+    ) -> Result<AccountSummary> {
+        Ok(AccountSummary {
+            account_id: self.account_id_str.clone(),
+            alias: self.alias.clone(),
+            identity_pk: self.descriptor.to_wbg0_string()?,
+            address: home_domain
+                .filter(|_| publish_public_handles)
+                .map(|domain| format_canonical_handle(&self.alias, domain)),
+        })
+    }
+}
+
+impl Drop for UnlockedRuntime {
+    fn drop(&mut self) {
+        self.identity.zeroize();
+        self.private_route.zeroize();
+        self.pending_invites.clear();
+        self.known_endpoints.clear();
+        self.active_calls.clear();
+        self.call_tx_seq.clear();
+        self.call_rx_seq.clear();
+        self.local_room_keys.clear();
+        self.last_synced_history_cid.clear();
+    }
+}
+
+/// Shared headless daemon state coordinating overlay, DHT, `BlockStore`, and `VaultDb`.
+pub(crate) struct DaemonCore {
+    pub(crate) config: DaemonConfig,
+    pub(crate) overlay: OverlayNode,
+    pub(crate) dht: DhtEngine,
+    pub(crate) blockstore: Arc<BlockStore>,
+    pub(crate) local_large_body_slots: Semaphore,
+    pub(crate) local_buffered_responses: crate::ipc::BufferedResponses,
+    pub(crate) video_stream_slots: Semaphore,
+    pub(crate) commons_requests: Semaphore,
+    pub(crate) commons_acquisition: Mutex<()>,
+    replica_staging: StdMutex<ReplicaStaging>,
+    media_limit_reload: StdMutex<()>,
+    pub(crate) attachment_transfer_slot: Semaphore,
+    pub(crate) relay_repair_notify: Notify,
+    pub(crate) youtube_metadata: Option<crate::youtube::YouTubeMetadata>,
+    pub(crate) history_search_slot: Arc<Semaphore>,
+    /// Vaultless persistent zero-knowledge DHT store (`<data-dir>/relay-dht/dht.sqlite`) when `relay_enabled`.
+    pub(crate) relay_dht: Option<Arc<RelayDhtStore>>,
+    /// Orders local vault creation, activation, and lock without holding relay setup.
+    account_transition: Mutex<()>,
+    /// Keeps a previously populated directory out of new-account onboarding.
+    existing_vault_seen: AtomicBool,
+    pub(crate) unlocked: Mutex<Option<UnlockedRuntime>>,
+    vault_lock_generation: watch::Sender<u64>,
+    /// Fast synchronous handle allowing the `OverlayNode` DHT `CallHandler` to mirror
+    /// accepted zero-knowledge DHT writes into `VaultDb` without awaiting async locks.
+    unlocked_vault_mirror: StdRwLock<Option<Arc<VaultDb>>>,
+    /// User-selected or persisted home server display domain (`<data-dir>/server.json`).
+    pub(crate) home_domain: Mutex<Option<String>>,
+    /// Primary connected blind-relay `"host:port"` endpoint.
+    pub(crate) primary_relay_addr: Mutex<Option<String>>,
+    relay_pins: RwLock<()>,
+    /// Bounded queue of `AppMessage`s that arrived while `VaultDb` was locked, replayed on unlock.
+    locked_inbound_buffer: Mutex<VecDeque<InboundAppMessage>>,
+    inbound_replay_notify: Notify,
+    last_auto_relay_attempt: Mutex<Option<Instant>>,
+    last_mesh_discovery: Mutex<Option<Instant>>,
+    pub(crate) events_tx: broadcast::Sender<DaemonEvent>,
+    pub(crate) sync_notify: Notify,
+    directory_publish_notify: Notify,
+    replicate_dht_on_publish: AtomicBool,
+    outbox_notify: Notify,
+    retry_outbox_after_rebind: AtomicBool,
+    last_manual_dm_retry: Mutex<Option<Instant>>,
+    shutdown_tx: watch::Sender<bool>,
+    // Hold through all tasks with access to the vault and blockstore.
+    _data_dir_lock: File,
+}
+
+impl DaemonCore {
+    /// Initializes storage directories, binds the `OverlayNode`, installs zero-knowledge DHT
+    /// and `BlockStore` RPC handlers, and spawns background worker tasks.
+    pub(crate) async fn spawn(
+        mut config: DaemonConfig,
+    ) -> Result<(Arc<Self>, Vec<JoinHandle<()>>)> {
+        config.validate()?;
+        let data_dir_lock = acquire_data_dir_lock(&config.data_dir)?;
+        let vault_status = config.vault_status();
+        if config.managed_router && vault_status != VaultStatus::Missing {
+            return Err(DaemonError::InvalidInput(
+                "the router needs a separate directory without a chat vault".into(),
+            ));
+        }
+        let existing_vault_seen = vault_status == VaultStatus::Found;
+        if config.media_relay_limit.is_none() {
+            // An unreadable preference must not turn local-only uploads into relay copies.
+            config.media_relay_limit =
+                read_saved_media_relay_limit(&config.data_dir).unwrap_or(Some(0));
+        }
+
+        let hop_keypair = load_or_create_hop_key(&config.data_dir)?;
+        let blockstore = Arc::new(BlockStore::open(
+            &config.data_dir.join("blocks"),
+            config.media_quota_bytes,
+            DEFAULT_MAX_CHUNK_BYTES,
+        )?);
+        let dht = DhtEngine::new();
+        let relay_dht = if config.relay_enabled {
+            let store = Arc::new(RelayDhtStore::open(&config.data_dir.join("relay-dht"))?);
+            let _ = store.load_into_engine(&dht)?;
+            Some(store)
+        } else {
+            None
+        };
+        let initial_home_domain = load_saved_home_domain(&config.data_dir);
+
+        let mailbox_dir = if config.relay_enabled {
+            Some(config.data_dir.join("mailboxes"))
+        } else {
+            None
+        };
+        let replica_retention_ms = config
+            .relay_retention_hours
+            .map(|hours| u64::from(hours.get()) * 3_600_000);
+        let mut replica_staging =
+            ReplicaStaging::new(replica_retention_ms, config.relay_local_reserve_bytes);
+        if config.relay_enabled {
+            replica_staging.set_uploads_paused(blockstore.relay_uploads_paused()?);
+        }
+
+        let overlay = OverlayNode::bind(OverlayConfig {
+            listen_addr: config.listen_addr,
+            tcp_interface: config.overlay_interface.clone(),
+            relay_advertise_addr: config.relay_advertise_addr,
+            enable_quic: false,
+            quic_listen_addr: None,
+            relay_enabled: config.relay_enabled,
+            relay_forward_bytes_per_sec: config
+                .managed_router
+                .then_some(MANAGED_ROUTER_FORWARD_BYTES_PER_SEC),
+            allow_routed_rpc_replies: false,
+            loopback_only: !config.allows_remote_overlay(),
+            hop_keypair: Some(hop_keypair),
+            mailbox_dir,
+            ..OverlayConfig::default()
+        })
+        .await?;
+
+        let (events_tx, _) = broadcast::channel(512);
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+        let core = Arc::new(Self {
+            config,
+            overlay,
+            dht,
+            blockstore,
+            local_large_body_slots: Semaphore::new(crate::ipc::LARGE_BODY_SLOTS),
+            local_buffered_responses: crate::ipc::BufferedResponses::new(),
+            video_stream_slots: Semaphore::new(8),
+            commons_requests: Semaphore::new(2),
+            commons_acquisition: Mutex::new(()),
+            replica_staging: StdMutex::new(replica_staging),
+            media_limit_reload: StdMutex::new(()),
+            attachment_transfer_slot: Semaphore::new(1),
+            relay_repair_notify: Notify::new(),
+            youtube_metadata: crate::youtube::YouTubeMetadata::from_environment(),
+            history_search_slot: Arc::new(Semaphore::new(1)),
+            relay_dht,
+            account_transition: Mutex::new(()),
+            existing_vault_seen: AtomicBool::new(existing_vault_seen),
+            unlocked: Mutex::new(None),
+            vault_lock_generation: watch::channel(0).0,
+            unlocked_vault_mirror: StdRwLock::new(None),
+            home_domain: Mutex::new(initial_home_domain),
+            primary_relay_addr: Mutex::new(None),
+            relay_pins: RwLock::new(()),
+            locked_inbound_buffer: Mutex::new(VecDeque::new()),
+            inbound_replay_notify: Notify::new(),
+            last_auto_relay_attempt: Mutex::new(None),
+            last_mesh_discovery: Mutex::new(None),
+            events_tx,
+            sync_notify: Notify::new(),
+            directory_publish_notify: Notify::new(),
+            replicate_dht_on_publish: AtomicBool::new(false),
+            outbox_notify: Notify::new(),
+            retry_outbox_after_rebind: AtomicBool::new(false),
+            last_manual_dm_retry: Mutex::new(None),
+            shutdown_tx,
+            _data_dir_lock: data_dir_lock,
+        });
+
+        core.install_overlay_call_handler().await;
+
+        let mut tasks = vec![
+            Self::spawn_inbound_message_worker(Arc::clone(&core), shutdown_rx.clone()),
+            Self::spawn_tunnel_bind_watcher(Arc::clone(&core), shutdown_rx.clone()),
+            Self::spawn_directory_publish_worker(Arc::clone(&core), shutdown_rx.clone()),
+            Self::spawn_metadata_sync_worker(Arc::clone(&core), shutdown_rx.clone()),
+            Self::spawn_outbox_worker(Arc::clone(&core), shutdown_rx.clone()),
+            Self::spawn_relay_repair_worker(Arc::clone(&core), shutdown_rx.clone()),
+        ];
+        if !core.config.relay_enabled {
+            tasks.push(Self::spawn_relay_maintenance_worker(
+                Arc::clone(&core),
+                shutdown_rx,
+            ));
+        }
+
+        Ok((core, tasks))
+    }
+
+    /// Signals background workers and the `OverlayNode` to stop and locks/zeroizes memory.
+    pub(crate) async fn shutdown(&self) {
+        self.shutdown_tx.send_replace(true);
+        self.sync_notify.notify_waiters();
+        let _ = self.lock_account().await;
+        self.overlay.shutdown();
+    }
+
+    async fn install_overlay_call_handler(self: &Arc<Self>) {
+        let weak_core = Arc::downgrade(self);
+        let handler: CallHandler = Arc::new(move |call: AppCall| {
+            let weak_core = weak_core.clone();
+            Box::pin(async move {
+                let Some(core) = weak_core.upgrade() else {
+                    return AppReply::Error {
+                        message: "node stopped".to_string(),
+                    };
+                };
+                handle_overlay_rpc_call(call, &core)
+            })
+        });
+        self.overlay.set_call_handler(handler).await;
+    }
+
+    fn spawn_inbound_message_worker(
+        core: Arc<Self>,
+        mut shutdown_rx: watch::Receiver<bool>,
+    ) -> JoinHandle<()> {
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    changed = shutdown_rx.changed() => {
+                        if changed.is_err() || *shutdown_rx.borrow() {
+                            break;
+                        }
+                    }
+                    () = core.inbound_replay_notify.notified() => {
+                        core.replay_locked_inbound_messages().await;
+                    }
+                    inbound = core.overlay.recv_message() => {
+                        core.dispatch_inbound_message(inbound).await;
+                    }
+                }
+            }
+        })
+    }
+
+    fn spawn_tunnel_bind_watcher(
+        core: Arc<Self>,
+        mut shutdown_rx: watch::Receiver<bool>,
+    ) -> JoinHandle<()> {
+        let mut bind_rx = core.overlay.subscribe_tunnel_binds();
+        let mut loss_rx = core.overlay.subscribe_tunnel_losses();
+        let mut last_seen_epoch = *bind_rx.borrow_and_update();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    changed = shutdown_rx.changed() => {
+                        if changed.is_err() || *shutdown_rx.borrow() {
+                            break;
+                        }
+                    }
+                    res = bind_rx.changed() => {
+                        if res.is_err() {
+                            break;
+                        }
+                        let epoch = *bind_rx.borrow_and_update();
+                        if epoch > 0 && epoch != last_seen_epoch {
+                            last_seen_epoch = epoch;
+                            core.handle_tunnel_rebind(epoch).await;
+                        }
+                    }
+                    res = loss_rx.changed() => {
+                        if res.is_err() {
+                            break;
+                        }
+                        core.handle_tunnel_loss().await;
+                    }
+                }
+            }
+        })
+    }
+
+    async fn handle_tunnel_loss(&self) {
+        let changed = self
+            .reconcile_primary_relay(None, false)
+            .await
+            .unwrap_or(false);
+        self.emit_peer_status().await;
+        self.outbox_notify.notify_one();
+        if changed && self.primary_relay_addr.lock().await.is_some() {
+            self.schedule_directory_publication(false);
+        }
+        self.sync_notify.notify_one();
+    }
+
+    async fn handle_tunnel_rebind(&self, epoch: u64) {
+        let _ = self.reconcile_primary_relay(None, true).await;
+        self.emit_peer_status().await;
+        let is_unlocked = self.unlocked.lock().await.is_some();
+        if is_unlocked {
+            if epoch >= 2 {
+                self.retry_outbox_after_rebind
+                    .store(true, Ordering::Relaxed);
+            }
+            self.outbox_notify.notify_one();
+            self.schedule_directory_publication(true);
+        }
+        self.sync_notify.notify_one();
+    }
+
+    fn schedule_directory_publication(&self, replicate_dht: bool) {
+        if replicate_dht {
+            self.replicate_dht_on_publish.store(true, Ordering::Relaxed);
+        }
+        self.directory_publish_notify.notify_one();
+    }
+
+    fn spawn_directory_publish_worker(
+        core: Arc<Self>,
+        mut shutdown_rx: watch::Receiver<bool>,
+    ) -> JoinHandle<()> {
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = shutdown_rx.changed() => break,
+                    () = async {
+                        core.directory_publish_notify.notified().await;
+                        let replicate_dht = core.replicate_dht_on_publish.swap(false, Ordering::Relaxed);
+                        if core.unlocked.lock().await.is_some() {
+                            let _ = core.publish_local_directory_record().await;
+                            let _ = core.publish_local_handle_claims().await;
+                            if replicate_dht {
+                                let _ = core.replicate_all_local_dht_to_peers().await;
+                            }
+                        }
+                    } => {}
+                }
+            }
+        })
+    }
+
+    fn spawn_relay_maintenance_worker(
+        core: Arc<Self>,
+        mut shutdown_rx: watch::Receiver<bool>,
+    ) -> JoinHandle<()> {
+        let interval = core.config.sync_interval.max(Duration::from_millis(100));
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = shutdown_rx.changed() => break,
+                    () = async {
+                        ticker.tick().await;
+                        core.ensure_configured_relays_connected(true).await;
+                        core.discover_and_connect_mesh_relays(false).await;
+                    } => {}
+                }
+            }
+        })
+    }
+
+    fn spawn_metadata_sync_worker(
+        core: Arc<Self>,
+        mut shutdown_rx: watch::Receiver<bool>,
+    ) -> JoinHandle<()> {
+        let interval = core.config.sync_interval.max(Duration::from_millis(100));
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = shutdown_rx.changed() => break,
+                    () = async {
+                        tokio::select! {
+                            () = core.sync_notify.notified() => {}
+                            _ = ticker.tick() => {}
+                        }
+                        core.run_metadata_tick().await;
+                    } => {}
+                }
+            }
+        })
+    }
+
+    async fn run_metadata_tick(&self) {
+        if self.config.relay_enabled
+            && let Ok(mut staging) = self.replica_staging.lock()
+        {
+            staging.expire(Instant::now());
+        }
+        let _ = self.blockstore.prune_expired_opaque_replicas(unix_ms());
+        let is_unlocked = self.unlocked.lock().await.is_some();
+        if !is_unlocked {
+            return;
+        }
+        let _ = self.poll_pending_invites_and_contacts_dht().await;
+        let _ = self.sync_spaces_from_dht().await;
+    }
+
+    fn spawn_outbox_worker(
+        core: Arc<Self>,
+        mut shutdown_rx: watch::Receiver<bool>,
+    ) -> JoinHandle<()> {
+        let interval = core.config.sync_interval.max(Duration::from_millis(100));
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = shutdown_rx.changed() => break,
+                    () = async {
+                        tokio::select! {
+                            () = core.outbox_notify.notified() => {}
+                            _ = ticker.tick() => {}
+                        }
+                        // Rebinds and ordinary ticks share this worker and cannot flush the same snapshot concurrently.
+                        if core.retry_outbox_after_rebind.swap(false, Ordering::Relaxed) {
+                            let _ = core.flush_outbox_with_horizon(i64::MAX as u64, true).await;
+                        } else {
+                            let _ = core.flush_due_outbox().await;
+                        }
+                    } => {}
+                }
+            }
+        })
+    }
+
+    pub(crate) fn emit_event(&self, event: &str, data: serde_json::Value) {
+        let _ = self.events_tx.send(DaemonEvent {
+            event: event.to_string(),
+            data,
+        });
+    }
+
+    pub(crate) fn subscribe_events(&self) -> broadcast::Receiver<DaemonEvent> {
+        self.events_tx.subscribe()
+    }
+
+    pub(crate) fn subscribe_vault_locks(&self) -> watch::Receiver<u64> {
+        self.vault_lock_generation.subscribe()
+    }
+
+    async fn vault_session(&self) -> Result<watch::Receiver<()>> {
+        let guard = self.unlocked.lock().await;
+        let runtime = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        Ok(runtime.session_lifetime.subscribe())
+    }
+
+    pub(crate) async fn preview_in_vault<T>(
+        &self,
+        user_consented: bool,
+        preview: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        if !user_consented {
+            return Err(DaemonError::ConsentRequired);
+        }
+        let mut session = self.vault_session().await?;
+        let result = during_vault_session(&mut session, preview).await;
+        require_vault_session(&session)?;
+        result
+    }
+
+    pub(crate) async fn initial_peer_status_event(&self) -> DaemonEvent {
+        let peers = self.overlay.available_peers().await;
+        let peer_addrs: Vec<String> = peers.iter().map(|p| p.addr.clone()).collect();
+        let (home_domain, relay_addr) = self.home_and_relay_from(&peers).await;
+        let relay_connections = self.relay_connections(&peers, relay_addr.as_deref()).await;
+        DaemonEvent {
+            event: "peer_status".to_string(),
+            data: json!({
+                "peer_count": peer_addrs.len(),
+                "peers": peer_addrs,
+                "listen_addr": self.overlay.listen_addr_string(),
+                "home_domain": home_domain,
+                "relay_addr": relay_addr,
+                "relay_connections": relay_connections,
+            }),
+        }
+    }
+
+    async fn emit_peer_status(&self) {
+        let DaemonEvent { event, data } = self.initial_peer_status_event().await;
+        self.emit_event(&event, data);
+    }
+
+    pub(crate) async fn compute_home_and_relay(&self) -> (Option<String>, Option<String>) {
+        self.home_and_relay_from(&self.overlay.available_peers().await)
+            .await
+    }
+
+    async fn home_and_relay_from(&self, peers: &[PeerEntry]) -> (Option<String>, Option<String>) {
+        let preferred_relay = self.primary_relay_addr.lock().await.clone();
+        let relay_addr = if let Some(ref pref) = preferred_relay
+            && peers.iter().any(|p| p.relay_capable && p.addr == *pref)
+        {
+            Some(pref.clone())
+        } else {
+            peers
+                .iter()
+                .find(|p| p.relay_capable)
+                .map(|p| p.addr.clone())
+        };
+
+        let explicit_home = self.home_domain.lock().await.clone();
+        let home_domain = if let Some(saved) = explicit_home {
+            Some(saved)
+        } else if let Some(ref r_addr) = relay_addr
+            && let Ok((_, disp)) = normalize_relay_endpoint(r_addr)
+        {
+            Some(disp)
+        } else {
+            self.config
+                .bootstrap_relays
+                .iter()
+                .find_map(|raw| normalize_relay_endpoint(raw.trim()).ok().map(|(_, d)| d))
+        };
+
+        (home_domain, relay_addr)
+    }
+
+    async fn relay_connections(
+        &self,
+        available: &[PeerEntry],
+        primary: Option<&str>,
+    ) -> RelayConnectionsStatus {
+        use RelayConnectionRole::{Primary, Standby, Unavailable};
+
+        let saved_specs = read_saved_relays(&self.config.data_dir);
+        let saved_pins_unavailable = saved_specs.is_err();
+        let saved: BTreeMap<_, _> = saved_specs
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|spec| {
+                let (address, _) = parse_peer_spec(&spec).ok()?;
+                Some((relay_pin_address(&address), (address, spec)))
+            })
+            .collect();
+        let configured = self
+            .candidate_bootstrap_relays()
+            .into_iter()
+            .filter_map(|raw| {
+                let (spec, _) = normalize_relay_endpoint(&raw).ok()?;
+                parse_peer_spec(&spec).ok().map(|(address, _)| address)
+            });
+        let known = self.overlay.peers().await;
+        let mut roles: BTreeMap<_, _> = known
+            .into_iter()
+            .filter(|peer| peer.relay_capable)
+            .map(|peer| peer.addr)
+            .chain(configured)
+            .chain(saved.values().map(|(address, _)| address.clone()))
+            .map(|address| (relay_pin_address(&address), (address, Unavailable, None)))
+            .collect();
+        for peer in available.iter().filter(|peer| peer.relay_capable) {
+            let endpoint = relay_pin_address(&peer.addr);
+            let role = if primary == Some(peer.addr.as_str()) {
+                Primary
+            } else {
+                Standby
+            };
+            let live_spec =
+                (!self.config.relay_enabled).then(|| peer.to_route_hop().to_peer_spec());
+            let row = roles
+                .entry(endpoint)
+                .or_insert_with(|| (peer.addr.clone(), Unavailable, None));
+            if row.1 != Primary {
+                *row = (peer.addr.clone(), role, live_spec);
+            }
+        }
+        let mut entries: Vec<_> = roles
+            .into_iter()
+            .map(|(endpoint, (address, role, live_spec))| {
+                let saved_spec = saved.get(&endpoint).map(|(_, spec)| spec.clone());
+                let save_spec = live_spec
+                    .as_ref()
+                    .filter(|_| !saved_pins_unavailable && saved_spec.is_none())
+                    .cloned();
+                RelayConnectionStatus {
+                    saved: saved_spec.is_some(),
+                    saved_spec,
+                    address,
+                    role,
+                    save_spec,
+                    prefer_spec: live_spec.filter(|_| role == Standby),
+                }
+            })
+            .collect();
+        entries.sort_by_key(|entry| entry.role);
+        let mut restore_targets: Vec<_> = available
+            .iter()
+            .filter(|peer| peer.relay_capable)
+            .map(|peer| peer.to_route_hop().to_peer_spec())
+            .collect();
+        restore_targets.sort_unstable();
+        RelayConnectionsStatus {
+            reconnect_saved_after_unlock: self.config.reconnect_saved_relays
+                && !self.config.relay_enabled
+                && !saved_pins_unavailable,
+            discovery_enabled: self.config.automatic_relay_discovery,
+            saved_pins_unavailable,
+            entries,
+            restore_targets,
+        }
+    }
+
+    fn vault_status(&self) -> VaultStatus {
+        let status = self.config.vault_status();
+        if status == VaultStatus::Found {
+            self.existing_vault_seen.store(true, Ordering::Relaxed);
+        } else if status == VaultStatus::Missing && self.existing_vault_seen.load(Ordering::Relaxed)
+        {
+            return VaultStatus::Invalid;
+        }
+        status
+    }
+
+    /// Returns `GET /api/v1/status` (succeeds both before and after vault creation/unlock).
+    pub(crate) async fn status(&self) -> StatusResponse {
+        let peers_entries = self.overlay.available_peers().await;
+        let (home_domain, relay_addr) = self.home_and_relay_from(&peers_entries).await;
+        let relay_connections = self
+            .relay_connections(&peers_entries, relay_addr.as_deref())
+            .await;
+        let (account, vault_lock_generation) = {
+            let guard = self.unlocked.lock().await;
+            let account = guard.as_ref().and_then(|rt| {
+                rt.account_summary(home_domain.as_deref(), self.config.publish_public_handles)
+                    .ok()
+            });
+            (account, *self.vault_lock_generation.borrow())
+        };
+        let peers: Vec<String> = peers_entries.into_iter().map(|p| p.addr).collect();
+        let vault_status = self.vault_status();
+        StatusResponse {
+            build_version: Some(crate::BUILD_VERSION.to_owned()),
+            build_source_commit: crate::BUILD_SOURCE_COMMIT.map(str::to_owned),
+            public_handle_publication_enabled: self.config.publish_public_handles,
+            unlocked: account.is_some(),
+            vault_lock_generation,
+            vault_exists: vault_status == VaultStatus::Found,
+            vault_status: Some(vault_status),
+            listen_addr: self.overlay.listen_addr_string(),
+            relay_peer_spec: self.overlay.relay_peer_spec(),
+            peer_count: peers.len(),
+            peers,
+            home_domain,
+            relay_addr,
+            relay_connections: Some(relay_connections),
+            router: self.config.managed_router.then(|| RouterStatus {
+                name: format!(
+                    "router-{}",
+                    hex::encode(&self.overlay.hop_public_key()[..4])
+                ),
+                accepted_for_forwarding_since_start: self.overlay.relayed_envelopes(),
+            }),
+            account,
+            youtube_check_configured: self.youtube_metadata.is_some(),
+            dm_send_deduplication: true,
+            dm_share_deduplication: true,
+            media_storage: self.media_storage_status(),
+        }
+    }
+
+    fn media_storage_status(&self) -> Option<MediaStorageStatus> {
+        // Observe reservations and committed bytes under the same lock order as staging.
+        let mut staging = self
+            .config
+            .relay_enabled
+            .then(|| self.replica_staging.lock())
+            .transpose()
+            .ok()?;
+        let relay_reserved_bytes = staging.as_mut().map(|staging| {
+            staging.expire(Instant::now());
+            staging.reserved_bytes()
+        });
+        let relay_usage = self
+            .config
+            .relay_enabled
+            .then(|| self.blockstore.relay_storage_usage(unix_ms()))
+            .transpose()
+            .ok()?;
+        let (quota_bytes, used_bytes, reserved_bytes) = match &relay_usage {
+            Some(usage) => (usage.quota_bytes, usage.used_bytes, usage.reserved_bytes),
+            None => self.blockstore.quota_usage().ok()?,
+        };
+        let relay_uploads_paused = staging.as_ref().map(|staging| staging.uploads_paused());
+        let attachment_reserved =
+            reserved_bytes.saturating_sub(relay_reserved_bytes.unwrap_or(0) as u64);
+        let over_quota_bytes = used_bytes.saturating_sub(quota_bytes);
+        let available_bytes = quota_bytes
+            .saturating_sub(used_bytes)
+            .saturating_sub(reserved_bytes);
+        let local_reserve = self.config.relay_local_reserve_bytes;
+        let relay_available_bytes = available_bytes.saturating_sub(local_reserve);
+        let relay_free_upload_slots = staging.as_ref().map(|staging| staging.free_upload_slots());
+        let relay_new_copy_limit_bytes = staging.as_ref().map(|staging| {
+            relay_available_bytes
+                .min(staging.new_copy_limit_bytes(relay_reserved_bytes.unwrap_or(0)) as u64)
+        });
+        drop(staging);
+        let configured = self.configured_media_limit();
+        let configured_relay_limit = read_saved_media_relay_limit(&self.config.data_dir);
+        Some(MediaStorageStatus {
+            used_bytes,
+            quota_bytes,
+            configured_quota_unavailable: configured.is_err(),
+            configured_quota_bytes: configured.ok(),
+            available_bytes: Some(available_bytes),
+            over_quota_bytes: (over_quota_bytes > 0).then_some(over_quota_bytes),
+            relay_local_reserve_bytes: (local_reserve > 0).then_some(local_reserve),
+            relay_available_bytes: (local_reserve > 0).then_some(relay_available_bytes),
+            relay_reserved_bytes: relay_reserved_bytes.map(|bytes| bytes as u64),
+            relay_free_upload_slots,
+            relay_new_copy_limit_bytes,
+            attachment_reserved_bytes: (attachment_reserved > 0).then_some(attachment_reserved),
+            relay_copy_limit: self.config.media_relay_limit,
+            configured_relay_copy_limit_unavailable: configured_relay_limit.is_err(),
+            configured_relay_copy_limit: configured_relay_limit.ok().flatten(),
+            relay_retention_hours: self.config.relay_retention_hours.map(|hours| hours.get()),
+            relay_uploads_paused,
+            relay_active_copies: relay_usage.as_ref().map(|usage| usage.active_copies),
+            relay_active_bytes: relay_usage.as_ref().map(|usage| usage.active_bytes),
+            relay_expired_bytes: relay_usage.as_ref().map(|usage| usage.expired_bytes),
+            relay_next_expiry_ms: relay_usage.and_then(|usage| usage.next_expiry_ms),
+        })
+    }
+
+    fn configured_media_limit(&self) -> Result<u64> {
+        Ok(read_saved_media_limit(&self.config.data_dir)?
+            .map_or(DEFAULT_BLOCKSTORE_QUOTA_BYTES, |mib| {
+                u64::from(mib.get()) * BYTES_PER_MIB
+            }))
+    }
+
+    pub(crate) async fn apply_media_limit(self: &Arc<Self>) -> Result<u64> {
+        let core = Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            let _reload = core
+                .media_limit_reload
+                .lock()
+                .map_err(|_| DaemonError::Io)?;
+            let quota = core.configured_media_limit()?;
+            if quota < core.config.relay_local_reserve_bytes {
+                return Err(DaemonError::InvalidInput(
+                    "the relay local reserve exceeds the media quota".into(),
+                ));
+            }
+            core.blockstore.set_max_total_bytes(quota)?;
+            Ok(quota)
+        })
+        .await
+        .map_err(|_| DaemonError::Io)?
+    }
+
+    pub(crate) async fn relay_upload_policy(
+        self: &Arc<Self>,
+        update: Option<bool>,
+    ) -> Result<bool> {
+        if !self.config.relay_enabled {
+            return Err(DaemonError::Forbidden(
+                "upload control requires relay mode".into(),
+            ));
+        }
+        let core = Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            // Serialize the durable policy and in-memory policy with upload admission.
+            let mut staging = core.replica_staging.lock().map_err(|_| DaemonError::Io)?;
+            if let Some(paused) = update
+                && paused != staging.uploads_paused()
+            {
+                core.blockstore.set_relay_uploads_paused(paused)?;
+                staging.set_uploads_paused(paused);
+            }
+            Ok(staging.uploads_paused())
+        })
+        .await
+        .map_err(|_| DaemonError::Io)?
+    }
+
+    pub(crate) async fn reclaim_expired_relay(
+        self: &Arc<Self>,
+        consent: bool,
+    ) -> Result<ReclaimedRelayStorage> {
+        if !consent {
+            return Err(DaemonError::ConsentRequired);
+        }
+        if !self.config.relay_enabled {
+            return Err(DaemonError::Forbidden(
+                "relay cleanup requires relay mode".into(),
+            ));
+        }
+        let core = Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            core.blockstore.prune_expired_opaque_replicas(unix_ms())
+        })
+        .await
+        .map_err(|_| DaemonError::Io)?
+        .map_err(DaemonError::from)
+    }
+
+    // -------------------------------------------------------------------------
+    // Account and Vault
+    // -------------------------------------------------------------------------
+
+    #[allow(clippy::too_many_lines)]
+    pub(crate) async fn create_account(
+        &self,
+        req: CreateAccountRequest,
+    ) -> Result<AccountActivationResponse> {
+        let alias = sanitize_alias(&req.alias)?;
+        if req.passphrase.is_empty() {
+            return Err(DaemonError::InvalidInput(
+                "passphrase must not be empty".to_string(),
+            ));
+        }
+        let requested_home = match req.home_domain.as_deref().map(str::trim) {
+            Some(raw) if !raw.is_empty() => Some(normalize_relay_endpoint(raw)?),
+            _ => None,
+        };
+        if requested_home
+            .as_ref()
+            .is_some_and(|(addr, _)| !self.config.peer_spec_allowed(addr))
+        {
+            return Err(DaemonError::RemoteTransportDisabled);
+        }
+        let transition = self.start_vault_activation().await?;
+        if self.unlocked.lock().await.is_some() {
+            return Err(DaemonError::VaultAlreadyExists);
+        }
+        match self.vault_status() {
+            VaultStatus::Found => return Err(DaemonError::VaultAlreadyExists),
+            VaultStatus::Invalid => return Err(DaemonError::InvalidVault),
+            VaultStatus::SelectionRequired | VaultStatus::RememberedUnavailable => {
+                return Err(DaemonError::VaultSelectionRequired);
+            }
+            VaultStatus::Missing => {}
+        }
+
+        // Finish async preparation before exposing the new vault files.
+        let private_route = self.allocate_active_private_route().await?;
+        if let Some((_, ref display_domain)) = requested_home {
+            let mut home_domain = self.home_domain.lock().await;
+            save_home_domain(&self.config.data_dir, display_domain)?;
+            *home_domain = Some(display_domain.clone());
+        }
+
+        let media_draft_session = new_media_draft_session()?;
+        let identity = IdentityKeyPair::generate()?;
+        let descriptor = identity.descriptor();
+        let account_id = descriptor.account_id();
+        let account_id_str = account_id.to_wbg0_string();
+        let identity_pk = descriptor.to_wbg0_string()?;
+
+        let directory_cap =
+            create_contact_directory(descriptor.ed25519_pk, DEFAULT_DIRECTORY_SUBKEY_COUNT)?;
+        let vault = {
+            let signed_prekey = SignedPreKeyPair::generate(&identity, 1)?;
+            let mut initial_prekeys = vec![PreKeyRecord {
+                prekey_id: signed_prekey.prekey_id(),
+                kind: PreKeyKind::Signed,
+                secret_bytes: signed_prekey.secret_bytes().to_vec(),
+                public_bytes: signed_prekey.public_bytes().to_vec(),
+                sig_bytes: signed_prekey.signature_bytes().to_vec(),
+                consumed: false,
+            }];
+            for opk_id in 1..=INITIAL_ONE_TIME_PREKEYS {
+                let opk = OneTimePreKeyPair::generate(opk_id)?;
+                initial_prekeys.push(PreKeyRecord {
+                    prekey_id: opk.prekey_id(),
+                    kind: PreKeyKind::OneTime,
+                    secret_bytes: opk.secret_bytes().to_vec(),
+                    public_bytes: opk.public_bytes().to_vec(),
+                    sig_bytes: Vec::new(),
+                    consumed: false,
+                });
+            }
+            let id_bundle = PersistedIdentityBundle {
+                version: 1,
+                identity_secret: identity.to_secret_bytes().to_vec(),
+                directory_cap_token: directory_cap.encode_token()?,
+                pending_invite_tokens: Vec::new(),
+                active_contact_invites: Vec::new(),
+                known_endpoints: BTreeMap::new(),
+            };
+            let account = LocalAccountRecord {
+                account_id: account_id_str.clone(),
+                alias: alias.clone(),
+                identity_seed_or_keys_blob: encode_cbor_vec(&id_bundle)?,
+                route_secret_blob: private_route.to_bytes()?,
+                local_seq_floor: 1,
+                created_at_ms: unix_ms(),
+            };
+            let vault = VaultDb::create_initialized(
+                &self.config.data_dir,
+                req.passphrase.as_bytes(),
+                &account,
+                &initial_prekeys,
+            )?;
+            Arc::new(vault)
+        };
+        self.existing_vault_seen.store(true, Ordering::Relaxed);
+
+        let runtime = UnlockedRuntime {
+            vault,
+            session_lifetime: watch::channel(()).0,
+            discord_archives_changed: watch::channel(()).0,
+            account_id,
+            account_id_str: account_id_str.clone(),
+            alias: alias.clone(),
+            identity,
+            descriptor,
+            directory_cap,
+            private_route,
+            pending_invites: HashMap::new(),
+            dm_alerts_revision: 0,
+            known_endpoints: BTreeMap::new(),
+            active_calls: BTreeMap::new(),
+            joined_calls: BTreeSet::new(),
+            call_tx_seq: HashMap::new(),
+            call_rx_seq: HashMap::new(),
+            local_room_keys: HashMap::new(),
+            last_synced_history_cid: HashMap::new(),
+            media_chunks: MediaChunkCache::default(),
+            media_draft_session,
+            recent_commons_copies: VecDeque::new(),
+        };
+
+        self.install_unlocked_runtime(runtime).await;
+        let vault_lock_generation = *self.vault_lock_generation.borrow();
+        drop(transition);
+        self.inbound_replay_notify.notify_one();
+        self.relay_repair_notify.notify_one();
+
+        // Relay setup may outlast a local Lock request. It cannot install vault state.
+        if let Some((dial_addr, _)) = requested_home {
+            let _ = tokio::time::timeout(
+                Duration::from_secs(4),
+                self.connect_peer_inner(&dial_addr, Some(true), true, true),
+            )
+            .await;
+        }
+        self.ensure_configured_relays_connected(false).await;
+        let _ = self.publish_local_directory_record().await;
+        let _ = self.publish_local_handle_claims().await;
+
+        let (home_domain, _) = self.compute_home_and_relay().await;
+        let address = home_domain
+            .as_deref()
+            .filter(|_| self.config.publish_public_handles)
+            .map(|dom| format_canonical_handle(&alias, dom));
+
+        Ok(AccountActivationResponse {
+            account: AccountSummary {
+                account_id: account_id_str,
+                alias,
+                identity_pk,
+                address,
+            },
+            vault_lock_generation,
+        })
+    }
+
+    pub(crate) async fn unlock_account(
+        &self,
+        req: PassphraseRequest,
+    ) -> Result<AccountActivationResponse> {
+        if self.config.requires_explicit_vault() {
+            return Err(DaemonError::VaultSelectionRequired);
+        }
+        if req.passphrase.is_empty() {
+            return Err(DaemonError::InvalidPassphrase);
+        }
+        let transition = self.start_vault_activation().await?;
+        let active_vault = self
+            .unlocked
+            .lock()
+            .await
+            .as_ref()
+            .map(|runtime| Arc::clone(&runtime.vault));
+        if let Some(vault) = active_vault {
+            vault.verify_passphrase(req.passphrase.as_bytes())?;
+            let (home_domain, _) = self.compute_home_and_relay().await;
+            let runtime = self.unlocked.lock().await;
+            let account = runtime
+                .as_ref()
+                .ok_or(DaemonError::VaultLocked)?
+                .account_summary(home_domain.as_deref(), self.config.publish_public_handles)?;
+            return Ok(AccountActivationResponse {
+                account,
+                vault_lock_generation: *self.vault_lock_generation.borrow(),
+            });
+        }
+        let vault = VaultDb::open_existing(&self.config.data_dir, req.passphrase.as_bytes())
+            .map_err(|error| match error {
+                VaultError::CorruptVault(_) => DaemonError::InvalidVault,
+                other => other.into(),
+            })?;
+        self.existing_vault_seen.store(true, Ordering::Relaxed);
+        let vault = Arc::new(vault);
+        let account = self.activate_unlocked_vault(vault).await?;
+        let vault_lock_generation = *self.vault_lock_generation.borrow();
+        drop(transition);
+        self.inbound_replay_notify.notify_one();
+        self.relay_repair_notify.notify_one();
+        self.outbox_notify.notify_one();
+        self.schedule_directory_publication(true);
+        self.sync_notify.notify_one();
+        Ok(AccountActivationResponse {
+            account,
+            vault_lock_generation,
+        })
+    }
+
+    pub(crate) async fn lock_account(&self) -> LockAccountResponse {
+        let _transition = self.account_transition.lock().await;
+        self.lock_active_vault().await
+    }
+
+    pub(crate) async fn lock_account_for_browser(
+        &self,
+        generation: u64,
+    ) -> Result<LockAccountResponse> {
+        let _transition = self.account_transition.lock().await;
+        if generation != *self.vault_lock_generation.borrow() {
+            return Err(DaemonError::VaultLocked);
+        }
+        Ok(self.lock_active_vault().await)
+    }
+
+    async fn lock_active_vault(&self) -> LockAccountResponse {
+        let mut guard = self.unlocked.lock().await;
+        self.set_unlocked_vault_mirror(None);
+        if guard.take().is_some() {
+            self.vault_lock_generation
+                .send_modify(|generation| *generation = generation.saturating_add(1));
+        }
+        LockAccountResponse {
+            locked: true,
+            vault_lock_generation: *self.vault_lock_generation.borrow(),
+        }
+    }
+
+    async fn start_vault_activation(&self) -> Result<MutexGuard<'_, ()>> {
+        if self.config.managed_router {
+            return Err(DaemonError::Forbidden(
+                "chat accounts belong in the desktop or headless client".into(),
+            ));
+        }
+        let guard = self.account_transition.lock().await;
+        if *self.shutdown_tx.borrow() {
+            return Err(DaemonError::VaultLocked);
+        }
+        Ok(guard)
+    }
+
+    async fn activate_unlocked_vault(&self, vault: Arc<VaultDb>) -> Result<AccountSummary> {
+        let media_draft_session = new_media_draft_session()?;
+        let local = vault
+            .get_local_account()?
+            .ok_or(DaemonError::VaultNotInitialized)?;
+
+        let parsed_bundle = decode_identity_bundle(&local.identity_seed_or_keys_blob)?;
+        let secret_arr: [u8; 64] = parsed_bundle
+            .identity_secret
+            .as_slice()
+            .try_into()
+            .map_err(|_| DaemonError::InvalidInput("corrupt identity secret length".to_string()))?;
+        let identity = IdentityKeyPair::from_secret_bytes(&secret_arr);
+        let descriptor = identity.descriptor();
+        let account_id = descriptor.account_id();
+        let account_id_str = account_id.to_wbg0_string();
+        let identity_pk = descriptor.to_wbg0_string()?;
+
+        let directory_cap = if parsed_bundle.directory_cap_token.is_empty() {
+            create_contact_directory(descriptor.ed25519_pk, DEFAULT_DIRECTORY_SUBKEY_COUNT)?
+        } else {
+            RecordCapability::decode_token(&parsed_bundle.directory_cap_token)?
+        };
+
+        let mut pending_invites = HashMap::new();
+        for pending in &parsed_bundle.active_contact_invites {
+            if let Ok(cap) = RecordCapability::decode_token(&pending.capability_token)
+                && vault
+                    .get_prekey(PreKeyKind::OneTime, pending.one_time_prekey_id)?
+                    .is_some_and(|key| !key.consumed)
+            {
+                pending_invites.insert(cap.record_id.to_bytes(), pending.clone());
+            }
+        }
+
+        // Reload persisted DHT descriptors & signed subkeys into our zero-knowledge `DhtEngine`.
+        for rec in vault.list_dht_records()? {
+            if let Ok(schema) = DhtSchema::from_canonical_cbor(&rec.schema_cbor) {
+                if !self.config.publish_public_handles
+                    && matches!(schema, DhtSchema::FirstClaimant { .. })
+                {
+                    continue;
+                }
+                let _ = self.dht.register_record(rec.owner_pk, schema);
+            }
+        }
+        for sub in vault.list_all_dht_subkeys()? {
+            if let Ok(entry) = SignedSubkey::from_cbor_bytes(&sub.signed_subkey_cbor) {
+                let _ = self.dht.put_subkey(entry);
+            }
+        }
+
+        let private_route = self.allocate_active_private_route().await?;
+        let _ = vault.update_local_route_secret(&private_route.to_bytes()?);
+
+        let runtime = UnlockedRuntime {
+            vault,
+            session_lifetime: watch::channel(()).0,
+            discord_archives_changed: watch::channel(()).0,
+            account_id,
+            account_id_str: account_id_str.clone(),
+            alias: local.alias.clone(),
+            identity,
+            descriptor,
+            directory_cap,
+            private_route,
+            pending_invites,
+            dm_alerts_revision: 0,
+            known_endpoints: parsed_bundle.known_endpoints.clone(),
+            active_calls: BTreeMap::new(),
+            joined_calls: BTreeSet::new(),
+            call_tx_seq: HashMap::new(),
+            call_rx_seq: HashMap::new(),
+            local_room_keys: HashMap::new(),
+            last_synced_history_cid: HashMap::new(),
+            media_chunks: MediaChunkCache::default(),
+            media_draft_session,
+            recent_commons_copies: VecDeque::new(),
+        };
+
+        self.install_unlocked_runtime(runtime).await;
+
+        let (home_domain, _) = self.compute_home_and_relay().await;
+        let address = home_domain
+            .as_deref()
+            .filter(|_| self.config.publish_public_handles)
+            .map(|dom| format_canonical_handle(&local.alias, dom));
+
+        Ok(AccountSummary {
+            account_id: account_id_str,
+            alias: local.alias.clone(),
+            identity_pk,
+            address,
+        })
+    }
+
+    async fn install_unlocked_runtime(&self, runtime: UnlockedRuntime) {
+        let mut guard = self.unlocked.lock().await;
+        self.set_unlocked_vault_mirror(Some(Arc::clone(&runtime.vault)));
+        *guard = Some(runtime);
+    }
+
+    pub(crate) fn save_runtime_bundle(rt: &UnlockedRuntime) -> Result<()> {
+        let bundle = PersistedIdentityBundle {
+            version: 1,
+            identity_secret: rt.identity.to_secret_bytes().to_vec(),
+            directory_cap_token: rt.directory_cap.encode_token()?,
+            pending_invite_tokens: Vec::new(),
+            active_contact_invites: rt.pending_invites.values().cloned().collect(),
+            known_endpoints: rt.known_endpoints.clone(),
+        };
+        let id_bytes = encode_cbor_vec(&bundle)?;
+        let route_bytes = rt.private_route.to_bytes()?;
+        let seq_floor = rt.vault.local_seq_floor().unwrap_or(1);
+        let created_at_ms = rt
+            .vault
+            .get_local_account()?
+            .map_or_else(unix_ms, |a| a.created_at_ms);
+
+        rt.vault.put_local_account(&LocalAccountRecord {
+            account_id: rt.account_id_str.clone(),
+            alias: rt.alias.clone(),
+            identity_seed_or_keys_blob: id_bytes,
+            route_secret_blob: route_bytes,
+            local_seq_floor: seq_floor,
+            created_at_ms,
+        })?;
+        Ok(())
+    }
+
+    fn set_unlocked_vault_mirror(&self, vault: Option<Arc<VaultDb>>) {
+        let mut guard = self
+            .unlocked_vault_mirror
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = vault;
+    }
+
+    pub(crate) fn mirror_dht_register_to_vault(
+        &self,
+        record_id: OpaqueRecordId,
+        owner_pk: &[u8; 32],
+        schema_cbor: &[u8],
+    ) {
+        if let Some(ref relay_store) = self.relay_dht {
+            let _ = relay_store.put_record(record_id.as_bytes(), owner_pk, schema_cbor);
+        }
+        let rec_hex = hex::encode(record_id.as_bytes());
+        // Finish the synchronous mirror write before Lock can clear its vault handle.
+        let mirror = self
+            .unlocked_vault_mirror
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(vault) = mirror.as_ref() {
+            let _ = vault.put_dht_record(&rec_hex, owner_pk, schema_cbor);
+        }
+    }
+
+    pub(crate) fn mirror_dht_subkey_to_vault(&self, entry: &SignedSubkey, raw_cbor: &[u8]) {
+        if let Some(ref relay_store) = self.relay_dht {
+            if let Some((owner_pk, schema)) = self.dht.get_record_descriptor(entry.record_id)
+                && let Ok(schema_cbor) = schema.to_canonical_cbor()
+            {
+                let _ = relay_store.put_record(entry.record_id.as_bytes(), &owner_pk, &schema_cbor);
+            }
+            let _ = relay_store.put_subkey(
+                entry.record_id.as_bytes(),
+                entry.subkey,
+                entry.seq,
+                raw_cbor,
+            );
+        }
+        let rec_hex = hex::encode(entry.record_id.as_bytes());
+        let mirror = self
+            .unlocked_vault_mirror
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(vault) = mirror.as_ref() {
+            if let Some((owner_pk, schema)) = self.dht.get_record_descriptor(entry.record_id)
+                && let Ok(schema_cbor) = schema.to_canonical_cbor()
+            {
+                let _ = vault.put_dht_record(&rec_hex, &owner_pk, &schema_cbor);
+            }
+            let _ = vault.put_dht_subkey(&rec_hex, entry.subkey, entry.seq, raw_cbor);
+        }
+        self.sync_notify.notify_one();
+    }
+
+    // -------------------------------------------------------------------------
+    // Peers, Blind Relays & Multi-Hop Onion Routes
+    // -------------------------------------------------------------------------
+
+    pub(crate) fn candidate_bootstrap_relays(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for item in &self.config.bootstrap_relays {
+            let trimmed = item.trim();
+            if !trimmed.is_empty() && !trimmed.contains('?') && !out.iter().any(|x| x == trimmed) {
+                out.push(trimmed.to_string());
+            }
+        }
+        out
+    }
+
+    async fn ensure_configured_relays_connected(&self, restore_standbys: bool) {
+        if self.config.relay_enabled {
+            return;
+        }
+        let relay_available = !self.overlay.relay_peers().await.is_empty();
+        if relay_available && (!restore_standbys || !self.config.reconnect_saved_relays) {
+            return;
+        }
+        let Ok(mut last_attempt) = self.last_auto_relay_attempt.try_lock() else {
+            return;
+        };
+        if last_attempt.is_some_and(|prev| prev.elapsed() < Duration::from_secs(5)) {
+            return;
+        }
+        let configured = if relay_available {
+            Vec::new()
+        } else {
+            self.candidate_bootstrap_relays()
+        };
+        let saved_session = self.saved_relay_reconnect_session().await;
+        let can_use_saved = saved_session.is_some();
+        if configured.is_empty() && !can_use_saved {
+            return;
+        }
+        let Ok(saved) = read_saved_relays(&self.config.data_dir) else {
+            return;
+        };
+        let mut candidates = Vec::new();
+        for spec in configured {
+            let Ok((normalized, _)) = normalize_relay_endpoint(&spec) else {
+                continue;
+            };
+            let Ok((addr, _)) = parse_peer_spec(&normalized) else {
+                continue;
+            };
+            if saved_relay_at(&saved, &addr).is_some() {
+                if can_use_saved && let Ok(spec) = relay_spec_with_saved_key(&addr, &saved, false) {
+                    candidates.push((spec.into_owned(), true));
+                }
+            } else {
+                candidates.push((normalized, false));
+            }
+        }
+        if can_use_saved {
+            candidates.extend(saved.into_iter().map(|spec| (spec, true)));
+        }
+        let mut attempted = BTreeSet::new();
+        let known = self.overlay.peers().await;
+        let mut candidates: Vec<_> = candidates
+            .into_iter()
+            .filter_map(|(spec, from_saved)| {
+                if !self.config.peer_spec_allowed(&spec) {
+                    return None;
+                }
+                let (addr, key) = parse_peer_spec(&spec).ok()?;
+                // The original tunnel owns reconnection and keeps its pinned relay key.
+                if known.iter().any(|peer| {
+                    peer.relay_capable && (peer.addr == addr || key == Some(peer.hop_x25519_pk))
+                }) || !attempted.insert(spec.clone())
+                {
+                    return None;
+                }
+                Some((addr, key, spec, from_saved))
+            })
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        *last_attempt = Some(Instant::now());
+
+        // Stop starting new dials once a cold start has a usable route. A later
+        // maintenance round can fill in saved standbys while that route is live.
+        let mut attempts = FuturesUnordered::new();
+        let mut pending = BTreeMap::new();
+        let mut connected = false;
+        loop {
+            while (relay_available || !connected) && attempts.len() < MAX_STARTUP_RELAY_ATTEMPTS {
+                // Alternate specs for the same endpoint or key must negotiate in order.
+                let Some(index) = candidates.iter().position(|(addr, key, _, _)| {
+                    !pending.contains_key(addr)
+                        && (key.is_none() || !pending.values().any(|active_key| active_key == key))
+                }) else {
+                    break;
+                };
+                let (addr, key, spec, from_saved) = candidates.remove(index);
+                pending.insert(addr.clone(), key);
+                let session = saved_session.as_ref();
+                attempts.push(async move {
+                    let result = self.dial_automatic_relay(&spec, from_saved, session).await;
+                    (addr, result.is_ok())
+                });
+            }
+            let Some((addr, succeeded)) = attempts.next().await else {
+                break;
+            };
+            let key = pending.remove(&addr).flatten();
+            if succeeded {
+                connected = true;
+                candidates.retain(|(other_addr, other_key, _, _)| {
+                    *other_addr != addr && (key.is_none() || *other_key != key)
+                });
+            }
+        }
+        if relay_available {
+            *last_attempt = Some(Instant::now());
+        }
+    }
+
+    async fn dial_automatic_relay(
+        &self,
+        spec: &str,
+        from_saved: bool,
+        session: Option<&watch::Receiver<()>>,
+    ) -> Result<PeerEntry> {
+        // Recheck the operator's current pin immediately before each handshake.
+        let _pins = self.relay_pins.read().await;
+        let saved = read_saved_relays(&self.config.data_dir)?;
+        self.dial_automatic_relay_with_pins(spec, &saved, from_saved, session)
+            .await
+    }
+
+    async fn dial_automatic_relay_with_pins(
+        &self,
+        spec: &str,
+        saved: &[String],
+        from_saved: bool,
+        session: Option<&watch::Receiver<()>>,
+    ) -> Result<PeerEntry> {
+        if !self.config.peer_spec_allowed(spec) {
+            return Err(DaemonError::RemoteTransportDisabled);
+        }
+        let (addr, _) = parse_peer_spec(spec)?;
+        let pinned = saved_relay_at(saved, &addr).is_some();
+        if from_saved && !pinned {
+            return Err(DaemonError::RelayKeyMismatch);
+        }
+        let spec = relay_spec_with_saved_key(spec, saved, false)?;
+        if pinned {
+            let session = session.ok_or(DaemonError::VaultLocked)?;
+            require_vault_session(session)?;
+            return self
+                .overlay
+                .connect_saved_relay_checked(&spec, |_| require_vault_session(session))
+                .await;
+        }
+        Ok(if spec.contains('#') {
+            self.overlay.connect_discovered_relay(&spec).await?
+        } else {
+            self.overlay.connect_relay(&spec).await?
+        })
+    }
+
+    async fn saved_relay_reconnect_session(&self) -> Option<watch::Receiver<()>> {
+        if self.config.reconnect_saved_relays {
+            self.vault_session().await.ok()
+        } else {
+            None
+        }
+    }
+
+    pub(crate) async fn active_relay_hints(&self) -> Vec<String> {
+        let preferred_addr = self.primary_relay_addr.lock().await.clone();
+        let mut peers: Vec<_> = self
+            .overlay
+            .available_peers()
+            .await
+            .into_iter()
+            .filter(|p| p.relay_capable)
+            .collect();
+        if let Some(ref pref) = preferred_addr {
+            peers.sort_by_key(|p| usize::from(p.addr != *pref));
+        }
+        peers
+            .into_iter()
+            .map(|p| {
+                NodePublicDescriptor {
+                    hop_x25519_pk: p.hop_x25519_pk,
+                    relay_capable: true,
+                }
+                .format_peer_spec(&p.addr)
+            })
+            .collect()
+    }
+
+    pub(crate) async fn connect_relay_hints(&self, hints: &[String]) {
+        if hints.is_empty() || self.config.relay_enabled || !self.config.automatic_relay_discovery {
+            return;
+        }
+        let connected = self.overlay.available_peers().await;
+        let known = self.overlay.peers().await;
+        let session = self.saved_relay_reconnect_session().await;
+        for hint in hints {
+            let Ok((spec, _)) = normalize_relay_endpoint(hint) else {
+                continue;
+            };
+            let Ok((hint_addr, Some(hint_pk))) = parse_peer_spec(&spec) else {
+                continue;
+            };
+            if connected
+                .iter()
+                .any(|peer| peer.relay_capable && peer.hop_x25519_pk == hint_pk)
+            {
+                return;
+            }
+            if known
+                .iter()
+                .any(|peer| peer.addr == hint_addr || peer.hop_x25519_pk == hint_pk)
+            {
+                continue;
+            }
+            if let Ok(peer) = self
+                .dial_automatic_relay(&spec, false, session.as_ref())
+                .await
+                && self
+                    .finish_peer_connection(peer, Some(true), false)
+                    .await
+                    .is_ok()
+            {
+                return;
+            }
+        }
+    }
+
+    pub(crate) async fn connect_verified_route_relay(&self, hop: &RouteHop) -> bool {
+        if !self.config.reconnect_saved_relays
+            || !self.config.automatic_relay_discovery
+            || self.config.relay_enabled
+        {
+            return false;
+        }
+        // Only a signed numeric relay endpoint is eligible for a route-sourced dial.
+        let Ok(address) = hop.addr.parse() else {
+            return false;
+        };
+        if !wbg_overlay::node::is_relay_advertise_addr(address)
+            || (!self.config.allows_remote_overlay() && !is_loopback_peer_spec(&hop.addr))
+            || hop.hop_pk == self.overlay.hop_public_key()
+            || hop.addr == self.overlay.listen_addr_string()
+        {
+            return false;
+        }
+        let session = self.saved_relay_reconnect_session().await;
+        let Ok(_pins) = self.relay_pins.try_read() else {
+            return false;
+        };
+        if self.overlay.relay_peers().await.contains(hop) {
+            return true;
+        }
+        // A known peer already has a tunnel owner or an explicitly negotiated key.
+        if self
+            .overlay
+            .peers()
+            .await
+            .iter()
+            .any(|peer| peer.addr == hop.addr || peer.hop_x25519_pk == hop.hop_pk)
+        {
+            return false;
+        }
+        let advertised = NodePublicDescriptor {
+            hop_x25519_pk: hop.hop_pk,
+            relay_capable: true,
+        }
+        .format_peer_spec(&hop.addr);
+        let Ok(saved) = read_saved_relays(&self.config.data_dir) else {
+            return false;
+        };
+        if !cfg!(feature = "experimental-remote")
+            && !is_loopback_peer_spec(&hop.addr)
+            && !self.is_explicitly_pinned_remote_relay(&advertised, &saved)
+        {
+            return false;
+        }
+        self.dial_automatic_relay_with_pins(&advertised, &saved, false, session.as_ref())
+            .await
+            .is_ok_and(|peer| peer.to_route_hop() == *hop)
+    }
+
+    pub(crate) async fn discover_and_connect_mesh_relays(&self, force: bool) -> usize {
+        if !self.config.automatic_relay_discovery || (self.config.relay_enabled && !force) {
+            return 0;
+        }
+        let mut discovery = if force {
+            self.last_mesh_discovery.lock().await
+        } else if let Ok(guard) = self.last_mesh_discovery.try_lock() {
+            guard
+        } else {
+            return 0;
+        };
+        let now = Instant::now();
+        if !force
+            && let Some(prev) = *discovery
+            && now.duration_since(prev) < Duration::from_secs(2)
+        {
+            return 0;
+        }
+        *discovery = Some(now);
+
+        let specs = self.overlay.discover_mesh_relays().await;
+        if specs.is_empty() {
+            return 0;
+        }
+
+        let existing = self.overlay.peers().await;
+        let self_pk = self.overlay.hop_public_key();
+        let self_addr = self.overlay.listen_addr_string();
+        let session = self.saved_relay_reconnect_session().await;
+        let pins_guard = self.relay_pins.read().await;
+        let Ok(saved) = read_saved_relays(&self.config.data_dir) else {
+            return 0;
+        };
+        let mut candidates = specs.into_iter().filter(|spec| {
+            (cfg!(feature = "experimental-remote")
+                || is_loopback_peer_spec(spec)
+                || (self.config.allow_pinned_remote_relays
+                    && self.is_explicitly_pinned_remote_relay(spec, &saved)))
+                && parse_peer_spec(spec).is_ok_and(|(addr, pin)| {
+                    pin.is_some_and(|pk| {
+                        addr != self_addr
+                            && pk != self_pk
+                            && (session.is_some() || saved_relay_at(&saved, &addr).is_none())
+                            && !existing
+                                .iter()
+                                .any(|p| p.addr == addr || p.hop_x25519_pk == pk)
+                    })
+                })
+        });
+        let mut attempts = FuturesUnordered::new();
+        let mut newly_connected = 0;
+        loop {
+            while newly_connected + attempts.len() < MAX_NEW_RELAYS_PER_DISCOVERY {
+                let Some(spec) = candidates.next() else {
+                    break;
+                };
+                let saved = &saved;
+                let session = session.as_ref();
+                attempts.push(async move {
+                    self.dial_automatic_relay_with_pins(&spec, saved, false, session)
+                        .await
+                });
+            }
+            let Some(outcome) = attempts.next().await else {
+                break;
+            };
+            if outcome.is_ok() {
+                newly_connected += 1;
+            }
+        }
+        drop(pins_guard);
+        drop(discovery);
+
+        if newly_connected > 0 {
+            let _ = self.replicate_all_local_dht_to_peers().await;
+            self.emit_peer_status().await;
+        }
+
+        newly_connected
+    }
+
+    async fn reconcile_primary_relay(&self, preferred: Option<&str>, rebind: bool) -> Result<bool> {
+        let mut primary = self.primary_relay_addr.lock().await;
+        let available = self.overlay.relay_peers().await;
+        let next = preferred
+            .and_then(|addr| available.iter().find(|hop| hop.addr == addr))
+            .or_else(|| {
+                primary
+                    .as_deref()
+                    .and_then(|addr| available.iter().find(|hop| hop.addr == addr))
+            })
+            .or_else(|| available.first());
+        self.update_primary_relay(&mut primary, next, rebind).await
+    }
+
+    async fn update_primary_relay(
+        &self,
+        primary: &mut Option<String>,
+        next: Option<&RouteHop>,
+        rebind: bool,
+    ) -> Result<bool> {
+        let next_addr = next.map(|hop| hop.addr.as_str());
+        let changed = primary.as_deref() != next_addr;
+        if changed || rebind {
+            let safety = if let Some(hop) = next {
+                let route = self
+                    .overlay
+                    .allocate_private_route(vec![hop.clone()])
+                    .await?;
+                let mut runtime = self.unlocked.lock().await;
+                if let Some(rt) = runtime.as_mut() {
+                    rt.private_route = route;
+                    let _ = Self::save_runtime_bundle(rt);
+                }
+                Some(SafetyRoute::new(vec![hop.clone()]))
+            } else {
+                // An existing route can still be useful to contacts with an offline relay
+                // mailbox. Do not publish the direct listener as automatic fallback.
+                None
+            };
+            self.overlay.set_default_safety_route(safety).await;
+            *primary = next_addr.map(str::to_owned);
+        }
+        Ok(changed)
+    }
+
+    /// Sends `message` to `dest` using 2-hop split-trust routing
+    /// (`Sender -> Relay A (SafetyRoute) -> Relay B (PrivateRoute / tunnel) -> Recipient`)
+    /// when a safety relay has an authenticated link to the recipient's entry relay.
+    /// Fall back to the recipient's entry route when no safety link is available.
+    pub(crate) async fn send_route_message(
+        &self,
+        dest: &PrivateRoute,
+        message: AppMessage,
+    ) -> Result<()> {
+        let relay_hops = self.overlay.relay_peers().await;
+        let preferred_addr = self.primary_relay_addr.lock().await.clone();
+        let self_pk = self.overlay.hop_public_key();
+        let entry = dest.hops.first().filter(|h| {
+            h.addr
+                .parse::<SocketAddr>()
+                .is_ok_and(wbg_overlay::node::is_relay_advertise_addr)
+        });
+        let target_pk = dest.target_pk;
+
+        let mut distinct_safety_hops: Vec<RouteHop> = relay_hops
+            .iter()
+            .filter(|r| {
+                r.hop_pk != self_pk
+                    && r.hop_pk != target_pk
+                    && entry.is_some_and(|entry| r.hop_pk != entry.hop_pk)
+            })
+            .cloned()
+            .collect();
+
+        if let Some(ref pref) = preferred_addr {
+            distinct_safety_hops.sort_by_key(|h| usize::from(h.addr != *pref));
+        }
+
+        for safety_hop in distinct_safety_hops
+            .into_iter()
+            .take(MAX_SAFETY_RELAY_CHECKS)
+        {
+            let Some(entry) = entry else { break };
+            if !self.overlay.relay_can_forward(&safety_hop, entry).await {
+                continue;
+            }
+            let safety = SafetyRoute::new(vec![safety_hop]);
+            if self
+                .overlay
+                .send_message_route(Some(&safety), dest, message.clone())
+                .await
+                .is_ok()
+            {
+                return Ok(());
+            }
+        }
+
+        let empty_safety = SafetyRoute::empty();
+        Ok(self
+            .overlay
+            .send_message_route(Some(&empty_safety), dest, message)
+            .await?)
+    }
+
+    pub(crate) async fn allocate_active_private_route(&self) -> Result<PrivateRoute> {
+        let relay_hops = self.overlay.relay_peers().await;
+        let preferred_addr = self.primary_relay_addr.lock().await.clone();
+        let chosen = preferred_addr
+            .as_deref()
+            .and_then(|pref| relay_hops.iter().find(|h| h.addr == pref))
+            .or_else(|| relay_hops.first())
+            .cloned();
+        let inbound_relays = chosen.into_iter().collect();
+        Ok(self.overlay.allocate_private_route(inbound_relays).await?)
+    }
+
+    pub(crate) async fn connect_peer(
+        &self,
+        req: ConnectPeerRequest,
+    ) -> Result<ConnectPeerResponse> {
+        self.connect_peer_inner(&req.addr, req.relay, true, true)
+            .await
+    }
+
+    pub(crate) async fn select_server(&self, req: SelectServerRequest) -> Result<StatusResponse> {
+        let (dial_addr, display_domain) = normalize_relay_endpoint(req.domain.trim())?;
+        let _ = self
+            .connect_peer_inner(&dial_addr, Some(true), true, true)
+            .await?;
+        save_home_domain(&self.config.data_dir, &display_domain)?;
+        *self.home_domain.lock().await = Some(display_domain);
+        let _ = self.publish_local_handle_claims().await;
+        let _ = self.discover_and_connect_mesh_relays(true).await;
+        Ok(self.status().await)
+    }
+
+    pub(crate) async fn save_live_relay(&self, req: RelayPinRequest) -> Result<StatusResponse> {
+        if self.config.relay_enabled {
+            return Err(DaemonError::Forbidden(
+                "saving for reconnect requires client mode".into(),
+            ));
+        }
+        let (spec, _) = normalize_relay_endpoint(req.peer_spec.trim())?;
+        let (address, Some(key)) = parse_peer_spec(&spec).map_err(|_| {
+            DaemonError::InvalidInput("expected the relay address and public key".into())
+        })?
+        else {
+            return Err(DaemonError::InvalidInput(
+                "expected the relay address and public key".into(),
+            ));
+        };
+        if !self.config.peer_spec_allowed(&spec) {
+            return Err(DaemonError::RemoteTransportDisabled);
+        }
+        let session = self.vault_session().await?;
+        {
+            let _pins = self.relay_pins.write().await;
+            let endpoint = relay_pin_address(&address);
+            let peer = self
+                .overlay
+                .available_peers()
+                .await
+                .into_iter()
+                .find(|peer| peer.relay_capable && relay_pin_address(&peer.addr) == endpoint)
+                .ok_or_else(|| DaemonError::Conflict("relay is no longer connected".into()))?;
+            if peer.hop_x25519_pk != key {
+                return Err(DaemonError::RelayKeyMismatch);
+            }
+            {
+                let _vault = self.unlocked.lock().await;
+                require_vault_session(&session)?;
+                append_saved_relay(&self.config.data_dir, &peer.to_route_hop().to_peer_spec())?;
+            }
+            self.overlay.keep_relay_for_reconnect(&peer.addr, key).await;
+        }
+        self.emit_peer_status().await;
+        Ok(self.status().await)
+    }
+
+    pub(crate) async fn forget_relay(&self, req: RelayPinRequest) -> Result<StatusResponse> {
+        let session = self.vault_session().await?;
+        let removed = {
+            let _pins = self.relay_pins.write().await;
+            let _vault = self.unlocked.lock().await;
+            require_vault_session(&session)?;
+            forget_saved_relay(&self.config.data_dir, &req.peer_spec)?
+        };
+        if removed {
+            self.emit_peer_status().await;
+        }
+        Ok(self.status().await)
+    }
+
+    pub(crate) async fn reconnect_saved_relay(
+        &self,
+        req: RelayPinRequest,
+    ) -> Result<StatusResponse> {
+        if self.config.relay_enabled {
+            return Err(DaemonError::Forbidden(
+                "reconnecting a saved relay requires client mode".into(),
+            ));
+        }
+        let session = self.vault_session().await?;
+        let (spec, _) = normalize_relay_endpoint(req.peer_spec.trim())?;
+        let (address, Some(key)) = parse_peer_spec(&spec)? else {
+            return Err(DaemonError::InvalidInput(
+                "expected the saved relay address and public key".into(),
+            ));
+        };
+        if !self.config.peer_spec_allowed(&spec) {
+            return Err(DaemonError::RemoteTransportDisabled);
+        }
+        {
+            let _pins = self.relay_pins.write().await;
+            require_vault_session(&session)?;
+            let saved = read_saved_relays(&self.config.data_dir)?;
+            let pin = saved_relay_at(&saved, &address).ok_or(DaemonError::RelayKeyMismatch)?;
+            let (pinned_addr, pinned_key) = parse_peer_spec(pin)?;
+            if pinned_key != Some(key) {
+                return Err(DaemonError::RelayKeyMismatch);
+            }
+            let live = self
+                .overlay
+                .available_peers()
+                .await
+                .into_iter()
+                .any(|peer| {
+                    peer.relay_capable && peer.addr == pinned_addr && peer.hop_x25519_pk == key
+                });
+            if !live {
+                self.dial_automatic_relay_with_pins(pin, &saved, true, Some(&session))
+                    .await?;
+            }
+        }
+        if self.reconcile_primary_relay(None, false).await? {
+            self.schedule_directory_publication(false);
+        }
+        self.outbox_notify.notify_one();
+        self.sync_notify.notify_one();
+        self.emit_peer_status().await;
+        Ok(self.status().await)
+    }
+
+    pub(crate) async fn prefer_connected_relay(
+        &self,
+        req: RelayPinRequest,
+    ) -> Result<StatusResponse> {
+        if self.config.relay_enabled {
+            return Err(DaemonError::Forbidden(
+                "selecting a primary relay requires client mode".into(),
+            ));
+        }
+        let session = self.vault_session().await?;
+        let (spec, _) = normalize_relay_endpoint(req.peer_spec.trim())?;
+        let (address, Some(key)) = parse_peer_spec(&spec)? else {
+            return Err(DaemonError::InvalidInput(
+                "expected the connected relay address and public key".into(),
+            ));
+        };
+        let endpoint = relay_pin_address(&address);
+        let changed = {
+            let _transition = self.account_transition.lock().await;
+            require_vault_session(&session)?;
+            // Keep the reviewed key stable against explicit tunnel replacement.
+            let _pins = self.relay_pins.read().await;
+            let mut primary = self.primary_relay_addr.lock().await;
+            let available = self.overlay.relay_peers().await;
+            let selected = available
+                .iter()
+                .find(|hop| hop.hop_pk == key && relay_pin_address(&hop.addr) == endpoint)
+                .ok_or_else(|| DaemonError::Conflict("selected relay connection changed".into()))?;
+            self.update_primary_relay(&mut primary, Some(selected), false)
+                .await?
+        };
+        if changed {
+            self.retry_outbox_after_rebind
+                .store(true, Ordering::Relaxed);
+            self.outbox_notify.notify_one();
+            self.schedule_directory_publication(false);
+            self.sync_notify.notify_one();
+            self.emit_peer_status().await;
+        }
+        Ok(self.status().await)
+    }
+
+    fn is_explicitly_pinned_remote_relay(&self, spec: &str, saved: &[String]) -> bool {
+        let Ok((dial_addr, _)) = normalize_relay_endpoint(spec) else {
+            return false;
+        };
+        let Ok((addr, Some(key))) = parse_peer_spec(&dial_addr) else {
+            return false;
+        };
+        let endpoint = relay_pin_address(&addr);
+        self.config
+            .bootstrap_relays
+            .iter()
+            .chain(saved.iter())
+            .any(|pinned| {
+                normalize_relay_endpoint(pinned)
+                    .ok()
+                    .and_then(|(norm, _)| parse_peer_spec(&norm).ok())
+                    .is_some_and(|(pinned_addr, pinned_key)| {
+                        pinned_key == Some(key) && relay_pin_address(&pinned_addr) == endpoint
+                    })
+            })
+    }
+
+    async fn connect_peer_inner(
+        &self,
+        raw_addr: &str,
+        relay_override: Option<bool>,
+        remember_selection: bool,
+        make_primary: bool,
+    ) -> Result<ConnectPeerResponse> {
+        let (dial_addr, _display_domain) = normalize_relay_endpoint(raw_addr.trim())?;
+        if !self.config.peer_spec_allowed(&dial_addr) {
+            return Err(DaemonError::RemoteTransportDisabled);
+        }
+
+        // Keep pin selection and persistence together while allowing automatic readers to dial
+        // independently. Release the guard before publishing or running another discovery round.
+        let connect =
+            self.connect_with_saved_relay_key(&dial_addr, relay_override, remember_selection);
+        let peer_entry = if remember_selection {
+            let _pins = self.relay_pins.write().await;
+            connect.await?
+        } else {
+            let _pins = self.relay_pins.read().await;
+            connect.await?
+        };
+        self.finish_peer_connection(peer_entry, relay_override, make_primary)
+            .await
+    }
+
+    async fn finish_peer_connection(
+        &self,
+        peer_entry: PeerEntry,
+        relay_override: Option<bool>,
+        make_primary: bool,
+    ) -> Result<ConnectPeerResponse> {
+        if relay_override.unwrap_or(peer_entry.relay_capable) {
+            self.reconcile_primary_relay(
+                make_primary.then_some(peer_entry.addr.as_str()),
+                make_primary,
+            )
+            .await?;
+        }
+
+        self.outbox_notify.notify_one();
+        let _ = self.discover_and_connect_mesh_relays(true).await;
+        let _ = self.publish_local_directory_record().await;
+        let _ = self.publish_local_handle_claims().await;
+        let _ = self.replicate_all_local_dht_to_peers().await;
+        self.sync_notify.notify_one();
+
+        let peers = self.overlay.available_peers().await;
+        let peer_addrs: Vec<String> = peers.iter().map(|p| p.addr.clone()).collect();
+        self.emit_peer_status().await;
+
+        Ok(ConnectPeerResponse {
+            connected: true,
+            peers: peer_addrs,
+        })
+    }
+
+    async fn connect_with_saved_relay_key(
+        &self,
+        dial_addr: &str,
+        relay_override: Option<bool>,
+        remember_selection: bool,
+    ) -> Result<PeerEntry> {
+        let saved = read_saved_relays(&self.config.data_dir)?;
+        let select_relay = remember_selection && relay_override != Some(false);
+        let spec = relay_spec_with_saved_key(dial_addr, &saved, select_relay)?;
+        let (addr, expected_key) = parse_peer_spec(&spec)?;
+        if select_relay && relay_override == Some(true) {
+            require_saved_relay_slot(&saved, &addr)?;
+        }
+        let endpoint = relay_pin_address(&addr);
+        let save_selection = |entry: &PeerEntry| -> Result<()> {
+            if select_relay && entry.relay_capable {
+                let pin = entry.to_route_hop().to_peer_spec();
+                save_connected_relay(&self.config.data_dir, &pin)?;
+            }
+            Ok(())
+        };
+        let existing = if select_relay {
+            self.overlay
+                .available_peers()
+                .await
+                .into_iter()
+                .find(|peer| {
+                    peer.relay_capable
+                        && relay_pin_address(&peer.addr) == endpoint
+                        && expected_key.is_none_or(|key| key == peer.hop_x25519_pk)
+                })
+        } else {
+            None
+        };
+        if let Some(existing) = existing {
+            save_selection(&existing)?;
+            self.overlay
+                .retire_replaced_relay_tunnels(&addr, existing.hop_x25519_pk)
+                .await;
+            return Ok(existing);
+        }
+        let require_relay = relay_override == Some(true) || saved_relay_at(&saved, &addr).is_some();
+        let connected = if select_relay {
+            self.overlay
+                .select_peer_checked(&spec, require_relay, save_selection)
+                .await
+        } else {
+            self.overlay
+                .connect_peer_checked(&spec, require_relay, save_selection)
+                .await
+        };
+        connected.map_err(|err| match err {
+            DaemonError::Overlay(OverlayError::RelayDisabled) => {
+                DaemonError::Forbidden("peer does not offer relay service".into())
+            }
+            DaemonError::Overlay(
+                OverlayError::BootstrapVerificationFailed | OverlayError::AuthenticationFailed,
+            ) if expected_key.is_some() => DaemonError::RelayKeyMismatch,
+            _ => err,
+        })
+    }
+
+    pub(crate) async fn publish_local_handle_claims(&self) -> Result<()> {
+        if !self.config.publish_public_handles {
+            return Ok(());
+        }
+        let is_unlocked = self.unlocked.lock().await.is_some();
+        if !is_unlocked {
+            return Ok(());
+        }
+
+        let mut candidate_domains: Vec<String> = Vec::new();
+        let (home_dom, primary_relay) = self.compute_home_and_relay().await;
+        if let Some(dom) = home_dom {
+            candidate_domains.push(dom);
+        }
+        if let Some(ref r_addr) = primary_relay
+            && let Ok((_, disp)) = normalize_relay_endpoint(r_addr)
+            && !candidate_domains.iter().any(|d| d == &disp)
+        {
+            candidate_domains.push(disp);
+        }
+        if candidate_domains.is_empty() {
+            for peer in self.overlay.available_peers().await {
+                if peer.relay_capable
+                    && let Ok((_, disp)) = normalize_relay_endpoint(&peer.addr)
+                    && !candidate_domains.iter().any(|d| d == &disp)
+                {
+                    candidate_domains.push(disp);
+                }
+            }
+        }
+        if candidate_domains.is_empty() {
+            return Ok(());
+        }
+
+        let relay_hints = self.active_relay_hints().await;
+
+        let items = {
+            let mut guard = self.unlocked.lock().await;
+            let Some(rt) = guard.as_mut() else {
+                return Ok(());
+            };
+            let spk_rec = rt
+                .vault
+                .latest_signed_prekey()?
+                .ok_or_else(|| DaemonError::InvalidInput("missing signed prekey".to_string()))?;
+            let spk = reconstruct_signed_prekey(&spk_rec)?;
+            let prekey_bundle = PreKeyBundle::new(rt.descriptor.clone(), &spk, None);
+            let prekey_bundle_bytes = prekey_bundle.to_bytes()?;
+            let descriptor_bytes = rt.descriptor.to_bytes()?;
+            let route_bytes = rt.private_route.to_bytes()?;
+
+            let secret = rt.identity.to_secret_bytes();
+            let mut ed_sk_bytes = [0u8; 32];
+            ed_sk_bytes.copy_from_slice(&secret[..32]);
+            let real_owner_sk = SigningKey::from_bytes(&ed_sk_bytes);
+            ed_sk_bytes.zeroize();
+
+            let mut to_publish = Vec::with_capacity(candidate_domains.len());
+            for domain in candidate_domains {
+                let canonical_address = format_canonical_handle(&rt.alias, &domain);
+                let cap = derive_handle_lookup_capability(&canonical_address)?;
+                let updated_at_ms = unix_ms();
+                let transcript = handle_claim_signing_transcript(
+                    &canonical_address,
+                    &descriptor_bytes,
+                    &route_bytes,
+                    updated_at_ms,
+                );
+                let claim_sig = rt.identity.sign(&transcript).to_vec();
+                let card = HandleDirectoryCard {
+                    canonical_address,
+                    alias: rt.alias.clone(),
+                    descriptor_bytes: descriptor_bytes.clone(),
+                    prekey_bundle_bytes: prekey_bundle_bytes.clone(),
+                    route_bytes: route_bytes.clone(),
+                    relay_hints: relay_hints.clone(),
+                    updated_at_ms,
+                    claim_sig,
+                };
+                let prev_seq = self
+                    .dht
+                    .get_subkey(cap.record_id, HANDLE_DIRECTORY_SUBKEY)
+                    .map_or(0, |e| e.seq);
+                let local_seq = rt.vault.next_local_seq()?;
+                let seq = updated_at_ms.max(local_seq).max(prev_seq.saturating_add(1));
+                let plain = encode_cbor_vec(&card)?;
+                let entry =
+                    cap.seal_subkey(HANDLE_DIRECTORY_SUBKEY, seq, &real_owner_sk, &plain)?;
+                to_publish.push((cap.owner_pk, cap.schema.clone(), entry));
+            }
+            to_publish
+        };
+
+        for (owner_pk, schema, entry) in items {
+            let _ = self.publish_dht_subkey(owner_pk, &schema, &entry).await;
+        }
+        Ok(())
+    }
+
+    async fn publish_local_directory_record(&self) -> Result<()> {
+        let (owner_pk, schema, entry) = {
+            let guard = self.unlocked.lock().await;
+            let Some(rt) = guard.as_ref() else {
+                return Ok(());
+            };
+            let seq = rt.vault.next_local_seq()?;
+            let payload = ContactDirectoryPayload {
+                alias: rt.alias.clone(),
+                descriptor_bytes: rt.descriptor.to_bytes()?,
+                route_bytes: rt.private_route.to_bytes()?,
+                updated_at_ms: unix_ms(),
+            };
+            let plain = encode_cbor_vec(&payload)?;
+            let secret = rt.identity.to_secret_bytes();
+            let mut ed_bytes = [0u8; 32];
+            ed_bytes.copy_from_slice(&secret[..32]);
+            let owner_sk = SigningKey::from_bytes(&ed_bytes);
+            ed_bytes.zeroize();
+            let entry = rt.directory_cap.seal_subkey(
+                DIRECTORY_DESCRIPTOR_SUBKEY,
+                seq,
+                &owner_sk,
+                &plain,
+            )?;
+            (
+                rt.directory_cap.owner_pk,
+                rt.directory_cap.schema.clone(),
+                entry,
+            )
+        };
+        let _ = self.publish_dht_subkey(owner_pk, &schema, &entry).await?;
+        let _ = self.publish_verified_dm_routes(None).await;
+        Ok(())
+    }
+
+    pub(crate) async fn publish_dht_subkey(
+        &self,
+        owner_pk: [u8; 32],
+        schema: &DhtSchema,
+        entry: &SignedSubkey,
+    ) -> Result<usize> {
+        let schema_cbor = schema.to_canonical_cbor()?;
+        let subkey_cbor = entry.to_cbor_bytes()?;
+
+        let record_id = self.dht.register_record(owner_pk, schema.clone())?;
+        let _ = self.dht.put_subkey(entry.clone());
+        self.mirror_dht_register_to_vault(record_id, &owner_pk, &schema_cbor);
+        self.mirror_dht_subkey_to_vault(entry, &subkey_cbor);
+
+        let peers = self.overlay.available_peers().await;
+        let mut accepted_peers = 0usize;
+        for peer in peers {
+            let hop = peer.to_route_hop();
+            let _ = self
+                .overlay
+                .call_direct(
+                    &hop,
+                    AppCall::DhtRegister {
+                        owner_pk,
+                        schema_cbor: schema_cbor.clone(),
+                    },
+                )
+                .await;
+            if let Ok(AppReply::DhtPutAck { accepted: true, .. }) = self
+                .overlay
+                .call_direct(
+                    &hop,
+                    AppCall::DhtPut {
+                        record_id: record_id.to_bytes(),
+                        subkey: entry.subkey,
+                        seq: entry.seq,
+                        signed_subkey_cbor: subkey_cbor.clone(),
+                    },
+                )
+                .await
+            {
+                accepted_peers += 1;
+            }
+        }
+        Ok(accepted_peers)
+    }
+
+    async fn replicate_all_local_dht_to_peers(&self) -> Result<()> {
+        let peers = self.overlay.available_peers().await;
+        if peers.is_empty() {
+            return Ok(());
+        }
+        let records = {
+            let guard = self.unlocked.lock().await;
+            let Some(rt) = guard.as_ref() else {
+                return Ok(());
+            };
+            let mut hdrs = rt.vault.list_dht_records()?;
+            let mut subs = rt.vault.list_all_dht_subkeys()?;
+            if !self.config.publish_public_handles {
+                // A vault created by an older build may cache public handle claims.
+                // Do not republish them after the operator returns to the private default.
+                let hidden: BTreeSet<_> = hdrs
+                    .iter()
+                    .filter(|rec| {
+                        matches!(
+                            DhtSchema::from_canonical_cbor(&rec.schema_cbor),
+                            Ok(DhtSchema::FirstClaimant { .. })
+                        )
+                    })
+                    .map(|rec| rec.record_id_hex.clone())
+                    .collect();
+                subs.retain(|sub| !hidden.contains(&sub.record_id_hex));
+                hdrs.retain(|rec| !hidden.contains(&rec.record_id_hex));
+            }
+            (hdrs, subs)
+        };
+        for peer in &peers {
+            let hop = peer.to_route_hop();
+            for rec in &records.0 {
+                let _ = self
+                    .overlay
+                    .call_direct(
+                        &hop,
+                        AppCall::DhtRegister {
+                            owner_pk: rec.owner_pk,
+                            schema_cbor: rec.schema_cbor.clone(),
+                        },
+                    )
+                    .await;
+            }
+            for sub in &records.1 {
+                if let Ok(raw_id) = hex::decode(&sub.record_id_hex)
+                    && let Ok(record_id) = <[u8; 32]>::try_from(raw_id.as_slice())
+                {
+                    let _ = self
+                        .overlay
+                        .call_direct(
+                            &hop,
+                            AppCall::DhtPut {
+                                record_id,
+                                subkey: sub.subkey,
+                                seq: sub.seq,
+                                signed_subkey_cbor: sub.signed_subkey_cbor.clone(),
+                            },
+                        )
+                        .await;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn fetch_dht_subkey_from_peers(
+        &self,
+        record_id: OpaqueRecordId,
+        subkey: u16,
+    ) -> Option<SignedSubkey> {
+        let peers = self.overlay.available_peers().await;
+        let mut best: Option<SignedSubkey> = None;
+        for peer in peers {
+            let hop = peer.to_route_hop();
+            if let Ok(AppReply::DhtGetResult {
+                signed_subkey_cbor: Some(cbor),
+                descriptor_cbor,
+                ..
+            }) = self
+                .overlay
+                .call_direct(
+                    &hop,
+                    AppCall::DhtGet {
+                        record_id: record_id.to_bytes(),
+                        subkey,
+                    },
+                )
+                .await
+                && let Ok(entry) = SignedSubkey::from_cbor_bytes(&cbor)
+                && entry.record_id == record_id
+                && entry.subkey == subkey
+            {
+                if let Some(desc_bytes) = descriptor_cbor
+                    && let Ok((owner_pk, schema)) =
+                        decode_cbor_slice::<([u8; 32], DhtSchema)>(&desc_bytes)
+                    && let Ok(schema_cbor) = schema.to_canonical_cbor()
+                    && self
+                        .dht
+                        .register_record_with_id(record_id, owner_pk, schema)
+                        .is_ok()
+                {
+                    self.mirror_dht_register_to_vault(record_id, &owner_pk, &schema_cbor);
+                }
+                if self.dht.has_record(record_id) && self.dht.put_subkey(entry.clone()).is_ok() {
+                    self.mirror_dht_subkey_to_vault(&entry, &cbor);
+                }
+                if best.as_ref().is_none_or(|prev| entry.seq > prev.seq) {
+                    best = Some(entry);
+                }
+            }
+        }
+        if best.is_none() {
+            best = self.dht.get_subkey(record_id, subkey);
+        }
+        best
+    }
+
+    // -------------------------------------------------------------------------
+    // 1-Shot Cryptographic Contact Invites (`SlotRoster` DHT + `X3DH` + `SafetyCode`)
+    // -------------------------------------------------------------------------
+
+    pub(crate) async fn create_invite(&self) -> Result<CreateInviteResponse> {
+        let mut session = self.vault_session().await?;
+        let (fresh_route, relay_hints) = during_vault_session(&mut session, async {
+            self.ensure_configured_relays_connected(false).await;
+            let route = self.allocate_active_private_route().await?;
+            Ok((route, self.active_relay_hints().await))
+        })
+        .await?;
+
+        let (owner_pk, schema, slot0_subkey, invite_code, preview_safety, expires_at_ms) = {
+            let mut guard = self.unlocked.lock().await;
+            require_vault_session(&session)?;
+            let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
+            let issued_at_ms = unix_ms();
+            Self::prune_expired_contact_invites(rt, issued_at_ms)?;
+            if rt.pending_invites.len() >= MAX_ACTIVE_CONTACT_INVITES {
+                return Err(DaemonError::Conflict(
+                    "the active contact invite limit has been reached".into(),
+                ));
+            }
+            let expires_at_ms = issued_at_ms.saturating_add(CONTACT_INVITE_LIFETIME_MS);
+            rt.private_route = fresh_route;
+
+            let spk_rec = rt
+                .vault
+                .latest_signed_prekey()?
+                .ok_or_else(|| DaemonError::InvalidInput("missing signed prekey".to_string()))?;
+            let spk = reconstruct_signed_prekey(&spk_rec)?;
+
+            let chosen_opk = choose_contact_invite_prekey(rt)?;
+            let prekey_bundle = PreKeyBundle::new(rt.descriptor.clone(), &spk, Some(&chosen_opk));
+            let invite_bundle = create_contact_invite(rt.descriptor.ed25519_pk)?;
+            let seq = rt.vault.next_local_seq()?;
+
+            let offer = InviteOfferPayload {
+                inviter_alias: rt.alias.clone(),
+                prekey_bundle_bytes: prekey_bundle.to_bytes()?,
+                inviter_route_bytes: rt.private_route.to_bytes()?,
+                issued_at_ms,
+                expires_at_ms,
+            };
+            let offer_cbor = encode_cbor_vec(&offer)?;
+
+            let secret = rt.identity.to_secret_bytes();
+            let mut ed_sk_bytes = [0u8; 32];
+            ed_sk_bytes.copy_from_slice(&secret[..32]);
+            let owner_sk = SigningKey::from_bytes(&ed_sk_bytes);
+            ed_sk_bytes.zeroize();
+
+            let slot0_subkey = invite_bundle.seal_offer(&owner_sk, seq, &offer_cbor)?;
+            let slot0_cbor = slot0_subkey.to_cbor_bytes()?;
+            let schema_cbor = invite_bundle.schema.to_canonical_cbor()?;
+
+            let wire_token = InviteWireToken {
+                invitee_cap_token: invite_bundle.invitee_capability.encode_token()?,
+                schema_cbor,
+                fallback_slot0_cbor: slot0_cbor,
+                relay_hints,
+            };
+            let invite_code = encode_wbg0_cbor_string(&wire_token)?;
+            let preview_safety = safety_code(&rt.descriptor, &rt.descriptor);
+
+            rt.pending_invites.insert(
+                invite_bundle.record_id.to_bytes(),
+                PendingContactInvite {
+                    capability_token: invite_bundle.inviter_capability.encode_token()?,
+                    expires_at_ms,
+                    signed_prekey_id: spk.prekey_id(),
+                    one_time_prekey_id: chosen_opk.prekey_id(),
+                },
+            );
+            Self::save_runtime_bundle(rt)?;
+
+            (
+                rt.descriptor.ed25519_pk,
+                invite_bundle.schema,
+                slot0_subkey,
+                invite_code,
+                preview_safety,
+                expires_at_ms,
+            )
+        };
+
+        let _ = self
+            .publish_dht_subkey(owner_pk, &schema, &slot0_subkey)
+            .await?;
+
+        let _guard = self.unlocked.lock().await;
+        require_vault_session(&session)?;
+        Ok(CreateInviteResponse {
+            invite_code,
+            invite_id: hex::encode(slot0_subkey.record_id.to_bytes()),
+            safety_code: preview_safety,
+            expires_at_ms,
+        })
+    }
+
+    pub(crate) async fn list_active_invites(&self) -> Result<Vec<ActiveContactInvite>> {
+        let mut guard = self.unlocked.lock().await;
+        let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
+        Self::prune_expired_contact_invites(rt, unix_ms())?;
+        let mut invites: Vec<_> = rt
+            .pending_invites
+            .iter()
+            .map(|(id, pending)| ActiveContactInvite {
+                invite_id: hex::encode(id),
+                expires_at_ms: pending.expires_at_ms,
+            })
+            .collect();
+        invites.sort_unstable_by(|a, b| {
+            (&a.expires_at_ms, &a.invite_id).cmp(&(&b.expires_at_ms, &b.invite_id))
+        });
+        Ok(invites)
+    }
+
+    pub(crate) async fn revoke_contact_invite(&self, invite_id: &str) -> Result<()> {
+        let mut record_id = [0u8; 32];
+        hex::decode_to_slice(invite_id, &mut record_id)
+            .map_err(|_| DaemonError::InvalidInput("invalid contact invite identifier".into()))?;
+        let (cap, notice) = {
+            let mut guard = self.unlocked.lock().await;
+            let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
+            Self::prune_expired_contact_invites(rt, unix_ms())?;
+            let pending = rt
+                .pending_invites
+                .get(&record_id)
+                .ok_or_else(|| DaemonError::NotFound("active contact invite".into()))?;
+            let cap = RecordCapability::decode_token(&pending.capability_token)?;
+            let secret = rt.identity.to_secret_bytes();
+            let mut ed_sk_bytes = Zeroizing::new([0u8; 32]);
+            ed_sk_bytes.copy_from_slice(&secret[..32]);
+            let signer = SigningKey::from_bytes(&ed_sk_bytes);
+            let seq = rt.vault.next_local_seq()?;
+            let notice = seal_invite_offer(&cap, &signer, seq, CONTACT_INVITE_REVOCATION)?;
+            let stored = DhtSubkeyEntry {
+                record_id_hex: hex::encode(record_id),
+                subkey: notice.subkey,
+                seq,
+                signed_subkey_cbor: notice.to_cbor_bytes()?,
+            };
+            let revoked = rt.vault.revoke_contact_invite(
+                pending.one_time_prekey_id,
+                &cap.owner_pk,
+                &cap.schema.to_canonical_cbor()?,
+                &stored,
+            )?;
+            rt.pending_invites.remove(&record_id);
+            // If this save fails, unlock still excludes the retired prekey.
+            let _ = Self::save_runtime_bundle(rt);
+            if !revoked {
+                return Err(DaemonError::NotFound("active contact invite".into()));
+            }
+            (cap, notice)
+        };
+        // Reconnection also republishes the persisted notice.
+        let _ = tokio::time::timeout(
+            INVITE_REVOCATION_RELAY_TIMEOUT,
+            self.publish_dht_subkey(cap.owner_pk, &cap.schema, &notice),
+        )
+        .await;
+        Ok(())
+    }
+
+    async fn ensure_contact_invite_not_revoked(
+        &self,
+        cap: &RecordCapability,
+        offer_seq: u64,
+    ) -> Result<()> {
+        let record_id = cap.record_id;
+        let verifies_revocation = |notice: &SignedSubkey| {
+            notice.record_id == record_id
+                && notice.seq > offer_seq
+                && open_invite_offer(cap, notice)
+                    .is_ok_and(|plain| plain == CONTACT_INVITE_REVOCATION)
+        };
+        if self
+            .dht
+            .get_subkey(record_id, INVITE_OFFER_SUBKEY)
+            .as_ref()
+            .is_some_and(verifies_revocation)
+        {
+            return Err(DaemonError::InviteRevoked);
+        }
+        // Continue across stale or invalid replies until a signed owner notice is found.
+        let peers = self.overlay.available_peers().await;
+        tokio::time::timeout(INVITE_REVOCATION_RELAY_TIMEOUT, async {
+            let mut replies = stream::iter(peers)
+                .map(|peer| async move {
+                    self.overlay
+                        .call_direct(
+                            &peer.to_route_hop(),
+                            AppCall::DhtGet {
+                                record_id: record_id.to_bytes(),
+                                subkey: INVITE_OFFER_SUBKEY,
+                            },
+                        )
+                        .await
+                })
+                .buffer_unordered(MAX_STARTUP_RELAY_ATTEMPTS);
+            while let Some(reply) = replies.next().await {
+                if let Ok(AppReply::DhtGetResult {
+                    signed_subkey_cbor: Some(cbor),
+                    ..
+                }) = reply
+                    && let Ok(entry) = SignedSubkey::from_cbor_bytes(&cbor)
+                    && verifies_revocation(&entry)
+                {
+                    let schema_cbor = cap.schema.to_canonical_cbor()?;
+                    self.dht.register_record(cap.owner_pk, cap.schema.clone())?;
+                    self.mirror_dht_register_to_vault(record_id, &cap.owner_pk, &schema_cbor);
+                    if self.dht.put_subkey(entry.clone()).is_ok() {
+                        self.mirror_dht_subkey_to_vault(&entry, &cbor);
+                    }
+                    return Err(DaemonError::InviteRevoked);
+                }
+            }
+            Ok(())
+        })
+        .await
+        .unwrap_or(Ok(()))
+    }
+
+    fn prune_expired_contact_invites(rt: &mut UnlockedRuntime, now_ms: u64) -> Result<()> {
+        let original_count = rt.pending_invites.len();
+        for pending in rt.pending_invites.values() {
+            if pending.expires_at_ms <= now_ms {
+                let _ = rt
+                    .vault
+                    .consume_one_time_prekey(pending.one_time_prekey_id)?;
+            }
+        }
+        rt.pending_invites
+            .retain(|_, pending| pending.expires_at_ms > now_ms);
+        if rt.pending_invites.len() != original_count {
+            Self::save_runtime_bundle(rt)?;
+        }
+        Ok(())
+    }
+
+    async fn ensure_invite_unconsumed(&self, invitee_cap: &RecordCapability) -> Result<()> {
+        let record_id = invitee_cap.record_id;
+        let record_id_bytes = record_id.to_bytes();
+        {
+            let guard = self.unlocked.lock().await;
+            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            if rt.vault.has_accepted_contact_invite(&record_id_bytes)? {
+                return Err(DaemonError::Conflict(
+                    "one-shot invite already consumed".to_string(),
+                ));
+            }
+        }
+        if self
+            .dht
+            .get_subkey(record_id, INVITE_RESPONSE_SUBKEY)
+            .is_some()
+        {
+            return Err(DaemonError::Conflict(
+                "one-shot invite slot 1 already occupied".to_string(),
+            ));
+        }
+        if let Some(existing_resp) = self
+            .fetch_dht_subkey_from_peers(record_id, INVITE_RESPONSE_SUBKEY)
+            .await
+            && invitee_cap
+                .schema
+                .verify_writer(
+                    &invitee_cap.owner_pk,
+                    INVITE_RESPONSE_SUBKEY,
+                    &existing_resp.writer_pk,
+                )
+                .is_ok()
+        {
+            return Err(DaemonError::Conflict(
+                "one-shot invite already consumed on DHT".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn complete_invite_acceptance_locked(
+        rt: &mut UnlockedRuntime,
+        invitee_cap: &RecordCapability,
+        offer: &InviteOfferPayload,
+        prekey_bundle: &PreKeyBundle,
+        my_fresh_route: PrivateRoute,
+        alias_override: Option<&str>,
+    ) -> Result<(SignedSubkey, Vec<u8>, ContactView, Arc<VaultDb>)> {
+        let record_id_bytes = invitee_cap.record_id.to_bytes();
+        let inviter_id = prekey_bundle.identity.account_id();
+        let inviter_id_str = inviter_id.to_wbg0_string();
+        if inviter_id == rt.account_id {
+            return Err(DaemonError::InvalidInput(
+                "cannot accept own contact invite".to_string(),
+            ));
+        }
+        validate_contact_invite_window(offer.issued_at_ms, offer.expires_at_ms, unix_ms())?;
+        rt.private_route = my_fresh_route;
+
+        let (shared_root, x3dh_header) = x3dh_initiate(&rt.identity, prekey_bundle)?;
+        let mut session = DoubleRatchetSession::new_initiator_for_pair(
+            &shared_root,
+            prekey_bundle.signed_prekey_x25519,
+            rt.account_id,
+            inviter_id,
+        )?;
+
+        let my_route_bytes = rt.private_route.to_bytes()?;
+        let prime_payload = encode_cbor_vec(&DmWirePayload::SessionPrime {
+            sender_alias: rt.alias.clone(),
+            sender_route_bytes: my_route_bytes.clone(),
+        })?;
+        let prime_ratchet = session.encrypt(&prime_payload)?;
+
+        let resp_payload = InviteResponsePayload {
+            responder_alias: rt.alias.clone(),
+            responder_descriptor_bytes: rt.descriptor.to_bytes()?,
+            responder_route_bytes: my_route_bytes,
+            x3dh_header,
+            prime_ratchet_bytes: prime_ratchet.to_bytes()?,
+        };
+        let resp_cbor = encode_cbor_vec(&resp_payload)?;
+        let slot1_entry = seal_invite_response(invitee_cap, 1, &resp_cbor)?;
+        let slot1_cbor = slot1_entry.to_cbor_bytes()?;
+
+        let chosen_alias = alias_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| offer.inviter_alias.clone(), ToOwned::to_owned);
+        let pair_safety = safety_code(&rt.descriptor, &prekey_bundle.identity);
+        let now_ms = unix_ms();
+
+        let contact_rec = ContactRecord {
+            contact_id: inviter_id_str.clone(),
+            alias: chosen_alias.clone(),
+            descriptor_cbor: prekey_bundle.identity.to_bytes()?,
+            safety_code: pair_safety.clone(),
+            verified: false,
+            route_blob: offer.inviter_route_bytes.clone(),
+            dht_record_cap_opt: None,
+            updated_at_ms: now_ms,
+        };
+        let session_record = DmSessionRecord {
+            contact_id: inviter_id_str.clone(),
+            ratchet_state_bytes: session.to_bytes()?,
+            updated_at_ms: now_ms,
+        };
+        rt.vault.commit_accepted_contact_invite(
+            &record_id_bytes,
+            offer.expires_at_ms,
+            &contact_rec,
+            &session_record,
+        )?;
+
+        let view = ContactView {
+            contact_id: inviter_id_str,
+            alias: chosen_alias,
+            safety_code: pair_safety,
+            verified: false,
+            identity_pk: prekey_bundle.identity.to_wbg0_string()?,
+        };
+        Ok((slot1_entry, slot1_cbor, view, Arc::clone(&rt.vault)))
+    }
+
+    pub(crate) async fn accept_invite(&self, req: AcceptInviteRequest) -> Result<ContactView> {
+        let trimmed_code = req.invite_code.trim();
+        if trimmed_code.contains('@') && !trimmed_code.starts_with("WBG0:") {
+            return self
+                .resolve_contact(ResolveContactRequest {
+                    address: trimmed_code.to_string(),
+                    alias: req.alias.clone(),
+                })
+                .await;
+        }
+        let mut session = self.vault_session().await?;
+        let wire: InviteWireToken = decode_wbg0_cbor_string(trimmed_code)
+            .map_err(|_| DaemonError::InvalidInput("malformed WBG0 invite_code".to_string()))?;
+        let invitee_cap =
+            RecordCapability::decode_token(&wire.invitee_cap_token).map_err(|_| {
+                DaemonError::InvalidInput("invalid invite capability token".to_string())
+            })?;
+        if invitee_cap.writer_secret.is_none() {
+            return Err(DaemonError::InvalidInput(
+                "invite capability lacks response writer secret".to_string(),
+            ));
+        }
+        // The code already carries the signed offer. Check it before using any relay hints.
+        let slot0_entry = SignedSubkey::from_cbor_bytes(&wire.fallback_slot0_cbor)?;
+        let offer_plain = Zeroizing::new(open_invite_offer(&invitee_cap, &slot0_entry)?);
+        let offer: InviteOfferPayload = decode_cbor_slice(&offer_plain)?;
+        validate_contact_invite_window(offer.issued_at_ms, offer.expires_at_ms, unix_ms())?;
+        let record_id = invitee_cap.record_id;
+        let record_id_bytes = record_id.to_bytes();
+
+        let prekey_bundle = PreKeyBundle::from_bytes(&offer.prekey_bundle_bytes)?;
+        if prekey_bundle.identity.ed25519_pk != invitee_cap.owner_pk {
+            return Err(DaemonError::InvalidInput(
+                "invite bundle owner mismatch".to_string(),
+            ));
+        }
+        let inviter_route = PrivateRoute::from_bytes(&offer.inviter_route_bytes)?;
+        let inviter_id_str = prekey_bundle.identity.account_id().to_wbg0_string();
+        let my_fresh_route = during_vault_session(&mut session, async {
+            self.connect_relay_hints(&wire.relay_hints).await;
+            self.ensure_contact_invite_not_revoked(&invitee_cap, slot0_entry.seq)
+                .await?;
+            self.ensure_invite_unconsumed(&invitee_cap).await?;
+            self.allocate_active_private_route().await
+        })
+        .await?;
+
+        let (slot1_entry, slot1_cbor, contact_view, vault_arc) = {
+            let mut guard = self.unlocked.lock().await;
+            require_vault_session(&session)?;
+            let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
+            Self::complete_invite_acceptance_locked(
+                rt,
+                &invitee_cap,
+                &offer,
+                &prekey_bundle,
+                my_fresh_route,
+                req.alias.as_deref(),
+            )?
+        };
+
+        let _ = self
+            .publish_dht_subkey(invitee_cap.owner_pk, &invitee_cap.schema, &slot1_entry)
+            .await?;
+
+        let handshake_msg = AppMessage::InviteHandshake {
+            record_id: record_id_bytes,
+            payload: slot1_cbor,
+        };
+        self.deliver_or_queue_route_push(
+            &vault_arc,
+            format!("inv-hs:{}", hex::encode(record_id_bytes)),
+            Some(inviter_id_str),
+            &inviter_route,
+            handshake_msg,
+        )
+        .await;
+
+        let _guard = self.unlocked.lock().await;
+        require_vault_session(&session)?;
+        self.emit_event("contact_updated", json!({ "contact": contact_view }));
+        Ok(contact_view)
+    }
+
+    /// Resolves a self-certifying `user@domain` handle via DHT, verifies First-Claimant
+    /// `Ed25519` pinning + `PreKeyBundle` + `wbg.v0.handle-claim-v1` signature, and establishes
+    /// a 3-DH `X3DH` + `DoubleRatchetSession` without manual invite codes.
+    #[allow(clippy::too_many_lines)]
+    pub(crate) async fn resolve_contact(&self, req: ResolveContactRequest) -> Result<ContactView> {
+        let mut session = self.vault_session().await?;
+        let (canonical_address, dial_addr, _display_domain) =
+            parse_handle_address(req.address.trim())?;
+
+        let cap = derive_handle_lookup_capability(&canonical_address)?;
+        let slot0_entry = during_vault_session(&mut session, async {
+            let needs_connection = {
+                let _pins = self.relay_pins.read().await;
+                let saved = read_saved_relays(&self.config.data_dir)?;
+                let spec = relay_spec_with_saved_key(&dial_addr, &saved, false)?;
+                let (addr, pin) = parse_peer_spec(&spec)?;
+                self.overlay.listen_addr_string() != addr
+                    && !self.overlay.available_peers().await.iter().any(|p| {
+                        p.relay_capable
+                            && p.addr == addr
+                            && pin.is_none_or(|key| p.hop_x25519_pk == key)
+                    })
+            };
+            if needs_connection {
+                let _ = self
+                    .connect_peer_inner(&dial_addr, Some(true), false, false)
+                    .await?;
+            }
+
+            self.fetch_dht_subkey_from_peers(cap.record_id, HANDLE_DIRECTORY_SUBKEY)
+                .await
+                .ok_or_else(|| {
+                    DaemonError::NotFound(format!("handle {canonical_address} not found"))
+                })
+        })
+        .await?;
+
+        let plain = cap.open_subkey(&slot0_entry)?;
+        let card: HandleDirectoryCard = decode_cbor_slice(&plain)?;
+        if card.canonical_address != canonical_address {
+            return Err(DaemonError::InvalidInput(
+                "handle directory card address mismatch".to_string(),
+            ));
+        }
+
+        let peer_desc = IdentityDescriptor::from_bytes(&card.descriptor_bytes)?;
+        if slot0_entry.writer_pk != peer_desc.ed25519_pk {
+            return Err(DaemonError::Forbidden(
+                "handle FirstClaimant writer_pk does not match inner IdentityDescriptor"
+                    .to_string(),
+            ));
+        }
+        let prekey_bundle = PreKeyBundle::from_bytes(&card.prekey_bundle_bytes)?;
+        if prekey_bundle.identity != peer_desc || prekey_bundle.one_time_prekey.is_some() {
+            return Err(DaemonError::InvalidInput(
+                "invalid handle directory PreKeyBundle".to_string(),
+            ));
+        }
+        let peer_route = PrivateRoute::from_bytes(&card.route_bytes)?;
+
+        let sig_arr: [u8; 64] = card
+            .claim_sig
+            .as_slice()
+            .try_into()
+            .map_err(|_| DaemonError::InvalidInput("invalid handle claim sig length".into()))?;
+        let transcript = handle_claim_signing_transcript(
+            &canonical_address,
+            &card.descriptor_bytes,
+            &card.route_bytes,
+            card.updated_at_ms,
+        );
+        peer_desc.verify_message(&transcript, &sig_arr)?;
+
+        let (my_fresh_route, my_relay_hints) = during_vault_session(&mut session, async {
+            self.connect_relay_hints(&card.relay_hints).await;
+            let route = self.allocate_active_private_route().await?;
+            Ok((route, self.active_relay_hints().await))
+        })
+        .await?;
+
+        let (contact_view, maybe_prime_push) = {
+            let mut guard = self.unlocked.lock().await;
+            require_vault_session(&session)?;
+            let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
+            let peer_id = peer_desc.account_id();
+            if peer_id == rt.account_id {
+                return Err(DaemonError::InvalidInput(
+                    "cannot add your own account handle as a contact".to_string(),
+                ));
+            }
+            let peer_id_str = peer_id.to_wbg0_string();
+            let now_ms = unix_ms();
+
+            let explicit_alias = req
+                .alias
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+
+            if let Some(mut existing) = rt.vault.get_contact(&peer_id_str)?
+                && rt.vault.get_dm_session(&peer_id_str)?.is_some()
+            {
+                existing.route_blob.clone_from(&card.route_bytes);
+                if let Some(ov) = explicit_alias {
+                    existing.alias = sanitize_alias(ov)?;
+                }
+                existing.updated_at_ms = now_ms;
+                rt.vault.upsert_contact(&existing)?;
+                rt.known_endpoints.insert(
+                    peer_id_str.clone(),
+                    KnownPeerEndpoint {
+                        account_id: peer_id_str,
+                        alias: existing.alias.clone(),
+                        descriptor_bytes: card.descriptor_bytes,
+                        route_bytes: card.route_bytes,
+                    },
+                );
+                let _ = Self::save_runtime_bundle(rt);
+                (contact_record_to_view(&existing)?, None)
+            } else {
+                rt.private_route = my_fresh_route;
+                let (shared_root, x3dh_header) = x3dh_initiate(&rt.identity, &prekey_bundle)?;
+                let mut session = DoubleRatchetSession::new_initiator_for_pair(
+                    &shared_root,
+                    prekey_bundle.signed_prekey_x25519,
+                    rt.account_id,
+                    peer_id,
+                )?;
+
+                let my_route_bytes = rt.private_route.to_bytes()?;
+                let bootstrap = DirectX3dhBootstrap {
+                    x3dh_header,
+                    initiator_alias: rt.alias.clone(),
+                    initiator_descriptor_bytes: rt.descriptor.to_bytes()?,
+                    initiator_route_bytes: my_route_bytes.clone(),
+                    relay_hints: my_relay_hints,
+                };
+                let boot_marker = encode_direct_x3dh_marker(&bootstrap)?;
+
+                let prime_plain = encode_cbor_vec(&DmWirePayload::SessionPrime {
+                    sender_alias: rt.alias.clone(),
+                    sender_route_bytes: my_route_bytes,
+                })?;
+                let prime_ratchet = session.encrypt(&prime_plain)?;
+                let wrapped_prime =
+                    encode_direct_x3dh_envelope(&bootstrap, &prime_ratchet.to_bytes()?)?;
+
+                let chosen_alias = match explicit_alias {
+                    Some(ov) => sanitize_alias(ov)?,
+                    None => sanitize_alias(&card.alias)?,
+                };
+                let pair_safety = safety_code(&rt.descriptor, &peer_desc);
+
+                let contact_rec = ContactRecord {
+                    contact_id: peer_id_str.clone(),
+                    alias: chosen_alias,
+                    descriptor_cbor: card.descriptor_bytes.clone(),
+                    safety_code: pair_safety,
+                    verified: false,
+                    route_blob: card.route_bytes.clone(),
+                    dht_record_cap_opt: Some(boot_marker),
+                    updated_at_ms: now_ms,
+                };
+                rt.vault.upsert_contact(&contact_rec)?;
+                rt.vault.put_dm_session(&DmSessionRecord {
+                    contact_id: peer_id_str.clone(),
+                    ratchet_state_bytes: session.to_bytes()?,
+                    updated_at_ms: now_ms,
+                })?;
+                rt.known_endpoints.insert(
+                    peer_id_str.clone(),
+                    KnownPeerEndpoint {
+                        account_id: peer_id_str.clone(),
+                        alias: contact_rec.alias.clone(),
+                        descriptor_bytes: card.descriptor_bytes,
+                        route_bytes: card.route_bytes,
+                    },
+                );
+                Self::save_runtime_bundle(rt)?;
+
+                let seq = rt.vault.next_local_seq()?;
+                let prime_msg_id = format!("x3dh-prime-{seq}-{}", random_hex_8()?);
+                let prime_frame = AppMessage::DmRatchetFrame {
+                    sender_id: rt.account_id.to_bytes(),
+                    recipient_id: peer_id.to_bytes(),
+                    msg_id: prime_msg_id.clone(),
+                    payload: wrapped_prime,
+                };
+                let view = contact_record_to_view(&contact_rec)?;
+                (
+                    view,
+                    Some((
+                        Arc::clone(&rt.vault),
+                        prime_msg_id,
+                        peer_id_str,
+                        peer_route,
+                        prime_frame,
+                    )),
+                )
+            }
+        };
+
+        if let Some((vault_arc, prime_msg_id, peer_id_str, peer_route, prime_frame)) =
+            maybe_prime_push
+        {
+            self.deliver_or_queue_route_push(
+                &vault_arc,
+                format!("x3dh-prime:{prime_msg_id}"),
+                Some(peer_id_str),
+                &peer_route,
+                prime_frame,
+            )
+            .await;
+        }
+
+        let _guard = self.unlocked.lock().await;
+        require_vault_session(&session)?;
+        self.emit_event("contact_updated", json!({ "contact": contact_view }));
+        Ok(contact_view)
+    }
+
+    async fn process_invite_response_subkey(
+        &self,
+        record_id_bytes: [u8; 32],
+        slot1_entry: &SignedSubkey,
+    ) -> Result<()> {
+        let mut guard = self.unlocked.lock().await;
+        let Some(rt) = guard.as_mut() else {
+            return Ok(());
+        };
+        let Some(pending) = rt.pending_invites.get(&record_id_bytes) else {
+            return Ok(());
+        };
+        if pending.expires_at_ms <= unix_ms() {
+            return Err(DaemonError::InviteExpired);
+        }
+        let inviter_cap = RecordCapability::decode_token(&pending.capability_token)?;
+
+        let plain = Zeroizing::new(open_invite_response(&inviter_cap, slot1_entry)?);
+        let resp: InviteResponsePayload = decode_cbor_slice(&plain)?;
+        let responder_desc = IdentityDescriptor::from_bytes(&resp.responder_descriptor_bytes)?;
+        if resp.x3dh_header.sender_identity != responder_desc {
+            return Err(DaemonError::InvalidInput(
+                "X3DH header identity mismatch".to_string(),
+            ));
+        }
+        let responder_id = responder_desc.account_id();
+        let responder_id_str = responder_id.to_wbg0_string();
+        if responder_id == rt.account_id {
+            return Err(DaemonError::InvalidInput(
+                "self handshake rejected".to_string(),
+            ));
+        }
+        let _ = PrivateRoute::from_bytes(&resp.responder_route_bytes)?;
+        if resp.x3dh_header.signed_prekey_id != pending.signed_prekey_id
+            || resp.x3dh_header.one_time_prekey_id != Some(pending.one_time_prekey_id)
+        {
+            return Err(DaemonError::InvalidInput(
+                "response does not match the invite prekeys".into(),
+            ));
+        }
+
+        let spk_rec = rt
+            .vault
+            .get_prekey(PreKeyKind::Signed, resp.x3dh_header.signed_prekey_id)?
+            .ok_or_else(|| DaemonError::NotFound("signed prekey".to_string()))?;
+        let spk = reconstruct_signed_prekey(&spk_rec)?;
+
+        let opk_record = rt
+            .vault
+            .get_prekey(PreKeyKind::OneTime, pending.one_time_prekey_id)?
+            .filter(|key| !key.consumed)
+            .ok_or_else(|| DaemonError::Conflict("invite one-time prekey already used".into()))?;
+        let opk = reconstruct_one_time_prekey(&opk_record)?;
+
+        let shared_root = x3dh_respond(
+            &X3dhRecipientKeys {
+                identity: &rt.identity,
+                signed_prekey: &spk,
+                one_time_prekey: Some(&opk),
+            },
+            &responder_desc,
+            &resp.x3dh_header,
+        )?;
+
+        let mut session = DoubleRatchetSession::new_responder_for_pair(
+            &shared_root,
+            &spk,
+            rt.account_id,
+            responder_id,
+        );
+        let prime_msg = RatchetMessage::from_bytes(&resp.prime_ratchet_bytes)?;
+        let prime_plain = Zeroizing::new(session.decrypt(&prime_msg)?);
+        let prime_wire: DmWirePayload = decode_cbor_slice(&prime_plain)?;
+        if !matches!(prime_wire, DmWirePayload::SessionPrime { .. }) {
+            return Err(DaemonError::InvalidInput(
+                "invalid invitation session confirmation".into(),
+            ));
+        }
+
+        let pair_safety = safety_code(&rt.descriptor, &responder_desc);
+        let alias = if resp.responder_alias.trim().is_empty() {
+            "peer".to_string()
+        } else {
+            resp.responder_alias.trim().to_string()
+        };
+        let now_ms = unix_ms();
+        if pending.expires_at_ms <= now_ms {
+            return Err(DaemonError::InviteExpired);
+        }
+
+        let contact_record = ContactRecord {
+            contact_id: responder_id_str.clone(),
+            alias: alias.clone(),
+            descriptor_cbor: resp.responder_descriptor_bytes,
+            safety_code: pair_safety.clone(),
+            verified: false,
+            route_blob: resp.responder_route_bytes,
+            dht_record_cap_opt: None,
+            updated_at_ms: now_ms,
+        };
+        let session_record = DmSessionRecord {
+            contact_id: responder_id_str.clone(),
+            ratchet_state_bytes: session.to_bytes()?,
+            updated_at_ms: now_ms,
+        };
+        rt.vault.commit_contact_invite_response(
+            pending.one_time_prekey_id,
+            &contact_record,
+            &session_record,
+        )?;
+
+        rt.pending_invites.remove(&record_id_bytes);
+        Self::save_runtime_bundle(rt)?;
+
+        let view = ContactView {
+            contact_id: responder_id_str,
+            alias,
+            safety_code: pair_safety,
+            verified: false,
+            identity_pk: responder_desc.to_wbg0_string()?,
+        };
+        drop(guard);
+
+        if let Ok(cbor) = slot1_entry.to_cbor_bytes() {
+            let _ = self.dht.put_subkey(slot1_entry.clone());
+            self.mirror_dht_subkey_to_vault(slot1_entry, &cbor);
+        }
+        self.emit_event("contact_updated", json!({ "contact": view }));
+        self.sync_notify.notify_one();
+        Ok(())
+    }
+
+    async fn poll_pending_invites_and_contacts_dht(&self) -> Result<()> {
+        let pending_ids: Vec<[u8; 32]> = {
+            let mut guard = self.unlocked.lock().await;
+            let Some(rt) = guard.as_mut() else {
+                return Ok(());
+            };
+            Self::prune_expired_contact_invites(rt, unix_ms())?;
+            rt.pending_invites.keys().copied().collect()
+        };
+
+        for record_id_bytes in pending_ids {
+            let oid = OpaqueRecordId::from_bytes(record_id_bytes);
+            if let Some(slot1) = self
+                .fetch_dht_subkey_from_peers(oid, INVITE_RESPONSE_SUBKEY)
+                .await
+            {
+                let _ = self
+                    .process_invite_response_subkey(record_id_bytes, &slot1)
+                    .await;
+            }
+        }
+        Ok(())
+    }
+
+    // -------------------------------------------------------------------------
+    // Contacts & Out-of-Band 60-Digit Safety Code Verification
+    // -------------------------------------------------------------------------
+
+    pub(crate) async fn list_contacts(&self) -> Result<ContactsListResponse> {
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        let rows = rt.vault.list_contacts()?;
+        let mut contacts = Vec::with_capacity(rows.len());
+        for row in rows {
+            contacts.push(contact_record_to_view(&row)?);
+        }
+        Ok(ContactsListResponse {
+            contacts,
+            dm_alerts: DmAlertsSnapshot {
+                revision: rt.dm_alerts_revision,
+                muted_contacts: rt.vault.muted_dm_alerts()?,
+            },
+        })
+    }
+
+    pub(crate) async fn set_dm_alerts(&self, req: DmAlertsRequest) -> Result<DmAlertsSnapshot> {
+        let mut guard = self.unlocked.lock().await;
+        let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
+        if rt.vault.get_contact(&req.contact_id)?.is_none() {
+            return Err(DaemonError::NotFound("contact".to_string()));
+        }
+        let muted_contacts = rt.vault.set_dm_alerts_muted(&req.contact_id, req.muted)?;
+        rt.dm_alerts_revision += 1;
+        let snapshot = DmAlertsSnapshot {
+            revision: rt.dm_alerts_revision,
+            muted_contacts,
+        };
+        self.emit_event("dm_alerts_updated", json!(&snapshot));
+        Ok(snapshot)
+    }
+
+    pub(crate) async fn verify_contact(
+        &self,
+        req: VerifyContactRequest,
+    ) -> Result<VerifyContactResponse> {
+        let view = {
+            let guard = self.unlocked.lock().await;
+            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            let safety_code = normalize_contact_safety_code(&req.safety_code)?;
+            let matched = rt.vault.verify_contact_safety_code(
+                req.contact_id.trim(),
+                &safety_code,
+                unix_ms(),
+            )?;
+            if !matched {
+                return Err(DaemonError::InvalidInput(
+                    "safety_code_mismatch".to_string(),
+                ));
+            }
+            let updated = rt
+                .vault
+                .get_contact(req.contact_id.trim())?
+                .ok_or_else(|| DaemonError::NotFound(req.contact_id.clone()))?;
+            contact_record_to_view(&updated)?
+        };
+
+        self.emit_event("contact_updated", json!({ "contact": view }));
+        let _ = self.publish_verified_dm_routes(Some(&req.contact_id)).await;
+        Ok(VerifyContactResponse {
+            contact_id: req.contact_id,
+            verified: true,
+        })
+    }
+
+    // -------------------------------------------------------------------------
+    // 1:1 Double Ratchet DMs, Outbox Journal & Honest 4-Stage Receipts
+    // -------------------------------------------------------------------------
+
+    pub(crate) fn prepare_live_dm_locked(
+        rt: &UnlockedRuntime,
+        contact_id: &str,
+        frame_id: String,
+        wire: &DmWirePayload,
+    ) -> Result<(PrivateRoute, AppMessage)> {
+        let contact = rt
+            .vault
+            .get_contact(contact_id)?
+            .ok_or_else(|| DaemonError::NotFound("contact".to_string()))?;
+        let sess_rec = rt
+            .vault
+            .get_dm_session(contact_id)?
+            .ok_or_else(|| DaemonError::NotFound("DM session".to_string()))?;
+        let peer_id = AccountId::from_wbg0_string(contact_id)?;
+        let route = PrivateRoute::from_bytes(&contact.route_blob)?;
+        let mut session = DoubleRatchetSession::from_bytes(&sess_rec.ratchet_state_bytes)?;
+        let plain = Zeroizing::new(encode_cbor_vec(wire)?);
+        let ratchet_msg = session.encrypt(&plain)?;
+        let raw_ratchet = ratchet_msg.to_bytes()?;
+        let payload = wrap_dm_ratchet_payload_for_contact(
+            &contact,
+            &rt.private_route.to_bytes()?,
+            &raw_ratchet,
+        )?;
+        rt.vault.put_dm_session(&DmSessionRecord {
+            contact_id: contact_id.to_string(),
+            ratchet_state_bytes: session.to_bytes()?,
+            updated_at_ms: unix_ms(),
+        })?;
+        Ok((
+            route,
+            AppMessage::DmRatchetFrame {
+                sender_id: rt.account_id.to_bytes(),
+                recipient_id: peer_id.to_bytes(),
+                msg_id: frame_id,
+                payload,
+            },
+        ))
+    }
+
+    pub(crate) async fn send_watch_sync(
+        &self,
+        contact_id: &str,
+        request: WatchSyncRequest,
+    ) -> Result<()> {
+        let (route, frame, vault) = {
+            let guard = self.unlocked.lock().await;
+            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            if !valid_watch_signal(&request) {
+                return Err(DaemonError::InvalidInput(
+                    "invalid watch playback options".to_string(),
+                ));
+            }
+            if !is_dm_video_target(&rt.vault, contact_id, &request)? {
+                return Err(DaemonError::NotFound("DM video".to_string()));
+            }
+            let wire = DmWirePayload::WatchSync {
+                sent_at_ms: unix_ms(),
+                sequence: rt.vault.next_local_seq()?,
+                request,
+                sender_route_bytes: rt.private_route.to_bytes()?,
+            };
+            let (route, frame) = Self::prepare_live_dm_locked(
+                rt,
+                contact_id,
+                format!("watch-{}", random_hex_8()?),
+                &wire,
+            )?;
+            (route, frame, Arc::clone(&rt.vault))
+        };
+        self.send_dm_frame(contact_id, &route, frame, &vault).await
+    }
+
+    pub(crate) async fn unread_dm_counts(&self) -> Result<BTreeMap<String, u64>> {
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        Ok(rt.vault.unread_dm_counts()?)
+    }
+
+    pub(crate) async fn dm_history_from(
+        &self,
+        contact_id: &str,
+        message_id: Option<&str>,
+    ) -> Result<serde_json::Value> {
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        let (page, has_older) =
+            rt.vault
+                .dm_history_from(contact_id, message_id, DM_HISTORY_PAGE_SIZE)?;
+        if message_id.is_some() && page.is_empty() {
+            return Err(DaemonError::NotFound("direct message".into()));
+        }
+        let first = page.first();
+        let next_before = first
+            .filter(|_| has_older)
+            .map(|m| format!("{}:{}", m.created_at_ms, m.message_id));
+        let messages = page
+            .iter()
+            .map(|message| Self::build_message_view(&rt.vault, message))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(json!({
+            "start_message_id": first.map(|m| &m.message_id),
+            "messages": messages,
+            "next_before": next_before,
+        }))
+    }
+
+    pub(crate) async fn list_dm_messages(&self, contact_id: &str) -> Result<MessagesListResponse> {
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        let rows = rt.vault.list_dm_messages(contact_id)?;
+        let mut messages = Vec::with_capacity(rows.len());
+        for row in &rows {
+            messages.push(Self::build_message_view(&rt.vault, row)?);
+        }
+        Ok(MessagesListResponse { messages })
+    }
+
+    pub(crate) async fn list_dm_message_page(
+        &self,
+        contact_id: &str,
+        before: Option<&str>,
+        message_id: Option<&str>,
+    ) -> Result<serde_json::Value> {
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        let boundary = match (before, message_id) {
+            (Some(_), Some(_)) => {
+                return Err(DaemonError::InvalidInput(
+                    "choose a history cursor or a message".into(),
+                ));
+            }
+            (Some(before), None) => Some(parse_dm_before_cursor(before)?),
+            (None, Some(id)) => {
+                let message = rt
+                    .vault
+                    .get_message(id)?
+                    .filter(|m| m.scope_kind == MessageScopeKind::Dm && m.scope_id == contact_id)
+                    .ok_or_else(|| DaemonError::NotFound("direct message".into()))?;
+                Some(DmSearchCursor {
+                    created_at_ms: message.created_at_ms,
+                    message_id: message.message_id.clone(),
+                })
+            }
+            (None, None) => None,
+        };
+        let mut page = rt.vault.list_dm_message_page(
+            contact_id,
+            boundary.as_ref(),
+            message_id.is_some(),
+            DM_HISTORY_PAGE_SIZE + 1,
+        )?;
+        let next_before = if page.len() > usize::from(DM_HISTORY_PAGE_SIZE) {
+            page.pop();
+            page.last()
+                .map(|m| format!("{}:{}", m.created_at_ms, m.message_id))
+        } else {
+            None
+        };
+        let messages = page
+            .iter()
+            .rev()
+            .map(|message| Self::build_message_view(&rt.vault, message))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(json!({ "messages": messages, "next_before": next_before }))
+    }
+
+    pub(crate) async fn list_pending_dms(&self, before: Option<&str>) -> Result<serde_json::Value> {
+        const PAGE_SIZE: u16 = 32;
+        let before = before.map(parse_dm_before_cursor).transpose()?;
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        let mut messages =
+            rt.vault
+                .list_pending_dms(&rt.account_id_str, before.as_ref(), PAGE_SIZE + 1)?;
+        let mut next_before = None;
+        if messages.len() > usize::from(PAGE_SIZE) {
+            messages.truncate(usize::from(PAGE_SIZE));
+            next_before = messages
+                .last()
+                .map(|last| format!("{}:{}", last.created_at_ms, last.message_id));
+        }
+        Ok(json!({ "messages": messages, "next_before": next_before }))
+    }
+
+    pub(crate) async fn search_saved_history(
+        self: &Arc<Self>,
+        query: &str,
+        scope: SavedHistorySearch,
+        before: Option<&str>,
+    ) -> Result<serde_json::Value> {
+        let query = query.trim();
+        if query.is_empty() || query.chars().count() > 200 {
+            return Err(DaemonError::InvalidInput(
+                "enter up to 200 characters to search saved messages".into(),
+            ));
+        }
+        let before = before.map(parse_dm_before_cursor).transpose()?;
+        let (vault, mut session, space_before) = {
+            let guard = self.unlocked.lock().await;
+            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            (
+                Arc::clone(&rt.vault),
+                rt.session_lifetime.subscribe(),
+                scope.active_space_epoch(rt)?,
+            )
+        };
+        let permit = Arc::clone(&self.history_search_slot)
+            .try_acquire_owned()
+            .map_err(|_| {
+                DaemonError::Conflict("saved history search already in progress".into())
+            })?;
+        let core = Arc::clone(self);
+        let worker_session = session.clone();
+        let term = Zeroizing::new(query.to_string());
+        #[derive(serde::Serialize)]
+        #[serde(untagged)]
+        enum SearchMatches {
+            Dms(Vec<DmSearchMatch>),
+            Channel(Vec<SavedMessageMatch>),
+            Space(Vec<SpaceSearchMatch>),
+        }
+        let worker_scope = scope.clone();
+        let (matches, next) = during_vault_session(&mut session, async move {
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                let _core = core;
+                require_vault_session(&worker_session)?;
+                let cancelled = || worker_session.has_changed().is_err();
+                let (matches, next) = match worker_scope {
+                    SavedHistorySearch::Dms(contact_id) => {
+                        let page = vault.search_dm_message_page(
+                            &term,
+                            contact_id.as_deref(),
+                            before.as_ref(),
+                            cancelled,
+                        )?;
+                        (SearchMatches::Dms(page.matches), page.next)
+                    }
+                    SavedHistorySearch::Channel(channel_id) => {
+                        let page = vault.search_channel_message_page(
+                            &term,
+                            &channel_id,
+                            before.as_ref(),
+                            cancelled,
+                        )?;
+                        (SearchMatches::Channel(page.matches), page.next)
+                    }
+                    SavedHistorySearch::Space(space_id) => {
+                        let page = vault.search_space_message_page(
+                            &term,
+                            &space_id,
+                            before.as_ref(),
+                            cancelled,
+                        )?;
+                        (SearchMatches::Space(page.matches), page.next)
+                    }
+                };
+                require_vault_session(&worker_session)?;
+                Ok((matches, next))
+            })
+            .await
+            .map_err(|_| DaemonError::Io)?
+        })
+        .await?;
+        let guard = self.unlocked.lock().await;
+        require_vault_session(&session)?;
+        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        if scope.active_space_epoch(rt)? != space_before {
+            return Err(DaemonError::Conflict(
+                "Space membership changed during search".into(),
+            ));
+        }
+        let next = next.map(|cursor| format!("{}:{}", cursor.created_at_ms, cursor.message_id));
+        Ok(json!({ "matches": matches, "next": next }))
+    }
+
+    fn prepare_outbound_dm_locked(
+        rt: &UnlockedRuntime,
+        contact_id: &str,
+        req: SendDmRequest,
+        operation: Option<(&[u8; 16], &[u8; 32])>,
+    ) -> Result<(String, PrivateRoute, AppMessage, Arc<VaultDb>)> {
+        let contact = rt
+            .vault
+            .get_contact(contact_id)?
+            .ok_or_else(|| DaemonError::NotFound(format!("contact {contact_id}")))?;
+        let peer_account_id = AccountId::from_wbg0_string(&contact.contact_id)?;
+        let dest_route = PrivateRoute::from_bytes(&contact.route_blob)?;
+        let sess_rec = rt
+            .vault
+            .get_dm_session(contact_id)?
+            .ok_or_else(|| DaemonError::NotFound(format!("dm_session {contact_id}")))?;
+        let mut session = DoubleRatchetSession::from_bytes(&sess_rec.ratchet_state_bytes)?;
+
+        let seq = rt.vault.next_local_seq()?;
+        let msg_id = format!("dm-{seq}-{}", random_hex_8()?);
+        let now_ms = unix_ms();
+        let mut receipt_key = DmReceiptKey([0u8; 32]);
+        getrandom::getrandom(&mut receipt_key.0).map_err(|_| DaemonError::Io)?;
+
+        let wire = DmWirePayload::Chat {
+            message_id: msg_id.clone(),
+            sender_alias: rt.alias.clone(),
+            body: req.body.clone(),
+            reply_to_id: req.reply_to_id.clone(),
+            attachments: req.attachments.clone(),
+            embed: req.embed.clone(),
+            created_at_ms: now_ms,
+            receipt_key: Some(receipt_key.clone()),
+            sender_route_bytes: rt.private_route.to_bytes()?,
+        };
+        let wire_bytes = Zeroizing::new(encode_cbor_vec(&wire)?);
+        let ratchet_msg = session.encrypt(&wire_bytes)?;
+
+        let next_session = DmSessionRecord {
+            contact_id: contact_id.to_string(),
+            ratchet_state_bytes: session.to_bytes()?,
+            updated_at_ms: now_ms,
+        };
+
+        let attachments_json = serde_json::to_string(&req.attachments)?;
+        let embed_json = match &req.embed {
+            Some(e) => serde_json::to_string(e)?,
+            None => String::new(),
+        };
+        let record = MessageRecord {
+            message_id: msg_id.clone(),
+            scope_kind: MessageScopeKind::Dm,
+            scope_id: contact_id.to_string(),
+            thread_root_id: None,
+            reply_to_id: req.reply_to_id,
+            sender_id: rt.account_id_str.clone(),
+            sender_alias: rt.alias.clone(),
+            body: req.body,
+            attachments_json,
+            embed_json,
+            receipt_state: ReceiptState::QueuedLocal,
+            deleted: false,
+            created_at_ms: now_ms,
+            edited_at_ms: None,
+        };
+        let my_route_bytes = rt.private_route.to_bytes()?;
+        let wire_payload_bytes = wrap_dm_ratchet_payload_for_contact(
+            &contact,
+            &my_route_bytes,
+            &ratchet_msg.to_bytes()?,
+        )?;
+        let frame = AppMessage::DmRatchetFrame {
+            sender_id: rt.account_id.to_bytes(),
+            recipient_id: peer_account_id.to_bytes(),
+            msg_id: msg_id.clone(),
+            payload: wire_payload_bytes,
+        };
+        let task_bytes = encode_cbor_vec(&OutboxJournalTask::DmDelivery {
+            msg_id: msg_id.clone(),
+            contact_id: contact_id.to_string(),
+            message: frame.clone(),
+        })?;
+        let entry = OutboxEntry {
+            entry_id: format!("dm:{msg_id}"),
+            target_id: contact_id.to_string(),
+            packet_bytes: task_bytes,
+            attempts: 0,
+            next_retry_ms: now_ms,
+            created_at_ms: now_ms,
+        };
+        rt.vault.commit_outbound_dm_with_operation(
+            &next_session,
+            &record,
+            &entry,
+            &receipt_key.0,
+            operation,
+        )?;
+
+        Ok((msg_id, dest_route, frame, Arc::clone(&rt.vault)))
+    }
+
+    pub(crate) async fn send_dm(
+        &self,
+        contact_id: &str,
+        mut req: SendDmRequest,
+    ) -> Result<MessageEnvelopeResponse> {
+        if req.body.trim().is_empty()
+            && req.attachments.is_empty()
+            && req.reused_gifs.is_empty()
+            && req.reused_videos.is_empty()
+            && req.reused_images.is_empty()
+            && req.reused_commons.is_empty()
+            && req.embed.is_none()
+        {
+            return Err(DaemonError::InvalidInput(
+                "DM message must include body, attachment, or embed".to_string(),
+            ));
+        }
+
+        let operation = if let Some(value) = &req.operation_id {
+            let id = parse_dm_operation_id(value)?;
+            let original = (
+                contact_id,
+                &req.body,
+                &req.reply_to_id,
+                &req.attachments,
+                &req.reused_gifs,
+                &req.reused_commons,
+                &req.embed,
+            );
+            // Preserve the original digest inputs for existing operations.
+            let original = Zeroizing::new(if !req.reused_images.is_empty() {
+                serde_json::to_vec(&(original, &req.reused_videos, &req.reused_images))?
+            } else if req.reused_videos.is_empty() {
+                serde_json::to_vec(&original)?
+            } else {
+                serde_json::to_vec(&(original, &req.reused_videos))?
+            });
+            Some((id, *blake3::hash(&original).as_bytes()))
+        } else {
+            None
+        };
+
+        let operation = operation.as_ref().map(|(id, digest)| (id, digest));
+        let (msg_id, dest_route, frame, vault_arc) = {
+            let guard = self.unlocked.lock().await;
+            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            if let Some(message) = Self::replay_dm_send(rt, contact_id, operation)? {
+                return Ok(MessageEnvelopeResponse { message });
+            }
+            let references =
+                req.reused_gifs
+                    .iter()
+                    .map(|reference| (reference, SavedDmMedia::Gif))
+                    .chain(req.reused_videos.iter().map(|reference| {
+                        (reference, SavedDmMedia::UploadedVideo(&reference.blob_cid))
+                    }))
+                    .chain(req.reused_images.iter().map(|reference| {
+                        (reference, SavedDmMedia::UploadedImage(&reference.blob_cid))
+                    }))
+                    .chain(req.reused_commons.iter().map(|item| {
+                        (
+                            &item.reference,
+                            SavedDmMedia::Commons {
+                                url: &item.url,
+                                expected_revision: None,
+                            },
+                        )
+                    }));
+            for (reference, selection) in references {
+                let (source_contact, mut attachment) = saved_dm_media(
+                    rt,
+                    &reference.message_id,
+                    reference.attachment_index,
+                    selection,
+                )?;
+                if source_contact != contact_id {
+                    return Err(DaemonError::Forbidden(
+                        "the attachment belongs to another DM".into(),
+                    ));
+                }
+                require_attachment_cid(&attachment, &reference.blob_cid)?;
+                if let Some(text) = reference.alt_text.as_deref().map(str::trim) {
+                    attachment.alt_text = (!text.is_empty()).then(|| text.to_owned());
+                }
+                if !req.attachments.iter().any(|staged| staged == &attachment) {
+                    req.attachments.push(attachment);
+                }
+            }
+            Self::prepare_outbound_dm_locked(rt, contact_id, req, operation)?
+        };
+        self.deliver_outbound_dm(contact_id, msg_id, dest_route, frame, vault_arc)
+            .await
+    }
+
+    fn replay_dm_send(
+        rt: &UnlockedRuntime,
+        contact_id: &str,
+        operation: Option<(&[u8; 16], &[u8; 32])>,
+    ) -> Result<Option<MessageView>> {
+        let Some((id, digest)) = operation else {
+            return Ok(None);
+        };
+        let Some((message_id, recorded)) = rt.vault.get_dm_send_operation(id)? else {
+            return Ok(None);
+        };
+        if recorded.as_deref() != Some(digest.as_slice()) {
+            return Err(DaemonError::Conflict(
+                "the direct send operation was already used or deleted".into(),
+            ));
+        }
+        let record = rt
+            .vault
+            .get_message(&message_id)?
+            .filter(|message| {
+                !message.deleted
+                    && message.scope_kind == MessageScopeKind::Dm
+                    && message.scope_id == contact_id
+                    && message.sender_id == rt.account_id_str
+            })
+            .ok_or_else(|| {
+                DaemonError::Conflict("the previous direct send is unavailable".into())
+            })?;
+        Ok(Some(Self::build_message_view(&rt.vault, &record)?))
+    }
+
+    pub(crate) async fn request_dm_retry(&self, message_id: &str) -> Result<bool> {
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        let record = rt
+            .vault
+            .get_message(message_id)?
+            .filter(|msg| {
+                msg.scope_kind == MessageScopeKind::Dm && msg.sender_id == rt.account_id_str
+            })
+            .ok_or_else(|| DaemonError::NotFound("outgoing direct message".into()))?;
+        let entry_id = format!("dm:{message_id}");
+        if record.deleted
+            || record.receipt_state.is_recipient_confirmed()
+            || !rt.vault.has_outbox_entry(&entry_id)?
+        {
+            return Ok(false);
+        }
+
+        let mut last_retry = self.last_manual_dm_retry.lock().await;
+        if last_retry.is_some_and(|last| last.elapsed() < MANUAL_DM_RETRY_INTERVAL) {
+            return Err(DaemonError::Conflict(
+                "a delivery retry was just requested".into(),
+            ));
+        }
+        let scheduled = rt
+            .vault
+            .expedite_outbox_retry(&entry_id, &record.scope_id, unix_ms())?;
+        if scheduled {
+            *last_retry = Some(Instant::now());
+            self.outbox_notify.notify_one();
+        }
+        Ok(scheduled)
+    }
+
+    async fn deliver_outbound_dm(
+        &self,
+        contact_id: &str,
+        msg_id: String,
+        dest_route: PrivateRoute,
+        frame: AppMessage,
+        vault_arc: Arc<VaultDb>,
+    ) -> Result<MessageEnvelopeResponse> {
+        // Attempt immediate onion delivery. Note: carrier/relay socket acceptance transitions
+        // ONLY to `AcceptedByCarrier`; `DeliveredToRecipient` is set exclusively upon receiving
+        // a recipient-authenticated `DmReceiptAck`.
+        if self
+            .send_dm_frame(contact_id, &dest_route, frame, &vault_arc)
+            .await
+            .is_ok()
+        {
+            let now_ms = unix_ms();
+            let _ = vault_arc.mark_outbox_attempt(
+                &format!("dm:{msg_id}"),
+                now_ms.saturating_add(OUTBOX_DM_ACK_RETRY_MS),
+            );
+            if let Ok(state) = vault_arc.record_carrier_acceptance(&msg_id) {
+                let state_str = format_receipt_pascal(state);
+                self.emit_event(
+                    "dm_receipt",
+                    json!({
+                        "message_id": msg_id,
+                        "state": state_str,
+                        "receipt_state": state_str,
+                    }),
+                );
+            }
+        } else {
+            let now_ms = unix_ms();
+            let _ = vault_arc.mark_outbox_attempt(
+                &format!("dm:{msg_id}"),
+                now_ms.saturating_add(OUTBOX_PUSH_RETRY_MS),
+            );
+        }
+
+        let guard = self.unlocked.lock().await;
+        if !guard
+            .as_ref()
+            .is_some_and(|rt| Arc::ptr_eq(&rt.vault, &vault_arc))
+        {
+            return Err(DaemonError::VaultLocked);
+        }
+        let stored = vault_arc
+            .get_message(&msg_id)?
+            .ok_or_else(|| DaemonError::NotFound(msg_id.clone()))?;
+        let view = Self::build_message_view(&vault_arc, &stored)?;
+        self.emit_event(
+            "dm_message",
+            json!({
+                "contact_id": contact_id,
+                "message": view,
+            }),
+        );
+        Ok(MessageEnvelopeResponse { message: view })
+    }
+
+    pub(crate) async fn mark_dm_read(
+        &self,
+        contact_id: &str,
+        req: MarkReadRequest,
+    ) -> Result<MarkReadResponse> {
+        let has_receipt = {
+            let guard = self.unlocked.lock().await;
+            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            let contact = rt
+                .vault
+                .get_contact(contact_id)?
+                .ok_or_else(|| DaemonError::NotFound(format!("contact {contact_id}")))?;
+            let msg = rt
+                .vault
+                .get_message(&req.message_id)?
+                .ok_or_else(|| DaemonError::NotFound(req.message_id.clone()))?;
+            if msg.scope_kind != MessageScopeKind::Dm
+                || msg.scope_id != contact_id
+                || msg.sender_id != contact_id
+                || msg.deleted
+            {
+                return Err(DaemonError::InvalidInput(
+                    "only a received, undeleted DM can be marked read".to_string(),
+                ));
+            }
+            let ack = Self::dm_receipt_ack(
+                &rt.vault,
+                rt.account_id.to_bytes(),
+                contact_id,
+                &req.message_id,
+                3,
+            )?;
+            let receipt = ack
+                .map(|message| {
+                    Self::route_push_outbox_entry(
+                        format!("ack-3:{}", req.message_id),
+                        Some(contact_id.to_owned()),
+                        &PrivateRoute::from_bytes(&contact.route_blob)?,
+                        message,
+                        0,
+                    )
+                })
+                .transpose()?;
+            rt.vault.commit_dm_read(&req.message_id, receipt.as_ref())?;
+            receipt.is_some()
+        };
+
+        self.emit_event(
+            "dm_receipt",
+            json!({
+                "message_id": req.message_id,
+                "state": "ReadByRecipient",
+                "receipt_state": "ReadByRecipient",
+                "local_read": true,
+            }),
+        );
+
+        if has_receipt {
+            self.outbox_notify.notify_one();
+        }
+
+        Ok(MarkReadResponse { updated: true })
+    }
+
+    fn validate_decrypted_dm_payload(
+        recipient_account_id_str: &str,
+        sender_desc: &IdentityDescriptor,
+        sender_id_bytes: &[u8; 32],
+        outer_msg_id: &str,
+        decoded: &DmWirePayload,
+    ) -> Result<()> {
+        match decoded {
+            DmWirePayload::SessionPrime { .. }
+            | DmWirePayload::Typing { .. }
+            | DmWirePayload::WatchSync { .. } => Ok(()),
+            DmWirePayload::Chat { message_id, .. } => {
+                if message_id != outer_msg_id {
+                    return Err(DaemonError::InvalidInput(
+                        "DM outer/inner msg_id mismatch".to_string(),
+                    ));
+                }
+                Ok(())
+            }
+            DmWirePayload::Edit {
+                message_id,
+                new_body,
+                edited_at_ms,
+                author_sig,
+                ..
+            } => {
+                let sig_arr: [u8; 64] = author_sig.as_slice().try_into().map_err(|_| {
+                    DaemonError::InvalidInput("invalid DM edit signature length".to_string())
+                })?;
+                let transcript = edit_signing_transcript(
+                    "dm",
+                    recipient_account_id_str,
+                    message_id,
+                    sender_id_bytes,
+                    new_body,
+                    *edited_at_ms,
+                );
+                sender_desc.verify_message(&transcript, &sig_arr)?;
+                Ok(())
+            }
+        }
+    }
+
+    fn apply_decrypted_dm_payload_locked(
+        rt: &UnlockedRuntime,
+        contact: &mut ContactRecord,
+        session: &DmSessionRecord,
+        decoded: DmWirePayload,
+    ) -> Result<InboundDmOutcome> {
+        let sender_route = match &decoded {
+            DmWirePayload::SessionPrime {
+                sender_route_bytes, ..
+            }
+            | DmWirePayload::Chat {
+                sender_route_bytes, ..
+            }
+            | DmWirePayload::Edit {
+                sender_route_bytes, ..
+            }
+            | DmWirePayload::Typing {
+                sender_route_bytes, ..
+            }
+            | DmWirePayload::WatchSync {
+                sender_route_bytes, ..
+            } => sender_route_bytes,
+        };
+        if PrivateRoute::from_bytes(sender_route).is_ok() {
+            contact.route_blob.clone_from(sender_route);
+            contact.updated_at_ms = session.updated_at_ms;
+        }
+        let sender_id_str = contact.contact_id.as_str();
+        if !matches!(&decoded, DmWirePayload::Chat { .. }) {
+            rt.vault.commit_inbound_dm(session, contact, None)?;
+        }
+        match decoded {
+            DmWirePayload::SessionPrime { .. } => Ok(InboundDmOutcome::Prime),
+            DmWirePayload::Chat {
+                message_id,
+                sender_alias,
+                body,
+                reply_to_id,
+                attachments,
+                embed,
+                created_at_ms,
+                receipt_key,
+                ..
+            } => {
+                let reply_route = PrivateRoute::from_bytes(&contact.route_blob)?;
+                let attachments_json = serde_json::to_string(&attachments)?;
+                let embed_json = match &embed {
+                    Some(e) => serde_json::to_string(e)?,
+                    None => String::new(),
+                };
+                let rec = MessageRecord {
+                    message_id: message_id.clone(),
+                    scope_kind: MessageScopeKind::Dm,
+                    scope_id: sender_id_str.to_string(),
+                    thread_root_id: None,
+                    reply_to_id,
+                    sender_id: sender_id_str.to_string(),
+                    sender_alias: if sender_alias.trim().is_empty() {
+                        contact.alias.clone()
+                    } else {
+                        sender_alias
+                    },
+                    body,
+                    attachments_json,
+                    embed_json,
+                    receipt_state: ReceiptState::DeliveredToRecipient,
+                    deleted: false,
+                    created_at_ms,
+                    edited_at_ms: None,
+                };
+                rt.vault.commit_inbound_dm(
+                    session,
+                    contact,
+                    Some((&rec, receipt_key.as_ref().map(|key| &key.0))),
+                )?;
+                let stored = rt
+                    .vault
+                    .get_message(&message_id)?
+                    .ok_or_else(|| DaemonError::NotFound(message_id))?;
+                let view = Self::build_message_view(&rt.vault, &stored)?;
+                Ok(InboundDmOutcome::Chat {
+                    reply_route,
+                    view: Box::new(view),
+                })
+            }
+            DmWirePayload::Edit {
+                message_id,
+                new_body,
+                edited_at_ms,
+                ..
+            } => {
+                if rt
+                    .vault
+                    .edit_message(&message_id, sender_id_str, &new_body, edited_at_ms)?
+                {
+                    Ok(InboundDmOutcome::Edit {
+                        message_id,
+                        body: new_body,
+                        edited_at_ms,
+                        scope_id: sender_id_str.to_string(),
+                    })
+                } else {
+                    Ok(InboundDmOutcome::Prime)
+                }
+            }
+            DmWirePayload::Typing { sender_alias, .. } => {
+                let resolved_alias = if sender_alias.trim().is_empty() {
+                    contact.alias.clone()
+                } else {
+                    sender_alias
+                };
+                Ok(InboundDmOutcome::Typing {
+                    sender_id: sender_id_str.to_string(),
+                    sender_alias: resolved_alias,
+                })
+            }
+            DmWirePayload::WatchSync {
+                sent_at_ms,
+                sequence,
+                request,
+                ..
+            } => {
+                let now_ms = unix_ms();
+                if sent_at_ms > now_ms.saturating_add(WATCH_SYNC_CLOCK_SKEW_MS)
+                    || now_ms.saturating_sub(sent_at_ms) > WATCH_SYNC_LIFETIME_MS
+                    || sequence == 0
+                    || !valid_watch_signal(&request)
+                    || !is_dm_video_target(&rt.vault, sender_id_str, &request)?
+                {
+                    return Ok(InboundDmOutcome::Prime);
+                }
+                Ok(InboundDmOutcome::WatchSync {
+                    contact_id: sender_id_str.to_string(),
+                    sequence,
+                    sent_at_ms,
+                    request,
+                })
+            }
+        }
+    }
+
+    fn bootstrap_and_decrypt_inbound_direct_x3dh_locked(
+        rt: &mut UnlockedRuntime,
+        sender_id: AccountId,
+        sender_id_bytes: &[u8; 32],
+        sender_id_str: &str,
+        msg_id: &str,
+        env: &DirectX3dhEnvelope,
+    ) -> Result<(ContactView, InboundDmOutcome)> {
+        let bootstrap = &env.bootstrap;
+        let initiator_desc = IdentityDescriptor::from_bytes(&bootstrap.initiator_descriptor_bytes)?;
+        if bootstrap.x3dh_header.sender_identity != initiator_desc
+            || initiator_desc.account_id() != sender_id
+        {
+            return Err(DaemonError::InvalidInput(
+                "direct X3DH initiator identity mismatch".to_string(),
+            ));
+        }
+        if sender_id == rt.account_id {
+            return Err(DaemonError::InvalidInput(
+                "direct X3DH self-bootstrap rejected".to_string(),
+            ));
+        }
+        if bootstrap.x3dh_header.one_time_prekey_id.is_some() {
+            return Err(DaemonError::InvalidInput(
+                "direct X3DH bootstrap must not reference a one-time prekey".to_string(),
+            ));
+        }
+        let _ = PrivateRoute::from_bytes(&bootstrap.initiator_route_bytes)?;
+
+        let spk_rec = rt
+            .vault
+            .get_prekey(PreKeyKind::Signed, bootstrap.x3dh_header.signed_prekey_id)?
+            .ok_or_else(|| DaemonError::NotFound("signed prekey".to_string()))?;
+        let spk = reconstruct_signed_prekey(&spk_rec)?;
+
+        let shared_root = x3dh_respond(
+            &X3dhRecipientKeys {
+                identity: &rt.identity,
+                signed_prekey: &spk,
+                one_time_prekey: None,
+            },
+            &initiator_desc,
+            &bootstrap.x3dh_header,
+        )?;
+
+        let mut session = DoubleRatchetSession::new_responder_for_pair(
+            &shared_root,
+            &spk,
+            rt.account_id,
+            sender_id,
+        );
+
+        // Authenticate `ratchet_bytes` under the X3DH-derived `DoubleRatchetSession` BEFORE any
+        // `VaultDb` or `UnlockedRuntime` mutation so an unauthenticated sender claiming another
+        // user's `IdentityDescriptor` cannot poison contacts or sessions.
+        let ratchet_msg = RatchetMessage::from_bytes(&env.ratchet_bytes)?;
+        let plain = Zeroizing::new(session.decrypt(&ratchet_msg)?);
+        let decoded: DmWirePayload = decode_cbor_slice(&plain)?;
+        Self::validate_decrypted_dm_payload(
+            &rt.account_id_str,
+            &initiator_desc,
+            sender_id_bytes,
+            msg_id,
+            &decoded,
+        )?;
+
+        let pair_safety = safety_code(&rt.descriptor, &initiator_desc);
+        let alias =
+            sanitize_alias(&bootstrap.initiator_alias).unwrap_or_else(|_| "peer".to_string());
+        let now_ms = unix_ms();
+
+        let mut contact_rec = ContactRecord {
+            contact_id: sender_id_str.to_string(),
+            alias: alias.clone(),
+            descriptor_cbor: bootstrap.initiator_descriptor_bytes.clone(),
+            safety_code: pair_safety,
+            verified: false,
+            route_blob: bootstrap.initiator_route_bytes.clone(),
+            dht_record_cap_opt: None,
+            updated_at_ms: now_ms,
+        };
+        let next_session = DmSessionRecord {
+            contact_id: sender_id_str.to_string(),
+            ratchet_state_bytes: session.to_bytes()?,
+            updated_at_ms: now_ms,
+        };
+        let contact_view = contact_record_to_view(&contact_rec)?;
+        let outcome =
+            Self::apply_decrypted_dm_payload_locked(rt, &mut contact_rec, &next_session, decoded)?;
+        rt.known_endpoints.insert(
+            sender_id_str.to_string(),
+            KnownPeerEndpoint {
+                account_id: contact_rec.contact_id.clone(),
+                alias,
+                descriptor_bytes: bootstrap.initiator_descriptor_bytes.clone(),
+                route_bytes: std::mem::take(&mut contact_rec.route_blob),
+            },
+        );
+        let _ = Self::save_runtime_bundle(rt);
+        Ok((contact_view, outcome))
+    }
+
+    fn decrypt_and_store_inbound_dm_locked(
+        rt: &UnlockedRuntime,
+        mut contact: ContactRecord,
+        sender_id_bytes: &[u8; 32],
+        sender_id_str: &str,
+        msg_id: &str,
+        payload: &[u8],
+    ) -> Result<InboundDmOutcome> {
+        let sess_rec = rt
+            .vault
+            .get_dm_session(sender_id_str)?
+            .ok_or_else(|| DaemonError::NotFound(format!("dm_session {sender_id_str}")))?;
+        let mut session = DoubleRatchetSession::from_bytes(&sess_rec.ratchet_state_bytes)?;
+        let ratchet_msg = RatchetMessage::from_bytes(payload)?;
+        let plain = Zeroizing::new(session.decrypt(&ratchet_msg)?);
+        let decoded: DmWirePayload = decode_cbor_slice(&plain)?;
+        let sender_desc = IdentityDescriptor::from_bytes(&contact.descriptor_cbor)?;
+        Self::validate_decrypted_dm_payload(
+            &rt.account_id_str,
+            &sender_desc,
+            sender_id_bytes,
+            msg_id,
+            &decoded,
+        )?;
+        let now_ms = unix_ms();
+
+        let next_session = DmSessionRecord {
+            contact_id: sender_id_str.to_string(),
+            ratchet_state_bytes: session.to_bytes()?,
+            updated_at_ms: now_ms,
+        };
+
+        if contact
+            .dht_record_cap_opt
+            .as_deref()
+            .is_some_and(|b| b.starts_with(DIRECT_X3DH_BOOT_MARKER))
+        {
+            contact.dht_record_cap_opt = None;
+            contact.updated_at_ms = now_ms;
+        }
+
+        Self::apply_decrypted_dm_payload_locked(rt, &mut contact, &next_session, decoded)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn handle_inbound_dm_frame(
+        &self,
+        sender_id_bytes: [u8; 32],
+        recipient_id_bytes: [u8; 32],
+        msg_id: &str,
+        payload: &[u8],
+    ) -> Result<()> {
+        enum FrameAction {
+            DuplicateAck {
+                my_id_bytes: [u8; 32],
+                route: PrivateRoute,
+                code: u8,
+                vault: Arc<VaultDb>,
+            },
+            Processed {
+                new_contact: Option<Box<ContactView>>,
+                verified_relay_hints: Vec<String>,
+                outcome: InboundDmOutcome,
+                my_id_bytes: [u8; 32],
+                vault: Arc<VaultDb>,
+            },
+        }
+
+        let sender_id = AccountId(sender_id_bytes);
+        let sender_id_str = sender_id.to_wbg0_string();
+
+        let direct_x3dh_env = if payload.starts_with(DIRECT_X3DH_MAGIC) {
+            let env: DirectX3dhEnvelope = decode_cbor_slice(&payload[DIRECT_X3DH_MAGIC.len()..])?;
+            Some(env)
+        } else {
+            None
+        };
+        let ratchet_bytes: &[u8] = match &direct_x3dh_env {
+            Some(env) => &env.ratchet_bytes,
+            None => payload,
+        };
+
+        let action = {
+            let mut guard = self.unlocked.lock().await;
+            let Some(rt) = guard.as_mut() else {
+                return Ok(());
+            };
+            if rt.account_id.to_bytes() != recipient_id_bytes {
+                return Ok(());
+            }
+
+            let existing_contact = rt.vault.get_contact(&sender_id_str)?;
+            let has_session = rt.vault.get_dm_session(&sender_id_str)?.is_some();
+
+            if existing_contact.is_none() || !has_session {
+                let Some(ref env) = direct_x3dh_env else {
+                    return Ok(());
+                };
+                let (view, outcome) = Self::bootstrap_and_decrypt_inbound_direct_x3dh_locked(
+                    rt,
+                    sender_id,
+                    &sender_id_bytes,
+                    &sender_id_str,
+                    msg_id,
+                    env,
+                )?;
+                FrameAction::Processed {
+                    new_contact: Some(Box::new(view)),
+                    verified_relay_hints: env.bootstrap.relay_hints.clone(),
+                    outcome,
+                    my_id_bytes: rt.account_id.to_bytes(),
+                    vault: Arc::clone(&rt.vault),
+                }
+            } else {
+                let Some(contact) = existing_contact else {
+                    return Ok(());
+                };
+
+                // If we already decrypted and stored `msg_id` earlier (sender outbox retry),
+                // re-emit `DmReceiptAck` idempotently!
+                if let Some(existing) = rt.vault.get_message(msg_id)? {
+                    if existing.scope_kind != MessageScopeKind::Dm
+                        || existing.scope_id != sender_id_str
+                        || existing.sender_id != sender_id_str
+                    {
+                        return Ok(());
+                    }
+                    let code = if existing.receipt_state == ReceiptState::ReadByRecipient {
+                        3
+                    } else {
+                        2
+                    };
+                    let route = PrivateRoute::from_bytes(&contact.route_blob)?;
+                    FrameAction::DuplicateAck {
+                        my_id_bytes: rt.account_id.to_bytes(),
+                        route,
+                        code,
+                        vault: Arc::clone(&rt.vault),
+                    }
+                } else {
+                    let outcome = Self::decrypt_and_store_inbound_dm_locked(
+                        rt,
+                        contact,
+                        &sender_id_bytes,
+                        &sender_id_str,
+                        msg_id,
+                        ratchet_bytes,
+                    )?;
+                    FrameAction::Processed {
+                        new_contact: None,
+                        verified_relay_hints: Vec::new(),
+                        outcome,
+                        my_id_bytes: rt.account_id.to_bytes(),
+                        vault: Arc::clone(&rt.vault),
+                    }
+                }
+            }
+        };
+
+        match action {
+            FrameAction::DuplicateAck {
+                my_id_bytes,
+                route,
+                code,
+                vault,
+            } => {
+                self.send_dm_receipt_ack(&vault, my_id_bytes, &sender_id_str, &route, msg_id, code)
+                    .await
+            }
+            FrameAction::Processed {
+                new_contact,
+                verified_relay_hints,
+                outcome,
+                my_id_bytes,
+                vault,
+            } => {
+                if !verified_relay_hints.is_empty() {
+                    self.connect_relay_hints(&verified_relay_hints).await;
+                }
+                if let Some(contact_view) = new_contact {
+                    self.emit_event("contact_updated", json!({ "contact": contact_view }));
+                }
+                match outcome {
+                    InboundDmOutcome::Prime => Ok(()),
+                    InboundDmOutcome::Chat { reply_route, view } => {
+                        self.emit_event(
+                            "dm_message",
+                            json!({
+                                "contact_id": sender_id_str,
+                                "message": view,
+                            }),
+                        );
+                        self.send_dm_receipt_ack(
+                            &vault,
+                            my_id_bytes,
+                            &sender_id_str,
+                            &reply_route,
+                            msg_id,
+                            2,
+                        )
+                        .await
+                    }
+                    InboundDmOutcome::Edit {
+                        message_id,
+                        body,
+                        edited_at_ms,
+                        scope_id,
+                    } => {
+                        self.emit_event(
+                            "message_edited",
+                            json!({
+                                "message_id": message_id,
+                                "body": body,
+                                "edited_at_ms": edited_at_ms,
+                                "scope_id": scope_id,
+                            }),
+                        );
+                        Ok(())
+                    }
+                    InboundDmOutcome::Typing {
+                        sender_id,
+                        sender_alias,
+                    } => {
+                        self.emit_event(
+                            "typing",
+                            json!({
+                                "scope_kind": "dm",
+                                "scope_id": sender_id,
+                                "sender_id": sender_id,
+                                "sender_alias": sender_alias,
+                            }),
+                        );
+                        Ok(())
+                    }
+                    InboundDmOutcome::WatchSync {
+                        contact_id,
+                        sequence,
+                        sent_at_ms,
+                        request,
+                    } => {
+                        self.emit_event(
+                            "watch_sync",
+                            json!({ "contact_id": contact_id,
+                                "sequence": sequence, "sent_at_ms": sent_at_ms, "request": request }),
+                        );
+                        Ok(())
+                    }
+                }
+            }
+        }
+    }
+
+    fn dm_receipt_ack(
+        vault: &VaultDb,
+        my_id_bytes: [u8; 32],
+        peer_id_str: &str,
+        msg_id: &str,
+        state_code: u8,
+    ) -> Result<Option<AppMessage>> {
+        let Some(receipt_key) = vault.dm_receipt_key(msg_id)? else {
+            return Ok(None);
+        };
+        let original_sender = AccountId::from_wbg0_string(peer_id_str)?.to_bytes();
+        Ok(Some(AppMessage::DmReceiptAck {
+            sender_id: my_id_bytes,
+            msg_id: msg_id.to_string(),
+            state: state_code,
+            proof: dm_receipt_proof(
+                &receipt_key,
+                &my_id_bytes,
+                &original_sender,
+                msg_id,
+                state_code,
+            )
+            .to_vec(),
+        }))
+    }
+
+    async fn send_dm_receipt_ack(
+        &self,
+        vault: &VaultDb,
+        my_id_bytes: [u8; 32],
+        peer_id_str: &str,
+        route: &PrivateRoute,
+        msg_id: &str,
+        state_code: u8,
+    ) -> Result<()> {
+        let Some(ack) = Self::dm_receipt_ack(vault, my_id_bytes, peer_id_str, msg_id, state_code)?
+        else {
+            return Ok(());
+        };
+        // A retried DM keeps its original encrypted reply route. When our
+        // tunnel to that relay has gone away, use the contact's signed update.
+        let refreshed_route = if route.hops.len() == 2
+            && self
+                .overlay
+                .peers()
+                .await
+                .iter()
+                .any(|peer| peer.relay_capable && peer.to_route_hop() == route.hops[0])
+            && !self.overlay.relay_peers().await.contains(&route.hops[0])
+        {
+            self.refresh_verified_dm_route(peer_id_str).await
+        } else {
+            None
+        };
+        self.deliver_or_queue_route_push(
+            vault,
+            format!("ack-{state_code}:{msg_id}"),
+            Some(peer_id_str.to_string()),
+            refreshed_route.as_ref().unwrap_or(route),
+            ack,
+        )
+        .await;
+        Ok(())
+    }
+
+    async fn handle_inbound_dm_receipt_ack(
+        &self,
+        sender_id_bytes: [u8; 32],
+        msg_id: &str,
+        state_code: u8,
+        proof: &[u8],
+    ) -> Result<()> {
+        if proof.len() != 32 {
+            return Ok(());
+        }
+        let ack_sender = AccountId(sender_id_bytes).to_wbg0_string();
+        let target_state = match state_code {
+            2 => ReceiptState::DeliveredToRecipient,
+            3 => ReceiptState::ReadByRecipient,
+            _ => return Ok(()),
+        };
+
+        let updated_state = {
+            let guard = self.unlocked.lock().await;
+            let Some(rt) = guard.as_ref() else {
+                return Ok(());
+            };
+            let Some(msg) = rt.vault.get_message(msg_id)? else {
+                return Ok(());
+            };
+            // Only the intended DM recipient contact may advance our sent DM's receipt!
+            if msg.scope_kind != MessageScopeKind::Dm
+                || msg.scope_id != ack_sender
+                || msg.sender_id != rt.account_id_str
+            {
+                return Ok(());
+            }
+            let Some(receipt_key) = rt.vault.dm_receipt_key(msg_id)? else {
+                return Ok(());
+            };
+            if !verify_dm_receipt_proof(
+                &receipt_key,
+                &sender_id_bytes,
+                &rt.account_id.to_bytes(),
+                msg_id,
+                state_code,
+                proof,
+            ) {
+                return Ok(());
+            }
+            let next = rt.vault.commit_dm_receipt(msg_id, target_state)?;
+            if let Ok(Some(mut contact)) = rt.vault.get_contact(&ack_sender)
+                && contact
+                    .dht_record_cap_opt
+                    .as_deref()
+                    .is_some_and(|b| b.starts_with(DIRECT_X3DH_BOOT_MARKER))
+            {
+                contact.dht_record_cap_opt = None;
+                contact.updated_at_ms = unix_ms();
+                let _ = rt.vault.upsert_contact(&contact);
+            }
+            next
+        };
+
+        let state_str = format_receipt_pascal(updated_state);
+        self.emit_event(
+            "dm_receipt",
+            json!({
+                "message_id": msg_id,
+                "state": state_str,
+                "receipt_state": state_str,
+            }),
+        );
+        Ok(())
+    }
+
+    // -------------------------------------------------------------------------
+    // Outbox Journal Delivery & Inbound Message Dispatch
+    // -------------------------------------------------------------------------
+
+    fn route_push_outbox_entry(
+        entry_id: String,
+        peer_id: Option<String>,
+        route: &PrivateRoute,
+        message: AppMessage,
+        attempts: u32,
+    ) -> Result<OutboxEntry> {
+        let target_id = peer_id.clone().unwrap_or_else(|| "overlay".to_owned());
+        let packet_bytes = encode_cbor_vec(&OutboxJournalTask::RoutePush {
+            route_bytes: route.to_bytes()?,
+            peer_id,
+            message,
+        })?;
+        let now = unix_ms();
+        let delay = if attempts == 0 {
+            0
+        } else {
+            OUTBOX_PUSH_RETRY_MS
+        };
+        Ok(OutboxEntry {
+            entry_id,
+            target_id,
+            packet_bytes,
+            attempts,
+            next_retry_ms: now.saturating_add(delay),
+            created_at_ms: now,
+        })
+    }
+
+    pub(crate) async fn deliver_or_queue_route_push(
+        &self,
+        vault: &VaultDb,
+        entry_id: String,
+        peer_id: Option<String>,
+        route: &PrivateRoute,
+        msg: AppMessage,
+    ) {
+        if self.send_route_message(route, msg.clone()).await.is_ok() {
+            let _ = vault.ack_outbox_entry(&entry_id);
+            return;
+        }
+        if let Ok(entry) = Self::route_push_outbox_entry(entry_id, peer_id, route, msg, 1) {
+            let _ = vault.enqueue_outbox(&entry);
+        }
+    }
+
+    async fn flush_due_outbox(&self) -> Result<()> {
+        self.flush_outbox_with_horizon(unix_ms(), false).await
+    }
+
+    async fn flush_outbox_with_horizon(
+        &self,
+        horizon_ms: u64,
+        force_unconfirmed_dm: bool,
+    ) -> Result<()> {
+        let now_ms = unix_ms();
+        let (due_entries, vault_arc) = {
+            let guard = self.unlocked.lock().await;
+            let Some(rt) = guard.as_ref() else {
+                return Ok(());
+            };
+            (
+                rt.vault.due_outbox_entries(horizon_ms)?,
+                Arc::clone(&rt.vault),
+            )
+        };
+
+        // Start with the earliest due targets. Keep each target's entries in journal order.
+        let mut by_target = HashMap::new();
+        let mut batches: Vec<Vec<OutboxEntry>> = Vec::new();
+        for entry in due_entries {
+            let index = *by_target.entry(entry.target_id.clone()).or_insert_with(|| {
+                let index = batches.len();
+                batches.push(Vec::new());
+                index
+            });
+            batches[index].push(entry);
+        }
+
+        let mut retries = stream::iter(batches)
+            .map(|entries| {
+                self.flush_outbox_target(&vault_arc, entries, now_ms, force_unconfirmed_dm)
+            })
+            .buffer_unordered(MAX_ACTIVE_OUTBOX_TARGETS);
+        let mut first_error = None;
+        while let Some(result) = retries.next().await {
+            if let Err(error) = result {
+                first_error.get_or_insert(error);
+            }
+        }
+        first_error.map_or(Ok(()), Err)
+    }
+
+    async fn outbox_attempt_is_current(
+        &self,
+        vault: &Arc<VaultDb>,
+        entry_id: &str,
+    ) -> Result<bool> {
+        let guard = self.unlocked.lock().await;
+        Ok(guard
+            .as_ref()
+            .is_some_and(|rt| Arc::ptr_eq(&rt.vault, vault))
+            && vault.has_outbox_entry(entry_id)?)
+    }
+
+    async fn flush_outbox_target(
+        &self,
+        vault_arc: &Arc<VaultDb>,
+        entries: Vec<OutboxEntry>,
+        now_ms: u64,
+        force_unconfirmed_dm: bool,
+    ) -> Result<()> {
+        let mut refreshed_routes = HashMap::new();
+        for entry in entries {
+            let entry_id = &entry.entry_id;
+            if !self.outbox_attempt_is_current(vault_arc, entry_id).await? {
+                continue;
+            }
+            let Ok(task) = decode_cbor_slice::<OutboxJournalTask>(&entry.packet_bytes) else {
+                let _ = vault_arc.ack_outbox_entry(entry_id);
+                continue;
+            };
+            match task {
+                OutboxJournalTask::DmDelivery {
+                    msg_id,
+                    contact_id,
+                    message,
+                } => {
+                    let Some(msg_rec) = vault_arc.get_message(&msg_id)? else {
+                        vault_arc.ack_outbox_entry(entry_id)?;
+                        continue;
+                    };
+                    if msg_rec.deleted || msg_rec.receipt_state.is_recipient_confirmed() {
+                        vault_arc.ack_outbox_entry(entry_id)?;
+                        continue;
+                    }
+                    if !force_unconfirmed_dm && entry.next_retry_ms > now_ms {
+                        continue;
+                    }
+                    let maybe_route = self
+                        .resolve_latest_peer_route(&contact_id, &mut refreshed_routes)
+                        .await;
+                    if !self.outbox_attempt_is_current(vault_arc, entry_id).await? {
+                        continue;
+                    }
+                    let sent_ok = if let Some(route) = maybe_route {
+                        self.send_route_message(&route, message).await.is_ok()
+                    } else {
+                        false
+                    };
+                    let base_delay = if sent_ok {
+                        if let Ok(state) = vault_arc.record_carrier_acceptance(&msg_id) {
+                            let state_str = format_receipt_pascal(state);
+                            self.emit_event(
+                                "dm_receipt",
+                                json!({
+                                    "message_id": msg_id,
+                                    "state": state_str,
+                                    "receipt_state": state_str,
+                                }),
+                            );
+                        }
+                        OUTBOX_DM_ACK_RETRY_MS
+                    } else {
+                        OUTBOX_PUSH_RETRY_MS
+                    };
+                    let delay = dm_retry_delay_ms(entry.attempts, base_delay);
+                    let _ =
+                        vault_arc.mark_outbox_attempt(entry_id, unix_ms().saturating_add(delay));
+                }
+                OutboxJournalTask::RoutePush {
+                    route_bytes,
+                    peer_id,
+                    message,
+                } => {
+                    let is_receipt = matches!(&message, AppMessage::DmReceiptAck { .. });
+                    let valid_receipt = matches!(&message, AppMessage::DmReceiptAck { proof, .. } if proof.len() == 32);
+                    if (is_receipt && !valid_receipt)
+                        || (!is_receipt && entry.attempts > MAX_CONTROL_PUSH_ATTEMPTS)
+                    {
+                        let _ = vault_arc.ack_outbox_entry(entry_id);
+                        continue;
+                    }
+                    let route = if let Some(ref pid) = peer_id
+                        && let Some(fresh) = self
+                            .resolve_latest_peer_route(pid, &mut refreshed_routes)
+                            .await
+                    {
+                        Some(fresh)
+                    } else {
+                        PrivateRoute::from_bytes(&route_bytes).ok()
+                    };
+                    if !self.outbox_attempt_is_current(vault_arc, entry_id).await? {
+                        continue;
+                    }
+                    let channel_is_current = match &message {
+                        AppMessage::ChannelSenderKeyFrame {
+                            space_id, epoch, ..
+                        } => vault_arc.get_space(space_id)?.is_some_and(|space| {
+                            !space.epoch_key_bytes.is_empty() && space.epoch == *epoch
+                        }),
+                        AppMessage::ReactionFrame {
+                            scope_kind,
+                            scope_id,
+                            ..
+                        }
+                        | AppMessage::DeleteTombstoneFrame {
+                            scope_kind,
+                            scope_id,
+                            ..
+                        } if scope_kind == "channel" => vault_arc.get_channel(scope_id)?.is_some(),
+                        _ => true,
+                    };
+                    if !channel_is_current {
+                        vault_arc.ack_outbox_entry(entry_id)?;
+                        continue;
+                    }
+                    let sent_ok = if let Some(r) = route {
+                        self.send_route_message(&r, message).await.is_ok()
+                    } else {
+                        false
+                    };
+                    if sent_ok {
+                        let _ = vault_arc.ack_outbox_entry(entry_id);
+                    } else {
+                        let delay = if valid_receipt {
+                            dm_retry_delay_ms(entry.attempts, OUTBOX_PUSH_RETRY_MS)
+                        } else {
+                            OUTBOX_PUSH_RETRY_MS
+                        };
+                        let _ = vault_arc
+                            .mark_outbox_attempt(entry_id, unix_ms().saturating_add(delay));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn resolve_latest_peer_route(
+        &self,
+        peer_id: &str,
+        refreshed_routes: &mut HashMap<String, Option<PrivateRoute>>,
+    ) -> Option<PrivateRoute> {
+        if !refreshed_routes.contains_key(peer_id) {
+            let refreshed = self.refresh_verified_dm_route(peer_id).await;
+            refreshed_routes.insert(peer_id.to_owned(), refreshed);
+        }
+        if let Some(Some(refreshed)) = refreshed_routes.get(peer_id) {
+            return Some(refreshed.clone());
+        }
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref()?;
+        if let Ok(Some(contact)) = rt.vault.get_contact(peer_id)
+            && let Ok(route) = PrivateRoute::from_bytes(&contact.route_blob)
+        {
+            return Some(route);
+        }
+        rt.known_endpoints
+            .get(peer_id)
+            .and_then(|ep| PrivateRoute::from_bytes(&ep.route_bytes).ok())
+    }
+
+    async fn dispatch_inbound_message(&self, inbound: InboundAppMessage) {
+        let is_unlocked = self.unlocked.lock().await.is_some();
+        if !is_unlocked {
+            let mut buf = self.locked_inbound_buffer.lock().await;
+            if buf.len() >= MAX_LOCKED_INBOUND_BUFFER {
+                buf.pop_front();
+            }
+            buf.push_back(inbound);
+            return;
+        }
+        self.process_unlocked_app_message(inbound.message).await;
+    }
+
+    async fn replay_locked_inbound_messages(&self) {
+        loop {
+            let next = {
+                let guard = self.unlocked.lock().await;
+                if guard.is_none() {
+                    return;
+                }
+                self.locked_inbound_buffer.lock().await.pop_front()
+            };
+            let Some(item) = next else {
+                return;
+            };
+            self.dispatch_inbound_message(item).await;
+        }
+    }
+
+    async fn process_unlocked_app_message(&self, message: AppMessage) {
+        match message {
+            AppMessage::InviteHandshake { record_id, payload } => {
+                if let Ok(slot1) = SignedSubkey::from_cbor_bytes(&payload) {
+                    let _ = self.process_invite_response_subkey(record_id, &slot1).await;
+                }
+            }
+            AppMessage::DmRatchetFrame {
+                sender_id,
+                recipient_id,
+                msg_id,
+                payload,
+            } => {
+                let _ = self
+                    .handle_inbound_dm_frame(sender_id, recipient_id, &msg_id, &payload)
+                    .await;
+            }
+            AppMessage::DmReceiptAck {
+                sender_id,
+                msg_id,
+                state,
+                proof,
+            } => {
+                let _ = self
+                    .handle_inbound_dm_receipt_ack(sender_id, &msg_id, state, &proof)
+                    .await;
+            }
+            AppMessage::SpaceInviteFrame { payload } => {
+                let _ = self.handle_space_invite_frame(&payload).await;
+            }
+            AppMessage::ChannelSenderKeyFrame {
+                space_id,
+                channel_id,
+                epoch,
+                msg_id,
+                payload,
+            } => {
+                let _ = self
+                    .handle_channel_sender_key_frame(
+                        &space_id,
+                        &channel_id,
+                        epoch,
+                        &msg_id,
+                        &payload,
+                    )
+                    .await;
+            }
+            AppMessage::ReactionFrame {
+                scope_kind,
+                scope_id,
+                msg_id,
+                sender_id,
+                emoji,
+                remove,
+                sig,
+            } => {
+                let _ = self
+                    .handle_reaction_frame(
+                        &scope_kind,
+                        &scope_id,
+                        &msg_id,
+                        sender_id,
+                        &emoji,
+                        remove,
+                        &sig,
+                    )
+                    .await;
+            }
+            AppMessage::DeleteTombstoneFrame {
+                scope_kind,
+                scope_id,
+                msg_id,
+                sender_id,
+                sig,
+            } => {
+                let _ = self
+                    .handle_delete_tombstone_frame(&scope_kind, &scope_id, &msg_id, sender_id, &sig)
+                    .await;
+            }
+            AppMessage::VoiceCallFrame {
+                room_id,
+                epoch,
+                sender_id,
+                kind,
+                seq,
+                encrypted_frame,
+            } => {
+                let _ = self
+                    .handle_voice_call_frame(
+                        &room_id,
+                        epoch,
+                        sender_id,
+                        &kind,
+                        seq,
+                        &encrypted_frame,
+                    )
+                    .await;
+            }
+            AppMessage::PresenceTypingFrame { .. } => {}
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 64 KiB Encrypt-Before-Transfer Media & Isolated `BlockStore` Replication
+    // -------------------------------------------------------------------------
+
+    pub(crate) async fn upload_media(
+        &self,
+        req: MediaUploadRequest,
+    ) -> Result<MediaUploadResponse> {
+        let session = self.media_vault_session().await?;
+        let plaintext =
+            Zeroizing::new(STANDARD.decode(req.data_b64.trim()).map_err(|_| {
+                DaemonError::InvalidInput("invalid base64 in data_b64".to_string())
+            })?);
+        let mime = if req.mime.trim().is_empty() {
+            "application/octet-stream".to_string()
+        } else {
+            req.mime.trim().to_string()
+        };
+        let filename = if req.filename.trim().is_empty() {
+            "attachment.bin".to_string()
+        } else {
+            req.filename.trim().to_string()
+        };
+
+        self.store_media_bytes(&session, &plaintext, mime, filename, None, None)
+            .await
+    }
+
+    async fn media_vault_session(&self) -> Result<Weak<VaultDb>> {
+        let guard = self.unlocked.lock().await;
+        Ok(Arc::downgrade(
+            &guard.as_ref().ok_or(DaemonError::VaultLocked)?.vault,
+        ))
+    }
+
+    pub(crate) async fn store_media_bytes(
+        &self,
+        session: &Weak<VaultDb>,
+        plaintext: &[u8],
+        mime: String,
+        filename: String,
+        commons_source: Option<CommonsMediaSource>,
+        reservation: Option<BlockReservation>,
+    ) -> Result<MediaUploadResponse> {
+        let media = EncryptedAttachment::new(plaintext, mime, filename, commons_source, None)?;
+        let draft_release_token = {
+            let mut guard = self.unlocked.lock().await;
+            let rt = guard
+                .as_mut()
+                .filter(|rt| session.ptr_eq(&Arc::downgrade(&rt.vault)))
+                .ok_or(DaemonError::VaultLocked)?;
+            let draft = Some(&rt.media_draft_session);
+            if let Some(reservation) = reservation {
+                self.blockstore.put_reserved_attachment_blob(
+                    &media.cid,
+                    &media.chunks,
+                    draft,
+                    reservation,
+                )?;
+            } else {
+                self.blockstore
+                    .put_attachment_blob(&media.cid, &media.chunks, draft)?;
+            }
+            if let Some(source) = &media.attachment.commons_source {
+                rt.recent_commons_copies.retain(|existing| {
+                    existing.commons_source.as_ref().is_none_or(|previous| {
+                        previous.page_id != source.page_id || previous.revision != source.revision
+                    })
+                });
+                rt.recent_commons_copies
+                    .push_front(media.attachment.clone());
+                rt.recent_commons_copies.truncate(MAX_RECENT_COMMONS_COPIES);
+            }
+            encode_wbg0_string(&media_draft_release_token(
+                &rt.media_draft_session,
+                &media.cid,
+            ))
+        };
+
+        let replication = self
+            .replicate_new_attachment(media.replica_handle, &media.chunks)
+            .await?;
+
+        Ok(MediaUploadResponse {
+            attachment: media.attachment,
+            draft_release_token,
+            replication,
+        })
+    }
+
+    pub(crate) async fn share_dm_attachment(
+        &self,
+        message_id: &str,
+        index: usize,
+        req: ShareDmAttachmentRequest,
+        operation_id: Option<&str>,
+    ) -> Result<ShareDmAttachmentResponse> {
+        if !req.user_consented {
+            return Err(DaemonError::ConsentRequired);
+        }
+        let operation = if let Some(value) = operation_id {
+            let id = parse_dm_operation_id(value)?;
+            let bytes = serde_json::to_vec(&(message_id, index, &req.contact_id))?;
+            let digest = blake3::derive_key("Wobbegong share-to-DM operation digest v1", &bytes);
+            Some((id, digest))
+        } else {
+            None
+        };
+        let operation = operation.as_ref().map(|(id, digest)| (id, digest));
+        let (session, source, _permit) = {
+            let guard = self.unlocked.lock().await;
+            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            if let Some(message) = Self::replay_dm_send(rt, &req.contact_id, operation)? {
+                return Ok(ShareDmAttachmentResponse {
+                    message,
+                    replication: None,
+                    replayed: Some(true),
+                });
+            }
+            let source = dm_attachment(rt, message_id, index)?;
+            if source.0 == req.contact_id {
+                return Err(DaemonError::InvalidInput(
+                    "choose a different DM for this copy".into(),
+                ));
+            }
+            require_share_destination(rt, &req.contact_id)?;
+            let permit = self.attachment_transfer_slot.try_acquire().map_err(|_| {
+                DaemonError::Conflict("another attachment transfer is running".into())
+            })?;
+            (Arc::downgrade(&rt.vault), source, permit)
+        };
+        let attachment = &source.1;
+        let ciphertext_bytes = validate_replica_extent(attachment)?;
+        let reservation = self.blockstore.reserve_attachment_bytes(ciphertext_bytes)?;
+        let plaintext = self
+            .open_verified_media(
+                attachment,
+                MediaReadSource::PreferLocal,
+                MediaOutput::Plaintext,
+                &session,
+            )
+            .await?
+            .plaintext;
+        let original = attachment.clone();
+        let media = tokio::task::spawn_blocking(move || {
+            EncryptedAttachment::new(
+                &plaintext,
+                original.mime.clone(),
+                original.filename.clone(),
+                original.commons_source.clone(),
+                original.alt_text.clone(),
+            )
+        })
+        .await
+        .map_err(|_| DaemonError::Io)??;
+
+        let (msg_id, dest_route, frame, vault_arc) = {
+            let guard = self.unlocked.lock().await;
+            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            if !session.ptr_eq(&Arc::downgrade(&rt.vault)) {
+                return Err(DaemonError::VaultLocked);
+            }
+            if dm_attachment(rt, message_id, index)? != source {
+                return Err(DaemonError::Conflict(
+                    "source attachment changed during sharing".into(),
+                ));
+            }
+            require_share_destination(rt, &req.contact_id)?;
+            self.blockstore.put_reserved_attachment_blob(
+                &media.cid,
+                &media.chunks,
+                None,
+                reservation,
+            )?;
+            let message = SendDmRequest {
+                attachments: vec![media.attachment],
+                ..SendDmRequest::default()
+            };
+            match Self::prepare_outbound_dm_locked(rt, &req.contact_id, message, operation) {
+                Ok(prepared) => prepared,
+                Err(err) => {
+                    self.blockstore.delete_verified_blob(&media.cid)?;
+                    return Err(err);
+                }
+            }
+        };
+        let replication = self
+            .replicate_new_attachment(media.replica_handle, &media.chunks)
+            .await?;
+        let sent = self
+            .deliver_outbound_dm(&req.contact_id, msg_id, dest_route, frame, vault_arc)
+            .await?;
+        Ok(ShareDmAttachmentResponse {
+            message: sent.message,
+            replication: Some(replication),
+            replayed: None,
+        })
+    }
+
+    pub(crate) async fn preview_saved_dm_image(
+        &self,
+        message_id: &str,
+        index: usize,
+        selection: SavedDmImage<'_>,
+        allow_relay: bool,
+    ) -> Result<MediaDownloadResponse> {
+        let (session, source) = {
+            let guard = self.unlocked.lock().await;
+            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            (
+                Arc::downgrade(&rt.vault),
+                match selection {
+                    SavedDmImage::Gif => saved_dm_gif(rt, message_id, index)?,
+                    SavedDmImage::Still(blob_cid) => {
+                        saved_dm_image(rt, message_id, index, blob_cid)?
+                    }
+                },
+            )
+        };
+        let (_permit, read_source) = if allow_relay {
+            let permit = self.attachment_transfer_slot.try_acquire().map_err(|_| {
+                DaemonError::Conflict("another attachment transfer is running".into())
+            })?;
+            (Some(permit), MediaReadSource::PreferLocal)
+        } else {
+            (None, MediaReadSource::Local)
+        };
+        let attachment = &source.1;
+        let media = self
+            .open_verified_media(attachment, read_source, MediaOutput::Plaintext, &session)
+            .await?;
+        {
+            let mut guard = self.unlocked.lock().await;
+            let rt = guard
+                .as_mut()
+                .filter(|rt| session.ptr_eq(&Arc::downgrade(&rt.vault)))
+                .ok_or(DaemonError::VaultLocked)?;
+            if dm_attachment(rt, message_id, index)? != source {
+                return Err(DaemonError::Conflict("source image changed".into()));
+            }
+            if let Some(chunks) = &media.missing_local {
+                rt.media_chunks
+                    .remember_complete(media.replica_handle, chunks);
+            }
+        }
+        Ok(MediaDownloadResponse {
+            filename: attachment.filename.clone(),
+            mime: attachment.mime.clone(),
+            data_b64: STANDARD.encode(&*media.plaintext),
+            available_offline: media.missing_local.is_none(),
+            cache_saved: None,
+            cache_failure: None,
+        })
+    }
+
+    pub(crate) async fn stage_saved_dm_attachment(
+        &self,
+        message_id: &str,
+        index: usize,
+        req: ShareDmAttachmentRequest,
+        selection: SavedDmMedia<'_>,
+        read_source: MediaReadSource,
+    ) -> Result<MediaUploadResponse> {
+        if !req.user_consented {
+            return Err(DaemonError::ConsentRequired);
+        }
+        let (session, source) = {
+            let guard = self.unlocked.lock().await;
+            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            let source = saved_dm_media(rt, message_id, index, selection)?;
+            if source.0 == req.contact_id {
+                return Err(DaemonError::InvalidInput(
+                    "choose an attachment from another DM".into(),
+                ));
+            }
+            require_share_destination(rt, &req.contact_id)?;
+            (Arc::downgrade(&rt.vault), source)
+        };
+        let _permit = self
+            .attachment_transfer_slot
+            .try_acquire()
+            .map_err(|_| DaemonError::Conflict("another attachment transfer is running".into()))?;
+        let ciphertext_bytes = validate_replica_extent(&source.1)?;
+        let reservation = self.blockstore.reserve_attachment_bytes(ciphertext_bytes)?;
+        let plaintext = self
+            .open_verified_media(&source.1, read_source, MediaOutput::Plaintext, &session)
+            .await?
+            .plaintext;
+        let filename = source.1.filename.clone();
+        let mime = source.1.mime.clone();
+        let commons_source = source.1.commons_source.clone();
+        let alt_text = source.1.alt_text.clone();
+        let check_revision = matches!(selection, SavedDmMedia::Commons { .. });
+        let media = tokio::task::spawn_blocking(move || {
+            if check_revision
+                && !commons_source
+                    .as_ref()
+                    .is_some_and(|source| saved_commons_revision_matches(source, &plaintext))
+            {
+                return Err(DaemonError::Conflict(
+                    "saved Commons revision differs".into(),
+                ));
+            }
+            EncryptedAttachment::new(&plaintext, mime, filename, commons_source, alt_text)
+        })
+        .await
+        .map_err(|_| DaemonError::Io)??;
+        let draft_release_token = {
+            let guard = self.unlocked.lock().await;
+            let rt = guard
+                .as_ref()
+                .filter(|rt| session.ptr_eq(&Arc::downgrade(&rt.vault)))
+                .ok_or(DaemonError::VaultLocked)?;
+            if dm_attachment(rt, message_id, index)? != source {
+                return Err(DaemonError::Conflict(
+                    "saved source attachment changed".into(),
+                ));
+            }
+            require_share_destination(rt, &req.contact_id)?;
+            self.blockstore.put_reserved_attachment_blob(
+                &media.cid,
+                &media.chunks,
+                Some(&rt.media_draft_session),
+                reservation,
+            )?;
+            encode_wbg0_string(&media_draft_release_token(
+                &rt.media_draft_session,
+                &media.cid,
+            ))
+        };
+        let replication = self
+            .replicate_new_attachment(media.replica_handle, &media.chunks)
+            .await?;
+        Ok(MediaUploadResponse {
+            attachment: media.attachment,
+            draft_release_token,
+            replication,
+        })
+    }
+
+    pub(crate) async fn download_media(
+        &self,
+        req: MediaDownloadRequest,
+    ) -> Result<MediaDownloadResponse> {
+        let session = self.media_vault_session().await?;
+        let att = &req.attachment;
+        validate_replica_extent(att)?;
+        let source = if req.local_only {
+            MediaReadSource::Local
+        } else {
+            MediaReadSource::PreferLocal
+        };
+        let mut media = self
+            .open_verified_media(att, source, MediaOutput::Plaintext, &session)
+            .await?;
+        let was_available_offline = media.missing_local.is_none();
+        let (cache_saved, cache_failure) = {
+            let mut guard = self.unlocked.lock().await;
+            let rt = guard
+                .as_mut()
+                .filter(|rt| session.ptr_eq(&Arc::downgrade(&rt.vault)))
+                .ok_or(DaemonError::VaultLocked)?;
+            let write = if req.local_only {
+                None
+            } else {
+                self.retain_verified_video_copy(
+                    rt,
+                    att,
+                    media.replica_handle,
+                    &mut media.missing_local,
+                    req.cache_on_disk,
+                )
+                .or_else(|| {
+                    req.cache_on_disk.then(|| {
+                        self.save_verified_offline(rt, &media, None)
+                            .map_err(|error| match error {
+                                DaemonError::MediaStorageFull => MediaCacheFailure::Quota,
+                                _ => MediaCacheFailure::Storage,
+                            })
+                    })
+                })
+            };
+            let saved = write.as_ref().map(std::result::Result::is_ok);
+            if !req.local_only
+                && write.is_none()
+                && let Some(chunks) = &media.missing_local
+            {
+                rt.media_chunks
+                    .remember_complete(media.replica_handle, chunks);
+            }
+            let failure = write.and_then(std::result::Result::err);
+            (saved, failure)
+        };
+        Ok(MediaDownloadResponse {
+            filename: att.filename.clone(),
+            mime: att.mime.clone(),
+            data_b64: STANDARD.encode(&*media.plaintext),
+            available_offline: was_available_offline || cache_saved == Some(true),
+            cache_saved,
+            cache_failure,
+        })
+    }
+
+    pub(crate) async fn keep_dm_attachment_offline(
+        &self,
+        message_id: &str,
+        index: usize,
+        user_consented: bool,
+    ) -> Result<()> {
+        if !user_consented {
+            return Err(DaemonError::ConsentRequired);
+        }
+        let (session, source) = {
+            let guard = self.unlocked.lock().await;
+            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            (
+                Arc::downgrade(&rt.vault),
+                dm_attachment(rt, message_id, index)?,
+            )
+        };
+        let ciphertext_bytes = validate_replica_extent(&source.1)?;
+        let _permit = self
+            .attachment_transfer_slot
+            .try_acquire()
+            .map_err(|_| DaemonError::Conflict("another attachment transfer is running".into()))?;
+        let cid = parse_wbg0_or_hex_32(&source.1.blob_cid)?;
+        let reservation = self
+            .blockstore
+            .reserve_offline_attachment(cid, ciphertext_bytes)?;
+        let media = self
+            .open_verified_media(
+                &source.1,
+                MediaReadSource::PreferLocal,
+                MediaOutput::CiphertextOnly,
+                &session,
+            )
+            .await?;
+
+        let mut guard = self.unlocked.lock().await;
+        let rt = guard
+            .as_mut()
+            .filter(|rt| session.ptr_eq(&Arc::downgrade(&rt.vault)))
+            .ok_or(DaemonError::VaultLocked)?;
+        if dm_attachment(rt, message_id, index)? != source {
+            return Err(DaemonError::Conflict(
+                "saved source attachment changed".into(),
+            ));
+        }
+        if media.missing_local.is_none()
+            && self
+                .blockstore
+                .blob_chunk_indexes(&media.cid, source.1.chunk_count)?
+                .len()
+                != source.1.chunk_count as usize
+        {
+            return Err(DaemonError::Conflict(
+                "local attachment was removed during save".into(),
+            ));
+        }
+        self.save_verified_offline(rt, &media, Some(reservation))
+    }
+
+    fn save_verified_offline(
+        &self,
+        rt: &mut UnlockedRuntime,
+        media: &OpenedMedia,
+        reservation: Option<OfflineAttachmentReservation>,
+    ) -> Result<()> {
+        if let Some(chunks) = &media.missing_local {
+            let write = match reservation {
+                Some(held) => self
+                    .blockstore
+                    .save_reserved_offline_attachment(chunks, held),
+                None => self.blockstore.save_offline_attachment(&media.cid, chunks),
+            };
+            if let Err(error) = write {
+                rt.media_chunks
+                    .remember_complete(media.replica_handle, chunks);
+                return Err(error.into());
+            }
+        }
+        rt.media_chunks.cancel_video_retention(&media.cid);
+        Ok(())
+    }
+
+    pub(crate) async fn export_dm_attachment(
+        &self,
+        message_id: &str,
+        index: usize,
+        allow_relay: bool,
+    ) -> Result<Zeroizing<String>> {
+        let (session, saved) = {
+            let guard = self.unlocked.lock().await;
+            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            (
+                Arc::downgrade(&rt.vault),
+                dm_attachment(rt, message_id, index)?,
+            )
+        };
+        validate_replica_extent(&saved.1)?;
+        let source = if allow_relay {
+            MediaReadSource::PreferLocal
+        } else {
+            MediaReadSource::LocalOrCached
+        };
+        let plaintext = self
+            .open_verified_media(&saved.1, source, MediaOutput::Plaintext, &session)
+            .await?
+            .plaintext;
+        let encoded = Zeroizing::new(STANDARD.encode(&*plaintext));
+        let guard = self.unlocked.lock().await;
+        let rt = guard
+            .as_ref()
+            .filter(|rt| session.ptr_eq(&Arc::downgrade(&rt.vault)))
+            .ok_or(DaemonError::VaultLocked)?;
+        if dm_attachment(rt, message_id, index)? != saved {
+            return Err(DaemonError::Conflict(
+                "saved source attachment changed".into(),
+            ));
+        }
+        Ok(encoded)
+    }
+
+    pub(crate) async fn read_attachment_bytes(
+        &self,
+        attachment: &AttachmentRef,
+        source: MediaReadSource,
+    ) -> Result<Zeroizing<Vec<u8>>> {
+        let session = self.media_vault_session().await?;
+        Ok(self
+            .open_verified_media(attachment, source, MediaOutput::Plaintext, &session)
+            .await?
+            .plaintext)
+    }
+
+    async fn open_verified_media(
+        &self,
+        att: &AttachmentRef,
+        source: MediaReadSource,
+        output: MediaOutput,
+        session: &Weak<VaultDb>,
+    ) -> Result<OpenedMedia> {
+        if att.chunk_count == 0 || att.chunk_count > 4096 {
+            return Err(DaemonError::InvalidInput("invalid chunk_count".to_string()));
+        }
+
+        let cid_bytes = parse_wbg0_or_hex_32(&att.blob_cid)?;
+        let key_bytes = Zeroizing::new(parse_wbg0_or_hex_32(&att.media_key)?);
+        let media_key = MediaKey::from_bytes(*key_bytes);
+        let replica_handle = media_replica_handle(&cid_bytes, &media_key);
+        let explicit_b3 = att
+            .sha256_or_b3
+            .as_deref()
+            .filter(|digest| !digest.trim().is_empty())
+            .map(parse_wbg0_or_hex_32)
+            .transpose()?;
+        let cap = AttachmentCapability {
+            suite: SUITE_TAG,
+            blob_cid: BlobCid(cid_bytes),
+            media_key,
+            mime: att.mime.clone(),
+            total_bytes: att.total_bytes,
+            chunk_count: att.chunk_count,
+            sha256_or_b3: explicit_b3.unwrap_or([0; 32]),
+        };
+        if u64::from(cap.chunk_count)
+            != cap
+                .total_bytes
+                .div_ceil(wbg_crypto::MEDIA_CHUNK_BYTES as u64)
+                .max(1)
+        {
+            return Err(DaemonError::InvalidInput("invalid attachment size".into()));
+        }
+        let mut all_chunks_local = true;
+        let mut raw_chunks = Vec::with_capacity(usize::try_from(att.chunk_count).unwrap_or(0));
+        let mut ciphertext_digest = blake3::Hasher::new();
+        let mut plaintext_digest = explicit_b3.map(|_| blake3::Hasher::new());
+        let mut plaintext = Zeroizing::new(Vec::new());
+        let keep_plaintext = matches!(output, MediaOutput::Plaintext);
+        if keep_plaintext {
+            plaintext.reserve_exact(cap.total_bytes as usize);
+        }
+        let peers = if matches!(
+            source,
+            MediaReadSource::Local | MediaReadSource::LocalOrCached
+        ) {
+            Vec::new()
+        } else {
+            self.overlay.relay_peers().await
+        };
+
+        for chunk_index in 0..att.chunk_count {
+            self.check_media_read_session(session).await?;
+            let (ciphertext, part) = if source != MediaReadSource::Relay
+                && let Some(local_bytes) = self.blockstore.get_chunk(&cid_bytes, chunk_index)?
+                && let Ok(part) = decrypt_media_chunk(&cap, chunk_index, &local_bytes)
+            {
+                (local_bytes, Zeroizing::new(part))
+            } else {
+                all_chunks_local = false;
+                let cached = if matches!(
+                    source,
+                    MediaReadSource::LocalOrCached | MediaReadSource::PreferLocal
+                ) {
+                    let mut guard = self.unlocked.lock().await;
+                    let rt = guard
+                        .as_mut()
+                        .filter(|rt| session.ptr_eq(&Arc::downgrade(&rt.vault)))
+                        .ok_or(DaemonError::VaultLocked)?;
+                    rt.media_chunks.get(replica_handle, chunk_index)
+                } else {
+                    None
+                };
+                if let Some(bytes) = cached
+                    && let Ok(part) = decrypt_media_chunk(&cap, chunk_index, &bytes)
+                {
+                    (bytes, Zeroizing::new(part))
+                } else {
+                    self.fetch_authenticated_media_chunk(
+                        &peers,
+                        replica_handle,
+                        chunk_index,
+                        &cap,
+                        || self.check_media_read_session(session),
+                    )
+                    .await?
+                }
+            };
+            ciphertext_digest.update(&ciphertext);
+            if let Some(digest) = &mut plaintext_digest {
+                digest.update(&part);
+            }
+            if keep_plaintext {
+                plaintext.extend_from_slice(&part);
+            }
+            raw_chunks.push(ciphertext);
+        }
+
+        if !bool::from(ciphertext_digest.finalize().as_bytes().ct_eq(&cid_bytes)) {
+            return Err(wbg_crypto::CryptoError::InvalidMediaChunk {
+                reason: "BlobCid ciphertext digest mismatch",
+            }
+            .into());
+        }
+        if explicit_b3
+            .zip(plaintext_digest)
+            .is_some_and(|(expected, digest)| {
+                !bool::from(digest.finalize().as_bytes().ct_eq(&expected))
+            })
+        {
+            return Err(wbg_crypto::CryptoError::InvalidMediaChunk {
+                reason: "reassembled plaintext BLAKE3 digest mismatch",
+            }
+            .into());
+        }
+        self.check_media_read_session(session).await?;
+        Ok(OpenedMedia {
+            cid: cid_bytes,
+            plaintext,
+            replica_handle,
+            missing_local: (!all_chunks_local).then_some(raw_chunks),
+        })
+    }
+
+    async fn check_media_read_session(&self, session: &Weak<VaultDb>) -> Result<()> {
+        let guard = self.unlocked.lock().await;
+        if guard
+            .as_ref()
+            .is_some_and(|rt| session.ptr_eq(&Arc::downgrade(&rt.vault)))
+        {
+            Ok(())
+        } else {
+            Err(DaemonError::VaultLocked)
+        }
+    }
+
+    async fn replicate_new_attachment(
+        &self,
+        handle: [u8; 32],
+        chunks: &[Vec<u8>],
+    ) -> Result<MediaReplicationReport> {
+        let relay_limit = self.config.media_relay_limit;
+        if relay_limit == Some(0) {
+            return Ok(MediaReplicationReport {
+                relay_copy_limit: relay_limit,
+                ..MediaReplicationReport::default()
+            });
+        }
+        let mut relays = self.overlay.relay_peers().await;
+        if let Some(limit) = relay_limit {
+            if let Some(primary) = self.primary_relay_addr.lock().await.as_deref() {
+                relays.sort_by_key(|hop| hop.addr != primary);
+            }
+            relays.truncate(usize::from(limit));
+        }
+        let mut report = self
+            .replicate_media_chunks(handle, chunks, &relays, None)
+            .await?;
+        report.relay_copy_limit = relay_limit;
+        Ok(report)
+    }
+
+    pub(crate) async fn replicate_media_chunks(
+        &self,
+        handle: [u8; 32],
+        chunks: &[Vec<u8>],
+        relays: &[RouteHop],
+        repair: Option<&ReplicaRepairAccess<'_>>,
+    ) -> Result<MediaReplicationReport> {
+        let mut report = MediaReplicationReport::default();
+        let ciphertext_bytes = chunks.iter().map(|chunk| chunk.len() as u64).sum();
+        'relay: for hop in relays {
+            report.relays_attempted += 1;
+            let mut relay_expiry = None;
+            for (index, chunk) in chunks.iter().enumerate() {
+                if let Some(access) = repair {
+                    self.check_replica_repair(access).await?;
+                }
+                let result = self
+                    .overlay
+                    .call_direct(
+                        hop,
+                        AppCall::ReplicaStageChunk {
+                            handle,
+                            chunk_index: u32::try_from(index).map_err(|_| {
+                                DaemonError::InvalidInput("too many replica chunks".into())
+                            })?,
+                            ciphertext_bytes,
+                            data: chunk.clone(),
+                            accept_expiring: true,
+                        },
+                    )
+                    .await;
+                match result {
+                    Ok(AppReply::ReplicaStageChunkAck {
+                        accepted: true,
+                        refusal: None,
+                        uploads_paused: false,
+                        expires_at_ms,
+                    }) => relay_expiry = expires_at_ms,
+                    Ok(AppReply::ReplicaStageChunkAck {
+                        accepted: false,
+                        refusal: Some(ReplicaStageRefusal::StorageQuota),
+                        uploads_paused: false,
+                        ..
+                    }) => {
+                        report.relays_without_space += 1;
+                        continue 'relay;
+                    }
+                    Ok(AppReply::ReplicaStageChunkAck {
+                        accepted: false,
+                        refusal: Some(ReplicaStageRefusal::Rejected),
+                        uploads_paused: true,
+                        ..
+                    }) => {
+                        *report.relays_paused.get_or_insert(0) += 1;
+                        continue 'relay;
+                    }
+                    _ => continue 'relay,
+                }
+            }
+            report.replicas_stored += 1;
+            if let Some(expiry) = relay_expiry {
+                report.earliest_relay_expiry_ms = Some(
+                    report
+                        .earliest_relay_expiry_ms
+                        .map_or(expiry, |previous| previous.min(expiry)),
+                );
+            }
+        }
+        if let Some(access) = repair {
+            self.check_replica_repair(access).await?;
+        }
+        Ok(report)
+    }
+
+    pub(crate) async fn remove_local_attachment(
+        &self,
+        message_id: &str,
+        attachment_index: usize,
+    ) -> Result<usize> {
+        let mut guard = self.unlocked.lock().await;
+        let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
+        let message = rt
+            .vault
+            .get_message(message_id)?
+            .filter(|message| !message.deleted)
+            .ok_or_else(|| DaemonError::NotFound("message".to_string()))?;
+        let attachments: Vec<AttachmentRef> =
+            serde_json::from_str(&message.attachments_json).unwrap_or_default();
+        let attachment = attachments
+            .get(attachment_index)
+            .ok_or_else(|| DaemonError::NotFound("message attachment".to_string()))?;
+        let cid = parse_wbg0_or_hex_32(&attachment.blob_cid)?;
+        let removed = self.blockstore.delete_attachment_copy(&cid)?;
+        rt.media_chunks.cancel_video_retention(&cid);
+        Ok(removed)
+    }
+
+    pub(crate) async fn fetch_media_replica_chunk(
+        &self,
+        relay_hops: &[RouteHop],
+        handle: [u8; 32],
+        chunk_index: u32,
+    ) -> Option<Vec<u8>> {
+        for hop in relay_hops {
+            if let Ok(AppReply::ReplicaGetChunkResult {
+                chunk_index: returned_index,
+                data: Some(chunk),
+            }) = self
+                .overlay
+                .call_direct(
+                    hop,
+                    AppCall::ReplicaGetChunk {
+                        handle,
+                        chunk_index,
+                    },
+                )
+                .await
+                && returned_index == chunk_index
+            {
+                return Some(chunk);
+            }
+        }
+        None
+    }
+
+    pub(crate) async fn fetch_authenticated_media_chunk<F>(
+        &self,
+        relays: &[RouteHop],
+        handle: [u8; 32],
+        index: u32,
+        cap: &AttachmentCapability,
+        check_access: impl Fn() -> F + Send,
+    ) -> Result<(Vec<u8>, Zeroizing<Vec<u8>>)>
+    where
+        F: Future<Output = Result<()>> + Send,
+    {
+        for relay in relays {
+            check_access().await?;
+            if let Some(ciphertext) = self
+                .fetch_media_replica_chunk(std::slice::from_ref(relay), handle, index)
+                .await
+                && let Ok(plaintext) = decrypt_media_chunk(cap, index, &ciphertext)
+            {
+                return Ok((ciphertext, Zeroizing::new(plaintext)));
+            }
+        }
+        Err(DaemonError::NotFound(format!(
+            "authenticated media chunk {index}"
+        )))
+    }
+
+    // -------------------------------------------------------------------------
+    // Shared View & Lookup Helpers
+    // -------------------------------------------------------------------------
+
+    pub(crate) fn build_message_view(vault: &VaultDb, rec: &MessageRecord) -> Result<MessageView> {
+        let attachments: Vec<AttachmentRef> =
+            if rec.deleted || rec.attachments_json.trim().is_empty() {
+                Vec::new()
+            } else {
+                serde_json::from_str(&rec.attachments_json).unwrap_or_default()
+            };
+        let embed: Option<EmbedPreview> = if rec.deleted || rec.embed_json.trim().is_empty() {
+            None
+        } else {
+            serde_json::from_str(&rec.embed_json).ok()
+        };
+
+        let mut reactions = BTreeMap::new();
+        if !rec.deleted {
+            for summary in vault.get_reaction_counts(&rec.message_id)? {
+                reactions.insert(summary.emoji, summary.sender_ids);
+            }
+        }
+
+        let retry_pending = if rec.scope_kind == MessageScopeKind::Dm
+            && !rec.deleted
+            && !rec.receipt_state.is_recipient_confirmed()
+        {
+            Some(vault.has_outbox_entry(&format!("dm:{}", rec.message_id))?)
+        } else {
+            None
+        };
+
+        Ok(MessageView {
+            message_id: rec.message_id.clone(),
+            scope_kind: rec.scope_kind.as_str().to_string(),
+            scope_id: rec.scope_id.clone(),
+            thread_root_id: rec.thread_root_id.clone(),
+            reply_to_id: rec.reply_to_id.clone(),
+            sender_id: rec.sender_id.clone(),
+            sender_alias: rec.sender_alias.clone(),
+            body: if rec.deleted {
+                String::new()
+            } else {
+                rec.body.clone()
+            },
+            attachments,
+            embed,
+            receipt_state: format_receipt_pascal(rec.receipt_state).to_string(),
+            retry_pending,
+            reactions,
+            deleted: rec.deleted,
+            created_at_ms: rec.created_at_ms,
+            edited_at_ms: if rec.deleted { None } else { rec.edited_at_ms },
+        })
+    }
+
+    pub(crate) fn lookup_known_descriptor(
+        rt: &UnlockedRuntime,
+        account_id: &str,
+    ) -> Option<IdentityDescriptor> {
+        if account_id == rt.account_id_str {
+            return Some(rt.descriptor.clone());
+        }
+        if let Ok(Some(c)) = rt.vault.get_contact(account_id)
+            && let Ok(desc) = IdentityDescriptor::from_bytes(&c.descriptor_cbor)
+        {
+            return Some(desc);
+        }
+        rt.known_endpoints
+            .get(account_id)
+            .and_then(|ep| IdentityDescriptor::from_bytes(&ep.descriptor_bytes).ok())
+    }
+
+    pub(crate) fn lookup_known_route(
+        rt: &UnlockedRuntime,
+        account_id: &str,
+    ) -> Option<PrivateRoute> {
+        if account_id == rt.account_id_str {
+            return Some(rt.private_route.clone());
+        }
+        if let Ok(Some(c)) = rt.vault.get_contact(account_id)
+            && let Ok(route) = PrivateRoute::from_bytes(&c.route_blob)
+        {
+            return Some(route);
+        }
+        rt.known_endpoints
+            .get(account_id)
+            .and_then(|ep| PrivateRoute::from_bytes(&ep.route_bytes).ok())
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Zero-Knowledge Overlay `AppCall` Handler (Safe for Vaultless `--relay` Nodes!)
+// -----------------------------------------------------------------------------
+
+fn handle_dht_register_call(owner_pk: [u8; 32], schema_cbor: &[u8], core: &DaemonCore) -> AppReply {
+    match DhtSchema::from_canonical_cbor(schema_cbor) {
+        Ok(schema) => match core.dht.register_record(owner_pk, schema) {
+            Ok(record_id) => {
+                core.mirror_dht_register_to_vault(record_id, &owner_pk, schema_cbor);
+                AppReply::DhtRegistered {
+                    record_id: record_id.to_bytes(),
+                    error: None,
+                }
+            }
+            Err(err) => AppReply::DhtRegistered {
+                record_id: [0u8; 32],
+                error: Some(err.to_string()),
+            },
+        },
+        Err(err) => AppReply::DhtRegistered {
+            record_id: [0u8; 32],
+            error: Some(err.to_string()),
+        },
+    }
+}
+
+fn handle_dht_put_call(
+    record_id: [u8; 32],
+    subkey: u16,
+    seq: u64,
+    signed_subkey_cbor: &[u8],
+    core: &DaemonCore,
+) -> AppReply {
+    match SignedSubkey::from_cbor_bytes(signed_subkey_cbor) {
+        Ok(entry) => {
+            if entry.record_id.to_bytes() != record_id || entry.subkey != subkey || entry.seq != seq
+            {
+                return AppReply::DhtPutAck {
+                    accepted: false,
+                    error: Some("subkey envelope field mismatch".to_string()),
+                };
+            }
+            match core.dht.put_subkey(entry.clone()) {
+                Ok(()) => {
+                    core.mirror_dht_subkey_to_vault(&entry, signed_subkey_cbor);
+                    AppReply::DhtPutAck {
+                        accepted: true,
+                        error: None,
+                    }
+                }
+                Err(err) => AppReply::DhtPutAck {
+                    accepted: false,
+                    error: Some(err.to_string()),
+                },
+            }
+        }
+        Err(err) => AppReply::DhtPutAck {
+            accepted: false,
+            error: Some(err.to_string()),
+        },
+    }
+}
+
+fn handle_overlay_rpc_call(call: AppCall, core: &DaemonCore) -> AppReply {
+    let dht = &core.dht;
+    let blockstore = &core.blockstore;
+    let relay_capable = core.config.relay_enabled;
+    match call {
+        AppCall::DhtRegister {
+            owner_pk,
+            schema_cbor,
+        } => handle_dht_register_call(owner_pk, &schema_cbor, core),
+        AppCall::DhtPut {
+            record_id,
+            subkey,
+            seq,
+            signed_subkey_cbor,
+        } => handle_dht_put_call(record_id, subkey, seq, &signed_subkey_cbor, core),
+        AppCall::DhtGet { record_id, subkey } => {
+            let oid = OpaqueRecordId::from_bytes(record_id);
+            let signed_subkey_cbor = dht
+                .get_subkey(oid, subkey)
+                .and_then(|e| e.to_cbor_bytes().ok());
+            let descriptor_cbor = dht
+                .get_record_descriptor(oid)
+                .and_then(|desc| encode_cbor_vec(&desc).ok());
+            AppReply::DhtGetResult {
+                record_id,
+                subkey,
+                signed_subkey_cbor,
+                descriptor_cbor,
+            }
+        }
+        AppCall::DhtGetSince {
+            record_id,
+            since_seq,
+        } => {
+            let oid = OpaqueRecordId::from_bytes(record_id);
+            let entries_cbor = dht
+                .get_subkeys_since(oid, since_seq)
+                .into_iter()
+                .filter_map(|e| e.to_cbor_bytes().ok())
+                .collect();
+            AppReply::DhtGetSinceResult {
+                record_id,
+                entries_cbor,
+            }
+        }
+        AppCall::DhtWatch { record_id } => {
+            let _ = dht.watch_record(OpaqueRecordId::from_bytes(record_id));
+            AppReply::DhtWatchAck { subscribed: true }
+        }
+        AppCall::BlockPutChunk { .. } | AppCall::BlockGetChunk { .. } => AppReply::Error {
+            message: "digest-addressed block replication is disabled".to_string(),
+        },
+        AppCall::ReplicaPutChunk { .. } => AppReply::ReplicaPutChunkAck { stored: false },
+        AppCall::ReplicaStageChunk {
+            handle,
+            chunk_index,
+            ciphertext_bytes,
+            data,
+            accept_expiring,
+        } => {
+            let result = if relay_capable {
+                core.replica_staging
+                    .lock()
+                    .map_err(|_| StageRefusal::Rejected)
+                    .and_then(|mut staging| {
+                        staging.stage(
+                            blockstore,
+                            ReplicaChunk {
+                                handle,
+                                chunk_index,
+                                ciphertext_bytes,
+                                data,
+                                accept_expiring,
+                            },
+                            Instant::now(),
+                            unix_ms(),
+                        )
+                    })
+            } else {
+                Err(StageRefusal::Rejected)
+            };
+            let (expires_at_ms, refusal, uploads_paused) = match result {
+                Ok(expiry) => (expiry, None, false),
+                Err(StageRefusal::StorageQuota) => {
+                    (None, Some(ReplicaStageRefusal::StorageQuota), false)
+                }
+                Err(StageRefusal::Rejected) => (None, Some(ReplicaStageRefusal::Rejected), false),
+                Err(StageRefusal::UploadsPaused) => {
+                    (None, Some(ReplicaStageRefusal::Rejected), true)
+                }
+            };
+            AppReply::ReplicaStageChunkAck {
+                accepted: refusal.is_none(),
+                refusal,
+                uploads_paused,
+                expires_at_ms,
+            }
+        }
+        AppCall::ReplicaGetChunk {
+            handle,
+            chunk_index,
+        } => AppReply::ReplicaGetChunkResult {
+            chunk_index,
+            data: relay_capable
+                .then(|| replica_chunk(blockstore, &handle, chunk_index, unix_ms()))
+                .flatten(),
+        },
+        AppCall::ReplicaProbe {
+            handle,
+            ciphertext_bytes,
+        } => relay_capable
+            .then(|| replica_availability(blockstore, &handle, ciphertext_bytes, unix_ms()))
+            .flatten()
+            .map_or_else(
+                || AppReply::Error {
+                    message: "replica status unavailable".into(),
+                },
+                |availability| AppReply::ReplicaProbeResult { availability },
+            ),
+        AppCall::RouteDescriptorFetch { target_id } => AppReply::RouteDescriptorResult {
+            target_id,
+            route_blob: None,
+        },
+        AppCall::Ping { nonce } => AppReply::Pong {
+            nonce,
+            relay_capable,
+        },
+        AppCall::RelayForwardCheck { .. } => AppReply::RelayForwardStatus { available: false },
+    }
+}
+
+pub(crate) fn media_replica_handle(blob_cid: &[u8; 32], media_key: &MediaKey) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new_keyed(media_key.as_bytes());
+    hasher.update(b"wbg.v0.media.replica-handle\0");
+    hasher.update(blob_cid);
+    *hasher.finalize().as_bytes()
+}
+
+struct EncryptedAttachment {
+    attachment: AttachmentRef,
+    cid: [u8; 32],
+    replica_handle: [u8; 32],
+    chunks: Vec<Vec<u8>>,
+}
+
+pub(crate) fn media_draft_release_token(session: &[u8; 16], cid: &[u8; 32]) -> [u8; 32] {
+    let key = Zeroizing::new(blake3::derive_key(
+        "wobbegong media draft release v1",
+        session,
+    ));
+    *blake3::keyed_hash(&key, cid).as_bytes()
+}
+
+impl EncryptedAttachment {
+    fn new(
+        plaintext: &[u8],
+        mime: String,
+        filename: String,
+        commons_source: Option<CommonsMediaSource>,
+        alt_text: Option<String>,
+    ) -> Result<Self> {
+        let (chunks, cap) = encrypt_media(plaintext, &mime)?;
+        let cid = *cap.blob_cid.as_bytes();
+        let replica_handle = media_replica_handle(&cid, &cap.media_key);
+        Ok(Self {
+            attachment: AttachmentRef {
+                blob_cid: cap.blob_cid.to_wbg0_string(),
+                media_key: encode_wbg0_string(cap.media_key.as_bytes()),
+                filename,
+                mime,
+                total_bytes: cap.total_bytes,
+                chunk_count: cap.chunk_count,
+                sha256_or_b3: Some(encode_wbg0_string(cap.plaintext_blake3())),
+                commons_source,
+                alt_text,
+            },
+            cid,
+            replica_handle,
+            chunks: chunks.into_iter().map(|chunk| chunk.ciphertext).collect(),
+        })
+    }
+}
+
+struct OpenedMedia {
+    cid: [u8; 32],
+    plaintext: Zeroizing<Vec<u8>>,
+    replica_handle: [u8; 32],
+    // Verified ciphertext eligible to be stored as a complete local copy.
+    missing_local: Option<Vec<Vec<u8>>>,
+}
+
+enum MediaOutput {
+    Plaintext,
+    CiphertextOnly,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MediaReadSource {
+    Local,
+    LocalOrCached,
+    PreferLocal,
+    Relay,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum SavedDmMedia<'a> {
+    Gif,
+    UploadedVideo(&'a str),
+    UploadedImage(&'a str),
+    Commons {
+        url: &'a str,
+        expected_revision: Option<&'a CommonsFileRevision>,
+    },
+}
+
+pub(crate) enum SavedDmImage<'a> {
+    Gif,
+    Still(&'a str),
+}
+
+fn saved_dm_media(
+    rt: &UnlockedRuntime,
+    message_id: &str,
+    index: usize,
+    selection: SavedDmMedia<'_>,
+) -> Result<(String, AttachmentRef)> {
+    match selection {
+        SavedDmMedia::Gif => saved_dm_gif(rt, message_id, index),
+        SavedDmMedia::UploadedVideo(blob_cid) => {
+            let source = dm_attachment(rt, message_id, index)?;
+            playable_video_type(&source.1)?;
+            if source.1.commons_source.is_some() {
+                return Err(DaemonError::InvalidInput("choose an uploaded video".into()));
+            }
+            validate_replica_extent(&source.1)?;
+            require_attachment_cid(&source.1, blob_cid)?;
+            Ok(source)
+        }
+        SavedDmMedia::UploadedImage(blob_cid) => {
+            let source = saved_dm_image(rt, message_id, index, blob_cid)?;
+            if source.1.commons_source.is_some() {
+                return Err(DaemonError::InvalidInput(
+                    "choose an uploaded still image".into(),
+                ));
+            }
+            Ok(source)
+        }
+        SavedDmMedia::Commons {
+            url,
+            expected_revision,
+        } => {
+            let source = local_dm_commons(rt, message_id, index, url)?;
+            if let Some(expected) = expected_revision
+                && !source.1.commons_source.as_ref().is_some_and(|current| {
+                    current.page_id == expected.page_id && current.revision == expected.revision
+                })
+            {
+                return Err(DaemonError::Conflict(
+                    "saved Commons revision changed".into(),
+                ));
+            }
+            Ok(source)
+        }
+    }
+}
+
+pub(crate) fn is_saved_image_type(mime: &str) -> bool {
+    matches!(mime, "image/png" | "image/jpeg" | "image/webp")
+}
+
+fn saved_dm_image(
+    rt: &UnlockedRuntime,
+    message_id: &str,
+    index: usize,
+    blob_cid: &str,
+) -> Result<(String, AttachmentRef)> {
+    let source = dm_attachment(rt, message_id, index)?;
+    if !is_saved_image_type(&source.1.mime) {
+        return Err(DaemonError::InvalidInput(
+            "choose a saved PNG, JPEG, or WebP image".into(),
+        ));
+    }
+    validate_replica_extent(&source.1)?;
+    require_attachment_cid(&source.1, blob_cid)?;
+    Ok(source)
+}
+
+fn require_attachment_cid(attachment: &AttachmentRef, expected: &str) -> Result<()> {
+    if parse_wbg0_or_hex_32(expected)? != parse_wbg0_or_hex_32(&attachment.blob_cid)? {
+        return Err(DaemonError::Conflict(
+            "the source attachment changed".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn saved_dm_gif(
+    rt: &UnlockedRuntime,
+    message_id: &str,
+    index: usize,
+) -> Result<(String, AttachmentRef)> {
+    let source = dm_attachment(rt, message_id, index)?;
+    if source.1.mime != "image/gif" {
+        return Err(DaemonError::InvalidInput("choose a saved GIF".into()));
+    }
+    validate_replica_extent(&source.1)?;
+    Ok(source)
+}
+
+fn local_dm_commons(
+    rt: &UnlockedRuntime,
+    message_id: &str,
+    index: usize,
+    url: &str,
+) -> Result<(String, AttachmentRef)> {
+    let (kind, page_url) = saved_commons_page(url)?;
+    let source = dm_attachment(rt, message_id, index)?;
+    let media = &source.1;
+    if !media.commons_source.as_ref().is_some_and(|provenance| {
+        saved_commons_source_matches(provenance, &media.mime, media.total_bytes, kind, &page_url)
+    }) {
+        return Err(DaemonError::NotFound("saved Commons attachment".into()));
+    }
+    Ok(source)
+}
+
+fn require_share_destination(rt: &UnlockedRuntime, contact_id: &str) -> Result<()> {
+    if rt.vault.get_contact(contact_id)?.is_none() || rt.vault.get_dm_session(contact_id)?.is_none()
+    {
+        return Err(DaemonError::NotFound("destination DM".into()));
+    }
+    Ok(())
+}
+
+fn parse_dm_operation_id(value: &str) -> Result<[u8; 16]> {
+    let mut id = [0; 16];
+    hex::decode_to_slice(value, &mut id).map_err(|_| {
+        DaemonError::InvalidInput("direct send operation ID must contain 32 hex characters".into())
+    })?;
+    Ok(id)
+}
+
+// -----------------------------------------------------------------------------
+// Pure Utility & Codec Helpers
+// -----------------------------------------------------------------------------
+
+pub(crate) fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn dm_retry_delay_ms(attempts: u32, base_delay_ms: u64) -> u64 {
+    base_delay_ms
+        .saturating_mul(1 << attempts.min(6))
+        .min(MAX_DM_RETRY_MS)
+}
+
+pub(crate) fn random_hex_8() -> Result<String> {
+    let mut b = [0u8; 4];
+    getrandom::getrandom(&mut b).map_err(|_| DaemonError::Io)?;
+    Ok(hex::encode(b))
+}
+
+fn dm_receipt_proof(
+    key: &[u8; 32],
+    acknowledging_peer: &[u8; 32],
+    original_sender: &[u8; 32],
+    message_id: &str,
+    state: u8,
+) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new_keyed(key);
+    hasher.update(DM_RECEIPT_DOMAIN);
+    hasher.update(acknowledging_peer);
+    hasher.update(original_sender);
+    hasher.update(&[state]);
+    hasher.update(message_id.as_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+fn verify_dm_receipt_proof(
+    key: &[u8; 32],
+    acknowledging_peer: &[u8; 32],
+    original_sender: &[u8; 32],
+    message_id: &str,
+    state: u8,
+    proof: &[u8],
+) -> bool {
+    let expected = dm_receipt_proof(key, acknowledging_peer, original_sender, message_id, state);
+    bool::from(expected.as_slice().ct_eq(proof))
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn pending_preview_ends_when_its_vault_session_locks() {
+    use std::cell::Cell;
+    use std::future::{pending, poll_fn};
+    use std::task::Poll;
+
+    let temp = tempfile::tempdir().unwrap();
+    let daemon = crate::DaemonHandle::spawn(DaemonConfig::new(temp.path()))
+        .await
+        .unwrap();
+    let core = &daemon.core;
+    let passphrase = "pending-preview-fixture";
+    core.create_account(CreateAccountRequest {
+        alias: "Preview fixture".into(),
+        passphrase: passphrase.into(),
+        home_domain: None,
+    })
+    .await
+    .unwrap();
+    let started = Cell::new(false);
+    let mut preview = Box::pin(core.preview_in_vault(true, async {
+        started.set(true);
+        pending::<Result<()>>().await
+    }));
+    poll_fn(|cx| {
+        assert!(preview.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    assert!(started.get());
+
+    core.lock_account().await;
+    core.unlock_account(PassphraseRequest {
+        passphrase: passphrase.into(),
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(1), preview)
+            .await
+            .unwrap(),
+        Err(DaemonError::VaultLocked)
+    ));
+    assert!(core.preview_in_vault(true, async { Ok(()) }).await.is_ok());
+    daemon.shutdown().await;
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn cancelled_account_preparation_leaves_vault_retryable() {
+    use std::future::poll_fn;
+    use std::task::Poll;
+    use wbg_vault::VaultFiles;
+
+    let temp = tempfile::tempdir().unwrap();
+    let daemon = crate::DaemonHandle::spawn(DaemonConfig::new(temp.path()))
+        .await
+        .unwrap();
+    let core = &daemon.core;
+    let request = CreateAccountRequest {
+        alias: "Setup fixture".into(),
+        passphrase: "cancelled-setup-fixture".into(),
+        home_domain: None,
+    };
+    {
+        let _route_selection = core.primary_relay_addr.lock().await;
+        let mut creation = Box::pin(core.create_account(request.clone()));
+        poll_fn(|cx| {
+            assert!(creation.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        assert!(core.account_transition.try_lock().is_err());
+        assert!(matches!(
+            VaultDb::inspect_files(temp.path()),
+            VaultFiles::Missing
+        ));
+        // Drop the request while route preparation is waiting.
+    }
+
+    let created = core.create_account(request.clone()).await.unwrap();
+    core.lock_account().await;
+    let opened = core
+        .unlock_account(PassphraseRequest {
+            passphrase: request.passphrase.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(opened.account.account_id, created.account.account_id);
+    {
+        let runtime = core.unlocked.lock().await;
+        let keys = runtime.as_ref().unwrap().vault.list_prekeys().unwrap();
+        assert_eq!(keys.len(), INITIAL_ONE_TIME_PREKEYS as usize + 1);
+        assert!(keys.iter().any(|key| key.kind == PreKeyKind::Signed));
+    }
+    daemon.shutdown().await;
+}
+
+#[cfg(test)]
+#[test]
+fn dm_receipt_proof_binds_the_key_endpoints_message_and_state() {
+    let key = [1; 32];
+    let peer = [2; 32];
+    let sender = [3; 32];
+    let proof = dm_receipt_proof(&key, &peer, &sender, "dm-1", 2);
+    assert!(verify_dm_receipt_proof(
+        &key, &peer, &sender, "dm-1", 2, &proof
+    ));
+    for (key, peer, sender, message_id, state) in [
+        ([4; 32], peer, sender, "dm-1", 2),
+        (key, [5; 32], sender, "dm-1", 2),
+        (key, peer, [6; 32], "dm-1", 2),
+        (key, peer, sender, "dm-2", 2),
+        (key, peer, sender, "dm-1", 3),
+    ] {
+        assert!(!verify_dm_receipt_proof(
+            &key, &peer, &sender, message_id, state, &proof
+        ));
+    }
+    assert!(!verify_dm_receipt_proof(
+        &key,
+        &peer,
+        &sender,
+        "dm-1",
+        2,
+        &[]
+    ));
+}
+
+pub(crate) fn encode_cbor_vec<T: Serialize>(val: &T) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    ciborium::into_writer(val, &mut out).map_err(|_| DaemonError::Cbor)?;
+    Ok(out)
+}
+
+pub(crate) fn decode_cbor_slice<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T> {
+    let mut cursor = Cursor::new(bytes);
+    let parsed: T = ciborium::from_reader(&mut cursor).map_err(|_| DaemonError::Cbor)?;
+    if usize::try_from(cursor.position()).unwrap_or(usize::MAX) != bytes.len() {
+        return Err(DaemonError::Cbor);
+    }
+    Ok(parsed)
+}
+
+fn sanitize_alias(raw: &str) -> Result<String> {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(64)
+        .collect();
+    if cleaned.is_empty() {
+        return Err(DaemonError::InvalidInput(
+            "alias must not be empty".to_string(),
+        ));
+    }
+    Ok(cleaned)
+}
+
+fn decode_identity_bundle(raw: &[u8]) -> Result<PersistedIdentityBundle> {
+    if raw.len() == 64 {
+        return Ok(PersistedIdentityBundle {
+            version: 1,
+            identity_secret: raw.to_vec(),
+            directory_cap_token: String::new(),
+            pending_invite_tokens: Vec::new(),
+            active_contact_invites: Vec::new(),
+            known_endpoints: BTreeMap::new(),
+        });
+    }
+    decode_cbor_slice(raw)
+}
+
+fn reconstruct_signed_prekey(rec: &PreKeyRecord) -> Result<SignedPreKeyPair> {
+    let sk: [u8; 32] = rec
+        .secret_bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| DaemonError::InvalidInput("corrupt signed prekey secret".to_string()))?;
+    let sig: [u8; 64] =
+        rec.sig_bytes.as_slice().try_into().map_err(|_| {
+            DaemonError::InvalidInput("corrupt signed prekey signature".to_string())
+        })?;
+    Ok(SignedPreKeyPair::from_parts(rec.prekey_id, sk, sig))
+}
+
+fn reconstruct_one_time_prekey(rec: &PreKeyRecord) -> Result<OneTimePreKeyPair> {
+    let sk: [u8; 32] = rec
+        .secret_bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| DaemonError::InvalidInput("corrupt one-time prekey secret".to_string()))?;
+    Ok(OneTimePreKeyPair::from_secret_bytes(rec.prekey_id, sk))
+}
+
+fn validate_contact_invite_window(
+    issued_at_ms: u64,
+    expires_at_ms: u64,
+    now_ms: u64,
+) -> Result<()> {
+    if expires_at_ms <= now_ms {
+        return Err(DaemonError::InviteExpired);
+    }
+    if issued_at_ms == 0
+        || issued_at_ms.checked_add(CONTACT_INVITE_LIFETIME_MS) != Some(expires_at_ms)
+        || issued_at_ms > now_ms.saturating_add(CONTACT_INVITE_CLOCK_SKEW_MS)
+    {
+        return Err(DaemonError::InvalidInput(
+            "invalid contact invite time window".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn contact_invite_requires_a_bounded_unexpired_offer() {
+    let issued_at = 1_800_000_000_000;
+    let expires_at = issued_at + CONTACT_INVITE_LIFETIME_MS;
+    assert!(validate_contact_invite_window(issued_at, expires_at, expires_at - 1).is_ok());
+    assert!(matches!(
+        validate_contact_invite_window(issued_at, expires_at, expires_at),
+        Err(DaemonError::InviteExpired)
+    ));
+    assert!(matches!(
+        validate_contact_invite_window(0, 0, issued_at),
+        Err(DaemonError::InviteExpired)
+    ));
+    assert!(validate_contact_invite_window(issued_at, expires_at + 1, issued_at).is_err());
+    assert!(
+        validate_contact_invite_window(
+            issued_at,
+            expires_at,
+            issued_at - CONTACT_INVITE_CLOCK_SKEW_MS - 1
+        )
+        .is_err()
+    );
+}
+
+fn choose_contact_invite_prekey(rt: &UnlockedRuntime) -> Result<OneTimePreKeyPair> {
+    let unconsumed = rt.vault.list_unconsumed_one_time_prekeys()?;
+    if let Some(key) = unconsumed.iter().find(|key| {
+        rt.pending_invites
+            .values()
+            .all(|invite| invite.one_time_prekey_id != key.prekey_id)
+    }) {
+        return reconstruct_one_time_prekey(key);
+    }
+    let all = rt.vault.list_prekeys()?;
+    let max_id = all
+        .iter()
+        .filter(|p| p.kind == PreKeyKind::OneTime)
+        .map(|p| p.prekey_id)
+        .max()
+        .unwrap_or(0);
+    let next_id = max_id.checked_add(1).ok_or(VaultError::CounterOverflow)?;
+    let opk = OneTimePreKeyPair::generate(next_id)?;
+    rt.vault.put_prekey(&PreKeyRecord {
+        prekey_id: opk.prekey_id(),
+        kind: PreKeyKind::OneTime,
+        secret_bytes: opk.secret_bytes().to_vec(),
+        public_bytes: opk.public_bytes().to_vec(),
+        sig_bytes: Vec::new(),
+        consumed: false,
+    })?;
+    Ok(opk)
+}
+
+fn contact_record_to_view(rec: &ContactRecord) -> Result<ContactView> {
+    let desc = IdentityDescriptor::from_bytes(&rec.descriptor_cbor)?;
+    Ok(ContactView {
+        contact_id: rec.contact_id.clone(),
+        alias: rec.alias.clone(),
+        safety_code: rec.safety_code.clone(),
+        verified: rec.verified,
+        identity_pk: desc.to_wbg0_string()?,
+    })
+}
+
+fn normalize_contact_safety_code(code: &str) -> Result<String> {
+    let code = code.trim();
+    match code.len() {
+        60 if code.bytes().all(|byte| byte.is_ascii_digit()) => {
+            let mut grouped = String::with_capacity(71);
+            for start in (0..60).step_by(5) {
+                if start > 0 {
+                    grouped.push('-');
+                }
+                grouped.push_str(&code[start..start + 5]);
+            }
+            Ok(grouped)
+        }
+        71 if code.bytes().enumerate().all(|(index, byte)| {
+            if index % 6 == 5 {
+                matches!(byte, b'-' | b' ')
+            } else {
+                byte.is_ascii_digit()
+            }
+        }) =>
+        {
+            Ok(code.replace(' ', "-"))
+        }
+        _ => Err(DaemonError::InvalidInput("invalid_safety_code".to_string())),
+    }
+}
+
+fn new_media_draft_session() -> Result<[u8; 16]> {
+    let mut session = [0; 16];
+    getrandom::getrandom(&mut session).map_err(|_| DaemonError::Io)?;
+    Ok(session)
+}
+
+pub(crate) fn parse_wbg0_or_hex_32(encoded: &str) -> Result<[u8; 32]> {
+    let trimmed = encoded.trim();
+    if trimmed.starts_with("WBG0:") {
+        return Ok(decode_wbg0_fixed::<32>(trimmed)?);
+    }
+    if trimmed.len() == 64 {
+        let raw = hex::decode(trimmed)
+            .map_err(|_| DaemonError::InvalidInput("invalid 64-char hex value".to_string()))?;
+        let arr: [u8; 32] = raw
+            .try_into()
+            .map_err(|_| DaemonError::InvalidInput("expected 32 bytes".to_string()))?;
+        return Ok(arr);
+    }
+    Err(DaemonError::InvalidInput(
+        "expected WBG0:<b64url> or 64-char hex 32-byte value".to_string(),
+    ))
+}
+
+enum InboundDmOutcome {
+    Prime,
+    Chat {
+        reply_route: PrivateRoute,
+        view: Box<MessageView>,
+    },
+    Edit {
+        message_id: String,
+        body: String,
+        edited_at_ms: u64,
+        scope_id: String,
+    },
+    Typing {
+        sender_id: String,
+        sender_alias: String,
+    },
+    WatchSync {
+        contact_id: String,
+        sequence: u64,
+        sent_at_ms: u64,
+        request: WatchSyncRequest,
+    },
+}
+
+pub(crate) async fn during_vault_session<T>(
+    session: &mut watch::Receiver<()>,
+    work: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    tokio::select! {
+        biased;
+        _ = session.changed() => Err(DaemonError::VaultLocked),
+        result = work => result,
+    }
+}
+
+pub(crate) fn require_vault_session(session: &watch::Receiver<()>) -> Result<()> {
+    session
+        .has_changed()
+        .map(|_| ())
+        .map_err(|_| DaemonError::VaultLocked)
+}
+
+fn is_dm_video_target(
+    vault: &VaultDb,
+    contact_id: &str,
+    request: &WatchSyncRequest,
+) -> Result<bool> {
+    let Some(message) = vault.get_message(&request.message_id)? else {
+        return Ok(false);
+    };
+    if message.deleted
+        || message.scope_kind != MessageScopeKind::Dm
+        || message.scope_id != contact_id
+    {
+        return Ok(false);
+    }
+    if let Some(video_id) = &request.youtube_video_id {
+        return Ok(request.attachment_index == WATCH_LINK_NO_ATTACHMENT
+            && crate::youtube::message_has_video(&message.body, video_id));
+    }
+    let attachments: Vec<AttachmentRef> =
+        serde_json::from_str(&message.attachments_json).unwrap_or_default();
+    Ok(attachments
+        .get(request.attachment_index as usize)
+        .is_some_and(|attachment| attachment.mime.starts_with("video/")))
+}
+
+fn valid_watch_signal(request: &WatchSyncRequest) -> bool {
+    match request.signal {
+        WatchSyncSignal::Playback {
+            position_ms,
+            rate_milli,
+            ..
+        } => {
+            position_ms <= MAX_WATCH_POSITION_MS
+                && rate_milli.is_none_or(|rate| {
+                    request.youtube_video_id.is_none() && (250..=4000).contains(&rate)
+                })
+        }
+        WatchSyncSignal::Request | WatchSyncSignal::Stop => true,
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum SavedHistorySearch {
+    Dms(Option<String>),
+    Channel(String),
+    Space(String),
+}
+
+impl SavedHistorySearch {
+    fn active_space_epoch(&self, rt: &UnlockedRuntime) -> Result<Option<(String, u64)>> {
+        let space = match self {
+            Self::Dms(_) => return Ok(None),
+            Self::Channel(channel_id) => DaemonCore::active_channel_space(rt, channel_id)?,
+            Self::Space(space_id) => DaemonCore::active_space(rt, space_id)?,
+        };
+        Ok(Some((space.space_id.clone(), space.epoch)))
+    }
+}
+
+fn parse_dm_before_cursor(raw: &str) -> Result<DmSearchCursor> {
+    let invalid = || DaemonError::InvalidInput("invalid saved message cursor".into());
+    let (time, message_id) = raw.split_once(':').ok_or_else(invalid)?;
+    let created_at_ms = time
+        .parse::<i64>()
+        .ok()
+        .and_then(|time| u64::try_from(time).ok())
+        .ok_or_else(invalid)?;
+    if message_id.is_empty() {
+        return Err(invalid());
+    }
+    Ok(DmSearchCursor {
+        created_at_ms,
+        message_id: message_id.into(),
+    })
+}
+
+pub(crate) fn format_canonical_handle(alias: &str, display_domain: &str) -> String {
+    format!(
+        "{}@{}",
+        alias.trim().to_ascii_lowercase(),
+        display_domain.trim().to_ascii_lowercase()
+    )
+}
+
+fn relay_spec_with_saved_key<'a>(
+    requested: &'a str,
+    saved: &'a [String],
+    explicit_selection: bool,
+) -> Result<Cow<'a, str>> {
+    let (addr, key) = parse_peer_spec(requested)
+        .map_err(|_| DaemonError::InvalidInput("invalid relay address or key".into()))?;
+    let Some(saved_spec) = saved_relay_at(saved, &addr) else {
+        return Ok(Cow::Borrowed(requested));
+    };
+    let (saved_addr, saved_key) = parse_peer_spec(saved_spec)?;
+    if key.is_none() {
+        if addr == saved_addr {
+            return Ok(Cow::Borrowed(saved_spec));
+        }
+        let hop_pk = saved_key.ok_or(DaemonError::SavedRelayPinsUnavailable)?;
+        return Ok(Cow::Owned(RouteHop::new(addr, hop_pk).to_peer_spec()));
+    }
+    if explicit_selection || saved_key == key {
+        Ok(Cow::Borrowed(requested))
+    } else {
+        Err(DaemonError::RelayKeyMismatch)
+    }
+}
+
+pub(crate) fn parse_handle_address(raw: &str) -> Result<(String, String, String)> {
+    if raw.is_empty() || raw.chars().any(char::is_whitespace) || raw.contains('?') {
+        return Err(DaemonError::InvalidInput(
+            "handle address must not be empty, contain whitespace, or contain '?'".to_string(),
+        ));
+    }
+    let Some((user_part, domain_part)) = raw.split_once('@') else {
+        return Err(DaemonError::InvalidInput(
+            "handle address must have format user@domain".to_string(),
+        ));
+    };
+    if user_part.is_empty()
+        || user_part.len() > 64
+        || user_part.chars().any(char::is_control)
+        || domain_part.is_empty()
+        || domain_part.contains('@')
+    {
+        return Err(DaemonError::InvalidInput(
+            "invalid user or domain in handle address".to_string(),
+        ));
+    }
+    let (dial_addr, display_domain) = normalize_relay_endpoint(domain_part)?;
+    let canonical = format_canonical_handle(user_part, &display_domain);
+    Ok((canonical, dial_addr, display_domain))
+}
+
+fn append_len_bytes(buf: &mut Vec<u8>, bytes: &[u8]) {
+    let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+    buf.extend_from_slice(&len.to_be_bytes());
+    buf.extend_from_slice(bytes);
+}
+
+pub(crate) fn handle_claim_signing_transcript(
+    canonical_address: &str,
+    descriptor_bytes: &[u8],
+    route_bytes: &[u8],
+    updated_at_ms: u64,
+) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(
+        HANDLE_CLAIM_SIG_DOMAIN.len()
+            + canonical_address.len()
+            + descriptor_bytes.len()
+            + route_bytes.len()
+            + 32,
+    );
+    buf.extend_from_slice(HANDLE_CLAIM_SIG_DOMAIN);
+    buf.push(0);
+    buf.extend_from_slice(&SUITE_TAG);
+    append_len_bytes(&mut buf, canonical_address.as_bytes());
+    append_len_bytes(&mut buf, descriptor_bytes);
+    append_len_bytes(&mut buf, route_bytes);
+    buf.extend_from_slice(&updated_at_ms.to_be_bytes());
+    buf
+}
+
+pub(crate) fn edit_signing_transcript(
+    scope_kind: &str,
+    scope_id: &str,
+    message_id: &str,
+    sender_id: &[u8; 32],
+    new_body: &str,
+    edited_at_ms: u64,
+) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(160 + new_body.len());
+    buf.extend_from_slice(MESSAGE_EDIT_SIG_DOMAIN);
+    buf.extend_from_slice(&SUITE_TAG);
+    append_len_bytes(&mut buf, scope_kind.as_bytes());
+    append_len_bytes(&mut buf, scope_id.as_bytes());
+    append_len_bytes(&mut buf, message_id.as_bytes());
+    buf.extend_from_slice(sender_id);
+    append_len_bytes(&mut buf, new_body.as_bytes());
+    buf.extend_from_slice(&edited_at_ms.to_be_bytes());
+    buf
+}
+
+pub(crate) fn encode_direct_x3dh_marker(bootstrap: &DirectX3dhBootstrap) -> Result<Vec<u8>> {
+    let cbor = encode_cbor_vec(bootstrap)?;
+    let mut out = Vec::with_capacity(DIRECT_X3DH_BOOT_MARKER.len() + cbor.len());
+    out.extend_from_slice(DIRECT_X3DH_BOOT_MARKER);
+    out.extend_from_slice(&cbor);
+    Ok(out)
+}
+
+pub(crate) fn decode_direct_x3dh_marker(raw: &[u8]) -> Option<DirectX3dhBootstrap> {
+    let rest = raw.strip_prefix(DIRECT_X3DH_BOOT_MARKER)?;
+    decode_cbor_slice(rest).ok()
+}
+
+pub(crate) fn encode_direct_x3dh_envelope(
+    bootstrap: &DirectX3dhBootstrap,
+    ratchet_bytes: &[u8],
+) -> Result<Vec<u8>> {
+    let env = DirectX3dhEnvelope {
+        bootstrap: bootstrap.clone(),
+        ratchet_bytes: ratchet_bytes.to_vec(),
+    };
+    let cbor = encode_cbor_vec(&env)?;
+    let mut out = Vec::with_capacity(DIRECT_X3DH_MAGIC.len() + cbor.len());
+    out.extend_from_slice(DIRECT_X3DH_MAGIC);
+    out.extend_from_slice(&cbor);
+    Ok(out)
+}
+
+pub(crate) fn wrap_dm_ratchet_payload_for_contact(
+    contact: &ContactRecord,
+    my_route_bytes: &[u8],
+    ratchet_bytes: &[u8],
+) -> Result<Vec<u8>> {
+    if let Some(ref marker) = contact.dht_record_cap_opt
+        && let Some(mut boot) = decode_direct_x3dh_marker(marker)
+    {
+        boot.initiator_route_bytes = my_route_bytes.to_vec();
+        return encode_direct_x3dh_envelope(&boot, ratchet_bytes);
+    }
+    Ok(ratchet_bytes.to_vec())
+}

@@ -1,0 +1,36 @@
+[package]
+name = "wobbegong-linux-native-capture"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+description = "Experimental consent-bound local capture transport for Linux candidate clients"
+
+[workspace]
+resolver = "3"
+
+[features]
+test-fixtures = []
+
+[dependencies]
+candidate-model = { package = "wobbegong-linux-candidate-model", path = "../linux-candidate-model" }
+gio = "=0.21.5"
+glib = "=0.21.5"
+pipewire = { version = "=0.10.1", default-features = false }
+
+[dev-dependencies]
+core-api = { package = "wobbegong-client-core-api", path = "../../crates/client-core-api", default-features = false, features = ["candidate-media-evidence"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "warn"
+pedantic = "warn"
+
+[patch.crates-io]
+libspa = { path = "../../third_party/libspa-0.10.1" }
+
+[profile.dev]
+debug = 0
+incremental = false

@@ -1,0 +1,94 @@
+# Alpha network and local security boundaries
+
+This is the bounded A-04 source review for the Linux Alpha development line.
+It defines the connections and listeners that the current candidate may use.
+It is not the exact-build admission review in A-06, an external independent
+cryptography review, or permission to promote `main`.
+The reviewed code is the A-04 integration at `6a2a826` on the working branch;
+later closeout changes update documentation and the progress board only.
+
+## Admitted paths
+
+| Build or component | Allowed connection and listener | Authority and content boundary |
+| --- | --- | --- |
+| Ordinary `wbg-daemon` and `wobbegong` (default) | Numeric `127.0.0.1` for control, UI, overlay listeners, and overlay peers. There is no default public bootstrap relay. A saved loopback relay may reconnect after unlock. | The daemon capability is stored in the selected owner's vault directory. A browser obtains a UI session through an owner-issued, short-lived pairing code. The browser still needs the vault passphrase to unlock. DMs are Double Ratchet ciphertext inside sealed overlay envelopes; no plaintext network fallback was found in this path. |
+| Ordinary `wbg-daemon` and `wobbegong` with `--allow-pinned-remote-relays` | Opt-in non-loopback overlay listener (`--listen-addr`), relay advertisement (`--relay-advertise-addr` with `--relay`), and explicitly `#KEY`-pinned remote relays (`--bootstrap-relay HOST:PORT#KEY`, `peers connect`, saved pins). Local control/IPC and browser UI remain strictly numeric `127.0.0.1`. | Bare/TOFU non-loopback addresses are rejected at startup and runtime; wrong-key pins are rejected; unpinned/foreign gossip and route-discovered remote relays are never auto-dialed. Multiple explicitly pinned remote relays are supported for route refresh and failover. Public handle publication remains off by default (`--publish-public-handles`). `experimental-remote` remains disabled. |
+| Native recovery with `experimental-private-network` | Each explicitly configured numeric private or loopback IP path leads to an exact pinned peer certificate. It is an opt-in source installation. | Mutual TLS 1.3 and the exact certificate pin guard bounded, canonical sealed revocation and receipt submissions. This does not carry ordinary WBG0 DMs or provide automatic peer discovery. |
+| `experimental-remote` WBG0 overlay | Disposable guest tests only. The feature can bind and dial remote TCP addresses and must not be put in an invited user's build. | A checked relay hop-key pin is needed to authenticate a selected relay. A bare relay address is trust on first use. This feature has no general public relay admission. The daemon does not enable the overlay's generic QUIC helper. |
+| Optional Python UI gateway | A trusted single-user local test workstation only. | Its initial loopback page grants a browser session, so it is excluded from shared-host and invited builds. |
+
+Ordinary builds default to loopback-only and therefore cannot deliver a DM
+between devices on different hosts unless explicitly started with
+`--allow-pinned-remote-relays` and operator-pinned `HOST:PORT#KEY` relays.
+Passing a disposable cross-VM test does not by itself grant human-distribution
+admission; A-06 records the exact candidate review and owner decision.
+
+## Local authority and residual limits
+
+The ordinary Rust desktop and headless UI gateway binds numeric IPv4 loopback.
+Its browser session requires owner pairing through private daemon IPC, and
+API requests also require a
+session cookie and the UI request header. Host and Origin checks, a strict
+content security policy, and query-string refusal narrow browser attack paths.
+The vault still requires its passphrase. On Unix, owner and mode checks protect
+the local daemon capability file and vault directory.
+
+HTTP cookies are scoped to a host, not a TCP port. A browser visiting a hostile
+service on another `127.0.0.1` port can send its Wobbegong session cookie to
+that service, which could replay it to the UI gateway. Owner pairing closes
+unauthenticated initial access but does not close this cross-port cookie risk.
+The current browser gateway is therefore admitted only on a trusted
+single-user Linux desktop or an equivalently isolated browser/loopback
+environment. It is not a shared-host control interface. Windows custom-path
+ACL behavior has not been qualified for this Alpha candidate.
+
+## Discovery and relay metadata
+
+Private contact-directory records use a random secret, and verified DM route
+records derive their lookup secret from verified peers' keys. Public handle
+lookup is different: the lookup key and decryption capability are derived from
+the guessable `user@domain` string. A handle claim can reveal the canonical
+handle, alias, identity descriptor and prekey bundle, current route and relay
+hints, and a timestamp to anyone who knows or guesses the handle. Its relay
+record contains owner and writer keys, an ID, sequence, and ciphertext.
+Records persist across relay restart; no expiry or deletion policy is
+implemented. The Alpha candidate must not claim that public handles are
+private or erasable. Publishing a public handle requires
+`--publish-public-handles`; turning it off stops future local publication and
+replication but cannot retract cards already held by remote relays. Private
+invitation and verified DM route publication are separate.
+
+Relays and adjacent peers can observe network addresses, timing, packet
+sizes, and routing adjacency despite sealed content. A two-relay route can
+fall back to the recipient's entry relay when an independent relay is not
+available, so the present path has no guaranteed two-hop privacy floor.
+The public relay DHT has no global record-count or byte quota, and its
+retention policy is incomplete. Public relay hosting and public WBG0
+connections remain closed.
+
+## Review result
+
+The A-04 fixes remove the desktop's unauthenticated session bootstrap,
+require explicit publication of guessable public handle claims, and prove
+possession of an advertised overlay hop key during bootstrap. Focused
+adversarial checks cover the changed boundaries. The allowed Alpha surface
+is the Linux loopback client and the separately opted-in, pinned private
+recovery path above. A-05 must verify the exact packaged candidate; A-06
+must make the owner admission decision and cannot treat this review as a
+public-network permit.
+
+Source areas inspected: [daemon defaults and validation](../crates/wbg-daemon/src/config.rs),
+[DM routing](../crates/wbg-daemon/src/service.rs),
+[overlay bootstrap and path](../crates/wbg-overlay/src/envelope.rs),
+[browser and owner IPC](../crates/wbg-daemon/src/ipc.rs),
+[handle derivation](../crates/wbg-dht/src/records.rs), and
+[native pinned QUIC](../crates/carrier-quic/src/private_path.rs).
+
+On the combined Linux source, `cargo check -p wbg-daemon --all-targets` passed.
+Focused Rust tests passed for initial UI access refusal and pairing, default
+public-handle nonpublication, and refusal to republish an old cached handle
+claim to a new relay. The isolated bootstrap tests passed forged-key, forged-role,
+and forged-gossip rejection, plus pinned TCP and QUIC bootstrap checks. The
+Python launcher test passed opt-in attach and reuse refusal. Formatting,
+documentation links, and the task board validator passed. An independent
+read-only source review found no further defect in these changed boundaries.

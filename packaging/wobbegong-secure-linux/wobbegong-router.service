@@ -1,0 +1,19 @@
+[Unit]
+Description=Wobbegong private pinned router
+
+[Service]
+Type=notify
+TimeoutStartSec=30s
+EnvironmentFile=%E/wobbegong/router.env
+StateDirectory=wobbegong-router
+StateDirectoryMode=0700
+ExecStart=%h/.local/wobbegong-router/bin/wbgd --managed-router --relay --allow-pinned-remote-relays --media-quota-mib 64 --relay-retention-hours 24 --data-dir %S/wobbegong-router --listen-addr ${WBG_ROUTER_LISTEN} --bootstrap-relay ${WBG_ROUTER_BOOTSTRAP}
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=yes
+MemoryMax=256M
+CPUQuota=25%
+
+[Install]
+WantedBy=default.target

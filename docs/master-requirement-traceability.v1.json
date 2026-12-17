@@ -1,0 +1,673 @@
+{
+  "contract_id": "org.wobbegong.master-requirement-traceability/v1",
+  "contract_version": 1,
+  "snapshot_date": "2026-08-02",
+  "source": "MASTER_BUILD_PROMPT.md",
+  "source_sha256": "ad98fc18dc24dc2fb3f9614af0235ec880640591ab6fc179dfb01141c2787296",
+  "classification": "documentation-coverage-ledger-not-product-or-release-evidence",
+  "authority": "MASTER_BUILD_PROMPT.md remains authoritative; this ledger only maps requirement families to maintained evidence and unresolved gates.",
+  "evidence_binding": "normalized nonempty regular non-symlink path presence; cited file content requires semantic review and is not hashed by this ledger",
+  "aggregate": {
+    "requirement_group_count": 56,
+    "documentation_covered_count": 56,
+    "delivery_complete_count": 0,
+    "delivery_status_counts": {
+      "environment_blocked": 0,
+      "moratorium_gated": 2,
+      "open": 36,
+      "owner_decision": 1,
+      "partial_synthetic": 7,
+      "present_documentary": 10
+    },
+    "active_native_stage": "linux_desktop",
+    "later_platform_implementation_authorized": false
+  },
+  "platform_order": [
+    "linux_desktop",
+    "grapheneos_no_google",
+    "broader_android",
+    "apple"
+  ],
+  "moratoria": [
+    {
+      "id": "crypto-economic",
+      "status": "active",
+      "independent_from": "workload-safety"
+    },
+    {
+      "id": "workload-safety",
+      "status": "active",
+      "independent_from": "crypto-economic"
+    }
+  ],
+  "parent_scope_bindings": [
+    {
+      "source_heading": "20. Phased delivery plan",
+      "child_id_prefix": "section20.",
+      "child_count": 6
+    },
+    {
+      "source_heading": "21. Measurable acceptance tests",
+      "child_id_prefix": "section21.",
+      "child_count": 11
+    }
+  ],
+  "requirements": [
+    {
+      "id": "foundation.mission",
+      "source_heading": "Mission",
+      "requirement_family": "Security-first distributed communications, cooperative resources, strict personal storage reciprocity, and optional shielded federation",
+      "documentation_evidence": ["docs/VISION.md", "docs/ARCHITECTURE.md", "docs/LIMITATIONS.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "present/documentary",
+      "blocker_class": "implementation",
+      "claim_permitted": "documentary-presence-only",
+      "next_gate": "Complete the staged product and evidence gates without weakening the mission or availability assumptions."
+    },
+    {
+      "id": "foundation.working_method",
+      "source_heading": "Working method",
+      "requirement_family": "Outcome-led, source-checked, ADR-backed vertical slices with proportional verification",
+      "documentation_evidence": ["CONTRIBUTING.md", "docs/ROADMAP.md", "docs/TESTING.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "present/documentary",
+      "blocker_class": "evidence",
+      "claim_permitted": "documentary-presence-only",
+      "next_gate": "Apply the method to each implementation milestone and retain its evidence."
+    },
+    {
+      "id": "foundation.non_negotiable_principles",
+      "source_heading": "Non-negotiable principles",
+      "requirement_family": "Cryptographic, carrier, privacy, contribution, economic, legal, and claim boundaries",
+      "documentation_evidence": ["docs/THREAT_MODEL.md", "docs/CRYPTOGRAPHY.md", "docs/PRIVACY.md", "SECURITY.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "present/documentary",
+      "blocker_class": "review",
+      "claim_permitted": "documentary-presence-only",
+      "next_gate": "Bind every selected implementation and release claim to adversarial evidence and independent review."
+    },
+    {
+      "id": "foundation.competitor_lessons",
+      "source_heading": "Lessons that the design must address",
+      "requirement_family": "Source-dated lessons from Discord, TeamSpeak, Mastodon, privacy systems, overlays, and capacity networks",
+      "documentation_evidence": ["docs/RESEARCH.md", "RESEARCH_AND_DESIGN_FIXES.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "present/documentary",
+      "blocker_class": "review",
+      "claim_permitted": "documentary-presence-only",
+      "next_gate": "Recheck unstable vendor, policy, legal, and security facts before relying on them in a release."
+    },
+    {
+      "id": "section01.product_information_architecture",
+      "source_heading": "1. Product and information architecture",
+      "requirement_family": "User-visible nouns, confidentiality modes, publication boundary, navigation, safety state, and simplicity",
+      "documentation_evidence": ["docs/VISION.md", "docs/USER_JOURNEYS.md", "docs/ARCHITECTURE.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "present/documentary",
+      "blocker_class": "implementation",
+      "claim_permitted": "documentary-presence-only",
+      "next_gate": "Validate the model in an installable Linux vertical slice and moderated usability tests."
+    },
+    {
+      "id": "section02.gamer_experience",
+      "source_heading": "2. Gamer experience",
+      "requirement_family": "Low-latency call, PTT, overlays, device control, performance, Stage, and gamer workflows",
+      "documentation_evidence": ["docs/USER_JOURNEYS.md", "docs/MEDIA.md", "docs/PERFORMANCE_BUDGETS.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "implementation",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Implement and measure the applicable Linux desktop capabilities before claiming support."
+    },
+    {
+      "id": "section03.programmer_experience",
+      "source_heading": "3. Programmer experience and durable knowledge",
+      "requirement_family": "Markdown, code, threads, Q&A, docs, search, Git/CI, export, and durable knowledge",
+      "documentation_evidence": ["docs/USER_JOURNEYS.md", "docs/EXTENSIONS.md", "docs/PROTOCOL.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "implementation",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Implement the Phase-2 programmer workflows on the current promoted platform."
+    },
+    {
+      "id": "section04.multimodal_and_imports",
+      "source_heading": "4. Multimodal content, GIFs, memes, and imports",
+      "requirement_family": "One authenticated multimodal model, safe local creation/preview, accessibility, import provenance, and quarantine",
+      "documentation_evidence": ["docs/USER_JOURNEYS.md", "docs/IMPORTS.md", "docs/PRIVACY.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "implementation",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Publish event/import schemas and pass multimodal, parser, provenance, and accessibility fixtures."
+    },
+    {
+      "id": "section05.overlay_and_transports",
+      "source_heading": "5. Encrypted overlay, P2P, and transport adapters",
+      "requirement_family": "Layered inner ciphertext, path wrappers, lanes, direct/relay negotiation, carrier constraints, discovery, NAT, and failover",
+      "documentation_evidence": ["docs/TRANSPORTS.md", "docs/PROTOCOL.md", "docs/INTEGRATION_MATRIX.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "partial/synthetic",
+      "blocker_class": "implementation",
+      "claim_permitted": "bounded-synthetic-evidence-only",
+      "next_gate": "Add real endpoint encryption, QUIC/WebRTC paths, adapter isolation, and malicious-carrier/failover evidence."
+    },
+    {
+      "id": "section06.federation_architecture",
+      "source_heading": "6. Federation and distributed architecture",
+      "requirement_family": "Independent homeservers, portable identity, convergence, bounded peer behavior, migration, deletion truth, and replaceable infrastructure",
+      "documentation_evidence": ["docs/ARCHITECTURE.md", "docs/PROTOCOL.md", "docs/OPERATIONS.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "decision",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Accept the native protocol decision and produce interoperable schemas, processes, storage backends, and fault evidence."
+    },
+    {
+      "id": "section06.cooperative_storage_and_custody",
+      "source_heading": "Cooperative Capacity Mesh",
+      "requirement_family": "Explicit roles, separated custody, encrypted packing/shards, leases, audits, repair, mailboxes, caches, and deletion states",
+      "documentation_evidence": ["docs/COOPERATIVE_CAPACITY.md", "docs/KEY_DATA_SEPARATION_AND_RECIPROCITY.md", "docs/THREAT_MODEL.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "implementation",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Implement the end-to-end encrypted-object durability and custody fixtures with complete schemas and adversarial tests."
+    },
+    {
+      "id": "section06.storage_reciprocity",
+      "source_heading": "Cooperative Capacity Mesh",
+      "requirement_family": "Same-credential, exact-quality-class, verified 1:1 provider-byte-time matching with reservations, bounded slashes, debt, grace, and nonrenewal",
+      "documentation_evidence": ["docs/COOPERATIVE_CAPACITY.md", "docs/KEY_DATA_SEPARATION_AND_RECIPROCITY.md", "docs/adrs/0005-storage-reciprocity-and-slash-state-machine.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "partial/synthetic",
+      "blocker_class": "evidence",
+      "claim_permitted": "bounded-synthetic-evidence-only",
+      "next_gate": "Accept or revise ADR 0005 and prove durable one-use evidence, placement, retrieval, repair, rollback, and exact-class conservation."
+    },
+    {
+      "id": "section06.bandwidth_scaling_and_relays",
+      "source_heading": "Cooperative Capacity Mesh",
+      "requirement_family": "I2P-pattern dynamic share ceilings, per-lane measured useful capacity, relay pools, path profiles, reservations, and bounded swarms",
+      "documentation_evidence": ["docs/TRANSPORTS.md", "docs/COOPERATIVE_CAPACITY.md", "docs/adrs/0010-i2p-pattern-relay-selection.md", "simulations/relay/README.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "partial/synthetic",
+      "blocker_class": "evidence",
+      "claim_permitted": "bounded-synthetic-evidence-only",
+      "next_gate": "Measure real-node useful supply minus demand/overhead and pass relay, Sybil, reachability, pause, and failover tests."
+    },
+    {
+      "id": "section06.capacity_federation",
+      "source_heading": "Cooperative Capacity Mesh",
+      "requirement_family": "Optional one-supply mandatory-shielded fixed-token service market, best-effort banked bidding rather than stored capacity, taxes, useful validators, private bids, escrows, bonds, scoped disclosure, and later-only uniform-random no-age reclamation research",
+      "documentation_evidence": ["docs/FEDERATION_CLEARING.md", "CRYPTO_CAPACITY_MARKET.md", "docs/adrs/0003-privacy-first-cryptographic-capacity-market.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "moratorium-gated",
+      "blocker_class": "moratorium",
+      "claim_permitted": "specification-or-valueless-model-only",
+      "next_gate": "Keep live value disabled until all formal, cryptographic, economic, BFT, wallet, market, and independent-review gates pass and a later ADR lifts named gates; do not activate private reclamation without its separate reviewed construction."
+    },
+    {
+      "id": "section06.compute_federation",
+      "source_heading": "Cooperative Capacity Mesh",
+      "requirement_family": "BOINC-style allowlisted compute, physical ledgers, isolation, data locality, complete checkpoints, application verification, and privacy labels",
+      "documentation_evidence": ["docs/COMPUTE.md", "docs/THREAT_MODEL.md", "docs/FEDERATION_CLEARING.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "moratorium-gated",
+      "blocker_class": "moratorium",
+      "claim_permitted": "specification-or-valueless-model-only",
+      "next_gate": "Keep external jobs, arbitrary code, private AI, and training disabled; only reviewed local fixed-runner research is allowed."
+    },
+    {
+      "id": "section07.identity_authentication_keys",
+      "source_heading": "7. Identity, authentication, and key lifecycle",
+      "requirement_family": "Portable roots, devices, room pseudonyms, verification, recovery, revocation, migration, transparency, and compromise behavior",
+      "documentation_evidence": ["docs/PROTOCOL.md", "docs/CRYPTOGRAPHY.md", "docs/USER_JOURNEYS.md", "docs/KEY_DATA_SEPARATION_AND_RECIPROCITY.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "decision",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Select the protocol/key profiles and publish schemas, vectors, recovery fixtures, and split-view assumptions."
+    },
+    {
+      "id": "section08.cryptography_and_privacy",
+      "source_heading": "8. Cryptography and privacy",
+      "requirement_family": "Threat model, MLS-centered group design or reviewed alternative, media E2EE, mature libraries, agility, metadata minimization, and no downgrade",
+      "documentation_evidence": ["docs/CRYPTOGRAPHY.md", "docs/THREAT_MODEL.md", "docs/PRIVACY.md", "docs/adrs/0014-cryptographic-suite-and-key-lifecycle.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "decision",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Accept a reviewed suite/lifecycle ADR and produce canonical interoperability, downgrade, recovery, and platform-keystore evidence."
+    },
+    {
+      "id": "section09.text_sync_search",
+      "source_heading": "9. Text, offline sync, and search",
+      "requirement_family": "Local-first E2EE events, queue/sync, conflict semantics, retention/deletion/export, search, and message requests",
+      "documentation_evidence": ["docs/PROTOCOL.md", "docs/PRIVACY.md", "docs/USER_JOURNEYS.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "implementation",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Implement the Linux end-to-end slice and pass offline, deduplication, ordering, retention, search, and request-abuse tests."
+    },
+    {
+      "id": "section10.voice_video_screen_security",
+      "source_heading": "10. Voice, video, and screen sharing security",
+      "requirement_family": "Call membership/rekey, SFrame-blind SFU, consented recording/transcription, Stage boundary, and measured quality",
+      "documentation_evidence": ["docs/MEDIA.md", "docs/CRYPTOGRAPHY.md", "docs/PRIVACY.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "implementation",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Complete the selected Linux media spike and device-tested encoded-frame E2EE path."
+    },
+    {
+      "id": "section11.encrypted_files",
+      "source_heading": "11. Encrypted file sharing",
+      "requirement_family": "Versioned file encryption, manifests, resumability, safe previews, quotas, cooperative durability, peer assist, optional Sia, and honest deletion",
+      "documentation_evidence": ["docs/PROTOCOL.md", "docs/COOPERATIVE_CAPACITY.md", "docs/PRIVACY.md", "docs/USER_JOURNEYS.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "implementation",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Publish file/object schemas and pass resumable encrypted transfer, quarantine, storage-match, repair, and deletion fixtures."
+    },
+    {
+      "id": "section12.extensions_bots_webhooks",
+      "source_heading": "12. Extensions, bots, webhooks, and third-party APIs",
+      "requirement_family": "Separated integration trust classes, default-deny manifests, scoped APIs, sandboxing, update consent, provenance, webhooks, and abuse containment",
+      "documentation_evidence": ["docs/EXTENSIONS.md", "docs/AUTHORIZATION.md", "docs/THREAT_MODEL.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "implementation",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Publish OpenAPI/event/WIT/manifest contracts and implement sandbox, consent, webhook, malicious-registry, and bad-bot tests."
+    },
+    {
+      "id": "section12.bad_bot_controls",
+      "source_heading": "Bad-bot and compromised-integration controls",
+      "requirement_family": "Least privilege, bounded identities/resources, phishing and raid friction, attributable reversible automation, secure updates, and prompt-injection containment",
+      "documentation_evidence": ["docs/EXTENSIONS.md", "docs/MODERATION.md", "docs/THREAT_MODEL.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "implementation",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Implement the scoped runtime and run the declared adversarial bot/integration suite."
+    },
+    {
+      "id": "section13.youtube_media_provider",
+      "source_heading": "13. YouTube and media-provider integration",
+      "requirement_family": "Provider-neutral click-to-load embeds, current official policy, kids/quota/restriction handling, watch-party state, privacy disclosure, unlink, and deletion",
+      "documentation_evidence": ["docs/MEDIA.md", "docs/INTEGRATION_MATRIX.md", "docs/PRIVACY.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "review",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Reverify live provider policy, implement the adapter, and pass no-contact-before-consent and lifecycle fixtures."
+    },
+    {
+      "id": "section14.moderation_and_governance",
+      "source_heading": "14. Moderation, privacy-preserving reports, and governance",
+      "requirement_family": "Layered authority, user-selected E2EE evidence, bounded automation, appeals, advisories, transparency, permissions, explanations, and last-owner safety",
+      "documentation_evidence": ["docs/MODERATION.md", "docs/AUTHORIZATION.md", "docs/PRIVACY.md", "docs/adrs/0012-default-deny-authorization-and-recovery.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "decision",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Accept authorization semantics, publish the machine policy, and pass evaluation, report, appeal, rollback, and anti-lockout tests."
+    },
+    {
+      "id": "section15.legal_policy_operations",
+      "source_heading": "15. Legal and policy operations",
+      "requirement_family": "Role/data-flow matrix, configurable privacy/content/copyright/child-safety/process workflows, preservation reconciliation, and no legal-immunity claims",
+      "documentation_evidence": ["docs/LEGAL_OPERATIONS.md", "docs/PRIVACY.md", "docs/MODERATION.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "present/documentary",
+      "blocker_class": "review",
+      "claim_permitted": "documentary-presence-only",
+      "next_gate": "Obtain role- and jurisdiction-specific review before a deployment or release."
+    },
+    {
+      "id": "section15.license_and_governance",
+      "source_heading": "15. Legal and policy operations",
+      "requirement_family": "Explicit license/governance selection, contribution terms, security process, trademark rules, and distribution authority",
+      "documentation_evidence": ["LICENSE_POLICY.md", "GOVERNANCE.md", "CONTRIBUTING.md", "licensing/linux-desktop/inventory.v1.json"],
+      "documentation_coverage": "covered",
+      "delivery_status": "owner-decision",
+      "blocker_class": "owner-decision",
+      "claim_permitted": "decision-required-only",
+      "next_gate": "The authorized owner must select compatible licenses and public-release authority before distribution."
+    },
+    {
+      "id": "section16.platform_delivery_order",
+      "source_heading": "16. Platform and packaging requirements",
+      "requirement_family": "Strict Linux, GrapheneOS/no-Google, broader Android, then Apple promotion order, post-Apple Windows packaging unless superseded, and the tightly capped later-platform probe exception",
+      "documentation_evidence": ["docs/adrs/0004-platform-delivery-order.md", "docs/PLATFORM_SUPPORT.md", "docs/ROADMAP.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "present/documentary",
+      "blocker_class": "evidence",
+      "claim_permitted": "documentary-presence-only",
+      "next_gate": "Pass the complete Linux exit before beginning GrapheneOS native work; Windows remains post-Apple unless a measured superseding ADR reschedules it."
+    },
+    {
+      "id": "section16.platform_features_and_packages",
+      "source_heading": "16. Platform and packaging requirements",
+      "requirement_family": "Native lifecycle features, feature matrix, Linux packages, no-Google mobile path, Apple constraints, server images, and stage-local native CI",
+      "documentation_evidence": ["docs/PLATFORM_MATRIX.md", "docs/PLATFORM_SUPPORT.md", "docs/OPERATIONS.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "implementation",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Provide the Linux build/display/accessibility/package environments and owner distribution decision; later native stages remain closed."
+    },
+    {
+      "id": "section17.client_core_stack",
+      "source_heading": "17. Implementation stack decision",
+      "requirement_family": "Memory-safe portable core and measured Linux client-shell/FFI selection across serious candidates",
+      "documentation_evidence": ["docs/adrs/0001-rust-core-and-staged-bootstrap.md", "docs/adrs/0013-linux-desktop-client-and-ffi-strategy.md", "clients/linux-desktop-candidate-contract/contract.v1.json"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "implementation",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Implement identical serious Linux candidates, complete the predeclared measurements, and accept the measured winner ADR."
+    },
+    {
+      "id": "section17.protocol_media_storage_dependencies",
+      "source_heading": "17. Implementation stack decision",
+      "requirement_family": "Reviewed transport/media/capacity libraries, shared-core ownership, replaceable storage topology, and isolated Sia boundary",
+      "documentation_evidence": ["docs/ARCHITECTURE.md", "docs/TRANSPORTS.md", "docs/MEDIA.md", "docs/adrs/0015-storage-engine-blob-and-deployment-topology.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "decision",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Run the required feasibility comparisons and accept reviewed implementation choices without creating duplicate security cores."
+    },
+    {
+      "id": "section18.deployment_and_resilience",
+      "source_heading": "18. Operations and resilience",
+      "requirement_family": "Open small deployment, guided setup, role separation, migrations, backup/restore, split-brain defense, scale-out, and graceful degradation",
+      "documentation_evidence": ["docs/OPERATIONS.md", "docs/ARCHITECTURE.md", "docs/LIMITATIONS.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "implementation",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Provide reproducible deployment examples and exercise migration, backup, restore, outage, and recovery paths."
+    },
+    {
+      "id": "section18.contributor_operations",
+      "source_heading": "18. Operations and resilience",
+      "requirement_family": "Separately packaged contributor roles, informed consent, local accounting dashboard, hard limits, pause, drain, and honest capacity states",
+      "documentation_evidence": ["docs/OPERATIONS.md", "docs/COOPERATIVE_CAPACITY.md", "docs/USER_JOURNEYS.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "implementation",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Implement the daemon, native resource observation/enforcement, atomic pause/drain, and dashboard evidence."
+    },
+    {
+      "id": "section18.observability_and_overload",
+      "source_heading": "18. Operations and resilience",
+      "requirement_family": "Privacy-minimized health/accounting dashboards, preflights, quotas, backpressure, repair headroom, federation isolation, and no mandatory project service",
+      "documentation_evidence": ["docs/OPERATIONS.md", "docs/PRIVACY.md", "docs/COOPERATIVE_CAPACITY.md", "docs/FEDERATION_CLEARING.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "implementation",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Implement bounded metrics/control paths and pass privacy, overload, partition, and project-infrastructure-removal tests."
+    },
+    {
+      "id": "section19.human_artifact_set",
+      "source_heading": "19. Required repository artifacts",
+      "requirement_family": "All named human-readable project, product, security, governance, platform, research, and operations documents",
+      "documentation_evidence": ["docs/DOCUMENTATION_STATUS.md", "docs/README.md", "scripts/check_docs.py"],
+      "documentation_coverage": "covered",
+      "delivery_status": "present/documentary",
+      "blocker_class": "review",
+      "claim_permitted": "documentary-presence-only",
+      "next_gate": "Keep the complete human set synchronized with accepted decisions and retained executable evidence."
+    },
+    {
+      "id": "section19.machine_readable_contracts",
+      "source_heading": "19. Required repository artifacts",
+      "requirement_family": "OpenAPI, events, WIT, manifests, protocol, capacity, custody, recovery, compute, market, wallet, and clearing schemas",
+      "documentation_evidence": ["docs/SCHEMA_CATALOG.md", "schemas/registry.v1.json", "schemas/README.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "decision",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Resolve schema/canonical-encoding and domain decisions, then publish the 97 absent language-independent contracts and stabilize the nine Rust-only models."
+    },
+    {
+      "id": "section19.tests_fixtures_and_examples",
+      "source_heading": "19. Required repository artifacts",
+      "requirement_family": "Vectors, fuzzing, interoperability, adversarial simulators, SDK/adapter fixtures, imports, extensions, media adapters, and deployments",
+      "documentation_evidence": ["docs/TESTING.md", "test-vectors/README.md", "simulations/README.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "partial/synthetic",
+      "blocker_class": "implementation",
+      "claim_permitted": "bounded-synthetic-evidence-only",
+      "next_gate": "Build the missing product-vector, interoperability, network/service, adapter, import, extension, and deployment evidence families."
+    },
+    {
+      "id": "section19.trust_and_data_diagrams",
+      "source_heading": "19. Required repository artifacts",
+      "requirement_family": "Nondecorative diagrams for ciphertext/carrier, storage/repair, media, compute, and shielded settlement boundaries",
+      "documentation_evidence": ["docs/ARCHITECTURE.md", "docs/KEY_DATA_SEPARATION_AND_RECIPROCITY.md", "docs/FEDERATION_CLEARING.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "present/documentary",
+      "blocker_class": "review",
+      "claim_permitted": "documentary-presence-only",
+      "next_gate": "Reconcile every diagram against the selected implementation and measured metadata/key flows."
+    },
+    {
+      "id": "section20.phase0",
+      "source_heading": "Phase 0: evidence and risk retirement",
+      "requirement_family": "Product model, decisions, Linux/media/transport/client feasibility, capacity/market/compute research, schemas, models, and simulations under both moratoria",
+      "documentation_evidence": ["docs/PHASE0_GATE_MATRIX.md", "docs/phase0-gate-matrix.v1.json", "docs/ROADMAP.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "partial/synthetic",
+      "blocker_class": "evidence",
+      "claim_permitted": "bounded-synthetic-evidence-only",
+      "next_gate": "Pass all 31 mandatory Phase-0 rows together; the current aggregate pass count remains zero."
+    },
+    {
+      "id": "section20.phase1",
+      "source_heading": "Phase 1: secure vertical slice",
+      "requirement_family": "Identity, invites, E2EE messaging/files, cooperative storage/match/repair, swarm/relay failover, voice, export, and stage-local packaging",
+      "documentation_evidence": ["docs/ROADMAP.md", "docs/USER_JOURNEYS.md", "docs/PHASE0_GATE_MATRIX.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "implementation",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Finish Phase 0 and deliver the complete slice on Linux before repeating the gate on GrapheneOS."
+    },
+    {
+      "id": "section20.phase2",
+      "source_heading": "Phase 2: core experience completion",
+      "requirement_family": "Live media, capture, recording/transcription, gamer/programmer workflows, search/export, accessibility, and performance",
+      "documentation_evidence": ["docs/ROADMAP.md", "docs/MEDIA.md", "docs/USER_JOURNEYS.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "implementation",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Complete Phase 1 first, then implement and test Phase 2 on each currently promoted platform."
+    },
+    {
+      "id": "section20.phase3",
+      "source_heading": "Phase 3: communities and safety",
+      "requirement_family": "Rooms, authorization, moderation, federation controls, production cooperative capacity, adapters, imports, and deletion states",
+      "documentation_evidence": ["docs/ROADMAP.md", "docs/MODERATION.md", "docs/COOPERATIVE_CAPACITY.md", "docs/IMPORTS.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "implementation",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Complete earlier phases and retain production-minded safety, capacity, adapter, and import evidence."
+    },
+    {
+      "id": "section20.phase4",
+      "source_heading": "Phase 4: open ecosystem",
+      "requirement_family": "Stable API/event/WIT/carrier/import/capacity contracts, SDKs, extensions, media adapters, policy-compatible integrations, and separately gated experimental federation/compute",
+      "documentation_evidence": ["docs/ROADMAP.md", "docs/EXTENSIONS.md", "docs/FEDERATION_CLEARING.md", "docs/COMPUTE.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "implementation",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Complete prior phases and implement the open ecosystem; its optional federation and compute subtracks remain disabled unless later ADRs lift their exact reviewed gates."
+    },
+    {
+      "id": "section20.phase5",
+      "source_heading": "Phase 5: hardening and releases",
+      "requirement_family": "Independent review, remediation, broad adversarial/scale tests, reproducible signed releases, installers, accessibility, store submissions, and limitations",
+      "documentation_evidence": ["docs/ROADMAP.md", "docs/TESTING.md", "docs/OPERATIONS.md", "docs/LIMITATIONS.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "review",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Complete all preceding implementation, independent-review, release-engineering, and remediation gates."
+    },
+    {
+      "id": "section21.security_privacy_tests",
+      "source_heading": "Security and privacy",
+      "requirement_family": "Plaintext/key canaries, split-view and epoch behavior, local/remote search, parser/replay/downgrade safety, and service privacy",
+      "documentation_evidence": ["docs/TESTING.md", "docs/THREAT_MODEL.md", "docs/CRYPTOGRAPHY.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "evidence",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Turn every acceptance item into an automated test or reproducible plan with named environments."
+    },
+    {
+      "id": "section21.carrier_failover_tests",
+      "source_heading": "Carrier boundary, P2P, and failover",
+      "requirement_family": "Carrier canaries, sandbox isolation, identity binding, nonce safety, fault matrix, route loss, anonymity modes, and truthful connection state",
+      "documentation_evidence": ["docs/TESTING.md", "docs/TRANSPORTS.md", "docs/INTEGRATION_MATRIX.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "partial/synthetic",
+      "blocker_class": "evidence",
+      "claim_permitted": "bounded-synthetic-evidence-only",
+      "next_gate": "Extend the bounded parser/state evidence to real carriers, multipath network faults, canary capture, and platform UI."
+    },
+    {
+      "id": "section21.capacity_storage_scale_tests",
+      "source_heading": "Cooperative capacity, storage, and scale",
+      "requirement_family": "Custody, guardians, accounting, 1:1 match, provider ledgers, audits, anti-Sybil, reclamation oracle, markets, compute, repair, overload, swarm, Stage, and 1k/10k/100k tests",
+      "documentation_evidence": ["docs/TESTING.md", "docs/COOPERATIVE_CAPACITY.md", "docs/KEY_DATA_SEPARATION_AND_RECIPROCITY.md", "docs/FEDERATION_CLEARING.md", "docs/COMPUTE.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "partial/synthetic",
+      "blocker_class": "evidence",
+      "claim_permitted": "bounded-synthetic-evidence-only",
+      "next_gate": "Implement the missing schemas/systems and execute every declared deterministic, adversarial, real-node, and independent-review gate without lifting either moratorium."
+    },
+    {
+      "id": "section21.multimodal_import_tests",
+      "source_heading": "Multimodal content and imports",
+      "requirement_family": "All event kinds, offline meme creation, hostile media, official-source import consent/provenance, omissions, deletion, and no plaintext carrier",
+      "documentation_evidence": ["docs/TESTING.md", "docs/IMPORTS.md", "docs/USER_JOURNEYS.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "implementation",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Implement the event/import pipelines and their complete positive, negative, lifecycle, and accessibility fixtures."
+    },
+    {
+      "id": "section21.federation_resilience_tests",
+      "source_heading": "Federation and resilience",
+      "requirement_family": "Independent deployment exchange/backfill, bounded hostile peers, quarantine, migration authenticity, deletion truth, and infrastructure loss",
+      "documentation_evidence": ["docs/TESTING.md", "docs/PROTOCOL.md", "docs/OPERATIONS.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "implementation",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Select and implement federation, then pass independent-process/backend/version/fault conformance and migration tests."
+    },
+    {
+      "id": "section21.bot_integration_tests",
+      "source_heading": "Bots and integrations",
+      "requirement_family": "Command-only privacy, decrypting-service consent, rate containment, update consent, registry/webhook/prompt attacks, adapter revocation, and provider-specific negative cases",
+      "documentation_evidence": ["docs/TESTING.md", "docs/EXTENSIONS.md", "docs/INTEGRATION_MATRIX.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "implementation",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Implement the extension/integration surface and pass the complete adversarial provider matrix."
+    },
+    {
+      "id": "section21.file_tests",
+      "source_heading": "Files",
+      "requirement_family": "Named-hardware 1 GiB encrypted resume/switch/integrity test, corruption behavior, unsafe-content containment, and deterministic storage lifecycle",
+      "documentation_evidence": ["docs/TESTING.md", "docs/PERFORMANCE_BUDGETS.md", "docs/USER_JOURNEYS.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "implementation",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Implement encrypted file transfer and execute the named-hardware lifecycle and adversarial fixtures."
+    },
+    {
+      "id": "section21.voice_video_tests",
+      "source_heading": "Voice/video",
+      "requirement_family": "Three-party SFU E2EE, counter/nonce safety, consented capture, measured regional quality, native controls, and security labels",
+      "documentation_evidence": ["docs/TESTING.md", "docs/MEDIA.md", "docs/PERFORMANCE_BUDGETS.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "implementation",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Complete and measure the Linux media path before evaluating the later promoted platform."
+    },
+    {
+      "id": "section21.ux_accessibility_tests",
+      "source_heading": "UX and accessibility",
+      "requirement_family": "Moderated onboarding tasks, keyboard/screen-reader critical journeys, permission explanation, scaling, contrast, and reduced motion",
+      "documentation_evidence": ["docs/TESTING.md", "docs/USER_JOURNEYS.md", "docs/PERFORMANCE_BUDGETS.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "implementation",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Supply a usable displayed Linux accessibility environment and participant protocol after the serious candidates exist."
+    },
+    {
+      "id": "section21.performance_platform_tests",
+      "source_heading": "Performance and platforms",
+      "requirement_family": "Predeclared Linux budgets, messaging latency, current-stage native CI, install/launch/security smoke, and strict promotion order",
+      "documentation_evidence": ["docs/PERFORMANCE_BUDGETS.md", "docs/PLATFORM_SUPPORT.md", "docs/TESTING.md", "measurements/adr-0013-linux-desktop/predeclaration.incomplete.v1.json"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "implementation",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Complete the candidate set and collection-ready predeclaration in a clean tracked repository, then measure Linux only."
+    },
+    {
+      "id": "section21.youtube_tests",
+      "source_heading": "YouTube",
+      "requirement_family": "No request before consent, official player behavior, state-only watch parties, safe fallback, membership lifecycle, and API-data controls",
+      "documentation_evidence": ["docs/TESTING.md", "docs/MEDIA.md", "docs/PRIVACY.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "review",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Recheck current official policy and implement the complete provider lifecycle fixture."
+    },
+    {
+      "id": "section22.release_definition_of_done",
+      "source_heading": "22. Definition of done for every release",
+      "requirement_family": "End-to-end journeys, accurate labels, adversarial tests, migrations/export, compatibility, accessibility/budgets, capacity evidence, signed artifacts, limitations, and reviewable baseline",
+      "documentation_evidence": ["docs/ROADMAP.md", "docs/OPERATIONS.md", "docs/TESTING.md", "docs/LIMITATIONS.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "open",
+      "blocker_class": "evidence",
+      "claim_permitted": "blocker-status-only",
+      "next_gate": "Satisfy every applicable release item together; no current repository artifact is a product release."
+    },
+    {
+      "id": "references.primary_sources",
+      "source_heading": "Primary standards and policy references",
+      "requirement_family": "Standards, official policies, research, legal sources, and dated revalidation obligations",
+      "documentation_evidence": ["docs/RESEARCH.md", "docs/CRYPTOGRAPHY.md", "docs/INTEGRATION_MATRIX.md", "docs/LEGAL_OPERATIONS.md"],
+      "documentation_coverage": "covered",
+      "delivery_status": "present/documentary",
+      "blocker_class": "review",
+      "claim_permitted": "documentary-presence-only",
+      "next_gate": "Revalidate temporally unstable sources immediately before the dependent decision, implementation, or release."
+    }
+  ]
+}

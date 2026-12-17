@@ -1,0 +1,1147 @@
+{
+  "aggregate": {
+    "aggregate_pass_count": 0,
+    "candidate_measurement_readiness": {
+      "gate_id": "linux.candidate_measurement_readiness",
+      "ready": false,
+      "status": "environment-blocked"
+    },
+    "installable_linux_readiness": {
+      "installable_client_exists": false,
+      "ready": false,
+      "required_gate_ids": [
+        "linux.candidate_measurement_readiness",
+        "linux.framework_selection",
+        "linux.packaging_and_updates"
+      ],
+      "separate_from": "linux.candidate_measurement_readiness",
+      "status": "open"
+    },
+    "mandatory_gate_count": 31,
+    "phase0_exit_passed": false,
+    "serious_candidate_count": 0
+  },
+  "blocker_class_vocabulary": [
+    "decision",
+    "environment",
+    "evidence",
+    "implementation",
+    "moratorium",
+    "none",
+    "owner-decision",
+    "review"
+  ],
+  "claim_vocabulary": [
+    "blocker-status-only",
+    "bounded-synthetic-evidence-only",
+    "complete-gate-pass",
+    "decision-required-only",
+    "documentary-presence-only",
+    "specification-or-valueless-model-only"
+  ],
+  "classification": "phase0_traceability_snapshot_not_product_evidence",
+  "contract_id": "org.wobbegong.phase0-gate-matrix/v1",
+  "contract_version": {
+    "major": 1,
+    "minor": 0
+  },
+  "gates": [
+    {
+      "blocker_class": "review",
+      "claim_permitted": "documentary-presence-only",
+      "evidence": {
+        "artifacts": [
+          "docs/COOPERATIVE_CAPACITY.md",
+          "docs/USER_JOURNEYS.md"
+        ],
+        "commands": []
+      },
+      "gate_id": "capacity.contributor_consent_pause_and_drain",
+      "last_observed_result": {
+        "date": "2026-08-29",
+        "outcome": "documentary-evidence-present",
+        "summary": "Maintained consent, pause, and drain policy/state fragments exist; daemon enforcement and crash evidence do not."
+      },
+      "mandatory": true,
+      "owner_role": "unassigned",
+      "required_context": {
+        "commit": "normal-clean-tracked-head",
+        "environments": [
+          "linux-desktop",
+          "repository-offline"
+        ]
+      },
+      "status": "present/documentary"
+    },
+    {
+      "blocker_class": "implementation",
+      "claim_permitted": "blocker-status-only",
+      "evidence": {
+        "artifacts": [
+          "docs/COOPERATIVE_CAPACITY.md",
+          "docs/KEY_DATA_SEPARATION_AND_RECIPROCITY.md"
+        ],
+        "commands": []
+      },
+      "gate_id": "capacity.encrypted_object_durability",
+      "last_observed_result": {
+        "date": "2026-08-29",
+        "outcome": "required-proof-missing",
+        "summary": "Durability requirements are documented, but placement, audits, reconstruction, repair, and correlated-exit evidence are missing."
+      },
+      "mandatory": true,
+      "owner_role": "unassigned",
+      "required_context": {
+        "commit": "normal-clean-tracked-head",
+        "environments": [
+          "deterministic-simulation",
+          "multi-node-test-network"
+        ]
+      },
+      "status": "open"
+    },
+    {
+      "blocker_class": "evidence",
+      "claim_permitted": "bounded-synthetic-evidence-only",
+      "evidence": {
+        "artifacts": [
+          "crates/storage-match/src/lib.rs",
+          "docs/KEY_DATA_SEPARATION_AND_RECIPROCITY.md"
+        ],
+        "commands": [
+          "cargo test -p wobbegong-storage-match --locked"
+        ]
+      },
+      "gate_id": "capacity.exact_class_personal_storage",
+      "last_observed_result": {
+        "date": "2026-08-29",
+        "outcome": "bounded-synthetic-evidence-present",
+        "summary": "An in-memory exact-class state machine covers bounded accounting transitions; durable placement, proof, retrieval, and global one-use evidence do not exist."
+      },
+      "mandatory": true,
+      "owner_role": "unassigned",
+      "required_context": {
+        "commit": "normal-clean-tracked-head",
+        "environments": [
+          "deterministic-simulation",
+          "multi-node-test-network"
+        ]
+      },
+      "status": "partial/synthetic"
+    },
+    {
+      "blocker_class": "evidence",
+      "claim_permitted": "bounded-synthetic-evidence-only",
+      "evidence": {
+        "artifacts": [
+          "crates/resource-ledger/src/lib.rs",
+          "docs/COOPERATIVE_CAPACITY.md"
+        ],
+        "commands": [
+          "cargo test -p wobbegong-resource-ledger --locked"
+        ]
+      },
+      "gate_id": "capacity.installation_physical_accounting",
+      "last_observed_result": {
+        "date": "2026-08-29",
+        "outcome": "bounded-synthetic-evidence-present",
+        "summary": "Checked local reservations and restart reconciliation exist; native observation, enforcement, durable coordination, and dishonest-host evidence do not."
+      },
+      "mandatory": true,
+      "owner_role": "unassigned",
+      "required_context": {
+        "commit": "normal-clean-tracked-head",
+        "environments": [
+          "linux-desktop",
+          "multi-node-test-network"
+        ]
+      },
+      "status": "partial/synthetic"
+    },
+    {
+      "blocker_class": "evidence",
+      "claim_permitted": "bounded-synthetic-evidence-only",
+      "evidence": {
+        "artifacts": [
+          "crates/relay-pool/src/lib.rs",
+          "docs/TRANSPORTS.md",
+          "simulations/relay/baseline.v1.json",
+          "simulations/relay/relay_capacity_scaling.py"
+        ],
+        "commands": [
+          "PYTHONDONTWRITEBYTECODE=1 python3 simulations/relay/relay_capacity_scaling.py --check"
+        ]
+      },
+      "gate_id": "capacity.participating_bandwidth_and_relays",
+      "last_observed_result": {
+        "date": "2026-08-29",
+        "outcome": "bounded-synthetic-evidence-present",
+        "summary": "Local offer, reservation, receipt, and deterministic scale-model evidence exists; packet relay and real-node marginal-capacity evidence do not."
+      },
+      "mandatory": true,
+      "owner_role": "unassigned",
+      "required_context": {
+        "commit": "normal-clean-tracked-head",
+        "environments": [
+          "deterministic-simulation",
+          "multi-node-test-network"
+        ]
+      },
+      "status": "partial/synthetic"
+    },
+    {
+      "blocker_class": "evidence",
+      "claim_permitted": "blocker-status-only",
+      "evidence": {
+        "artifacts": [
+          "docs/COOPERATIVE_CAPACITY.md",
+          "simulations/recycling/baseline.v1.json",
+          "simulations/relay/baseline.v1.json"
+        ],
+        "commands": [
+          "PYTHONDONTWRITEBYTECODE=1 python3 simulations/relay/relay_capacity_scaling.py --check"
+        ]
+      },
+      "gate_id": "capacity.useful_capacity_claim",
+      "last_observed_result": {
+        "date": "2026-08-29",
+        "outcome": "required-proof-missing",
+        "summary": "Formulas and two narrow deterministic baselines exist, but the declared 1k, 10k, and 100k confidence-bounded workloads do not."
+      },
+      "mandatory": true,
+      "owner_role": "unassigned",
+      "required_context": {
+        "commit": "normal-clean-tracked-head",
+        "environments": [
+          "deterministic-simulation",
+          "multi-node-test-network"
+        ]
+      },
+      "status": "open"
+    },
+    {
+      "blocker_class": "review",
+      "claim_permitted": "documentary-presence-only",
+      "evidence": {
+        "artifacts": [
+          "docs/IMPORTS.md",
+          "docs/INTEGRATION_MATRIX.md",
+          "schemas/integration-capabilities.v1.yaml",
+          "scripts/check_docs.py"
+        ],
+        "commands": [
+          "PYTHONDONTWRITEBYTECODE=1 python3 scripts/check_docs.py"
+        ]
+      },
+      "gate_id": "communication.adapter_capability_and_imports",
+      "last_observed_result": {
+        "date": "2026-08-29",
+        "outcome": "documentary-evidence-present",
+        "summary": "A strict twelve-record capability inventory and import policies exist with every runtime-support flag false."
+      },
+      "mandatory": true,
+      "owner_role": "unassigned",
+      "required_context": {
+        "commit": "normal-clean-tracked-head",
+        "environments": [
+          "repository-offline"
+        ]
+      },
+      "status": "present/documentary"
+    },
+    {
+      "blocker_class": "evidence",
+      "claim_permitted": "bounded-synthetic-evidence-only",
+      "evidence": {
+        "artifacts": [
+          "crates/carrier-api/src/lib.rs",
+          "crates/carrier-file/src/lib.rs",
+          "crates/carrier-host/src/lib.rs",
+          "crates/carrier-quic/src/lib.rs",
+          "crates/protocol/src/lib.rs",
+          "crates/secure-endpoint/src/integration_evidence.rs",
+          "crates/secure-repository-linux/src/platform.rs",
+          "crates/secure-repository/src/lib.rs",
+          "crates/secure-repository/src/transaction_codec.rs",
+          "crates/secure-wire/src/lib.rs",
+          "docs/TRANSPORTS.md"
+        ],
+        "commands": [
+          "WOBBEGONG_RUN_LINUX_STRUCTURED_ENDPOINT_TEST=1 WOBBEGONG_NATIVE_TEST_ROOT=\"${WOBBEGONG_NATIVE_TEST_ROOT:?private native test root required}\" cargo test -p wobbegong-secure-endpoint --features native-linux-integration-evidence --locked",
+          "cargo test -p wobbegong-carrier-api -p wobbegong-carrier-file -p wobbegong-carrier-host -p wobbegong-carrier-quic -p wobbegong-protocol -p wobbegong-secure-repository -p wobbegong-secure-wire --locked",
+          "cargo test -p wobbegong-secure-endpoint --features integration-evidence --locked"
+        ]
+      },
+      "gate_id": "communication.carrier_envelope_and_paths",
+      "last_observed_result": {
+        "date": "2026-08-29",
+        "outcome": "bounded-synthetic-evidence-present",
+        "summary": "Canonical padded envelopes, sealed carrier contracts, durable intent and ambiguity models, authenticated file bundles, Quinn profile metadata, and exact HPKE-wrapped DM outbox evidence retained through native restart exist; hosted run 33253113399 at a2a6ee5 executed that storage/restart boundary plus recovery/delete and sealed identity advance/installation evidence on Ubuntu 22.04/24.04, Debian 12, and Fedora 44. Every network and send gate remains false, and the evidence-only HPKE/Olm inner frames are not yet registered interoperability schemas."
+      },
+      "mandatory": true,
+      "owner_role": "unassigned",
+      "required_context": {
+        "commit": "normal-clean-tracked-head",
+        "environments": [
+          "multi-node-test-network",
+          "repository-offline"
+        ]
+      },
+      "status": "partial/synthetic"
+    },
+    {
+      "blocker_class": "review",
+      "claim_permitted": "documentary-presence-only",
+      "evidence": {
+        "artifacts": [
+          "docs/EXTENSIONS.md",
+          "docs/MEDIA.md"
+        ],
+        "commands": []
+      },
+      "gate_id": "communication.hosted_media_and_extensions",
+      "last_observed_result": {
+        "date": "2026-08-29",
+        "outcome": "documentary-evidence-present",
+        "summary": "Provider-neutral hosted-media and extension contracts exist only as maintained prose."
+      },
+      "mandatory": true,
+      "owner_role": "unassigned",
+      "required_context": {
+        "commit": "normal-clean-tracked-head",
+        "environments": [
+          "linux-desktop",
+          "repository-offline"
+        ]
+      },
+      "status": "present/documentary"
+    },
+    {
+      "blocker_class": "implementation",
+      "claim_permitted": "blocker-status-only",
+      "evidence": {
+        "artifacts": [
+          "docs/MEDIA.md",
+          "docs/TRANSPORTS.md"
+        ],
+        "commands": []
+      },
+      "gate_id": "communication.webrtc_sfu_protected_media",
+      "last_observed_result": {
+        "date": "2026-08-29",
+        "outcome": "required-proof-missing",
+        "summary": "Media requirements are documented, but selected signaling, protected encoded frames, TURN/SFU integration, and physical Linux evidence are missing."
+      },
+      "mandatory": true,
+      "owner_role": "unassigned",
+      "required_context": {
+        "commit": "normal-clean-tracked-head",
+        "environments": [
+          "linux-wayland-portal-media",
+          "multi-node-test-network"
+        ]
+      },
+      "status": "open"
+    },
+    {
+      "blocker_class": "environment",
+      "claim_permitted": "blocker-status-only",
+      "evidence": {
+        "artifacts": [
+          "clients/linux-gtk4-spike/tests/test_controller.py",
+          "clients/linux-qt6-qml-spike/qml/Main.qml",
+          "docs/LINUX_DESKTOP_READINESS_PREFLIGHT.md",
+          "docs/PLATFORM_SUPPORT.md",
+          "scripts/linux_desktop_readiness_preflight.py"
+        ],
+        "commands": [
+          "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s clients/linux-gtk4-spike/tests -t clients/linux-gtk4-spike -v",
+          "PYTHONDONTWRITEBYTECODE=1 python3 scripts/linux_desktop_readiness_preflight.py"
+        ]
+      },
+      "gate_id": "linux.accessibility_and_localization",
+      "last_observed_result": {
+        "date": "2026-08-29",
+        "outcome": "environment-unavailable",
+        "summary": "The read-only preflight reports ready=false with display and accessibility unavailable; only headless GTK and offscreen Qt semantic checks were observed."
+      },
+      "mandatory": true,
+      "owner_role": "unassigned",
+      "required_context": {
+        "commit": "normal-clean-tracked-head",
+        "environments": [
+          "linux-displayed-accessibility"
+        ]
+      },
+      "status": "environment-blocked"
+    },
+    {
+      "blocker_class": "environment",
+      "claim_permitted": "blocker-status-only",
+      "evidence": {
+        "artifacts": [
+          "clients/linux-desktop-candidate-contract/contract.v1.json",
+          "docs/LINUX_DESKTOP_READINESS_PREFLIGHT.md",
+          "docs/adrs/0013-linux-desktop-client-and-ffi-strategy.md",
+          "measurements/adr-0013-linux-desktop/predeclaration.incomplete.v1.json",
+          "measurements/adr-0013-linux-desktop/predeclaration.schema.v1.json",
+          "measurements/adr-0013-linux-desktop/raw-record.contract.v1.json",
+          "scripts/linux_desktop_readiness_preflight.py",
+          "scripts/validate_adr0013_linux_predeclaration.py"
+        ],
+        "commands": [
+          "PYTHONDONTWRITEBYTECODE=1 python3 scripts/linux_desktop_readiness_preflight.py",
+          "PYTHONDONTWRITEBYTECODE=1 python3 scripts/validate_adr0013_linux_predeclaration.py --mode structural-incomplete measurements/adr-0013-linux-desktop/predeclaration.incomplete.v1.json"
+        ]
+      },
+      "gate_id": "linux.candidate_measurement_readiness",
+      "last_observed_result": {
+        "date": "2026-08-29",
+        "outcome": "environment-unavailable",
+        "summary": "The actual read-only preflight reports ready=false and zero ready serious candidates; the predeclaration is structurally incomplete and the managed snapshot has no externally verifiable tracked HEAD."
+      },
+      "mandatory": true,
+      "owner_role": "unassigned",
+      "required_context": {
+        "commit": "normal-clean-tracked-head",
+        "environments": [
+          "linux-desktop",
+          "repository-offline"
+        ]
+      },
+      "status": "environment-blocked"
+    },
+    {
+      "blocker_class": "evidence",
+      "claim_permitted": "bounded-synthetic-evidence-only",
+      "evidence": {
+        "artifacts": [
+          "clients/linux-desktop-candidate-contract/contract.v1.json",
+          "clients/linux-desktop-spike-fixture/README.md",
+          "clients/linux-gtk4-spike/README.md",
+          "clients/linux-qt6-qml-spike/README.md",
+          "scripts/test_linux_desktop_candidate_contract.py",
+          "scripts/validate_linux_desktop_candidate_contract.py"
+        ],
+        "commands": [
+          "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s clients/linux-desktop-spike-fixture/tests -t clients/linux-desktop-spike-fixture -v",
+          "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest scripts/test_linux_desktop_candidate_contract.py",
+          "PYTHONDONTWRITEBYTECODE=1 python3 scripts/validate_linux_desktop_candidate_contract.py"
+        ]
+      },
+      "gate_id": "linux.common_candidate_vertical_slice",
+      "last_observed_result": {
+        "date": "2026-08-29",
+        "outcome": "bounded-synthetic-evidence-present",
+        "summary": "A frozen candidate-neutral six-section scope contract has 10 passing validator regressions but zero implementations; the GTK/PyGObject and C++/Qt Quick pre-probes remain incomplete and non-serious."
+      },
+      "mandatory": true,
+      "owner_role": "unassigned",
+      "required_context": {
+        "commit": "normal-clean-tracked-head",
+        "environments": [
+          "linux-desktop"
+        ]
+      },
+      "status": "partial/synthetic"
+    },
+    {
+      "blocker_class": "implementation",
+      "claim_permitted": "blocker-status-only",
+      "evidence": {
+        "artifacts": [
+          "docs/PLATFORM_SUPPORT.md",
+          "docs/USER_JOURNEYS.md"
+        ],
+        "commands": []
+      },
+      "gate_id": "linux.files_links_notifications_and_oauth",
+      "last_observed_result": {
+        "date": "2026-08-29",
+        "outcome": "required-proof-missing",
+        "summary": "Required chooser, deep-link, notification, OAuth, portal, and unsupported-state implementation and tests are missing."
+      },
+      "mandatory": true,
+      "owner_role": "unassigned",
+      "required_context": {
+        "commit": "normal-clean-tracked-head",
+        "environments": [
+          "linux-desktop"
+        ]
+      },
+      "status": "open"
+    },
+    {
+      "blocker_class": "decision",
+      "claim_permitted": "blocker-status-only",
+      "evidence": {
+        "artifacts": [
+          "docs/PERFORMANCE_BUDGETS.md",
+          "docs/ROADMAP.md",
+          "docs/adrs/0013-linux-desktop-client-and-ffi-strategy.md"
+        ],
+        "commands": []
+      },
+      "gate_id": "linux.framework_selection",
+      "last_observed_result": {
+        "date": "2026-08-29",
+        "outcome": "required-proof-missing",
+        "summary": "No complete hard-gate campaign, accepted measurements, follow-up selection ADR, or selected framework exists."
+      },
+      "mandatory": true,
+      "owner_role": "unassigned",
+      "required_context": {
+        "commit": "normal-clean-tracked-head",
+        "environments": [
+          "linux-desktop",
+          "linux-displayed-accessibility",
+          "linux-wayland-portal-media"
+        ]
+      },
+      "status": "open"
+    },
+    {
+      "blocker_class": "implementation",
+      "claim_permitted": "blocker-status-only",
+      "evidence": {
+        "artifacts": [
+          ".github/scripts/linux-native-storage-issue.js",
+          ".github/scripts/linux-native-storage-issue.test.js",
+          ".github/workflows/linux-native-storage.yml",
+          "crates/secure-endpoint/Cargo.toml",
+          "crates/secure-endpoint/src/integration_evidence.rs",
+          "crates/secure-endpoint/src/integration_evidence/recovery_delete.rs",
+          "crates/secure-identity/src/state_codec.rs",
+          "crates/secure-recovery-wire/src/lib.rs",
+          "crates/secure-repository-linux/src/lib.rs",
+          "crates/secure-repository-linux/src/platform.rs",
+          "crates/secure-repository/src/lib.rs",
+          "crates/secure-repository/src/snapshot_codec.rs",
+          "crates/secure-repository/src/transaction_codec.rs",
+          "docs/CRYPTOGRAPHY.md",
+          "docs/PLATFORM_SUPPORT.md",
+          "scripts/test_linux_native_storage_workflow.py",
+          "scripts/validate_linux_native_storage_workflow.py"
+        ],
+        "commands": [
+          "WOBBEGONG_RUN_LINUX_STRUCTURED_ENDPOINT_TEST=1 WOBBEGONG_RUN_LINUX_RECOVERY_DELETE_TEST=1 WOBBEGONG_RUN_LINUX_REGISTERED_RECOVERY_TEST=1 WOBBEGONG_NATIVE_TEST_ROOT=\"${WOBBEGONG_NATIVE_TEST_ROOT:?private native test root required}\" cargo test -p wobbegong-secure-endpoint --features native-linux-integration-evidence --locked",
+          "cargo test -p wobbegong-secure-repository-linux --locked",
+          "node .github/scripts/linux-native-storage-issue.test.js",
+          "python3 -m unittest scripts/test_linux_native_storage_workflow.py",
+          "python3 scripts/validate_linux_native_storage_workflow.py"
+        ]
+      },
+      "gate_id": "linux.native_secure_storage_and_local_state",
+      "last_observed_result": {
+        "date": "2026-08-29",
+        "outcome": "required-proof-missing",
+        "summary": "Bounded authenticated snapshots stage structured state in SQLCipher with external-anchor finalization and preserve exact legacy snapshot decoding. The current model atomically retains authenticated histories, pending/retired recovery claims, exact encrypted exports/imports, digest-only catalogs, per-object nonce ownership, crypto-erasure replacement, and tombstones across restart. The exact Rust 1.91 SQLCipher/Secret Service, structured-DM, registered recovery, restart, and owned-deletion commands passed locally in Ubuntu 22.04/24.04, Debian 12, and Fedora 44 official container userlands sharing one kernel. The workflow uses bounded redacted compatibility issues, but current-revision hosted execution is blocked before steps by an external Actions account state. Unlock, LocalDurable, send, locked/unavailable, same-UID, full crash-campaign, physical-media purge, different-kernel, and physical-device proof remain missing."
+      },
+      "mandatory": true,
+      "owner_role": "unassigned",
+      "required_context": {
+        "commit": "normal-clean-tracked-head",
+        "environments": [
+          "linux-desktop"
+        ]
+      },
+      "status": "open"
+    },
+    {
+      "blocker_class": "owner-decision",
+      "claim_permitted": "decision-required-only",
+      "evidence": {
+        "artifacts": [
+          "docs/LINUX_DESKTOP_READINESS_PREFLIGHT.md",
+          "licensing/linux-desktop/README.md",
+          "licensing/linux-desktop/inventory.v1.json",
+          "packaging/linux-spike-staging/README.md",
+          "packaging/linux-spike-staging/stage.py",
+          "packaging/linux-spike-staging/test_staging.py",
+          "scripts/linux_desktop_readiness_preflight.py",
+          "scripts/validate_linux_desktop_license_inventory.py"
+        ],
+        "commands": [
+          "PYTHONDONTWRITEBYTECODE=1 python3 packaging/linux-spike-staging/test_staging.py -v",
+          "PYTHONDONTWRITEBYTECODE=1 python3 scripts/linux_desktop_readiness_preflight.py",
+          "PYTHONDONTWRITEBYTECODE=1 python3 scripts/validate_linux_desktop_license_inventory.py licensing/linux-desktop/inventory.v1.json"
+        ]
+      },
+      "gate_id": "linux.packaging_and_updates",
+      "last_observed_result": {
+        "date": "2026-08-29",
+        "outcome": "owner-decision-required",
+        "summary": "A conclusion-neutral inventory records distribution_authorized=false and the preflight reports incomplete packaging; the staging fixture remains non-installable and owner release decisions remain unresolved."
+      },
+      "mandatory": true,
+      "owner_role": "unassigned",
+      "required_context": {
+        "commit": "normal-clean-tracked-head",
+        "environments": [
+          "linux-clean-package-machines",
+          "linux-desktop"
+        ]
+      },
+      "status": "owner-decision"
+    },
+    {
+      "blocker_class": "evidence",
+      "claim_permitted": "bounded-synthetic-evidence-only",
+      "evidence": {
+        "artifacts": [
+          "clients/linux-desktop-spike-fixture/fixture.v3.json",
+          "crates/client-core-api/src/lib.rs",
+          "crates/client-core-stdio-host/src/main.rs"
+        ],
+        "commands": [
+          "cargo test -p wobbegong-client-core-api --locked",
+          "cargo test -p wobbegong-client-core-stdio-host --locked"
+        ]
+      },
+      "gate_id": "linux.shared_logical_client_boundary",
+      "last_observed_result": {
+        "date": "2026-08-29",
+        "outcome": "bounded-synthetic-evidence-present",
+        "summary": "A bounded Rust API and strict v1, v2, and v3 standard-I/O host have frozen local fixtures and hostile tests, but no stable product boundary."
+      },
+      "mandatory": true,
+      "owner_role": "unassigned",
+      "required_context": {
+        "commit": "normal-clean-tracked-head",
+        "environments": [
+          "linux-desktop",
+          "repository-offline"
+        ]
+      },
+      "status": "partial/synthetic"
+    },
+    {
+      "blocker_class": "implementation",
+      "claim_permitted": "blocker-status-only",
+      "evidence": {
+        "artifacts": [
+          "docs/MEDIA.md",
+          "docs/PLATFORM_SUPPORT.md"
+        ],
+        "commands": []
+      },
+      "gate_id": "linux.wayland_capture_audio_media_and_sfu_e2ee",
+      "last_observed_result": {
+        "date": "2026-08-29",
+        "outcome": "required-proof-missing",
+        "summary": "Native Wayland, portal, PipeWire, capture, audio, media-surface, and encoded-frame E2EE implementation and physical-device evidence are missing."
+      },
+      "mandatory": true,
+      "owner_role": "unassigned",
+      "required_context": {
+        "commit": "normal-clean-tracked-head",
+        "environments": [
+          "linux-wayland-portal-media",
+          "multi-node-test-network"
+        ]
+      },
+      "status": "open"
+    },
+    {
+      "blocker_class": "decision",
+      "claim_permitted": "blocker-status-only",
+      "evidence": {
+        "artifacts": [
+          "docs/DOCUMENTATION_STATUS.md",
+          "docs/adrs/README.md"
+        ],
+        "commands": []
+      },
+      "gate_id": "product.consequential_decisions",
+      "last_observed_result": {
+        "date": "2026-08-29",
+        "outcome": "required-proof-missing",
+        "summary": "ADRs 0001 through 0004 and 0011 through 0016 are accepted; ADRs 0005 through 0010 and every secure-text implementation and promotion gate remain open."
+      },
+      "mandatory": true,
+      "owner_role": "unassigned",
+      "required_context": {
+        "commit": "normal-clean-tracked-head",
+        "environments": [
+          "repository-offline"
+        ]
+      },
+      "status": "open"
+    },
+    {
+      "blocker_class": "decision",
+      "claim_permitted": "blocker-status-only",
+      "evidence": {
+        "artifacts": [
+          "Cargo.lock",
+          "crates/secure-endpoint/Cargo.toml",
+          "crates/secure-endpoint/src/integration_evidence.rs",
+          "crates/secure-endpoint/src/integration_evidence/recovery_delete.rs",
+          "crates/secure-group/Cargo.toml",
+          "crates/secure-identity-wire/Cargo.toml",
+          "crates/secure-identity-wire/src/lib.rs",
+          "crates/secure-identity-wire/tests/published_vectors.rs",
+          "crates/secure-identity/Cargo.toml",
+          "crates/secure-identity/src/state_codec.rs",
+          "crates/secure-recovery-wire/Cargo.toml",
+          "crates/secure-recovery-wire/src/lib.rs",
+          "crates/secure-recovery-wire/tests/published_vectors.rs",
+          "crates/secure-repository-linux/src/platform.rs",
+          "crates/secure-repository/src/lib.rs",
+          "crates/secure-repository/src/snapshot_codec.rs",
+          "crates/secure-repository/src/transaction_codec.rs",
+          "docs/CRYPTOGRAPHY.md",
+          "docs/adrs/0014-cryptographic-suite-and-key-lifecycle.md",
+          "docs/schemas/secure-v1/canonical-cbor-profile.md",
+          "docs/schemas/secure-v1/vectors/positive-v1.txt",
+          "scripts/test_secure_recovery_wire.py",
+          "scripts/validate_secure_recovery_wire.py"
+        ],
+        "commands": [
+          "WOBBEGONG_RUN_LINUX_STRUCTURED_ENDPOINT_TEST=1 WOBBEGONG_RUN_LINUX_RECOVERY_DELETE_TEST=1 WOBBEGONG_RUN_LINUX_REGISTERED_RECOVERY_TEST=1 WOBBEGONG_NATIVE_TEST_ROOT=\"${WOBBEGONG_NATIVE_TEST_ROOT:?private native test root required}\" cargo test -p wobbegong-secure-endpoint --features native-linux-integration-evidence --locked",
+          "cargo test -p wobbegong-secure-endpoint --features integration-evidence --locked",
+          "cargo test -p wobbegong-secure-identity-wire --locked",
+          "cargo test -p wobbegong-secure-recovery-wire --locked",
+          "python3 -m unittest scripts/test_secure_recovery_wire.py",
+          "python3 scripts/validate_secure_recovery_wire.py"
+        ]
+      },
+      "gate_id": "product.cryptographic_suite_and_lifecycle",
+      "last_observed_result": {
+        "date": "2026-08-29",
+        "outcome": "required-proof-missing",
+        "summary": "Accepted ADR 0014 selects exact staged Olm, MLS, HPKE, identity, recovery, and storage profiles. Nondefault evidence exercises signed all-device DM fanout, authenticated expiring prekeys, per-content AES-256-GCM-SIV, Olm restart, unique nonce/replay claims, registered recovery HPKE chunks, fresh target roles, full history replay, digest-only recovery catalogs, exact retry after expiry/deletion/later transition, and cooperative crypto-erasure tombstones. Deterministic identity/recovery/DM vectors bind exact Ed25519 and SHA-256 projections to Rust verification; a separate Python structural oracle reproduces the target-store commitment without becoming an independent cryptographic implementation. The exact Rust 1.91 suite passed locally in four official distribution userlands on one host kernel; current-revision hosted evidence remains pending. Production unlock, complete crash cuts, receive, independent interoperability, physical-device/provider, memory-handling review, and independent review remain missing."
+      },
+      "mandatory": true,
+      "owner_role": "unassigned",
+      "required_context": {
+        "commit": "normal-clean-tracked-head",
+        "environments": [
+          "independent-security-review",
+          "repository-offline"
+        ]
+      },
+      "status": "open"
+    },
+    {
+      "blocker_class": "review",
+      "claim_permitted": "documentary-presence-only",
+      "evidence": {
+        "artifacts": [
+          "docs/DOCUMENTATION_STATUS.md",
+          "scripts/check_docs.py"
+        ],
+        "commands": [
+          "PYTHONDONTWRITEBYTECODE=1 python3 scripts/check_docs.py"
+        ]
+      },
+      "gate_id": "product.human_readable_artifact_set",
+      "last_observed_result": {
+        "date": "2026-08-29",
+        "outcome": "documentary-evidence-present",
+        "summary": "The indexed human-readable artifact set is present and subject to offline integrity, link, and category checks."
+      },
+      "mandatory": true,
+      "owner_role": "unassigned",
+      "required_context": {
+        "commit": "normal-clean-tracked-head",
+        "environments": [
+          "repository-offline"
+        ]
+      },
+      "status": "present/documentary"
+    },
+    {
+      "blocker_class": "implementation",
+      "claim_permitted": "blocker-status-only",
+      "evidence": {
+        "artifacts": [
+          "crates/secure-identity-wire/src/lib.rs",
+          "crates/secure-identity-wire/tests/published_vectors.rs",
+          "crates/secure-recovery-wire/src/lib.rs",
+          "crates/secure-recovery-wire/tests/published_vectors.rs",
+          "docs/SCHEMA_CATALOG.md",
+          "docs/schemas/secure-v1/canonical-cbor-profile.md",
+          "docs/schemas/secure-v1/registry.v1.json",
+          "docs/schemas/secure-v1/secure-text-v1.cddl",
+          "docs/schemas/secure-v1/vectors/negative-v1.txt",
+          "docs/schemas/secure-v1/vectors/positive-v1.txt",
+          "schemas/registry.v1.json",
+          "scripts/test_secure_identity_wire.py",
+          "scripts/test_secure_recovery_wire.py",
+          "scripts/validate_secure_identity_wire.py",
+          "scripts/validate_secure_recovery_wire.py",
+          "test-vectors/registry.v1.json"
+        ],
+        "commands": [
+          "PYTHONDONTWRITEBYTECODE=1 python3 scripts/check_docs.py",
+          "cargo test -p wobbegong-secure-endpoint --features integration-evidence --locked",
+          "cargo test -p wobbegong-secure-identity-wire --locked",
+          "cargo test -p wobbegong-secure-recovery-wire --locked",
+          "python3 -m unittest scripts/test_secure_identity_wire.py",
+          "python3 -m unittest scripts/test_secure_recovery_wire.py",
+          "python3 scripts/validate_secure_identity_wire.py",
+          "python3 scripts/validate_secure_recovery_wire.py"
+        ]
+      },
+      "gate_id": "product.machine_readable_contracts_and_vectors",
+      "last_observed_result": {
+        "date": "2026-08-29",
+        "outcome": "required-proof-missing",
+        "summary": "Secure Text schema package 1.2 allocates 22 records: 20 active/foundation and two withdrawn. It publishes two carrier-envelope fixtures, 19 positive object fixtures, and 24 negative records. Strict Rust codecs cover carrier schema 1, identity schemas 15 through 18, and recovery schemas 19 through 22; recovery decoding also parses the embedded canonical schema-10 DM and the endpoint verifies its published signature. Separate Python parsers independently check identity/recovery CBOR, bounds, registry/CDDL closure, withdrawn bytes, and the target-store SHA-256 fixture. All four configured official userlands passed these Rust 1.91 checks locally on one host kernel; current-revision hosted execution is pending. Independent cryptographic implementations, path/Olm inner-frame schemas, broader schema-21/22 negatives, and most cataloged product artifacts remain absent."
+      },
+      "mandatory": true,
+      "owner_role": "unassigned",
+      "required_context": {
+        "commit": "normal-clean-tracked-head",
+        "environments": [
+          "repository-offline"
+        ]
+      },
+      "status": "open"
+    },
+    {
+      "blocker_class": "decision",
+      "claim_permitted": "blocker-status-only",
+      "evidence": {
+        "artifacts": [
+          "crates/secure-endpoint/src/integration_evidence.rs",
+          "crates/secure-endpoint/src/integration_evidence/recovery_delete.rs",
+          "crates/secure-identity-wire/src/lib.rs",
+          "crates/secure-identity-wire/tests/published_vectors.rs",
+          "crates/secure-identity/src/lib.rs",
+          "crates/secure-identity/src/state_codec.rs",
+          "crates/secure-recovery-wire/src/lib.rs",
+          "crates/secure-recovery-wire/tests/published_vectors.rs",
+          "crates/secure-repository-linux/src/platform.rs",
+          "crates/secure-repository/src/lib.rs",
+          "crates/secure-repository/src/snapshot_codec.rs",
+          "crates/secure-repository/src/transaction_codec.rs",
+          "docs/AUTHORIZATION.md",
+          "docs/PROTOCOL.md",
+          "docs/adrs/0011-native-protocol-event-and-federation-model.md",
+          "docs/adrs/0012-default-deny-authorization-and-recovery.md",
+          "docs/schemas/secure-v1/canonical-cbor-profile.md",
+          "docs/schemas/secure-v1/secure-text-v1.cddl",
+          "docs/schemas/secure-v1/vectors/positive-v1.txt"
+        ],
+        "commands": [
+          "WOBBEGONG_RUN_LINUX_STRUCTURED_ENDPOINT_TEST=1 WOBBEGONG_RUN_LINUX_RECOVERY_DELETE_TEST=1 WOBBEGONG_RUN_LINUX_REGISTERED_RECOVERY_TEST=1 WOBBEGONG_NATIVE_TEST_ROOT=\"${WOBBEGONG_NATIVE_TEST_ROOT:?private native test root required}\" cargo test -p wobbegong-secure-endpoint --features native-linux-integration-evidence --locked",
+          "cargo test -p wobbegong-secure-endpoint --features integration-evidence --locked",
+          "cargo test -p wobbegong-secure-identity -p wobbegong-secure-repository --locked",
+          "cargo test -p wobbegong-secure-identity-wire --locked",
+          "cargo test -p wobbegong-secure-recovery-wire --locked",
+          "python3 scripts/validate_secure_identity_wire.py",
+          "python3 scripts/validate_secure_recovery_wire.py"
+        ]
+      },
+      "gate_id": "product.native_protocol_and_authorization",
+      "last_observed_result": {
+        "date": "2026-08-29",
+        "outcome": "required-proof-missing",
+        "summary": "Schema package 1.2 retains IDs 4/5 only as withdrawn negatives and implements authenticated identity schemas 15 through 18 plus registered recovery schemas 19 through 22. Nondefault evidence durably models complete identity/contact histories, a pending offer, exact source export, fresh target import, selected live objects/tombstones, and one-use reconciliation in generation-CAS transactions. It replays the source prefix and final recovery-authority enrollment, authenticates every selected author, and rejects unknown/forked histories and event-ID collisions. The exact Rust 1.91 registered native restart suite passed locally in four official distribution userlands on one host kernel; current-revision hosted evidence remains pending. Production identity/private-role unlock, product confirmation UI, account deletion authority, full crash cuts, receive, trusted time, LocalDurable authority, independent interoperability, fuzzing, physical-device evidence, and independent review remain missing."
+      },
+      "mandatory": true,
+      "owner_role": "unassigned",
+      "required_context": {
+        "commit": "normal-clean-tracked-head",
+        "environments": [
+          "independent-security-review",
+          "repository-offline"
+        ]
+      },
+      "status": "open"
+    },
+    {
+      "blocker_class": "evidence",
+      "claim_permitted": "bounded-synthetic-evidence-only",
+      "evidence": {
+        "artifacts": [
+          "docs/PERFORMANCE_BUDGETS.md",
+          "measurements/adr-0013-linux-desktop/predeclaration.incomplete.v1.json",
+          "measurements/adr-0013-linux-desktop/raw-record.contract.v1.json"
+        ],
+        "commands": [
+          "PYTHONDONTWRITEBYTECODE=1 python3 scripts/validate_adr0013_linux_predeclaration.py --mode structural-incomplete measurements/adr-0013-linux-desktop/predeclaration.incomplete.v1.json"
+        ]
+      },
+      "gate_id": "product.performance_method_and_budgets",
+      "last_observed_result": {
+        "date": "2026-08-29",
+        "outcome": "bounded-synthetic-evidence-present",
+        "summary": "Budget prose, a strict intentionally incomplete predeclaration, and a raw-record contract exist; no measurements were collected."
+      },
+      "mandatory": true,
+      "owner_role": "unassigned",
+      "required_context": {
+        "commit": "normal-clean-tracked-head",
+        "environments": [
+          "linux-desktop",
+          "linux-displayed-accessibility",
+          "linux-wayland-portal-media"
+        ]
+      },
+      "status": "partial/synthetic"
+    },
+    {
+      "blocker_class": "review",
+      "claim_permitted": "documentary-presence-only",
+      "evidence": {
+        "artifacts": [
+          "docs/ARCHITECTURE.md",
+          "docs/RESEARCH.md",
+          "docs/THREAT_MODEL.md",
+          "docs/USER_JOURNEYS.md",
+          "docs/VISION.md"
+        ],
+        "commands": []
+      },
+      "gate_id": "product.product_model_and_trust_flows",
+      "last_observed_result": {
+        "date": "2026-08-29",
+        "outcome": "documentary-evidence-present",
+        "summary": "Maintained product, journey, research, threat, trust, and architecture prose exists without implementation-gate proof."
+      },
+      "mandatory": true,
+      "owner_role": "unassigned",
+      "required_context": {
+        "commit": "normal-clean-tracked-head",
+        "environments": [
+          "repository-offline"
+        ]
+      },
+      "status": "present/documentary"
+    },
+    {
+      "blocker_class": "moratorium",
+      "claim_permitted": "specification-or-valueless-model-only",
+      "evidence": {
+        "artifacts": [
+          "crates/work-verification/src/lib.rs",
+          "docs/COMPUTE.md"
+        ],
+        "commands": [
+          "cargo test -p wobbegong-work-verification --locked"
+        ]
+      },
+      "gate_id": "research.fixed_runner_compute",
+      "last_observed_result": {
+        "date": "2026-08-29",
+        "outcome": "moratorium-active",
+        "summary": "Manifest and verification requirements plus a local non-executing work state machine exist; external or anonymous workload execution remains prohibited."
+      },
+      "mandatory": true,
+      "owner_role": "unassigned",
+      "required_context": {
+        "commit": "later-explicit-adr-after-independent-review",
+        "environments": [
+          "independent-security-review",
+          "linux-desktop"
+        ]
+      },
+      "status": "moratorium-gated"
+    },
+    {
+      "blocker_class": "moratorium",
+      "claim_permitted": "specification-or-valueless-model-only",
+      "evidence": {
+        "artifacts": [
+          "docs/COMPUTE.md",
+          "docs/FEDERATION_CLEARING.md"
+        ],
+        "commands": []
+      },
+      "gate_id": "research.live_economic_or_anonymous_workloads",
+      "last_observed_result": {
+        "date": "2026-08-29",
+        "outcome": "moratorium-active",
+        "summary": "Live economic capability and external anonymous workloads are prohibited by two independent active moratoria."
+      },
+      "mandatory": true,
+      "owner_role": "unassigned",
+      "required_context": {
+        "commit": "later-explicit-adr-after-independent-review",
+        "environments": [
+          "independent-security-review",
+          "multi-node-test-network"
+        ]
+      },
+      "status": "moratorium-gated"
+    },
+    {
+      "blocker_class": "moratorium",
+      "claim_permitted": "specification-or-valueless-model-only",
+      "evidence": {
+        "artifacts": [
+          "crates/federation-clearing/src/lib.rs",
+          "crates/federation-mint/src/lib.rs",
+          "docs/FEDERATION_CLEARING.md",
+          "simulations/recycling/baseline.v1.json"
+        ],
+        "commands": [
+          "cargo test -p wobbegong-federation-clearing --locked"
+        ]
+      },
+      "gate_id": "research.mandatory_shielded_fixed_supply",
+      "last_observed_result": {
+        "date": "2026-08-29",
+        "outcome": "moratorium-active",
+        "summary": "The accepted direction and valueless conservation/recovery fixtures exist; no live token, wallet, reward, validator, or value-bearing capability is permitted."
+      },
+      "mandatory": true,
+      "owner_role": "unassigned",
+      "required_context": {
+        "commit": "later-explicit-adr-after-independent-review",
+        "environments": [
+          "independent-security-review",
+          "multi-node-test-network"
+        ]
+      },
+      "status": "moratorium-gated"
+    },
+    {
+      "blocker_class": "moratorium",
+      "claim_permitted": "specification-or-valueless-model-only",
+      "evidence": {
+        "artifacts": [
+          "crates/federation-economics/src/lib.rs",
+          "docs/FEDERATION_CLEARING.md"
+        ],
+        "commands": [
+          "cargo test -p wobbegong-federation-economics --locked"
+        ]
+      },
+      "gate_id": "research.private_market_and_reservations",
+      "last_observed_result": {
+        "date": "2026-08-29",
+        "outcome": "moratorium-active",
+        "summary": "Spot, reservation, escrow, tax, bond, capacity-lock, treasury, and sealed-bid requirements are prose or valueless fixtures only."
+      },
+      "mandatory": true,
+      "owner_role": "unassigned",
+      "required_context": {
+        "commit": "later-explicit-adr-after-independent-review",
+        "environments": [
+          "deterministic-simulation",
+          "independent-security-review"
+        ]
+      },
+      "status": "moratorium-gated"
+    },
+    {
+      "blocker_class": "moratorium",
+      "claim_permitted": "specification-or-valueless-model-only",
+      "evidence": {
+        "artifacts": [
+          "docs/FEDERATION_CLEARING.md",
+          "docs/adrs/0002-uniform-random-credit-recycling.md",
+          "simulations/recycling/baseline.v1.json",
+          "simulations/recycling/recycling_abuse.py"
+        ],
+        "commands": [
+          "PYTHONDONTWRITEBYTECODE=1 python3 simulations/recycling/recycling_abuse.py --check"
+        ]
+      },
+      "gate_id": "research.uniform_private_reclamation",
+      "last_observed_result": {
+        "date": "2026-08-29",
+        "outcome": "moratorium-active",
+        "summary": "Only a separate position-visible valueless uniform-no-age oracle exists; a private complete-live-set construction and live value remain prohibited."
+      },
+      "mandatory": true,
+      "owner_role": "unassigned",
+      "required_context": {
+        "commit": "later-explicit-adr-after-independent-review",
+        "environments": [
+          "deterministic-simulation",
+          "independent-security-review"
+        ]
+      },
+      "status": "moratorium-gated"
+    }
+  ],
+  "moratoria": [
+    {
+      "blocks": [
+        "live-or-value-bearing-token-wallet-reward-or-validator-network",
+        "live-auction-slashing-contract-bridge-cash-path-or-public-market"
+      ],
+      "independent_from": "workload-safety",
+      "moratorium_id": "crypto-economic",
+      "status": "active"
+    },
+    {
+      "blocks": [
+        "external-anonymous-job-intake",
+        "requester-supplied-code-private-ai-work-or-training-fine-tuning"
+      ],
+      "independent_from": "crypto-economic",
+      "moratorium_id": "workload-safety",
+      "status": "active"
+    }
+  ],
+  "owner_role_vocabulary": [
+    "documentation-maintainer",
+    "linux-client-owner",
+    "protocol-owner",
+    "release-owner",
+    "repository-owner",
+    "research-owner",
+    "security-owner",
+    "unassigned"
+  ],
+  "platform": {
+    "active_stage": "linux_desktop",
+    "delivery_order": [
+      "linux_desktop",
+      "grapheneos_no_google",
+      "broader_android",
+      "apple"
+    ],
+    "early_later_platform_boundary_probe_used": false,
+    "later_platform_implementation_authorized": false
+  },
+  "repository_context": {
+    "evidence_scope": "managed-workspace-snapshot-only",
+    "git_state": "mounted-dot-git-placeholder-without-externally-verifiable-tracked-head",
+    "normal_clean_tracked_head_available": false
+  },
+  "snapshot_date": "2026-08-29",
+  "source_document": "docs/PHASE0_GATE_MATRIX.md",
+  "status_overlays": [
+    {
+      "gate_id": "linux.packaging_and_updates",
+      "status": "open"
+    }
+  ],
+  "status_vocabulary": [
+    {
+      "meaning": "Maintained prose exists, but implementation or review may still be open",
+      "status": "present/documentary"
+    },
+    {
+      "meaning": "Bounded executable evidence exists only for the explicitly named local fixture",
+      "status": "partial/synthetic"
+    },
+    {
+      "meaning": "A required decision, implementation, test, or independent review is missing",
+      "status": "open"
+    },
+    {
+      "meaning": "Completion requires an unavailable tool/runtime/device or externally verifiable repository state",
+      "status": "environment-blocked"
+    },
+    {
+      "meaning": "Proceeding would require a policy choice the repository cannot infer",
+      "status": "owner-decision"
+    },
+    {
+      "meaning": "Specifications/models are permitted, but live capability is deliberately prohibited",
+      "status": "moratorium-gated"
+    },
+    {
+      "meaning": "The complete named gate has retained, reviewable evidence under its declared assumptions",
+      "status": "pass"
+    }
+  ]
+}

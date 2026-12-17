@@ -1,0 +1,58 @@
+name: e2e-development
+
+on:
+  push:
+    branches: [dev, testing]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      full_canary:
+        description: Run the live five-node integration canary
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  progress-and-client:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - name: Progress board and focused Python checks
+        run: |
+          python3 task.py validate
+          python3 -m unittest scripts/test_progress_board.py
+          python3 -m unittest scripts.test_security_review_packet.AlphaReviewInventoryTests
+          python3 clients/wobbegong-secure/test_client_ui.py
+
+  e2e-core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_BUILD_JOBS: "1"
+      RUST_TEST_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@1.91.0
+        with:
+          components: rustfmt
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Current E2E packages
+        run: >-
+          cargo test --locked -p wbg-crypto -p wbg-dht -p wbg-vault
+          -p wbg-overlay -p wbg-daemon
+
+  full-canary:
+    if: github.event_name == 'workflow_dispatch' && inputs.full_canary
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@1.91.0
+      - name: Live five-node integration
+        run: >-
+          cargo test --locked -p wbg-e2e-tests --test full_stack_canary_e2e
+          four_node_encrypted_mesh_and_disk_leak_scan -- --exact --nocapture

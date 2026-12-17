@@ -1,0 +1,12 @@
+Package: wobbegong-local-prototype
+Version: @FULL_VERSION@
+Section: misc
+Priority: optional
+Architecture: all
+Depends: python3 (>= 3.10)
+Installed-Size: @INSTALLED_SIZE@
+Maintainer: Wobbegong internal development
+Description: INTERNAL-ONLY loopback plaintext communication prototype
+ Wobbegong Local is a private packaging fixture for the local plaintext
+ community-client slice. It is not E2EE, remotely connected, supported, or
+ authorized for public distribution.

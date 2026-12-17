@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "upstream": {
+    "name": "libcrux-platform",
+    "version": "0.0.4",
+    "archive_url": "https://static.crates.io/crates/libcrux-platform/libcrux-platform-0.0.4.crate",
+    "archive_sha256": "8bf8bee8c35d34867a3762d6ee7b74e8523a882855c3cfce30484e9554342206",
+    "declared_license": "Apache-2.0",
+    "original_file_sha256": {
+      ".cargo_vcs_info.json": "dd3d1952843db86dc3618fa9a301174437c7c3e03f0bea15375691b29ff83bb6",
+      ".gitignore": "78b9144d4a5c8a06388b0da40555ea84a7402073517fb88ca42d2181911104cb",
+      "CHANGELOG.md": "c8a5c201d497826ae20e3b3e18e5b866c21263bfec36b5f77fb56d44b11eee28",
+      "Cargo.lock": "6f5bdd130fca7a9d4edd06677d14f00dc7446bff5c79eef8fdd21663a155d7d8",
+      "Cargo.toml": "65b10d6d4774324660ef8fd03ff330240378cfeeea3bf403e2037a498a5c0a09",
+      "Cargo.toml.orig": "08e1f4f76c06fb4e1be74f3d7345ed2039cacf8be374326eb1dddf1149dd48f0",
+      "Readme.md": "ac326174e0246a66b446889363912fe5cc8214a16ff44ecf93b5cb5fbabed8eb",
+      "src/lib.rs": "7ae54434eb85b9600c0d295aa5fce14560f4b701717a01b263100337ec304b8e",
+      "src/linux_arm.rs": "5e4cc581447b6e42254d4a211b43fb02441b9f2a1634bff0c313c1b694206d73",
+      "src/macos_arm.rs": "a95b23aa6b5e2e18eb8d6c4568b3cbf6fc2a10686d3fa01f546f8dacbf8d5650",
+      "src/test.rs": "424c5cbb54180397290a6704d5119fc7d8650acd0dc155c131046bb9187d3e4b",
+      "src/x86.rs": "4655680ad8588b339d0b0b1ec50c068a12eea9a84d9587cdf56a18b06c1cf147"
+    }
+  },
+  "patch_purpose": [
+    "Compile-only autocfg1.5.1 probe selects safe CPUID API on newer Rust and documented unsafe wrappers on Rust1.91.",
+    "Original SGX, CPUID leaf bounds, XGETBV and atomic detection logic preserved by inverse-byte review.",
+    "Add threaded feature-detection comparison to standard library; this tests the available CPU, not every CPU/architecture."
+  ],
+  "file_delta": {
+    "modified": [
+      "Cargo.toml",
+      "src/test.rs",
+      "src/x86.rs"
+    ],
+    "added": [
+      "build.rs"
+    ],
+    "omitted": []
+  },
+  "patched_file_sha256": {
+    "Readme.md": "ac326174e0246a66b446889363912fe5cc8214a16ff44ecf93b5cb5fbabed8eb",
+    ".gitignore": "78b9144d4a5c8a06388b0da40555ea84a7402073517fb88ca42d2181911104cb",
+    "CHANGELOG.md": "c8a5c201d497826ae20e3b3e18e5b866c21263bfec36b5f77fb56d44b11eee28",
+    "Cargo.toml.orig": "08e1f4f76c06fb4e1be74f3d7345ed2039cacf8be374326eb1dddf1149dd48f0",
+    "Cargo.lock": "6f5bdd130fca7a9d4edd06677d14f00dc7446bff5c79eef8fdd21663a155d7d8",
+    ".cargo_vcs_info.json": "dd3d1952843db86dc3618fa9a301174437c7c3e03f0bea15375691b29ff83bb6",
+    "Cargo.toml": "338621a9a6eec6aa4eaee26f20e0073820b33c043c9ebbb7ddee63669852e81d",
+    "build.rs": "b458d98442d71dc103d711cd5579ae357efd9529379c772928ec38f0329295c1",
+    "src/x86.rs": "2a5dadaf4ada3a04f129d19b81daea7c9e4cd6ad660af6852f05d262c112cc2e",
+    "src/test.rs": "004a45f1e7061015d7e9f54c7c96a7a2e101c2ea411cb82f0f4d6e4d3b9fbc55",
+    "src/linux_arm.rs": "5e4cc581447b6e42254d4a211b43fb02441b9f2a1634bff0c313c1b694206d73",
+    "src/lib.rs": "7ae54434eb85b9600c0d295aa5fce14560f4b701717a01b263100337ec304b8e",
+    "src/macos_arm.rs": "a95b23aa6b5e2e18eb8d6c4568b3cbf6fc2a10686d3fa01f546f8dacbf8d5650"
+  },
+  "qualification": {
+    "private_candidate": "Actual Rust1.91:25 tests and strict allfeature/alltarget Clippy passed; includes platform4 tests. Rust1.99 cross-version provider compatibility verified separately.",
+    "product": "Isolated Rust1.99 allfeature/alltarget workspace compile passed;27 default-feature library tests passed, including2known defect reproductions.",
+    "limitations": [
+      "Full Rust1.91 product qualification pending",
+      "Independent security review pending",
+      "Native/GTK/release gates pending",
+      "Four denied advisory warnings remain in product graph"
+    ]
+  },
+  "retained_evidence_root": "target/step06-dependency-remediation-20261031/crypto-provider-migration-20261107-v1",
+  "integration_task": "STEP-06.crypto-provider-integration"
+}

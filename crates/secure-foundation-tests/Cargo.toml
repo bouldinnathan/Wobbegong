@@ -1,0 +1,24 @@
+[package]
+name = "wobbegong-secure-foundation-tests"
+description = "Cross-component adversarial contract tests for Wobbegong Secure Text v1"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+
+[dependencies]
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std", "zeroize"] }
+wobbegong-carrier-api = { path = "../carrier-api" }
+wobbegong-carrier-file = { path = "../carrier-file" }
+wobbegong-carrier-host = { path = "../carrier-host" }
+wobbegong-carrier-quic = { path = "../carrier-quic" }
+wobbegong-secure-endpoint = { path = "../secure-endpoint", features = ["integration-evidence"] }
+wobbegong-secure-group = { path = "../secure-group" }
+wobbegong-secure-identity = { path = "../secure-identity" }
+wobbegong-secure-repository = { path = "../secure-repository" }
+wobbegong-secure-repository-linux = { path = "../secure-repository-linux" }
+wobbegong-secure-recovery-wire = { path = "../secure-recovery-wire" }
+wobbegong-secure-wire = { path = "../secure-wire" }
+
+[lints]
+workspace = true

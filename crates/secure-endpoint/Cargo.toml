@@ -1,0 +1,379 @@
+[package]
+name = "wobbegong-secure-endpoint"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+
+[features]
+default = []
+native-linux-graphical-launch-authority-evidence = ["dep:wobbegong-linux-pidfd-ancillary"]
+device-recovery-review = [
+    "dep:wobbegong-secure-identity-wire",
+    "dep:wobbegong-secure-recovery-wire",
+]
+native-device-recovery-review = [
+    "device-recovery-review",
+    "native-linux-selected-unlock-evidence",
+]
+native-device-recovery-operations = ["native-linux-integration-evidence"]
+native-device-recovery-cli = [
+    "native-device-recovery-operations",
+    "native-linux-core-profile-attachment-evidence",
+]
+native-device-recovery-desktop = ["native-device-recovery-cli", "dep:gtk"]
+native-device-recovery-quic-evidence = [
+    "native-device-recovery-cli",
+    "dep:wobbegong-carrier-quic",
+    "tokio/signal",
+    "wobbegong-carrier-quic/experimental-private-network",
+]
+native-linux-live-private-revocation-evidence = [
+    "native-device-recovery-quic-evidence",
+    "native-linux-core-unlock-composition-evidence",
+]
+integration-evidence = [
+    "dep:aes",
+    "dep:aes-gcm-siv",
+    "dep:ed25519-dalek",
+    "dep:getrandom",
+    "dep:hmac",
+    "dep:wobbegong-carrier-api",
+    "dep:wobbegong-secure-repository",
+    "device-recovery-review",
+]
+linux-file-io-evidence = ["integration-evidence", "dep:rustix"]
+native-linux-authentication-attempt-evidence = ["integration-evidence", "dep:rustix", "dep:nix", "rustix/time", "rustix/net", "rustix/event"]
+native-linux-authentication-attempt-channel-evidence = [
+    "native-linux-authentication-attempt-evidence",
+    "dep:wobbegong-secure-client-channel",
+    "wobbegong-secure-client-channel/tls-authentication-pair-v1-evidence",
+    "wobbegong-secure-client-channel/tls-material-issuer-evidence",
+]
+native-linux-authentication-attempt-client-evidence = [
+    "integration-evidence", "dep:rustix", "dep:nix",
+    "rustix/time", "rustix/net", "rustix/event",
+    "dep:wobbegong-secure-client-channel",
+    "wobbegong-secure-client-channel/tls-authentication-pair-v1-evidence",
+    "wobbegong-secure-client-channel/tls-material-issuer-evidence",
+]
+native-linux-authentication-attempt-service-evidence = [
+    "native-linux-authentication-attempt-channel-evidence",
+    "nix/signal", "rustix/thread",
+]
+native-linux-pam-policy-evidence = ["integration-evidence", "dep:rustix"]
+native-linux-pam-transaction-evidence = ["native-linux-pam-policy-evidence", "dep:pam-client2", "dep:nix"]
+native-linux-authentication-prompt-evidence = ["native-linux-authentication-worker-evidence"]
+native-linux-authentication-host-evidence = [
+    "native-linux-authentication-prompt-evidence",
+]
+native-linux-authentication-host-tests = ["native-linux-authentication-host-evidence"]
+native-linux-profile-creation-ceremony-evidence = [
+    "native-linux-profile-initialization-evidence",
+    "native-linux-client-launcher-evidence",
+    "native-linux-authentication-host-evidence",
+    "native-linux-core-unlock-context-evidence",
+    "native-linux-authentication-attempt-client-evidence",
+]
+native-linux-contact-prompt-evidence = [
+    "integration-evidence", "dep:rustix", "dep:nix",
+    "dep:wobbegong-secure-client-session", "dep:wobbegong-secure-client-channel",
+    "wobbegong-secure-client-channel/linux-contact-confirmation-pipe-owner-v1-evidence",
+    "wobbegong-secure-client-channel/tls-material-issuer-evidence",
+    "rustix/net", "rustix/pipe", "rustix/stdio", "rustix/event", "rustix/time",
+]
+native-linux-contact-prompt-tests = ["native-linux-contact-prompt-evidence"]
+native-linux-contact-ceremony-prompt-evidence = ["native-linux-core-unlock-composition-evidence", "native-linux-contact-prompt-evidence"]
+native-linux-authentication-worker-evidence = [
+    "native-linux-pam-transaction-evidence",
+    "dep:wobbegong-secure-client-session",
+    "wobbegong-secure-client-session/linux-client-exec-evidence",
+    "dep:wobbegong-secure-client-channel",
+    "wobbegong-secure-client-channel/linux-authentication-pipe-owner-v1-evidence",
+    "wobbegong-secure-client-channel/tls-material-issuer-evidence",
+    "rustix/net", "rustix/pipe", "rustix/stdio", "rustix/event", "rustix/time",
+]
+native-linux-file-io-evidence = ["linux-file-io-evidence", "native-linux-integration-evidence"]
+native-linux-integration-evidence = [
+    "integration-evidence",
+    "dep:wobbegong-secure-repository-linux",
+    "dep:tokio",
+    "dep:zbus",
+    "dep:futures-util",
+]
+native-linux-profile-lifecycle-evidence = [
+    "native-linux-integration-evidence",
+    "wobbegong-secure-repository-linux/profile-registry-evidence",
+]
+native-linux-profile-initialization-evidence = [
+    "native-linux-integration-evidence",
+    "wobbegong-secure-repository-linux/profile-initialization-evidence",
+]
+native-linux-selected-unlock-evidence = [
+    "native-linux-integration-evidence",
+    "wobbegong-secure-repository-linux/profile-open-evidence",
+]
+native-linux-core-profile-evidence = [
+    "native-linux-profile-lifecycle-evidence",
+    "dep:wobbegong-secure-client-session",
+    "wobbegong-secure-client-session/linux-core-profile-evidence",
+]
+native-linux-core-profile-attachment-evidence = [
+    "native-linux-core-profile-evidence",
+    "native-linux-client-attachment-evidence",
+]
+native-linux-core-unlock-context-evidence = [
+    "native-linux-core-profile-attachment-evidence",
+    "wobbegong-secure-client-session/linux-core-unlock-intent-evidence",
+]
+native-linux-core-unlock-context-tests = [
+    "native-linux-core-unlock-context-evidence",
+    "native-linux-core-profile-attachment-tests",
+]
+native-linux-core-credential-composition-tests = [
+    "native-linux-core-unlock-context-tests",
+    "native-linux-authentication-prompt-evidence",
+]
+native-linux-core-attempt-composition-evidence = [
+    "native-linux-core-unlock-context-evidence",
+    "native-linux-authentication-prompt-evidence",
+    "native-linux-authentication-attempt-client-evidence",
+]
+native-linux-core-attempt-composition-tests = [
+    "native-linux-core-attempt-composition-evidence",
+    "native-linux-core-unlock-context-tests",
+    "native-linux-authentication-attempt-channel-evidence",
+]
+native-linux-core-unlock-composition-evidence = [
+    "native-linux-core-attempt-composition-evidence",
+    "native-linux-selected-unlock-evidence",
+    "native-linux-renderer-startup-evidence",
+]
+native-linux-core-profile-attachment-tests = [
+    "native-linux-core-profile-attachment-evidence",
+    "native-linux-client-attachment-tests",
+    "wobbegong-secure-client-session/linux-gui-peer-evidence",
+    "dep:wobbegong-secure-client-contract",
+]
+native-linux-gtk-profile-tests = ["native-linux-core-profile-attachment-tests"]
+native-linux-gtk-client-tests = ["native-linux-core-profile-attachment-tests", "native-linux-renderer-startup-evidence"]
+native-linux-client-launcher-evidence = [
+    "native-linux-core-profile-attachment-evidence",
+    "native-linux-renderer-startup-evidence",
+    "tokio/signal",
+]
+native-linux-client-session-evidence = [
+    "native-linux-integration-evidence",
+    "dep:wobbegong-secure-client-session",
+    "dep:wobbegong-secure-client-contract",
+    "wobbegong-secure-client-contract/response-contract-evidence",
+    "dep:rustix",
+    "rustix/event",
+]
+native-linux-client-session-tests = ["native-linux-client-session-evidence"]
+native-linux-client-attachment-evidence = [
+    "native-linux-client-session-evidence",
+    "wobbegong-secure-client-session/linux-client-attachment-evidence",
+]
+native-linux-client-attachment-tests = ["native-linux-client-attachment-evidence", "native-linux-client-session-tests"]
+native-linux-renderer-startup-evidence = ["native-linux-client-attachment-evidence", "wobbegong-secure-client-session/linux-renderer-startup-evidence"]
+native-linux-supervised-carrier-evidence = [
+    "native-linux-file-io-evidence",
+    "native-linux-integration-evidence",
+    "dep:wobbegong-carrier-host",
+    "wobbegong-carrier-host/worker-supervisor-evidence",
+]
+native-linux-supervised-carrier-test-fixture = [
+    "native-linux-supervised-carrier-evidence",
+    "wobbegong-carrier-host/worker-supervisor-test-fixture",
+]
+
+[dependencies]
+aes = { version = "=0.9.3", default-features = false, features = ["zeroize"], optional = true }
+aes-gcm-siv = { version = "=0.12.1", default-features = false, features = ["aes", "alloc", "zeroize"], optional = true }
+getrandom = { version = "=0.4.3", default-features = false, features = [], optional = true }
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std", "zeroize"], optional = true }
+hpke = { version = "=0.14.0", default-features = false, features = ["alloc", "getrandom", "x25519", "aes"] }
+hmac = { version = "=0.12.1", default-features = false, features = [], optional = true }
+sha2 = { version = "=0.10.9", default-features = false, features = ["std"] }
+vodozemac = { version = "=0.10.0", default-features = false }
+wobbegong-carrier-api = { path = "../carrier-api", optional = true }
+wobbegong-secure-identity = { path = "../secure-identity" }
+wobbegong-secure-identity-wire = { path = "../secure-identity-wire", optional = true }
+wobbegong-secure-recovery-wire = { path = "../secure-recovery-wire", optional = true }
+wobbegong-secure-repository = { path = "../secure-repository", optional = true }
+wobbegong-secure-repository-linux = { path = "../secure-repository-linux", optional = true }
+wobbegong-secure-wire = { path = "../secure-wire" }
+zeroize = { version = "=1.9.0", default-features = false, features = ["alloc"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = { package = "gtk4", version = "=0.10.3", default-features = false, features = ["v4_14"], optional = true }
+wobbegong-linux-pidfd-ancillary = { path = "../../third_party/wobbegong-linux-pidfd-ancillary-0.1.0", version = "=0.1.0", default-features = false, optional = true }
+wobbegong-secure-client-channel = { path = "../secure-client-channel", default-features = false, optional = true }
+pam-client2 = { version = "=0.5.5", default-features = false, optional = true }
+nix = { version = "=0.29.0", default-features = false, features = ["user"], optional = true }
+wobbegong-secure-client-contract = { path = "../secure-client-contract", default-features = false, optional = true }
+wobbegong-secure-client-session = { path = "../secure-client-session", default-features = false, features = ["linux-child-owner-evidence"], optional = true }
+rustix = { version = "=1.1.6", default-features = false, features = ["std", "fs", "process"], optional = true }
+wobbegong-carrier-host = { path = "../carrier-host", default-features = false, optional = true }
+wobbegong-carrier-quic = { path = "../carrier-quic", default-features = false, optional = true }
+tokio = { version = "=1.54.1", default-features = false, features = ["macros", "rt", "sync", "time"], optional = true }
+zbus = { version = "=6.2.1", default-features = false, features = ["tokio", "proxy", "service", "object-manager", "tracing"], optional = true }
+futures-util = { version = "=0.3.34", default-features = false, features = ["std"], optional = true }
+
+[dev-dependencies]
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std", "zeroize"] }
+rcgen.workspace = true
+tokio = { version = "=1.54.1", default-features = false, features = ["macros", "rt", "sync", "time", "test-util"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+nix = { version = "=0.29.0", default-features = false, features = ["fs"] }
+rustix = { version = "=1.1.6", default-features = false, features = ["std", "fs", "pipe"] }
+wobbegong-secure-client-channel = { path = "../secure-client-channel", default-features = false, features = ["linux-pipe-owner-evidence", "tls-material-issuer-evidence"] }
+wobbegong-secure-client-contract = { path = "../secure-client-contract", default-features = false, features = ["response-contract-evidence"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "native_parent_profile_fixture"
+path = "tests/native_parent_profile_fixture.rs"
+required-features = ["native-linux-profile-initialization-evidence", "native-linux-client-launcher-evidence"]
+harness = false
+
+[[test]]
+name = "native_authentication_process"
+path = "tests/native_authentication_process.rs"
+required-features = ["native-linux-authentication-worker-evidence"]
+harness = false
+
+[[test]]
+name = "native_pam_process"
+path = "tests/native_pam_process.rs"
+required-features = ["native-linux-pam-transaction-evidence"]
+harness = false
+
+[[test]]
+name = "native_debian_pam_process"
+path = "tests/native_debian_pam_process.rs"
+required-features = ["native-linux-pam-transaction-evidence"]
+harness = false
+
+[[bin]]
+name = "wobbegong-native-attempt-service"
+path = "src/bin/native-attempt-service.rs"
+required-features = ["native-linux-authentication-attempt-service-evidence"]
+test = true
+bench = false
+
+[[bin]]
+name = "wobbegong-native-authentication-worker"
+path = "src/bin/native-authentication-worker.rs"
+required-features = ["native-linux-authentication-worker-evidence"]
+test = false
+bench = false
+
+[[bin]]
+name = "wobbegong-authentication-ceremony-host"
+path = "src/bin/authentication-ceremony-host.rs"
+required-features = ["native-linux-authentication-host-evidence"]
+test = false
+bench = false
+
+[[bin]]
+name = "wobbegong-authentication-prompt-peer-fixture"
+path = "src/bin/authentication-prompt-peer-fixture.rs"
+required-features = ["native-linux-authentication-host-tests"]
+test = false
+bench = false
+
+[[bin]]
+name = "wobbegong-authentication-abandonment-peer-fixture"
+path = "src/bin/authentication-abandonment-peer-fixture.rs"
+required-features = ["native-linux-authentication-host-tests"]
+test = false
+bench = false
+
+[[bin]]
+name = "wobbegong-native-profile-launcher"
+path = "src/bin/native-profile-launcher.rs"
+required-features = ["native-linux-client-launcher-evidence"]
+test = true
+bench = false
+
+[[bin]]
+name = "wobbegong-device-recovery"
+path = "src/bin/native-device-recovery.rs"
+required-features = ["native-device-recovery-cli"]
+test = true
+bench = false
+
+[[bin]]
+name = "wobbegong-client-observation-peer-fixture"
+path = "src/bin/client-observation-peer-fixture.rs"
+required-features = ["native-linux-core-profile-attachment-tests"]
+test = false
+bench = false
+
+[[bin]]
+name = "wobbegong-client-profile-peer-fixture"
+path = "src/bin/client-profile-peer-fixture.rs"
+required-features = ["native-linux-core-profile-attachment-tests"]
+test = false
+bench = false
+
+[[bin]]
+name = "wobbegong-client-unlock-context-peer-fixture"
+path = "src/bin/client-unlock-context-peer-fixture.rs"
+required-features = ["native-linux-core-unlock-context-tests"]
+test = false
+bench = false
+
+[[bin]]
+name = "wobbegong-authentication-held-prompt-fixture"
+path = "src/bin/authentication-held-prompt-fixture.rs"
+required-features = ["native-linux-core-unlock-context-tests", "native-linux-authentication-prompt-evidence"]
+test = false
+bench = false
+
+[[bin]]
+name = "wobbegong-client-abandonment-peer-fixture"
+path = "src/bin/client-abandonment-peer-fixture.rs"
+required-features = ["native-linux-core-attempt-composition-tests", "native-linux-contact-ceremony-prompt-evidence", "native-linux-authentication-host-tests"]
+test = false
+bench = false
+
+[[bin]]
+name = "wobbegong-client-abandonment-outcome-peer-fixture"
+path = "src/bin/client-abandonment-outcome-peer-fixture.rs"
+required-features = ["native-linux-core-attempt-composition-tests", "native-linux-contact-ceremony-prompt-evidence", "native-linux-authentication-host-tests"]
+test = false
+bench = false
+
+[[bin]]
+name = "wobbegong-client-abandonment-repeat-peer-fixture"
+path = "src/bin/client-abandonment-repeat-peer-fixture.rs"
+required-features = ["native-linux-core-attempt-composition-tests", "native-linux-contact-ceremony-prompt-evidence", "native-linux-authentication-host-tests"]
+test = false
+bench = false
+
+[[bin]]
+name = "wobbegong-client-supervised-abandonment-peer-fixture"
+path = "src/bin/client-supervised-abandonment-peer-fixture.rs"
+required-features = ["native-linux-core-credential-composition-tests", "native-linux-core-attempt-composition-tests", "native-linux-contact-ceremony-prompt-evidence", "native-linux-authentication-host-tests"]
+test = false
+bench = false
+
+[[bin]]
+name = "wobbegong-client-session-peer-fixture"
+path = "src/bin/client-session-peer-fixture.rs"
+required-features = ["native-linux-client-session-tests"]
+test = false
+bench = false
+
+[[bin]]
+name = "wobbegong-contact-prompt-peer-fixture"
+path = "src/bin/contact-prompt-peer-fixture.rs"
+required-features = ["native-linux-contact-prompt-tests"]
+test = false
+bench = false

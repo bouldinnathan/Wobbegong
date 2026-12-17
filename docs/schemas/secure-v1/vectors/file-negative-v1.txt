@@ -1,0 +1,17 @@
+format=wobbegong-file-vectors-v1
+verification=structural-only; no private values or production authority
+
+vector=FILE-BUNDLE-EMPTY-001
+schema=physical-file-bundle-v1
+expect=reject:E_ENVELOPE_COUNT
+segments=HEX(a7000e01010250),REPEAT(11,16),HEX(03182a0480)
+
+vector=FILE-PACKAGE-PROFILE-001
+schema=encrypted-file-package-v1
+expect=reject:E_PROFILE
+segments=HEX(a600181e0101)
+
+vector=FILE-PAYLOAD-ZERO-001
+schema=file-package-payload-v1
+expect=reject:E_ZERO
+segments=HEX(a400181f010802590465),REF(FILE-BUNDLE-001),HEX(03815820),REPEAT(00,32)

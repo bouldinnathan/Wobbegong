@@ -1,0 +1,658 @@
+//! `wobbegong` — One-command self-contained Wobbegong E2EE desktop application.
+//!
+//! Starts an embedded `WBG0` sealed overlay node, encrypted `SQLCipher` vault, and
+//! numeric IPv4 loopback (`127.0.0.1`) UI gateway
+//! with compiled-in web UI assets, then opens the desktop application window.
+
+#![forbid(unsafe_code)]
+
+use std::env;
+use std::io::{self, IsTerminal};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitCode, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use tokio::sync::Notify;
+use wbg_daemon::{
+    DaemonConfig, DaemonError, DaemonHandle, parse_media_quota_mib, parse_media_relay_limit,
+    parse_vault_profile, read_headless_vault_selection,
+};
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[path = "wobbegong/vault_picker.rs"]
+mod vault_picker;
+
+#[cfg(target_os = "linux")]
+#[path = "wobbegong/systemd.rs"]
+mod systemd;
+
+const DEFAULT_DESKTOP_UI_PORT: u16 = 18420;
+const MIN_LIVE_WINDOW_LIFETIME: Duration = Duration::from_secs(3);
+
+struct DesktopOptions {
+    config: DaemonConfig,
+    use_saved_media_quota: bool,
+    profile: Option<String>,
+    choose_vault: bool,
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    automatic_vault_search: bool,
+    explicit_ui_port: Option<u16>,
+    custom_relays: Vec<String>,
+    offline: bool,
+    open_window: bool,
+    keep_alive: bool,
+}
+
+enum CliAction {
+    Help,
+    Version,
+    Run(DesktopOptions),
+}
+
+#[allow(clippy::too_many_lines)]
+fn parse_cli_args<I>(args: I) -> std::result::Result<CliAction, &'static str>
+where
+    I: IntoIterator<Item = String>,
+{
+    let mut explicit_data_dir: Option<PathBuf> = None;
+    let mut quota_bytes = None;
+    let mut media_relay_limit = None;
+    let mut profile: Option<String> = None;
+    let mut choose_vault = false;
+    let mut service_vault_file = None;
+    let mut listen_addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
+    let mut explicit_ui_port: Option<u16> = None;
+    let mut custom_relays: Vec<String> = Vec::new();
+    let mut offline = false;
+    let mut no_relay_discovery = false;
+    let mut publish_public_handles = false;
+    let mut allow_pinned_remote_relays = false;
+    let mut open_window = true;
+    let mut keep_alive = false;
+
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(CliAction::Help),
+            "-V" | "--version" => return Ok(CliAction::Version),
+            "--no-open" | "--headless" => {
+                open_window = false;
+            }
+            "--keep-alive" => {
+                keep_alive = true;
+            }
+            "--offline" => {
+                offline = true;
+            }
+            "--no-relay-discovery" => {
+                no_relay_discovery = true;
+            }
+            "--publish-public-handles" => {
+                publish_public_handles = true;
+            }
+            "--allow-pinned-remote-relays" => {
+                allow_pinned_remote_relays = true;
+            }
+            "--choose-vault" => {
+                choose_vault = true;
+            }
+            "--service-vault-file" => {
+                let path = iter
+                    .next()
+                    .ok_or("missing value for --service-vault-file")?;
+                service_vault_file = Some(PathBuf::from(path));
+            }
+            "--profile" => {
+                let raw = iter.next().ok_or("missing value for --profile")?;
+                profile = Some(parse_vault_profile(&raw)?);
+            }
+            "--data-dir" => {
+                let val = iter.next().ok_or("missing value for --data-dir")?;
+                if val.trim().is_empty() {
+                    return Err("--data-dir must not be empty");
+                }
+                explicit_data_dir = Some(PathBuf::from(val));
+            }
+            "--media-quota-mib" => {
+                let value = iter.next().ok_or("missing value for --media-quota-mib")?;
+                quota_bytes = Some(parse_media_quota_mib(&value)?);
+            }
+            "--media-relay-limit" => {
+                let value = iter.next().ok_or("missing value for --media-relay-limit")?;
+                media_relay_limit = Some(parse_media_relay_limit(&value)?);
+            }
+            "--ui-port" => {
+                let val = iter.next().ok_or("missing value for --ui-port")?;
+                let port: u16 = val
+                    .trim()
+                    .parse()
+                    .map_err(|_| "invalid numeric --ui-port")?;
+                explicit_ui_port = Some(port);
+            }
+            "--listen-addr" => {
+                let val = iter.next().ok_or("missing value for --listen-addr")?;
+                listen_addr = val
+                    .trim()
+                    .parse::<SocketAddr>()
+                    .map_err(|_| "invalid --listen-addr socket address")?;
+            }
+            "--relay" => {
+                let val = iter.next().ok_or("missing value for --relay")?;
+                if val.trim().is_empty() || val.contains('?') {
+                    return Err("invalid --relay endpoint");
+                }
+                custom_relays.push(val.trim().to_string());
+            }
+            _ if arg.starts_with("--profile=") => {
+                let raw = &arg["--profile=".len()..];
+                profile = Some(parse_vault_profile(raw)?);
+            }
+            _ if arg.starts_with("--data-dir=") => {
+                let val = &arg["--data-dir=".len()..];
+                if val.trim().is_empty() {
+                    return Err("--data-dir must not be empty");
+                }
+                explicit_data_dir = Some(PathBuf::from(val));
+            }
+            _ if arg.starts_with("--media-quota-mib=") => {
+                quota_bytes = Some(parse_media_quota_mib(&arg["--media-quota-mib=".len()..])?);
+            }
+            _ if arg.starts_with("--media-relay-limit=") => {
+                media_relay_limit = Some(parse_media_relay_limit(
+                    &arg["--media-relay-limit=".len()..],
+                )?);
+            }
+            _ if arg.starts_with("--ui-port=") => {
+                let val = &arg["--ui-port=".len()..];
+                let port: u16 = val
+                    .trim()
+                    .parse()
+                    .map_err(|_| "invalid numeric --ui-port")?;
+                explicit_ui_port = Some(port);
+            }
+            _ if arg.starts_with("--listen-addr=") => {
+                let val = &arg["--listen-addr=".len()..];
+                listen_addr = val
+                    .trim()
+                    .parse::<SocketAddr>()
+                    .map_err(|_| "invalid --listen-addr socket address")?;
+            }
+            _ if arg.starts_with("--relay=") => {
+                let val = &arg["--relay=".len()..];
+                if val.trim().is_empty() || val.contains('?') {
+                    return Err("invalid --relay endpoint");
+                }
+                custom_relays.push(val.trim().to_string());
+            }
+            _ => return Err("unknown CLI flag; pass --help for usage"),
+        }
+    }
+
+    if choose_vault && (explicit_data_dir.is_some() || profile.is_some() || !open_window) {
+        return Err(
+            "--choose-vault requires desktop mode and cannot be combined with --profile or --data-dir",
+        );
+    }
+    let service_vault = if let Some(file) = service_vault_file {
+        if open_window || !file.is_absolute() || explicit_data_dir.is_some() || profile.is_some() {
+            return Err(
+                "--service-vault-file requires headless mode and an absolute file path without --data-dir or --profile",
+            );
+        }
+        read_headless_vault_selection(&file)
+            .map_err(|_| "the selected service vault is unavailable or incomplete")?
+    } else {
+        None
+    };
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    let automatic_vault_search = explicit_data_dir.is_none()
+        && service_vault.is_none()
+        && profile.is_none()
+        && env::var_os("WBG_DATA_DIR").is_none_or(|dir| dir.to_string_lossy().trim().is_empty());
+    let mut config = if let Some(path) = service_vault {
+        let mut config = DaemonConfig::new(path.as_path());
+        config
+            .select_existing_vault(path)
+            .map_err(|_| "the selected service vault is unavailable or incomplete")?;
+        config
+    } else {
+        DaemonConfig::with_discovered_vault(explicit_data_dir, profile.as_deref())
+    };
+    config.media_relay_limit = media_relay_limit;
+    config.listen_addr = listen_addr;
+    config.reconnect_saved_relays = !offline;
+    config.automatic_relay_discovery = !(offline || no_relay_discovery);
+    config.publish_public_handles = publish_public_handles;
+    config.allow_pinned_remote_relays = allow_pinned_remote_relays;
+    if let Some(quota) = quota_bytes {
+        config.media_quota_bytes = quota;
+    }
+
+    Ok(CliAction::Run(DesktopOptions {
+        config,
+        use_saved_media_quota: quota_bytes.is_none(),
+        profile,
+        choose_vault,
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        automatic_vault_search,
+        explicit_ui_port,
+        custom_relays,
+        offline,
+        open_window,
+        keep_alive,
+    }))
+}
+
+fn usage_text() -> &'static str {
+    concat!(
+        "Usage: wobbegong [OPTIONS]\n\n",
+        "Launches the self-contained Wobbegong E2EE desktop app (embedded WBG0 daemon + UI).\n\n",
+        "Options:\n",
+        "  --profile <NAME>          Isolated local account profile (e.g. --profile work)\n",
+        "  --data-dir <DIR>          Override encrypted vault directory\n",
+        "  --choose-vault            Pick an existing vault folder on Linux or Windows\n",
+        "  --media-quota-mib <MiB>   Override the saved block limit (default: 256)\n",
+        "  --media-relay-limit <0-32> Limit relays contacted per new attachment (default: all)\n",
+        "  --relay <HOST[:PORT]>     Connect to an additional blind relay (repeatable)\n",
+        "  --allow-pinned-remote-relays  Allow non-loopback overlay and explicitly #KEY-pinned remote relays\n",
+        "  --offline                 Skip relay discovery and automatic bootstrap or saved-relay connections\n",
+        "  --no-relay-discovery      Reconnect to saved relays without discovering additional endpoints\n",
+        "  --publish-public-handles  Publish guessable user@domain identity and route cards\n",
+        "  --ui-port <PORT>          Loopback 127.0.0.1 UI port (default: 18420 or auto)\n",
+        "  --listen-addr <ADDR>      Overlay P2P listen address (default: 127.0.0.1:0)\n",
+        "  --no-open, --headless     Do not open a browser window\n",
+        "  --service-vault-file FILE Read an optional service vault selection in headless mode\n",
+        "  --keep-alive              Keep embedded daemon running after closing desktop window\n",
+        "  -h, --help                Print help\n",
+        "  -V, --version             Print version\n"
+    )
+}
+
+fn has_graphical_session() -> bool {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        true
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        env::var_os("DISPLAY").is_some_and(|v| !v.is_empty())
+            || env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+    }
+}
+
+fn prepare_desktop_vault(opts: &mut DesktopOptions) -> std::result::Result<bool, &'static str> {
+    if !opts.open_window {
+        return Ok(true);
+    }
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    if has_graphical_session() {
+        let selection_required = opts.choose_vault || opts.config.requires_explicit_vault();
+        if !selection_required
+            && !(opts.automatic_vault_search && vault_picker::offer_search(&opts.config.data_dir))
+        {
+            return Ok(true);
+        }
+        match vault_picker::choose(opts.profile.as_deref()) {
+            Ok(Some(path)) => {
+                let remember = if opts.profile.is_none() {
+                    match vault_picker::ask_to_remember() {
+                        Ok(Some(vault_picker::OpenPreference::Remember)) => true,
+                        Ok(Some(vault_picker::OpenPreference::Once)) => false,
+                        Ok(None) => return Ok(!selection_required),
+                        Err(_) => {
+                            vault_picker::warn_vault_not_remembered();
+                            false
+                        }
+                    }
+                } else {
+                    false
+                };
+                opts.config
+                    .select_existing_vault(path)
+                    .map_err(|_| "the chosen folder no longer contains a complete vault")?;
+                if remember && wbg_daemon::remember_default_vault(&opts.config.data_dir).is_err() {
+                    vault_picker::warn_vault_not_remembered();
+                }
+                return Ok(true);
+            }
+            Ok(None) => return Ok(!selection_required),
+            Err(_) if !opts.choose_vault => return Ok(true),
+            Err(_) => {}
+        }
+    }
+    if opts.choose_vault {
+        #[cfg(target_os = "linux")]
+        return Err(
+            "the vault picker needs Zenity and a Linux desktop session. You can use --data-dir instead",
+        );
+        #[cfg(target_os = "windows")]
+        return Err(
+            "the vault picker needs Windows PowerShell and an interactive desktop session. You can use --data-dir instead",
+        );
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        return Err("use --data-dir to select an existing vault on this platform");
+    }
+    Ok(true)
+}
+
+fn try_launch_desktop_window(ui_url: &str, data_dir: &Path) -> Option<Child> {
+    if !has_graphical_session() {
+        return None;
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    let _ = data_dir;
+
+    #[cfg(target_os = "linux")]
+    {
+        let window_profile_dir = data_dir.join("ui-window");
+        let app_arg = format!("--app={ui_url}");
+        let profile_arg = format!("--user-data-dir={}", window_profile_dir.display());
+        for candidate in [
+            "chromium",
+            "chromium-browser",
+            "google-chrome",
+            "google-chrome-stable",
+            "brave-browser",
+        ] {
+            if let Ok(child) = Command::new(candidate)
+                .arg(&app_arg)
+                .arg(&profile_arg)
+                .arg("--no-first-run")
+                .arg("--no-default-browser-check")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                return Some(child);
+            }
+        }
+        let _ = Command::new("xdg-open")
+            .arg(ui_url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        None
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open")
+            .arg(ui_url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        None
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let _ = Command::new("cmd")
+            .args(["/C", "start", "", ui_url])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        None
+    }
+}
+
+fn spawn_window_exit_monitor(mut child: Child, min_lifetime: Duration, notify: Arc<Notify>) {
+    std::thread::spawn(move || {
+        let spawned_at = Instant::now();
+        let _ = child.wait();
+        if spawned_at.elapsed() >= min_lifetime {
+            notify.notify_one();
+        }
+    });
+}
+
+async fn bind_ui_with_fallback(
+    handle: &mut DaemonHandle,
+    explicit_ui_port: Option<u16>,
+) -> wbg_daemon::Result<SocketAddr> {
+    async fn bind(handle: &mut DaemonHandle, port: u16) -> wbg_daemon::Result<SocketAddr> {
+        let addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port));
+        handle.spawn_ui_gateway(addr).await
+    }
+
+    if let Some(port) = explicit_ui_port {
+        return bind(handle, port).await;
+    }
+    if let Ok(bound) = bind(handle, DEFAULT_DESKTOP_UI_PORT).await {
+        return Ok(bound);
+    }
+    bind(handle, 0).await
+}
+
+async fn wait_for_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut sigterm) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = sigterm.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let parsed = match parse_cli_args(env::args().skip(1)) {
+        Ok(action) => action,
+        Err(msg) => {
+            eprintln!("wobbegong error: {msg}");
+            return ExitCode::from(2);
+        }
+    };
+
+    match parsed {
+        CliAction::Help => {
+            print!("{}", usage_text());
+            ExitCode::SUCCESS
+        }
+        CliAction::Version => {
+            println!("wobbegong {}", wbg_daemon::build_version_label());
+            ExitCode::SUCCESS
+        }
+        CliAction::Run(mut opts) => {
+            match prepare_desktop_vault(&mut opts) {
+                Ok(true) => {}
+                Ok(false) => return ExitCode::SUCCESS,
+                Err(message) => {
+                    eprintln!("wobbegong error: {message}");
+                    return ExitCode::from(1);
+                }
+            }
+            let mut cfg = opts.config;
+            let open_window = opts.open_window && has_graphical_session();
+            if let Some(error) = cfg.vault_selection_error() {
+                eprintln!(
+                    "wobbegong error: {error} Choose a vault with --choose-vault or --data-dir."
+                );
+                return ExitCode::from(2);
+            }
+            if opts.use_saved_media_quota && cfg.load_saved_media_quota().is_err() {
+                eprintln!(
+                    "wobbegong error: saved media limit is invalid or unreadable. Run wbg media limit default for this directory."
+                );
+                return ExitCode::from(2);
+            }
+            if !opts.offline && !opts.custom_relays.is_empty() {
+                let mut combined = opts.custom_relays;
+                for default_relay in cfg.bootstrap_relays {
+                    if !combined.iter().any(|r| r == &default_relay) {
+                        combined.push(default_relay);
+                    }
+                }
+                cfg.bootstrap_relays = combined;
+            }
+            let data_dir = cfg.data_dir.clone();
+
+            let mut handle = match DaemonHandle::spawn(cfg).await {
+                Ok(handle) => handle,
+                Err(err @ DaemonError::DataDirInUse) => {
+                    eprintln!("wobbegong error: {err}. Stop it before starting this instance.");
+                    return ExitCode::from(1);
+                }
+                Err(err @ DaemonError::InvalidVaultLock) => {
+                    eprintln!("wobbegong error: {err}. Check the selected vault directory.");
+                    return ExitCode::from(1);
+                }
+                Err(DaemonError::RemoteTransportDisabled) => {
+                    eprintln!(
+                        "wobbegong error: remote overlay requires --allow-pinned-remote-relays with #KEY-pinned relays (or an experimental-remote disposable-test build)"
+                    );
+                    return ExitCode::from(1);
+                }
+                Err(_) => {
+                    eprintln!("wobbegong error: failed to initialize local E2EE node");
+                    return ExitCode::from(1);
+                }
+            };
+
+            let Ok(ui_addr) = bind_ui_with_fallback(&mut handle, opts.explicit_ui_port).await
+            else {
+                eprintln!("wobbegong error: failed to bind 127.0.0.1 UI gateway");
+                handle.shutdown().await;
+                return ExitCode::from(1);
+            };
+
+            let ui_url = format!("http://{ui_addr}/");
+            #[cfg(target_os = "linux")]
+            if systemd::notify_ready(&ui_url).is_err() {
+                eprintln!("wobbegong error: failed to report readiness to systemd");
+                handle.shutdown().await;
+                return ExitCode::from(1);
+            }
+
+            println!(
+                "Wobbegong E2EE ready at {ui_url} (profile: {}) — press Ctrl+C to lock and exit.",
+                opts.profile.as_deref().unwrap_or("default")
+            );
+            if open_window
+                && io::stdout().is_terminal()
+                && let Ok(code) = handle.issue_browser_access_code()
+            {
+                println!("Browser access code: {}", code.as_str());
+            } else {
+                println!(
+                    "Run wbg ui access-code in a second terminal with the same vault options to connect the browser."
+                );
+            }
+
+            let window_closed = Arc::new(Notify::new());
+            if open_window
+                && let Some(child) = try_launch_desktop_window(&ui_url, &data_dir)
+                && !opts.keep_alive
+            {
+                spawn_window_exit_monitor(
+                    child,
+                    MIN_LIVE_WINDOW_LIFETIME,
+                    Arc::clone(&window_closed),
+                );
+            }
+
+            tokio::select! {
+                () = wait_for_shutdown_signal() => {}
+                () = window_closed.notified() => {}
+            }
+            handle.shutdown().await;
+            ExitCode::SUCCESS
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_keep_alive_defaults_false_and_sets_true() {
+        let Ok(CliAction::Run(default_opts)) = parse_cli_args(Vec::<String>::new()) else {
+            panic!("expected default Run options");
+        };
+        assert!(!default_opts.keep_alive);
+        assert!(default_opts.open_window);
+        assert!(default_opts.config.reconnect_saved_relays);
+        assert!(default_opts.config.automatic_relay_discovery);
+        assert!(!default_opts.config.publish_public_handles);
+        assert!(!default_opts.config.allow_pinned_remote_relays);
+
+        let Ok(CliAction::Run(pinned_opts)) =
+            parse_cli_args(["--allow-pinned-remote-relays".to_string()])
+        else {
+            panic!("expected pinned remote relay opt-in");
+        };
+        assert!(pinned_opts.config.allow_pinned_remote_relays);
+
+        let Ok(CliAction::Run(public_opts)) =
+            parse_cli_args(["--publish-public-handles".to_string()])
+        else {
+            panic!("expected public handle opt-in");
+        };
+        assert!(public_opts.config.publish_public_handles);
+
+        let Ok(CliAction::Run(keep_opts)) = parse_cli_args(vec![
+            "--keep-alive".to_string(),
+            "--no-open".to_string(),
+            "--relay".to_string(),
+            "thedead.dog".to_string(),
+        ]) else {
+            panic!("expected Run options with --keep-alive");
+        };
+        assert!(keep_opts.keep_alive);
+        assert!(!keep_opts.open_window);
+        assert_eq!(keep_opts.custom_relays, vec!["thedead.dog".to_string()]);
+
+        let Ok(CliAction::Run(offline_opts)) = parse_cli_args(vec!["--offline".to_string()]) else {
+            panic!("expected offline Run options");
+        };
+        assert!(!offline_opts.config.reconnect_saved_relays);
+        assert!(!offline_opts.config.automatic_relay_discovery);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn window_exit_monitor_distinguishes_instant_shim_from_live_window() {
+        // Instant shim exit (< min_lifetime) MUST NOT trigger auto-lock shutdown.
+        let notify_shim = Arc::new(Notify::new());
+        let shim_child = Command::new("true")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn true");
+        spawn_window_exit_monitor(shim_child, Duration::from_secs(3), Arc::clone(&notify_shim));
+        let shim_fired =
+            tokio::time::timeout(Duration::from_millis(120), notify_shim.notified()).await;
+        assert!(shim_fired.is_err());
+
+        // Live window exit (>= min_lifetime) MUST signal clean auto-lock shutdown.
+        let notify_live = Arc::new(Notify::new());
+        let live_child = Command::new("sh")
+            .args(["-c", "sleep 0.08"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn sleep");
+        spawn_window_exit_monitor(
+            live_child,
+            Duration::from_millis(40),
+            Arc::clone(&notify_live),
+        );
+        tokio::time::timeout(Duration::from_secs(2), notify_live.notified())
+            .await
+            .expect("live window close must notify shutdown");
+    }
+}

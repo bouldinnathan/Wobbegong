@@ -1,0 +1,19 @@
+[package]
+name = "wobbegong-resource-ledger"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "Apache-2.0 OR MIT"
+description = "Crash-safe installation-wide resource reservation ledger for Wobbegong contributors"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.29.0", features = ["fs"] }
+
+[lints]
+workspace = true

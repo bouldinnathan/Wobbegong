@@ -1,0 +1,1081 @@
+--- a/src/access.c
++++ b/src/access.c
+@@ -110,7 +110,7 @@
+ }
+ 
+ static void
+-access_dialog_response (GtkWidget *widget,
++access_dialog_response (GtkWidget *widget G_GNUC_UNUSED,
+                         int response,
+                         gpointer user_data)
+ {
+@@ -138,8 +138,8 @@
+ }
+ 
+ static gboolean
+-handle_close (XdpImplRequest *object,
+-              GDBusMethodInvocation *invocation,
++handle_close (XdpImplRequest *object G_GNUC_UNUSED,
++              GDBusMethodInvocation *invocation G_GNUC_UNUSED,
+               AccessDialogHandle *handle)
+ {
+   GVariantBuilder opt_builder;
+@@ -181,7 +181,7 @@
+     {
+       GtkWidget *label;
+       GtkWidget *group = NULL;
+-      int i;
++      gsize i;
+ 
+       label = gtk_label_new (name);
+       gtk_widget_show (label);
+@@ -315,7 +315,7 @@
+ 
+   if (choices)
+     {
+-      int i;
++      gsize i;
+ 
+       choice_table = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+       for (i = 0; i < g_variant_n_children (choices); i++)
+--- a/src/account.c
++++ b/src/account.c
+@@ -84,7 +84,7 @@
+ }
+ 
+ static void
+-account_dialog_done (GtkWidget *widget,
++account_dialog_done (GtkWidget *widget G_GNUC_UNUSED,
+                      int response,
+                      const char *user_name,
+                      const char *real_name,
+@@ -123,8 +123,8 @@
+ }
+ 
+ static gboolean
+-handle_close (XdpImplRequest *object,
+-              GDBusMethodInvocation *invocation,
++handle_close (XdpImplRequest *object G_GNUC_UNUSED,
++              GDBusMethodInvocation *invocation G_GNUC_UNUSED,
+               AccountDialogHandle *handle)
+ {
+   GVariantBuilder opt_builder;
+--- a/src/accountdialog.c
++++ b/src/accountdialog.c
+@@ -58,7 +58,7 @@
+ }
+ 
+ static gboolean
+-account_dialog_delete_event (GtkWidget *dialog, GdkEventAny *event)
++account_dialog_delete_event (GtkWidget *dialog, GdkEventAny *event G_GNUC_UNUSED)
+ {
+   gtk_widget_hide (dialog);
+ 
+--- a/src/appchooserdialog.c
++++ b/src/appchooserdialog.c
+@@ -80,7 +80,7 @@
+ static void
+ update_header (GtkListBoxRow *row,
+                GtkListBoxRow *before,
+-               gpointer       data)
++               gpointer       data G_GNUC_UNUSED)
+ {
+   if (before != NULL &&
+       gtk_list_box_row_get_header (row) == NULL)
+@@ -151,7 +151,7 @@
+ }
+ 
+ static void
+-row_activated (GtkListBox *list,
++row_activated (GtkListBox *list G_GNUC_UNUSED,
+                GtkWidget *row,
+                AppChooserDialog *dialog)
+ {
+@@ -169,7 +169,7 @@
+ }
+ 
+ static void
+-row_selected (GtkListBox *list,
++row_selected (GtkListBox *list G_GNUC_UNUSED,
+               GtkWidget *row,
+               AppChooserDialog *dialog)
+ {
+@@ -178,14 +178,14 @@
+ }
+ 
+ static void
+-cancel_clicked (GtkWidget *button,
++cancel_clicked (GtkWidget *button G_GNUC_UNUSED,
+                 AppChooserDialog *dialog)
+ {
+   close_dialog (dialog, NULL);
+ }
+ 
+ static void
+-open_clicked (GtkWidget *button,
++open_clicked (GtkWidget *button G_GNUC_UNUSED,
+               AppChooserDialog *dialog)
+ {
+   GAppInfo *info = NULL;
+@@ -246,7 +246,7 @@
+ }
+ 
+ static void
+-find_in_software (GtkWidget *button,
++find_in_software (GtkWidget *button G_GNUC_UNUSED,
+                   AppChooserDialog *dialog)
+ {
+   g_autoptr(GDesktopAppInfo) app_center = g_desktop_app_info_new (APP_CENTER_DESKTOP);
+@@ -257,7 +257,7 @@
+ }
+ 
+ static gboolean
+-app_chooser_delete_event (GtkWidget *dialog, GdkEventAny *event)
++app_chooser_delete_event (GtkWidget *dialog, GdkEventAny *event G_GNUC_UNUSED)
+ {
+   close_dialog (APP_CHOOSER_DIALOG (dialog), NULL);
+ 
+@@ -341,7 +341,7 @@
+ ensure_default_in_initial_list (const char **choices,
+                                 const char  *default_id)
+ {
+-  int i;
++  guint i;
+   guint n_choices;
+ 
+   if (default_id == NULL)
+@@ -372,9 +372,9 @@
+ }
+ 
+ static void
+-more_pressed (GtkGestureMultiPress *gesture,
++more_pressed (GtkGestureMultiPress *gesture G_GNUC_UNUSED,
+               int n_press,
+-              double x,
++              double x G_GNUC_UNUSED,
+               double y,
+               AppChooserDialog *dialog)
+ {
+--- a/src/dynamic-launcher.c
++++ b/src/dynamic-launcher.c
+@@ -137,7 +137,7 @@
+ }
+ 
+ static void
+-handle_prepare_install_response (GtkDialog *dialog,
++handle_prepare_install_response (GtkDialog *dialog G_GNUC_UNUSED,
+                                  gint       response,
+                                  gpointer   data)
+ {
+@@ -352,7 +352,7 @@
+ handle_request_install_token (XdpImplDynamicLauncher *object,
+                               GDBusMethodInvocation  *invocation,
+                               const char             *arg_app_id,
+-                              GVariant               *arg_options)
++                              GVariant               *arg_options G_GNUC_UNUSED)
+ {
+   /* Generally these should be allowed in each desktop specific x-d-p backend,
+    * but add them here as well as a fallback.
+--- a/src/email.c
++++ b/src/email.c
+@@ -124,7 +124,7 @@
+                       GDBusMethodInvocation *invocation,
+                       const char *arg_handle,
+                       const char *arg_app_id,
+-                      const char *arg_parent_window,
++                      const char *arg_parent_window G_GNUC_UNUSED,
+                       GVariant *arg_options)
+ {
+   g_autoptr(Request) request = NULL;
+--- a/src/externalwindow-wayland.c
++++ b/src/externalwindow-wayland.c
+@@ -102,7 +102,7 @@
+ }
+ 
+ static void
+-external_window_wayland_init (ExternalWindowWayland *external_window_wayland)
++external_window_wayland_init (ExternalWindowWayland *external_window_wayland G_GNUC_UNUSED)
+ {
+ }
+ 
+--- a/src/externalwindow-x11.c
++++ b/src/externalwindow-x11.c
+@@ -120,7 +120,7 @@
+ }
+ 
+ static void
+-external_window_x11_init (ExternalWindowX11 *external_window_x11)
++external_window_x11_init (ExternalWindowX11 *external_window_x11 G_GNUC_UNUSED)
+ {
+ }
+ 
+--- a/src/externalwindow.c
++++ b/src/externalwindow.c
+@@ -139,7 +139,7 @@
+ }
+ 
+ static void
+-external_window_init (ExternalWindow *external_window)
++external_window_init (ExternalWindow *external_window G_GNUC_UNUSED)
+ {
+ }
+ 
+--- a/src/fdonotification.c
++++ b/src/fdonotification.c
+@@ -91,12 +91,12 @@
+ 
+ static void
+ notify_signal (GDBusConnection *connection,
+-               const char *sender_name,
+-               const char *object_path,
+-               const char *interface_name,
++               const char *sender_name G_GNUC_UNUSED,
++               const char *object_path G_GNUC_UNUSED,
++               const char *interface_name G_GNUC_UNUSED,
+                const char *signal_name,
+                GVariant *parameters,
+-               gpointer user_data)
++               gpointer user_data G_GNUC_UNUSED)
+ {
+   guint32 id = 0;
+   const char *action = NULL;
+--- a/src/filechooser.c
++++ b/src/filechooser.c
+@@ -46,11 +46,198 @@
+ #include "externalwindow.h"
+ 
+ 
++/* Admission runs before GDBus object lookup, on its message thread. Only the
++ * short table operations are locked; no GTK or message sending holds the lock. */
+ typedef struct {
++  char *sender;
++  guint32 serial;
++  gboolean ready;
++  gboolean closing;
++  GDBusMessage *close;
++} FileAdmission;
++
++typedef struct {
++  gint refs;
++  GMutex mutex;
++  GHashTable *requests;
++  gboolean stopping;
++  /* Dialog ownership is confined to the GTK main thread. */
++  GList *handles;
++} FileAdmissions;
++
++static GDBusInterfaceSkeleton *file_chooser_helper;
++static guint file_chooser_filter_id;
++
++static void
++file_admission_free (gpointer data)
++{
++  FileAdmission *entry = data;
++  g_free (entry->sender);
++  g_clear_object (&entry->close);
++  g_free (entry);
++}
++
++static FileAdmissions *
++file_admissions_ref (FileAdmissions *state)
++{
++  g_atomic_int_inc (&state->refs);
++  return state;
++}
++
++static void
++file_admissions_unref (gpointer data)
++{
++  FileAdmissions *state = data;
++  if (g_atomic_int_dec_and_test (&state->refs))
++    {
++      g_assert (state->handles == NULL);
++      g_hash_table_unref (state->requests);
++      g_mutex_clear (&state->mutex);
++      g_free (state);
++    }
++}
++
++static GDBusMessage *
++file_admission_filter (GDBusConnection *connection,
++                       GDBusMessage *message,
++                       gboolean incoming,
++                       gpointer user_data)
++{
++  FileAdmissions *state = user_data;
++  const char *sender, *path, *iface, *member;
++  const char *error_name = NULL;
++  GVariant *body;
++  gboolean consumed = FALSE;
++
++  if (!incoming || g_dbus_message_get_message_type (message) != G_DBUS_MESSAGE_TYPE_METHOD_CALL)
++    return message;
++
++  sender = g_dbus_message_get_sender (message);
++  path = g_dbus_message_get_path (message);
++  iface = g_dbus_message_get_interface (message);
++  member = g_dbus_message_get_member (message);
++  body = g_dbus_message_get_body (message);
++  if (sender == NULL || !g_dbus_is_unique_name (sender))
++    return message;
++
++  if (g_strcmp0 (path, DESKTOP_PORTAL_OBJECT_PATH) == 0 &&
++      g_strcmp0 (iface, "org.freedesktop.impl.portal.FileChooser") == 0 &&
++      (g_strcmp0 (member, "OpenFile") == 0 ||
++       g_strcmp0 (member, "SaveFile") == 0 ||
++       g_strcmp0 (member, "SaveFiles") == 0) &&
++      body != NULL && g_variant_is_of_type (body, G_VARIANT_TYPE ("(osssa{sv})")))
++    {
++      const char *handle;
++      g_variant_get_child (body, 0, "&o", &handle);
++      g_mutex_lock (&state->mutex);
++      if (state->stopping)
++        error_name = "org.freedesktop.DBus.Error.NoServer";
++      else if (g_hash_table_contains (state->requests, handle))
++        error_name = "org.freedesktop.DBus.Error.FileExists";
++      else
++        {
++          FileAdmission *entry = g_new0 (FileAdmission, 1);
++          entry->sender = g_strdup (sender);
++          entry->serial = g_dbus_message_get_serial (message);
++          g_hash_table_insert (state->requests, g_strdup (handle), entry);
++        }
++      g_mutex_unlock (&state->mutex);
++    }
++  else if (path != NULL &&
++           g_strcmp0 (iface, "org.freedesktop.impl.portal.Request") == 0 &&
++           g_strcmp0 (member, "Close") == 0 &&
++           (body == NULL || g_variant_is_of_type (body, G_VARIANT_TYPE_UNIT)))
++    {
++      FileAdmission *entry;
++      g_mutex_lock (&state->mutex);
++      entry = g_hash_table_lookup (state->requests, path);
++      if (state->stopping)
++        error_name = "org.freedesktop.DBus.Error.NoServer";
++      else if (entry != NULL)
++        {
++          if (g_strcmp0 (entry->sender, sender) != 0)
++            error_name = "org.freedesktop.DBus.Error.AccessDenied";
++          else if (entry->closing)
++            error_name = "org.freedesktop.DBus.Error.LimitsExceeded";
++          else if (!entry->ready)
++            {
++              if (entry->close != NULL)
++                error_name = "org.freedesktop.DBus.Error.LimitsExceeded";
++              else
++                {
++                  entry->close = g_object_ref (message);
++                  consumed = TRUE;
++                }
++            }
++          else
++            entry->closing = TRUE;
++        }
++      g_mutex_unlock (&state->mutex);
++    }
++
++  if (error_name != NULL)
++    {
++      g_autoptr(GDBusMessage) reply =
++        g_dbus_message_new_method_error_literal (message, error_name,
++                                                  "File chooser request refused");
++      g_dbus_connection_send_message (connection, reply,
++                                      G_DBUS_SEND_MESSAGE_FLAGS_NONE, NULL, NULL);
++      consumed = TRUE;
++    }
++  if (consumed)
++    {
++      g_object_unref (message);
++      return NULL;
++    }
++  return message;
++}
++
++static gboolean
++file_admission_matches (FileAdmissions *state,
++                       const char *path,
++                       GDBusMethodInvocation *invocation)
++{
++  FileAdmission *entry;
++  gboolean matches;
++  g_mutex_lock (&state->mutex);
++  entry = g_hash_table_lookup (state->requests, path);
++  matches = !state->stopping && entry != NULL &&
++    g_strcmp0 (entry->sender, g_dbus_method_invocation_get_sender (invocation)) == 0 &&
++    entry->serial == g_dbus_message_get_serial (g_dbus_method_invocation_get_message (invocation));
++  g_mutex_unlock (&state->mutex);
++  return matches;
++}
++
++static GDBusMessage *
++file_admission_ready (FileAdmissions *state, const char *path)
++{
++  FileAdmission *entry;
++  GDBusMessage *close;
++  g_mutex_lock (&state->mutex);
++  entry = g_hash_table_lookup (state->requests, path);
++  g_assert (entry != NULL);
++  entry->ready = TRUE;
++  close = g_steal_pointer (&entry->close);
++  entry->closing = close != NULL;
++  g_mutex_unlock (&state->mutex);
++  return close;
++}
++
++static void
++file_admission_remove (FileAdmissions *state, const char *path)
++{
++  g_mutex_lock (&state->mutex);
++  g_hash_table_remove (state->requests, path);
++  g_mutex_unlock (&state->mutex);
++}
++
++typedef struct {
++  FileAdmissions *admissions;
+   XdpImplFileChooser *impl;
+   GDBusMethodInvocation *invocation;
+   Request *request;
+   GtkWidget *dialog;
++  GtkWidget *fake_parent;
+   GtkFileChooserAction action;
+   gboolean multiple;
+   ExternalWindow *external_parent;
+@@ -65,15 +252,24 @@
+   gboolean allow_write;
+ 
+   GHashTable *choices;
++  guint caller_watch;
+ } FileDialogHandle;
+ 
+ static void
+ file_dialog_handle_free (gpointer data)
+ {
+   FileDialogHandle *handle = data;
++
++  if (handle->caller_watch != 0)
++    g_bus_unwatch_name (handle->caller_watch);
++
++  handle->admissions->handles = g_list_remove (handle->admissions->handles, handle);
++  file_admission_remove (handle->admissions, handle->request->id);
++  file_admissions_unref (handle->admissions);
+ 
+   g_clear_object (&handle->external_parent);
+   g_object_unref (handle->dialog);
++  g_object_unref (handle->fake_parent);
+   g_object_unref (handle->request);
+   g_slist_free_full (handle->files, g_free);
+   g_slist_free_full (handle->uris, g_free);
+@@ -85,7 +281,10 @@
+ static void
+ file_dialog_handle_close (FileDialogHandle *handle)
+ {
++  g_signal_handlers_disconnect_by_data (handle->request, handle);
++  g_signal_handlers_disconnect_by_data (handle->dialog, handle);
+   gtk_widget_destroy (handle->dialog);
++  gtk_widget_destroy (handle->fake_parent);
+   file_dialog_handle_free (handle);
+ }
+ 
+@@ -215,6 +414,20 @@
+   file_dialog_handle_close (handle);
+ }
+ 
++/* The frontend owns this request. A replacement owner cannot inherit it. */
++static void
++file_chooser_caller_vanished (GDBusConnection *connection,
++                            const gchar *name,
++                            gpointer user_data)
++{
++  FileDialogHandle *handle = user_data;
++
++  (void) connection;
++  (void) name;
++  handle->response = 2;
++  send_response (handle);
++}
++
+ static void
+ file_chooser_response (GtkWidget *widget,
+                        int response,
+@@ -290,7 +503,7 @@
+   const char *label;
+   const char *selected;
+   GVariant *choices;
+-  int i;
++  gsize i;
+ 
+   g_variant_get (choice, "(&s&s@a(ss)&s)", &choice_id, &label, &choices, &selected);
+ 
+@@ -346,6 +559,15 @@
+               FileDialogHandle *handle)
+ {
+   GVariantBuilder opt_builder;
++
++  if (g_strcmp0 (g_dbus_method_invocation_get_sender (invocation),
++                handle->request->sender) != 0)
++    {
++      g_dbus_method_invocation_return_error (invocation, G_DBUS_ERROR,
++                                             G_DBUS_ERROR_ACCESS_DENIED,
++                                             "File chooser request refused");
++      return TRUE;
++    }
+ 
+   g_variant_builder_init (&opt_builder, G_VARIANT_TYPE_VARDICT);
+ 
+@@ -430,6 +652,17 @@
+   GSList *filters = NULL;
+   GtkWidget *preview;
+ 
++  FileAdmissions *admissions = g_object_get_data (G_OBJECT (object), "file-admissions");
++  g_autoptr(GDBusMessage) early_close = NULL;
++
++  if (!file_admission_matches (admissions, arg_handle, invocation))
++    {
++      g_dbus_method_invocation_return_error (invocation, G_DBUS_ERROR,
++                                             G_DBUS_ERROR_ACCESS_DENIED,
++                                             "File chooser request refused");
++      return TRUE;
++    }
++
+   method_name = g_dbus_method_invocation_get_method_name (invocation);
+   sender = g_dbus_method_invocation_get_sender (invocation);
+ 
+@@ -505,15 +738,18 @@
+   g_signal_connect (dialog, "update-preview", G_CALLBACK (update_preview_cb), preview);
+ 
+   handle = g_new0 (FileDialogHandle, 1);
++  handle->admissions = file_admissions_ref (admissions);
+   handle->impl = object;
+   handle->invocation = invocation;
+   handle->request = g_object_ref (request);
+   handle->dialog = g_object_ref (dialog);
++  handle->fake_parent = fake_parent;
+   handle->action = action;
+   handle->multiple = multiple;
+   handle->choices = g_hash_table_new (g_str_hash, g_str_equal);
+   handle->external_parent = external_parent;
+   handle->allow_write = TRUE;
++  admissions->handles = g_list_prepend (admissions->handles, handle);
+ 
+   g_signal_connect (request, "handle-close", G_CALLBACK (handle_close), handle);
+ 
+@@ -522,7 +758,7 @@
+   choices = g_variant_lookup_value (arg_options, "choices", G_VARIANT_TYPE ("a(ssa(ss)s)"));
+   if (choices)
+     {
+-      int i;
++      gsize i;
+       GtkWidget *box;
+ 
+       box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 12);
+@@ -633,7 +869,6 @@
+         }
+     }
+ 
+-  g_object_unref (fake_parent);
+ 
+   gtk_file_chooser_set_do_overwrite_confirmation (GTK_FILE_CHOOSER (dialog), TRUE);
+ 
+@@ -665,6 +900,27 @@
+ 
+ 
+   request_export (request, g_dbus_method_invocation_get_connection (invocation));
++  handle->caller_watch =
++    g_bus_watch_name_on_connection (g_dbus_method_invocation_get_connection (invocation),
++                                    sender,
++                                    G_BUS_NAME_WATCHER_FLAGS_NONE,
++                                    NULL,
++                                    file_chooser_caller_vanished,
++                                    handle,
++                                    NULL);
++
++  early_close = file_admission_ready (admissions, arg_handle);
++  if (early_close != NULL)
++    {
++      g_autoptr(GDBusConnection) connection =
++        g_object_ref (g_dbus_method_invocation_get_connection (invocation));
++      g_autoptr(GDBusMessage) reply = g_dbus_message_new_method_reply (early_close);
++      handle->response = 2;
++      send_response (handle);
++      /* Complete Close only after response, unexport and dialog destruction. */
++      g_dbus_connection_send_message (connection, reply,
++                                      G_DBUS_SEND_MESSAGE_FLAGS_NONE, NULL, NULL);
++    }
+ 
+   return TRUE;
+ }
+@@ -674,8 +930,23 @@
+                    GError **error)
+ {
+   GDBusInterfaceSkeleton *helper;
++  FileAdmissions *admissions;
++  guint filter_id;
++
++  g_return_val_if_fail (file_chooser_helper == NULL, FALSE);
++  admissions = g_new0 (FileAdmissions, 1);
++
++  admissions->refs = 1;
++  g_mutex_init (&admissions->mutex);
++  admissions->requests = g_hash_table_new_full (g_str_hash, g_str_equal,
++                                                g_free, file_admission_free);
++  filter_id = g_dbus_connection_add_filter (bus, file_admission_filter,
++                                            file_admissions_ref (admissions),
++                                            file_admissions_unref);
+ 
+   helper = G_DBUS_INTERFACE_SKELETON (xdp_impl_file_chooser_skeleton_new ());
++
++  g_object_set_data_full (G_OBJECT (helper), "file-admissions", admissions, file_admissions_unref);
+ 
+   g_signal_connect (helper, "handle-open-file", G_CALLBACK (handle_open), NULL);
+   g_signal_connect (helper, "handle-save-file", G_CALLBACK (handle_open), NULL);
+@@ -685,9 +956,71 @@
+                                          bus,
+                                          DESKTOP_PORTAL_OBJECT_PATH,
+                                          error))
+-    return FALSE;
+-
++    {
++      g_dbus_connection_remove_filter (bus, filter_id);
++      g_object_unref (helper);
++      return FALSE;
++    }
++
++  file_chooser_helper = helper;
++  file_chooser_filter_id = filter_id;
+   g_debug ("providing %s", g_dbus_interface_skeleton_get_info (helper)->name);
+ 
+   return TRUE;
+ }
++
++/* Called on the GTK main thread after the service loop stops. */
++void
++file_chooser_shutdown (void)
++{
++  g_autoptr(GDBusInterfaceSkeleton) helper = g_steal_pointer (&file_chooser_helper);
++  g_autoptr(GDBusConnection) bus = NULL;
++  g_autoptr(GPtrArray) pending = g_ptr_array_new_with_free_func (g_object_unref);
++  FileAdmissions *state;
++  GHashTableIter iter;
++  gpointer value;
++  guint i;
++
++  if (helper == NULL)
++    return;
++
++  state = g_object_get_data (G_OBJECT (helper), "file-admissions");
++  bus = g_object_ref (g_dbus_interface_skeleton_get_connection (helper));
++
++  g_mutex_lock (&state->mutex);
++  state->stopping = TRUE;
++  g_hash_table_iter_init (&iter, state->requests);
++  while (g_hash_table_iter_next (&iter, NULL, &value))
++    {
++      FileAdmission *entry = value;
++      if (entry->close != NULL)
++        g_ptr_array_add (pending, g_steal_pointer (&entry->close));
++    }
++  g_mutex_unlock (&state->mutex);
++
++  g_signal_handlers_disconnect_by_func (helper, handle_open, NULL);
++  g_dbus_interface_skeleton_unexport (helper);
++  g_dbus_connection_remove_filter (bus, file_chooser_filter_id);
++  file_chooser_filter_id = 0;
++
++  for (i = 0; i < pending->len; i++)
++    {
++      g_autoptr(GDBusMessage) reply =
++        g_dbus_message_new_method_error_literal (g_ptr_array_index (pending, i),
++                                                  "org.freedesktop.DBus.Error.NoServer",
++                                                  "File chooser service stopped");
++      g_dbus_connection_send_message (bus, reply,
++                                      G_DBUS_SEND_MESSAGE_FLAGS_NONE, NULL, NULL);
++    }
++
++  while (state->handles != NULL)
++    {
++      FileDialogHandle *handle = state->handles->data;
++      handle->response = 2;
++      send_response (handle);
++    }
++
++  g_mutex_lock (&state->mutex);
++  g_hash_table_remove_all (state->requests);
++  g_mutex_unlock (&state->mutex);
++}
+--- a/src/filechooser.h
++++ b/src/filechooser.h
+@@ -23,3 +23,5 @@
+ #include <gio/gio.h>
+ 
+ gboolean file_chooser_init (GDBusConnection *bus, GError **error);
++
++void file_chooser_shutdown (void);
+--- a/src/inhibit.c
++++ b/src/inhibit.c
+@@ -12,6 +12,7 @@
+ #include "utils.h"
+ 
+ #include "inhibit.h"
++#include "screensaver-state.h"
+ #include "request.h"
+ 
+ enum {
+@@ -38,9 +39,9 @@
+ static guint query_end_timeout;
+ 
+ static void
+-uninhibit_done_gnome (GObject *source,
++uninhibit_done_gnome (GObject *source G_GNUC_UNUSED,
+                       GAsyncResult *result,
+-                      gpointer data)
++                      gpointer data G_GNUC_UNUSED)
+ {
+   g_autoptr(GError) error = NULL;
+ 
+@@ -51,7 +52,7 @@
+ static gboolean
+ handle_close_gnome (XdpImplRequest *object,
+                     GDBusMethodInvocation *invocation,
+-                    gpointer data)
++                    gpointer data G_GNUC_UNUSED)
+ {
+   Request *request = (Request *)object;
+   guint cookie;
+@@ -74,7 +75,7 @@
+ }
+ 
+ static void
+-inhibit_done_gnome (GObject *source,
++inhibit_done_gnome (GObject *source G_GNUC_UNUSED,
+                     GAsyncResult *result,
+                     gpointer data)
+ {
+@@ -99,7 +100,7 @@
+                       GDBusMethodInvocation *invocation,
+                       const gchar *arg_handle,
+                       const gchar *arg_app_id,
+-                      const gchar *arg_window,
++                      const gchar *arg_window G_GNUC_UNUSED,
+                       guint arg_flags,
+                       GVariant *arg_options)
+ {
+@@ -185,7 +186,7 @@
+ }
+ 
+ static gboolean
+-query_end_response (gpointer data)
++query_end_response (gpointer data G_GNUC_UNUSED)
+ {
+   g_debug ("1 second wait is over");
+ 
+@@ -226,10 +227,10 @@
+ 
+ static void
+ client_proxy_signal (GDBusProxy  *proxy,
+-                     const gchar *sender_name,
++                     const gchar *sender_name G_GNUC_UNUSED,
+                      const gchar *signal_name,
+-                     GVariant    *parameters,
+-                     gpointer     user_data)
++                     GVariant    *parameters G_GNUC_UNUSED,
++                     gpointer     user_data G_GNUC_UNUSED)
+ {
+   if (g_str_equal (signal_name, "QueryEndSession"))
+     {
+@@ -260,9 +261,9 @@
+ static OrgFreedesktopScreenSaver *fdo_screensaver;
+ 
+ static void
+-uninhibit_done_fdo (GObject *source,
++uninhibit_done_fdo (GObject *source G_GNUC_UNUSED,
+                     GAsyncResult *result,
+-                    gpointer data)
++                    gpointer data G_GNUC_UNUSED)
+ {
+   g_autoptr(GError) error = NULL;
+ 
+@@ -275,7 +276,7 @@
+ static gboolean
+ handle_close_fdo (XdpImplRequest *object,
+                   GDBusMethodInvocation *invocation,
+-                  gpointer data)
++                  gpointer data G_GNUC_UNUSED)
+ {
+   Request *request = (Request *)object;
+   guint cookie;
+@@ -302,7 +303,7 @@
+ }
+ 
+ static void
+-inhibit_done_fdo (GObject *source,
++inhibit_done_fdo (GObject *source G_GNUC_UNUSED,
+                   GAsyncResult *result,
+                   gpointer data)
+ {
+@@ -334,7 +335,7 @@
+                     GDBusMethodInvocation *invocation,
+                     const gchar *arg_handle,
+                     const gchar *arg_app_id,
+-                    const gchar *arg_window,
++                    const gchar *arg_window G_GNUC_UNUSED,
+                     guint arg_flags,
+                     GVariant *arg_options)
+ {
+@@ -457,7 +458,7 @@
+ }
+ 
+ static void
+-inhibit_session_init (InhibitSession *inhibit_session)
++inhibit_session_init (InhibitSession *inhibit_session G_GNUC_UNUSED)
+ {
+ }
+ 
+@@ -475,7 +476,7 @@
+ }
+ 
+ static InhibitSession *
+-inhibit_session_new (const char *app_id,
++inhibit_session_new (const char *app_id G_GNUC_UNUSED,
+                      const char *session_handle)
+ {
+   InhibitSession *inhibit_session;
+@@ -494,10 +495,10 @@
+ static gboolean
+ handle_create_monitor (XdpImplInhibit *object,
+                        GDBusMethodInvocation *invocation,
+-                       const char *arg_handle,
++                       const char *arg_handle G_GNUC_UNUSED,
+                        const char *arg_session_handle,
+                        const char *arg_app_id,
+-                       const char *arg_window)
++                       const char *arg_window G_GNUC_UNUSED)
+ {
+   g_autoptr(GError) error = NULL;
+   int response;
+@@ -544,7 +545,7 @@
+ }
+ 
+ static void
+-global_active_changed_cb (GObject *object,
++global_active_changed_cb (GObject *object G_GNUC_UNUSED,
+                           gboolean active)
+ {
+   g_debug ("Screensaver %s", active  ? "active" : "inactive");
+@@ -592,8 +593,8 @@
+           g_signal_connect (inhibit, "handle-query-end-response", G_CALLBACK (handle_query_end_response), NULL);
+ 
+           g_signal_connect (screensaver, "active-changed", G_CALLBACK (global_active_changed_cb), NULL);
+-          org_gnome_screen_saver_call_get_active_sync (screensaver, &active, NULL, NULL);
+-          g_object_set_data (G_OBJECT (screensaver), "active", GINT_TO_POINTER (active));
++          if (xdp_screen_saver_get_active (G_DBUS_PROXY (screensaver), &active))
++            g_object_set_data (G_OBJECT (screensaver), "active", GINT_TO_POINTER (active));
+ 
+           g_debug ("Using org.gnome.SessionManager for inhibit");
+           g_debug ("Using org.gnome.Screensaver for screensaver state");
+@@ -646,8 +647,8 @@
+                                                                   NULL);
+ 
+       g_signal_connect (fdo_screensaver, "active-changed", G_CALLBACK (global_active_changed_cb), NULL);
+-      org_freedesktop_screen_saver_call_get_active_sync (fdo_screensaver, &active, NULL, NULL);
+-      g_object_set_data (G_OBJECT (fdo_screensaver), "active", GINT_TO_POINTER (active));
++      if (xdp_screen_saver_get_active (G_DBUS_PROXY (fdo_screensaver), &active))
++        g_object_set_data (G_OBJECT (fdo_screensaver), "active", GINT_TO_POINTER (active));
+ 
+       g_debug ("Using org.freedesktop.ScreenSaver for inhibit");
+       g_debug ("Using org.freedesktop.ScreenSaver for screensaver state");
+--- a/src/notification.c
++++ b/src/notification.c
+@@ -48,7 +48,7 @@
+                  const char *name,
+                  GVariant *parameter,
+                  const char *activation_token,
+-                 gpointer data)
++                 gpointer data G_GNUC_UNUSED)
+ {
+   g_autofree char *object_path = NULL;
+   GVariantBuilder pdata, parms;
+--- a/src/print.c
++++ b/src/print.c
+@@ -372,7 +372,7 @@
+ }
+ 
+ static void
+-handle_print_response (GtkDialog *dialog,
++handle_print_response (GtkDialog *dialog G_GNUC_UNUSED,
+                        gint response,
+                        gpointer data)
+ {
+@@ -602,7 +602,7 @@
+ }
+ 
+ static void
+-handle_prepare_print_response (GtkDialog *dialog,
++handle_prepare_print_response (GtkDialog *dialog G_GNUC_UNUSED,
+                                gint response,
+                                gpointer data)
+ {
+--- a/src/request.c
++++ b/src/request.c
+@@ -50,7 +50,7 @@
+ }
+ 
+ static void
+-request_init (Request *request)
++request_init (Request *request G_GNUC_UNUSED)
+ {
+ }
+ 
+--- a/src/screensaver-state.h
++++ b/src/screensaver-state.h
+@@ -0,0 +1,18 @@
++#pragma once
++
++#include <gio/gio.h>
++
++/* NULL represents an empty argument tuple without a floating allocation. */
++static gboolean
++xdp_screen_saver_get_active (GDBusProxy *proxy, gboolean *active)
++{
++  g_autoptr(GVariant) reply = NULL;
++
++  reply = g_dbus_proxy_call_sync (proxy, "GetActive", NULL,
++                                  G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL);
++  if (reply == NULL || !g_variant_is_of_type (reply, G_VARIANT_TYPE ("(b)")))
++    return FALSE;
++
++  g_variant_get (reply, "(b)", active);
++  return TRUE;
++}
+--- a/src/session.c
++++ b/src/session.c
+@@ -166,7 +166,7 @@
+ }
+ 
+ static void
+-session_init (Session *session)
++session_init (Session *session G_GNUC_UNUSED)
+ {
+ }
+ 
+--- a/src/testappchooser.c
++++ b/src/testappchooser.c
+@@ -3,7 +3,7 @@
+ 
+ static void
+ close_cb (AppChooserDialog *dialog,
+-          gpointer   data)
++          gpointer   data G_GNUC_UNUSED)
+ {
+         GAppInfo *info;
+ 
+--- a/src/xdg-desktop-portal-gtk.c
++++ b/src/xdg-desktop-portal-gtk.c
+@@ -23,6 +23,7 @@
+ #include "config.h"
+ 
+ #include <errno.h>
++#include <dlfcn.h>
+ #include <locale.h>
+ #include <string.h>
+ #include <sys/types.h>
+@@ -30,6 +31,7 @@
+ #include <fcntl.h>
+ 
+ #include <gtk/gtk.h>
++#include <pango/pangocairo.h>
+ 
+ #include <gio/gio.h>
+ #include <gio/gdesktopappinfo.h>
+@@ -70,7 +72,6 @@
+ 
+ 
+ static GMainLoop *loop = NULL;
+-static GHashTable *outstanding_handles = NULL;
+ 
+ static gboolean opt_verbose;
+ static gboolean opt_replace;
+@@ -84,10 +85,10 @@
+ };
+ 
+ static void
+-message_handler (const gchar *log_domain,
++message_handler (const gchar *log_domain G_GNUC_UNUSED,
+                  GLogLevelFlags log_level,
+                  const gchar *message,
+-                 gpointer user_data)
++                 gpointer user_data G_GNUC_UNUSED)
+ {
+   /* Make this look like normal console output */
+   if (log_level & G_LOG_LEVEL_DEBUG)
+@@ -112,8 +113,8 @@
+ 
+ static void
+ on_bus_acquired (GDBusConnection *connection,
+-                 const gchar     *name,
+-                 gpointer         user_data)
++                 const gchar     *name G_GNUC_UNUSED,
++                 gpointer         user_data G_GNUC_UNUSED)
+ {
+   GError *error = NULL;
+ 
+@@ -199,17 +200,17 @@
+ }
+ 
+ static void
+-on_name_acquired (GDBusConnection *connection,
+-                  const gchar     *name,
+-                  gpointer         user_data)
++on_name_acquired (GDBusConnection *connection G_GNUC_UNUSED,
++                  const gchar     *name G_GNUC_UNUSED,
++                  gpointer         user_data G_GNUC_UNUSED)
+ {
+   g_debug ("org.freedesktop.impl.portal.desktop.gtk acquired");
+ }
+ 
+ static void
+-on_name_lost (GDBusConnection *connection,
+-              const gchar     *name,
+-              gpointer         user_data)
++on_name_lost (GDBusConnection *connection G_GNUC_UNUSED,
++              const gchar     *name G_GNUC_UNUSED,
++              gpointer         user_data G_GNUC_UNUSED)
+ {
+   g_main_loop_quit (loop);
+ }
+@@ -269,8 +270,6 @@
+ 
+   loop = g_main_loop_new (NULL, FALSE);
+ 
+-  outstanding_handles = g_hash_table_new (g_str_hash, g_str_equal);
+-
+   session_bus = g_bus_get_sync (G_BUS_TYPE_SESSION, NULL, &error);
+   if (session_bus == NULL)
+     {
+@@ -290,6 +289,27 @@
+   g_main_loop_run (loop);
+ 
+   g_bus_unown_name (owner_id);
++  file_chooser_shutdown ();
++  pango_cairo_font_map_set_default (NULL);
++
++  /* Private process shutdown: no main-context dispatch follows these seals.
++   * Each provider refuses sealing while its Fontconfig owners remain live.
++   * Resolve all entry points before irreversibly closing admission. */
++  {
++    gboolean (*glycin_seal) (void) = dlsym (RTLD_DEFAULT, "gly_wbg_fontconfig_try_seal");
++    gboolean (*pango_seal) (void) = dlsym (RTLD_DEFAULT, "wbg_pango_fc_try_seal");
++    void (*fontconfig_fini) (void) = dlsym (RTLD_DEFAULT, "FcFini");
++
++    if (glycin_seal == NULL || pango_seal == NULL || fontconfig_fini == NULL ||
++        !glycin_seal () || !pango_seal ())
++      {
++        g_printerr ("wbg-font-shutdown-refused\n");
++        return 3;
++      }
++
++    fontconfig_fini ();
++    g_printerr ("wbg-font-shutdown-complete\n");
++  }
+ 
+   return 0;
+ }

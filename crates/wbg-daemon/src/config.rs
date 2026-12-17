@@ -1,0 +1,1620 @@
+//! Configuration, numeric IPv4 loopback validation, and `daemon-ipc.json` bootstrap management.
+
+use core::fmt;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::env;
+#[cfg(not(unix))]
+use std::fs::OpenOptions;
+#[cfg(not(target_os = "android"))]
+use std::fs::TryLockError;
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4};
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+#[cfg(unix)]
+use rustix::fs::OFlags;
+use serde::{Deserialize, Serialize};
+use subtle::ConstantTimeEq;
+pub(crate) use wbg_overlay::node::canonical_relay_endpoint as relay_pin_address;
+use wbg_overlay::node::is_relay_advertise_addr;
+use wbg_overlay::{HopKeyPair, parse_peer_spec};
+use wbg_vault::blockstore::BlockStoreCompaction;
+use wbg_vault::{BlockStore, DEFAULT_BLOCKSTORE_QUOTA_BYTES, VaultDb, VaultFiles};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+
+use crate::error::{DaemonError, Result};
+use crate::types::VaultStatus;
+
+/// Filename written inside `<data-dir>` containing `api_url` and `capability`.
+pub const DAEMON_IPC_FILENAME: &str = "daemon-ipc.json";
+const MAX_DAEMON_IPC_BYTES: usize = 4096;
+
+const DAEMON_LOCK_FILENAME: &str = "daemon.lock";
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+const MEDIA_LIMIT_FILENAME: &str = "media-limit-mib";
+const MEDIA_RELAY_LIMIT_FILENAME: &str = "media-relay-limit";
+const MAX_MEDIA_LIMIT_FILE_BYTES: u64 = 11;
+const INVALID_MEDIA_LIMIT: &str = "saved media limit is invalid or unreadable";
+const INVALID_MEDIA_RELAY_LIMIT: &str = "saved attachment relay limit is invalid or unreadable";
+pub(crate) const BYTES_PER_MIB: u64 = 1024 * 1024;
+const MAX_MEDIA_RELAY_LIMIT: u8 = 32;
+
+/// Filename inside `<data-dir>` persisting the node's 32-byte `X25519` onion hop key.
+pub const HOP_KEY_FILENAME: &str = "hop.key";
+const HOP_SECRET_BYTES: usize = 32;
+
+/// Filename inside `<data-dir>` persisting explicitly selected pinned relay endpoints.
+pub const SAVED_RELAYS_FILENAME: &str = "relays.json";
+const MAX_SAVED_RELAYS: usize = 16;
+const MAX_SAVED_RELAY_FILE_BYTES: u64 = 16 * 1024;
+const MAX_SAVED_RELAY_SPEC_BYTES: usize = 512;
+
+/// Filename inside `<data-dir>` persisting the user's selected home server domain.
+pub const SERVER_CONFIG_FILENAME: &str = "server.json";
+const MAX_SERVER_CONFIG_FILE_BYTES: u64 = 4096;
+
+/// Default Wobbegong blind-relay TCP port appended when a bare domain has no `:port`.
+pub const DEFAULT_RELAY_PORT: u16 = 8080;
+
+/// Default public home server domain displayed when connected to `thedead.dog:8080`.
+pub const DEFAULT_HOME_DOMAIN: &str = "thedead.dog";
+
+/// No relay is contacted automatically by a default build.
+pub const DEFAULT_PUBLIC_RELAYS: &[&str] = &[];
+
+/// Default interval between background outbox retries and DHT subkey polls.
+pub const DEFAULT_SYNC_INTERVAL: Duration = Duration::from_millis(350);
+
+const HEADLESS_VAULT_SELECTION: &str = "wobbegong/headless-vault.path";
+const DEFAULT_VAULT_SELECTION: &str = "wobbegong/default-vault.path";
+const MAX_VAULT_SELECTION_BYTES: u64 = 4096;
+
+/// Returns the user's configuration file for an explicitly selected Linux service vault.
+#[must_use]
+pub fn headless_vault_selection_file() -> Option<PathBuf> {
+    xdg_config_root().map(|path| path.join(HEADLESS_VAULT_SELECTION))
+}
+
+fn xdg_config_root() -> Option<PathBuf> {
+    nonempty_env_path("XDG_CONFIG_HOME")
+        .filter(|path| path.is_absolute())
+        .or_else(|| nonempty_env_path("HOME").map(|path| path.join(".config")))
+}
+
+fn default_vault_selection_file() -> Option<PathBuf> {
+    let root = if cfg!(windows) {
+        nonempty_env_path("LOCALAPPDATA").or_else(xdg_config_root)
+    } else {
+        xdg_config_root()
+    };
+    root.filter(|path| path.is_absolute())
+        .map(|path| path.join(DEFAULT_VAULT_SELECTION))
+}
+
+/// Saves the location of an existing vault for future default launches.
+///
+/// # Errors
+/// Returns an error if the folder lacks plausible vault files, the path cannot
+/// be represented in the selection file, or the selection cannot be saved.
+pub fn remember_default_vault(directory: &Path) -> Result<()> {
+    let directory = fs::canonicalize(directory)?;
+    if VaultDb::inspect_files(&directory) != VaultFiles::Found {
+        return Err(DaemonError::InvalidVault);
+    }
+    let path = directory.to_str().ok_or(DaemonError::InvalidVault)?;
+    if path.len() as u64 > MAX_VAULT_SELECTION_BYTES || path.contains(['\0', '\r', '\n']) {
+        return Err(DaemonError::InvalidVault);
+    }
+    let file = default_vault_selection_file().ok_or(DaemonError::Io)?;
+    write_atomic_0600(&file, path.as_bytes())
+}
+
+/// Clears the remembered selection so future launches use normal discovery.
+///
+/// # Errors
+/// Returns an error if the configuration directory is unknown or the selection
+/// could not be removed.
+pub fn forget_default_vault() -> Result<()> {
+    let file = default_vault_selection_file().ok_or(DaemonError::Io)?;
+    match fs::remove_file(file) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Reads the optional headless vault selection without unlocking it.
+///
+/// # Errors
+/// An existing selection must be a regular file containing an absolute path
+/// to a plausible existing vault.
+pub fn read_headless_vault_selection(file: &Path) -> Result<Option<PathBuf>> {
+    let selection = read_vault_selection(file)?;
+    if selection
+        .as_deref()
+        .is_some_and(|directory| VaultDb::inspect_files(directory) != VaultFiles::Found)
+    {
+        return Err(DaemonError::InvalidVault);
+    }
+    Ok(selection)
+}
+
+fn read_vault_selection(file: &Path) -> Result<Option<PathBuf>> {
+    let file = match open_local_file_for_read(file) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let metadata = file.metadata()?;
+    if !is_plain_local_file(&metadata) || metadata.len() > MAX_VAULT_SELECTION_BYTES {
+        return Err(DaemonError::InvalidVault);
+    }
+    let mut raw = String::new();
+    file.take(MAX_VAULT_SELECTION_BYTES + 1)
+        .read_to_string(&mut raw)?;
+    let path = raw.strip_suffix('\n').unwrap_or(&raw);
+    let directory = PathBuf::from(path);
+    if raw.len() as u64 > MAX_VAULT_SELECTION_BYTES
+        || path.contains(['\0', '\r', '\n'])
+        || !directory.is_absolute()
+    {
+        return Err(DaemonError::InvalidVault);
+    }
+    Ok(Some(directory))
+}
+
+#[derive(Clone, Copy)]
+enum VaultSelection {
+    Unpinned,
+    Ambiguous,
+    Existing,
+    Remembered,
+    RememberedUnavailable,
+}
+
+enum VaultDiscovery {
+    Missing,
+    Invalid(PathBuf),
+    Found(PathBuf),
+    Ambiguous,
+}
+
+const VAULT_SCAN_DEPTH: usize = 4;
+const VAULT_SCAN_FOLDERS: usize = 512;
+const VAULT_SCAN_ENTRIES: usize = 4096;
+
+/// Results of an explicit read-only search below a local folder.
+pub struct VaultScan {
+    /// Candidate folders and their status before any passphrase check.
+    pub vaults: Vec<(PathBuf, VaultStatus)>,
+    /// Whether the search finished within its limits without skipping unreadable folders.
+    pub complete: bool,
+}
+
+fn inspect_vault_status(path: &Path) -> VaultStatus {
+    match VaultDb::inspect_files(path) {
+        VaultFiles::Found => VaultStatus::Found,
+        VaultFiles::Invalid => VaultStatus::Invalid,
+        VaultFiles::Missing => VaultStatus::Missing,
+    }
+}
+
+fn vault_search_roots(include_legacy_local: bool) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let xdg = nonempty_env_path("XDG_DATA_HOME").filter(|path| path.is_absolute());
+    let home = nonempty_env_path("HOME").map(|path| path.join(".local").join("share"));
+    for base in xdg.into_iter().chain(home) {
+        for name in ["wobbegong-secure", "wobbegong"] {
+            roots.push(base.join(name));
+        }
+    }
+    #[cfg(windows)]
+    if let Some(appdata) = nonempty_env_path("LOCALAPPDATA") {
+        roots.push(appdata.join("Wobbegong"));
+    }
+    if include_legacy_local || roots.is_empty() {
+        roots.extend([
+            PathBuf::from(".wbgd-data"),
+            PathBuf::from(".wobbegong-data"),
+        ]);
+    }
+    roots
+}
+
+fn named_vault_directories(roots: &[PathBuf]) -> impl Iterator<Item = PathBuf> + '_ {
+    roots
+        .iter()
+        .filter_map(|root| fs::read_dir(root.join("profiles")).ok())
+        .flatten()
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let filename = entry.file_name();
+            let name = filename.to_str()?;
+            let path = entry.path();
+            (parse_vault_profile(name).is_ok_and(|normalized| normalized == name) && path.is_dir())
+                .then_some(path)
+        })
+}
+
+/// Configuration for spawning a headless `wbgd` [`crate::DaemonHandle`].
+#[derive(Clone)]
+pub struct DaemonConfig {
+    /// Local node state directory (`vault.db`, `blocks/blocks.db`, `daemon-ipc.json`).
+    pub data_dir: PathBuf,
+    vault_selection: VaultSelection,
+    /// Overlay framed-TCP bind address (defaults to `127.0.0.1:0`).
+    pub listen_addr: SocketAddr,
+    /// Linux interface for the experimental overlay TCP transport.
+    pub overlay_interface: Option<String>,
+    /// Reachable forwarded TCP endpoint to announce in experimental relay mode.
+    pub relay_advertise_addr: Option<SocketAddr>,
+    /// Local capability-gated HTTP/1.1 IPC bind address (MUST be `127.0.0.1:<port>`).
+    pub ipc_addr: SocketAddr,
+    /// Enables blind onion relay forwarding, zero-knowledge DHT hosting, and replica writes.
+    pub relay_enabled: bool,
+    /// Runs an account-free router with a separate state directory and forwarding limits.
+    pub managed_router: bool,
+    /// Optional retention period for newly completed relay replicas.
+    pub relay_retention_hours: Option<std::num::NonZeroU32>,
+    /// Maximum encrypted block payload bytes stored by this node.
+    pub media_quota_bytes: u64,
+    /// Keep this much of the block quota available for local writes at relay admission.
+    pub relay_local_reserve_bytes: u64,
+    /// Maximum relays contacted for each automatically replicated attachment.
+    /// `None` tries all connected relays. `Some(0)` stores the upload locally only.
+    pub media_relay_limit: Option<u8>,
+    /// Background outbox flush and DHT poll cadence.
+    pub sync_interval: Duration,
+    /// Optional public/custom blind-relay endpoints to connect to automatically on startup.
+    pub bootstrap_relays: Vec<String>,
+    /// Reconnect to saved pinned relays once the vault is unlocked.
+    pub reconnect_saved_relays: bool,
+    /// Allow connections to additional relays learned from peers or contact data.
+    pub automatic_relay_discovery: bool,
+    /// Publish guessable `user@domain` handle cards with identity and route metadata.
+    /// Private invitations and verified-contact route announcements are independent.
+    pub publish_public_handles: bool,
+    /// Explicitly allow non-loopback WBG0 overlay listeners and `#KEY`-pinned remote relays.
+    /// Default builds stay numeric IPv4 loopback-only unless this opt-in is enabled.
+    pub allow_pinned_remote_relays: bool,
+}
+
+impl DaemonConfig {
+    /// Creates a loopback configuration rooted at `data_dir` with no automatic bootstrap endpoints.
+    #[must_use]
+    pub fn new(data_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            data_dir: data_dir.into(),
+            vault_selection: VaultSelection::Unpinned,
+            listen_addr: SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)),
+            overlay_interface: None,
+            relay_advertise_addr: None,
+            ipc_addr: SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)),
+            relay_enabled: false,
+            managed_router: false,
+            relay_retention_hours: None,
+            media_quota_bytes: DEFAULT_BLOCKSTORE_QUOTA_BYTES,
+            relay_local_reserve_bytes: 0,
+            media_relay_limit: None,
+            sync_interval: DEFAULT_SYNC_INTERVAL,
+            bootstrap_relays: Vec::new(),
+            reconnect_saved_relays: false,
+            automatic_relay_discovery: true,
+            publish_public_handles: false,
+            allow_pinned_remote_relays: false,
+        }
+    }
+
+    /// Applies the selected data directory's saved media quota before startup.
+    /// Call when no explicit quota flag overrides the saved limit.
+    ///
+    /// # Errors
+    /// Returns a configuration error if a saved limit is invalid or unreadable.
+    pub fn load_saved_media_quota(&mut self) -> Result<()> {
+        if let Some(mib) = read_saved_media_limit(&self.data_dir)? {
+            self.media_quota_bytes = u64::from(mib.get()) * BYTES_PER_MIB;
+        }
+        Ok(())
+    }
+
+    /// Selects a local vault from the current and legacy application directories.
+    ///
+    /// An explicit path, profile, or environment setting overrides a remembered
+    /// folder. An explicit profile searches only for that name.
+    /// When no complete default vault is found, discovery also checks named
+    /// profiles in the known roots. Multiple distinct matches require a choice.
+    #[must_use]
+    pub fn with_discovered_vault(explicit: Option<PathBuf>, profile: Option<&str>) -> Self {
+        if let Some(path) = explicit {
+            return Self::new(path);
+        }
+        let path_for_profile = |path: PathBuf| match profile {
+            Some(name) => path.join("profiles").join(name),
+            None => path,
+        };
+        if let Some(path) = nonempty_env_path("WBG_DATA_DIR") {
+            return Self::new(path_for_profile(path));
+        }
+        if profile.is_none()
+            && let Some(file) = default_vault_selection_file()
+        {
+            match read_vault_selection(&file) {
+                Ok(Some(path)) if VaultDb::inspect_files(&path) == VaultFiles::Found => {
+                    let mut config = Self::new(path);
+                    config.vault_selection = VaultSelection::Remembered;
+                    return config;
+                }
+                Ok(None) => {}
+                Ok(Some(_)) | Err(_) => {
+                    let mut config = Self::new(vault_search_roots(false).remove(0));
+                    config.vault_selection = VaultSelection::RememberedUnavailable;
+                    return config;
+                }
+            }
+        }
+
+        let mut candidates: Vec<_> = vault_search_roots(false)
+            .into_iter()
+            .map(path_for_profile)
+            .collect();
+
+        let selected = match Self::inspect_vault_candidates(candidates.iter().cloned()) {
+            default @ (VaultDiscovery::Missing | VaultDiscovery::Invalid(_))
+                if profile.is_none() =>
+            {
+                let named_profiles = named_vault_directories(&candidates);
+                match (default, Self::inspect_vault_candidates(named_profiles)) {
+                    (
+                        invalid @ VaultDiscovery::Invalid(_),
+                        VaultDiscovery::Missing | VaultDiscovery::Invalid(_),
+                    ) => invalid,
+                    (_, named) => named,
+                }
+            }
+            selected => selected,
+        };
+
+        let mut config = Self::new(candidates.remove(0));
+        match selected {
+            VaultDiscovery::Found(path) | VaultDiscovery::Invalid(path) => config.data_dir = path,
+            VaultDiscovery::Ambiguous => config.vault_selection = VaultSelection::Ambiguous,
+            VaultDiscovery::Missing => {}
+        }
+        config
+    }
+
+    /// Lists vault file status for a local operator without opening a database.
+    ///
+    /// An explicit path is checked by itself, even when missing. The inventory
+    /// otherwise includes populated standard roots, the configured data root
+    /// and their named profiles, including legacy folders in the working directory.
+    /// It is independent of automatic selection.
+    #[must_use]
+    pub fn list_local_vaults(
+        explicit: Option<PathBuf>,
+        profile: Option<&str>,
+    ) -> Vec<(PathBuf, VaultStatus)> {
+        let check_explicit = explicit.is_some();
+        let candidates = if let Some(dir) = explicit {
+            vec![dir]
+        } else {
+            let mut roots = vault_search_roots(true);
+            if let Some(configured) = nonempty_env_path("WBG_DATA_DIR") {
+                roots.insert(0, configured);
+            }
+            if let Some(name) = profile {
+                roots
+                    .into_iter()
+                    .map(|dir| dir.join("profiles").join(name))
+                    .collect()
+            } else {
+                let mut profiles: Vec<_> = named_vault_directories(&roots).collect();
+                profiles.sort_unstable();
+                roots.extend(profiles);
+                if let Some(file) = default_vault_selection_file()
+                    && let Ok(Some(path)) = read_vault_selection(&file)
+                {
+                    roots.insert(0, path);
+                }
+                roots
+            }
+        };
+        let mut seen = HashSet::new();
+        candidates
+            .into_iter()
+            .filter_map(|path| {
+                let status = inspect_vault_status(&path);
+                if status == VaultStatus::Missing && !check_explicit {
+                    return None;
+                }
+                let path = std::path::absolute(&path).unwrap_or(path);
+                let canonical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                seen.insert(canonical).then_some((path, status))
+            })
+            .collect()
+    }
+
+    /// Looks for vault files under an explicitly chosen folder without opening a database.
+    ///
+    /// Searches the root and four levels of real subfolders, with bounded directory
+    /// and entry counts. This is independent of automatic vault selection.
+    ///
+    /// # Errors
+    /// Returns an I/O error if the search root cannot be opened as a directory.
+    pub fn scan_local_vaults(root: &Path) -> io::Result<VaultScan> {
+        let root = std::path::absolute(root)?;
+        let scope = fs::canonicalize(&root)?;
+        let mut pending = VecDeque::from([(root, 0)]);
+        let mut queued = 1;
+        let mut entries_left = VAULT_SCAN_ENTRIES;
+        let mut result = VaultScan {
+            vaults: Vec::new(),
+            complete: true,
+        };
+
+        while let Some((dir, depth)) = pending.pop_front() {
+            if depth != 0 && !fs::canonicalize(&dir).is_ok_and(|path| path.starts_with(&scope)) {
+                result.complete = false;
+                continue;
+            }
+            let children = match fs::read_dir(&dir) {
+                Ok(children) => children,
+                Err(error) if depth == 0 => return Err(error),
+                Err(_) => {
+                    result.complete = false;
+                    continue;
+                }
+            };
+            let status = inspect_vault_status(&dir);
+            if status != VaultStatus::Missing {
+                result.vaults.push((dir, status));
+            }
+            for child in children {
+                if entries_left == 0 {
+                    result.complete = false;
+                    break;
+                }
+                entries_left -= 1;
+                let folder =
+                    child.and_then(|entry| Ok(entry.file_type()?.is_dir().then(|| entry.path())));
+                match folder {
+                    Ok(Some(path)) if depth < VAULT_SCAN_DEPTH && queued < VAULT_SCAN_FOLDERS => {
+                        pending.push_back((path, depth + 1));
+                        queued += 1;
+                    }
+                    Ok(None) => {}
+                    Ok(Some(_)) | Err(_) => result.complete = false,
+                }
+            }
+        }
+        result
+            .vaults
+            .sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        Ok(result)
+    }
+
+    fn inspect_vault_candidates(candidates: impl IntoIterator<Item = PathBuf>) -> VaultDiscovery {
+        let mut found = None;
+        let mut invalid = None;
+        for path in candidates {
+            match VaultDb::inspect_files(&path) {
+                VaultFiles::Found => {
+                    let canonical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                    if let Some((_, previous)) = &found {
+                        if *previous != canonical {
+                            return VaultDiscovery::Ambiguous;
+                        }
+                    } else {
+                        found = Some((path, canonical));
+                    }
+                }
+                VaultFiles::Invalid => {
+                    invalid.get_or_insert(path);
+                }
+                VaultFiles::Missing => {}
+            }
+        }
+        found.map_or_else(
+            || invalid.map_or(VaultDiscovery::Missing, VaultDiscovery::Invalid),
+            |(path, _)| VaultDiscovery::Found(path),
+        )
+    }
+
+    /// Returns whether startup needs a different vault selection.
+    #[must_use]
+    pub const fn requires_explicit_vault(&self) -> bool {
+        self.vault_selection_error().is_some()
+    }
+
+    /// Returns whether automatic discovery found multiple vaults.
+    #[must_use]
+    pub const fn has_ambiguous_vaults(&self) -> bool {
+        matches!(self.vault_selection, VaultSelection::Ambiguous)
+    }
+
+    /// Returns guidance when default startup cannot select a vault.
+    #[must_use]
+    pub const fn vault_selection_error(&self) -> Option<&'static str> {
+        match self.vault_selection {
+            VaultSelection::Ambiguous => Some(
+                "multiple local vaults found. Run wbg vault list, then use --profile NAME or --data-dir to select one.",
+            ),
+            VaultSelection::RememberedUnavailable => Some(
+                "the remembered vault is unavailable. Run wbg vault remember DIR to update it or wbg vault forget to resume discovery.",
+            ),
+            VaultSelection::Unpinned | VaultSelection::Existing | VaultSelection::Remembered => {
+                None
+            }
+        }
+    }
+
+    /// Checks the selected vault files without opening the database.
+    #[must_use]
+    pub fn vault_status(&self) -> VaultStatus {
+        match self.vault_selection {
+            VaultSelection::Ambiguous => VaultStatus::SelectionRequired,
+            VaultSelection::RememberedUnavailable => VaultStatus::RememberedUnavailable,
+            VaultSelection::Existing => match inspect_vault_status(&self.data_dir) {
+                VaultStatus::Missing => VaultStatus::Invalid,
+                status => status,
+            },
+            VaultSelection::Remembered => match inspect_vault_status(&self.data_dir) {
+                VaultStatus::Found => VaultStatus::Found,
+                _ => VaultStatus::RememberedUnavailable,
+            },
+            VaultSelection::Unpinned => inspect_vault_status(&self.data_dir),
+        }
+    }
+
+    /// Use a chosen existing vault without changing the configured runtime options.
+    ///
+    /// # Errors
+    /// Returns an error if the selected vault files are missing or incomplete.
+    pub fn select_existing_vault(&mut self, path: PathBuf) -> Result<()> {
+        if VaultDb::inspect_files(&path) != VaultFiles::Found {
+            return Err(DaemonError::InvalidVault);
+        }
+        self.data_dir = path;
+        self.vault_selection = VaultSelection::Existing;
+        Ok(())
+    }
+
+    /// Creates a configuration with the current (empty) default relay list.
+    #[must_use]
+    pub fn with_public_relays(data_dir: impl Into<PathBuf>) -> Self {
+        let mut cfg = Self::new(data_dir);
+        cfg.bootstrap_relays = DEFAULT_PUBLIC_RELAYS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        cfg
+    }
+
+    /// Returns whether non-loopback overlay transport is enabled by either the
+    /// disposable-test `experimental-remote` feature or explicit pinned-remote opt-in.
+    #[must_use]
+    pub(crate) fn allows_remote_overlay(&self) -> bool {
+        cfg!(feature = "experimental-remote") || self.allow_pinned_remote_relays
+    }
+
+    /// Returns whether `spec` is permitted under this daemon's transport policy.
+    ///
+    /// - Default builds permit only numeric IPv4 loopback (`127.0.0.1:<port>`).
+    /// - `allow_pinned_remote_relays` permits loopback and explicitly `#KEY`-pinned
+    ///   non-loopback endpoints (rejecting bare/TOFU remote endpoints).
+    /// - `experimental-remote` permits arbitrary remote endpoints for disposable tests.
+    #[must_use]
+    pub(crate) fn peer_spec_allowed(&self, spec: &str) -> bool {
+        if cfg!(feature = "experimental-remote") || is_loopback_peer_spec(spec) {
+            return true;
+        }
+        self.allow_pinned_remote_relays && is_pinned_remote_peer_spec(spec)
+    }
+
+    /// Validates the IPC bind and the default build's loopback-only overlay.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DaemonError::NonLoopbackIpcBind`] if `ipc_addr` is not `127.0.0.1:<port>`,
+    /// or [`DaemonError::RemoteTransportDisabled`] for an advertised endpoint
+    /// or non-loopback overlay unless `allow_pinned_remote_relays` (with `#KEY`-pinned
+    /// remote bootstrap relays) or `experimental-remote` is enabled.
+    pub fn validate(&self) -> Result<()> {
+        if self.managed_router && (!self.relay_enabled || !self.allow_pinned_remote_relays) {
+            return Err(DaemonError::InvalidInput(
+                "managed routers require explicitly enabled pinned relay mode".into(),
+            ));
+        }
+        if self
+            .media_relay_limit
+            .is_some_and(|limit| limit > MAX_MEDIA_RELAY_LIMIT)
+        {
+            return Err(DaemonError::InvalidInput(
+                "media relay limit must be between 0 and 32".into(),
+            ));
+        }
+        if self.relay_retention_hours.is_some() && !self.relay_enabled {
+            return Err(DaemonError::InvalidInput(
+                "relay retention requires relay mode".into(),
+            ));
+        }
+        if self.relay_local_reserve_bytes > 0 && !self.relay_enabled {
+            return Err(DaemonError::InvalidInput(
+                "reserving local space on a relay requires relay mode".into(),
+            ));
+        }
+        if self.relay_local_reserve_bytes > self.media_quota_bytes {
+            return Err(DaemonError::InvalidInput(
+                "the relay local reserve exceeds the media quota".into(),
+            ));
+        }
+        if self
+            .relay_advertise_addr
+            .is_some_and(|addr| !self.relay_enabled || !is_relay_advertise_addr(addr))
+        {
+            return Err(DaemonError::InvalidInput(
+                "relay advertisement requires relay mode and a numeric unicast endpoint".into(),
+            ));
+        }
+        validate_loopback_ipc_addr(self.ipc_addr)?;
+        if self.overlay_interface.is_some()
+            && !cfg!(all(target_os = "linux", feature = "experimental-remote"))
+        {
+            return Err(DaemonError::RemoteTransportDisabled);
+        }
+        if !cfg!(feature = "experimental-remote") {
+            if !self.allow_pinned_remote_relays
+                && (self.relay_advertise_addr.is_some()
+                    || !is_numeric_ipv4_loopback(self.listen_addr))
+            {
+                return Err(DaemonError::RemoteTransportDisabled);
+            }
+            if self
+                .bootstrap_relays
+                .iter()
+                .any(|peer| !self.peer_spec_allowed(peer))
+            {
+                return Err(DaemonError::RemoteTransportDisabled);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Normalizes a named local profile for use beneath the application data root.
+///
+/// # Errors
+///
+/// Returns an error for names outside the supported ASCII character set or length.
+pub fn parse_vault_profile(value: &str) -> std::result::Result<String, &'static str> {
+    let name = value.trim();
+    if name.is_empty()
+        || name.len() > 64
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err(
+            "invalid --profile name. Use 1 to 64 ASCII letters, digits, hyphens or underscores",
+        );
+    }
+    Ok(name.to_ascii_lowercase())
+}
+
+/// Converts a positive whole number of MiB into a ciphertext byte limit.
+///
+/// # Errors
+/// Returns an error for invalid, zero, or out-of-range input.
+pub fn parse_media_quota_mib(value: &str) -> std::result::Result<u64, &'static str> {
+    let mib = value
+        .parse::<NonZeroU32>()
+        .map_err(|_| "--media-quota-mib requires a positive whole number of MiB")?;
+    Ok(u64::from(mib.get()) * BYTES_PER_MIB)
+}
+
+/// Parses the maximum number of relays to contact for a new attachment.
+///
+/// # Errors
+/// Returns an error unless the number is between 0 and 32 inclusive.
+pub fn parse_media_relay_limit(value: &str) -> std::result::Result<u8, &'static str> {
+    value
+        .parse::<u8>()
+        .ok()
+        .filter(|limit| *limit <= MAX_MEDIA_RELAY_LIMIT)
+        .ok_or("--media-relay-limit requires a whole number between 0 and 32")
+}
+
+/// Reads the host operator's saved media limit in MiB, if present.
+///
+/// # Errors
+/// Returns a configuration error for an invalid or unreadable setting.
+pub fn read_saved_media_limit(data_dir: &Path) -> Result<Option<NonZeroU32>> {
+    read_media_setting(data_dir, MEDIA_LIMIT_FILENAME, INVALID_MEDIA_LIMIT)?
+        .map(|value| {
+            value
+                .trim()
+                .parse()
+                .map_err(|_| DaemonError::InvalidInput(INVALID_MEDIA_LIMIT.into()))
+        })
+        .transpose()
+}
+
+/// Reads the selected vault's saved relay attempt limit for new attachments.
+///
+/// # Errors
+/// Returns a configuration error for an invalid or unreadable setting.
+pub fn read_saved_media_relay_limit(data_dir: &Path) -> Result<Option<u8>> {
+    read_media_setting(
+        data_dir,
+        MEDIA_RELAY_LIMIT_FILENAME,
+        INVALID_MEDIA_RELAY_LIMIT,
+    )?
+    .map(|value| {
+        parse_media_relay_limit(value.trim())
+            .map_err(|_| DaemonError::InvalidInput(INVALID_MEDIA_RELAY_LIMIT.into()))
+    })
+    .transpose()
+}
+
+fn read_media_setting(data_dir: &Path, filename: &str, invalid: &str) -> Result<Option<String>> {
+    let path = data_dir.join(filename);
+    let invalid = || DaemonError::InvalidInput(invalid.into());
+    let file = match open_local_setting_for_read(&path, MAX_MEDIA_LIMIT_FILE_BYTES) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(invalid()),
+    };
+    let mut text = String::new();
+    file.take(MAX_MEDIA_LIMIT_FILE_BYTES + 1)
+        .read_to_string(&mut text)
+        .map_err(|_| invalid())?;
+    if text.len() as u64 > MAX_MEDIA_LIMIT_FILE_BYTES {
+        return Err(invalid());
+    }
+    Ok(Some(text))
+}
+
+/// Saves a media limit for the next startup or clears it to use the default.
+///
+/// # Errors
+/// Returns an error if the directory is uninitialized or the setting cannot be written.
+pub fn write_saved_media_limit(data_dir: &Path, quota_mib: Option<NonZeroU32>) -> Result<()> {
+    write_media_setting(
+        data_dir,
+        MEDIA_LIMIT_FILENAME,
+        quota_mib.map(|mib| mib.to_string()),
+        "start Wobbegong with this data directory once before changing its saved media limit",
+    )
+}
+
+/// Saves a relay attempt limit for the next startup or clears it to try all relays.
+///
+/// # Errors
+/// Returns an error for a limit above 32, an uninitialized directory, or a write failure.
+pub fn write_saved_media_relay_limit(data_dir: &Path, limit: Option<u8>) -> Result<()> {
+    if limit.is_some_and(|count| count > MAX_MEDIA_RELAY_LIMIT) {
+        return Err(DaemonError::InvalidInput(INVALID_MEDIA_RELAY_LIMIT.into()));
+    }
+    write_media_setting(
+        data_dir,
+        MEDIA_RELAY_LIMIT_FILENAME,
+        limit.map(|count| count.to_string()),
+        "start Wobbegong with this data directory once before changing its saved attachment relay limit",
+    )
+}
+
+fn write_media_setting(
+    data_dir: &Path,
+    filename: &str,
+    value: Option<String>,
+    uninitialized: &str,
+) -> Result<()> {
+    if !fs::symlink_metadata(data_dir.join(DAEMON_LOCK_FILENAME))
+        .is_ok_and(|metadata| metadata.is_file())
+    {
+        return Err(DaemonError::InvalidInput(uninitialized.into()));
+    }
+    let path = data_dir.join(filename);
+    if let Some(value) = value {
+        write_atomic_0600(&path, format!("{value}\n").as_bytes())?;
+    } else if let Err(err) = fs::remove_file(path)
+        && err.kind() != io::ErrorKind::NotFound
+    {
+        return Err(err.into());
+    }
+    Ok(())
+}
+
+fn nonempty_env_path(name: &str) -> Option<PathBuf> {
+    env::var_os(name)
+        .filter(|value| !value.to_string_lossy().trim().is_empty())
+        .map(PathBuf::from)
+}
+
+fn is_numeric_ipv4_loopback(addr: SocketAddr) -> bool {
+    matches!(addr, SocketAddr::V4(v4) if *v4.ip() == Ipv4Addr::LOCALHOST)
+}
+
+pub(crate) fn is_loopback_peer_spec(spec: &str) -> bool {
+    let Ok((dial_addr, _)) = normalize_relay_endpoint(spec) else {
+        return false;
+    };
+    dial_addr
+        .split('#')
+        .next()
+        .and_then(|addr| addr.parse::<SocketAddr>().ok())
+        .is_some_and(is_numeric_ipv4_loopback)
+}
+
+pub(crate) fn is_pinned_remote_peer_spec(spec: &str) -> bool {
+    let Ok((dial_addr, _)) = normalize_relay_endpoint(spec) else {
+        return false;
+    };
+    let Ok((addr, Some(_hop_pk))) = parse_peer_spec(&dial_addr) else {
+        return false;
+    };
+    match addr.parse::<SocketAddr>() {
+        Ok(sock) => is_relay_advertise_addr(sock),
+        Err(_) => true,
+    }
+}
+
+impl fmt::Debug for DaemonConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DaemonConfig")
+            .field("data_dir", &"[REDACTED]")
+            .field("relay_enabled", &self.relay_enabled)
+            .field("sync_interval", &self.sync_interval)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Validates that `addr` is strictly numeric IPv4 `127.0.0.1` (`Ipv4Addr::LOCALHOST`).
+///
+/// Rejects `0.0.0.0`, LAN addresses, `127.0.0.2`, and IPv6 addresses.
+///
+/// # Errors
+///
+/// Returns [`DaemonError::NonLoopbackIpcBind`] if `addr` is not `127.0.0.1`.
+pub const fn validate_loopback_ipc_addr(addr: SocketAddr) -> Result<()> {
+    match addr {
+        SocketAddr::V4(v4) => {
+            let octets = v4.ip().octets();
+            if octets[0] == 127 && octets[1] == 0 && octets[2] == 0 && octets[3] == 1 {
+                Ok(())
+            } else {
+                Err(DaemonError::NonLoopbackIpcBind)
+            }
+        }
+        SocketAddr::V6(_) => Err(DaemonError::NonLoopbackIpcBind),
+    }
+}
+
+/// Parses an `--ipc-addr` CLI string, strictly requiring the literal `"127.0.0.1:<port>"` prefix
+/// without DNS resolution.
+///
+/// # Errors
+///
+/// Returns [`DaemonError::NonLoopbackIpcBind`] if the host is not `"127.0.0.1"`, or
+/// [`DaemonError::InvalidInput`] if `<port>` is malformed.
+pub fn parse_strict_loopback_ipc_addr(raw: &str) -> Result<SocketAddr> {
+    let trimmed = raw.trim();
+    let Some(port_str) = trimmed.strip_prefix("127.0.0.1:") else {
+        return Err(DaemonError::NonLoopbackIpcBind);
+    };
+    let port: u16 = port_str
+        .parse()
+        .map_err(|_| DaemonError::InvalidInput("invalid IPC port number".to_string()))?;
+    let addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port));
+    validate_loopback_ipc_addr(addr)?;
+    Ok(addr)
+}
+
+/// On-disk JSON shape of `<data-dir>/daemon-ipc.json`.
+#[derive(Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+pub struct DaemonIpcFile {
+    /// Base URL (`"http://127.0.0.1:<ipc_port>"`) without trailing slash.
+    #[zeroize(skip)]
+    pub api_url: String,
+    /// 64-character lowercase hexadecimal capability token (256 bits).
+    pub capability: String,
+}
+
+impl fmt::Debug for DaemonIpcFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DaemonIpcFile")
+            .field("api_url", &self.api_url)
+            .field("capability", &"[REDACTED]")
+            .finish()
+    }
+}
+
+/// Runtime IPC connection info held by [`crate::DaemonHandle`].
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+pub struct DaemonIpcInfo {
+    /// Bound `127.0.0.1:<port>` socket address.
+    #[zeroize(skip)]
+    ipc_addr: SocketAddr,
+    /// Base URL (`"http://127.0.0.1:<port>"`).
+    #[zeroize(skip)]
+    api_url: String,
+    /// 64-character lowercase hex capability token.
+    capability_hex: String,
+}
+
+impl DaemonIpcInfo {
+    /// Generates a fresh 256-bit OS-CSPRNG capability bound to `ipc_addr`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DaemonError::NonLoopbackIpcBind`] if `ipc_addr` is not `127.0.0.1`, or
+    /// [`DaemonError::Io`] if OS CSPRNG fails.
+    pub fn generate(ipc_addr: SocketAddr) -> Result<Self> {
+        validate_loopback_ipc_addr(ipc_addr)?;
+        let mut raw = [0u8; 32];
+        getrandom::getrandom(&mut raw).map_err(|_| DaemonError::Io)?;
+        let capability_hex = hex::encode(raw);
+        raw.zeroize();
+        Ok(Self {
+            ipc_addr,
+            api_url: format!("http://{ipc_addr}"),
+            capability_hex,
+        })
+    }
+
+    /// Bound `127.0.0.1:<port>` IPC socket address.
+    #[must_use]
+    pub const fn ipc_addr(&self) -> SocketAddr {
+        self.ipc_addr
+    }
+
+    /// Base loopback HTTP URL (`"http://127.0.0.1:<port>"`).
+    #[must_use]
+    pub fn api_url(&self) -> &str {
+        &self.api_url
+    }
+
+    /// Borrows the 64-character hexadecimal capability token.
+    #[must_use]
+    pub fn capability(&self) -> &str {
+        &self.capability_hex
+    }
+
+    /// Verifies a candidate `X-Wbg-Capability` header value in constant time (`subtle::ConstantTimeEq`).
+    #[must_use]
+    pub fn verify_capability(&self, candidate: &str) -> bool {
+        let trimmed = candidate.trim().as_bytes();
+        if trimmed.len() != 64 {
+            return false;
+        }
+        let mut folded = [0u8; 64];
+        let mut all_hex = 1u8;
+        for (idx, &b) in trimmed.iter().enumerate() {
+            let lower = b.to_ascii_lowercase();
+            let is_digit = u8::from(b.is_ascii_digit());
+            let is_af = u8::from((b'a'..=b'f').contains(&lower));
+            all_hex &= is_digit | is_af;
+            folded[idx] = lower;
+        }
+        let expected = self.capability_hex.as_bytes();
+        let matched = bool::from(folded.as_slice().ct_eq(expected));
+        folded.zeroize();
+        matched && (all_hex == 1)
+    }
+}
+
+impl fmt::Debug for DaemonIpcInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DaemonIpcInfo")
+            .field("ipc_addr", &self.ipc_addr)
+            .field("api_url", &self.api_url)
+            .field("capability", &"[REDACTED]")
+            .finish_non_exhaustive()
+    }
+}
+
+/// Atomically writes `<data-dir>/daemon-ipc.json` with `0600` permissions on Unix.
+///
+/// # Errors
+///
+/// Returns [`DaemonError::Io`] or [`DaemonError::Json`] if writing or renaming fails.
+pub fn write_daemon_ipc_file(data_dir: &Path, info: &DaemonIpcInfo) -> Result<PathBuf> {
+    ensure_private_dir(data_dir)?;
+    let payload = DaemonIpcFile {
+        api_url: info.api_url.clone(),
+        capability: info.capability_hex.clone(),
+    };
+    let mut json_bytes = Zeroizing::new(serde_json::to_vec_pretty(&payload)?);
+    json_bytes.push(b'\n');
+    let final_path = data_dir.join(DAEMON_IPC_FILENAME);
+    write_atomic_0600(&final_path, &json_bytes)?;
+    Ok(final_path)
+}
+
+/// Reads a bounded, regular local control file without following its final link.
+///
+/// # Errors
+///
+/// Returns [`DaemonError`] if the file is unreadable, untrusted, or has an
+/// invalid descriptor. Unix also requires private permissions and one link.
+pub fn read_daemon_ipc_file(data_dir: &Path) -> Result<DaemonIpcFile> {
+    let file = open_local_file_for_read(&data_dir.join(DAEMON_IPC_FILENAME))?;
+    let metadata = file.metadata()?;
+    let invalid = || DaemonError::InvalidInput("invalid local daemon control file".into());
+    if !is_regular_local_file(&metadata) || metadata.len() > MAX_DAEMON_IPC_BYTES as u64 {
+        return Err(invalid());
+    }
+    let mut raw = Zeroizing::new(Vec::new());
+    file.take((MAX_DAEMON_IPC_BYTES + 1) as u64)
+        .read_to_end(&mut raw)?;
+    if raw.len() > MAX_DAEMON_IPC_BYTES {
+        return Err(invalid());
+    }
+    let parsed: DaemonIpcFile = serde_json::from_slice(&raw).map_err(|_| invalid())?;
+    let Some(host_port) = parsed.api_url.strip_prefix("http://") else {
+        return Err(DaemonError::NonLoopbackIpcBind);
+    };
+    let addr = parse_strict_loopback_ipc_addr(host_port)?;
+    validate_loopback_ipc_addr(addr)?;
+    if parsed.capability.trim().len() != 64
+        || !parsed
+            .capability
+            .trim()
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(DaemonError::InvalidInput(
+            "invalid capability hex in daemon-ipc.json".to_string(),
+        ));
+    }
+    Ok(parsed)
+}
+
+fn open_local_file_for_read(path: &Path) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        open_unix_local_file(path, OFlags::RDONLY)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        if !fs::symlink_metadata(path)?.is_file() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        File::open(path)
+    }
+}
+
+fn open_local_setting_for_read(path: &Path, max_bytes: u64) -> io::Result<File> {
+    let file = open_local_file_for_read(path)?;
+    let metadata = file.metadata()?;
+    if !is_plain_local_file(&metadata) || metadata.len() > max_bytes {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.uid() != rustix::process::geteuid().as_raw() || metadata.mode() & 0o022 != 0 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+    }
+    Ok(file)
+}
+
+pub(crate) fn open_private_local_file(path: &Path) -> io::Result<File> {
+    let file = open_local_file_for_read(path)?;
+    if !is_regular_local_file(&file.metadata()?) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn open_unix_local_file(path: &Path, access: OFlags) -> io::Result<File> {
+    use rustix::fs::{Mode, open};
+    open(
+        path,
+        access | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )
+    .map(File::from)
+    .map_err(io::Error::from)
+}
+
+fn is_plain_local_file(metadata: &fs::Metadata) -> bool {
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_regular_local_file(metadata: &fs::Metadata) -> bool {
+    if !is_plain_local_file(metadata) {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.mode() & 0o077 != 0
+            || metadata.uid() != rustix::process::geteuid().as_raw()
+            || metadata.nlink() != 1
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// Ensures `dir` exists with `0700` permissions on Unix.
+///
+/// # Errors
+///
+/// Returns [`DaemonError::Io`] on directory creation or permission failure.
+pub fn ensure_private_dir(dir: &Path) -> Result<()> {
+    fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn acquire_data_dir_lock(dir: &Path) -> Result<File> {
+    ensure_private_dir(dir)?;
+    lock_data_dir(dir, true)
+}
+
+/// Compacts the encrypted media blockstore for an initialized node with its daemon stopped.
+///
+/// # Errors
+/// Returns an error if the node has not been initialized, another process owns the directory
+/// lease, or the blockstore cannot be compacted.
+pub fn compact_media_store(dir: &Path) -> Result<BlockStoreCompaction> {
+    let _lease = lock_data_dir(dir, false)?;
+    Ok(BlockStore::compact_existing(&dir.join("blocks"))?)
+}
+
+fn lock_data_dir(dir: &Path, create: bool) -> Result<File> {
+    let path = dir.join(DAEMON_LOCK_FILENAME);
+    // The file stays in place so all contenders lock the same inode.
+    #[cfg(unix)]
+    let lease = {
+        let mut access = OFlags::RDWR;
+        access.set(OFlags::CREATE, create);
+        open_unix_local_file(&path, access)
+    };
+    #[cfg(not(unix))]
+    let lease = {
+        let mut options = OpenOptions::new();
+        options
+            .read(true)
+            .write(true)
+            .create(create)
+            .truncate(false);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        }
+        options.open(&path)
+    };
+    let lease = lease.map_err(|error| {
+        if !create && error.kind() == io::ErrorKind::NotFound {
+            DaemonError::InvalidInput(
+                "no initialized Wobbegong node found in the selected directory".into(),
+            )
+        } else {
+            DaemonError::InvalidVaultLock
+        }
+    })?;
+    let metadata = lease
+        .metadata()
+        .map_err(|_| DaemonError::InvalidVaultLock)?;
+    if !is_regular_local_file(&metadata) {
+        return Err(DaemonError::InvalidVaultLock);
+    }
+    // Rust 1.91's standard-library file locking does not support Android.
+    // Use the same advisory inode lock through the Android libc backend.
+    #[cfg(target_os = "android")]
+    let lock_result =
+        rustix::fs::flock(&lease, rustix::fs::FlockOperation::NonBlockingLockExclusive).map_err(
+            |error| match error {
+                rustix::io::Errno::WOULDBLOCK => DaemonError::DataDirInUse,
+                _ => DaemonError::Io,
+            },
+        );
+    #[cfg(not(target_os = "android"))]
+    let lock_result = match lease.try_lock() {
+        Ok(()) => Ok(()),
+        Err(TryLockError::WouldBlock) => Err(DaemonError::DataDirInUse),
+        Err(TryLockError::Error(err)) => Err(err.into()),
+    };
+    lock_result.map(|()| lease)
+}
+
+/// Writes `bytes` atomically via a unique temporary sibling file with mode `0600` on Unix.
+///
+/// # Errors
+///
+/// Returns [`DaemonError::Io`] on file write, sync, or rename failure.
+pub fn write_atomic_0600(path: &Path, bytes: &[u8]) -> Result<()> {
+    stage_private_local_file(path, bytes)?
+        .persist(path)
+        .map_err(|error| error.error)?;
+    Ok(())
+}
+
+fn stage_private_local_file(path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
+    let parent = path.parent().ok_or(DaemonError::Io)?;
+    ensure_private_dir(parent)?;
+    let mut file = tempfile::Builder::new()
+        .prefix(".wbg-write-")
+        .tempfile_in(parent)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    Ok(file)
+}
+
+pub(crate) fn load_or_create_hop_key(data_dir: &Path) -> Result<HopKeyPair> {
+    let path = data_dir.join(HOP_KEY_FILENAME);
+    let mut file = match open_local_file_for_read(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let key = HopKeyPair::generate()?;
+            stage_private_local_file(&path, key.secret_bytes())?
+                .persist_noclobber(&path)
+                .map_err(|error| error.error)?;
+            return Ok(key);
+        }
+        Err(_) => return Err(DaemonError::InvalidHopKey),
+    };
+    let metadata = file.metadata().map_err(|_| DaemonError::InvalidHopKey)?;
+    if !is_regular_local_file(&metadata) || metadata.len() != HOP_SECRET_BYTES as u64 {
+        return Err(DaemonError::InvalidHopKey);
+    }
+    let mut secret = Zeroizing::new([0; HOP_SECRET_BYTES]);
+    file.read_exact(&mut *secret)
+        .map_err(|_| DaemonError::InvalidHopKey)?;
+    let mut extra = Zeroizing::new([0; 1]);
+    if file
+        .read(&mut *extra)
+        .map_err(|_| DaemonError::InvalidHopKey)?
+        != 0
+    {
+        return Err(DaemonError::InvalidHopKey);
+    }
+    Ok(HopKeyPair::from_secret_bytes(*secret))
+}
+
+/// Lists validated pinned relay specs from `<data-dir>/relays.json`, or an empty
+/// list if it cannot be read. Connection decisions use the checked reader.
+#[must_use]
+pub fn load_saved_relays(data_dir: &Path) -> Vec<String> {
+    read_saved_relays(data_dir).unwrap_or_default()
+}
+
+pub(crate) fn read_saved_relays(data_dir: &Path) -> Result<Vec<String>> {
+    let path = data_dir.join(SAVED_RELAYS_FILENAME);
+    let file = match open_local_setting_for_read(&path, MAX_SAVED_RELAY_FILE_BYTES) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err(DaemonError::SavedRelayPinsUnavailable),
+    };
+    let mut raw = Vec::new();
+    file.take(MAX_SAVED_RELAY_FILE_BYTES + 1)
+        .read_to_end(&mut raw)
+        .map_err(|_| DaemonError::SavedRelayPinsUnavailable)?;
+    if raw.len() as u64 > MAX_SAVED_RELAY_FILE_BYTES {
+        return Err(DaemonError::SavedRelayPinsUnavailable);
+    }
+    let parsed = serde_json::from_slice::<Vec<String>>(&raw)
+        .map_err(|_| DaemonError::SavedRelayPinsUnavailable)?;
+    if parsed.len() > MAX_SAVED_RELAYS {
+        return Err(DaemonError::SavedRelayPinsUnavailable);
+    }
+    let mut out = Vec::new();
+    let mut addresses = HashMap::new();
+    for item in parsed {
+        let (spec, address, key) =
+            saved_relay_spec(&item).ok_or(DaemonError::SavedRelayPinsUnavailable)?;
+        if let Some(&(index, previous)) = addresses.get(&address) {
+            if previous != key {
+                return Err(DaemonError::SavedRelayPinsUnavailable);
+            }
+            // A legacy list may hold both an IPv4 address and its mapped form.
+            // Keep the literal IPv4 dial when it is available.
+            if spec
+                .split_once('#')
+                .is_some_and(|(dial, _)| dial == address)
+                && address
+                    .parse::<SocketAddr>()
+                    .is_ok_and(|addr| addr.is_ipv4())
+            {
+                out[index] = spec;
+            }
+        } else {
+            addresses.insert(address, (out.len(), key));
+            out.push(spec);
+        }
+    }
+    Ok(out)
+}
+
+fn saved_relay_spec(raw: &str) -> Option<(String, String, [u8; 32])> {
+    if raw.len() > MAX_SAVED_RELAY_SPEC_BYTES {
+        return None;
+    }
+    let (spec, _) = normalize_relay_endpoint(raw.trim()).ok()?;
+    let (address, Some(key)) = parse_peer_spec(&spec).ok()? else {
+        return None;
+    };
+    Some((spec, relay_pin_address(&address), key))
+}
+
+pub(crate) fn saved_relay_at<'a>(saved: &'a [String], address: &str) -> Option<&'a str> {
+    let identity = relay_pin_address(address);
+    saved.iter().find_map(|spec| {
+        spec.split_once('#')
+            .is_some_and(|(saved_addr, _)| relay_pin_address(saved_addr) == identity)
+            .then_some(spec.as_str())
+    })
+}
+
+pub(crate) fn require_saved_relay_slot(saved: &[String], address: &str) -> Result<()> {
+    if saved.len() >= MAX_SAVED_RELAYS && saved_relay_at(saved, address).is_none() {
+        return Err(DaemonError::RelayPinsFull);
+    }
+    Ok(())
+}
+
+/// Persists a negotiated pinned relay, replacing any previous pin at that address.
+///
+/// # Errors
+///
+/// Returns an error if the relay spec or saved keys are invalid, all slots
+/// belong to other endpoints, or the pin file cannot be written.
+pub fn save_connected_relay(data_dir: &Path, relay_spec: &str) -> Result<()> {
+    let (spec, address, _) = saved_relay_spec(relay_spec)
+        .ok_or_else(|| DaemonError::InvalidInput("invalid pinned relay spec".into()))?;
+    let mut existing = read_saved_relays(data_dir)?;
+    require_saved_relay_slot(&existing, &address)?;
+    if existing.first() == Some(&spec) {
+        return Ok(());
+    }
+    existing.retain(|value| {
+        value
+            .split_once('#')
+            .is_some_and(|(old_address, _)| relay_pin_address(old_address) != address)
+    });
+    existing.insert(0, spec);
+    write_saved_relays(data_dir, &existing)
+}
+
+pub(crate) fn append_saved_relay(data_dir: &Path, relay_spec: &str) -> Result<()> {
+    let Some((spec, address, key)) = saved_relay_spec(relay_spec) else {
+        return Err(DaemonError::InvalidInput(
+            "invalid pinned relay spec".into(),
+        ));
+    };
+    let mut existing = read_saved_relays(data_dir)?;
+    if let Some(current) = saved_relay_at(&existing, &address) {
+        return if parse_peer_spec(current)?.1 == Some(key) {
+            Ok(())
+        } else {
+            Err(DaemonError::RelayKeyMismatch)
+        };
+    }
+    require_saved_relay_slot(&existing, &address)?;
+    existing.push(spec);
+    write_saved_relays(data_dir, &existing)
+}
+
+pub(crate) fn forget_saved_relay(data_dir: &Path, relay_spec: &str) -> Result<bool> {
+    let (_, address, expected_key) = saved_relay_spec(relay_spec).ok_or_else(|| {
+        DaemonError::InvalidInput("expected the saved relay address and public key".into())
+    })?;
+    let mut existing = read_saved_relays(data_dir)?;
+    let Some(current) = saved_relay_at(&existing, &address) else {
+        return Ok(false);
+    };
+    if parse_peer_spec(current)?.1 != Some(expected_key) {
+        return Err(DaemonError::RelayKeyMismatch);
+    }
+    let current = current.to_owned();
+    existing.retain(|spec| *spec != current);
+    write_saved_relays(data_dir, &existing)?;
+    Ok(true)
+}
+
+fn write_saved_relays(data_dir: &Path, relays: &[String]) -> Result<()> {
+    let mut json_bytes = serde_json::to_vec_pretty(relays)?;
+    json_bytes.push(b'\n');
+    write_atomic_0600(&data_dir.join(SAVED_RELAYS_FILENAME), &json_bytes)
+        .map_err(|_| DaemonError::RelayPinSaveFailed)
+}
+
+/// Normalizes a relay domain or peer endpoint into `(dial_addr_with_port, display_domain)`.
+///
+/// - Rejects empty strings, any whitespace, `'?'`, `'/'`, or `'@'`.
+/// - Preserves an optional `#<hop_pk>` suffix inside `dial_addr_with_port`.
+/// - Appends `:8080` ([`DEFAULT_RELAY_PORT`]) when the host part omits `:port`.
+/// - Strips `:8080` from `display_domain` (so `"thedead.dog:8080"` displays as `"thedead.dog"`),
+///   while preserving non-default ports (so `"127.0.0.1:19400"` displays as `"127.0.0.1:19400"`).
+///
+/// # Errors
+///
+/// Returns [`DaemonError::InvalidInput`] if `raw` is empty, contains whitespace or `'?'`, or has
+/// a malformed host or port.
+pub fn normalize_relay_endpoint(raw: &str) -> Result<(String, String)> {
+    if raw.is_empty() || raw.chars().any(char::is_whitespace) || raw.contains('?') {
+        return Err(DaemonError::InvalidInput(
+            "relay endpoint must not be empty, contain whitespace, or contain '?'".to_string(),
+        ));
+    }
+
+    let (addr_part, hop_suffix) = match raw.split_once('#') {
+        Some((left, right)) => {
+            if left.is_empty() || right.is_empty() || right.contains('#') {
+                return Err(DaemonError::InvalidInput(
+                    "invalid relay hop_pk fragment".to_string(),
+                ));
+            }
+            (left, Some(right))
+        }
+        None => (raw, None),
+    };
+
+    if addr_part.contains('/') || addr_part.contains('@') {
+        return Err(DaemonError::InvalidInput(
+            "relay endpoint must be host or host:port without URL scheme or path".to_string(),
+        ));
+    }
+
+    let (host_lower, port) = if let Some(after_bracket) = addr_part.strip_prefix('[') {
+        let Some((inside, rest)) = after_bracket.split_once(']') else {
+            return Err(DaemonError::InvalidInput(
+                "unclosed IPv6 bracket in relay endpoint".to_string(),
+            ));
+        };
+        if inside.parse::<Ipv6Addr>().is_err() {
+            return Err(DaemonError::InvalidInput(
+                "invalid IPv6 host in relay endpoint".to_string(),
+            ));
+        }
+        let port = if rest.is_empty() {
+            DEFAULT_RELAY_PORT
+        } else if let Some(port_str) = rest.strip_prefix(':') {
+            let parsed: u16 = port_str
+                .parse()
+                .map_err(|_| DaemonError::InvalidInput("invalid relay port number".to_string()))?;
+            if parsed == 0 {
+                return Err(DaemonError::InvalidInput(
+                    "relay port must be non-zero".to_string(),
+                ));
+            }
+            parsed
+        } else {
+            return Err(DaemonError::InvalidInput(
+                "unexpected trailing characters after IPv6 host".to_string(),
+            ));
+        };
+        (format!("[{}]", inside.to_ascii_lowercase()), port)
+    } else {
+        let (host_raw, port) = match addr_part.split_once(':') {
+            None => (addr_part, DEFAULT_RELAY_PORT),
+            Some((h, p)) => {
+                if h.is_empty() || p.is_empty() || p.contains(':') {
+                    return Err(DaemonError::InvalidInput(
+                        "invalid host:port in relay endpoint".to_string(),
+                    ));
+                }
+                let parsed: u16 = p.parse().map_err(|_| {
+                    DaemonError::InvalidInput("invalid relay port number".to_string())
+                })?;
+                if parsed == 0 {
+                    return Err(DaemonError::InvalidInput(
+                        "relay port must be non-zero".to_string(),
+                    ));
+                }
+                (h, parsed)
+            }
+        };
+        if host_raw.is_empty()
+            || host_raw.starts_with('.')
+            || host_raw.ends_with('.')
+            || host_raw.starts_with('-')
+            || host_raw.ends_with('-')
+            || !host_raw
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        {
+            return Err(DaemonError::InvalidInput(
+                "invalid relay hostname".to_string(),
+            ));
+        }
+        (host_raw.to_ascii_lowercase(), port)
+    };
+
+    let dial_host_port = format!("{host_lower}:{port}");
+    let dial_addr_with_port = match hop_suffix {
+        Some(hop) => format!("{dial_host_port}#{hop}"),
+        None => dial_host_port,
+    };
+    let display_domain = if port == DEFAULT_RELAY_PORT {
+        host_lower
+    } else {
+        format!("{host_lower}:{port}")
+    };
+    Ok((dial_addr_with_port, display_domain))
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct PersistedServerConfig {
+    home_domain: String,
+}
+
+/// Loads the user-selected `home_domain` from `<data-dir>/server.json` if present and valid.
+#[must_use]
+pub fn load_saved_home_domain(data_dir: &Path) -> Option<String> {
+    let path = data_dir.join(SERVER_CONFIG_FILENAME);
+    let file = open_local_setting_for_read(&path, MAX_SERVER_CONFIG_FILE_BYTES).ok()?;
+    let mut raw = Vec::new();
+    file.take(MAX_SERVER_CONFIG_FILE_BYTES + 1)
+        .read_to_end(&mut raw)
+        .ok()?;
+    if raw.len() as u64 > MAX_SERVER_CONFIG_FILE_BYTES {
+        return None;
+    }
+    let parsed: PersistedServerConfig = serde_json::from_slice(&raw).ok()?;
+    let (_, display_domain) = normalize_relay_endpoint(parsed.home_domain.trim()).ok()?;
+    Some(display_domain)
+}
+
+/// Persists `domain` as the user's selected `home_domain` in `<data-dir>/server.json` (`0600`),
+/// returning the canonical `display_domain`.
+///
+/// # Errors
+///
+/// Returns [`DaemonError`] if `domain` fails validation, the setting is too large,
+/// or the atomic disk write fails.
+pub fn save_home_domain(data_dir: &Path, domain: &str) -> Result<String> {
+    let (_, display_domain) = normalize_relay_endpoint(domain.trim())?;
+    let payload = PersistedServerConfig {
+        home_domain: display_domain.clone(),
+    };
+    let mut json_bytes = serde_json::to_vec_pretty(&payload)?;
+    json_bytes.push(b'\n');
+    if json_bytes.len() as u64 > MAX_SERVER_CONFIG_FILE_BYTES {
+        return Err(DaemonError::InvalidInput(
+            "saved home server configuration is too large".into(),
+        ));
+    }
+    write_atomic_0600(&data_dir.join(SERVER_CONFIG_FILENAME), &json_bytes)?;
+    Ok(display_domain)
+}
