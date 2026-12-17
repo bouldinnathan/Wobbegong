@@ -8,15 +8,15 @@ Codename: stable
 Architectures: amd64
 Components: main
 Acquire-By-Hash: yes
-Date: Wed, 16 Dec 2026 11:36:15 GMT
+Date: Thu, 17 Dec 2026 12:52:51 GMT
 SHA256:
- ad2fe4b21266c87197856e8132cd908ffe771623040b35d237e32c41fbf32f9a 468 main/binary-amd64/Packages
- 72d65867c3684f0a942470fe676f299cb171a0150bdcae3f82094b27d07000e0 344 main/binary-amd64/Packages.gz
+ 35179820016d5c557885d3cc871bf278786017521203065d77cedda73f5a1dcd 468 main/binary-amd64/Packages
+ e29c8fc3e4b7fde07efc9d66060186d92df1f9fb03ddee353f18cca0679148e3 344 main/binary-amd64/Packages.gz
 
 -----BEGIN PGP SIGNATURE-----
 
-iHUEARYIAB0WIQRvutLH1X77f0ftzAhmztmH60HSUgUCayJ3rwAKCRBmztmH60HS
-UgWVAPkBdOUcpDGqshLgLcmM6jbF7FH1r+RZ+LLlvvyD2XxSJQEA+NuYHdHY1OCw
-IeNZAnEkuzjnypLNRJ5lYZgrX+2BJA0=
-=huaD
+iHUEARYIAB0WIQRvutLH1X77f0ftzAhmztmH60HSUgUCayPbIwAKCRBmztmH60HS
+Urz7AP0SKKpKxZRIQB/bHhj4LJXzMKNMn0P+/XU7X0IA9oNYYQD+Ip4tAk9WKtdF
+jEe9OupZXrjDoBFCoh2/JFdBzeipVgc=
+=TY1Z
 -----END PGP SIGNATURE-----
