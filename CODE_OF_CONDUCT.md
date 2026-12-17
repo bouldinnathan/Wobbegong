@@ -7,7 +7,7 @@ reviews, issue trackers, project chat, events and other spaces controlled by the
 project. The policy applies to maintainers, invited contributors, reviewers,
 users and representatives acting in a project context.
 
-The project is currently private and owner-governed. It has no formal
+The project is owner-governed. It has no formal
 multi-person conduct committee, independent appeal panel, or dedicated conduct
 contact. The reporting limitations below are real and must not be presented as
 a staffed public program.

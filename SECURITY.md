@@ -1,6 +1,6 @@
 # Security policy
 
-Wobbegong is pre-alpha research software. It has not received an independent
+Wobbegong is experimental software. It has not received an independent
 security review and must not yet be used for sensitive communications,
 valuable resource credits, hostile arbitrary workloads, or public federation.
 
@@ -10,24 +10,23 @@ There is no supported production release or security-maintenance branch.
 
 | Version | Security support |
 | --- | --- |
-| Current workspace/pre-alpha snapshots | Development fixes only; no production-security promise |
-| Packaged or deployed releases | None exist |
+| Current source snapshot | Development fixes only |
+| Linux v0.1.0 | Experimental release with no production support commitment |
 
 The repository may change formats and APIs without migration compatibility
 until a release explicitly states otherwise.
 
 ## Reporting a vulnerability
 
-Report suspected vulnerabilities privately to the repository owner through the
-private channel by which you obtained access. Do not open a public issue for an
-unpatched vulnerability.
+Report suspected vulnerabilities privately to the repository owner. Do not
+open a public issue for an unpatched vulnerability.
 
 No dedicated security email, encrypted reporting key, hosted intake form, or
 response SLA is published yet. If you do not already have a private channel,
 do not send sensitive exploit details or secrets; send only a minimal request
 for a private contact path. Publishing a dedicated contact, encryption key,
 acknowledgement target, triage target, remediation policy, and coordinated-
-disclosure process is a release blocker.
+disclosure process remains a requirement for production.
 
 Never include:
 

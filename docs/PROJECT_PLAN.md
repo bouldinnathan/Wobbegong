@@ -13,7 +13,7 @@ baseline and the A-07 blocker on the [progress board](PROJECT_TRACKER.md).
    a read receipt. The Android–Ubuntu result used an internal LAN build.
 3. [x] **A-03.** Adopt fresh device-bound Alpha accounts and trusted-device
    recovery. Users verify new contacts, and Alpha retires the legacy portable
-   backup format. [Recovery decision](https://github.com/bouldinnathan/Wobbegong/issues/5)
+   backup format. [Recovery guide](NATIVE_DEVICE_RECOVERY.md)
 4. [x] **A-03.** Finish the approved recovery flow in the native candidate.
    Clean, pinned opt-in native installs on disposable Arch and Ubuntu qualified
    account-only and selected-history recovery, lost-device revocation, and live
@@ -97,13 +97,15 @@ See the [media roadmap](ROADMAP.md#media-reuse-and-provider-contact) and
 
 The owner approved the first public Linux binary release on December 16, 2026,
 including the `bit-loop` contributions and bundled GIFs. Wobbegong 0.1.0 ships
-the application built from `a6739f7` for Ubuntu 24.04, Debian 13, and Arch Linux
-x86-64. The release repository provides one-paste desktop, headless, and router
+the application built from `a6739f7` for Ubuntu 24.04, Debian 13, Arch Linux
+and Manjaro on x86-64. This repository provides desktop, headless, and router
 installs and signed APT and pacman feeds. [Release](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.0)
 
 Packaging revision `0.1.0-2` uses generic executable build paths and an
-isolated Arch package environment. The signed feeds distribute the revised
-packages through the original install command.
+isolated Arch package environment. On December 17, 2026, the owner approved
+publication of the source snapshot, including contributor code and bundled
+GIFs. Existing installations must rerun their [install command](../README.md)
+once to switch to the signed feeds in this repository.
 
 1. [ ] **P-01.** Independently review cryptography, authorization, recovery,
    routing, storage and deletion, update execution, and operational safety.

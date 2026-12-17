@@ -1,13 +1,12 @@
 # Contributing
 
-Wobbegong is private, pre-alpha research. It has no public release, supported
-deployment, finalized project license, DCO, CLA, or standing public contribution
-process. Access to the repository is not an assurance that a submission can be
-accepted or redistributed. Before contributing material, obtain explicit
-direction from the repository owner and read [the license policy](LICENSE_POLICY.md).
+Wobbegong publishes its source and Linux packages. A project-wide source
+license and a public contribution process are still undecided. Before
+submitting material, contact the repository owner and read
+[the license policy](LICENSE_POLICY.md).
 
-The accepted interim stage is private personal testing by explicit invitation;
-the [permission form](licensing/PRIVATE_TESTING.md) scopes an individual handoff
+The separate private testing program requires an invitation.
+The [permission form](licensing/PRIVATE_TESTING.md) scopes an individual handoff
 after artifact review. A testing invitation does not authorize submitting,
 merging, relicensing, publishing or commercially deploying code. Receiving a
 patch transfers no copyright; rights needed for its intended integration and

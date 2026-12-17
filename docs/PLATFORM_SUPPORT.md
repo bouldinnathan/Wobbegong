@@ -105,8 +105,7 @@ The owner also requested an internal Windows x64 package. The
 the Linux and Android packages. The private test-package workflow has a
 Windows Server 2025 job for archive integrity, loopback UI startup, account
 creation, uninstall and reinstall with vault preservation, and standalone vault
-unlock. This job passed for `4a6778a` in the
-[private test-package run](https://github.com/bouldinnathan/Wobbegong/actions/runs/46550779974).
+unlock. This job passed for `4a6778a` in the private test-package run.
 
 The unsigned desktop archives from `3c400ffd1d054257f8aebce8e62e35409b4a4c9a`
 built successfully on Manjaro x86-64. The Linux archive requires glibc 2.39

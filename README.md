@@ -1,6 +1,9 @@
 # Wobbegong
 
 Encrypted chat for Ubuntu 24.04, Debian 13, Arch Linux, and Manjaro on x86-64.
+This experimental release has not had an independent security review.
+Avoid sensitive conversations. [Security policy](SECURITY.md)
+
 Paste this in a terminal as your regular user. It needs `curl` and will prompt
 for administrator access and your update preference.
 
@@ -70,6 +73,7 @@ Disable Wobbegong's automatic update setting on Ubuntu or Debian with
 `sudo systemctl disable --now wobbegong-arch-updates.timer`.
 
 [Official release downloads](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.0)
+· [Source and binary terms](LICENSE_POLICY.md)
 
 ## Development and private testing
 
@@ -118,7 +122,7 @@ or release.
 
 ## Get the source
 
-With repository access and the [Linux build tools](#linux-source-build-requirements),
+With the [Linux build tools](#linux-source-build-requirements),
 paste one of these commands where you want the `Wobbegong` folder. It creates the
 folder, clones the project, builds Wobbegong, and opens it.
 
@@ -870,7 +874,7 @@ service vault takes precedence.
 - **Keep control of your identity and conversations.** The goal is encrypted direct messages, communities, files, voice, and screen sharing with independently operated infrastructure. Relays carry ciphertext. A relay should be replaceable without taking your identity with it.
 - **Keep useful conversations and files available.** The immediate priorities are verified invites, honest delivery receipts, offline delivery after restart, and safe recovery. The media design lets people reuse authorized encrypted copies and avoid calling the original provider on every view. Availability depends on who still holds a copy. [Media roadmap](docs/ROADMAP.md#media-reuse-and-provider-contact)
 - **Let communities share useful resources by choice.** The long-term design lets volunteers offer bounded storage, relay bandwidth, or separately reviewed compute. Providers can withdraw. Empty disk and idle servers earn nothing, and basic messaging is available without contributing. Durable personal storage has a separate reciprocity design. Markets, payments, and external compute remain disabled. [Vision](docs/VISION.md) · [Capacity design](docs/COOPERATIVE_CAPACITY.md)
-- **Ship in stages.** The first goal is a reviewed, installable private Linux Alpha. Recovery and the invited-user release review are still open. After Linux, the order is GrapheneOS without required Google services, then broader Android, then Apple platforms. Discord imports and shared storage are later work. [Delivery plan](docs/PRIVATE_ALPHA_PLAN.md) · [Platform order](docs/PLATFORM_SUPPORT.md)
+- **Ship in stages.** Linux v0.1.0 is the first public release. Production security review remains open. The platform plan prioritizes GrapheneOS without required Google services, then broader Android and Apple platforms. [Delivery plan](docs/PROJECT_PLAN.md) · [Platform order](docs/PLATFORM_SUPPORT.md)
 
 The crypto-economic moratorium and workload-safety moratorium are independent. The first keeps any live market or rewards disabled. The second keeps anonymous job intake and arbitrary external workloads disabled. [Capacity design](docs/COOPERATIVE_CAPACITY.md) · [Compute policy](docs/COMPUTE.md)
 

@@ -2,7 +2,7 @@
 
 ## Current interim state
 
-Wobbegong is a private pre-alpha repository. It has no foundation, elected
+Wobbegong is an owner-governed project. It has no foundation, elected
 council, formal multi-person maintainer team, membership body, public voting
 process, treasury governance, release committee, or independent conduct and
 security panels.
@@ -14,7 +14,7 @@ or imply that those functions are separately staffed. Automated agents,
 contributors, capacity providers, validators, community operators and users do
 not acquire governance authority by doing work or holding a credential.
 
-There is no public release. The current owner may seek advice and delegate a
+The owner may seek advice and delegate a
 task, but delegation is not permanent project office or decision ownership
 unless recorded here or in an accepted ADR.
 

@@ -77,7 +77,6 @@ its detached signature SHA-256 is
 - On December 6, 2026, the owner accepted the signed local and guest
   qualification to close A-05. The hosted retry stopped before allocating a
   runner because of billing.
-  [GitHub Actions retry](https://github.com/bouldinnathan/Wobbegong/actions/runs/47503460347/job/145872002614)
 
 ## ARM64 paired archives
 

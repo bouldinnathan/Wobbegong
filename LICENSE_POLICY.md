@@ -1,5 +1,11 @@
 # License policy status
 
+On December 17, 2026, the owner approved publication of this source snapshot
+and confirmed permission to include the `bit-loop` contributions and bundled
+GIFs. The original development history remains private. Existing component
+licenses and notices still apply. No project-wide source license has been
+selected.
+
 On December 16, 2026, the owner approved public distribution of the
 Wobbegong 0.1.0 Linux binaries and confirmed rights to distribute the
 included `bit-loop` contributions and bundled GIFs in those binaries.
@@ -16,7 +22,7 @@ licensing policy for the full source workspace remains open.
 
 ## Current state
 
-The private source workspace sets `publish = false` on every Rust crate.
+The source workspace sets `publish = false` on every Rust crate.
 The private testing program is by explicit invitation. The final project-wide
 public license, top-level public
 license text, DCO, CLA, contribution agreement, trademark policy, and third-party
@@ -43,8 +49,8 @@ appropriate legal advice and explicit permission. See
 
 ## Accepted interim policy: private testing
 
-The current audience is a small group of individuals explicitly invited by the
-owner for personal, noncommercial evaluation. Commercial use, company deployment,
+This section covers the separate invitation-only testing program for
+personal, noncommercial evaluation. Commercial use, company deployment,
 resale, public redistribution, and invitations to additional testers receive no
 permission under this policy. The owner may consider separate written exceptions
 later; neither payment nor a request obliges the owner to grant one.
@@ -68,12 +74,10 @@ additional permissions for material whose rights the owner controls. It must
 account for contributions and dependencies and cannot retroactively withdraw
 rights already granted under applicable licenses.
 
-Current implementation and disposable-guest testing may continue under existing
-authority. Permissions to distribute an artifact and permissions to activate
-security-sensitive behavior remain separate: production sending, platform support,
-public release, and both moratoria retain their existing gates. The machine
-license inventory's `distribution_authorized=false` and public policy gaps remain
-accurate; no promotion gate is passed by this decision.
+The historical inventory records the earlier private testing decision.
+The publication approvals above cover this source snapshot and the specified
+Linux release. They leave production security requirements and both
+moratoria in place.
 
 ## Options that a future public-licensing ADR must evaluate
 
