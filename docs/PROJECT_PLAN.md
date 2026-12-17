@@ -105,7 +105,13 @@ Packaging revision `0.1.0-2` uses generic executable build paths and an
 isolated Arch package environment. On December 17, 2026, the owner approved
 publication of the source snapshot, including contributor code and bundled
 GIFs. Existing installations must rerun their [install command](../README.md)
-once to switch to the signed feeds in this repository.
+once to switch to the signed feeds in this repository if they still use the retired feed.
+
+[Linux 0.1.1](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.1)
+adds automatic desktop pairing, a relay fingerprint prompt and a first-router
+option on trusted networks. The suggested port for host-only setup is TCP
+19410. Existing explicit ports and saved keys stay in place. Independent
+public bootstrap hosting, remote ownership and credit remain open.
 
 1. [ ] **P-01.** Independently review cryptography, authorization, recovery,
    routing, storage and deletion, update execution, and operational safety.

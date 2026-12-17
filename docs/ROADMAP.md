@@ -9,17 +9,16 @@ is not a production-security claim.
 
 ### Linux onboarding after the first public snapshot
 
-The development client now has a private desktop handoff, a **Relay host**
+The Linux 0.1.1 client has a private desktop handoff, a **Relay host**
 field and a first-use fingerprint prompt. New host-only connections use
 TCP 19410. A specified port wins. The low-level address parser still accepts
 older port-8080 configurations. A trusted LAN or VPN can start with one
 managed relay and no upstream. The release installer and package templates
 are separate from the already published v0.1.0 assets.
 
-1. **Ship the Linux update.** Stage the new native packages, check one install
-   and upgrade per supported OS, and publish the corresponding signed feeds
-   and one-paste commands. Keep SSH-only browser access and test older
-   profiles, vault locks, restart and manual update settings.
+1. **Follow up on the Linux update.** Check installation and upgrade on
+   each supported OS. Keep remote browser access behind SSH and check
+   older profiles, vault locks, restart and manual update settings.
 2. **Join without configuring a host.** Establish independent bootstrap
    operators, a signed expiring relay list and revocation, failover and
    abuse controls. Keep public operation separate from the LAN and VPN path.

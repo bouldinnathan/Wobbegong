@@ -25,9 +25,9 @@ admission; A-06 records the exact candidate review and owner decision.
 
 ## Local authority and residual limits
 
-### Development changes after v0.1.0
+### Linux v0.1.1
 
-The next public Linux packages select pinned remote mode with additional
+The v0.1.1 public Linux packages select pinned remote mode with additional
 discovery disabled. The bare binaries and private test profile retain their
 existing defaults. A paired user may request a preview of a specific relay
 host (recommended TCP 19410) before saving a public key. This exchanges only
