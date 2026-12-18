@@ -131,6 +131,7 @@ def format_status(data: dict) -> str:
     baseline = data["baseline_task_count"]
     lines.append(f"Tasks: {count}; starting baseline: {baseline}; growth: {count - baseline:+d}")
     lines.append(f"Updated: {data.get('updated_at', 'unknown')}")
+    lines.append("Post-v0.1.1 checklist: ./watch_coverage  |  All steps: ./watch_coverage --list")
     return "\n".join(lines)
 
 

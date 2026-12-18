@@ -37,7 +37,8 @@ stay excluded without removing native encrypted DMs. The
 reference material; financial activation stays deferred.
 
 Use the [progress board](PROJECT_TRACKER.md) and [project plan](PROJECT_PLAN.md)
-as the work entry point. `python3 task.py watch` shows Alpha, Beta, and
+as the work entry point. `./watch_coverage` shows the next steps and checklist
+percentages. `python3 task.py watch` shows Alpha, Beta, and
 production progress. The ten-task baseline has short, user-visible status
 notes. New tests and tasks need a purpose and cost; substantial evidence is
 collected at the three major transitions.

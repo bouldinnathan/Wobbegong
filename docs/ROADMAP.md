@@ -5,7 +5,12 @@ The source of truth for the complete product remains
 the executable repository has actually reached. Passing a unit-test milestone
 is not a production-security claim.
 
-## Current private Alpha work order
+## Current delivery order
+
+Use the [post-v0.1.1 checklist](PROJECT_PLAN.md) for the next nine stages.
+Run `./watch_coverage` for progress and `./watch_coverage --list` for every step.
+Start with durable directory writes, quotas, browser isolation, call keys and
+consistent contact verification. The longer sections below provide background.
 
 ### Linux onboarding after the first public snapshot
 
@@ -41,12 +46,10 @@ ownership enrollment that credits the original contribution history once.
 Windows requires native release qualification, and paid rewards follow the
 separate [cooperative capacity plan](COOPERATIVE_CAPACITY.md#beneficiaries-and-community-treasuries).
 
-The [delivery plan](PRIVATE_ALPHA_PLAN.md) and
-[progress board](project-tasks.v1.json) carry the current work order. Finish
-independent accounts, verified invitations, encrypted DMs, and delivery across
-restart and disconnect. Then complete device-to-device recovery, network and
-local security review, packaging, and owner admission for an invited Linux
-Alpha. The older [ADR 0018](adrs/0018-private-alpha-milestones-and-test-scope.md)
+The [Alpha plan](PRIVATE_ALPHA_PLAN.md) and
+[progress board](project-tasks.v1.json) record the original scope and decisions
+on accounts, verified invitations, encrypted DMs, recovery and packaging.
+The older [ADR 0018](adrs/0018-private-alpha-milestones-and-test-scope.md)
 describes the original checkpoint sequence and verification scope.
 
 Storage has a separate local/friends/untrusted-host progression with endpoint
@@ -60,8 +63,8 @@ for the first usable DM build. No private-alpha milestone or promotion gate is
 completed merely by this plan update. Production/review and platform-order
 requirements remain in force, with public licensing deferred under ADR 0017.
 
-The encrypted prototype is integrated on `dev` and `testing`. Independent
-guest acceptance and the private Alpha release review are still open.
+The [private Alpha review](ALPHA_TRANSITION_REVIEW.md) closed for its
+specific candidate. The independent production review remains open.
 Recovery follows the device-to-device ceremony onto a fresh target as
 specified in the private Alpha plan. No portable offline backup format or
 password recovery authority is approved by that milestone.

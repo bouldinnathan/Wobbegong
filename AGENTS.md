@@ -1,8 +1,10 @@
 # Agent collaboration contract
 
-The active goal is a usable encrypted Wobbegong Alpha. Read
-[the delivery plan](docs/PRIVATE_ALPHA_PLAN.md) for the product path and run
-`python3 task.py` for the current human progress view. The small editable board
+For planned work, find the step in the [delivery checklist](docs/PROJECT_PLAN.md).
+As each result is verified, run `./watch_coverage --check ID` and commit the
+checkbox with the work. Use `--uncheck ID` if it regresses. Leave partial steps open.
+
+Run `python3 task.py` for milestones and owner decisions. The small editable board
 is `docs/project-tasks.v1.json`; update it with `task.py set` or a justified
 `task.py add`. Git history holds the retired task and evidence system.
 

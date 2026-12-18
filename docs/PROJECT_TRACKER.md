@@ -1,5 +1,29 @@
 # Project progress board
 
+## Watch the current checklist
+
+Run `./watch_coverage` in a terminal at the repository root. It refreshes
+when the [delivery checklist](PROJECT_PLAN.md) changes. Press Ctrl+C to leave.
+In another terminal, mark a step when its stated result is verified, or edit
+the Markdown checkbox directly. Commit the checkbox change with the work.
+
+| Action | Command |
+| --- | --- |
+| Print one snapshot | `./watch_coverage --once` |
+| Print all steps | `./watch_coverage --list` |
+| Read the plan, exit criteria and references | `./watch_coverage --plan` |
+| Show one stage | `./watch_coverage --list REL` |
+| Mark a step complete | `./watch_coverage --check REL-01` |
+| Reopen a step | `./watch_coverage --uncheck REL-01` |
+
+The overall and per-stage percentages count checked steps divided by all
+steps in scope. Partial work earns zero until checked. The starting point
+is the shipped v0.1.1 release. Earlier milestones stay on the board below
+and never inflate the percentage. No source scan or test run changes a box.
+When piping output, use `--watch` to keep monitoring or omit it for one snapshot.
+
+## Milestones and decisions
+
 Run `python3 task.py` from the repository root to see the current Alpha, Beta,
 and production work. `python3 task.py watch` refreshes the same human view;
 Ctrl-C exits. `python3 task.py --json` exposes the small board for other tools.
