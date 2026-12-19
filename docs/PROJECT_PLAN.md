@@ -126,22 +126,24 @@ browser access behind SSH. Review protocol changes independently.
 - [x] REL-17 [released] Check Firefox and Chromium launcher pairing, a second browser, cancellation and manual recovery without leaking codes.
 - [ ] REL-18 Check headless pairing on both package families with default and selected vaults. Restart locked, unlock over SSH and release the vault on stop.
 - [x] REL-19 [released] Update PRIVACY.md and SECURITY.md. Link shipped capabilities to the exact release, including discovery limits, repair, streaming and disk use.
-- [ ] REL-20 Give plain-language examples at each router setup prompt. Suggest this computer’s LAN or VPN address, explain when to enter another Wobbegong router, and let users correct mistakes or start independently without rerunning setup.
+- [ ] REL-20 Make Enter accept a working default at every Wobbegong router prompt. Show plain-language examples and let users correct mistakes. On a fresh host with a usable LAN address, verify a second client can connect on TCP 19410 after setup and after reboot without an account or a manually entered address.
 
 ### Router setup examples for REL-20
 
-1. **Which address should people use to reach this computer?** Show the
-   detected LAN and VPN addresses with their interface names. For example,
+1. **Which address should people use to reach this computer?** Suggest the
+   primary LAN address and list other LAN or VPN choices by name. For example,
    “Press Enter to use this computer’s Wi-Fi address, 192.168.1.50, on TCP
    port 19410. To change the port, enter 192.168.1.50:20000.” Explain that
    the home router’s address is only appropriate if Wobbegong is running
-   on that device. If no usable address is available, explain how to find
-   one and ask again.
-   Catch unassigned addresses and `0.0.0.0` before changing any packages.
+   on that device. Catch unassigned addresses and `0.0.0.0` before changing
+   packages. If no safe interface is available, start in “Waiting for a
+   network” and retry when one appears. Offer manual selection. Never
+   silently bind to every interface or open a firewall port.
 2. **Do you already have another Wobbegong router to connect to?** For
    example, “Enter its name or address, such as 192.168.1.60, or press
-   Enter if this is your first Wobbegong router.” Show the fingerprint
-   for comparison. If the host is unreachable, runs a different service
+   Enter to start independently.” Until permanent routers are available,
+   Enter starts a local router with no upstream. For a custom host, show
+   the fingerprint for comparison. If the host is unreachable, runs a different service
    or fails verification, explain the problem. Offer retry, edit, start
    independently or cancel. Never silently trust a changed key.
 3. **When starting independently**, explain that people can connect
@@ -149,6 +151,15 @@ browser access behind SSH. Review protocol changes independently.
    waits for connections and will not automatically find another network.
    Show how to add a trusted router later. Distinguish “Listening” from
    “Connected to another Wobbegong router” in the final status.
+4. **Once recommended routers are available**, offer “Connect automatically”
+   by default on fresh installs. Show the recommended choices, custom host,
+   independent and private options before contacting a public router.
+   Honor the saved choice on restart and upgrade. Existing independent
+   installations stay independent unless the operator opts in.
+
+Keep operating system authorization separate. A blank answer must never
+approve a host-wide upgrade or enable unattended system upgrades. Keep
+the existing update preference when the user presses Enter.
 
 **Exit** — Storage failures are visible and retries are safe. Verify the
 upgrade from the preceding release without losing access to the same vault.
@@ -165,15 +176,18 @@ before publishing. Recheck only affected failures.
 - [ ] NET-04 Include a pinned address in router invitations. Refuse mismatches and unknown unattended hosts until approved.
 - [ ] NET-05 Enforce connection-bound permissions. Expire and withdraw public handles and explain residual metadata visible to operators.
 - [ ] NET-06 Separate discovery, key verification and admission. Bound peer selection and let optional LAN discovery fail without blocking other routes.
-- [ ] NET-07 Deploy independent bootstrap relays with a signed expiring list, rotation, revocation, outage monitoring and safe offline fallback.
+- [ ] NET-07 Publish a signed, expiring list of ready-to-use routers from independent operators. Include verified identities and addresses. Check availability, rotate keys and remove revoked or expired entries. Keep the first-router path usable without the list.
 - [x] NET-08 [released] Schedule retries per peer with jitter. Suspend discovery offline, cancel it on shutdown and resume when connectivity returns.
 - [ ] NET-09 Respect IP disclosure preferences in direct connections and NAT traversal. Evaluate authenticated UDP alongside TCP. Preserve ordering on relay fallback and handoff.
 - [ ] NET-10 Review public exposure, metadata, abuse limits and operator shutdown before enabling internet routing. Leave firewall changes to operators.
 - [x] NET-11 [released] Exercise two clients and one router on default and custom ports. Cancel, approve, restart, reject a changed key and deliver queued text once.
-- [ ] NET-12 Connect two fresh installs via trusted discovery without typing relay credentials. Demonstrate failover when one operator disappears.
+- [ ] NET-12 In automatic mode, connect two fresh installs through a healthy recommended router by pressing Enter. Verify its identity before use. Try another approved operator on failure. If none qualify, keep local routing available, show the reason and retry later.
 - [ ] NET-13 Start a first router alone and join a second private mesh via authenticated introductions. Keep private groups distinct and make first-discovery celebrations optional.
 - [ ] NET-14 Support outbound-only helpers and isolated LANs without port forwarding. Mark reachability separately and keep private traffic off unapproved paths.
 - [ ] NET-15 Let recipients set hourly and daily limits on unsolicited requests. Bound relay traffic separately. Preserve valid personal invitations and explicit blocks without public identity tracking.
+- [ ] NET-16 Give each mesh its own router and node allowlists and blocklists based on verified identity. Blocks take precedence. Close blocked sessions and enforce the same rules on incoming and outgoing connections, saved peers, discovery and retries. Check that a change of IP address cannot bypass a block.
+- [ ] NET-17 Pilot an optional private mesh for a company or group. Enroll approved routers, devices and users through a trusted invitation or managed profile. Reject outsiders by default. Enforce membership at endpoints and routers for messages, invitations, forwarding and storage in both directions. Support revocation and keep personal profiles separate.
+- [ ] NET-18 Verify private isolation with two company members and an outside node. Check internal delivery, outside contact in both directions, a public route suggested by a member, a revoked device and a restart. When all private routers fail, queue messages or show an error. Never contact public discovery, publish private records, bridge meshes or fall back to public routes.
 
 **Exit** — Two users can exchange encrypted messages after an outage without
 trusting an unknown key or silently weakening their privacy settings.
