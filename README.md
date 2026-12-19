@@ -9,7 +9,7 @@ You need `curl` and administrator access. Arch and Manjaro prompt before
 upgrading the entire system. Scheduled updates are a separate choice.
 
 ```sh
-(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.2/install-linux.sh -o "$wbg_install" && printf "%s  %s\n" 92ba71a516e7b215342a010237621e10185f0173f024d373cccec07713abf0b9 "$wbg_install" | sha256sum -c - && sh "$wbg_install" --desktop)
+(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/bouldinnathan/Wobbegong/073a963641e0a206de2932c6aaa23e47134d2be8/packaging/wobbegong-secure-linux/install-release.sh -o "$wbg_install" && printf "%s  %s\n" 00c2f6cf703741f641e2bd16239106cdaec74e7bc8796b59bc13a6626122ba2b "$wbg_install" | sha256sum -c - && sh "$wbg_install" --desktop)
 ```
 
 Keep the suggested name or choose your own, then set a vault passphrase.
@@ -45,7 +45,7 @@ entry or launch `/usr/bin/wobbegong --offline` after quitting the app.
 Paste this on your Linux host.
 
 ```sh
-(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.2/install-linux.sh -o "$wbg_install" && printf "%s  %s\n" 92ba71a516e7b215342a010237621e10185f0173f024d373cccec07713abf0b9 "$wbg_install" | sha256sum -c - && sh "$wbg_install" --headless)
+(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/bouldinnathan/Wobbegong/073a963641e0a206de2932c6aaa23e47134d2be8/packaging/wobbegong-secure-linux/install-release.sh -o "$wbg_install" && printf "%s  %s\n" 00c2f6cf703741f641e2bd16239106cdaec74e7bc8796b59bc13a6626122ba2b "$wbg_install" | sha256sum -c - && sh "$wbg_install" --headless)
 ```
 
 As the service user, run this on a fresh installation.
@@ -71,18 +71,25 @@ service's vault. The vault locks after restart. Keep the browser port private.
 Paste this on the router host as the user who will run the service.
 
 ```sh
-(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.2/install-linux.sh -o "$wbg_install" && printf "%s  %s\n" 92ba71a516e7b215342a010237621e10185f0173f024d373cccec07713abf0b9 "$wbg_install" | sha256sum -c - && sh "$wbg_install" --router)
+(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/bouldinnathan/Wobbegong/073a963641e0a206de2932c6aaa23e47134d2be8/packaging/wobbegong-secure-linux/install-release.sh -o "$wbg_install" && printf "%s  %s\n" 00c2f6cf703741f641e2bd16239106cdaec74e7bc8796b59bc13a6626122ba2b "$wbg_install" | sha256sum -c - && sh "$wbg_install" --router)
 ```
 
-Enter the router's LAN or VPN IP. The recommended listener is **TCP 19410**.
-For another port, specify `IP:port`. Allow inbound connections to the chosen
-TCP port only from trusted LAN or VPN peers. The installer leaves firewall
-rules unchanged.
+**First router? Press Enter at both router questions.** The installer
+suggests this computer’s private address on **TCP 19410**. Enter accepts
+that choice, then starts an independent router that others can connect to
+directly. No Wobbegong account is needed. Arch and Manjaro ask separately
+before upgrading the entire system.
 
-At the upstream prompt, press Enter to start the first relay on a trusted
-network. To join an existing network, enter its relay host and compare the
-fingerprint with its operator. The service starts at boot with its own
-identity. No account is needed. Account linking and credit are still planned.
+To use a fixed address, type one shown for this computer, such as
+`192.168.1.50` or `192.168.1.50:20000`. To join an existing network, enter
+the **other Wobbegong router’s** name or IP at the second prompt and check
+its fingerprint with its operator. No public router is selected automatically.
+
+The service starts at boot. Automatic setup checks the selected network
+interface again on startup and waits if no private address is available.
+Existing installations keep their settings and identity. Restrict inbound
+access to trusted LAN or VPN peers. The installer leaves firewall rules
+unchanged. Account linking and credit are still planned.
 
 Display your router's address and fingerprint to share with other users.
 
