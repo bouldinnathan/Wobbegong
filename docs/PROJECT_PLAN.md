@@ -1,31 +1,87 @@
-# Wobbegong delivery plan after v0.1.1
+# Wobbegong delivery plan for everyday use
 
-Run `./watch_coverage` to follow progress. Use `./watch_coverage --list` for
-the checklist or `./watch_coverage --plan` for this document.
-Mark a verified result with `./watch_coverage --check REL-01`
-or edit its checkbox here. Reopen it with `./watch_coverage --uncheck REL-01`.
-Each checked step counts once. The percentage measures completion of this plan.
-It says nothing about test coverage, effort remaining or security assurance.
+**First goal — two people using encrypted text on real devices.** Open the
+installed Linux client, invite one friend, talk in both directions, close
+the app and resume the same conversation. Send one message while the other
+person is offline. It should arrive once and stay visible after restart.
 
-**Starting point.** [Linux v0.1.1](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.1)
-(`10eba92`) ships one installer, signed APT and pacman updates, suggested names,
-desktop pairing, host entry with fingerprint approval on TCP 19410 and an
-account-free first router for a trusted LAN or VPN. Custom ports still work.
-The release is experimental. Keep the browser API on loopback and use SSH
-for remote access. Preserve old installers, vaults, node identities and pins.
+[Linux v0.1.1](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.1)
+(`10eba92`) ships signed APT and pacman updates, suggested names, browser pairing, pinned
+relay connections and a first router. Start with those on a trusted LAN
+or VPN. Keep the browser interface on loopback. Use a known relay and
+non-sensitive messages during the experimental trial. No public port,
+paid service, shared storage or automatic discovery is needed for this path.
 
-The [v0.1.1 checklist](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.1/docs/PROJECT_PLAN.md)
-records completed Alpha work, recovery decisions and publication history.
-[A-06](ALPHA_TRANSITION_REVIEW.md) covers its original candidate. P-02 covers
-initial publication. Neither closes independent review. The stages below are
-proposed in order. They break down B-01, B-02 and P-01 on the
-[progress board](PROJECT_TRACKER.md). Keep owner decisions on that board.
+Run `./watch_coverage` for progress, `./watch_coverage --list DAILY` for the
+first session and `./watch_coverage --plan` for this file. Mark a verified
+result with `./watch_coverage --check DAY-01`. See the
+[tracker guide](PROJECT_TRACKER.md) for implementation, publication and blockers.
 
-## REL | v0.1.2 Reliability and installation
+### What to work on next
 
-Start with the five highest-priority review findings. Trace each against the
-running code before closing it. Keep the Rust engine, encrypted endpoints
-and ciphertext-only relays. Review protocol changes independently.
+1. Follow **Daily usability** in order. Fix the first thing that actually
+   stops the conversation. Start using the private text path as soon as it
+   works. Keep another way to contact the other person during the trial.
+   An unfinished attachment or call check can stay open while you try text.
+2. Finish the **next release** fixes and request approval for a signed
+   update. Protect account access and delivery first. If a call or capture
+   path is unsafe, keep it disabled until fixed. Ship independent fixes early.
+3. Work on **networking and GrapheneOS together** once text works. A phone
+   trial can use the same private router. Skip blocked work and proceed to
+   the next independent step. Then follow phases 4–9 below.
+
+These views select existing steps by ID or section in priority order.
+They overlap. The full project counts each checkbox once. The first 84 IDs
+remain in the plan. Added steps cover previously missing user journeys and
+the approved design decisions. Earlier Alpha and publication milestones
+stay on the [milestone board](PROJECT_TRACKER.md). A percentage measures
+verified work in this plan, never elapsed effort or security assurance.
+
+| View | Dashboard label | Steps in order |
+| --- | --- | --- |
+| DAILY | Daily usability | DAY-01 DAY-02 DAY-03 REL-05 DAY-04 REL-06 NET-11 DAY-05 DAY-06 REL-03 |
+| RELEASE | Next release v0.1.2 | DAILY REL-01 REL-02 REL-04 REL-09 REL-17 NET-02 NET-08 DAY-07 DAY-08 MEDIA-06 REL-16 REL-19 |
+| NETWORK | Networking | NET |
+| MOBILE | GrapheneOS and mobile | MOB |
+| INFRA | Infrastructure | NODE STORE |
+| FULL | Full project | ALL |
+| READY | Production readiness | BETA PROD |
+
+### How to close a step
+
+Verify the affected outcome once in a representative setup. When it fails,
+fix the cause and repeat only the affected path. After three failed attempts
+change approach or report the blocker. Never mark an item complete just for
+writing a plan, passing a library test or publishing a build. Record owner
+decisions on the existing board. The plan breaks down B-01, B-02 and P-01.
+[A-06](ALPHA_TRANSITION_REVIEW.md) covers the original Alpha candidate and
+P-02 covers initial publication. Independent review remains open.
+The [earlier checklist](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.1/docs/PROJECT_PLAN.md)
+records the recovery and publication history.
+
+## DAY | 1. Everyday messages on Linux
+
+- [ ] DAY-01 Launch from the menu on two real Linux devices. Reopen an existing vault on one and create a separate test account on the other without overwriting data.
+- [ ] DAY-02 Start or select one trusted router without an upstream. Enter its host, confirm the fingerprint and reconnect after unlock. Show the route, default TCP port 19410 and any connection error.
+- [ ] DAY-03 Exchange a one-use invitation and compare contact safety codes. Save both contacts. Confirm that a reused or revoked invite cannot add someone.
+- [ ] DAY-04 Exchange encrypted text both ways. Check the right sender, message order, visible errors and a single copy of each reply.
+- [ ] DAY-05 Show unread counts and a private notification while the conversation is closed. Open the right thread and clear the count when read.
+- [ ] DAY-06 Restart locked and reopen the same history. Recover a disposable account from a trusted device and show what cannot be recovered without one.
+- [ ] DAY-07 Send a picture, GIF and small file. Preview, reopen and download the original bytes. Show a clear error if a copy is unavailable.
+- [ ] DAY-08 Collapse long encoded values to one line. Copy the full value deliberately and keep private codes out of logs and notifications.
+
+**Exit** — The DAILY view covers a working two-person text conversation,
+an outage, safe restart and recovery. Share feedback from real use before
+building new features. Attachment and screen-sharing fixes are in RELEASE.
+
+## REL | 1. Reliability and Linux updates
+
+Keep the Rust encryption engine and ciphertext-only relays. Resolve the
+five priority findings below against the running application. The RELEASE
+view names the first patch. The remaining installer and OS checks follow
+in small 0.1.x updates, scoped to the systems and roles being changed.
+Preserve existing installers, vaults, node identities and pins. Keep remote
+browser access behind SSH. Review protocol changes independently.
 
 - [ ] REL-01 Propagate failed directory writes in service.rs. Only acknowledge durable storage after commit. Retry without duplicating a record.
 - [ ] REL-02 Bound relay_dht.rs by total and per-writer bytes and counts. Expire, renew and delete records, then reconcile usage at restart.
@@ -47,12 +103,14 @@ and ciphertext-only relays. Review protocol changes independently.
 - [ ] REL-18 Check headless pairing on both package families with default and selected vaults. Restart locked, unlock over SSH and release the vault on stop.
 - [ ] REL-19 Update PRIVACY.md and SECURITY.md. Link shipped capabilities to the exact release, including discovery limits, repair, streaming and disk use.
 
-**Exit** — A failed write is visible, a retry is safe and supported upgrades
-preserve account access. Use one focused pass per system. Include the
-outstanding 0.1.0-2 to 0.1.1-1 upgrade check and use the preceding release
-for subsequent upgrades. Recheck only affected failures.
+**Exit** — Storage failures are visible and retries are safe. Verify the
+upgrade from the preceding release without losing access to the same vault.
+Include the outstanding 0.1.0-2 to 0.1.1-1 upgrade in the installation checks.
+Stop an affected rollout on data loss, credential exposure, wrong-key
+connections, broken updates or unusable startup. Obtain owner approval
+before publishing. Recheck only affected failures.
 
-## NET | v0.2 Trusted automatic networking
+## NET | 2. Automatic networking (v0.2)
 
 - [ ] NET-01 Persist offline mode and routing privacy choices. Block silent single-relay fallback in strict mode and label degraded routes otherwise.
 - [ ] NET-02 Add retry, change port, invitation and offline choices. Show lock, approval, direct or relayed connections, pending messages and recovery.
@@ -66,26 +124,72 @@ for subsequent upgrades. Recheck only affected failures.
 - [ ] NET-10 Review public exposure, metadata, abuse limits and operator shutdown before enabling internet routing. Leave firewall changes to operators.
 - [ ] NET-11 Exercise two clients and one router on default and custom ports. Cancel, approve, restart, reject a changed key and deliver queued text once.
 - [ ] NET-12 Connect two fresh installs via trusted discovery without typing relay credentials. Demonstrate failover when one operator disappears.
+- [ ] NET-13 Start a first router alone and join a second private mesh via authenticated introductions. Keep private groups distinct and make first-discovery celebrations optional.
+- [ ] NET-14 Support outbound-only helpers and isolated LANs without port forwarding. Mark reachability separately and keep private traffic off unapproved paths.
+- [ ] NET-15 Let recipients set hourly and daily limits on unsolicited requests. Bound relay traffic separately. Preserve valid personal invitations and explicit blocks without public identity tracking.
 
 **Exit** — Two users can exchange encrypted messages after an outage without
 trusting an unknown key or silently weakening their privacy settings.
 
-## NODE | v0.3 Node ownership and verified service
+## MOB | 3. GrapheneOS alongside networking
+
+Start with the physical GrapheneOS handset and a known Linux router. Deliver
+a signed messaging build before broad Android work. This can proceed while
+NET is active. Neither automatic public discovery nor a storage market is
+needed for the phone trial.
+
+- [ ] MOB-01 Ship a signed Google-independent APK with version detection, an authenticated update path and failed-update recovery.
+- [ ] MOB-02 Enroll a real GrapheneOS device by QR code. Confirm both devices, recover selected history and revoke a lost device.
+- [ ] MOB-07 Sync contacts and authorized conversations with the desktop. Send and receive with the desktop switched off and recover missed messages exactly once.
+- [ ] MOB-03 Separate the UI, engine and notifications. Maintain authorized background calls and messages while the UI sleeps without requiring Google services.
+- [ ] MOB-04 Verify reboot, Wi-Fi and mobile handoff, notifications, battery use and an in-place update on physical hardware.
+- [ ] MOB-05 Check opt-in nearby discovery, interface selection and offline exchange. Keep Bluetooth and optional push under user control.
+- [ ] MOB-06 Qualify broader Android hardware and document installation, update, recovery and support limits.
+- [ ] MOB-08 Offer clear per-device usage limits. Default cellular and secondary battery-device help off. Pause on low battery, thermal pressure or metered links.
+
+**Exit** — A linked GrapheneOS phone receives messages independently and
+keeps the same account through restarts, network changes and updates.
+
+## MEDIA | 4. Improve calls and playback
+
+- [ ] MEDIA-01 Check encrypted file previews, voice notes and GIF search with keyboard, touch and reduced motion. Collapse long codes and copy the full value on request.
+- [ ] MEDIA-02 Separate session playback from offline retention. Queue saves with per-item progress and cancellation. Recover partial saves.
+- [ ] MEDIA-03 Improve adaptive playback, source switching, formats and hardware decoding. Keep YouTube in its consented official player with provider ads and availability.
+- [ ] MEDIA-04 Synchronize play, pause, seek, late join and reconnect for uploads and authorized YouTube sessions.
+- [ ] MEDIA-05 Replace periodic capture frames with endpoint-encrypted, congestion-controlled audio and video. Verify native capture, consent and reconnect.
+- [ ] MEDIA-06 Clear screen sharing on both ends after stop, permission loss or disconnect. Check stale frames across browsers and devices.
+- [ ] MEDIA-07 Distinguish duplicate-send protection from view-once access while preserving existing APIs.
+- [ ] MEDIA-08 Coordinate unopened, viewed, withdrawn and expired media across devices. Retire keys and disclose capture and deletion limits.
+- [ ] MEDIA-09 Provide quick device switching, mute, deafen, per-user volume and push-to-talk. Preserve mute through reconnect and device changes.
+- [ ] MEDIA-10 Run an encrypted group call. Show members, rotate access on joins and leaves and keep forwarding nodes unable to decrypt.
+- [ ] MEDIA-11 Let users select a screen, application, audio and quality. Offer simultaneous shares, a visible stop button and privacy protection for presentations.
+- [ ] MEDIA-12 Search authorized shared collections before contacting a provider. Strip known tracking from links without breaking signatures, offer the original and fetch previews only with permission.
+- [ ] MEDIA-13 Preserve originals by default for downloads and seeding. Allow separately authorized lower-quality streams, cellular limits and temporary extra replicas for popular items.
+- [ ] MEDIA-14 Add temporary guest meetings, host controls, listen-only broadcasts and device handoff. Distinguish public streams and gate recording and transcripts on consent.
+- [ ] MEDIA-15 Support gaming channels, per-channel transmit controls and accessibility shortcuts. Expose conflicting hotkeys and degrade video before voice.
+
+**Exit** — Interrupted sessions recover, sharing ends visibly and recipients
+can see whether content is temporary, saved or provider-hosted.
+
+## NODE | 5. Manage the nodes you run
 
 - [ ] NODE-01 Separate temporary forwarding, bounded mailboxes, expiring directory records and optional contributions from personal vaults.
-- [ ] NODE-02 Let desktop users opt into helping. Give an unclaimed router a suggested name, join a trusted network at boot and forward a real encrypted envelope after reconnect.
+- [ ] NODE-02 Honor the desktop contribution settings. Give an unclaimed router a suggested name, join a trusted network at boot and forward a real encrypted envelope after reconnect.
 - [ ] NODE-03 Show inbound reachability, active and idle peers, uptime, last success and retry state. Count connections already open at startup.
 - [ ] NODE-04 Enforce operator bandwidth, disk and retention limits. Provide pause, drain, stop and withdrawal controls.
 - [ ] NODE-05 Claim a router or headless service with a short-lived code or QR invitation. Confirm both ends and reject replay or a second owner.
 - [ ] NODE-06 List linked nodes with limited controls. Revoke lost devices or unlink without sharing messaging keys or replacing node identity.
 - [ ] NODE-07 Track accepted, forwarded, delivered and expired traffic separately. Bound the history of eligible work before a claim.
 - [ ] NODE-08 Verify independent receipts and credit eligible history once. Reject duplicates and self-generated work. Label unverifiable or expired activity.
+- [ ] NODE-09 Enable bounded assistance on eligible devices. Scale defaults to free space, bandwidth and power. Explain each role and let users adjust limits or opt out. Keep paid work, computing and firewall changes off.
+- [ ] NODE-10 Provide separately limited headless, container, NAS and Home Assistant deployment. Verify upgrades preserve node identity, configured limits and user storage.
+- [ ] NODE-11 Show private per-device contributions by service and time. Separate verified capacity, assigned work and sponsorship. Avoid double credit and allow disputes.
 
 **Exit** — A router contributes before registration, survives updates, links
 later and loses remote privileges on revocation. Local counters alone earn
 no credit. Keep payouts, markets and outside compute disabled.
 
-## STORE | v0.4 Distributed storage and media reuse
+## STORE | 6. Distributed storage and reuse
 
 - [ ] STORE-01 Show total disk use by media, vault overhead, mailboxes, directory and other files. The 256 MiB default covers encrypted media blocks only.
 - [ ] STORE-02 Enforce reservations during concurrent transfers, full disks and quota changes. Clean up after restart without losing pinned copies or messages.
@@ -97,37 +201,17 @@ no credit. Keep payouts, markets and outside compute disabled.
 - [ ] STORE-08 Extend scheduled repair to independent hosts with bounded memory and final integrity checks. Replace lost replicas and honor deletions.
 - [ ] STORE-09 Measure recovery, redundancy costs and verified storage service separately from cached availability. Apply the agreed personal storage rules.
 - [ ] STORE-10 Demonstrate Alice reusing Bob’s authorized GIF without contacting the provider. Deny unauthorized retrieval and explain when the last copy disappears.
+- [ ] STORE-11 Offer local, mesh-only, hybrid and ephemeral history. Keep mesh-only content and previews off persistent endpoint storage. Explain offline and key-loss risks.
+- [ ] STORE-12 Allow voluntary personal or pooled sponsorship. Count physical replica or coding cost once, plus overhead and a configurable 10% reserve. Separate sponsorship from earned work.
+- [ ] STORE-13 Select independent replicas or erasure coding per conversation. Show achieved protection on small meshes, including one available copy out of three requested.
+- [ ] STORE-14 Start repair on confirmed removal or critical loss. Handle temporary outages, grace, sponsorship and export before expiry without resurrecting erased data.
+- [ ] STORE-15 Support separate quotas on disks, NAS and authorized cloud stores. Check actual retrieval, owner withdrawal and correlated failures, including a whole operator going offline.
+- [ ] STORE-16 Enforce conversation retention, edit and retraction windows across managed quotes, indexes and restores. Keep independent grants separate from revocable references.
 
 **Exit** — Authorized reuse and recovery work under bounded storage, including
 when a peer leaves. Follow the [shared storage decisions](DISCORD_COMMUNITY_BETA_PLAN.md).
 
-## MOB | v0.5 GrapheneOS and mobile
-
-- [ ] MOB-01 Ship a signed Google-independent APK with version detection, an authenticated update path and failed-update recovery.
-- [ ] MOB-02 Enroll a real GrapheneOS device by QR code. Confirm both devices, recover selected history and revoke a lost device.
-- [ ] MOB-03 Separate the UI, engine and notifications. Maintain authorized background calls and messages while the UI sleeps without requiring Google services.
-- [ ] MOB-04 Verify reboot, Wi-Fi and mobile handoff, notifications, battery use and an in-place update on physical hardware.
-- [ ] MOB-05 Check opt-in nearby discovery, interface selection and offline exchange. Keep Bluetooth and optional push under user control.
-- [ ] MOB-06 Qualify broader Android hardware and document installation, update, recovery and support limits.
-
-**Exit** — A linked GrapheneOS phone receives messages independently and
-keeps the same account through restarts, network changes and updates.
-
-## MEDIA | v0.6 Calls, playback and expiring media
-
-- [ ] MEDIA-01 Check encrypted file previews, voice notes and GIF search with keyboard, touch and reduced motion. Collapse long codes and copy the full value on request.
-- [ ] MEDIA-02 Separate session playback from offline retention. Queue saves with per-item progress and cancellation. Recover partial saves.
-- [ ] MEDIA-03 Improve adaptive playback, source switching, formats and hardware decoding. Keep YouTube in its consented official player with provider ads and availability.
-- [ ] MEDIA-04 Synchronize play, pause, seek, late join and reconnect for uploads and authorized YouTube sessions.
-- [ ] MEDIA-05 Replace periodic capture frames with endpoint-encrypted, congestion-controlled audio and video. Verify native capture, consent and reconnect.
-- [ ] MEDIA-06 Clear screen sharing on both ends after stop, permission loss or disconnect. Check stale frames across browsers and devices.
-- [ ] MEDIA-07 Distinguish duplicate-send protection from view-once access while preserving existing APIs.
-- [ ] MEDIA-08 Coordinate unopened, viewed, withdrawn and expired media across devices. Retire keys and disclose capture and deletion limits.
-
-**Exit** — Interrupted sessions recover, sharing ends visibly and recipients
-can see whether content is temporary, saved or provider-hosted.
-
-## COM | v0.7 Communities and account safety
+## COM | 7. Communities and Discord
 
 - [ ] COM-01 Unify invitations, visual safety-code checks, blocking, reporting and removal. Explain recovery choices during signup.
 - [ ] COM-02 List active sessions and devices. Contain compromise, rotate credentials, end sessions, warn trusted contacts and show revocation progress.
@@ -137,12 +221,35 @@ can see whether content is temporary, saved or provider-hosted.
 - [ ] COM-06 Preview selected Discord channels, omissions and duplicate counts. Resume interrupted imports and preserve observed versions and deletions.
 - [ ] COM-07 Verify a permitted ongoing source and each viewer’s eligibility. Pause on uncertainty and revoke stale access. Exclude Discord DMs and private groups.
 - [ ] COM-08 Select export, Markdown, wiki, gaming and Git tools from user feedback. Check recording consent, extension isolation, API, bot and federation permissions.
+- [ ] COM-09 Support personal, work and temporary identities with optional recovery. Restrict management of company accounts to their disclosed scope and prevent cross-profile leaks.
+- [ ] COM-10 Offer owner, shared and delegated governance, succession and approval for destructive actions. Resolve disconnected policy conflicts without restoring revoked access.
+- [ ] COM-11 Preserve permitted server structure, threads and history across authorized imports. Distinguish conflicting observations, source edits and gaps without counting replicas as witnesses.
+- [ ] COM-12 Show private archive, shared migration and ongoing sync separately. Require the actual author’s permission to publish outward and offer a source-app fallback.
 
 **Exit** — A membership change affects new and historical access consistently.
 Honor the [community and Discord decisions](DISCORD_COMMUNITY_BETA_PLAN.md)
 and the [existing import formats](ROADMAP.md#discord-style-dataset-imports).
 
-## BETA | Invited Beta
+## EXT | 8. Platforms, interface and integrations
+
+- [ ] EXT-01 Extend signed Linux installs to more distributions through one bootstrap. Add portable and unattended profiles, a diagnostic command and safe repair.
+- [ ] EXT-02 Provide signed release channels, restart scheduling and verified peer or offline updates. Require separate consent for whole-system upgrades and preserve compatible recovery state.
+- [ ] EXT-03 Transfer selected settings and encrypted backups across devices without reviving deleted content, cloning node identities or exposing recovery secrets.
+- [ ] EXT-04 Expose a versioned carrier API and manual encrypted import and export. Support fragments, one-way delivery, delayed acknowledgments and duplicate rejection.
+- [ ] EXT-05 Scope transport, storage and publishing permissions separately. Let users choose routes and external services. Test delivery when the normal route disappears.
+- [ ] EXT-06 Provide sandboxed extensions, scoped bots, signed webhooks and revocable automations. Reveal any plaintext recipient and require approval for expanded access.
+- [ ] EXT-07 Add an optional unified inbox, verified links between platform identities, independent clients, accessible exports and provider-specific permissions.
+- [ ] EXT-08 Build a light native desktop experience with optional browser access. Offer simple and advanced layouts, declarative themes, search, quiet hours and per-device privacy controls.
+- [ ] EXT-09 Measure idle CPU, memory and battery use. Reduce background work under load. Verify keyboard, screen-reader, touch, contrast, motion and localization support.
+- [ ] EXT-10 Separate view-only sharing from remote assistance. Require explicit grants, visible controls, an immediate stop and separately enrolled unattended administration.
+- [ ] EXT-11 Review source licensing, contributor rights, branding, interoperability and independent distribution. Document maintainer delegation, succession and release-key recovery.
+
+**Exit** — Ship useful slices independently. The v0.8 integration target
+keeps native messaging usable without a specific third party or plugin.
+Check Windows, Linux ARM64, Home Assistant and Apple readiness in PROD-07,
+PROD-08 and PROD-06. A platform decision does not establish support.
+
+## BETA | 8. Invited Beta (v0.9)
 
 - [ ] BETA-01 Resolve selected Alpha feedback on usability, performance, accessibility and reliability. Publish known limitations for the candidate.
 - [ ] BETA-02 Run a bounded cross-platform check of invitations, encrypted DMs, offline delivery, recovery and lost-device revocation.
@@ -151,7 +258,7 @@ and the [existing import formats](ROADMAP.md#discord-style-dataset-imports).
 
 **Exit** — The owner approves the exact candidate for a wider invited group.
 
-## PROD | Production readiness
+## PROD | 8. Production review (v1.0)
 
 - [ ] PROD-01 Commission independent review of cryptography, permissions, recovery, routing, metadata, storage, deletion, updates and operations for the candidate.
 - [ ] PROD-02 Resolve findings and recheck affected paths. Assess capacity, abuse resistance, reliability under failures, accessibility and privacy.
@@ -171,6 +278,41 @@ A documented deferral keeps an unsupported target out of the release matrix.
 
 **Exit** — Independent evidence supports each production claim. A completed
 checklist cannot authorize publication or substitute for owner approval.
+
+## LATER | 9. Optional long-term projects
+
+These steps are outside the v1.0 release requirements. Retain the separate
+[compute](COMPUTE.md) and [economic](COOPERATIVE_CAPACITY.md) restrictions.
+Design approval does not authorize real workloads, money or deployment.
+
+- [ ] LATER-01 Design optional replaceable hosting with encrypted migration, measured availability and independent subscriptions. Preserve free essential communication.
+- [ ] LATER-02 Evaluate separate, explicitly enrolled computing with reviewed fixed workloads, synthetic inputs, bounded resources, independent verification and a local stop.
+- [ ] LATER-03 Evaluate optional service markets independently of messaging and storage reciprocity. Keep tokens, financial rewards and arbitrary workloads disabled.
+- [ ] LATER-04 Prototype low-power appliances, long outages and authorized alternative transports. Demonstrate delayed synchronization between isolated networks.
+
+**Exit** — Evaluate each project separately. Wobbegong must remain usable
+without any of these systems.
+
+### Decision map
+
+The 257 interview decisions set direction. Each row maps a group of decisions
+to its delivery work. Approval alone never marks a task complete. Later decisions settle
+contradictions with earlier proposals. Preserve the separate approvals
+for publication, licensing changes, external workloads and financial systems.
+
+| Decisions | Where to look | Default or constraint |
+| --- | --- | --- |
+| Q1–25 | DAY, REL, NET | Local identity, opt-in public profiles, trusted introductions and no mandatory central host. Offer balanced routing, stricter privacy or explicit direct connections. |
+| Q26–52 | NODE, STORE | Basic communication remains free. Account for actual usage, limited mailboxes, independent replicas, sponsorship and separately funded grace. |
+| Q53–66 | EXT, NODE, STORE | Carriers move ciphertext. Verify useful work independently and label small-network trust separately. |
+| Q67–96 | DAY, MOB, COM | Users choose recovery or none. Keep business identities separate. Community authority never follows from hosting. |
+| Q97–110 | STORE, COM, MEDIA | Distinguish local deletion, retraction, expiration, lost access and unavailable data. Keep consent and disclosure limits visible. |
+| Q111–142 | DAY, MEDIA, EXT | Acquire eligible media once, prioritize authorized copies and original quality, and require consent for capture and external processing. |
+| Q143–177 | COM, EXT | Select imports, permissions and layouts. Keep Discord private chats excluded. Minimize metadata, pressure on devices and unwanted notifications. |
+| Q178–196 | REL, MOB, EXT, PROD | Prefer one install action, signed updates and reversible migrations. Qualify each supported platform independently. |
+| Q197–230 | EXT, PROD, LATER | Open development, independent clients, no forced advertising or telemetry. Keep official release authority separate from network control. |
+| Q231–248 | All phases | Fix working paths first. Use small commits, focused checks and owner-approved public releases. Block unsafe paths and keep unrelated work moving. |
+| Q249–257 | Cross-cutting | Disclose bounded defaults and opt-outs. Protect device credentials. Allow sponsorship and small-network operation without making optional economics a prerequisite. |
 
 ### Engineering references
 

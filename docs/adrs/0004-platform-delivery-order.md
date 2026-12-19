@@ -2,6 +2,8 @@
 
 - Status: accepted
 - Date: 2026-08-02
+- [ADR 0019](0019-early-grapheneos-trial.md) supersedes only the start
+  condition for GrapheneOS development.
 
 ## Context
 

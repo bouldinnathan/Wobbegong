@@ -39,9 +39,10 @@ be updated there in the same change that adds evidence; this file remains a
 stable pointer and high-level snapshot.
 
 The delivery order changes only through a superseding ADR with measured reasons.
-Later native product work starts only after the preceding gate passes. The sole
-early exception is a manually invoked, one-shot, predeclared aggregate-time-
-boxed, disposable, and nonblocking shared-core/binding compile probe or one
+The [early GrapheneOS trial](adrs/0019-early-grapheneos-trial.md) runs
+alongside networking once private Linux text works. It leaves all promotion
+gates in place. The other exception is a manually invoked, one-shot,
+time-limited, disposable and nonblocking shared-core/binding compile probe or one
 minimal lifecycle call answering a concrete boundary question. An unknown or
 failed-to-run probe cannot block the current stage, consume its delivery focus,
 become recurring CI or product code, or count as support.

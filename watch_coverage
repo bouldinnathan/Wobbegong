@@ -16,7 +16,9 @@ import time
 
 PLAN = Path(__file__).resolve().parent / "docs" / "PROJECT_PLAN.md"
 SECTION = re.compile(r"## ([A-Z]+) \| (.+)")
-STEP = re.compile(r"- \[([ xX])\] ([A-Z]+-\d{2,}) (.+)")
+STEP = re.compile(r"- \[([ xX])\] ([A-Z]+-\d{2,}) (?:\[([a-z]+)\] )?(.+)")
+VIEW = re.compile(r"\| ([A-Z]+) \| ([^|]+) \| ([A-Z0-9 -]+) \|")
+STATES = ("todo", "implemented", "verified", "released", "blocked")
 
 
 @dataclass(frozen=True)
@@ -24,37 +26,78 @@ class Step:
     line: int
     code: str
     title: str
-    done: bool
+    state: str
+
+    @property
+    def done(self) -> bool:
+        return self.state in ("verified", "released")
+
+    def markdown(self, state: str) -> str:
+        mark = "x" if state in ("verified", "released") else " "
+        tag = "" if state in ("todo", "verified") else f"[{state}] "
+        return f"- [{mark}] {self.code} {tag}{self.title}"
 
 
-def parse(source: str) -> dict[str, list[Step]]:
-    phases: dict[str, list[Step]] = {}
-    seen = set()
+@dataclass
+class Plan:
+    steps: dict[str, Step]
+    sections: dict[str, list[Step]]
+    views: dict[str, list[Step]]
+    labels: dict[str, str]
+
+
+def parse(source: str) -> Plan:
+    plan = Plan({}, {}, {}, {})
+    definitions = []
     prefix = ""
     for number, line in enumerate(source.splitlines(), 1):
         if line.startswith("## "):
             header = SECTION.fullmatch(line)
-            if not header or header[1] in seen:
-                raise ValueError(f"line {number}: invalid or duplicate phase")
-            prefix = header[1]
-            seen.add(prefix)
-            phase = f"{prefix}  {header[2]}"
-            phases[phase] = []
+            if not header or header[1] in plan.sections:
+                raise ValueError(f"line {number}: invalid or duplicate section")
+            prefix, title = header.groups()
+            plan.labels[prefix] = title
+            plan.sections[prefix] = []
         elif line.lstrip().startswith(("- [", "* [", "+ [")):
             match = STEP.fullmatch(line)
             if not match or not prefix or not match[2].startswith(prefix + "-"):
-                raise ValueError(f"line {number}: expected a checkbox and matching phase ID")
-            mark, code, title = match.groups()
-            if code in seen or not title.strip():
+                raise ValueError(f"line {number}: expected a checkbox and matching section ID")
+            mark, code, tag, title = match.groups()
+            if code in plan.steps or not title.strip():
                 raise ValueError(f"line {number}: duplicate ID or empty title for {code}")
-            seen.add(code)
-            phases[phase].append(Step(number, code, title, mark != " "))
-    if not phases or not all(phases.values()):
-        raise ValueError("missing checklist or empty phase")
-    return phases
+            state = tag or ("verified" if mark != " " else "todo")
+            step = Step(number, code, title, state)
+            if state not in STATES or step.done != (mark != " "):
+                raise ValueError(f"line {number}: inconsistent checkbox and state for {code}")
+            plan.steps[code] = step
+            plan.sections[prefix].append(step)
+        elif view := VIEW.fullmatch(line):
+            definitions.append(view.groups())
+    if not plan.sections or not all(plan.sections.values()):
+        raise ValueError("missing checklist or empty section")
+
+    # Views reference IDs, sections or earlier views. They never create tasks.
+    groups = dict(plan.sections, ALL=list(plan.steps.values()))
+    for name, label, refs in definitions:
+        if name in groups or not refs.split():
+            raise ValueError(f"duplicate or empty view: {name}")
+        selected = {}
+        for ref in refs.split():
+            if ref in plan.steps:
+                selected[ref] = plan.steps[ref]
+            elif ref in groups:
+                selected.update((s.code, s) for s in groups[ref])
+            else:
+                raise ValueError(f"{name}: unknown step, section or view: {ref}")
+        plan.labels[name] = label
+        plan.views[name] = groups[name] = list(selected.values())
+    required = {"DAILY", "RELEASE", "NETWORK", "MOBILE", "INFRA", "FULL", "READY"}
+    if not required.issubset(plan.views) or len(plan.views["FULL"]) != len(plan.steps):
+        raise ValueError("missing dashboard view or incomplete FULL view")
+    return plan
 
 
-def update(codes: list[str], done: bool) -> None:
+def update(codes: list[str], state: str) -> None:
     # Lock the directory, since replacing the plan changes its inode.
     import fcntl
 
@@ -66,16 +109,20 @@ def update(codes: list[str], done: bool) -> None:
             raise ValueError("refusing to edit a symlinked plan")
         original = PLAN.read_bytes()
         source = original.decode("utf-8")
-        steps = {s.code: s for group in parse(source).values() for s in group}
+        steps = parse(source).steps
         unknown = set(codes) - steps.keys()
         if unknown:
             raise ValueError("unknown step(s): " + ", ".join(sorted(unknown)))
         lines = source.splitlines(keepends=True)
         for code in codes:
             step = steps[code]
-            if step.done != done:
-                i = step.line - 1
-                lines[i] = ("- [x]" if done else "- [ ]") + lines[i][5:]
+            if state == "released" and not step.done:
+                raise ValueError(f"{code}: verify before marking released")
+            if state == "verified" and step.state == "released":
+                continue
+            i = step.line - 1
+            ending = lines[i][len(lines[i].rstrip("\r\n")):]
+            lines[i] = step.markdown(state) + ending
         revised = "".join(lines)
         if revised == source:
             return
@@ -100,42 +147,71 @@ def meter(steps: list[Step], width: int) -> str:
     total = len(steps)
     filled = done * width // total
     bar = "[" + "#" * filled + "-" * (width - filled) + "] " if width else ""
-    return f"{bar}{done:>2}/{total:<2} {done / total:6.1%}"
+    return f"{bar}{done:>3}/{total:<3} {done / total:6.1%}"
 
 
-def display(phases: dict[str, list[Step]], listing: str | None, live: bool) -> str:
-    steps = [s for group in phases.values() for s in group]
+def display(plan: Plan, listing: str | None, live: bool) -> str:
     cols, rows = shutil.get_terminal_size((80, 24))
-    width = min(100, max(34, cols - 1))
-    bar = max(0, min(16, width - 57))
-    lines = ["Wobbegong  |  Post-v0.1.1 task coverage", meter(steps, min(38, width - 17)), ""]
-    selected = 0
-    for phase, group in phases.items():
-        if listing and phase.split()[0] != listing:
-            continue
-        selected += 1
-        score = meter(group, bar)
-        label = phase if listing is not None else textwrap.shorten(
-            phase, width - len(score) - 1, placeholder="..."
-        )
-        lines.append(f"{label:<{width - len(score) - 1}} {score}")
-        if listing is not None:
-            lines.extend(f"  [{'x' if s.done else ' '}] {s.code} {s.title}" for s in group)
+    width = min(100, max(36, cols - 1))
+    bar = max(0, min(24, width - 46))
+    if listing is not None:
+        groups = {**plan.sections, **plan.views}
+        if listing and listing not in groups:
+            raise ValueError("unknown selection, choose " + ", ".join(groups))
+        lines = []
+        for key in ([listing] if listing else plan.sections):
+            items = groups[key]
+            lines.append(f"{key}  {plan.labels[key]}  {meter(items, 0)}")
+            lines.extend("  " + s.markdown(s.state)[2:] for s in items)
             lines.append("")
-    if not selected:
-        raise ValueError(f"unknown phase: {listing}")
-    if listing is None:
-        todo = [s for s in steps if not s.done]
-        lines += ["", "Next steps" if todo else "All planned steps checked."]
-        for step in todo[:3]:
-            detail = textwrap.wrap(f"{step.code}  {step.title}", width, subsequent_indent="   ")
-            if live and len(lines) + len(detail) + 4 > rows:
-                if step == todo[0]:
-                    lines.append(textwrap.shorten(f"{step.code}  {step.title}", width, placeholder="..."))
-                break
-            lines.extend(detail)
-        lines += ["", "./watch_coverage --list  |  --check ID  |  --uncheck ID" +
-                  ("  |  Ctrl+C to exit" if live else "")]
+        return "\n".join(lines)
+
+    lines = ["Wobbegong  |  Verified tasks by goal", ""]
+    for key, items in plan.views.items():
+        score = meter(items, bar)
+        room = width - len(score) - 1
+        label = textwrap.shorten(plan.labels[key], room, placeholder="...")
+        lines.append(f"{label:<{room}} {score}")
+    steps = list(plan.steps.values())
+    blocked = [s.code for s in steps if s.state == "blocked"]
+    lines += ["", f"Implemented {sum(s.done or s.state == 'implemented' for s in steps)}"
+              f"  |  Verified {sum(s.done for s in steps)}"
+              f"  |  Released {sum(s.state == 'released' for s in steps)}"
+              f"  |  Blocked {len(blocked)}"]
+    if blocked:
+        lines.append(textwrap.shorten("Blocked  " + ", ".join(blocked), width))
+
+    def open_steps(key: str) -> list[Step]:
+        return [s for s in plan.views[key] if not s.done and s.state != "blocked"]
+
+    daily, release = open_steps("DAILY"), open_steps("RELEASE")
+    if daily:
+        heading, queue = "Next for daily use", daily
+    elif release:
+        heading, queue = "Next for the release and parallel work", release
+    else:
+        heading, queue = "Next independent steps", open_steps("FULL")
+    if any(s.code == "DAY-04" and s.done for s in plan.views["DAILY"]):
+        # Keep networking and the phone trial visible alongside patch work.
+        parallel = open_steps("NETWORK")[:1] + open_steps("MOBILE")[:1]
+        queue = list(dict.fromkeys(queue[:1] + parallel + queue[1:]))
+        if daily and parallel:
+            heading = "Next for daily use and parallel work"
+    if not queue:
+        heading = "Remaining steps are blocked." if blocked else "All planned steps verified."
+    lines += ["", heading]
+    for index, step in enumerate(queue[:3]):
+        action = "Verify " if step.state == "implemented" else ""
+        text = f"{step.code}  {action}{step.title}"
+        limit = None
+        if live:
+            remaining = min(3, len(queue)) - index
+            limit = max(1, (rows - len(lines) - 4) // remaining)
+        detail = textwrap.wrap(text, width, subsequent_indent="   ", max_lines=limit,
+                               placeholder="...")
+        lines.extend(detail)
+    lines += ["", "./watch_coverage --list DAILY  |  --check ID  |  --help" +
+              ("  |  Ctrl+C to exit" if live else "")]
     return "\n".join(lines)
 
 
@@ -146,10 +222,12 @@ def main() -> int:
     mode.add_argument("--once", action="store_true", help="print progress and next steps once")
     mode.add_argument("--watch", action="store_true", help="watch for changes even when piped")
     mode.add_argument("--plan", action="store_true", help="print the full plan, exit criteria and references")
-    mode.add_argument("--list", nargs="?", const="", metavar="PHASE", type=str.upper,
-                      help="show all steps or one phase, e.g. --list REL")
-    mode.add_argument("--check", nargs="+", metavar="ID", type=str.upper, help="mark steps complete")
+    mode.add_argument("--list", nargs="?", const="", metavar="VIEW_OR_SECTION", type=str.upper,
+                      help="show all steps or a selection, e.g. --list DAILY or --list REL")
+    mode.add_argument("--check", nargs="+", metavar="ID", type=str.upper, help="mark steps verified")
     mode.add_argument("--uncheck", nargs="+", metavar="ID", type=str.upper, help="reopen steps")
+    mode.add_argument("--state", nargs="+", metavar="STATE_OR_ID",
+                      help="set todo, implemented, verified, released or blocked followed by step IDs")
     parser.add_argument("--interval", type=float, default=2, help="seconds between refreshes (default 2)")
     args = parser.parse_args()
     if not 0.2 <= args.interval <= 60:
@@ -159,27 +237,38 @@ def main() -> int:
         parse(source)
         print(source, end="")
         return 0
-    if args.check or args.uncheck:
-        codes = args.check or args.uncheck
-        update(codes, bool(args.check))
-        print("Checked" if args.check else "Reopened", ", ".join(codes))
+    editing = bool(args.state or args.check or args.uncheck)
+    actions = {"todo": "Reopened", "verified": "Checked", "implemented": "Implemented",
+               "released": "Released", "blocked": "Blocked"}
+    if editing:
+        if args.state:
+            state, *codes = args.state
+            if state not in STATES or not codes:
+                parser.error("--state needs a state and one or more step IDs")
+            codes = [code.upper() for code in codes]
+        else:
+            state, codes = ("verified", args.check) if args.check else ("todo", args.uncheck)
+        update(codes, state)
+        print(actions[state], ", ".join(codes))
     tty = sys.stdout.isatty()
-    live = args.watch or (tty and not (args.once or args.list is not None or args.check or args.uncheck))
-    previous = previous_done = None
+    live = args.watch or (tty and not (args.once or args.list is not None or editing))
+    previous = previous_states = None
     last_change = ""
     while True:
         try:
-            phases = parse(PLAN.read_text(encoding="utf-8"))
-            screen = display(phases, args.list, live)
+            plan = parse(PLAN.read_text(encoding="utf-8"))
+            screen = display(plan, args.list, live)
             if live:
-                done = {s.code for group in phases.values() for s in group if s.done}
-                if previous_done is not None and done != previous_done:
+                states = {s.code: s.state for s in plan.steps.values()}
+                if previous_states is not None and previous_states != states:
                     changes = []
-                    for action, ids in (("Checked", done - previous_done), ("Reopened", previous_done - done)):
+                    for state, action in actions.items():
+                        ids = [code for code, value in states.items()
+                               if value == state and previous_states.get(code) != value]
                         if ids:
-                            changes.append(action + " " + ", ".join(sorted(ids)))
+                            changes.append(action + " " + ", ".join(ids))
                     last_change = "  |  ".join(changes)
-                previous_done = done
+                previous_states = states
                 if last_change:
                     width = max(34, shutil.get_terminal_size().columns - 1)
                     screen += "\n" + textwrap.shorten(last_change, width)

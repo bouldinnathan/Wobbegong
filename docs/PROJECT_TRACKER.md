@@ -2,25 +2,47 @@
 
 ## Watch the current checklist
 
-Run `./watch_coverage` in a terminal at the repository root. It refreshes
-when the [delivery checklist](PROJECT_PLAN.md) changes. Press Ctrl+C to leave.
-In another terminal, mark a step when its stated result is verified, or edit
-the Markdown checkbox directly. Commit the checkbox change with the work.
+Run `./watch_coverage` from the repository root. The dashboard refreshes
+when the [delivery plan](PROJECT_PLAN.md) changes. Press Ctrl+C to leave.
+Use `--once` for a snapshot or `--watch` to keep watching when piping output.
+
+Start with `./watch_coverage --list DAILY`. Follow the ten checks in order
+and fix the first problem that interrupts a conversation. Continue with
+`--list RELEASE` for the patch. Use `--list NETWORK` and `--list MOBILE`
+for parallel work, `--list INFRA` for nodes and storage, `--list READY`
+for Beta and production reviews, or `--list FULL` for every task.
+A section such as `REL` lists its own steps only. The `RELEASE` view
+combines the daily checks with selected steps from several sections.
 
 | Action | Command |
 | --- | --- |
-| Print one snapshot | `./watch_coverage --once` |
-| Print all steps | `./watch_coverage --list` |
-| Read the plan, exit criteria and references | `./watch_coverage --plan` |
-| Show one stage | `./watch_coverage --list REL` |
-| Mark a step complete | `./watch_coverage --check REL-01` |
-| Reopen a step | `./watch_coverage --uncheck REL-01` |
+| Read the complete plan and decision map | `./watch_coverage --plan` |
+| List every task grouped by section | `./watch_coverage --list` |
+| Show only networking tasks | `./watch_coverage --list NET` |
+| Record implementation awaiting verification | `./watch_coverage --state implemented DAY-01` |
+| Mark a verified result | `./watch_coverage --check DAY-01` |
+| Mark a verified result as shipped | `./watch_coverage --state released DAY-01` |
+| Flag a blocker and skip it in suggestions | `./watch_coverage --state blocked DAY-01` |
+| Reset a task to open | `./watch_coverage --uncheck DAY-01` |
 
-The overall and per-stage percentages count checked steps divided by all
-steps in scope. Partial work earns zero until checked. The starting point
-is the shipped v0.1.1 release. Earlier milestones stay on the board below
-and never inflate the percentage. No source scan or test run changes a box.
-When piping output, use `--watch` to keep monitoring or omit it for one snapshot.
+These examples show alternative actions. Enter the one that matches the
+actual result in a second terminal. Give multiple IDs to update a batch.
+Commit the change to the plan with the work. The watcher reads task states
+from that file. It never infers them from code, tests or release tags.
+
+Each task has one current state. An unchecked box means open, optionally
+tagged `[implemented]` or `[blocked]` after its ID. A checked box means
+verified, optionally tagged `[released]` after its ID. Blocking or reopening
+a step clears prior credit. The implementation count includes verified
+and released work. The verified count includes released work. Recording
+a release requires verification first and never publishes anything.
+
+Each view shows verified steps divided by its total, including blocked
+steps in the denominator. A task may serve several goals. The full project
+counts each ID once. The revised plan retains all 84 post-v0.1.1 steps and
+adds 48 for daily use, missing workflows and later decisions. This expansion
+makes the path to everyday use visible separately from optional work. It
+leaves the milestone board and its acceptance rules unchanged.
 
 ## Milestones and decisions
 

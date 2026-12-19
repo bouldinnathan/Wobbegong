@@ -7,34 +7,29 @@ is not a production-security claim.
 
 ## Current delivery order
 
-Use the [post-v0.1.1 checklist](PROJECT_PLAN.md) for the next nine stages.
-Run `./watch_coverage` for progress and `./watch_coverage --list` for every step.
-Start with durable directory writes, quotas, browser isolation, call keys and
-consistent contact verification. The longer sections below provide background.
+Start with the [everyday messaging plan](PROJECT_PLAN.md). Run
+`./watch_coverage --list DAILY` for the first ten checks and
+`./watch_coverage` for progress. Keep using the working private text path
+while fixing the first issue that interrupts an actual conversation.
 
-### Linux onboarding after the first public snapshot
-
-The Linux 0.1.1 client has a private desktop handoff, a **Relay host**
-field and a first-use fingerprint prompt. New host-only connections use
-TCP 19410. A specified port wins. The low-level address parser still accepts
-older port-8080 configurations. A trusted LAN or VPN can start with one
-managed relay and no upstream. The release installer and package templates
-are separate from the already published v0.1.0 assets.
-
-1. **Follow up on the Linux update.** Check installation and upgrade on
-   each supported OS. Keep remote browser access behind SSH and check
-   older profiles, vault locks, restart and manual update settings.
-2. **Join without configuring a host.** Establish independent bootstrap
-   operators, a signed expiring relay list and revocation, failover and
-   abuse controls. Keep public operation separate from the LAN and VPN path.
-3. **Link and account for nodes.** Let a user claim an unlinked router with
-   a one-use code or QR invitation and revoke its limited authority. Attribute
-   eligible verified service once, including the eligible pre-claim period.
-   Show diagnostic counters separately from verified credit.
-4. **Complete the broader work.** Follow the [project plan](PROJECT_PLAN.md)
-   for authorized peer media reuse, repair and storage accounting, Discord
-   imports and recovery. Address device enrollment and revocation with real
-   GrapheneOS hardware before expanding the [supported platforms](PLATFORM_SUPPORT.md).
+1. **Talk to one friend on Linux.** Launch the installed client, open a
+   vault and connect to one trusted router on a LAN or VPN. A host alone
+   uses TCP 19410. An explicit port takes precedence, including saved
+   port-8080 configurations. Verify the fingerprint once. Exchange invitations and
+   encrypted messages, then check offline delivery, restart and recovery.
+   Keep browser access on loopback. This works with one router and no upstream.
+2. **Prepare the next patch.** Use `--list RELEASE` for the proposed v0.1.2
+   scope. Address durability, quotas, session isolation, verification, call
+   safety and visible usability problems. Check the affected upgrade path
+   and get owner approval before publishing.
+3. **Develop networking and GrapheneOS together.** Once private text works,
+   use the same router for the physical phone trial. Continue discovery,
+   trusted introductions and failover independently. Public routing needs
+   its own exposure and abuse review.
+4. **Expand from real use.** Improve calls and playback, then node management,
+   distributed storage, communities, Discord migration and integrations.
+   Keep Beta and production decisions separate from optional long-term work.
+   The [tracker guide](PROJECT_TRACKER.md) explains the seven views.
 
 ### Existing Alpha milestones
 
@@ -146,7 +141,7 @@ moratorium.
 
 ## Platform delivery sequence
 
-Platform milestones are intentionally serialized:
+Support claims follow this order:
 
 1. a working, installable, device-tested Linux desktop reference client;
 2. a signed GrapheneOS client whose normal operation requires no Google
@@ -156,11 +151,10 @@ Platform milestones are intentionally serialized:
 4. Apple support, including iOS and macOS native integration and distribution.
 
 Windows can reuse the desktop core in a post-Apple packaging milestone unless a
-superseding ADR reschedules it, but must not displace this sequence. Native
-feature, packaging, distribution, and device-
-matrix work for a later platform starts only after the preceding platform exit
-gate passes. Beyond the owner-requested [internal Android test build](../clients/wobbegong-android/README.md),
-the early exception is a manually invoked, one-shot,
+superseding ADR reschedules it. Once private Linux messaging works, use the
+[internal Android test build](../clients/wobbegong-android/README.md) as
+the starting point for the [GrapheneOS trial](adrs/0019-early-grapheneos-trial.md).
+The other early exception is a manually invoked, one-shot,
 predeclared aggregate-time-boxed, disposable, and nonblocking shared-core/
 binding compile probe or one minimal lifecycle call needed to test a concrete
 common-boundary risk. An unrun or exhausted probe is `unknown`, cannot block the
@@ -324,12 +318,10 @@ cryptography: portable identities, device lifecycle, restricted E2EE DMs and
 small groups, offline sync, attachments, direct and relayed paths, storage
 repair, matched-storage UX, relay failover, and an E2EE voice room.
 
-The first promotable runnable client slice is the Linux desktop reference.
-Only after its exit gate passes does native GrapheneOS product work begin; only
-after the no-Google GrapheneOS gate passes does broader Android product work
-begin; only after broader Android passes does Apple product work begin. The
-bounded M1 shared-boundary exception does not reorder or block those
-deliverables.
+Linux remains the reference client. Start private GrapheneOS messaging
+alongside networking under [ADR 0019](adrs/0019-early-grapheneos-trial.md).
+Broader Android follows the no-Google GrapheneOS gate, then Apple follows
+broader Android. The bounded M1 probe cannot advance a platform gate.
 
 Dependencies: every relevant M1 security and platform gate. Cooperative
 capacity remains optional and cannot block protected communication.

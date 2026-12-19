@@ -12,7 +12,7 @@ so explicitly and cites the completed evidence.
 | [0001](0001-rust-core-and-staged-bootstrap.md) | Rust security core and staged bootstrap | Shared memory-safe core and small executable state-machine slices; client strategy remains open pending a spike |
 | [0002](0002-uniform-random-credit-recycling.md) | Uniform-random fixed-supply M0 recycling oracle | Valueless coordinator-visible no-age policy fixture; not the target privacy market |
 | [0003](0003-privacy-first-cryptographic-capacity-market.md) | Privacy-first cryptographic capacity market | Future one common mandatory-shielded fixed supply; live activation remains under moratorium |
-| [0004](0004-platform-delivery-order.md) | Desktop-first platform delivery | Linux desktop, GrapheneOS/no-Google, broader Android, then Apple; sole exception is a manual one-shot aggregate-capped disposable/nonblocking shared-boundary probe, never recurring CI |
+| [0004](0004-platform-delivery-order.md) | Desktop-first platform delivery | Linux desktop, GrapheneOS/no-Google, broader Android, then Apple. See 0019 for early GrapheneOS work. |
 | [0011](0011-native-protocol-event-and-federation-model.md) | Linux Secure Text v1 protocol model | Separate native identity/DM/recovery/deletion/repository/carrier planes; production remote sending and public release remain closed |
 | [0012](0012-default-deny-authorization-and-recovery.md) | Linux Secure Text v1 authorization and recovery | Role-separated identity/recovery/device authority, pairwise contact verification, optional device-to-device recovery, and cooperative owned deletion |
 | [0013](0013-linux-desktop-client-and-ffi-strategy.md) | Linux Secure Text v1 client selection | Accepted measured Tauri/Flutter/Slint/GTK comparison and `ClientCoreApiV1` boundary; framework winner and product promotion remain open |
@@ -21,6 +21,7 @@ so explicitly and cites the completed evidence.
 | [0016](0016-schema-language-and-canonical-encoding.md) | Linux Secure Text v1 canonical wire profile | Strict bounded deterministic CBOR/CDDL, opaque native Olm/MLS bytes, registered padding classes, and versioned Rust wire seam |
 | [0017](0017-private-testing-and-deferred-public-licensing.md) | Private testing and deferred public licensing | Explicit individual/artifact permissions for personal evaluation; existing rights preserved; public licensing, commercial exceptions and release remain separate decisions |
 | [0018](0018-private-alpha-milestones-and-test-scope.md) | Private-alpha milestones and test scope | Accounts/encrypted text DMs in disposable guests first; backup/restore and admission before humans; media/storage progression and UI priorities; existing security/release gates retained |
+| [0019](0019-early-grapheneos-trial.md) | Early GrapheneOS trial | Develop phone messaging alongside networking once private Linux text works. Keep platform promotion gates. |
 
 ## Proposed records
 

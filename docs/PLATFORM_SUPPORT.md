@@ -39,9 +39,10 @@ Platform delivery is gated in this order:
 4. **Apple.** Complete iOS and macOS native integration, signing, packaging,
    distribution, and physical-device testing last.
 
-Native feature, packaging, distribution, required native CI, and device-matrix
-work for a later platform begins only after every earlier exit gate above has
-passed. The sole early exception is a manually invoked, one-shot, disposable
+The [early GrapheneOS trial](adrs/0019-early-grapheneos-trial.md) can start
+alongside networking when private text works on Linux. Promotion still
+requires the preceding gates. Other later platforms wait for their turn.
+The remaining early exception is a manually invoked, one-shot, disposable
 shared-core/binding compile probe or one minimal lifecycle call with a
 predeclared aggregate wall-clock and engineer-hour cap and a concrete boundary
 question. An exhausted or unrun probe is `unknown`; it cannot delay or fail the
@@ -217,8 +218,9 @@ milestone before that platform's turn.
 
 ## Required before claiming GrapheneOS support
 
-GrapheneOS native product work begins after every Linux desktop exit gate above
-passes. The internal Android test build does not establish GrapheneOS support.
+Develop private phone messaging with a known Linux router while automatic
+networking is in progress. Complete the Linux and GrapheneOS exit gates
+before claiming support. An internal Android build alone is insufficient.
 
 1. Reuse the reviewed desktop core and record the Android binding/native-wrapper
    boundary rather than creating a second protocol or cryptographic core.
