@@ -6,13 +6,13 @@ Run `./watch_coverage` from the repository root. The dashboard refreshes
 when the [delivery plan](PROJECT_PLAN.md) changes. Press Ctrl+C to leave.
 Use `--once` for a snapshot or `--watch` to keep watching when piping output.
 
-Start with `./watch_coverage --list DAILY`. Follow the ten checks in order
+Start with `./watch_coverage --list DAILY`. Follow the checks in order
 and fix the first problem that interrupts a conversation. Continue with
 `--list RELEASE` for the patch. Use `--list NETWORK` and `--list MOBILE`
 for parallel work, `--list INFRA` for nodes and storage, `--list READY`
 for Beta and production reviews, or `--list FULL` for every task.
 A section such as `REL` lists its own steps only. The `RELEASE` view
-combines the daily checks with selected steps from several sections.
+keeps the original 22 checks for Linux v0.1.2 as new daily tasks are added.
 
 | Action | Command |
 | --- | --- |
@@ -40,7 +40,7 @@ a release requires verification first and never publishes anything.
 Each view shows verified steps divided by its total, including blocked
 steps in the denominator. A task may serve several goals. The full project
 counts each ID once. The revised plan retains all 84 post-v0.1.1 steps and
-adds 48 for daily use, missing workflows and later decisions. This expansion
+adds checks for daily use, missing workflows and later decisions. This expansion
 makes the path to everyday use visible separately from optional work. It
 leaves the milestone board and its acceptance rules unchanged.
 
