@@ -2,7 +2,7 @@
 set -eu
 
 feed='https://raw.githubusercontent.com/bouldinnathan/Wobbegong/refs/heads/packages'
-publisher='@PUBLISHER_FINGERPRINT@'
+publisher='6FBAD2C7D57EFB7F47EDCC0866CED987EB41D252'
 mode=desktop
 automatic=ask
 
@@ -82,22 +82,182 @@ check_vault() {
         fi
     fi
 }
+# Use the same address selection at setup and on subsequent service starts.
+# No external lookup, no wildcard listener and no automatic public IP.
+write_address_resolver() {
+    cat >"$work/router-address" <<'RESOLVER'
+#!/bin/sh
+set -eu
+PATH=$PATH:/usr/sbin:/sbin
+command -v ip >/dev/null || { echo 'Install iproute2 to find this computer’s addresses.' >&2; exit 1; }
+primary=$(ip -4 route show default | awk '$1=="default" { for(i=2;i<NF;i++) if($i=="dev"){print $(i+1);exit} }')
+addresses=$(ip -o addr show up scope global)
+choices=$(printf '%s\n' "$addresses" | awk -v primary="$primary" -v interface="${WBG_ROUTER_INTERFACE:-}" '
+    ($3=="inet" || $3=="inet6") && !/ (tentative|dadfailed|deprecated) / {
+        dev=$2; sub(/@.*/, "", dev)
+        addr=tolower($4); sub(/\/.*/, "", addr)
+        if (dev !~ /^[a-zA-Z0-9_.-]+$/ || addr !~ /^[a-f0-9.:]+$/) next
+        local_ip = addr ~ /^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|f[cd][0-9a-f][0-9a-f]:)/
+        eligible = local_ip && (!interface || dev==interface) && dev !~ /^(docker[0-9]+|virbr|veth|br-|cni|podman|lxcbr)/
+        rank = (dev==primary ? 0 : 2) + ($3=="inet" ? 0 : 1)
+        if (eligible && (best=="" || rank<score)) { best=addr; score=rank; device=dev }
+        row[++n]=addr " " dev " " (local_ip ? "private" : "manual")
+    }
+    END {
+        if(best!="") print best, device, "default"
+        for(i=1;i<=n;i++) if(index(row[i], best " " device " ")!=1) print row[i]
+    }')
+if [ "${1:-}" = list ]; then
+    printf '%s\n' "$choices"
+    exit 0
+fi
+# A manually configured router has no WBG_ROUTER_INTERFACE setting.
+[ "${WBG_ROUTER_INTERFACE+x}" = x ] || exit 0
+address=$(printf '%s\n' "$choices" | awk '$3=="default" {print $1;exit}')
+if [ -z "$address" ]; then
+    echo 'Waiting for a private network address. The router will retry automatically.' >&2
+    exit 1
+fi
+case "$address" in *:*) address="[$address]" ;; esac
+printf 'WBG_ROUTER_LISTEN=%s:19410\n' "$address" >"$RUNTIME_DIRECTORY/listen.env"
+RESOLVER
+}
+
+choose_listener() {
+    write_address_resolver
+    while :; do
+        choices=$(WBG_ROUTER_INTERFACE= sh "$work/router-address" list) || die 'Could not read this computer’s network addresses.'
+        default_ip=$(printf '%s\n' "$choices" | awk '$3=="default" {print $1;exit}')
+        printf '%s\n' '' 'Which address should people use to reach this computer?' \
+            'Choose the local or VPN address of the computer running Wobbegong.' \
+            'Your home Wi-Fi router usually has a different address.'
+        printf '%s\n' "$choices" | awk 'NF==3 {printf "  %s (%s)%s\n", $1, $2, ($3=="default" ? " [recommended]" : "")}'
+        printf '%s\n' 'For example, use 192.168.1.50 or 192.168.1.50:20000 for a different port.'
+        if [ -n "$default_ip" ]; then
+            printf 'Press Enter for %s on TCP 19410, or type an address: ' "$default_ip"
+        else
+            printf '%s\n' 'No private LAN address found. Enter will wait for a network and retry automatically.'
+            printf 'Type an assigned address or press Enter to wait: '
+        fi
+        IFS= read -r listen || die 'Router setup cancelled.'
+        automatic_address=no
+        if [ -z "$listen" ]; then
+            automatic_address=yes
+            interface=$(printf '%s\n' "$choices" | awk '$3=="default" {print $2;exit}')
+            [ -n "$default_ip" ] || return 0
+            listen=$default_ip
+        fi
+        port=19410
+        case "$listen" in
+            \[*\]:*) port=${listen##*:}; addr=${listen%:*}; addr=${addr#\[}; addr=${addr%\]} ;;
+            \[*\]) addr=${listen#\[}; addr=${addr%\]} ;;
+            *:*:*) addr=$listen ;;
+            *:*) addr=${listen%:*}; port=${listen##*:} ;;
+            *) addr=$listen ;;
+        esac
+        case "$port" in ''|*[!0-9]*|??????*) port=0 ;; esac
+        if [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+            echo 'Choose a TCP port from 1 to 65535, for example 19410.' >&2
+            continue
+        fi
+        if [ -r /proc/sys/net/ipv4/ip_unprivileged_port_start ] &&
+            [ "$port" -lt "$(cat /proc/sys/net/ipv4/ip_unprivileged_port_start)" ]; then
+            echo 'That port requires extra privileges. Try TCP 19410.' >&2
+            continue
+        fi
+        case "$addr" in
+            0.0.0.0|::) echo 'That means every network interface. Choose one of this computer’s addresses instead.' >&2; continue ;;
+            ''|*[!0-9a-fA-F.:]*) echo 'Choose a numeric address shown above.' >&2; continue ;;
+        esac
+        kind=$(printf '%s\n' "$choices" | awk -v addr="$addr" '$1==tolower(addr) {print $3;exit}')
+        if [ -z "$kind" ]; then
+            echo 'This address is not assigned to this computer. Choose an address from the list.' >&2
+            continue
+        fi
+        if [ "$kind" = manual ]; then
+            printf 'This address may be reachable from the internet. Use it only on a trusted network. Continue? [y/N] '
+            IFS= read -r answer || die 'Router setup cancelled.'
+            case "$answer" in y|Y|yes|YES) ;; *) continue ;; esac
+        fi
+        case "$addr" in *:*) listen="[$addr]:$port" ;; *) listen=$addr:$port ;; esac
+        if command -v ss >/dev/null && ss -H -ltn "sport = :$port" 2>/dev/null |
+            awk -v addr="$listen" -v port="$port" '
+            $4==addr || $4=="*:" port || $4=="0.0.0.0:" port || $4=="[::]:" port {used=1}
+            END {exit !used}'; then
+            printf 'TCP port %s is already in use. Try a different port on this computer.\n' "$port" >&2
+            continue
+        fi
+        return 0
+    done
+}
+
+ask_upstream() {
+    while :; do
+        printf '%s\n' '' 'Do you already have another Wobbegong router?' \
+            'If so, enter its name or IP (for example 192.168.1.60 or mesh.example.org:19410).' \
+            'Otherwise, press Enter. This router will wait for people to connect directly.'
+        printf 'Other Wobbegong router [Enter to start independently]: '
+        IFS= read -r relay || die 'Router setup cancelled.'
+        case "$relay" in
+            ''|none) relay=none; return ;;
+            -*|*[!a-zA-Z0-9_.:@%#\[\]-]*) echo 'Enter a host or IP address without a web link or spaces.' >&2 ;;
+            *) return ;;
+        esac
+    done
+}
+
+verify_upstream() {
+    while [ "$relay" != none ]; do
+        if pin=$(/usr/bin/wbg relay trust "$relay"); then
+            relay=$pin
+            return 0
+        fi
+        printf '%s\n' 'Could not confirm another Wobbegong router. Check its address, port and fingerprint.' >&2
+        printf 'Retry [r], change address [Enter], start independently [i] or quit [q]? '
+        IFS= read -r answer || die 'Router setup cancelled. No router settings saved.'
+        case "$answer" in
+            r|R) ;;
+            i|I) relay=none ;;
+            q|Q) die 'No router settings saved.' ;;
+            *) ask_upstream ;;
+        esac
+    done
+}
+
+save_router_settings() {
+    umask 077
+    mkdir -p "$config"
+    printf 'WBG_ROUTER_LISTEN=%s\nWBG_ROUTER_BOOTSTRAP=%s\n' "$listen" "$relay" >"$work/router.env"
+    if [ "$automatic_address" = yes ]; then
+        # systemd reads EnvironmentFile again after ExecStartPre. A startup
+        # without a suitable address uses the packaged service's 5s retry.
+        printf 'WBG_ROUTER_INTERFACE=%s\n' "$interface" >>"$work/router.env"
+        dropin=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/wobbegong-router.service.d
+        mkdir -p "$dropin"
+        cat >"$work/address.conf" <<'UNIT'
+[Service]
+RuntimeDirectory=wobbegong-router-address
+RuntimeDirectoryMode=0700
+EnvironmentFile=-%t/wobbegong-router-address/listen.env
+ExecStartPre=/bin/sh "%E/wobbegong/router-address"
+UNIT
+        (set -C; cat "$work/router-address" >"$config/router-address") ||
+            cmp -s "$work/router-address" "$config/router-address" ||
+            die 'An existing router address helper needs review. No router settings were replaced.'
+        (set -C; cat "$work/address.conf" >"$dropin/20-address.conf") ||
+            cmp -s "$work/address.conf" "$dropin/20-address.conf" ||
+            die 'An existing router service override needs review. No router settings were replaced.'
+    fi
+    (set -C; cat "$work/router.env" >"$config/router.env") || die 'Router configuration exists. Retry to keep it.'
+}
+
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+trap 'exit 1' HUP INT TERM
 check_vault before
 if [ "$mode" = router ] && [ ! -e "$config/router.env" ]; then
-    printf 'Router LAN or VPN IP (optional :port, recommended TCP 19410): '
-    IFS= read -r listen
-    case "$listen" in
-        '') die 'A router listen address is required.' ;;
-        *']') listen=$listen:19410 ;;
-        *:*) ;;
-        *) listen=$listen:19410 ;;
-    esac
-    printf 'Upstream host (optional :port). Press Enter to start the first relay on this network: '
-    IFS= read -r relay
-    case "$listen:$relay" in
-        *[!a-zA-Z0-9_.:@%#\[\]-]*) die 'Enter a listen address and a pinned relay using address characters only.' ;;
-    esac
-    [ -n "$relay" ] || relay=none
+    choose_listener
+    ask_upstream
 fi
 
 if [ "$manager" = pacman ]; then
@@ -130,9 +290,6 @@ if [ "$automatic" = yes ] && [ "$manager" = pacman ]; then
 fi
 
 sudo -v || die 'Administrator access is required. No package settings were changed.'
-work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
-trap 'exit 1' HUP INT TERM
 # Disable only this project's obsolete source before a prerequisite refresh.
 # Keep a root-owned copy outside the package manager's active configuration.
 apt_source=/etc/apt/sources.list.d/wobbegong.sources
@@ -255,24 +412,40 @@ case "$mode" in
         ;;
     router)
         if [ ! -e "$config/router.env" ]; then
-            case "$relay" in
-                none|*'#'*) ;;
-                *) relay=$(/usr/bin/wbg relay trust "$relay") || die 'Upstream not approved. Router configuration unchanged.' ;;
-            esac
-            /usr/bin/wbgd --managed-router --relay --allow-pinned-remote-relays \
-                --check-router-config --data-dir "$state" --listen-addr "$listen" --bootstrap-relay "$relay"
-            umask 077
-            mkdir -p "$config"
-            printf 'WBG_ROUTER_LISTEN=%s\nWBG_ROUTER_BOOTSTRAP=%s\n' "$listen" "$relay" >"$work/router.env"
-            (set -C; cat "$work/router.env" >"$config/router.env") || die 'Router configuration exists. Retry to keep it.'
+            verify_upstream
+            if [ -n "$listen" ]; then
+                /usr/bin/wbgd --managed-router --relay --allow-pinned-remote-relays \
+                    --check-router-config --data-dir "$state" --listen-addr "$listen" --bootstrap-relay "$relay"
+            fi
+            save_router_settings
         else
             printf '%s\n' 'Keeping the existing router settings, upstream and identity.'
         fi
         sudo loginctl enable-linger "$(id -un)"
         systemctl --user daemon-reload
-        systemctl --user enable --now wobbegong-router.service
+        if [ "${automatic_address:-no}" = yes ] && [ -z "${listen:-}" ]; then
+            systemctl --user enable --now --no-block wobbegong-router.service
+            printf '%s\n' 'Waiting for a private network. The router will retry automatically.' \
+                'Check progress with systemctl --user status wobbegong-router.service'
+            exit 0
+        fi
+        systemctl --user enable --now wobbegong-router.service ||
+            die 'Could not start the router. Check the address and port with systemctl --user status wobbegong-router.service'
+        printf '%s\n' 'Router listening. Share this address and fingerprint with people you trust:'
         /usr/bin/wbg --data-dir "$state" relay fingerprint
-        printf '%s\n' 'Router listening. Allow its TCP port only from trusted LAN or VPN peers.' \
+        if grep -qx 'WBG_ROUTER_BOOTSTRAP=none' "$config/router.env"; then
+            printf '%s\n' 'Running independently. Other devices can connect directly using the address above.' \
+                'This router does not search for other networks. To connect another router later, see:' \
+                'https://github.com/bouldinnathan/Wobbegong/blob/main/packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#set-up-a-router'
+        else
+            upstream=$(/usr/bin/wbg --data-dir "$state" status | awk -F'"' '/^[[:space:]]*"relay_addr": "/ {print $4;exit}')
+            if [ -n "$upstream" ]; then
+                printf 'Connected to another Wobbegong router at %s.\n' "$upstream"
+            else
+                printf '%s\n' 'Still connecting to the other Wobbegong router. The service will retry automatically.'
+            fi
+        fi
+        printf '%s\n' 'Allow its TCP port only from trusted LAN or VPN peers.' \
             'Listening alone does not mean traffic has been forwarded. To see connections and forwarding counts, run:' \
             '/usr/bin/wbg --data-dir "${XDG_STATE_HOME:-$HOME/.local/state}/wobbegong-router" status'
         ;;

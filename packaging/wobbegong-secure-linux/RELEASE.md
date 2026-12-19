@@ -3,8 +3,9 @@
 The release package installs the existing Linux build as `wobbegong` on Ubuntu
 24.04, Debian 13, Arch Linux, and Manjaro on x86-64. The package contains the desktop
 launcher and the two systemd user services. The `--headless` and `--router`
-bootstrap options select which service to start at boot. The router uses a
-listen address and pinned bootstrap relay supplied at install time.
+bootstrap options select which service to start at boot. A fresh router can
+use the suggested private address or a fixed local IP. It accepts a verified
+upstream or starts independently.
 
 ## Prepare a release
 
@@ -54,6 +55,13 @@ Keep versioned installers immutable. Publish changes with the next version
 and generate all three role commands from the same `install-linux.sh` asset.
 Check that its package feed supplies the matching CLI before publishing.
 Older one-paste commands must retain their original checksums.
+
+For an installer-only fix compatible with the current packages, publish
+the same `install-release.sh` from an immutable source commit. Pin that
+full commit and the script's SHA-256 digest in all three README commands.
+Verify the downloaded bytes against the source. The installer already
+pins the public package key. Staging rejects a different signing key and
+copies the script unchanged into the next release.
 
 ## Manage updates
 
