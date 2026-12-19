@@ -104,6 +104,9 @@ def arch_feed(root, package, fingerprint):
 
 
 def stage(args, stage_dir):
+    installer = (PACKAGE_DIR / "install-release.sh").read_text()
+    if f"publisher='{args.signing_key}'" not in installer.splitlines():
+        raise SystemExit("The Linux installer must pin the package signing key before publication")
     payload, manifest, notices = read_payload(args.archive, args.commit)
     license_text = args.license_file.read_bytes()
     manifest["release_version"] = args.version
@@ -141,9 +144,7 @@ def stage(args, stage_dir):
     gpg(args.signing_key, "--output", feed / "wobbegong.gpg", "--export", args.signing_key)
     shutil.copyfile(feed / "wobbegong.gpg", release / "wobbegong.gpg")
     bootstrap = release / "install-linux.sh"
-    bootstrap.write_text(
-        (PACKAGE_DIR / "install-release.sh").read_text().replace("@PUBLISHER_FINGERPRINT@", args.signing_key)
-    )
+    bootstrap.write_text(installer)
     commit_file = release / "build.json"
     commit_file.write_bytes(manifest_bytes)
     shutil.copyfile(args.sbom, release / args.sbom.name)
