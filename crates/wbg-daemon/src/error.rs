@@ -24,6 +24,10 @@ pub enum DaemonError {
     #[error("relay identity verification failed")]
     RelayKeyMismatch,
 
+    /// Transport or identity failure while inspecting or joining a relay.
+    #[error("relay setup failed: {0}")]
+    RelaySetup(OverlayError),
+
     /// The persisted local transport identity could not be read safely.
     #[error("invalid or unreadable node identity file (hop.key)")]
     InvalidHopKey,
@@ -196,6 +200,15 @@ impl From<VaultError> for DaemonError {
 }
 
 impl DaemonError {
+    /// Keep these diagnostics scoped to relay setup. Other overlay operations
+    /// can use the same TCP primitives without involving any relay.
+    pub(crate) fn during_relay_setup(self) -> Self {
+        match self {
+            Self::Overlay(error) => Self::RelaySetup(error),
+            other => other,
+        }
+    }
+
     /// Maps this error to an HTTP/1.1 `(status_code, reason_phrase, error_code)` tuple.
     #[must_use]
     pub const fn http_status(&self) -> (u16, &'static str, &'static str) {
@@ -208,16 +221,42 @@ impl DaemonError {
             Self::Forbidden(_) => (403, "Forbidden", "forbidden"),
             Self::RemoteTransportDisabled => (403, "Forbidden", "remote_transport_disabled"),
             Self::RelayKeyMismatch => (409, "Conflict", "relay_key_mismatch"),
+            Self::RelaySetup(
+                OverlayError::TransportTimeout
+                | OverlayError::TcpConnect(std::io::ErrorKind::TimedOut),
+            ) => (504, "Gateway Timeout", "relay_timeout"),
+            Self::RelaySetup(OverlayError::TcpConnect(std::io::ErrorKind::ConnectionRefused)) => {
+                (502, "Bad Gateway", "relay_connection_refused")
+            }
+            Self::RelaySetup(OverlayError::TcpConnect(_)) => {
+                (502, "Bad Gateway", "relay_unreachable")
+            }
+            Self::RelaySetup(OverlayError::FrameInterrupted) => {
+                (502, "Bad Gateway", "relay_connection_interrupted")
+            }
+            Self::RelaySetup(OverlayError::RelayDisabled) => (403, "Forbidden", "relay_not_router"),
+            Self::RelaySetup(
+                OverlayError::AuthenticationFailed
+                | OverlayError::BootstrapVerificationFailed
+                | OverlayError::InvalidBucketLength(_)
+                | OverlayError::InvalidMagic
+                | OverlayError::BucketCodeMismatch
+                | OverlayError::MalformedInnerFraming
+                | OverlayError::NonContributoryKeyAgreement
+                | OverlayError::Serialization(_),
+            ) => (502, "Bad Gateway", "relay_verification_failed"),
             Self::InvalidHopKey => (422, "Unprocessable Content", "invalid_hop_key"),
             Self::SavedRelayPinsUnavailable => {
                 (503, "Service Unavailable", "relay_pins_unavailable")
             }
             Self::RelayPinSaveFailed => (500, "Internal Server Error", "relay_pin_save_failed"),
             Self::RelayPinsFull => (409, "Conflict", "relay_pins_full"),
-            Self::Overlay(OverlayError::RelayUpgradeRequired) => {
+            Self::Overlay(OverlayError::RelayUpgradeRequired)
+            | Self::RelaySetup(OverlayError::RelayUpgradeRequired) => {
                 (409, "Conflict", "relay_upgrade_required")
             }
-            Self::Overlay(OverlayError::OutboundRelayLimit) => {
+            Self::Overlay(OverlayError::OutboundRelayLimit)
+            | Self::RelaySetup(OverlayError::OutboundRelayLimit) => {
                 (409, "Conflict", "relay_connection_limit")
             }
             Self::NotFound(_) | Self::VaultNotInitialized => (404, "Not Found", "not_found"),
@@ -241,9 +280,12 @@ impl DaemonError {
             Self::Crypto(CryptoError::MemberNotAuthorized) => {
                 (403, "Forbidden", "member_not_authorized")
             }
-            Self::Crypto(_) | Self::Dht(_) | Self::Vault(_) | Self::Overlay(_) | Self::Io => {
-                (500, "Internal Server Error", "internal_error")
-            }
+            Self::Crypto(_)
+            | Self::Dht(_)
+            | Self::Vault(_)
+            | Self::Overlay(_)
+            | Self::RelaySetup(_)
+            | Self::Io => (500, "Internal Server Error", "internal_error"),
         }
     }
 }

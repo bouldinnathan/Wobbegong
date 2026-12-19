@@ -592,6 +592,18 @@
       let message = detail;
       if (detail === "relay_key_mismatch") {
         message = "Relay identity verification failed. Check the fingerprint with the operator. Your saved key has been kept.";
+      } else if (detail === "relay_timeout") {
+        message = "Connection timed out. Check that the router is running, you’re on the right network or VPN, and the firewall allows this TCP port. Then retry.";
+      } else if (detail === "relay_connection_refused") {
+        message = "Connection refused. Check that Wobbegong is running as a router on this host and listening on the selected TCP port.";
+      } else if (detail === "relay_unreachable") {
+        message = "Couldn’t reach the router. Check the hostname or IP address and your network or VPN connection.";
+      } else if (detail === "relay_connection_interrupted") {
+        message = "The connection closed during setup. Confirm the router’s TCP port with its operator and retry.";
+      } else if (detail === "relay_not_router") {
+        message = "This Wobbegong device isn’t acting as a router. Ask the operator for a router address.";
+      } else if (detail === "relay_verification_failed") {
+        message = "The service replied, but Wobbegong couldn’t verify its identity. Confirm the address, port and fingerprint with the operator through another channel. Keep any saved key.";
       } else if (detail === "remote_transport_disabled") {
         message = "Remote relays are disabled for this launch. Open the installed Wobbegong app or start with --allow-pinned-remote-relays.";
       } else if (detail === "relay_pins_unavailable") {
@@ -12419,8 +12431,11 @@
     try {
       preview = await apiRequest("POST", "/api/v1/server/preview", { domain: host });
     } catch (error) {
-      if (error.code === "internal_error" || error.code === "invalid_input") {
-        throw new Error("Could not verify this relay. Check the host or specify its port (default TCP 19410).");
+      if (error.code === "bad_request" || error.code === "invalid_input") {
+        throw new Error("Enter a hostname or IP address, optionally followed by a TCP port, such as router.example:19410.");
+      }
+      if (error.code === "internal_error") {
+        throw new Error("Wobbegong couldn’t complete the router check. Retry or ask the operator to confirm the address and port.");
       }
       throw error;
     }

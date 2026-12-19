@@ -72,7 +72,9 @@ pub async fn preview(raw: &str, config: Option<&DaemonConfig>) -> Result<RelayPr
             }
         }
     }
-    let key = preview_relay_key(&address).await?;
+    let key = preview_relay_key(&address)
+        .await
+        .map_err(DaemonError::RelaySetup)?;
     let mismatch = expected.is_some_and(|stored| stored != key);
     Ok(RelayPreview {
         peer_spec: (!mismatch).then(|| candidate(key)),
@@ -86,6 +88,37 @@ pub async fn preview(raw: &str, config: Option<&DaemonConfig>) -> Result<RelayPr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn relay_preview_distinguishes_timeout_from_unverifiable_reply() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let serve = tokio::spawn(async move {
+            let (mut bad, _) = listener.accept().await.unwrap();
+            let mut hello = [0; 4];
+            bad.read_exact(&mut hello).await.unwrap();
+            bad.write_all(&9_u32.to_be_bytes()).await.unwrap();
+            let (mut silent, _) = listener.accept().await.unwrap();
+            silent.read_exact(&mut hello).await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        let failure = || async {
+            match preview(&address, None).await {
+                Err(error) => error.http_status().2,
+                Ok(_) => panic!("an unverified peer must never supply a pin"),
+            }
+        };
+        let bad_reply = failure().await;
+        let timeout = failure().await;
+        serve.abort();
+        assert_eq!(
+            (bad_reply, timeout),
+            ("relay_verification_failed", "relay_timeout")
+        );
+    }
 
     #[test]
     fn host_only_uses_router_port_without_rewriting_older_ports() {

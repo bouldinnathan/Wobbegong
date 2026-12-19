@@ -71,6 +71,18 @@ pub enum OverlayError {
     #[error("overlay RPC call timed out or channel closed")]
     RpcTimeout,
 
+    /// A connection attempt failed. Keep only the kind, never the address or OS message.
+    #[error("TCP connection failed ({0})")]
+    TcpConnect(std::io::ErrorKind),
+
+    /// Connection establishment or an exchange exceeded its deadline.
+    #[error("network operation timed out")]
+    TransportTimeout,
+
+    /// A peer stopped responding partway through a frame.
+    #[error("network frame transfer interrupted")]
+    FrameInterrupted,
+
     /// Underlying socket, stream, or QUIC transport error.
     #[error("overlay network transport failure: {0}")]
     Transport(&'static str),

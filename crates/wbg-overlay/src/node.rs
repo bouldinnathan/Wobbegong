@@ -672,10 +672,10 @@ impl NodeState {
                     None => TcpStream::connect(addr).await,
                 },
             };
-            stream.map_err(|_| OverlayError::Transport("tcp connect failed"))
+            stream.map_err(|error| OverlayError::TcpConnect(error.kind()))
         })
         .await
-        .map_err(|_| OverlayError::Transport("tcp connect timeout"))?
+        .map_err(|_| OverlayError::TransportTimeout)?
     }
 
     fn record_tunnel_bind_ack(&self) {
@@ -1333,7 +1333,7 @@ impl OverlayNode {
         let (entry, stream, known_relays, bind_guard) = if automatic_probe {
             timeout(RELAY_DISCOVERY_TIMEOUT, negotiate)
                 .await
-                .map_err(|_| OverlayError::Transport("relay discovery timed out"))??
+                .map_err(|_| OverlayError::TransportTimeout)??
         } else {
             negotiate.await?
         };
@@ -2836,7 +2836,7 @@ pub async fn preview_relay_key(addr: &str) -> Result<[u8; 32]> {
     timeout(DEFAULT_IO_TIMEOUT, async {
         let mut stream = TcpStream::connect(addr)
             .await
-            .map_err(|_| OverlayError::Transport("relay connection failed"))?;
+            .map_err(|error| OverlayError::TcpConnect(error.kind()))?;
         let reply =
             perform_bootstrap_client_handshake_full(&mut stream, DEFAULT_IO_TIMEOUT).await?;
         if !reply.descriptor.relay_capable {
@@ -2845,7 +2845,7 @@ pub async fn preview_relay_key(addr: &str) -> Result<[u8; 32]> {
         Ok(reply.descriptor.hop_x25519_pk)
     })
     .await
-    .map_err(|_| OverlayError::Transport("relay preview timed out"))?
+    .map_err(|_| OverlayError::TransportTimeout)?
 }
 
 async fn perform_bootstrap_client_handshake_full(
@@ -3332,8 +3332,16 @@ async fn write_envelope_frame<W: AsyncWrite + Unpin>(
         writer.flush().await
     })
     .await
-    .map_err(|_| OverlayError::Transport("frame write timeout"))?
-    .map_err(|_| OverlayError::Transport("frame write io error"))
+    .map_err(|_| OverlayError::TransportTimeout)?
+    .map_err(frame_io_error)
+}
+
+fn frame_io_error(error: std::io::Error) -> OverlayError {
+    if error.kind() == std::io::ErrorKind::TimedOut {
+        OverlayError::TransportTimeout
+    } else {
+        OverlayError::FrameInterrupted
+    }
 }
 
 async fn read_client_envelope_frame<R: AsyncRead + Unpin>(
@@ -3343,8 +3351,8 @@ async fn read_client_envelope_frame<R: AsyncRead + Unpin>(
     let mut len_buf = [0u8; 4];
     timeout(io_timeout, reader.read_exact(&mut len_buf))
         .await
-        .map_err(|_| OverlayError::Transport("frame len read timeout"))?
-        .map_err(|_| OverlayError::Transport("frame len read io error"))?;
+        .map_err(|_| OverlayError::TransportTimeout)?
+        .map_err(frame_io_error)?;
 
     let frame_len = u32::from_be_bytes(len_buf) as usize;
     if !ENVELOPE_BUCKETS.contains(&frame_len) {
@@ -3354,8 +3362,8 @@ async fn read_client_envelope_frame<R: AsyncRead + Unpin>(
     let mut wire = vec![0u8; frame_len];
     timeout(io_timeout, reader.read_exact(&mut wire))
         .await
-        .map_err(|_| OverlayError::Transport("frame body read timeout"))?
-        .map_err(|_| OverlayError::Transport("frame body read io error"))?;
+        .map_err(|_| OverlayError::TransportTimeout)?
+        .map_err(frame_io_error)?;
 
     SealedEnvelope::from_wire_bytes(wire)
 }

@@ -777,6 +777,41 @@ fn prompt_account_passphrase(
     Ok(passphrase)
 }
 
+fn relay_setup_guidance(code: &str) -> &'static str {
+    match code {
+        "relay_timeout" => {
+            "Connection timed out. Check that the router is running, the network or VPN is connected and the firewall permits the selected TCP port. Then retry."
+        }
+        "relay_connection_refused" => {
+            "Connection refused. Check that Wobbegong is running as a router and listening on the selected TCP port."
+        }
+        "relay_unreachable" => {
+            "Could not reach the router. Check the hostname or IP address and your network or VPN connection."
+        }
+        "relay_connection_interrupted" => {
+            "The connection closed during setup. Confirm the router's TCP port with its operator and retry."
+        }
+        "relay_not_router" => {
+            "This Wobbegong device is not acting as a router. Ask the operator for a router address."
+        }
+        "relay_verification_failed" | "relay_key_mismatch" => {
+            "Could not verify the router's identity. Confirm the address, port and fingerprint with the operator through another channel. Keep any saved key."
+        }
+        "bad_request" => {
+            "Enter a hostname or IP address, optionally followed by a TCP port, such as router.example:19410."
+        }
+        "remote_transport_disabled" => {
+            "Remote relays are disabled. Check the network settings and restart Wobbegong."
+        }
+        "relay_pins_unavailable" => {
+            "Saved relay keys are unavailable. Check that the vault is readable before retrying."
+        }
+        _ => {
+            "Wobbegong could not complete the router check. Retry or confirm the address and port with the operator."
+        }
+    }
+}
+
 fn approve_relay(preview: wbg_daemon::relay_trust::RelayPreview) -> Result<String, String> {
     let Some(spec) = preview.peer_spec else {
         return Err(format!(
@@ -991,10 +1026,10 @@ fn execute_subcommand(
                                 Some(&json!({"domain": addr})),
                             )?;
                             if status != 200 {
-                                return Err(format!(
-                                    "Relay preview failed ({}). Check the host, port and network mode.",
-                                    body["error"]
-                                ));
+                                return Err(relay_setup_guidance(
+                                    body["error"].as_str().unwrap_or_default(),
+                                )
+                                .into());
                             }
                             approve_relay(
                                 serde_json::from_value(body)
@@ -1979,9 +2014,10 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
         }
         let preview = tokio::runtime::Builder::new_current_thread()
             .enable_all()
-            .build().map_err(|_| "Could not start relay inspection")?
+            .build()
+            .map_err(|_| "Could not start relay inspection")?
             .block_on(wbg_daemon::relay_trust::preview(host, None))
-            .map_err(|_| "Could not verify a Wobbegong relay. Check the host and TCP port (default 19410).")?;
+            .map_err(|error| relay_setup_guidance(error.http_status().2))?;
         println!("{}", approve_relay(preview)?);
         return Ok(ExitCode::SUCCESS);
     }

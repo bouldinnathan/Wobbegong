@@ -2206,7 +2206,8 @@ impl DaemonCore {
                 });
             if !live {
                 self.dial_automatic_relay_with_pins(pin, &saved, true, Some(&session))
-                    .await?;
+                    .await
+                    .map_err(DaemonError::during_relay_setup)?;
             }
         }
         if self.reconcile_primary_relay(None, false).await? {
@@ -2404,12 +2405,10 @@ impl DaemonCore {
                 .await
         };
         connected.map_err(|err| match err {
-            DaemonError::Overlay(OverlayError::RelayDisabled) => {
-                DaemonError::Forbidden("peer does not offer relay service".into())
-            }
             DaemonError::Overlay(
                 OverlayError::BootstrapVerificationFailed | OverlayError::AuthenticationFailed,
             ) if expected_key.is_some() => DaemonError::RelayKeyMismatch,
+            _ if require_relay => err.during_relay_setup(),
             _ => err,
         })
     }
