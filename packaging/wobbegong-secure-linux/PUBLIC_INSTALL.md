@@ -35,15 +35,41 @@ The packaged launchers disable additional relay discovery.
 
 For a local-only launch, quit the running app and use
 `/usr/bin/wobbegong --offline`. Desktop clients need no inbound firewall rule.
-For a managed router, allow its chosen TCP port only from trusted LAN or VPN
-peers. Press Enter at the upstream prompt to start a first relay. For a router
-joining an existing network, enter the upstream host and compare its fingerprint.
+
+## Set up a router
+
+Use the [current router installer](https://github.com/bouldinnathan/Wobbegong#router)
+as the user who will run the service. The original v0.1.2 installer requires a
+specific IP. The updated installer asks two questions on a fresh installation.
+
+1. **Which address should people use?** Press Enter to use the suggested
+   private address on TCP 19410. Wobbegong checks that interface again at
+   each service start. For a fixed address, type one assigned to this computer,
+   such as `192.168.1.50`. To change the port, use `192.168.1.50:20000` or
+   `[fd00::50]:20000`. If no private address is available, Enter lets the
+   installed service wait and retry. Downloading packages requires internet access.
+2. **Do you have another Wobbegong router?** Press Enter to run independently.
+   People can connect using the address and fingerprint printed at startup.
+   To join an existing network, enter the other Wobbegong router's hostname
+   or IP and compare its fingerprint with the operator. A failed connection
+   lets you retry, change the address, start independently or quit.
+
+Keep access to the chosen TCP port limited to trusted LAN or VPN peers.
+The installer leaves firewall rules alone. It preserves the existing router
+configuration and identity on reinstall.
 
 Run this on the router as its service user to display the public fingerprint.
 
 ```sh
 /usr/bin/wbg --data-dir "${XDG_STATE_HOME:-$HOME/.local/state}/wobbegong-router" relay fingerprint
 ```
+
+To connect an independent router to another one later, run
+`/usr/bin/wbg relay trust HOST` with the other router's hostname or IP.
+After checking its fingerprint, copy the full returned address and key into
+the `WBG_ROUTER_BOOTSTRAP` line in `~/.config/wobbegong/router.env`,
+replacing `none`. If you set `XDG_CONFIG_HOME`, use that directory in place
+of `~/.config`. Run `systemctl --user restart wobbegong-router.service`.
 
 Use the same command with `status` instead of `relay fingerprint` to see
 `mailbox_pending`, `mailbox_evicted_since_start` and

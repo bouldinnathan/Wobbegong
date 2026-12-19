@@ -49,12 +49,14 @@ Paste this on the router host.
 @INSTALL_ROUTER@
 ```
 
-At **Router listen address**, enter the host's LAN or VPN IP and the port you
-want to use, such as `192.168.1.50:19410`. For that address, allow inbound
-**TCP 19410** through the host firewall from trusted peers on your LAN or VPN.
+For your first router, press Enter at both router prompts. The installer
+selects this computer's suggested private address on **TCP 19410** and starts
+independently. To choose a fixed address or port, enter an address assigned
+to this computer, such as `192.168.1.50:20000`. Allow access only from
+trusted LAN or VPN peers.
 
-Enter the upstream host and approve its fingerprint, or press Enter to
-start the first router on a trusted LAN or VPN. The service uses its own
+To join an existing network, enter the other Wobbegong router's host at the
+second prompt and verify its fingerprint with its operator. The service uses its own
 node identity and starts at boot. Compare the public fingerprint with
 `/usr/bin/wbg --data-dir "${XDG_STATE_HOME:-$HOME/.local/state}/wobbegong-router" relay fingerprint`.
 Check it with `systemctl --user status wobbegong-router.service`.
