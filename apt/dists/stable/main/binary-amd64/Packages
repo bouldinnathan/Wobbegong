@@ -1,15 +1,15 @@
 Package: wobbegong
-Version: 0.1.1-1
+Version: 0.1.2-1
 Architecture: amd64
 Section: net
 Priority: optional
 Maintainer: Wobbegong <packages@wobbegong.invalid>
-Installed-Size: 49362
+Installed-Size: 49771
 Depends: libc6 (>= 2.39), libgcc-s1
 Suggests: zenity
 Description: Wobbegong encrypted chat
  Local browser launcher, encrypted vault, headless daemon and CLI.
-Filename: pool/main/w/wobbegong/wobbegong_0.1.1-1_amd64.deb
-Size: 15476496
-SHA256: d8eea0b8c9815f2d8b85b80b594164f8546eacca29def4a0789d51362ea29b23
+Filename: pool/main/w/wobbegong/wobbegong_0.1.2-1_amd64.deb
+Size: 15581028
+SHA256: 806464bf99b673931e0f68e8060b833dd438a2e665d9e9e8af3038c41dd9b605
 
