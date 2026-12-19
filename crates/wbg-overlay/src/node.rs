@@ -970,6 +970,15 @@ impl OverlayNode {
         self.state.tunnel_loss_tx.subscribe()
     }
 
+    /// Pending envelopes, capacity evictions and idle expirations since startup.
+    pub async fn mailbox_counts(&self) -> (usize, u64, u64) {
+        self.state
+            .tunnel_mailboxes
+            .lock()
+            .await
+            .maintenance(std::time::SystemTime::now())
+    }
+
     #[cfg(test)]
     pub(crate) async fn mailbox_stats(&self, target_hop_pk: &[u8; 32]) -> (usize, usize) {
         let store = self.state.tunnel_mailboxes.lock().await;
@@ -3145,7 +3154,8 @@ fn spawn_outbound_relay_tunnel_task(
                         return;
                     }
                 }
-                () = tokio::time::sleep(backoff) => {}
+                // Independent jitter avoids synchronizing every client after a relay outage.
+                () = tokio::time::sleep(backoff.mul_f64(0.75 + 0.25 * rand::random::<f64>())) => {}
             }
 
             reconnect_attempts = reconnect_attempts.saturating_add(1);

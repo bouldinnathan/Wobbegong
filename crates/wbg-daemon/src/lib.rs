@@ -632,6 +632,22 @@ mod tests {
         daemon.shutdown().await;
     }
 
+    fn browser_auth(reply: &str) -> String {
+        let cookie = reply
+            .lines()
+            .find_map(|line| line.strip_prefix("Set-Cookie: "))
+            .and_then(|line| line.split(';').next())
+            .unwrap();
+        let proof = reply
+            .split_once(r#"name="wbg-origin-proof" content=""#)
+            .and_then(|(_, body)| body.split_once('"'))
+            .unwrap()
+            .0;
+        assert_eq!(proof.len(), 64);
+        assert!(!cookie.contains(proof));
+        format!("{cookie}\r\nX-Wbg-Ui-Session: {proof}")
+    }
+
     #[tokio::test]
     async fn embedded_ui_gateway_enforces_loopback_csrf_and_no_query() {
         let dir = tempfile::tempdir().unwrap();
@@ -700,17 +716,36 @@ mod tests {
             ),
         )
         .await;
-        assert!(paired.starts_with("HTTP/1.1 303 See Other\r\n"));
-        let cookie_prefix = format!("Set-Cookie: wbg_ui_session_{port}=");
-        let cookie_start = paired.find(&cookie_prefix).unwrap() + "Set-Cookie: ".len();
-        let cookie_line = &paired[cookie_start..];
-        let cookie_pair = cookie_line.split(';').next().unwrap().to_string();
+        assert!(paired.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(paired.contains("Cache-Control: no-store"));
+        let cookie_pair = browser_auth(&paired);
+        let (cookie_only, proof_header) = cookie_pair.split_once("\r\n").unwrap();
+        // An unrelated service on 127.0.0.1 can receive and replay the
+        // cookie and forge browser metadata, but cannot read tab storage.
+        for target in [
+            "GET /api/v1/status",
+            "GET /api/v1/events",
+            "GET /media/video/missing/0",
+            "DELETE /api/v1/ui/disconnect-browser",
+        ] {
+            let replay = raw_http(
+                ui_addr,
+                &format!(
+                    "{target} HTTP/1.1\r\nHost: {ui_addr}\r\nOrigin: http://{ui_addr}\r\n\
+                     Cookie: {cookie_only}\r\nX-Wbg-Ui-Request: 1\r\n\
+                     Sec-Fetch-Site: same-origin\r\nSec-Fetch-Dest: video\r\n\r\n"
+                ),
+            )
+            .await;
+            assert!(replay.starts_with("HTTP/1.1 401 "));
+        }
         let index_resp = raw_http(
             ui_addr,
-            &format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {cookie_pair}\r\n\r\n"),
+            &format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {cookie_only}\r\n\r\n"),
         )
         .await;
         assert!(index_resp.contains("<!doctype html>") || index_resp.contains("<!DOCTYPE html>"));
+        assert!(!index_resp.contains(proof_header.split_once(": ").unwrap().1));
 
         let gif = raw_http(
             ui_addr,
@@ -852,14 +887,6 @@ mod tests {
             json_body(reply)["code"].as_str().unwrap().to_string()
         }
 
-        fn session_cookie(reply: &str) -> &str {
-            reply
-                .lines()
-                .find_map(|line| line.strip_prefix("Set-Cookie: "))
-                .and_then(|line| line.split(';').next())
-                .unwrap()
-        }
-
         let dir = tempfile::tempdir().unwrap();
         let mut daemon = DaemonHandle::spawn(DaemonConfig::new(dir.path()))
             .await
@@ -921,8 +948,9 @@ mod tests {
         assert!(cross.starts_with("HTTP/1.1 401 "));
         let origin = format!("http://{authority}");
         let paired = raw_http(ui, &pair(&code, &origin)).await;
-        assert!(paired.starts_with("HTTP/1.1 303 "));
-        let cookie = session_cookie(&paired);
+        assert!(paired.starts_with("HTTP/1.1 200 "));
+        let cookie = browser_auth(&paired);
+        let cookie = cookie.as_str();
         let retry = raw_http(ui, &pair(&code, &origin)).await;
         assert!(retry.starts_with("HTTP/1.1 403 "));
         assert!(!retry.contains("Set-Cookie:"));
@@ -984,9 +1012,20 @@ mod tests {
 
         let second_code = access_code(&raw_http(ipc, &mint).await);
         let second_pair = raw_http(ui, &pair(&second_code, &origin)).await;
-        assert!(second_pair.starts_with("HTTP/1.1 303 "));
-        let second_cookie = session_cookie(&second_pair);
+        assert!(second_pair.starts_with("HTTP/1.1 200 "));
+        let second_cookie = browser_auth(&second_pair);
+        let second_cookie = second_cookie.as_str();
         assert!(cookie != second_cookie);
+        let mixed = format!(
+            "{}\r\n{}",
+            cookie.lines().next().unwrap(),
+            second_cookie.lines().nth(1).unwrap()
+        );
+        assert!(
+            raw_http(ui, &request("/api/v1/status", &mixed, "GET"))
+                .await
+                .starts_with("HTTP/1.1 401 ")
+        );
         let second_status = raw_http(ui, &request("/api/v1/status", second_cookie, "GET")).await;
         let second_status = json_body(&second_status);
         let second_id = second_status["browser_session_id"].as_str().unwrap();
@@ -1198,8 +1237,9 @@ mod tests {
         );
 
         let self_pair = raw_http(ui, &pair(&retained_code, &origin)).await;
-        assert!(self_pair.starts_with("HTTP/1.1 303 "));
-        let self_cookie = session_cookie(&self_pair);
+        assert!(self_pair.starts_with("HTTP/1.1 200 "));
+        let self_cookie = browser_auth(&self_pair);
+        let self_cookie = self_cookie.as_str();
         let disconnected = raw_http(
             ui,
             &request("/api/v1/ui/disconnect-browser", self_cookie, "DELETE"),
@@ -1236,8 +1276,9 @@ mod tests {
 
         let fresh = access_code(&raw_http(ipc, &mint).await);
         let paired_again = raw_http(ui, &pair(&fresh, &origin)).await;
-        assert!(paired_again.starts_with("HTTP/1.1 303 "));
-        let fresh_cookie = session_cookie(&paired_again);
+        assert!(paired_again.starts_with("HTTP/1.1 200 "));
+        let fresh_cookie = browser_auth(&paired_again);
+        let fresh_cookie = fresh_cookie.as_str();
         assert!(fresh_cookie != cookie);
         let fresh_status = raw_http(ui, &request("/api/v1/status", fresh_cookie, "GET")).await;
         assert!(fresh_status.starts_with("HTTP/1.1 200 "));

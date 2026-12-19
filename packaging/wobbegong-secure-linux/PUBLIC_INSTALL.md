@@ -11,6 +11,11 @@ user with the same vault options. This code expires in five minutes. For a
 headless service with an explicitly selected vault, add `--service-vault`
 before `ui`. Use `ui url` to get the current address. Tunnel the loopback
 port over SSH for remote access. Never forward the browser interface publicly.
+Allow browser session storage for pairing. If the window does not appear,
+keep the launcher running and run `/usr/bin/wbg ui url` in another terminal.
+Open the printed address locally. A new tab may need a fresh code. Video
+range playback requires service workers. Keep the original browser account
+vault and passphrase. Another device cannot reset them.
 
 ## Connect
 
@@ -23,6 +28,11 @@ key. For a known relay you can supply the complete verified `host:port#key`.
 Wobbegong remembers accepted keys and reconnects after unlock. If the key
 changes, verify it independently before removing the old entry in Mesh.
 
+Compare your contact safety codes separately before exchanging private data.
+Enable **Require verified contacts** to block new DMs and attachments to
+unverified contacts. The public build disables direct calls pending review.
+The packaged launchers disable additional relay discovery.
+
 For a local-only launch, quit the running app and use
 `/usr/bin/wobbegong --offline`. Desktop clients need no inbound firewall rule.
 For a managed router, allow its chosen TCP port only from trusted LAN or VPN
@@ -34,6 +44,12 @@ Run this on the router as its service user to display the public fingerprint.
 ```sh
 /usr/bin/wbg --data-dir "${XDG_STATE_HOME:-$HOME/.local/state}/wobbegong-router" relay fingerprint
 ```
+
+Use the same command with `status` instead of `relay fingerprint` to see
+`mailbox_pending`, `mailbox_evicted_since_start` and
+`mailbox_expired_since_start`. Counts refer to encrypted frames. A queue
+expires after 30 days with no new frame for that destination. Only a
+recipient receipt confirms delivery.
 
 ## Updates
 

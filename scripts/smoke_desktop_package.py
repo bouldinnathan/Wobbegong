@@ -170,10 +170,10 @@ def check_login_page(process, log_path, description, issue_code=None, *, expecte
             )
             response = connection.getresponse()
             cookie = response.getheader("Set-Cookie")
-            if response.status != 303 or not cookie:
+            proof = re.search(rb'name="wbg-origin-proof" content="([a-f0-9]{64})"', response.read())
+            if response.status != 200 or not cookie or not proof:
                 raise RuntimeError(f"{description} rejected the owner-issued browser code")
-            response.read()
-            headers = {"Cookie": cookie.split(";", 1)[0]}
+            headers = {"Cookie": cookie.split(";", 1)[0], "X-Wbg-Ui-Session": proof[1].decode("ascii")}
             connection.request("GET", "/", headers=headers)
             response = connection.getresponse()
         if response.status != 200 or b"Wobbegong Secure" not in response.read(4096):

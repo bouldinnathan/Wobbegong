@@ -4,18 +4,26 @@ Encrypted chat for Ubuntu 24.04, Debian 13, Arch Linux and Manjaro on x86-64.
 This experimental release has not had an independent security review.
 Avoid sensitive conversations. [Security policy](SECURITY.md)
 
-Paste this once as your regular user to download and install **v0.1.1**.
+Paste this once as your regular user to download and install **v0.1.2**.
 You need `curl` and administrator access. Arch and Manjaro prompt before
 upgrading the entire system. Scheduled updates are a separate choice.
 
 ```sh
-(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.1/install-linux.sh -o "$wbg_install" && printf "%s  %s\n" 615567dc67504297ac085c9cf72802f63cdfefd8fac4f6a776f8b462d7f82081 "$wbg_install" | sha256sum -c - && sh "$wbg_install" --desktop)
+(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.2/install-linux.sh -o "$wbg_install" && printf "%s  %s\n" 92ba71a516e7b215342a010237621e10185f0173f024d373cccec07713abf0b9 "$wbg_install" | sha256sum -c - && sh "$wbg_install" --desktop)
 ```
 
 Keep the suggested name or choose your own, then set a vault passphrase.
 The desktop window pairs automatically on supported browsers. If prompted,
 run `/usr/bin/wbg ui access-code` as the same user. Thunderbird, Signal and
 Firefox are optional. Open **Wobbegong** from your application menu to return.
+Keep your vault files and passphrase. You need both after a restart.
+Allow session storage for pairing. If the window does not appear, keep the
+launcher open and run `/usr/bin/wbg ui url` in a second terminal.
+
+Compare contact safety codes through another channel. **Require verified
+contacts** blocks sending new messages and attachments until you verify.
+Direct calls are disabled pending independent review.
+[What the release stores and shares](docs/PRIVACY.md#what-linux-v012-ships)
 
 ## Connect to a relay
 
@@ -37,7 +45,7 @@ entry or launch `/usr/bin/wobbegong --offline` after quitting the app.
 Paste this on your Linux host.
 
 ```sh
-(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.1/install-linux.sh -o "$wbg_install" && printf "%s  %s\n" 615567dc67504297ac085c9cf72802f63cdfefd8fac4f6a776f8b462d7f82081 "$wbg_install" | sha256sum -c - && sh "$wbg_install" --headless)
+(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.2/install-linux.sh -o "$wbg_install" && printf "%s  %s\n" 92ba71a516e7b215342a010237621e10185f0173f024d373cccec07713abf0b9 "$wbg_install" | sha256sum -c - && sh "$wbg_install" --headless)
 ```
 
 As the service user, run this on a fresh installation.
@@ -63,7 +71,7 @@ service's vault. The vault locks after restart. Keep the browser port private.
 Paste this on the router host as the user who will run the service.
 
 ```sh
-(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.1/install-linux.sh -o "$wbg_install" && printf "%s  %s\n" 615567dc67504297ac085c9cf72802f63cdfefd8fac4f6a776f8b462d7f82081 "$wbg_install" | sha256sum -c - && sh "$wbg_install" --router)
+(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.2/install-linux.sh -o "$wbg_install" && printf "%s  %s\n" 92ba71a516e7b215342a010237621e10185f0173f024d373cccec07713abf0b9 "$wbg_install" | sha256sum -c - && sh "$wbg_install" --router)
 ```
 
 Enter the router's LAN or VPN IP. The recommended listener is **TCP 19410**.
@@ -123,7 +131,7 @@ Disable Wobbegong's automatic update setting on Ubuntu or Debian with
 `sudo rm -f /etc/apt/apt.conf.d/52wobbegong-updates`. On Arch or Manjaro, run
 `sudo systemctl disable --now wobbegong-arch-updates.timer`.
 
-[Official release downloads](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.1)
+[Official release downloads](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.2)
 · [Source and binary terms](LICENSE_POLICY.md)
 
 ## Removal

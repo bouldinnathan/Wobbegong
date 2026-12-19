@@ -423,8 +423,10 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                     text=True, timeout=10,
                 ).strip()
 
+            origin_proof = {}
+
             def local_api(base, path, data=None):
-                headers = {"X-Wbg-Ui-Request": "1"}
+                headers = {"X-Wbg-Ui-Request": "1", "X-Wbg-Ui-Session": origin_proof[base]}
                 if data is None:
                     response = page.request.get(base + "api/v1/" + path, headers=headers)
                 else:
@@ -453,7 +455,11 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                 peer_url + "pair", headers={"Origin": peer_url.rstrip("/")},
                 form={"code": issue_browser_code("peer")}, max_redirects=0,
             )
-            self.assertEqual(peer_pairing.status, 303)
+            self.assertEqual(peer_pairing.status, 200)
+            origin_proof[url] = page.evaluate("sessionStorage.getItem('wbg-paired-origin')")
+            origin_proof[peer_url] = re.search(
+                r'name="wbg-origin-proof" content="([a-f0-9]{64})"', peer_pairing.text()
+            )[1]
             local_api(peer_url, "account/create", {
                 "alias": "watch-host", "passphrase": "youtube-host-test-passphrase",
             })

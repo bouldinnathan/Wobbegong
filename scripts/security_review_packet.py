@@ -70,6 +70,7 @@ ALPHA_REVIEW_ASSETS = frozenset({
     "clients/wobbegong-secure/ui/gif-sprinting.gif",
     "clients/wobbegong-secure/ui/index.html",
     "clients/wobbegong-secure/ui/styles.css",
+    "clients/wobbegong-secure/ui/video-session.js",
     "clients/wobbegong-secure/ui/youtube-player.html",
     "clients/wobbegong-secure/ui/youtube-player.js",
     "crates/wbg-daemon/src/bin/wobbegong/vault_picker_windows.ps1",

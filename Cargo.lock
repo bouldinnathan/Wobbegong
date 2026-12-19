@@ -4652,7 +4652,7 @@ dependencies = [
 
 [[package]]
 name = "wbg-crypto"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -4679,7 +4679,7 @@ dependencies = [
 
 [[package]]
 name = "wbg-daemon"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -4721,7 +4721,7 @@ dependencies = [
 
 [[package]]
 name = "wbg-dht"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -4744,7 +4744,7 @@ dependencies = [
 
 [[package]]
 name = "wbg-e2e-tests"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -4766,7 +4766,7 @@ dependencies = [
 
 [[package]]
 name = "wbg-overlay"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -4799,7 +4799,7 @@ dependencies = [
 
 [[package]]
 name = "wbg-vault"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -5081,11 +5081,11 @@ dependencies = [
 
 [[package]]
 name = "wobbegong-contributor-control"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "wobbegong-contributor-service"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "nix",
  "wobbegong-contributor-control",
@@ -5119,7 +5119,7 @@ dependencies = [
 
 [[package]]
 name = "wobbegong-federation-state-store"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "nix",
 ]
@@ -5165,14 +5165,14 @@ dependencies = [
 
 [[package]]
 name = "wobbegong-messaging-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "wobbegong-protocol",
 ]
 
 [[package]]
 name = "wobbegong-parser-fuzz-harnesses"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "wobbegong-federation-recycling",
  "wobbegong-relay-pool",
@@ -5185,18 +5185,18 @@ version = "0.1.0"
 
 [[package]]
 name = "wobbegong-protocol"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "wobbegong-relay-pool"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "nix",
 ]
 
 [[package]]
 name = "wobbegong-resource-ledger"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "nix",
 ]
@@ -5377,11 +5377,11 @@ version = "0.1.0"
 
 [[package]]
 name = "wobbegong-storage-match"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "wobbegong-work-verification"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "nix",
  "serde",

@@ -56,6 +56,8 @@ pub const LOOPBACK_HOST: &str = "127.0.0.1";
 const UI_INDEX_HTML: &str = include_str!("../../../clients/wobbegong-secure/ui/index.html");
 const UI_STYLES_CSS: &str = include_str!("../../../clients/wobbegong-secure/ui/styles.css");
 const UI_APP_JS: &str = include_str!("../../../clients/wobbegong-secure/ui/app.js");
+const VIDEO_SESSION_JS: &str =
+    include_str!("../../../clients/wobbegong-secure/ui/video-session.js");
 const PLAYER_HTML: &str = include_str!("../../../clients/wobbegong-secure/ui/youtube-player.html");
 const PLAYER_JS: &str = include_str!("../../../clients/wobbegong-secure/ui/youtube-player.js");
 
@@ -117,6 +119,9 @@ struct PairedBrowser {
     id: String,
     paired_at: Instant,
     token: Zeroizing<String>,
+    // Cookies cross ports. Only the origin that redeemed the one-use code
+    // receives this second, independently generated session credential.
+    origin_proof: Zeroizing<String>,
     vault_generation: u64,
     // Dropped when this browser is disconnected. Existing requests stop then.
     lifetime: watch::Sender<()>,
@@ -220,7 +225,7 @@ impl UiPairing {
         previous: Option<&str>,
         vault_generation: u64,
         desktop: bool,
-    ) -> Result<Option<Zeroizing<String>>> {
+    ) -> Result<Option<(Zeroizing<String>, Zeroizing<String>)>> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let ticket = if desktop {
             state
@@ -243,6 +248,7 @@ impl UiPairing {
             return Err(DaemonError::Conflict("too many paired browsers".into()));
         }
         let token = random_ui_token()?;
+        let origin_proof = random_ui_token()?;
         let mut id_bytes = [0u8; UI_SESSION_ID_HEX_LEN / 2];
         getrandom::getrandom(&mut id_bytes).map_err(|_| DaemonError::Io)?;
         let id = hex::encode(id_bytes);
@@ -256,6 +262,7 @@ impl UiPairing {
             id,
             paired_at: Instant::now(),
             token: token.clone(),
+            origin_proof: origin_proof.clone(),
             vault_generation,
             lifetime: watch::channel(()).0,
         });
@@ -264,12 +271,19 @@ impl UiPairing {
         } else {
             state.pending = None;
         }
-        Ok(Some(token))
+        Ok(Some((token, origin_proof)))
     }
 
     fn has_token(&self, candidate: &[u8]) -> bool {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.session_index(candidate).is_some()
+    }
+
+    fn accepts_proof(&self, token: &[u8], proof: &[u8]) -> bool {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.session_index(token).is_some_and(|index| {
+            matches_ui_token(proof, state.sessions[index].origin_proof.as_bytes())
+        })
     }
 
     fn session_access(&self, candidate: &[u8]) -> Option<(watch::Receiver<()>, u64)> {
@@ -500,14 +514,29 @@ impl UiGatewayState {
         if csrf_flag.trim() != "1" {
             return false;
         }
-        self.has_session_cookie(headers)
+        self.has_browser_access(headers)
     }
 
     fn is_authorized_video_request(&self, headers: &[(String, String)]) -> bool {
         browser_loopback_port(headers).is_some()
             && find_header(headers, "sec-fetch-site") == Some("same-origin")
-            && find_header(headers, "sec-fetch-dest") == Some("video")
-            && self.has_session_cookie(headers)
+            && (find_header(headers, "sec-fetch-dest") == Some("video")
+                || (matches!(self.access, UiAccess::Pairing(_))
+                    && find_header(headers, "sec-fetch-dest") == Some("empty")
+                    && find_header(headers, "x-wbg-ui-request") == Some("1")))
+            && self.has_browser_access(headers)
+    }
+
+    fn has_browser_access(&self, headers: &[(String, String)]) -> bool {
+        match &self.access {
+            UiAccess::Pairing(pairing) => self
+                .browser_cookie(headers)
+                .zip(find_header(headers, "x-wbg-ui-session"))
+                .is_some_and(|(token, proof)| {
+                    pairing.accepts_proof(token.as_bytes(), proof.as_bytes())
+                }),
+            UiAccess::PrivateHeader(_) => self.has_session_cookie(headers),
+        }
     }
 
     fn can_load_index(&self, headers: &[(String, String)]) -> bool {
@@ -686,7 +715,7 @@ fn extract_cookie_value<'a>(raw_cookie: &'a str, target_name: &str) -> Option<&'
 }
 
 /// Binds an embedded `127.0.0.1` desktop UI gateway serving compiled-in static UI assets
-/// (`index.html`, `styles.css`, `app.js`) and cookie+CSRF-protected `/api/v1/*` routes
+/// and browser routes protected by a session cookie, per-origin proof and CSRF header
 /// directly against [`DaemonCore`].
 pub(crate) async fn bind_and_serve_ui_gateway(
     ui_addr: SocketAddr,
@@ -935,6 +964,21 @@ async fn serve_ui_gateway_request(
     if parsed.method == "GET" || parsed.method == "HEAD" {
         let head_only = parsed.method == "HEAD";
         match seg_refs.as_slice() {
+            ["pair"] if matches!(state.access, UiAccess::Pairing(_)) => {
+                return write_pairing_page(stream, head_only, None).await;
+            }
+            ["video-session.js"] if matches!(state.access, UiAccess::Pairing(_)) => {
+                return write_ui_static_response(
+                    stream,
+                    (200, "OK"),
+                    "application/javascript; charset=utf-8",
+                    VIDEO_SESSION_JS.as_bytes(),
+                    None,
+                    head_only,
+                    (STRICT_UI_CSP, "no-referrer"),
+                )
+                .await;
+            }
             ["media", "video", message_id, index]
             | ["media", "video", message_id, index, "local"] => {
                 if !state.is_authorized_video_request(&parsed.headers) {
@@ -1056,7 +1100,7 @@ async fn serve_ui_gateway_request(
 
     if !state.is_authorized_api_request(&parsed.headers) {
         let error = if matches!(state.access, UiAccess::Pairing(_))
-            && !state.has_session_cookie(&parsed.headers)
+            && !state.has_browser_access(&parsed.headers)
         {
             "browser_access_required"
         } else {
@@ -1154,7 +1198,7 @@ async fn disconnect_browser(
 ) -> Result<()> {
     let headers = &request.headers;
     if !state.is_authorized_api_request(headers) {
-        let error = if state.has_session_cookie(headers) {
+        let error = if state.has_browser_access(headers) {
             "unauthorized"
         } else {
             "browser_access_required"
@@ -1258,7 +1302,7 @@ async fn redeem_browser_code(
     let Some(code) = body.strip_prefix(b"code=") else {
         return write_pairing_page(stream, false, Some(INVALID_PAIRING_CODE)).await;
     };
-    let token = match pairing.redeem(
+    let (token, proof) = match pairing.redeem(
         code,
         state.browser_cookie(headers),
         vault_generation,
@@ -1272,18 +1316,25 @@ async fn redeem_browser_code(
         Err(error) => return write_ui_error_response(stream, &error).await,
     };
     let cookie = state.session_cookie(&token);
-    if desktop {
-        // Start a same-site navigation so the Strict cookie is sent to /.
-        return write_ui_static_response(stream, (200, "OK"), "text/html; charset=utf-8",
-            br#"<!doctype html><meta http-equiv="refresh" content="0;url=/"><a href="/">Continue</a>"#,
-            Some(cookie.as_str()), false, (PAIRING_CSP, "no-referrer")).await;
-    }
+    // The proof appears only in this uncacheable, one-use POST response.
+    // A cookie alone can load the UI shell but can never recover the proof.
     let response = Zeroizing::new(format!(
-        "HTTP/1.1 303 See Other\r\nLocation: /\r\nSet-Cookie: {}\r\n\
-         Cache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-        cookie.as_str()
+        r#"<!doctype html><meta charset="utf-8"><title>Opening Wobbegong</title>
+<meta name="wbg-origin-proof" content="{}"><script src="/app.js" defer></script>
+<p>Opening Wobbegong. If this page stays open, enable cookies and site storage
+for this address, then <a href="/pair">pair again</a>.</p>"#,
+        proof.as_str()
     ));
-    write_http_parts(stream, RESPONSE_WRITE_TIMEOUT, &[response.as_bytes()]).await
+    write_ui_static_response(
+        stream,
+        (200, "OK"),
+        "text/html; charset=utf-8",
+        response.as_bytes(),
+        Some(cookie.as_str()),
+        false,
+        (STRICT_UI_CSP, "no-referrer"),
+    )
+    .await
 }
 
 async fn write_ui_error_response(stream: &mut TcpStream, err: &DaemonError) -> Result<()> {
@@ -1963,6 +2014,10 @@ async fn dispatch_json_route(
         ("POST", ["api", "v1", "account", "unlock"]) => {
             let req: PassphraseRequest = parse_json_body(body)?;
             to_val(core.unlock_account(req).await?)
+        }
+        ("POST", ["api", "v1", "account", "verification-policy"]) => {
+            let req: crate::types::VerificationPolicy = parse_json_body(body)?;
+            to_val(core.set_verification_policy(req).await?)
         }
         ("POST", ["api", "v1", "account", "lock"]) => {
             // Check under the account transition so this request can return
@@ -2872,6 +2927,7 @@ fn is_single_http_field(name: &str) -> bool {
             | "sec-fetch-dest"
             | "x-wbg-capability"
             | "x-wbg-ui-request"
+            | "x-wbg-ui-session"
             | "x-wbg-ui-bootstrap"
     )
 }

@@ -62,7 +62,6 @@ const MAX_SYNC_LOG_FRAMES: usize = 32;
 const MAX_SYNC_LOG_CBOR_BYTES: usize = 24 * 1024;
 const REACTION_SIG_DOMAIN: &[u8] = b"wbg.v0.reaction-sig\0";
 const TOMBSTONE_SIG_DOMAIN: &[u8] = b"wbg.v0.tombstone-sig\0";
-const DM_CALL_KEY_DOMAIN: &str = "wbg.v0.dm-call-epoch-key";
 const CALL_CTRL_JOIN: &str = "join";
 const CALL_CTRL_LEAVE: &str = "leave";
 const CALL_CAMERA: &str = "camera";
@@ -761,7 +760,7 @@ impl DaemonCore {
         for (space_id, cap) in space_caps {
             if let Some(slot0) = self
                 .fetch_dht_subkey_from_peers(cap.record_id, SPACE_METADATA_SUBKEY)
-                .await
+                .await?
                 && let Ok(plain) = cap.open_subkey(&slot0)
                 && let Ok(pkg) = decode_cbor_slice::<SpaceSyncPackage>(&plain)
                 && pkg.space_id == space_id
@@ -775,7 +774,7 @@ impl DaemonCore {
 
             if let Some(slot2) = self
                 .fetch_dht_subkey_from_peers(cap.record_id, SPACE_CHANNEL_SYNC_SUBKEY)
-                .await
+                .await?
                 && let Ok(plain) = cap.open_subkey(&slot2)
                 && let Ok(sync_log) = decode_cbor_slice::<SpaceChannelSyncLog>(&plain)
             {
@@ -802,7 +801,7 @@ impl DaemonCore {
         for (space_id, cap) in space_caps {
             if let Some(slot0) = self
                 .fetch_dht_subkey_from_peers(cap.record_id, SPACE_METADATA_SUBKEY)
-                .await
+                .await?
                 && let Ok(plain) = cap.open_subkey(&slot0)
                 && let Ok(pkg) = decode_cbor_slice::<SpaceSyncPackage>(&plain)
                 && pkg.space_id == space_id
@@ -1762,6 +1761,9 @@ impl DaemonCore {
                     "only the original author may edit this message".to_string(),
                 ));
             }
+            if msg.scope_kind == MessageScopeKind::Dm {
+                rt.authorized_dm_contact(&msg.scope_id)?;
+            }
 
             let now_ms = unix_ms();
             let edited_at_ms =
@@ -2153,7 +2155,7 @@ impl DaemonCore {
 
         let prev_seq = self
             .fetch_dht_subkey_from_peers(initial_cap.record_id, SPACE_HISTORY_SUBKEY)
-            .await
+            .await?
             .map_or(0, |sub| sub.seq);
 
         let (raw_ciphertexts, replica_handle, history_cap, entry) = {
@@ -2295,7 +2297,7 @@ impl DaemonCore {
 
         let Some(subkey) = self
             .fetch_dht_subkey_from_peers(history_cap.record_id, SPACE_HISTORY_SUBKEY)
-            .await
+            .await?
         else {
             return Ok(());
         };
@@ -2550,6 +2552,14 @@ impl DaemonCore {
     /// Joins an encrypted voice/screen call room and broadcasts an encrypted join control frame.
     pub(crate) async fn join_call(&self, req: CallRoomRequest) -> Result<JoinCallResponse> {
         let room_id = sanitize_space_or_channel_name(&req.room_id, "room_id")?;
+        if let Some(peer) = direct_peer(&room_id) {
+            let participants = self.change_direct_call(peer, true).await?;
+            return Ok(JoinCallResponse {
+                room_id: format!("dm-{peer}"),
+                joined: true,
+                participants,
+            });
+        }
         let (participants, wire_msg, routes) = {
             let mut guard = self.unlocked.lock().await;
             let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
@@ -2602,6 +2612,13 @@ impl DaemonCore {
     /// Leaves an encrypted call room and broadcasts an encrypted leave control frame.
     pub(crate) async fn leave_call(&self, req: CallRoomRequest) -> Result<LeaveCallResponse> {
         let room_id = sanitize_space_or_channel_name(&req.room_id, "room_id")?;
+        if let Some(peer) = direct_peer(&room_id) {
+            self.change_direct_call(peer, false).await?;
+            return Ok(LeaveCallResponse {
+                room_id: format!("dm-{peer}"),
+                left: true,
+            });
+        }
         let (participants, maybe_wire_and_routes) = {
             let mut guard = self.unlocked.lock().await;
             let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
@@ -2673,6 +2690,9 @@ impl DaemonCore {
         req: SendCallFrameRequest,
     ) -> Result<SendCallFrameResponse> {
         let room_id = sanitize_space_or_channel_name(&req.room_id, "room_id")?;
+        let room_id = direct_peer(&room_id)
+            .map(|peer| format!("dm-{peer}"))
+            .unwrap_or(room_id);
         let kind = req.kind.trim().to_ascii_lowercase();
         if !matches!(kind.as_str(), "audio" | "screen" | CALL_CAMERA) {
             return Err(DaemonError::InvalidInput(
@@ -2787,9 +2807,12 @@ impl DaemonCore {
                 return Ok(());
             }
 
-            let (epoch_key, local_room_id) = if kind == CALL_CAMERA {
+            let (epoch_key, local_room_id) = if wire_room_id.starts_with("dmpair:") {
+                if !matches!(kind, "audio" | "screen" | CALL_CAMERA) {
+                    return Ok(());
+                }
                 let room_id = format!("dm-{sender_id_str}");
-                let resolved = resolve_camera_dm(rt, &room_id)?;
+                let resolved = resolve_direct_media(rt, &room_id, kind == CALL_CAMERA, true)?;
                 if epoch != resolved.epoch_key.epoch()
                     || wire_room_id
                         != outbound_wire_room_id(
@@ -2801,6 +2824,8 @@ impl DaemonCore {
                     return Ok(());
                 }
                 (resolved.epoch_key, room_id)
+            } else if kind == CALL_CAMERA {
+                return Ok(());
             } else {
                 Self::resolve_call_room_inbound(rt, wire_room_id, epoch, &sender_id_str)?
             };
@@ -3150,14 +3175,8 @@ impl DaemonCore {
             });
         }
 
-        let dm_candidate = room_id.strip_prefix("dm-").unwrap_or(room_id);
-        if let Some(contact) = rt.vault.get_contact(dm_candidate)? {
-            let desc = IdentityDescriptor::from_bytes(&contact.descriptor_cbor)?;
-            let epoch_key = derive_dm_call_epoch_key(rt, &desc)?;
-            return Ok(ResolvedCallRoom {
-                epoch_key,
-                recipient_ids: vec![contact.contact_id.clone()],
-            });
+        if direct_peer(room_id).is_some() {
+            return resolve_direct_media(rt, room_id, false, false);
         }
 
         // Local/custom room fallback (e.g. UI smoke room `"lobby"`).
@@ -3208,14 +3227,6 @@ impl DaemonCore {
             Self::ensure_active_space_member(&sp, &rt.account_id_str)?;
             Self::ensure_active_space_member(&sp, sender_id_str)?;
             return Ok((reconstruct_space_epoch_key(&sp)?, wire_room_id.to_string()));
-        }
-
-        if wire_room_id.starts_with("dmpair:")
-            && let Some(contact) = rt.vault.get_contact(sender_id_str)?
-        {
-            let desc = IdentityDescriptor::from_bytes(&contact.descriptor_cbor)?;
-            let key = derive_dm_call_epoch_key(rt, &desc)?;
-            return Ok((key, format!("dm-{sender_id_str}")));
         }
 
         Err(DaemonError::NotFound(format!("call room {wire_room_id}")))
@@ -3329,37 +3340,45 @@ fn outbound_wire_room_id(room_id: &str, my_id: &str, recipients: &[String]) -> S
 }
 
 fn resolve_camera_dm(rt: &UnlockedRuntime, room_id: &str) -> Result<ResolvedCallRoom> {
-    let forbidden =
-        || DaemonError::Forbidden("camera requires both parties to join a verified DM call".into());
-    let contact_id = room_id.strip_prefix("dm-").ok_or_else(forbidden)?;
-    if !rt.joined_calls.contains(room_id) {
+    resolve_direct_media(rt, room_id, true, false)
+}
+
+fn resolve_direct_media(
+    rt: &UnlockedRuntime,
+    room_id: &str,
+    camera: bool,
+    incoming: bool,
+) -> Result<ResolvedCallRoom> {
+    let forbidden = || {
+        DaemonError::Forbidden("Both parties must join. Camera requires a verified contact.".into())
+    };
+    let contact_id = direct_peer(room_id).ok_or_else(forbidden)?;
+    if !cfg!(feature = "preview-dm-calls") || !rt.joined_calls.contains(&format!("dm-{contact_id}"))
+    {
         return Err(forbidden());
     }
-    let contact = rt
-        .vault
-        .get_contact(contact_id)?
-        .filter(|contact| contact.verified)
+    let contact = rt.authorized_dm_contact(contact_id)?;
+    if camera && !contact.verified {
+        return Err(forbidden());
+    }
+    let call = rt
+        .direct_calls
+        .get(contact_id)
+        .filter(|call| call.live())
         .ok_or_else(forbidden)?;
-    let descriptor = IdentityDescriptor::from_bytes(&contact.descriptor_cbor)?;
-    let peer_account = descriptor.account_id();
-    if peer_account.to_wbg0_string() != contact_id {
-        return Err(forbidden());
-    }
-    let recipients = vec![contact_id.to_owned()];
-    let wire_room = outbound_wire_room_id(room_id, &rt.account_id_str, &recipients);
-    let epoch_key = derive_dm_call_epoch_key(rt, &descriptor)?;
-    let peer = (wire_room, peer_account.to_bytes(), epoch_key.epoch());
-    if !rt.call_rx_seq.get(&peer).is_some_and(|state| state.joined) {
-        return Err(forbidden());
-    }
+    let tx = call.outgoing.as_ref().ok_or_else(forbidden)?;
+    let rx = call.incoming.as_ref().ok_or_else(forbidden)?;
     Ok(ResolvedCallRoom {
-        epoch_key,
-        recipient_ids: recipients,
+        epoch_key: if incoming { rx } else { tx }.clone(),
+        recipient_ids: vec![contact_id.to_owned()],
     })
 }
 
 fn picture_frame_context<'a>(wire_room_id: &'a str, kind: &str) -> Cow<'a, str> {
-    if kind == CALL_CAMERA {
+    if wire_room_id.starts_with("dmpair:") {
+        // The direct-call receiver never interprets one media track as another.
+        Cow::Owned(format!("{wire_room_id}\0{kind}"))
+    } else if kind == CALL_CAMERA {
         // NUL is outside every routed call room ID. The existing room-bound
         // KDF and AAD therefore give the camera its own key and frame context.
         Cow::Owned(format!("wbg-camera-v1\0{wire_room_id}"))
@@ -3393,24 +3412,252 @@ fn validate_camera_frame(bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn derive_dm_call_epoch_key(
-    rt: &UnlockedRuntime,
-    peer_desc: &IdentityDescriptor,
-) -> Result<SpaceEpochKey> {
-    let dh = rt.identity.diffie_hellman(&peer_desc.x25519_pk)?;
-    let my_bytes = rt.account_id.to_bytes();
-    let peer_bytes = peer_desc.account_id().to_bytes();
-    let (first, second) = if my_bytes <= peer_bytes {
-        (my_bytes, peer_bytes)
-    } else {
-        (peer_bytes, my_bytes)
-    };
-    let mut kdf_in = Zeroizing::new([0u8; 96]);
-    kdf_in[..32].copy_from_slice(&*dh);
-    kdf_in[32..64].copy_from_slice(&first);
-    kdf_in[64..96].copy_from_slice(&second);
-    let derived = Zeroizing::new(blake3::derive_key(DM_CALL_KEY_DOMAIN, &*kdf_in));
-    Ok(SpaceEpochKey::from_bytes(1, *derived))
+// A direct call has independent sending and receiving keys. Only a live,
+// authenticated DM ratchet message can install one. Keep the high-water mark
+// when retiring keys so reordered offers cannot resurrect a finished call.
+#[derive(Default)]
+pub(crate) struct DirectCall {
+    attempt: Option<String>,
+    outgoing: Option<SpaceEpochKey>,
+    incoming: Option<SpaceEpochKey>,
+    last_remote: u64,
+    expires: Option<std::time::Instant>,
+}
+
+impl DirectCall {
+    fn retire(&mut self) {
+        self.attempt = None;
+        self.outgoing = None;
+        self.incoming = None;
+        self.expires = None;
+    }
+
+    fn live(&self) -> bool {
+        self.expires
+            .is_some_and(|deadline| deadline > std::time::Instant::now())
+    }
+
+    fn refresh(&mut self) {
+        let answered = self.outgoing.is_some() && self.incoming.is_some();
+        self.expires = Some(
+            std::time::Instant::now()
+                + Duration::from_secs(if answered { 4 * 60 * 60 } else { 60 }),
+        );
+    }
+}
+
+fn direct_peer(room_id: &str) -> Option<&str> {
+    room_id
+        .strip_prefix("dm-")
+        .or_else(|| room_id.starts_with("WBG0:").then_some(room_id))
+}
+
+impl UnlockedRuntime {
+    fn clear_direct_frames(&mut self, peer: &str) {
+        let room = format!("dm-{peer}");
+        let wire = outbound_wire_room_id(&room, &self.account_id_str, &[peer.to_owned()]);
+        self.call_rx_seq.retain(|(name, _, _), _| *name != wire);
+        self.call_tx_seq.remove(&(wire, true));
+    }
+
+    pub(crate) fn expire_direct_calls(&mut self) -> Vec<String> {
+        let mut expired = Vec::new();
+        for (peer, call) in &mut self.direct_calls {
+            if call.expires.is_some()
+                && (!call.live()
+                    || (self.vault.require_verified_contacts().unwrap_or(true)
+                        && !self
+                            .vault
+                            .get_contact(peer)
+                            .is_ok_and(|contact| contact.is_some_and(|c| c.verified))))
+            {
+                call.retire();
+                expired.push(peer.clone());
+            }
+        }
+        for peer in &expired {
+            self.clear_direct_frames(peer);
+            let room = format!("dm-{peer}");
+            self.active_calls.remove(&room);
+            self.joined_calls.remove(&room);
+        }
+        expired
+    }
+
+    pub(crate) fn receive_direct_call(
+        &mut self,
+        peer: &str,
+        attempt: String,
+        offer: Option<SpaceEpochKey>,
+        sequence: u64,
+        sent_at_ms: u64,
+    ) -> Result<Option<(String, Vec<String>)>> {
+        let now = unix_ms();
+        if !cfg!(feature = "preview-dm-calls")
+            || sequence == 0
+            || offer.as_ref().is_some_and(|key| {
+                key.epoch() != sequence
+                    || sent_at_ms > now.saturating_add(5_000)
+                    || now.saturating_sub(sent_at_ms) > 60_000
+            })
+        {
+            return Ok(None);
+        }
+        if offer.is_some() {
+            self.authorized_dm_contact(peer)?;
+        }
+        let room = format!("dm-{peer}");
+        let call = self.direct_calls.entry(peer.to_owned()).or_default();
+        if sequence <= call.last_remote {
+            return Ok(None);
+        }
+        let new_offer = offer.is_some() && attempt == format!("{peer}/{sequence}");
+        if !new_offer && (!call.live() || call.attempt.as_ref() != Some(&attempt)) {
+            return Ok(None);
+        }
+        call.last_remote = sequence;
+        if let Some(key) = offer {
+            if new_offer {
+                call.retire();
+                self.joined_calls.remove(&room);
+                self.active_calls.remove(&room);
+                call.attempt = Some(attempt);
+            } else if call.outgoing.is_none() || call.incoming.is_some() {
+                return Ok(None);
+            }
+            call.incoming = Some(key);
+            call.refresh();
+            self.active_calls
+                .entry(room.clone())
+                .or_default()
+                .insert(peer.to_owned());
+        } else {
+            call.retire();
+            self.joined_calls.remove(&room);
+            self.active_calls.remove(&room);
+        }
+        self.clear_direct_frames(peer);
+        let roster = self
+            .active_calls
+            .get(&room)
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect();
+        Ok(Some((room, roster)))
+    }
+}
+
+impl DaemonCore {
+    async fn change_direct_call(&self, peer: &str, join: bool) -> Result<Vec<String>> {
+        if !cfg!(feature = "preview-dm-calls") {
+            return Err(DaemonError::Forbidden(
+                "Direct calls are disabled pending independent review.".into(),
+            ));
+        }
+        let room = format!("dm-{peer}");
+        let (route, frame, vault, sequence, attempt) = {
+            let mut guard = self.unlocked.lock().await;
+            let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
+            let previous = rt
+                .direct_calls
+                .get(peer)
+                .filter(|call| call.live() && (!join || call.outgoing.is_none()))
+                .and_then(|call| call.attempt.clone());
+            if !join {
+                // Retire even if the vault cannot write or the peer has disappeared.
+                if let Some(call) = rt.direct_calls.get_mut(peer) {
+                    call.retire();
+                }
+                rt.clear_direct_frames(peer);
+                rt.joined_calls.remove(&room);
+                rt.active_calls.remove(&room);
+                if previous.is_none() {
+                    return Ok(Vec::new());
+                }
+            }
+            rt.authorized_dm_contact(peer)?;
+            let sequence = rt.vault.next_local_seq()?;
+            let attempt = previous.unwrap_or_else(|| format!("{}/{sequence}", rt.account_id_str));
+            let offer = join
+                .then(|| SpaceEpochKey::generate(sequence))
+                .transpose()?;
+            let wire = DmWirePayload::DirectCall {
+                attempt: attempt.clone(),
+                offer: offer.clone(),
+                sequence,
+                sent_at_ms: unix_ms(),
+                sender_route_bytes: rt.private_route.to_bytes()?,
+            };
+            let (route, frame) =
+                Self::prepare_live_dm_locked(rt, peer, format!("call-{}", random_hex_8()?), &wire)?;
+            if join {
+                let call = rt.direct_calls.entry(peer.to_owned()).or_default();
+                if !call.live() || call.outgoing.is_some() {
+                    call.retire();
+                    rt.active_calls.remove(&room);
+                }
+                call.attempt = Some(attempt.clone());
+                call.outgoing = offer;
+                call.refresh();
+                rt.clear_direct_frames(peer);
+                rt.joined_calls.insert(room.clone());
+                rt.active_calls
+                    .entry(room.clone())
+                    .or_default()
+                    .insert(rt.account_id_str.clone());
+            }
+            (route, frame, Arc::clone(&rt.vault), sequence, attempt)
+        };
+        let sent = self.send_dm_frame(peer, &route, frame, &vault).await;
+        if join && let Err(error) = sent {
+            let mut guard = self.unlocked.lock().await;
+            if let Some(rt) = guard.as_mut().filter(|rt| Arc::ptr_eq(&rt.vault, &vault))
+                && let Some(call) = rt.direct_calls.get_mut(peer)
+                && call
+                    .outgoing
+                    .as_ref()
+                    .is_some_and(|key| key.epoch() == sequence)
+            {
+                call.retire();
+                rt.clear_direct_frames(peer);
+                rt.active_calls.remove(&room);
+                rt.joined_calls.remove(&room);
+            }
+            return Err(error);
+        }
+        let guard = self.unlocked.lock().await;
+        let rt = guard
+            .as_ref()
+            .filter(|rt| Arc::ptr_eq(&rt.vault, &vault))
+            .ok_or(DaemonError::VaultLocked)?;
+        if join
+            && !rt.direct_calls.get(peer).is_some_and(|call| {
+                call.live()
+                    && call.attempt.as_ref() == Some(&attempt)
+                    && call
+                        .outgoing
+                        .as_ref()
+                        .is_some_and(|key| key.epoch() == sequence)
+            })
+        {
+            return Err(DaemonError::Forbidden(
+                "This call has already ended.".into(),
+            ));
+        }
+        let participants: Vec<_> = rt
+            .active_calls
+            .get(&room)
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect();
+        self.emit_event(
+            "call_state",
+            json!({ "room_id": room, "participants": participants }),
+        );
+        Ok(participants)
+    }
 }
 
 fn append_len_str(buf: &mut Vec<u8>, s: &str) {

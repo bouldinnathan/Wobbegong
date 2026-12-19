@@ -189,6 +189,11 @@ CREATE TABLE IF NOT EXISTS muted_dm_alerts (
     contact_id TEXT PRIMARY KEY NOT NULL REFERENCES contacts(contact_id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS dm_verification_policy (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    require_verified INTEGER NOT NULL CHECK (require_verified IN (0, 1))
+);
+
 CREATE TABLE IF NOT EXISTS verified_dm_routes (
     contact_id TEXT PRIMARY KEY NOT NULL REFERENCES contacts(contact_id) ON DELETE CASCADE,
     seq INTEGER NOT NULL CHECK (seq > 0),
@@ -1379,6 +1384,32 @@ impl VaultDb {
             out.push(tuple_to_contact(row?)?);
         }
         Ok(out)
+    }
+
+    /// Return the outgoing DM policy. An unconfigured vault retains its original behavior.
+    ///
+    /// # Errors
+    /// Returns an error if the policy cannot be read.
+    pub fn require_verified_contacts(&self) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        Ok(conn.query_row(
+            "SELECT COALESCE((SELECT require_verified FROM dm_verification_policy WHERE singleton = 1), 0)",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Persist the outgoing DM policy inside this encrypted vault.
+    ///
+    /// # Errors
+    /// Returns an error if the preference could not be committed.
+    pub fn set_require_verified_contacts(&self, required: bool) -> Result<()> {
+        self.lock_conn()?.execute(
+            "INSERT INTO dm_verification_policy VALUES (1, ?1)
+             ON CONFLICT(singleton) DO UPDATE SET require_verified = excluded.require_verified",
+            params![required],
+        )?;
+        Ok(())
     }
 
     /// Lists the contacts whose desktop and sound alerts are muted in this vault.

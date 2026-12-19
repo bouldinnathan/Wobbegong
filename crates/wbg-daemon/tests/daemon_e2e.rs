@@ -8554,6 +8554,71 @@ async fn camera_stays_within_a_joined_verified_direct_call() {
     let alice_id = peer["contact_id"].as_str().unwrap();
     let alice_room = format!("dm-{bob_id}");
     let bob_room = format!("dm-{alice_id}");
+    let policy = "/api/v1/account/verification-policy";
+    let messages = format!("/api/v1/dms/{}/send", pct_seg(bob_id));
+    assert_eq!(
+        alice_api
+            .post(policy, json!({"require_verified_contacts":true}))
+            .await
+            .0,
+        200
+    );
+    assert_eq!(
+        alice_api.get("/api/v1/status").await.1["require_verified_contacts"],
+        true
+    );
+    assert_eq!(
+        alice_api
+            .post(&messages, json!({"body":"must not be sent"}))
+            .await
+            .0,
+        403
+    );
+    let (status, upload) = alice_api
+        .post(
+            "/api/v1/media/upload",
+            json!({"filename":"private.bin","mime":"application/octet-stream","data_b64":"AA=="}),
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        alice_api
+            .post(
+                &messages,
+                json!({"body":"", "attachments":[upload["attachment"]]})
+            )
+            .await
+            .0,
+        403
+    );
+    assert_eq!(
+        alice_api
+            .post("/api/v1/calls/join", json!({"room_id": alice_room}))
+            .await
+            .0,
+        403
+    );
+    assert_eq!(
+        alice_api
+            .post(policy, json!({"require_verified_contacts":false}))
+            .await
+            .0,
+        200
+    );
+    if !cfg!(feature = "preview-dm-calls") {
+        assert_eq!(
+            alice_api.get("/api/v1/status").await.1["dm_calls_enabled"],
+            false
+        );
+        assert_eq!(
+            alice_api
+                .post("/api/v1/calls/join", json!({"room_id": alice_room}))
+                .await
+                .0,
+            403
+        );
+        return;
+    }
     let frame = |data: &str| json!({"room_id": alice_room, "kind": "camera", "data_b64": data});
     let picture = concat!(
         "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8U",
@@ -8631,7 +8696,7 @@ async fn camera_stays_within_a_joined_verified_direct_call() {
         200
     );
     recv_matching_event(&mut alice_events, Duration::from_secs(5), |event| {
-        event["event"] == "call_state" && event["data"]["participants"] == json!([alice_id])
+        event["event"] == "call_state" && event["data"]["participants"] == json!([])
     })
     .await;
     assert_eq!(alice_api.post(call, frame(picture)).await.0, 403);
@@ -8645,12 +8710,8 @@ async fn camera_stays_within_a_joined_verified_direct_call() {
             )
             .await
             .0,
-        200
+        403
     );
-    recv_matching_event(&mut alice_events, Duration::from_secs(5), |event| {
-        event["event"] == "call_frame" && event["data"]["kind"] == "screen"
-    })
-    .await;
     assert_eq!(alice_api.post(call, frame(picture)).await.0, 403);
 }
 
@@ -11282,13 +11343,18 @@ async fn pair_ui_gateway(daemon: &DaemonHandle, ui_addr: SocketAddr) -> String {
     let mut response = Vec::new();
     stream.read_to_end(&mut response).await.unwrap();
     let response = String::from_utf8(response).unwrap();
-    assert!(response.starts_with("HTTP/1.1 303 See Other\r\n"));
-    response
+    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
+    let cookie = response
         .lines()
         .find_map(|line| line.strip_prefix("Set-Cookie: "))
         .and_then(|line| line.split(';').next())
+        .unwrap();
+    let proof = response
+        .split_once(r#"name="wbg-origin-proof" content=""#)
+        .and_then(|(_, body)| body.split_once('"'))
         .unwrap()
-        .to_owned()
+        .0;
+    format!("{cookie}\r\nX-Wbg-Ui-Session: {proof}")
 }
 
 #[tokio::test]

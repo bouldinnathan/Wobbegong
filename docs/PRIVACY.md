@@ -6,12 +6,26 @@ and make every deliberate disclosure visible and scoped. Encryption is not
 anonymity: IP addresses, account identifiers, timing, traffic volume, packet
 size, service relationships, and endpoint behavior can still be identifying.
 
-This is a design and operations specification derived from
-[`MASTER_BUILD_PROMPT.md`](../MASTER_BUILD_PROMPT.md). Wobbegong is pre-alpha;
-there is no end-user client, homeserver, native E2EE implementation, production
-cooperative network, wallet, or market. The current Rust crates implement only
-the narrow M0 boundaries described in [`ARCHITECTURE.md`](ARCHITECTURE.md).
-Nothing here is a claim that a privacy workflow is already available.
+## What Linux v0.1.2 ships
+
+The [experimental Linux packages](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.2)
+support encrypted DMs on a trusted LAN or VPN. Independent review is still
+open. Use disposable conversations while evaluating the software.
+
+| Area | Behavior and limits |
+| --- | --- |
+| Browser access | Pairing uses a one-use ticket or code, an HTTP-only cookie and a second credential scoped to the tab's origin. Session storage must be available. A fresh tab may require pairing again. Keep the UI on loopback. |
+| Routing | The packaged desktop and headless launchers reconnect to approved relays after unlock. Extra relay discovery is off. A host without a port uses TCP 19410. Check the first fingerprint independently. A router sees peer addresses, timing and traffic sizes. Opening the listener to the internet is outside this trial. |
+| Contact verification | Compare safety codes separately. The default lets you send to unverified contacts with a warning. Requiring verified contacts blocks new outgoing DMs and attachments to unverified contacts. Changing this setting does not recall a message already submitted. Direct calls are disabled in the packages. |
+| Delivery | A relay can queue encrypted frames. A recipient receipt confirms delivery. The relay can evict old frames at 512 per destination, 1,024 destinations or 64 MiB overall. After 30 days without an enqueue to a destination, the entire idle queue expires. A busy queue has no individual 30-day deadline. |
+| Directory | A relay limits descriptors and signed values to 16,384 rows and 64 MiB of encoded payload, with 1,024 rows and 4 MiB per owner or writer key. Empty registrations last one hour. New signed writes renew a 30-day lease. Identical retries do not renew it. Existing entries get 30 days on migration. Database overhead is separate. |
+| Disk use | The client defaults to 256 MiB of encrypted attachment blocks. The managed router defaults to 64 MiB of blocks with 24-hour retention for new copies. Text, directory data, mailboxes, temporary files and database overhead use additional space. Removing a local copy leaves independently stored copies intact. |
+| Playback and repair | Supported uploaded videos can fetch authenticated ranges through a browser service worker. Playback still transfers data and may buffer it locally. Saving a full offline copy is optional. Repair uses an available source and a chosen connected relay. A scheduled repair cannot recreate the last lost copy. |
+| Recovery | Restart locks the vault. A browser account needs its original vault files and passphrase. The separate native device recovery tools cannot restore a browser account. There is no operator password reset. |
+
+See the [v0.1.2 media guide](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.2/docs/MEDIA.md)
+and [Linux instructions](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.2/packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md).
+The remaining sections describe design goals, experiments and policy limits.
 
 ## Private-alpha identity, storage and cleanup — 2026-10-18
 
@@ -375,13 +389,11 @@ best-effort ability to bid, not stored physical capacity or guaranteed service.
 
 ## Current implementation boundary and moratoria
 
-Current code has a portable policy evaluator and valueless local protocol,
-resource, matching, relay, work, clearing, economics, mint, recycling, and
-journaling fixtures. It has no telemetry client, privacy settings UI, encrypted
-database/search implementation, report pipeline, deletion coordinator, native
-adapter sandbox, shielded wallet, BFT network, zero-knowledge circuit, private
-auction, or production recovery service. Tests use synthetic ciphertext; no
-crate proves that caller bytes were encrypted.
+The Linux messaging client uses an encrypted local vault and can search
+saved DMs after unlock. The separate resource, matching, work, clearing,
+economics, mint and recycling experiments use valueless local fixtures.
+There is no production recovery service, shielded wallet, public market
+or production compute network.
 
 Two independent moratoria remain active:
 

@@ -37,12 +37,52 @@ for name in wobbegong wbg wbgd; do
         *) printf 'An earlier %s command may take precedence. Use /usr/bin/%s for this package.\n' "$name" "$name" ;;
     esac
 done
-if [ "$mode" != desktop ]; then
+if [ "$mode" = desktop ]; then
+    [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] ||
+        die 'Start setup in a graphical session or choose --headless for a server.'
+else
     systemctl --user show-environment >/dev/null 2>&1 ||
         die 'Sign in as the service user with a systemd user session, then retry.'
 fi
 config=${XDG_CONFIG_HOME:-$HOME/.config}/wobbegong
 state=${XDG_STATE_HOME:-$HOME/.local/state}/wobbegong-router
+vault_flag=
+if [ "$mode" = headless ] && [ -e "$config/headless-vault.path" ]; then
+    vault_flag=--service-vault
+fi
+check_vault() {
+    [ "$mode" != router ] || return 0
+    [ -x /usr/bin/wbg ] || return 0
+    # Only inspect the selection. Never print a private folder or start a second daemon.
+    selection=$(/usr/bin/wbg $vault_flag vault list --selected) ||
+        die 'Check /usr/bin/wbg vault list and choose the correct vault before retrying. Use /usr/bin/wbg vault remember DIR for the default.'
+    case "$selection" in
+        *'"vault_status": "found"'*|*'"vault_status": "missing"'*) ;;
+        *) die 'The selected vault is incomplete. Check /usr/bin/wbg vault list before continuing.' ;;
+    esac
+    if /usr/bin/wbg $vault_flag status >/dev/null 2>&1; then
+        if [ "$mode" = headless ] && systemctl --user is-active --quiet wobbegong-headless.service; then
+            if [ "$1" = before ]; then
+                printf '%s\n' 'The service is running. Restart it when ready to use the update and unlock again.'
+            fi
+        else
+            die "This vault is already open. Close Wobbegong before setup, or use /usr/bin/wbg ${vault_flag:+$vault_flag }ui url and /usr/bin/wbg ${vault_flag:+$vault_flag }ui access-code to pair with the running instance."
+        fi
+    else
+        # A starting daemon can own the lease before its IPC socket is ready.
+        # Older packages print the selected directory as a JSON string.
+        directory=$(printf '%s\n' "$selection" | awk -F'"' '/^[[:space:]]*"data_dir": "/ {print $4; exit}')
+        case "$directory" in
+            *'\'*|'') die 'Could not safely check the selected vault path. Close Wobbegong and upgrade with your package manager.' ;;
+        esac
+        lock=$directory/daemon.lock
+        if [ -e "$lock" ] || [ -L "$lock" ]; then
+            [ -f "$lock" ] && [ ! -L "$lock" ] && (flock -n 9) 9<"$lock" 2>/dev/null ||
+                die 'This vault is busy or its lock is unavailable. Close Wobbegong and retry. Do not delete the lock file.'
+        fi
+    fi
+}
+check_vault before
 if [ "$mode" = router ] && [ ! -e "$config/router.env" ]; then
     printf 'Router LAN or VPN IP (optional :port, recommended TCP 19410): '
     IFS= read -r listen
@@ -89,6 +129,7 @@ if [ "$automatic" = yes ] && [ "$manager" = pacman ]; then
     printf '%s\n' 'Automatic updates run pacman -Syu for the entire host.'
 fi
 
+sudo -v || die 'Administrator access is required. No package settings were changed.'
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -197,15 +238,19 @@ EOF
     fi
 fi
 
+check_vault after
 case "$mode" in
-    desktop) /usr/bin/wobbegong --allow-pinned-remote-relays --no-relay-discovery ;;
+    desktop)
+        printf '%s\n' 'If no window opens, keep this terminal open. In another terminal run:' \
+            '/usr/bin/wbg ui url' 'Open that URL in a local browser, then run:' '/usr/bin/wbg ui access-code'
+        /usr/bin/wobbegong --allow-pinned-remote-relays --no-relay-discovery
+        ;;
     headless)
         sudo loginctl enable-linger "$(id -un)"
         systemctl --user daemon-reload
         systemctl --user enable --now wobbegong-headless.service
-        vault_flag=
-        if [ -e "$config/headless-vault.path" ]; then vault_flag=--service-vault; fi
-        /usr/bin/wbg $vault_flag ui url
+        /usr/bin/wbg $vault_flag ui url ||
+            die 'Check systemctl --user status wobbegong-headless.service and the selected vault, then retry.'
         printf 'As this user, run /usr/bin/wbg %sui access-code for a one-use browser code.\n' "${vault_flag:+$vault_flag }"
         ;;
     router)

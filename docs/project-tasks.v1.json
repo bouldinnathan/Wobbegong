@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-17T12:42:08Z",
+  "updated_at": "2026-12-19T19:00:20Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Linux 0.1.1 adds automatic desktop pairing, host-only relay approval on TCP 19410 and a first-router option. Chrome pairing, cancel, signup, pin checks and unclaimed router restart passed locally. Cross-distribution upgrade checks, router credit, automatic public joining, native platforms, media and community work remain open."
+      "note": "Linux 0.1.2 improves pairing, contact verification, relay retries and storage bounds. Local two-client messaging and attachment checks passed. Browser device recovery, independent review of direct calls, physical capture checks, platform support and community work remain open."
     },
     {
       "id": "B-02",

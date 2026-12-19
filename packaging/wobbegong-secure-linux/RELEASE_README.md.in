@@ -16,6 +16,10 @@ Keep or edit the suggested name and set your vault passphrase. The desktop
 launcher pairs its window automatically on supported browsers. If asked, run
 `/usr/bin/wbg ui access-code` as the same user. Thunderbird, Signal and
 Firefox are not required packages.
+Keep the original vault files and passphrase. Allow browser session storage.
+Use `/usr/bin/wbg ui url` if the window does not open. Compare safety codes
+and choose **Require verified contacts** to restrict outgoing messages and
+files. Direct calls are disabled pending independent review.
 
 To connect, enter a relay hostname or IP at signup or in **Mesh**.
 Host-only setup uses **TCP 19410**. Use `host:port` for a different port.

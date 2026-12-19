@@ -182,13 +182,14 @@
             <label class="field-label" for="gate-create-domain">Relay host (optional)</label>
             <input type="text" id="gate-create-domain" class="field-input" placeholder="Hostname or IP, optional :port" autocomplete="off">
             <p class="muted-note relay-setup-hint hidden">Uses TCP 19410 unless you specify a port. Leave blank to start offline.</p>
+            <div id="gate-create-domain-actions" class="relay-setup-hint relay-options hidden"></div>
             <div id="gate-handle-preview" class="handle-preview-badge">Create a local account without a relay</div>
             <label class="field-label" for="gate-create-passphrase">New vault passphrase</label>
             <input type="password" id="gate-create-passphrase" class="field-input" placeholder="At least 8 characters" minlength="8" required>
             <button type="submit" id="gate-create-button" class="btn btn-emerald btn-block" disabled>Create account</button>
           </form>
 
-          <p class="muted-note">Keep your original vault files and passphrase. Device recovery is pending.</p>
+          <p class="muted-note">An account created in the browser needs the original vault files on the computer running Wobbegong and that vault’s passphrase. Device recovery is pending.</p>
           <p id="gate-browser-session" class="muted-note hidden"></p>
           <button type="button" id="btn-gate-disconnect-browser" class="btn btn-secondary btn-sm hidden">Disconnect this browser</button>
         </div>
@@ -259,7 +260,8 @@
             </div>
           </div>
 
-          <div class="call-deck-body">
+          <p id="call-access-note" role="status" class="muted-note hidden"></p>
+          <div id="call-deck-body" class="call-deck-body">
             <div class="call-sidebar-col">
               <div class="call-meter-wrap">
                 <span class="call-meter-label">Encrypted Audio Level</span>
@@ -303,7 +305,7 @@
               </div>
             </div>
 
-            <div class="call-canvas-wrap">
+            <div id="screen-share-panel" class="call-canvas-wrap hidden">
               <canvas id="screen-share-canvas" class="hidden" width="640" height="320"></canvas>
               <div id="screen-canvas-overlay" class="screen-canvas-overlay">
                 No active screen share
@@ -376,6 +378,7 @@
           <!-- Staged Encrypted Attachments -->
           <div id="compose-attachments-list" class="compose-attachments-list hidden"></div>
 
+          <div id="compose-verification" class="muted-note hidden" role="status"></div>
           <div id="compose-connection" class="compose-banner hidden">
             <span id="compose-connection-status" role="status"></span>
             <button type="button" id="btn-compose-pending-dms" class="btn btn-xs btn-secondary hidden">Pending delivery</button>
@@ -550,6 +553,10 @@
                     aria-label="Copy source commit"></button>
           </p>
           <button type="button" id="btn-vault-disconnect-browser" class="btn btn-secondary btn-sm hidden">Disconnect this browser</button>
+          <label id="verification-policy-label" class="checkbox-row hidden">
+            <input type="checkbox" id="require-verified-contacts">
+            Require verified contacts for direct messages, files and calls
+          </label>
           <label>
             <input type="checkbox" id="cache-downloaded-media">
             Highlight the option to keep opened attachments offline
@@ -589,6 +596,7 @@
           <form id="modal-create-account-form" class="stack-form" autocomplete="off">
             <input type="text" id="modal-create-alias" class="field-input" aria-label="Account name" maxlength="64">
             <input type="text" id="modal-create-domain" class="field-input" aria-label="Relay host (optional)" placeholder="Optional relay host or host:port">
+            <div id="modal-create-domain-actions" class="relay-setup-hint relay-options hidden"></div>
             <input type="password" id="modal-create-passphrase" class="field-input" placeholder="Vault passphrase (min 8 chars)" minlength="8" required>
             <button type="submit" class="btn btn-emerald btn-sm">Create WBG0 Account</button>
           </form>
@@ -610,10 +618,12 @@
       <div class="modal-body">
         <div class="modal-section">
           <h4>Home relay</h4>
+          <p id="mesh-route-status" class="muted-note" role="status"></p>
           <p class="muted-note relay-setup-hint hidden">Enter a hostname or IP. The recommended router port is TCP 19410. For another port use host:port.</p>
           <form id="server-domain-form" class="stack-form" autocomplete="off">
             <label class="field-label" for="server-domain-input">Relay host</label>
             <input type="text" id="server-domain-input" class="field-input" placeholder="relay.example.org" required>
+            <div id="server-domain-input-actions" class="relay-setup-hint relay-options hidden"></div>
             <button type="submit" class="btn btn-emerald btn-sm">Connect to relay</button>
           </form>
         </div>
@@ -989,6 +999,7 @@
         <p id="attachment-share-filename"></p>
         <label for="attachment-share-contact">Send to</label>
         <select id="attachment-share-contact" class="field-input" required></select>
+        <p id="attachment-share-policy" class="muted-note" role="status"></p>
         <p class="muted-note">Wobbegong uses a copy from this device or a connected relay and encrypts it for the selected DM with a fresh key. The filename and any source attribution travel with it.</p>
         <label><input id="attachment-share-consent" type="checkbox" required> I have permission to share this file with the selected contact.</label>
         <button type="submit" id="btn-attachment-share" class="btn btn-primary" disabled>Send encrypted copy</button>

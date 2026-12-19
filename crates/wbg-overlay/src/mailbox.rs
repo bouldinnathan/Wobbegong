@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, SystemTime};
 
 use crate::envelope::{ENVELOPE_BUCKETS, SUITE_TAG, SealedEnvelope};
 use crate::error::{OverlayError, Result};
@@ -25,6 +25,8 @@ pub const MAX_TUNNEL_MAILBOX_DISK_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) const MAX_TUNNEL_MAILBOXES: usize = 1024;
 
 const TMP_FILE_PREFIX: &str = ".tmp.";
+// Keep the original opaque wire format. A queue expires after 30 idle days.
+const MAX_MAILBOX_IDLE: Duration = Duration::from_secs(30 * 24 * 3600);
 
 pub(crate) struct TunnelMailboxStore {
     mailbox_dir: Option<PathBuf>,
@@ -33,6 +35,10 @@ pub(crate) struct TunnelMailboxStore {
     next_seq: u64,
     total_bytes: usize,
     total_frames: usize,
+    last_enqueue: HashMap<[u8; 32], SystemTime>,
+    last_sweep: Option<SystemTime>,
+    evictions: u64,
+    expirations: u64,
 }
 
 impl TunnelMailboxStore {
@@ -47,6 +53,10 @@ impl TunnelMailboxStore {
             next_seq: 1,
             total_bytes: 0,
             total_frames: 0,
+            last_enqueue: HashMap::new(),
+            last_sweep: None,
+            evictions: 0,
+            expirations: 0,
         };
 
         if let Some(dir) = store.mailbox_dir.clone() {
@@ -61,16 +71,19 @@ impl TunnelMailboxStore {
     /// hop-count (`1024`), and global `64 MiB` FIFO eviction limits, and syncing to disk
     /// if `mailbox_dir` is enabled.
     pub(crate) fn enqueue(&mut self, target_hop_pk: [u8; 32], envelope: SealedEnvelope) {
+        let now = SystemTime::now();
+        self.expire_if_idle(&target_hop_pk, now);
         let mut compacted_other_hops: Vec<[u8; 32]> = Vec::new();
         let target_compacted =
             self.enqueue_in_memory(target_hop_pk, envelope, &mut compacted_other_hops);
+        self.last_enqueue.insert(target_hop_pk, now);
 
         if let Some(dir) = self.mailbox_dir.clone() {
             for other_hop in compacted_other_hops {
-                sync_hop_file(&dir, &other_hop, self.per_hop.get(&other_hop));
+                self.compact(&dir, &other_hop);
             }
             if target_compacted || !hop_file_path(&dir, &target_hop_pk).exists() {
-                sync_hop_file(&dir, &target_hop_pk, self.per_hop.get(&target_hop_pk));
+                self.compact(&dir, &target_hop_pk);
             } else if let Some((_, latest_env)) =
                 self.per_hop.get(&target_hop_pk).and_then(VecDeque::back)
             {
@@ -80,8 +93,52 @@ impl TunnelMailboxStore {
     }
 
     /// Captures the upper boundary of the currently queued batch.
-    pub(crate) fn batch_end(&self, target: &[u8; 32]) -> Option<u64> {
+    pub(crate) fn batch_end(&mut self, target: &[u8; 32]) -> Option<u64> {
+        self.expire_if_idle(target, SystemTime::now());
         self.per_hop.get(target)?.back().map(|(seq, _)| *seq)
+    }
+
+    fn compact(&self, dir: &Path, hop: &[u8; 32]) {
+        sync_hop_file(
+            dir,
+            hop,
+            self.per_hop.get(hop),
+            self.last_enqueue.get(hop).copied(),
+        );
+    }
+
+    fn expire_if_idle(&mut self, hop: &[u8; 32], now: SystemTime) {
+        if self.last_enqueue.get(hop).is_some_and(|time| {
+            now.duration_since(*time)
+                .is_ok_and(|age| age >= MAX_MAILBOX_IDLE)
+        }) {
+            if let Some(queue) = self.per_hop.remove(hop) {
+                self.expirations = self.expirations.saturating_add(queue.len() as u64);
+                self.total_frames -= queue.len();
+                self.total_bytes -= queue
+                    .iter()
+                    .map(|(_, env)| env.bucket_size())
+                    .sum::<usize>();
+            }
+            self.last_enqueue.remove(hop);
+            if let Some(dir) = &self.mailbox_dir {
+                remove_hop_file(dir, hop);
+            }
+            self.maybe_compact_fifo_index();
+        }
+    }
+
+    pub(crate) fn maintenance(&mut self, now: SystemTime) -> (usize, u64, u64) {
+        if !self.last_sweep.is_some_and(|last| {
+            now.duration_since(last)
+                .is_ok_and(|age| age < Duration::from_secs(60))
+        }) {
+            self.last_sweep = Some(now);
+            for hop in self.last_enqueue.keys().copied().collect::<Vec<_>>() {
+                self.expire_if_idle(&hop, now);
+            }
+        }
+        (self.total_frames, self.evictions, self.expirations)
     }
 
     /// Copies a bounded group without removing it from disk or quota.
@@ -120,9 +177,10 @@ impl TunnelMailboxStore {
         }
         if queue.is_empty() {
             self.per_hop.remove(target);
+            self.last_enqueue.remove(target);
         }
         if let Some(ref dir) = self.mailbox_dir {
-            sync_hop_file(dir, target, self.per_hop.get(target));
+            self.compact(dir, target);
         }
         self.maybe_compact_fifo_index();
     }
@@ -153,12 +211,14 @@ impl TunnelMailboxStore {
         compacted_other_hops: &mut Vec<[u8; 32]>,
     ) -> bool {
         let mut target_compacted = false;
+        let before = self.total_frames;
 
         if !self.per_hop.contains_key(&target_hop_pk)
             && self.per_hop.len() >= MAX_TUNNEL_MAILBOXES
             && let Some(oldest_hop) = self.find_oldest_active_hop()
             && let Some(removed_queue) = self.per_hop.remove(&oldest_hop)
         {
+            self.last_enqueue.remove(&oldest_hop);
             for (_, old_env) in removed_queue {
                 self.total_bytes = self.total_bytes.saturating_sub(old_env.bucket_size());
                 self.total_frames = self.total_frames.saturating_sub(1);
@@ -195,6 +255,7 @@ impl TunnelMailboxStore {
             }
             if became_empty {
                 self.per_hop.remove(&hop_pk);
+                self.last_enqueue.remove(&hop_pk);
             }
             if evicted_one {
                 if hop_pk == target_hop_pk {
@@ -214,6 +275,9 @@ impl TunnelMailboxStore {
         self.fifo_order.push_back((seq, target_hop_pk));
         self.total_bytes = self.total_bytes.saturating_add(incoming_size);
         self.total_frames = self.total_frames.saturating_add(1);
+        self.evictions = self
+            .evictions
+            .saturating_add((before + 1 - self.total_frames) as u64);
         self.maybe_compact_fifo_index();
 
         target_compacted
@@ -272,7 +336,10 @@ impl TunnelMailboxStore {
             if !meta.is_file() {
                 continue;
             }
-            let modified = meta.modified().unwrap_or(UNIX_EPOCH);
+            let modified = meta
+                .modified()
+                .unwrap_or_else(|_| SystemTime::now())
+                .min(SystemTime::now());
             candidates.push((modified, name_str.to_string(), hop_pk, entry.path()));
         }
 
@@ -281,15 +348,22 @@ impl TunnelMailboxStore {
         let mut loaded_hops: Vec<[u8; 32]> = Vec::with_capacity(candidates.len());
         let mut dummy_compacted = Vec::new();
 
-        for (_, _, hop_pk, path) in candidates {
+        for (modified, _, hop_pk, path) in candidates {
             loaded_hops.push(hop_pk);
             for env in read_validated_envelopes(&path) {
+                if modified.elapsed().is_ok_and(|age| age >= MAX_MAILBOX_IDLE) {
+                    self.expirations = self.expirations.saturating_add(1);
+                    continue;
+                }
                 let _ = self.enqueue_in_memory(hop_pk, env, &mut dummy_compacted);
+            }
+            if self.per_hop.contains_key(&hop_pk) {
+                self.last_enqueue.insert(hop_pk, modified);
             }
         }
 
         for hop_pk in loaded_hops {
-            sync_hop_file(dir, &hop_pk, self.per_hop.get(&hop_pk));
+            self.compact(dir, &hop_pk);
         }
 
         Ok(())
@@ -389,6 +463,7 @@ fn sync_hop_file(
     dir: &Path,
     hop_pk: &[u8; 32],
     queue_opt: Option<&VecDeque<(u64, SealedEnvelope)>>,
+    last_enqueue: Option<SystemTime>,
 ) {
     let Some(queue) = queue_opt.filter(|q| !q.is_empty()) else {
         remove_hop_file(dir, hop_pk);
@@ -400,6 +475,9 @@ fn sync_hop_file(
     let write_ok = open_private_truncate(&tmp_path).and_then(|mut file| {
         for (_, env) in queue {
             file.write_all(env.as_wire_bytes())?;
+        }
+        if let Some(modified) = last_enqueue {
+            file.set_modified(modified)?;
         }
         file.flush()
     });

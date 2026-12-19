@@ -66,6 +66,10 @@ pub enum VaultError {
     #[error("blockstore total byte quota exceeded")]
     QuotaExceeded,
 
+    /// The relay directory exhausted its global or per-writer record or byte allowance.
+    #[error("relay directory quota exceeded")]
+    DhtQuotaExceeded,
+
     /// A requested quota reduction would displace space already held by transfers.
     #[error("blockstore quota change would interrupt active transfers")]
     QuotaInUse,

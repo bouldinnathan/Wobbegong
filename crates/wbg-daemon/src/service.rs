@@ -152,6 +152,7 @@ pub(crate) struct UnlockedRuntime {
     pub(crate) call_rx_seq: HashMap<(String, [u8; 32], u64), CallReceiveState>,
     /// Ephemeral fallback call keys for standalone/custom local rooms.
     pub(crate) local_room_keys: HashMap<String, SpaceEpochKey>,
+    pub(crate) direct_calls: HashMap<String, crate::spaces::DirectCall>,
     /// Last synced Space history snapshot `BlobCid` per `(space_id, epoch)`.
     pub(crate) last_synced_history_cid: HashMap<(String, u64), [u8; 32]>,
     pub(crate) media_chunks: MediaChunkCache,
@@ -160,6 +161,19 @@ pub(crate) struct UnlockedRuntime {
 }
 
 impl UnlockedRuntime {
+    pub(crate) fn authorized_dm_contact(&self, contact_id: &str) -> Result<ContactRecord> {
+        let contact = self
+            .vault
+            .get_contact(contact_id)?
+            .ok_or_else(|| DaemonError::NotFound(format!("contact {contact_id}")))?;
+        if !contact.verified && self.vault.require_verified_contacts()? {
+            return Err(DaemonError::Forbidden(
+                "Verify this contact's safety code before sending or calling.".to_owned(),
+            ));
+        }
+        Ok(contact)
+    }
+
     fn account_summary(
         &self,
         home_domain: Option<&str>,
@@ -186,7 +200,45 @@ impl Drop for UnlockedRuntime {
         self.call_tx_seq.clear();
         self.call_rx_seq.clear();
         self.local_room_keys.clear();
+        self.direct_calls.clear();
         self.last_synced_history_cid.clear();
+    }
+}
+
+/// One deadline per pinned endpoint. A failed dial must not delay another peer.
+#[derive(Default)]
+struct RelayRetries {
+    deadlines: HashMap<String, (Instant, u32)>,
+    last_scan: Option<Instant>,
+}
+
+impl RelayRetries {
+    fn retain<'a>(&mut self, specs: impl Iterator<Item = &'a str>) {
+        if !self.deadlines.is_empty() {
+            let current: BTreeSet<_> = specs.collect();
+            self.deadlines
+                .retain(|spec, _| current.contains(spec.as_str()));
+        }
+    }
+
+    fn ready(&self, spec: &str) -> bool {
+        self.deadlines
+            .get(spec)
+            .is_none_or(|(until, _)| Instant::now() >= *until)
+    }
+
+    fn record(&mut self, spec: String, connected: bool) {
+        if connected {
+            self.deadlines.remove(&spec);
+            return;
+        }
+        let failures = self.deadlines.get(&spec).map_or(0, |(_, n)| (n + 1).min(4));
+        let ceiling = (500_u64 << failures).min(5000);
+        let delay = ceiling / 2 + rand::random::<u64>() % (ceiling / 2);
+        self.deadlines.insert(
+            spec,
+            (Instant::now() + Duration::from_millis(delay), failures),
+        );
     }
 }
 
@@ -226,8 +278,8 @@ pub(crate) struct DaemonCore {
     /// Bounded queue of `AppMessage`s that arrived while `VaultDb` was locked, replayed on unlock.
     locked_inbound_buffer: Mutex<VecDeque<InboundAppMessage>>,
     inbound_replay_notify: Notify,
-    last_auto_relay_attempt: Mutex<Option<Instant>>,
-    last_mesh_discovery: Mutex<Option<Instant>>,
+    automatic_retries: Mutex<RelayRetries>,
+    mesh_retries: Mutex<RelayRetries>,
     pub(crate) events_tx: broadcast::Sender<DaemonEvent>,
     pub(crate) sync_notify: Notify,
     directory_publish_notify: Notify,
@@ -339,8 +391,8 @@ impl DaemonCore {
             relay_pins: RwLock::new(()),
             locked_inbound_buffer: Mutex::new(VecDeque::new()),
             inbound_replay_notify: Notify::new(),
-            last_auto_relay_attempt: Mutex::new(None),
-            last_mesh_discovery: Mutex::new(None),
+            automatic_retries: Mutex::new(RelayRetries::default()),
+            mesh_retries: Mutex::new(RelayRetries::default()),
             events_tx,
             sync_notify: Notify::new(),
             directory_publish_notify: Notify::new(),
@@ -564,6 +616,26 @@ impl DaemonCore {
     }
 
     async fn run_metadata_tick(&self) {
+        if self.config.relay_enabled {
+            self.overlay.mailbox_counts().await;
+        }
+        if cfg!(feature = "preview-dm-calls")
+            && let Some(rt) = self.unlocked.lock().await.as_mut()
+        {
+            for peer in rt.expire_direct_calls() {
+                self.emit_event(
+                    "call_state",
+                    json!({
+                        "room_id": format!("dm-{peer}"), "participants": [],
+                    }),
+                );
+            }
+        }
+        // A transient database error is retried on the next tick. RPC reads
+        // independently require successful cleanup before exposing records.
+        if self.expire_relay_directory().is_err() {
+            return;
+        }
         if self.config.relay_enabled
             && let Ok(mut staging) = self.replica_staging.lock()
         {
@@ -803,17 +875,28 @@ impl DaemonCore {
         let relay_connections = self
             .relay_connections(&peers_entries, relay_addr.as_deref())
             .await;
-        let (account, vault_lock_generation) = {
+        let (account, vault_lock_generation, require_verified_contacts) = {
             let guard = self.unlocked.lock().await;
             let account = guard.as_ref().and_then(|rt| {
                 rt.account_summary(home_domain.as_deref(), self.config.publish_public_handles)
                     .ok()
             });
-            (account, *self.vault_lock_generation.borrow())
+            let required = guard
+                .as_ref()
+                .is_some_and(|rt| rt.vault.require_verified_contacts().unwrap_or(true));
+            (account, *self.vault_lock_generation.borrow(), required)
         };
         let peers: Vec<String> = peers_entries.into_iter().map(|p| p.addr).collect();
         let vault_status = self.vault_status();
+        let (mailbox_pending, mailbox_evicted_since_start, mailbox_expired_since_start) =
+            self.overlay.mailbox_counts().await;
         StatusResponse {
+            require_verified_contacts,
+            dm_calls_enabled: cfg!(feature = "preview-dm-calls"),
+            offline_launch: !self.config.reconnect_saved_relays
+                && !self.config.automatic_relay_discovery
+                && self.config.bootstrap_relays.is_empty()
+                && !self.config.relay_enabled,
             relay_preview_enabled: self.config.allow_pinned_remote_relays
                 && !self.config.relay_enabled
                 && self.config.overlay_interface.is_none(),
@@ -831,7 +914,10 @@ impl DaemonCore {
             home_domain,
             relay_addr,
             relay_connections: Some(relay_connections),
-            router: self.config.managed_router.then(|| RouterStatus {
+            router: self.config.relay_enabled.then(|| RouterStatus {
+                mailbox_pending,
+                mailbox_evicted_since_start,
+                mailbox_expired_since_start,
                 name: format!(
                     "router-{}",
                     hex::encode(&self.overlay.hop_public_key()[..4])
@@ -1104,6 +1190,7 @@ impl DaemonCore {
             call_tx_seq: HashMap::new(),
             call_rx_seq: HashMap::new(),
             local_room_keys: HashMap::new(),
+            direct_calls: HashMap::new(),
             last_synced_history_cid: HashMap::new(),
             media_chunks: MediaChunkCache::default(),
             media_draft_session,
@@ -1273,20 +1360,23 @@ impl DaemonCore {
             }
         }
 
-        // Reload persisted DHT descriptors & signed subkeys into our zero-knowledge `DhtEngine`.
-        for rec in vault.list_dht_records()? {
-            if let Ok(schema) = DhtSchema::from_canonical_cbor(&rec.schema_cbor) {
-                if !self.config.publish_public_handles
-                    && matches!(schema, DhtSchema::FirstClaimant { .. })
-                {
-                    continue;
+        // A relay already restored its bounded store at startup. Importing a
+        // personal cache here would resurrect expired or unmetered records.
+        if self.relay_dht.is_none() {
+            for rec in vault.list_dht_records()? {
+                if let Ok(schema) = DhtSchema::from_canonical_cbor(&rec.schema_cbor) {
+                    if !self.config.publish_public_handles
+                        && matches!(schema, DhtSchema::FirstClaimant { .. })
+                    {
+                        continue;
+                    }
+                    let _ = self.dht.register_record(rec.owner_pk, schema);
                 }
-                let _ = self.dht.register_record(rec.owner_pk, schema);
             }
-        }
-        for sub in vault.list_all_dht_subkeys()? {
-            if let Ok(entry) = SignedSubkey::from_cbor_bytes(&sub.signed_subkey_cbor) {
-                let _ = self.dht.put_subkey(entry);
+            for sub in vault.list_all_dht_subkeys()? {
+                if let Ok(entry) = SignedSubkey::from_cbor_bytes(&sub.signed_subkey_cbor) {
+                    let _ = self.dht.put_subkey(entry);
+                }
             }
         }
 
@@ -1312,6 +1402,7 @@ impl DaemonCore {
             call_tx_seq: HashMap::new(),
             call_rx_seq: HashMap::new(),
             local_room_keys: HashMap::new(),
+            direct_calls: HashMap::new(),
             last_synced_history_cid: HashMap::new(),
             media_chunks: MediaChunkCache::default(),
             media_draft_session,
@@ -1376,54 +1467,78 @@ impl DaemonCore {
         *guard = vault;
     }
 
-    pub(crate) fn mirror_dht_register_to_vault(
-        &self,
-        record_id: OpaqueRecordId,
-        owner_pk: &[u8; 32],
-        schema_cbor: &[u8],
-    ) {
-        if let Some(ref relay_store) = self.relay_dht {
-            let _ = relay_store.put_record(record_id.as_bytes(), owner_pk, schema_cbor);
+    fn expire_relay_directory(&self) -> Result<()> {
+        if let Some(store) = &self.relay_dht {
+            store.expire_records(&self.dht)?;
         }
-        let rec_hex = hex::encode(record_id.as_bytes());
-        // Finish the synchronous mirror write before Lock can clear its vault handle.
-        let mirror = self
-            .unlocked_vault_mirror
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(vault) = mirror.as_ref() {
-            let _ = vault.put_dht_record(&rec_hex, owner_pk, schema_cbor);
-        }
+        Ok(())
     }
 
-    pub(crate) fn mirror_dht_subkey_to_vault(&self, entry: &SignedSubkey, raw_cbor: &[u8]) {
-        if let Some(ref relay_store) = self.relay_dht {
-            if let Some((owner_pk, schema)) = self.dht.get_record_descriptor(entry.record_id)
-                && let Ok(schema_cbor) = schema.to_canonical_cbor()
-            {
-                let _ = relay_store.put_record(entry.record_id.as_bytes(), &owner_pk, &schema_cbor);
-            }
-            let _ = relay_store.put_subkey(
-                entry.record_id.as_bytes(),
-                entry.subkey,
-                entry.seq,
-                raw_cbor,
-            );
+    // Hold the engine write lock through commit so a failed write is never
+    // published to readers or watchers. A relay owns its directory separately
+    // from any personal vault. Locked endpoints cannot promise persistence.
+    fn store_dht_record(
+        &self,
+        record_id: OpaqueRecordId,
+        owner_pk: [u8; 32],
+        schema: DhtSchema,
+    ) -> Result<OpaqueRecordId> {
+        self.expire_relay_directory()?;
+        let bytes = schema.to_canonical_cbor()?;
+        self.dht
+            .register_record_persisted(record_id, owner_pk, schema, || {
+                if let Some(store) = &self.relay_dht {
+                    store.put_record(record_id.as_bytes(), &owner_pk, &bytes)?;
+                } else {
+                    let mirror = self
+                        .unlocked_vault_mirror
+                        .read()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let vault = mirror.as_ref().ok_or(DaemonError::VaultLocked)?;
+                    vault.put_dht_record(&hex::encode(record_id.as_bytes()), &owner_pk, &bytes)?;
+                }
+                Ok(())
+            })
+    }
+
+    fn store_dht_subkey(&self, entry: SignedSubkey) -> Result<()> {
+        self.expire_relay_directory()?;
+        let retry = self.dht.get_subkey(entry.record_id, entry.subkey).as_ref() == Some(&entry);
+        self.dht
+            .put_subkey_persisted(entry, |signed| -> Result<()> {
+                let bytes = signed.to_cbor_bytes()?;
+                let id = signed.record_id.as_bytes();
+                if let Some(store) = &self.relay_dht {
+                    store.put_subkey(id, signed.subkey, signed.seq, &bytes)?;
+                } else {
+                    let mirror = self
+                        .unlocked_vault_mirror
+                        .read()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let vault = mirror.as_ref().ok_or(DaemonError::VaultLocked)?;
+                    let key = hex::encode(id);
+                    // Invitation revocation can have committed the same signed
+                    // entry inside the vault transaction that retired its prekey.
+                    if let Err(error) =
+                        vault.put_dht_subkey(&key, signed.subkey, signed.seq, &bytes)
+                    {
+                        if !matches!(error, VaultError::StaleDhtSubkey { .. })
+                            || !vault
+                                .get_dht_subkey(&key, signed.subkey)?
+                                .is_some_and(|row| {
+                                    row.seq == signed.seq && row.signed_subkey_cbor == bytes
+                                })
+                        {
+                            return Err(error.into());
+                        }
+                    }
+                }
+                Ok(())
+            })?;
+        if !retry {
+            self.sync_notify.notify_one();
         }
-        let rec_hex = hex::encode(entry.record_id.as_bytes());
-        let mirror = self
-            .unlocked_vault_mirror
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(vault) = mirror.as_ref() {
-            if let Some((owner_pk, schema)) = self.dht.get_record_descriptor(entry.record_id)
-                && let Ok(schema_cbor) = schema.to_canonical_cbor()
-            {
-                let _ = vault.put_dht_record(&rec_hex, &owner_pk, &schema_cbor);
-            }
-            let _ = vault.put_dht_subkey(&rec_hex, entry.subkey, entry.seq, raw_cbor);
-        }
-        self.sync_notify.notify_one();
+        Ok(())
     }
 
     // -------------------------------------------------------------------------
@@ -1449,12 +1564,9 @@ impl DaemonCore {
         if relay_available && (!restore_standbys || !self.config.reconnect_saved_relays) {
             return;
         }
-        let Ok(mut last_attempt) = self.last_auto_relay_attempt.try_lock() else {
+        let Ok(mut retries) = self.automatic_retries.try_lock() else {
             return;
         };
-        if last_attempt.is_some_and(|prev| prev.elapsed() < Duration::from_secs(5)) {
-            return;
-        }
         let configured = if relay_available {
             Vec::new()
         } else {
@@ -1487,12 +1599,13 @@ impl DaemonCore {
         if can_use_saved {
             candidates.extend(saved.into_iter().map(|spec| (spec, true)));
         }
+        retries.retain(candidates.iter().map(|(spec, _)| spec.as_str()));
         let mut attempted = BTreeSet::new();
         let known = self.overlay.peers().await;
         let mut candidates: Vec<_> = candidates
             .into_iter()
             .filter_map(|(spec, from_saved)| {
-                if !self.config.peer_spec_allowed(&spec) {
+                if !self.config.peer_spec_allowed(&spec) || !retries.ready(&spec) {
                     return None;
                 }
                 let (addr, key) = parse_peer_spec(&spec).ok()?;
@@ -1509,8 +1622,6 @@ impl DaemonCore {
         if candidates.is_empty() {
             return;
         }
-        *last_attempt = Some(Instant::now());
-
         // Stop starting new dials once a cold start has a usable route. A later
         // maintenance round can fill in saved standbys while that route is live.
         let mut attempts = FuturesUnordered::new();
@@ -1530,12 +1641,13 @@ impl DaemonCore {
                 let session = saved_session.as_ref();
                 attempts.push(async move {
                     let result = self.dial_automatic_relay(&spec, from_saved, session).await;
-                    (addr, result.is_ok())
+                    (addr, spec, result.is_ok())
                 });
             }
-            let Some((addr, succeeded)) = attempts.next().await else {
+            let Some((addr, spec, succeeded)) = attempts.next().await else {
                 break;
             };
+            retries.record(spec, succeeded);
             let key = pending.remove(&addr).flatten();
             if succeeded {
                 connected = true;
@@ -1543,9 +1655,6 @@ impl DaemonCore {
                     *other_addr != addr && (key.is_none() || *other_key != key)
                 });
             }
-        }
-        if relay_available {
-            *last_attempt = Some(Instant::now());
         }
     }
 
@@ -1723,22 +1832,26 @@ impl DaemonCore {
             return 0;
         }
         let mut discovery = if force {
-            self.last_mesh_discovery.lock().await
-        } else if let Ok(guard) = self.last_mesh_discovery.try_lock() {
+            self.mesh_retries.lock().await
+        } else if let Ok(guard) = self.mesh_retries.try_lock() {
             guard
         } else {
             return 0;
         };
         let now = Instant::now();
         if !force
-            && let Some(prev) = *discovery
+            && let Some(prev) = discovery.last_scan
             && now.duration_since(prev) < Duration::from_secs(2)
         {
             return 0;
         }
-        *discovery = Some(now);
+        if self.overlay.available_peers().await.is_empty() {
+            return 0;
+        }
+        discovery.last_scan = Some(now);
 
         let specs = self.overlay.discover_mesh_relays().await;
+        discovery.retain(specs.iter().map(String::as_str));
         if specs.is_empty() {
             return 0;
         }
@@ -1751,11 +1864,12 @@ impl DaemonCore {
         let Ok(saved) = read_saved_relays(&self.config.data_dir) else {
             return 0;
         };
-        let mut candidates = specs.into_iter().filter(|spec| {
-            (cfg!(feature = "experimental-remote")
-                || is_loopback_peer_spec(spec)
-                || (self.config.allow_pinned_remote_relays
-                    && self.is_explicitly_pinned_remote_relay(spec, &saved)))
+        let candidates = specs.into_iter().filter(|spec| {
+            (force || discovery.ready(spec))
+                && (cfg!(feature = "experimental-remote")
+                    || is_loopback_peer_spec(spec)
+                    || (self.config.allow_pinned_remote_relays
+                        && self.is_explicitly_pinned_remote_relay(spec, &saved)))
                 && parse_peer_spec(spec).is_ok_and(|(addr, pin)| {
                     pin.is_some_and(|pk| {
                         addr != self_addr
@@ -1767,6 +1881,7 @@ impl DaemonCore {
                     })
                 })
         });
+        let mut candidates = candidates.collect::<Vec<_>>().into_iter();
         let mut attempts = FuturesUnordered::new();
         let mut newly_connected = 0;
         loop {
@@ -1777,14 +1892,17 @@ impl DaemonCore {
                 let saved = &saved;
                 let session = session.as_ref();
                 attempts.push(async move {
-                    self.dial_automatic_relay_with_pins(&spec, saved, false, session)
-                        .await
+                    let result = self
+                        .dial_automatic_relay_with_pins(&spec, saved, false, session)
+                        .await;
+                    (spec, result.is_ok())
                 });
             }
-            let Some(outcome) = attempts.next().await else {
+            let Some((spec, succeeded)) = attempts.next().await else {
                 break;
             };
-            if outcome.is_ok() {
+            discovery.record(spec, succeeded);
+            if succeeded {
                 newly_connected += 1;
             }
         }
@@ -2325,7 +2443,7 @@ impl DaemonCore {
         };
 
         for (owner_pk, schema, entry) in items {
-            let _ = self.publish_dht_subkey(owner_pk, &schema, &entry).await;
+            self.publish_dht_subkey(owner_pk, &schema, &entry).await?;
         }
         Ok(())
     }
@@ -2375,16 +2493,14 @@ impl DaemonCore {
         let schema_cbor = schema.to_canonical_cbor()?;
         let subkey_cbor = entry.to_cbor_bytes()?;
 
-        let record_id = self.dht.register_record(owner_pk, schema.clone())?;
-        let _ = self.dht.put_subkey(entry.clone());
-        self.mirror_dht_register_to_vault(record_id, &owner_pk, &schema_cbor);
-        self.mirror_dht_subkey_to_vault(entry, &subkey_cbor);
+        let record_id = self.store_dht_record(entry.record_id, owner_pk, schema.clone())?;
+        self.store_dht_subkey(entry.clone())?;
 
         let peers = self.overlay.available_peers().await;
         let mut accepted_peers = 0usize;
         for peer in peers {
             let hop = peer.to_route_hop();
-            let _ = self
+            let registration = self
                 .overlay
                 .call_direct(
                     &hop,
@@ -2394,7 +2510,14 @@ impl DaemonCore {
                     },
                 )
                 .await;
-            if let Ok(AppReply::DhtPutAck { accepted: true, .. }) = self
+            if !matches!(registration, Ok(AppReply::DhtRegistered { record_id: id, error: None }) if id == record_id.to_bytes())
+            {
+                continue;
+            }
+            if let Ok(AppReply::DhtPutAck {
+                accepted: true,
+                error: None,
+            }) = self
                 .overlay
                 .call_direct(
                     &hop,
@@ -2414,6 +2537,9 @@ impl DaemonCore {
     }
 
     async fn replicate_all_local_dht_to_peers(&self) -> Result<()> {
+        if self.relay_dht.is_some() {
+            return Ok(());
+        }
         let peers = self.overlay.available_peers().await;
         if peers.is_empty() {
             return Ok(());
@@ -2483,9 +2609,9 @@ impl DaemonCore {
         &self,
         record_id: OpaqueRecordId,
         subkey: u16,
-    ) -> Option<SignedSubkey> {
+    ) -> Result<Option<SignedSubkey>> {
+        self.expire_relay_directory()?;
         let peers = self.overlay.available_peers().await;
-        let mut best: Option<SignedSubkey> = None;
         for peer in peers {
             let hop = peer.to_route_hop();
             if let Ok(AppReply::DhtGetResult {
@@ -2506,29 +2632,34 @@ impl DaemonCore {
                 && entry.record_id == record_id
                 && entry.subkey == subkey
             {
-                if let Some(desc_bytes) = descriptor_cbor
+                if self
+                    .dht
+                    .get_subkey(record_id, subkey)
+                    .is_some_and(|e| e.seq >= entry.seq)
+                {
+                    continue;
+                }
+                if !self.dht.has_record(record_id)
+                    && let Some(desc_bytes) = descriptor_cbor
                     && let Ok((owner_pk, schema)) =
                         decode_cbor_slice::<([u8; 32], DhtSchema)>(&desc_bytes)
-                    && let Ok(schema_cbor) = schema.to_canonical_cbor()
-                    && self
-                        .dht
-                        .register_record_with_id(record_id, owner_pk, schema)
-                        .is_ok()
+                    && let Err(error) = self.store_dht_record(record_id, owner_pk, schema)
                 {
-                    self.mirror_dht_register_to_vault(record_id, &owner_pk, &schema_cbor);
+                    if matches!(error, DaemonError::Dht(_)) {
+                        continue;
+                    }
+                    return Err(error);
                 }
-                if self.dht.has_record(record_id) && self.dht.put_subkey(entry.clone()).is_ok() {
-                    self.mirror_dht_subkey_to_vault(&entry, &cbor);
-                }
-                if best.as_ref().is_none_or(|prev| entry.seq > prev.seq) {
-                    best = Some(entry);
+                // A malformed peer answer must not displace a valid local
+                // value or be returned as the best result. Propagate I/O errors.
+                if let Err(error) = self.store_dht_subkey(entry)
+                    && !matches!(error, DaemonError::Dht(_))
+                {
+                    return Err(error);
                 }
             }
         }
-        if best.is_none() {
-            best = self.dht.get_subkey(record_id, subkey);
-        }
-        best
+        Ok(self.dht.get_subkey(record_id, subkey))
     }
 
     // -------------------------------------------------------------------------
@@ -2742,12 +2873,8 @@ impl DaemonCore {
                     && let Ok(entry) = SignedSubkey::from_cbor_bytes(&cbor)
                     && verifies_revocation(&entry)
                 {
-                    let schema_cbor = cap.schema.to_canonical_cbor()?;
-                    self.dht.register_record(cap.owner_pk, cap.schema.clone())?;
-                    self.mirror_dht_register_to_vault(record_id, &cap.owner_pk, &schema_cbor);
-                    if self.dht.put_subkey(entry.clone()).is_ok() {
-                        self.mirror_dht_subkey_to_vault(&entry, &cbor);
-                    }
+                    self.store_dht_record(record_id, cap.owner_pk, cap.schema.clone())?;
+                    self.store_dht_subkey(entry)?;
                     return Err(DaemonError::InviteRevoked);
                 }
             }
@@ -2797,7 +2924,7 @@ impl DaemonCore {
         }
         if let Some(existing_resp) = self
             .fetch_dht_subkey_from_peers(record_id, INVITE_RESPONSE_SUBKEY)
-            .await
+            .await?
             && invitee_cap
                 .schema
                 .verify_writer(
@@ -3012,7 +3139,7 @@ impl DaemonCore {
             }
 
             self.fetch_dht_subkey_from_peers(cap.record_id, HANDLE_DIRECTORY_SUBKEY)
-                .await
+                .await?
                 .ok_or_else(|| {
                     DaemonError::NotFound(format!("handle {canonical_address} not found"))
                 })
@@ -3308,6 +3435,12 @@ impl DaemonCore {
             ratchet_state_bytes: session.to_bytes()?,
             updated_at_ms: now_ms,
         };
+        self.store_dht_record(
+            inviter_cap.record_id,
+            inviter_cap.owner_pk,
+            inviter_cap.schema.clone(),
+        )?;
+        self.store_dht_subkey(slot1_entry.clone())?;
         rt.vault.commit_contact_invite_response(
             pending.one_time_prekey_id,
             &contact_record,
@@ -3326,10 +3459,6 @@ impl DaemonCore {
         };
         drop(guard);
 
-        if let Ok(cbor) = slot1_entry.to_cbor_bytes() {
-            let _ = self.dht.put_subkey(slot1_entry.clone());
-            self.mirror_dht_subkey_to_vault(slot1_entry, &cbor);
-        }
         self.emit_event("contact_updated", json!({ "contact": view }));
         self.sync_notify.notify_one();
         Ok(())
@@ -3349,7 +3478,7 @@ impl DaemonCore {
             let oid = OpaqueRecordId::from_bytes(record_id_bytes);
             if let Some(slot1) = self
                 .fetch_dht_subkey_from_peers(oid, INVITE_RESPONSE_SUBKEY)
-                .await
+                .await?
             {
                 let _ = self
                     .process_invite_response_subkey(record_id_bytes, &slot1)
@@ -3433,16 +3562,33 @@ impl DaemonCore {
     // 1:1 Double Ratchet DMs, Outbox Journal & Honest 4-Stage Receipts
     // -------------------------------------------------------------------------
 
+    pub(crate) async fn set_verification_policy(
+        &self,
+        policy: crate::types::VerificationPolicy,
+    ) -> Result<crate::types::VerificationPolicy> {
+        let mut guard = self.unlocked.lock().await;
+        let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
+        rt.vault
+            .set_require_verified_contacts(policy.require_verified_contacts)?;
+        for peer in rt.expire_direct_calls() {
+            self.emit_event(
+                "call_state",
+                json!({
+                    "room_id": format!("dm-{peer}"), "participants": [],
+                }),
+            );
+        }
+        self.emit_event("verification_policy", json!(policy));
+        Ok(policy)
+    }
+
     pub(crate) fn prepare_live_dm_locked(
         rt: &UnlockedRuntime,
         contact_id: &str,
         frame_id: String,
         wire: &DmWirePayload,
     ) -> Result<(PrivateRoute, AppMessage)> {
-        let contact = rt
-            .vault
-            .get_contact(contact_id)?
-            .ok_or_else(|| DaemonError::NotFound("contact".to_string()))?;
+        let contact = rt.authorized_dm_contact(contact_id)?;
         let sess_rec = rt
             .vault
             .get_dm_session(contact_id)?
@@ -3717,10 +3863,7 @@ impl DaemonCore {
         req: SendDmRequest,
         operation: Option<(&[u8; 16], &[u8; 32])>,
     ) -> Result<(String, PrivateRoute, AppMessage, Arc<VaultDb>)> {
-        let contact = rt
-            .vault
-            .get_contact(contact_id)?
-            .ok_or_else(|| DaemonError::NotFound(format!("contact {contact_id}")))?;
+        let contact = rt.authorized_dm_contact(contact_id)?;
         let peer_account_id = AccountId::from_wbg0_string(&contact.contact_id)?;
         let dest_route = PrivateRoute::from_bytes(&contact.route_blob)?;
         let sess_rec = rt
@@ -4106,6 +4249,7 @@ impl DaemonCore {
         match decoded {
             DmWirePayload::SessionPrime { .. }
             | DmWirePayload::Typing { .. }
+            | DmWirePayload::DirectCall { .. }
             | DmWirePayload::WatchSync { .. } => Ok(()),
             DmWirePayload::Chat { message_id, .. } => {
                 if message_id != outer_msg_id {
@@ -4140,7 +4284,7 @@ impl DaemonCore {
     }
 
     fn apply_decrypted_dm_payload_locked(
-        rt: &UnlockedRuntime,
+        rt: &mut UnlockedRuntime,
         contact: &mut ContactRecord,
         session: &DmSessionRecord,
         decoded: DmWirePayload,
@@ -4158,6 +4302,9 @@ impl DaemonCore {
             | DmWirePayload::Typing {
                 sender_route_bytes, ..
             }
+            | DmWirePayload::DirectCall {
+                sender_route_bytes, ..
+            }
             | DmWirePayload::WatchSync {
                 sender_route_bytes, ..
             } => sender_route_bytes,
@@ -4172,6 +4319,23 @@ impl DaemonCore {
         }
         match decoded {
             DmWirePayload::SessionPrime { .. } => Ok(InboundDmOutcome::Prime),
+            DmWirePayload::DirectCall {
+                attempt,
+                offer,
+                sequence,
+                sent_at_ms,
+                ..
+            } => {
+                let Some((room_id, participants)) =
+                    rt.receive_direct_call(sender_id_str, attempt, offer, sequence, sent_at_ms)?
+                else {
+                    return Ok(InboundDmOutcome::Prime);
+                };
+                Ok(InboundDmOutcome::CallState {
+                    room_id,
+                    participants,
+                })
+            }
             DmWirePayload::Chat {
                 message_id,
                 sender_alias,
@@ -4383,7 +4547,7 @@ impl DaemonCore {
     }
 
     fn decrypt_and_store_inbound_dm_locked(
-        rt: &UnlockedRuntime,
+        rt: &mut UnlockedRuntime,
         mut contact: ContactRecord,
         sender_id_bytes: &[u8; 32],
         sender_id_str: &str,
@@ -4566,6 +4730,16 @@ impl DaemonCore {
                 }
                 match outcome {
                     InboundDmOutcome::Prime => Ok(()),
+                    InboundDmOutcome::CallState {
+                        room_id,
+                        participants,
+                    } => {
+                        self.emit_event(
+                            "call_state",
+                            json!({ "room_id": room_id, "participants": participants }),
+                        );
+                        Ok(())
+                    }
                     InboundDmOutcome::Chat { reply_route, view } => {
                         self.emit_event(
                             "dm_message",
@@ -5287,6 +5461,7 @@ impl DaemonCore {
                     replayed: Some(true),
                 });
             }
+            rt.authorized_dm_contact(&req.contact_id)?;
             let source = dm_attachment(rt, message_id, index)?;
             if source.0 == req.contact_id {
                 return Err(DaemonError::InvalidInput(
@@ -6117,24 +6292,29 @@ impl DaemonCore {
 // Zero-Knowledge Overlay `AppCall` Handler (Safe for Vaultless `--relay` Nodes!)
 // -----------------------------------------------------------------------------
 
+fn directory_reply_error(error: &DaemonError) -> String {
+    match error {
+        DaemonError::Dht(_) => "invalid or stale directory entry",
+        DaemonError::Vault(VaultError::DhtQuotaExceeded) => "directory quota exceeded",
+        _ => "directory storage unavailable",
+    }
+    .to_owned()
+}
+
 fn handle_dht_register_call(owner_pk: [u8; 32], schema_cbor: &[u8], core: &DaemonCore) -> AppReply {
-    match DhtSchema::from_canonical_cbor(schema_cbor) {
-        Ok(schema) => match core.dht.register_record(owner_pk, schema) {
-            Ok(record_id) => {
-                core.mirror_dht_register_to_vault(record_id, &owner_pk, schema_cbor);
-                AppReply::DhtRegistered {
-                    record_id: record_id.to_bytes(),
-                    error: None,
-                }
-            }
-            Err(err) => AppReply::DhtRegistered {
-                record_id: [0u8; 32],
-                error: Some(err.to_string()),
-            },
+    let register = || -> Result<OpaqueRecordId> {
+        let schema = DhtSchema::from_canonical_cbor(schema_cbor)?;
+        let id = OpaqueRecordId::derive(&owner_pk, &schema)?;
+        core.store_dht_record(id, owner_pk, schema)
+    };
+    match register() {
+        Ok(id) => AppReply::DhtRegistered {
+            record_id: id.to_bytes(),
+            error: None,
         },
-        Err(err) => AppReply::DhtRegistered {
-            record_id: [0u8; 32],
-            error: Some(err.to_string()),
+        Err(error) => AppReply::DhtRegistered {
+            record_id: [0; 32],
+            error: Some(directory_reply_error(&error)),
         },
     }
 }
@@ -6146,33 +6326,17 @@ fn handle_dht_put_call(
     signed_subkey_cbor: &[u8],
     core: &DaemonCore,
 ) -> AppReply {
-    match SignedSubkey::from_cbor_bytes(signed_subkey_cbor) {
-        Ok(entry) => {
-            if entry.record_id.to_bytes() != record_id || entry.subkey != subkey || entry.seq != seq
-            {
-                return AppReply::DhtPutAck {
-                    accepted: false,
-                    error: Some("subkey envelope field mismatch".to_string()),
-                };
-            }
-            match core.dht.put_subkey(entry.clone()) {
-                Ok(()) => {
-                    core.mirror_dht_subkey_to_vault(&entry, signed_subkey_cbor);
-                    AppReply::DhtPutAck {
-                        accepted: true,
-                        error: None,
-                    }
-                }
-                Err(err) => AppReply::DhtPutAck {
-                    accepted: false,
-                    error: Some(err.to_string()),
-                },
-            }
+    let put = || -> Result<()> {
+        let entry = SignedSubkey::from_cbor_bytes(signed_subkey_cbor)?;
+        if entry.record_id.to_bytes() != record_id || entry.subkey != subkey || entry.seq != seq {
+            return Err(wbg_dht::DhtError::InvalidEncoding("subkey envelope mismatch").into());
         }
-        Err(err) => AppReply::DhtPutAck {
-            accepted: false,
-            error: Some(err.to_string()),
-        },
+        core.store_dht_subkey(entry)
+    };
+    let result = put();
+    AppReply::DhtPutAck {
+        accepted: result.is_ok(),
+        error: result.as_ref().err().map(directory_reply_error),
     }
 }
 
@@ -6180,6 +6344,15 @@ fn handle_overlay_rpc_call(call: AppCall, core: &DaemonCore) -> AppReply {
     let dht = &core.dht;
     let blockstore = &core.blockstore;
     let relay_capable = core.config.relay_enabled;
+    if matches!(
+        call,
+        AppCall::DhtGet { .. } | AppCall::DhtGetSince { .. } | AppCall::DhtWatch { .. }
+    ) && let Err(error) = core.expire_relay_directory()
+    {
+        return AppReply::Error {
+            message: directory_reply_error(&error),
+        };
+    }
     match call {
         AppCall::DhtRegister {
             owner_pk,
@@ -6222,8 +6395,13 @@ fn handle_overlay_rpc_call(call: AppCall, core: &DaemonCore) -> AppReply {
             }
         }
         AppCall::DhtWatch { record_id } => {
-            let _ = dht.watch_record(OpaqueRecordId::from_bytes(record_id));
-            AppReply::DhtWatchAck { subscribed: true }
+            // Do not allocate an unbounded watch queue for unknown IDs.
+            let id = OpaqueRecordId::from_bytes(record_id);
+            let subscribed = dht.has_record(id);
+            if subscribed {
+                let _ = dht.watch_record(id);
+            }
+            AppReply::DhtWatchAck { subscribed }
         }
         AppCall::BlockPutChunk { .. } | AppCall::BlockGetChunk { .. } => AppReply::Error {
             message: "digest-addressed block replication is disabled".to_string(),
@@ -6569,6 +6747,83 @@ fn verify_dm_receipt_proof(
 }
 
 #[cfg(test)]
+#[cfg(unix)]
+#[tokio::test]
+async fn directory_commit_precedes_ack_cache_and_watcher() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut config = DaemonConfig::new(temp.path());
+    config.relay_enabled = true;
+    let daemon = crate::DaemonHandle::spawn(config).await.unwrap();
+    let core = &daemon.core;
+    let writer = SigningKey::from_bytes(&[7; 32]);
+    let owner = writer.verifying_key().to_bytes();
+    let cap = create_contact_directory(owner, 1).unwrap();
+    let schema = cap.schema.to_canonical_cbor().unwrap();
+    let register = || handle_dht_register_call(owner, &schema, core);
+    let dir = temp.path().join("relay-dht");
+    let moved = temp.path().join("relocated");
+    // Moving the database away makes SQLite unable to create its rollback
+    // journal. Restore the original directory and retry the very same write.
+    std::fs::rename(&dir, &moved).unwrap();
+    assert!(matches!(
+        register(),
+        AppReply::DhtRegistered { error: Some(_), .. }
+    ));
+    assert!(!core.dht.has_record(cap.record_id));
+    std::fs::rename(&moved, &dir).unwrap();
+    assert!(matches!(
+        register(),
+        AppReply::DhtRegistered { error: None, .. }
+    ));
+    let mut events = core.dht.watch_record(cap.record_id);
+    let entry = cap.seal_subkey(0, 5, &writer, b"fixture").unwrap();
+    let put = |signed: &SignedSubkey| {
+        handle_dht_put_call(
+            cap.record_id.to_bytes(),
+            0,
+            signed.seq,
+            &signed.to_cbor_bytes().unwrap(),
+            core,
+        )
+    };
+    std::fs::rename(&dir, &moved).unwrap();
+    assert!(matches!(
+        put(&entry),
+        AppReply::DhtPutAck {
+            accepted: false,
+            error: Some(_)
+        }
+    ));
+    assert!(core.dht.get_subkey(cap.record_id, 0).is_none());
+    assert!(events.try_recv().is_err());
+    std::fs::rename(&moved, &dir).unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            put(&entry),
+            AppReply::DhtPutAck {
+                accepted: true,
+                error: None
+            }
+        ));
+    }
+    let conflict = cap.seal_subkey(0, 5, &writer, b"different").unwrap();
+    assert!(matches!(
+        put(&conflict),
+        AppReply::DhtPutAck {
+            accepted: false,
+            ..
+        }
+    ));
+    assert_eq!(events.try_recv().unwrap().seq, 5);
+    assert!(events.try_recv().is_err());
+    let reopened = DhtEngine::new();
+    let store = RelayDhtStore::open(&dir).unwrap();
+    assert_eq!(store.load_into_engine(&reopened).unwrap(), 1);
+    assert_eq!(reopened.get_subkey(cap.record_id, 0), Some(entry));
+    daemon.shutdown().await;
+}
+
+#[cfg(test)]
 #[tokio::test]
 async fn pending_preview_ends_when_its_vault_session_locks() {
     use std::cell::Cell;
@@ -6901,6 +7156,10 @@ pub(crate) fn parse_wbg0_or_hex_32(encoded: &str) -> Result<[u8; 32]> {
 
 enum InboundDmOutcome {
     Prime,
+    CallState {
+        room_id: String,
+        participants: Vec<String>,
+    },
     Chat {
         reply_route: PrivateRoute,
         view: Box<MessageView>,

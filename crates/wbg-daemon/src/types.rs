@@ -181,11 +181,37 @@ pub struct RouterStatus {
     pub name: String,
     /// Envelopes accepted for forwarding, including frames awaiting delivery.
     pub accepted_for_forwarding_since_start: u64,
+    /// Envelopes awaiting a tunnel acknowledgement.
+    #[serde(default)]
+    pub mailbox_pending: usize,
+    /// Envelopes evicted under capacity pressure.
+    #[serde(default)]
+    pub mailbox_evicted_since_start: u64,
+    /// Envelopes dropped after 30 days without an enqueue for the target.
+    #[serde(default)]
+    pub mailbox_expired_since_start: u64,
+}
+
+/// The selected vault's policy for outgoing private communications.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VerificationPolicy {
+    /// Require independent safety-code verification before sending.
+    pub require_verified_contacts: bool,
 }
 
 /// Response returned by `GET /api/v1/status` and `POST /api/v1/server/select`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusResponse {
+    /// Require verified contacts before starting a private send or call.
+    #[serde(default)]
+    pub require_verified_contacts: bool,
+    /// Direct calling is available in this build.
+    #[serde(default)]
+    pub dm_calls_enabled: bool,
+    /// Automatic connections and discovery are disabled for this launch.
+    #[serde(default)]
+    pub offline_launch: bool,
     /// User-selected relay fingerprint inspection is available.
     #[serde(default)]
     pub relay_preview_enabled: bool,
@@ -1405,6 +1431,19 @@ pub enum DmWirePayload {
         /// Sender alias.
         sender_alias: String,
         /// Fresh sender `PrivateRoute` bytes.
+        sender_route_bytes: Vec<u8>,
+    },
+    /// Authenticated, live-only offer or withdrawal inside the existing DM ratchet.
+    DirectCall {
+        /// Account and local sequence of the initiating offer. Echoed in replies and withdrawals.
+        attempt: String,
+        /// A leave has no media key. Offers carry a fresh sender-only key.
+        offer: Option<wbg_crypto::SpaceEpochKey>,
+        /// Monotonic sender sequence, including withdrawals.
+        sequence: u64,
+        /// Reject stale offers rather than ringing after an outage.
+        sent_at_ms: u64,
+        /// Current return route.
         sender_route_bytes: Vec<u8>,
     },
     /// Short-lived playback control for an existing encrypted DM attachment.

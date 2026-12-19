@@ -2040,6 +2040,8 @@ fn mailbox_per_hop_512_cap_and_64mib_fifo_eviction_bounds() {
     }
     assert_eq!(store.hop_len(&alpha_pk), MAX_TUNNEL_MAILBOX_FRAMES);
     assert_eq!(store.total_bytes(), MAX_TUNNEL_MAILBOX_FRAMES * 1024);
+    let now = std::time::SystemTime::now();
+    assert_eq!(store.maintenance(now), (512, 8, 0));
 
     drop(store);
     let mut reloaded =
@@ -2066,6 +2068,18 @@ fn mailbox_per_hop_512_cap_and_64mib_fifo_eviction_bounds() {
         std::fs::read(cap_dir.join(hex::encode(alpha_pk))).unwrap(),
         later.as_wire_bytes()
     );
+    drop(reloaded);
+    let path = cap_dir.join(hex::encode(alpha_pk));
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(now - std::time::Duration::from_secs(31 * 86_400))
+        .unwrap();
+    let mut expired = TunnelMailboxStore::open(Some(cap_dir), true).unwrap();
+    assert_eq!(expired.maintenance(now), (0, 0, 1));
+    assert!(expired.batch_end(&alpha_pk).is_none());
+    assert!(!path.exists());
 
     // 2. Verify global 64 MiB disk ceiling evicts oldest frames FIFO across hops.
     let ceiling_dir = dir.path().join("disk-ceiling");

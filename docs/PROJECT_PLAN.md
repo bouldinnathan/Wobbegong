@@ -5,8 +5,8 @@ installed Linux client, invite one friend, talk in both directions, close
 the app and resume the same conversation. Send one message while the other
 person is offline. It should arrive once and stay visible after restart.
 
-[Linux v0.1.1](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.1)
-(`10eba92`) ships signed APT and pacman updates, suggested names, browser pairing, pinned
+[Linux v0.1.2](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.2)
+includes signed APT and pacman updates, suggested names, browser pairing, pinned
 relay connections and a first router. Start with those on a trusted LAN
 or VPN. Keep the browser interface on loopback. Use a known relay and
 non-sensitive messages during the experimental trial. No public port,
@@ -62,13 +62,13 @@ records the recovery and publication history.
 ## DAY | 1. Everyday messages on Linux
 
 - [ ] DAY-01 Launch from the menu on two real Linux devices. Reopen an existing vault on one and create a separate test account on the other without overwriting data.
-- [ ] DAY-02 Start or select one trusted router without an upstream. Enter its host, confirm the fingerprint and reconnect after unlock. Show the route, default TCP port 19410 and any connection error.
-- [ ] DAY-03 Exchange a one-use invitation and compare contact safety codes. Save both contacts. Confirm that a reused or revoked invite cannot add someone.
-- [ ] DAY-04 Exchange encrypted text both ways. Check the right sender, message order, visible errors and a single copy of each reply.
-- [ ] DAY-05 Show unread counts and a private notification while the conversation is closed. Open the right thread and clear the count when read.
-- [ ] DAY-06 Restart locked and reopen the same history. Recover a disposable account from a trusted device and show what cannot be recovered without one.
-- [ ] DAY-07 Send a picture, GIF and small file. Preview, reopen and download the original bytes. Show a clear error if a copy is unavailable.
-- [ ] DAY-08 Collapse long encoded values to one line. Copy the full value deliberately and keep private codes out of logs and notifications.
+- [x] DAY-02 Start or select one trusted router without an upstream. Enter its host, confirm the fingerprint and reconnect after unlock. Show the route, default TCP port 19410 and any connection error.
+- [x] DAY-03 Exchange a one-use invitation and compare contact safety codes. Save both contacts. Confirm that a reused or revoked invite cannot add someone.
+- [x] DAY-04 Exchange encrypted text both ways. Check the right sender, message order, visible errors and a single copy of each reply.
+- [x] DAY-05 Show unread counts and a private notification while the conversation is closed. Open the right thread and clear the count when read.
+- [ ] DAY-06 [blocked] Restart locked and reopen the same history. Recover a disposable account from a trusted device and show what cannot be recovered without one.
+- [x] DAY-07 Send a picture, GIF and small file. Preview, reopen and download the original bytes. Show a clear error if a copy is unavailable.
+- [x] DAY-08 Collapse long encoded values to one line. Copy the full value deliberately and keep private codes out of logs and notifications.
 
 **Exit** — The DAILY view covers a working two-person text conversation,
 an outage, safe restart and recovery. Share feedback from real use before
@@ -83,15 +83,15 @@ in small 0.1.x updates, scoped to the systems and roles being changed.
 Preserve existing installers, vaults, node identities and pins. Keep remote
 browser access behind SSH. Review protocol changes independently.
 
-- [ ] REL-01 Propagate failed directory writes in service.rs. Only acknowledge durable storage after commit. Retry without duplicating a record.
-- [ ] REL-02 Bound relay_dht.rs by total and per-writer bytes and counts. Expire, renew and delete records, then reconcile usage at restart.
-- [ ] REL-03 Isolate browser sessions in ipc.rs so another loopback port cannot reuse authority. Preserve one-use pairing and revocation.
-- [ ] REL-04 Replace fixed-epoch call keys in spaces.rs with fresh authenticated session keys. Retire old keys and obtain independent review.
-- [ ] REL-05 Apply the selected contact verification policy to text, attachments and calls. Show the effective policy before sending.
-- [ ] REL-06 Surface mailbox eviction, expiry and pending retries. Only a recipient receipt indicates delivery. Redeliver once after an outage.
+- [x] REL-01 Propagate failed directory writes in service.rs. Only acknowledge durable storage after commit. Retry without duplicating a record.
+- [x] REL-02 Bound relay_dht.rs by total and per-writer bytes and counts. Expire, renew and delete records, then reconcile usage at restart.
+- [x] REL-03 Isolate browser sessions in ipc.rs so another loopback port cannot reuse authority. Preserve one-use pairing and revocation.
+- [ ] REL-04 [implemented] Replace fixed-epoch call keys in spaces.rs with fresh authenticated session keys. Retire old keys and obtain independent review.
+- [x] REL-05 Apply the selected contact verification policy to text, attachments and calls. Show the effective policy before sending.
+- [x] REL-06 Surface mailbox eviction, expiry and pending retries. Only a recipient receipt indicates delivery. Redeliver once after an outage.
 - [ ] REL-07 Replace private template substitutions with explicit public package profiles. Match installed help and launcher defaults to each role.
 - [ ] REL-08 Correct the v0.1.0 headless notes, move private build instructions out of the quick start and give OS-specific prerequisite fixes.
-- [ ] REL-09 Check privileges, session readiness, locked or ambiguous vaults and shadowed launchers before setup. Give a usable pairing fallback.
+- [x] REL-09 Check privileges, session readiness, locked or ambiguous vaults and shadowed launchers before setup. Give a usable pairing fallback.
 - [ ] REL-10 Preserve role, keys and settings on feed migration. Simulate cancellation, invalid signatures and failed refresh without breaking unrelated updates.
 - [ ] REL-11 Show effective update settings, last result and running versus installed versions. Offer safe restart choices and warn about vault locking.
 - [ ] REL-12 Remove only project services, timers and feed entries on request. Preserve data by default and document separate permanent deletion.
@@ -99,9 +99,9 @@ browser access behind SSH. Review protocol changes independently.
 - [ ] REL-14 Verify fresh install and upgrade on Debian 13, including removal, reinstall and same-account unlock.
 - [ ] REL-15 Verify fresh install and upgrade on Arch Linux, including pacman migration and full-system upgrade consent.
 - [ ] REL-16 Verify fresh install and upgrade on Manjaro, including timer changes, removal and preserved node identity.
-- [ ] REL-17 Check Firefox and Chromium launcher pairing, a second browser, cancellation and manual recovery without leaking codes.
+- [x] REL-17 Check Firefox and Chromium launcher pairing, a second browser, cancellation and manual recovery without leaking codes.
 - [ ] REL-18 Check headless pairing on both package families with default and selected vaults. Restart locked, unlock over SSH and release the vault on stop.
-- [ ] REL-19 Update PRIVACY.md and SECURITY.md. Link shipped capabilities to the exact release, including discovery limits, repair, streaming and disk use.
+- [x] REL-19 Update PRIVACY.md and SECURITY.md. Link shipped capabilities to the exact release, including discovery limits, repair, streaming and disk use.
 
 **Exit** — Storage failures are visible and retries are safe. Verify the
 upgrade from the preceding release without losing access to the same vault.
@@ -113,16 +113,16 @@ before publishing. Recheck only affected failures.
 ## NET | 2. Automatic networking (v0.2)
 
 - [ ] NET-01 Persist offline mode and routing privacy choices. Block silent single-relay fallback in strict mode and label degraded routes otherwise.
-- [ ] NET-02 Add retry, change port, invitation and offline choices. Show lock, approval, direct or relayed connections, pending messages and recovery.
+- [x] NET-02 Add retry, change port, invitation and offline choices. Show lock, approval, direct or relayed connections, pending messages and recovery.
 - [ ] NET-03 Separate disconnect, forget, block and verified key replacement. Keep old trust and queued data if replacement fails.
 - [ ] NET-04 Include a pinned address in router invitations. Refuse mismatches and unknown unattended hosts until approved.
 - [ ] NET-05 Enforce connection-bound permissions. Expire and withdraw public handles and explain residual metadata visible to operators.
 - [ ] NET-06 Separate discovery, key verification and admission. Bound peer selection and let optional LAN discovery fail without blocking other routes.
 - [ ] NET-07 Deploy independent bootstrap relays with a signed expiring list, rotation, revocation, outage monitoring and safe offline fallback.
-- [ ] NET-08 Schedule retries per peer with jitter. Suspend discovery offline, cancel it on shutdown and resume when connectivity returns.
+- [x] NET-08 Schedule retries per peer with jitter. Suspend discovery offline, cancel it on shutdown and resume when connectivity returns.
 - [ ] NET-09 Respect IP disclosure preferences in direct connections and NAT traversal. Evaluate authenticated UDP alongside TCP. Preserve ordering on relay fallback and handoff.
 - [ ] NET-10 Review public exposure, metadata, abuse limits and operator shutdown before enabling internet routing. Leave firewall changes to operators.
-- [ ] NET-11 Exercise two clients and one router on default and custom ports. Cancel, approve, restart, reject a changed key and deliver queued text once.
+- [x] NET-11 Exercise two clients and one router on default and custom ports. Cancel, approve, restart, reject a changed key and deliver queued text once.
 - [ ] NET-12 Connect two fresh installs via trusted discovery without typing relay credentials. Demonstrate failover when one operator disappears.
 - [ ] NET-13 Start a first router alone and join a second private mesh via authenticated introductions. Keep private groups distinct and make first-discovery celebrations optional.
 - [ ] NET-14 Support outbound-only helpers and isolated LANs without port forwarding. Mark reachability separately and keep private traffic off unapproved paths.
@@ -157,7 +157,7 @@ keeps the same account through restarts, network changes and updates.
 - [ ] MEDIA-03 Improve adaptive playback, source switching, formats and hardware decoding. Keep YouTube in its consented official player with provider ads and availability.
 - [ ] MEDIA-04 Synchronize play, pause, seek, late join and reconnect for uploads and authorized YouTube sessions.
 - [ ] MEDIA-05 Replace periodic capture frames with endpoint-encrypted, congestion-controlled audio and video. Verify native capture, consent and reconnect.
-- [ ] MEDIA-06 Clear screen sharing on both ends after stop, permission loss or disconnect. Check stale frames across browsers and devices.
+- [ ] MEDIA-06 [implemented] Clear screen sharing on both ends after stop, permission loss or disconnect. Check stale frames across browsers and devices.
 - [ ] MEDIA-07 Distinguish duplicate-send protection from view-once access while preserving existing APIs.
 - [ ] MEDIA-08 Coordinate unopened, viewed, withdrawn and expired media across devices. Retire keys and disclose capture and deletion limits.
 - [ ] MEDIA-09 Provide quick device switching, mute, deafen, per-user volume and push-to-talk. Preserve mute through reconnect and device changes.

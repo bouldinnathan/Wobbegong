@@ -886,9 +886,24 @@ code,
 
 .call-deck-body {
   display: grid;
-  grid-template-columns: 240px 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   align-items: stretch;
+}
+
+@media (min-width: 1101px) {
+  .call-deck-body.showing-screen {
+    grid-template-columns: 240px minmax(0, 1fr);
+  }
+}
+
+#compose-verification {
+  margin: 0 0 6px;
+}
+
+#compose-verification.needs-verification,
+#call-access-note {
+  color: var(--accent-amber);
 }
 
 .call-sidebar-col {
@@ -2478,3 +2493,6 @@ code,
 .relay-trust p, .relay-trust details { margin: .8rem 0 .25rem; color: var(--text-secondary); }
 .relay-trust code { display: block; margin-bottom: .5rem; user-select: all; }
 .relay-trust-actions { display: flex; flex-wrap: wrap; gap: .5rem; justify-content: end; margin-top: 1.3rem; }
+.relay-options { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
+.relay-options [role="status"] { flex-basis: 100%; overflow-wrap: anywhere; margin: 0; }
+.relay-options [role="status"]:empty { display: none; }

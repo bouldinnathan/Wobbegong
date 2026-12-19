@@ -2477,6 +2477,7 @@ const scheduledAudioSources = [];
 const clipboardWrites = [];
 const contactVerifyCalls = [];
 const desktopAlerts = [];
+let requiredContacts = false;
 let alertChimes = 0;
 const acceptInviteCalls = [];
 let finishDelayedInvite = null;
@@ -2642,7 +2643,11 @@ globalThis.window = {
   matchMedia: () => phoneMediaQuery,
   Notification: class {
     static permission = "granted";
-    constructor(title, options) { desktopAlerts.push({ title, ...options }); }
+    constructor(title, options) {
+      Object.assign(this, { title, ...options });
+      desktopAlerts.push(this);
+    }
+    close() { this.closed = true; this.onclose?.(); }
   },
   location: { replace: (path) => browserNavigations.push(path) },
   localStorage: {
@@ -2688,6 +2693,10 @@ globalThis.window = {
     winListeners.get(type).push(fn);
   },
   async fetch(path, init = {}) {
+    if (path === "/api/v1/account/verification-policy" && init.method === "POST") {
+      requiredContacts = JSON.parse(init.body).require_verified_contacts;
+      return Response.json({ require_verified_contacts: requiredContacts });
+    }
     if (holdSharedVideoHistory && path === "/api/v1/dms/WBG0%3Apeer_bob_99/messages" &&
         JSON.parse(init.body || "{}").message_id === "seed-read-msg-1") {
       holdSharedVideoHistory = false;
@@ -3415,10 +3424,6 @@ globalThis.window = {
         });
       }
     }
-    if (path === "/api/v1/events") {
-      fixtureEventStream = new AbortController();
-      init = { ...init, signal: AbortSignal.any([init.signal, fixtureEventStream.signal]) };
-    }
     if (path === "/api/v1/spaces" && init.method === "GET" && holdNextSpacesSnapshot) {
       holdNextSpacesSnapshot = false;
       return new Promise((resolve) => {
@@ -3435,12 +3440,23 @@ globalThis.window = {
     }
     const headers = Object.assign({}, init.headers || {}, { Cookie: cookieHeader });
     const response = await globalThis.fetch(baseUrl + path, Object.assign({}, init, { headers }));
+    if (path === "/api/v1/events" && response.ok) {
+      // Interrupt the actual response body. Node can drop a composed fetch
+      // signal long after the response headers have already arrived.
+      const transport = new TransformStream({
+        start(controller) {
+          fixtureEventStream = { abort: () => controller.error(new Error("Disconnected")) };
+        },
+      });
+      return new Response(response.body.pipeThrough(transport), { headers: response.headers });
+    }
     if (path === "/api/v1/account/unlock" && holdNextVaultUnlock && response.ok) {
       holdNextVaultUnlock = false;
       return new Promise((resolve) => { releaseVaultUnlock = () => resolve(response); });
     }
     if (path === "/api/v1/status" && response.ok) {
       const status = await response.json();
+      status.require_verified_contacts = requiredContacts;
       if (recheckedVaultStatus) {
         status.vault_status = recheckedVaultStatus;
       }
@@ -3908,6 +3924,17 @@ if (!byId.get("modal-verify").classList.contains("hidden") ||
     contactVerifyCalls.length) {
   throw new Error("Deferring verification must leave the contact unverified");
 }
+const requireVerified = byId.get("require-verified-contacts");
+const composePolicy = byId.get("compose-verification");
+if (!composePolicy.textContent.includes("Unverified contact") || byId.get("btn-send-message").disabled) {
+  throw new Error("Optional verification must warn before an unverified send");
+}
+requireVerified.checked = true;
+await requireVerified.dispatch("change");
+if (!requiredContacts || !composePolicy.textContent.includes("Verified contacts only") ||
+    !byId.get("btn-send-message").disabled) {
+  throw new Error("Requiring verification must block the unverified composer");
+}
 await byId.get("btn-verify-contact").click();
 const peerSafetyCode = byId.get("verify-safety-input");
 const localSafetyCode = byId.get("verify-local-code");
@@ -3936,6 +3963,11 @@ await new Promise((r) => setTimeout(r, 60));
 if (!byId.get("btn-verify-contact").textContent.includes("Verified Shield")) {
   throw new Error("Contact shield did not activate");
 }
+if (!composePolicy.textContent.startsWith("Verified contact ·") || byId.get("btn-send-message").disabled) {
+  throw new Error("Verifying a contact must release the composer while preserving the strict policy");
+}
+requireVerified.checked = false;
+await requireVerified.dispatch("change");
 if (peerSafetyCode.value || localSafetyCode.value) {
   throw new Error("Closing the verification modal must clear both fields");
 }
@@ -4219,7 +4251,11 @@ if (desktopAlerts.at(-1).title !== "Wobbegong Secure" || desktopAlerts.at(-1).bo
     alertChimes !== chimesBeforeDm + 1) {
   throw new Error("Desktop notifications must use generic text and preserve the chime");
 }
-await contactButton("bob").click();
+const privateNote = desktopAlerts.at(-1);
+await privateNote.onclick();
+if (!privateNote.closed || byId.get("conv-contact-id").textContent !== bobAlertsContact) {
+  throw new Error("Opening a private notification must dismiss it and select its chat");
+}
 if (dmAlerts.textContent !== "Mute alerts") {
   throw new Error("The DM header must reflect a change from another browser session");
 }
@@ -6739,8 +6775,9 @@ if (shareCanvas.lastDrawnImage) {
 deferImageDecoding = false;
 
 let stoppedTracks = 0;
+let loseCapturePermission;
 const screenTrack = {
-  addEventListener() {},
+  addEventListener(type, callback) { if (type === "mute") loseCapturePermission = callback; },
   getSettings() { return { displaySurface: "window" }; },
   stop() { stoppedTracks += 1; },
 };
@@ -6777,6 +6814,7 @@ navigator.mediaDevices = {
 };
 await byId.get("btn-call-screen-toggle").click();
 if (stopSharingControl.classList.contains("hidden") || shareCanvas.classList.contains("hidden") ||
+    byId.get("screen-share-panel").classList.contains("hidden") ||
     stopScreenButton.textContent !== "Stop screen sharing") {
   throw new Error("A local capture should expose its preview and Stop control");
 }
@@ -6789,6 +6827,7 @@ if (screenCaptureOptions?.audio !== false || shareCanvas.lastDrawnRect.join(",")
 const stopSharing = byId.get("btn-stop-screen-sharing").click();
 await waitForUi(() => releaseScreenStop, "The stop signal should be awaiting its route result");
 if (stoppedTracks !== 2 || !stopSharingControl.classList.contains("hidden") ||
+    !byId.get("screen-share-panel").classList.contains("hidden") ||
     !shareCanvas.classList.contains("hidden") || screenStatus.textContent || shareCanvas.lastDrawnImage) {
   throw new Error("Capture and its preview must stop while the route result is still pending");
 }
@@ -6831,6 +6870,15 @@ await requestBeforePeerLoss;
 if (stoppedTracks !== 4 || !shareCanvas.classList.contains("hidden") || releaseScreenStop) {
   throw new Error("Losing the last peer must discard the pending selection and release a late grant");
 }
+navigator.mediaDevices.getDisplayMedia = async () => shareStream;
+await screenToggle.click();
+loseCapturePermission();
+await waitForUi(() => releaseScreenStop, "A muted source must notify viewers promptly");
+if (stoppedTracks !== 5 || !shareCanvas.classList.contains("hidden") ||
+    !byId.get("screen-share-panel").classList.contains("hidden")) {
+  throw new Error("Revoking screen capture permission must remove the whole preview immediately");
+}
+releaseScreenStop();
 
 const audioToggle = byId.get("btn-call-audio-toggle");
 const microphoneRequests = [];

@@ -517,7 +517,9 @@ async fn main() -> ExitCode {
             let mut handle = match DaemonHandle::spawn(cfg).await {
                 Ok(handle) => handle,
                 Err(err @ DaemonError::DataDirInUse) => {
-                    eprintln!("wobbegong error: {err}. Stop it before starting this instance.");
+                    eprintln!(
+                        "wobbegong error: {err}. Stop it before restarting, or run wbg ui url and wbg ui access-code with the same vault options to pair."
+                    );
                     return ExitCode::from(1);
                 }
                 Err(err @ DaemonError::InvalidVaultLock) => {

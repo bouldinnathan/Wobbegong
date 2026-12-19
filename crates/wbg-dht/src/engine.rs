@@ -164,11 +164,29 @@ impl DhtEngine {
         owner_pk: [u8; 32],
         schema: DhtSchema,
     ) -> Result<OpaqueRecordId> {
+        self.register_record_persisted(expected_record_id, owner_pk, schema, || Ok(()))
+    }
+
+    /// Validate a descriptor and commit it before making it visible to readers.
+    /// The callback runs under the engine write lock, including for exact retries.
+    /// It must not reenter this engine.
+    ///
+    /// # Errors
+    ///
+    /// Returns descriptor or persistence errors without changing the engine.
+    pub fn register_record_persisted<E: From<DhtError>>(
+        &self,
+        expected_record_id: OpaqueRecordId,
+        owner_pk: [u8; 32],
+        schema: DhtSchema,
+        persist: impl FnOnce() -> std::result::Result<(), E>,
+    ) -> std::result::Result<OpaqueRecordId, E> {
         let derived_id = OpaqueRecordId::derive(&owner_pk, &schema)?;
         if derived_id != expected_record_id {
             return Err(DhtError::DescriptorMismatch {
                 record_id: expected_record_id,
-            });
+            }
+            .into());
         }
 
         let mut state = self.write_state();
@@ -176,11 +194,14 @@ impl DhtEngine {
             if !bool::from(existing.owner_pk.ct_eq(&owner_pk)) || existing.schema != schema {
                 return Err(DhtError::DescriptorMismatch {
                     record_id: expected_record_id,
-                });
+                }
+                .into());
             }
+            persist()?;
             return Ok(expected_record_id);
         }
 
+        persist()?;
         state.records.insert(
             expected_record_id,
             StoredRecord {
@@ -207,6 +228,30 @@ impl DhtEngine {
     /// - [`DhtError::InvalidSignature`] if the `Ed25519` signature is invalid,
     /// - [`DhtError::RollbackRejected`] if `entry.seq <= existing_seq`.
     pub fn put_subkey(&self, entry: SignedSubkey) -> Result<()> {
+        self.apply_subkey(entry, false, |_| Ok(()))
+    }
+
+    /// Commit a verified update before publishing its value or notifying watchers.
+    /// Exact retries check persistence again but emit no duplicate event. The
+    /// callback runs under the write lock and must not reenter this engine.
+    ///
+    /// # Errors
+    ///
+    /// Returns validation or persistence errors without changing the engine.
+    pub fn put_subkey_persisted<E: From<DhtError>>(
+        &self,
+        entry: SignedSubkey,
+        persist: impl FnOnce(&SignedSubkey) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        self.apply_subkey(entry, true, persist)
+    }
+
+    fn apply_subkey<E: From<DhtError>>(
+        &self,
+        entry: SignedSubkey,
+        allow_exact_retry: bool,
+        persist: impl FnOnce(&SignedSubkey) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
         validate_ciphertext_bounds(&entry.ciphertext)?;
 
         let (owner_pk, schema, existing_writer_pk) = {
@@ -251,12 +296,17 @@ impl DhtEngine {
         if let Some(existing) = record.subkeys.get(&entry.subkey)
             && entry.seq <= existing.seq
         {
+            if allow_exact_retry && existing == &entry {
+                return persist(&entry);
+            }
             return Err(DhtError::RollbackRejected {
                 current_seq: existing.seq,
                 attempted_seq: entry.seq,
-            });
+            }
+            .into());
         }
 
+        persist(&entry)?;
         record.subkeys.insert(entry.subkey, entry);
         let cleanup_watcher = if let Some(tx) = state.watchers.get(&event.record_id) {
             tx.send(event).is_err()
@@ -268,6 +318,25 @@ impl DhtEngine {
         }
 
         Ok(())
+    }
+
+    /// Delete expired descriptors, subkeys and watches in the same order as
+    /// durable mutations. The callback must not reenter this engine.
+    ///
+    /// # Errors
+    ///
+    /// If database cleanup fails, the cache is left unchanged.
+    pub fn remove_persisted_records<E>(
+        &self,
+        remove: impl FnOnce() -> std::result::Result<Vec<OpaqueRecordId>, E>,
+    ) -> std::result::Result<usize, E> {
+        let mut state = self.write_state();
+        let ids = remove()?;
+        for id in &ids {
+            state.records.remove(id);
+            state.watchers.remove(id);
+        }
+        Ok(ids.len())
     }
 
     /// Retrieves the latest accepted [`SignedSubkey`] for `(record_id, subkey)`.

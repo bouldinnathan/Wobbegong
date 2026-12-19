@@ -9,7 +9,7 @@ UI_DIGEST_ENV = "WBG_PACKAGED_UI_SHA256"
 SOURCE_COMMIT_ENV = "WBG_BUILD_SOURCE_COMMIT"
 # Keep this list aligned with the assets served by wbg-daemon's UI gateway.
 UI_FILES = (
-    "index.html", "styles.css", "app.js", "youtube-player.html", "youtube-player.js",
+    "index.html", "styles.css", "app.js", "video-session.js", "youtube-player.html", "youtube-player.js",
     "gif-coffee.gif", "gif-doggie.gif", "gif-sprinting.gif",
 )
 

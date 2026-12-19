@@ -1,6 +1,42 @@
 "use strict";
 
 (() => {
+  // A loopback cookie crosses ports. Keep a second, independent proof
+  // inside the tab and origin that completed the one-use pairing POST.
+  const proofKey = "wbg-paired-origin";
+  const handoff = document.querySelector('meta[name="wbg-origin-proof"]');
+  let originProof = "";
+  if (handoff) {
+    const proof = handoff.content;
+    handoff.remove();
+    try {
+      window.sessionStorage.setItem(proofKey, proof);
+      window.location.replace("/");
+    } catch (_err) {
+      // The handoff page explains how to re-enable storage and pair again.
+    }
+    return;
+  }
+  try {
+    originProof = window.sessionStorage?.getItem(proofKey) || "";
+  } catch (_err) {
+    // A browser with blocked site storage must pair again.
+  }
+  if (originProof && navigator.serviceWorker) {
+    navigator.serviceWorker.addEventListener("message", (event) => {
+      if (event.source && event.source === navigator.serviceWorker.controller &&
+          event.data === "wbg-video-session" && event.ports.length === 1) {
+        event.ports[0].postMessage(originProof);
+      }
+    });
+    navigator.serviceWorker.register("/video-session.js", { updateViaCache: "none" })
+      .then((registration) => {
+        if (!navigator.serviceWorker.controller) {
+          registration.active?.postMessage("wbg-claim-video-client");
+        }
+      })
+      .catch(() => { /* The media endpoint fails closed when workers are disabled. */ });
+  }
   const QUERY_DELIMITER = String.fromCharCode(63);
   const URL_DETECT_RE = /(https|http):\/\/[^\s<>()"']+/g;
   const QUICK_EMOJIS = ["👍", "🔒", "⚡", "🎉"];
@@ -131,7 +167,7 @@
     },
     AcceptedByCarrier: {
       label: "2/4 Carrier Hop",
-      hint: "Opaque SealedEnvelope accepted by blind carrier/relay (not yet decrypted by recipient)",
+      hint: "Relay accepted the encrypted message. Queued copies can expire or be evicted. The sender retries until the recipient confirms delivery.",
     },
     DeliveredToRecipient: {
       label: "3/4 Delivered",
@@ -293,6 +329,10 @@
     relayAddr: "",
     relayConnections: null,
     relayPreviewEnabled: false,
+    offlineLaunch: false,
+    requireVerifiedContacts: null,
+    verificationSaving: false,
+    dmCallsEnabled: true,
     publicHandlePublicationEnabled: false,
     peerCount: 0,
     connectedPeers: [],
@@ -328,6 +368,7 @@
     unreadScopes: new Set(),
     unreadCounts: new Map(), // scopeKey -> count
     dmUnreadCounts: new Map(), // contact ID -> saved count
+    dmNotifications: new Map(),
     dmUnreadRefresh: null,
     readAckSent: new Set(),
 
@@ -502,6 +543,9 @@
     if (state.volatileCapability) {
       headers["X-Wbg-Capability"] = state.volatileCapability;
     }
+    if (originProof) {
+      headers["X-Wbg-Ui-Session"] = originProof;
+    }
     return headers;
   }
 
@@ -513,6 +557,9 @@
       method,
       headers,
       credentials: "same-origin",
+      mode: "same-origin",
+      referrerPolicy: "same-origin",
+      redirect: "error",
       signal,
     };
     if (method === "POST") {
@@ -535,7 +582,7 @@
     if (!response.ok) {
       const detail = (parsed && (parsed.error || parsed.message)) || ("HTTP " + response.status);
       if (response.status === 401 && detail === "browser_access_required") {
-        returnToBrowserPairing();
+        returnToBrowserPairing("/pair");
       }
       let message = detail;
       if (detail === "relay_key_mismatch") {
@@ -1053,6 +1100,7 @@
       }
       showToast("Enabled sound and private desktop alerts.", "info");
     } else {
+      closeDmNotifications();
       showToast("Muted background notification alerts.", "info");
     }
   }
@@ -1090,6 +1138,11 @@
 
   function applyDmUnreadCounts(counts) {
     const next = new Map(Object.entries(counts));
+    for (const contactId of state.dmNotifications.keys()) {
+      if (!next.get(contactId)) {
+        closeDmNotification(contactId);
+      }
+    }
     if (next.size === state.dmUnreadCounts.size &&
         Array.from(next).every(([id, count]) => state.dmUnreadCounts.get(id) === count)) {
       return;
@@ -1126,6 +1179,42 @@
     }
   }
 
+  function closeDmNotification(contactId) {
+    const note = state.dmNotifications.get(contactId);
+    if (note) {
+      state.dmNotifications.delete(contactId);
+      note.onclick = null;
+      note.close?.();
+    }
+  }
+
+  function closeDmNotifications() {
+    for (const id of state.dmNotifications.keys()) {
+      closeDmNotification(id);
+    }
+  }
+
+  function linkDmNotification(note, contactId) {
+    // Routing stays in memory. Never pass an identity, message or token to the OS.
+    const session = state.mediaSession;
+    closeDmNotification(contactId);
+    state.dmNotifications.set(contactId, note);
+    note.onclose = () => {
+      if (state.dmNotifications.get(contactId) === note) {
+        state.dmNotifications.delete(contactId);
+      }
+    };
+    note.onclick = async () => {
+      if (!state.unlocked || session !== state.mediaSession ||
+          state.dmNotifications.get(contactId) !== note) return;
+      closeDmNotification(contactId);
+      window.focus?.();
+      if (!state.contacts.some(contact => contact.contact_id === contactId)) return;
+      closeModals();
+      await selectDmContact(contactId);
+    };
+  }
+
   function maybeNotifyIncomingMessage(msg, isCurrentActiveScope) {
     const myId = state.account && state.account.account_id;
     if (!msg || msg.deleted || (myId && msg.sender_id === myId)) {
@@ -1145,9 +1234,10 @@
         window.Notification.permission === "granted"
       ) {
         try {
-          new window.Notification("Wobbegong Secure", {
+          const note = new window.Notification("Wobbegong Secure", {
             body: "New message",
           });
+          if (msg.scope_kind === "dm") linkDmNotification(note, msg.scope_id);
         } catch (_err) {
           // Ignore Notification constructor errors
         }
@@ -1729,11 +1819,17 @@
     }
   }
 
-  function returnToBrowserPairing() {
+  function returnToBrowserPairing(path = "/") {
     if (returningToBrowserPairing) {
       return;
     }
     returningToBrowserPairing = true;
+    originProof = "";
+    try {
+      window.sessionStorage?.removeItem(proofKey);
+    } catch (_err) {
+      // Revocation also invalidates the proof on the server.
+    }
     state.pairedBrowser = false;
     state.browserSessionId = "";
     state.unlocked = false;
@@ -1741,12 +1837,16 @@
     closeModals();
     purgeUnlockedClientState();
     renderAll();
-    window.location.replace("/");
+    window.location.replace(path);
   }
 
   function purgeUnlockedClientState() {
     showPhonePane("list");
     state.mediaSession += 1;
+    closeDmNotifications();
+    state.requireVerifiedContacts = null;
+    state.verificationSaving = false;
+    document.getElementById("relay-trust-dialog")?.close();
     mediaFileSelection = null;
     clearManualCodeCopy();
     clearTimelineSearch();
@@ -1838,6 +1938,15 @@
     copyBuild.dataset.commit = commit;
     copyBuild.textContent = commit ? "Build " + commit.slice(0, 12) : "";
     state.youtubeCheckConfigured = status.youtube_check_configured === true;
+    if (typeof status.offline_launch === "boolean") {
+      state.offlineLaunch = status.offline_launch;
+    }
+    if (typeof status.require_verified_contacts === "boolean" && !state.verificationSaving) {
+      state.requireVerifiedContacts = status.require_verified_contacts;
+    }
+    if (typeof status.dm_calls_enabled === "boolean") {
+      state.dmCallsEnabled = status.dm_calls_enabled;
+    }
     state.publicHandlePublicationEnabled = status.public_handle_publication_enabled === true;
     if (typeof status.relay_preview_enabled === "boolean") {
       state.relayPreviewEnabled = status.relay_preview_enabled;
@@ -1954,6 +2063,7 @@
       revision: snapshot.revision,
       mutedContacts: new Set(snapshot.muted_contacts),
     };
+    for (const id of state.dmAlerts.mutedContacts) closeDmNotification(id);
   }
 
   async function toggleDmAlerts() {
@@ -2461,12 +2571,15 @@
           headers,
           body: "{}",
           credentials: "same-origin",
+          mode: "same-origin",
+          referrerPolicy: "same-origin",
+          redirect: "error",
           signal: controller.signal,
         });
         if (resp.status === 401) {
           const error = await resp.json().catch(() => null);
           if (state.eventAbortController === controller && error?.error === "browser_access_required") {
-            returnToBrowserPairing();
+            returnToBrowserPairing("/pair");
             return;
           }
         }
@@ -2721,6 +2834,10 @@
         renderTimeline();
         renderThreadDrawer();
       }
+    } else if (eventName === "verification_policy" && state.unlocked &&
+        typeof data.require_verified_contacts === "boolean") {
+      state.requireVerifiedContacts = data.require_verified_contacts;
+      renderVerificationPolicy();
     } else if (eventName === "dm_alerts_updated") {
       applyDmAlerts(data);
       renderConversationHeader();
@@ -2794,18 +2911,14 @@
         refreshFollowingPlayback();
       }
     } else if (eventName === "call_state") {
-      if (state.call.joinedRoomId && data.room_id !== state.call.joinedRoomId) {
+      if (state.call.joinedRoomId && data.room_id === state.call.joinedRoomId &&
+          Array.isArray(data.participants)) {
+        if (Array.isArray(data.calls)) state.call.activeRooms = data.calls;
+        applyCallRoster(data.participants);
+      } else if (Array.isArray(data.calls)) {
+        applyActiveCalls(data.calls);
+      } else {
         return;
-      }
-      if (state.call.joinedRoomId && Array.isArray(data.participants)) {
-        setCallParticipants(data.participants);
-        const sender = state.call.screenView?.sender;
-        if (sender && !state.call.participants.includes(sender)) {
-          clearScreenView();
-        }
-      }
-      if (Array.isArray(data.calls)) {
-        state.call.activeRooms = data.calls;
       }
       renderCallDeck();
     } else if (eventName === "call_frame") {
@@ -2924,12 +3037,15 @@
     el("attachment-share-contact").replaceChildren();
     el("attachment-share-contact").value = "";
     el("attachment-share-filename").textContent = "";
+    el("attachment-share-policy").textContent = "";
     el("attachment-share-status").textContent = "";
   }
 
   function updateAttachmentShareButton() {
+    const id = el("attachment-share-contact").value;
+    el("attachment-share-policy").textContent = id ? contactPolicyLabel(id) : "";
     el("btn-attachment-share").disabled = !attachmentShare || attachmentShare.sending ||
-      !el("attachment-share-contact").value || !el("attachment-share-consent").checked;
+      !id || verificationRequired(id) || !el("attachment-share-consent").checked;
   }
 
   function openAttachmentShare(message, index, filename) {
@@ -2962,7 +3078,8 @@
     const select = el("attachment-share-contact");
     const consent = el("attachment-share-consent");
     const contactId = select.value;
-    if (!share || share.sending || !state.unlocked || !contactId || !consent.checked) {
+    if (!share || share.sending || !state.unlocked || !contactId || !consent.checked ||
+        verificationRequired(contactId)) {
       return;
     }
     share.sending = true;
@@ -3006,6 +3123,7 @@
     } catch (err) {
       if (attachmentShare === share) {
         status.textContent = err.status === 507 ? showMediaQuotaNotice() :
+          err.status === 403 ? "Check the contact’s safety code and your verification settings before forwarding." :
           err.status === 404 ? "A complete attachment copy or the destination DM is unavailable." :
           err.status === 409 ? "Another attachment transfer is running or the source changed." :
           "Could not share the attachment.";
@@ -3309,8 +3427,10 @@
       if (!localOnly && state.mediaSession === mediaSession && isCurrent()) {
         if (err.code === "local_request_busy") {
           showToast(err.message, "info");
+        } else if (err.status === 404 || err.code === "media_provider_unavailable") {
+          showToast("No copy of this attachment is available. Check relay copies or ask the sender to share it again.", "error");
         } else {
-          showToast("Could not open the attachment. " + err.message, "error");
+          showToast("Could not open the attachment. Check your connection and try again.", "error");
         }
       }
       return null;
@@ -3847,6 +3967,37 @@
     mute.className = "btn btn-xs " + choose(participant?.muted, "btn-amber", "btn-secondary");
   }
 
+  // Only the daemon's roster can end our participation. Never infer this
+  // from an audio frame, a local reset or a failed snapshot request.
+  function applyCallRoster(participants) {
+    const call = state.call;
+    const roomId = call.joinedRoomId;
+    if (roomId?.startsWith("dm-") && !participants.includes(state.account?.account_id)) {
+      call.activeRooms = call.activeRooms.filter(room => (room?.room_id ?? room) !== roomId);
+      // The daemon has already retired the call. Release devices locally
+      // without queuing a leave request or sending any more media frames.
+      stopAllCallMedia();
+      showToast("This direct call ended. Join again to resume.", "info");
+      return;
+    }
+    setCallParticipants(participants);
+    const sender = call.screenView?.sender;
+    if (sender && !call.participants.includes(sender)) clearScreenView();
+  }
+
+  function applyActiveCalls(rooms) {
+    if (!Array.isArray(rooms)) return;
+    const call = state.call;
+    call.activeRooms = rooms;
+    if (!call.joinedRoomId) return;
+    const room = rooms.find(entry => (entry?.room_id ?? entry) === call.joinedRoomId);
+    if (Array.isArray(room?.participants)) {
+      applyCallRoster(room.participants);
+    } else if (!room && call.joinedRoomId.startsWith("dm-")) {
+      applyCallRoster([]);
+    }
+  }
+
   function setCallParticipants(participants) {
     const call = state.call;
     call.rosterObservation += 1;
@@ -4039,7 +4190,7 @@
   function resolvedCallRoomId() {
     const custom = el("call-custom-room-input").value.trim();
     if (custom) {
-      return custom;
+      return custom.startsWith("WBG0:") ? "dm-" + custom : custom;
     }
     const scope = currentScope();
     if (scope) {
@@ -4062,14 +4213,7 @@
       if (!isCurrent()) {
         return;
       }
-      const list = res.calls || res.rooms || [];
-      call.activeRooms = choose(Array.isArray(list), list, []);
-      if (roomId) {
-        const room = call.activeRooms.find((entry) => entry?.room_id === roomId);
-        if (Array.isArray(room?.participants)) {
-          setCallParticipants(room.participants);
-        }
-      }
+      applyActiveCalls(res.calls ?? res.rooms);
       renderCallDeck();
     } catch (err) {
       if (isCurrent()) {
@@ -4080,18 +4224,31 @@
 
   async function joinCallRoom() {
     const roomId = resolvedCallRoomId();
+    const session = state.mediaSession;
+    const restriction = callRestriction(roomId);
+    if (restriction) {
+      showToast(restriction, "error");
+      return;
+    }
     try {
       ensurePlaybackAudioContext();
       const res = await apiRequest("POST", "/api/v1/calls/join", { room_id: roomId });
+      if (session !== state.mediaSession || !state.unlocked) return;
       state.call.joinedRoomId = roomId;
+      if (endRestrictedCall()) return;
       if (Array.isArray(res.participants)) {
-        setCallParticipants(res.participants);
+        applyCallRoster(res.participants);
+        if (!state.call.joinedRoomId) {
+          renderCallDeck();
+          return;
+        }
       } else if (state.account && state.account.account_id) {
         setCallParticipants([state.account.account_id]);
       }
       await refreshActiveCalls();
+      if (session !== state.mediaSession || state.call.joinedRoomId !== roomId) return;
       renderCallDeck();
-      showToast("Joined encrypted call room: " + roomId, "success");
+      showToast("Joined encrypted call room.", "success");
     } catch (err) {
       showToast("Failed joining call room: " + err.message, "error");
     }
@@ -4149,6 +4306,7 @@
   }
 
   function stopAllCallMedia() {
+    state.call.joinedRoomId = null;
     stopMicCaptureNodes();
     stopScreenCapture();
     stopCallCamera(false);
@@ -4169,7 +4327,6 @@
     state.call.participantAudio.clear();
     el("call-participant-audio").open = false;
     state.call.deafened = false;
-    state.call.joinedRoomId = null;
     state.call.audioInputId = "";
     state.call.audioOutputId = "";
     state.call.devicesQuery = null;
@@ -4454,6 +4611,8 @@
     const canvas = el("screen-share-canvas");
     canvas.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
     canvas.classList.add("hidden");
+    el("screen-share-panel").classList.add("hidden");
+    el("call-deck-body").classList.remove("showing-screen");
     el("screen-canvas-overlay").classList.remove("hidden");
     if (state.call.screenLightbox) {
       closeModals();
@@ -4465,6 +4624,8 @@
     releaseScreenDecode(state.call.screenView);
     const view = { sender, releaseDecode: null };
     state.call.screenView = view;
+    el("screen-share-panel").classList.remove("hidden");
+    el("call-deck-body").classList.add("showing-screen");
     el("screen-share-canvas").classList.remove("hidden");
     el("screen-canvas-overlay").classList.add("hidden");
     if (expires) {
@@ -4590,7 +4751,7 @@
     const nextIdx = state.call.txScreenFrames + 1;
     drawTestCardToCanvas(
       canvas,
-      "Room: " + state.call.joinedRoomId + " · TX Frame #" + nextIdx,
+      "Room: " + shortId(state.call.joinedRoomId) + " · TX Frame #" + nextIdx,
       nextIdx
     );
     showScreenView(null, !state.call.screenActive);
@@ -4644,11 +4805,18 @@
       call.screenStream = stream;
       const track = stream.getVideoTracks()[0];
       capture.surface = SCREEN_SURFACE_LABELS.get(track.getSettings?.().displaySurface) || "your selected screen";
-      track.addEventListener("ended", () => {
+      const endCapture = () => {
         if (call.screenCapture === capture) {
           void stopSharingScreen();
         }
-      }, { once: true });
+      };
+      track.addEventListener("ended", endCapture, { once: true });
+      track.addEventListener("mute", endCapture, { once: true });
+      stream.addEventListener?.("inactive", endCapture, { once: true });
+      if (track.readyState === "ended" || track.muted) {
+        endCapture();
+        return;
+      }
       const video = document.createElement("video");
       video.muted = true;
       video.srcObject = stream;
@@ -5001,6 +5169,7 @@
   /* Rendering Functions */
   function renderTopRibbon() {
     renderComposeConnection();
+    renderVerificationPolicy();
     const vaultDot = el("vault-status-dot");
     const vaultLabel = el("vault-status-label");
     const lockBtn = el("btn-quick-lock");
@@ -5015,31 +5184,16 @@
     }
 
     const activeDomain = computeActiveDomainLabel();
-    if (state.relayAddr) {
-      const firstPeer = state.relayAddr;
-      const domainPrefix = choose(
-        state.homeDomain && firstPeer.indexOf(state.homeDomain) !== 0,
-        state.homeDomain + " · " + firstPeer,
-        firstPeer
-      );
-      el("mesh-status-label").textContent =
-        "Blind Relay · " +
-        domainPrefix +
-        " (" +
-        state.peerCount +
-        choose(state.peerCount === 1, " hop)", " hops)");
-    } else if (state.homeDomain) {
-      el("mesh-status-label").textContent =
-        "SealedEnvelope Onion · " +
-        state.homeDomain +
-        " · " +
-        state.peerCount +
-        " Peers · " +
-        state.listenAddr;
-    } else {
-      el("mesh-status-label").textContent =
-        "SealedEnvelope Onion · " + state.peerCount + " Peers · " + state.listenAddr;
-    }
+    const peers = state.peerCount + (state.peerCount === 1 ? " peer" : " peers");
+    const route = !state.unlocked ? "Vault locked" :
+      !state.streamConnected ? "Refreshing connection status…" :
+      state.relayAddr ? "Blind Relay · " + state.relayAddr.split("#")[0] + " · " + peers :
+      state.peerCount ? "Direct connection · " + peers :
+      state.offlineLaunch ? "Offline launch · Automatic connections off" :
+      state.relayConnections?.entries?.some(entry => entry.role === "unavailable") ?
+        "Relay unavailable · Messages queued locally" : "Offline · No connected peers";
+    el("mesh-status-label").textContent = route;
+    el("mesh-route-status").textContent = route;
     el("mesh-modal-domain").textContent = activeDomain;
     el("mesh-modal-listen").textContent = state.listenAddr;
     el("mesh-modal-peer-count").textContent = String(state.peerCount);
@@ -5288,8 +5442,69 @@
     }
   }
 
+  function verificationRequired(contactId) {
+    return state.requireVerifiedContacts === true &&
+      !state.contacts.some(c => c.contact_id === contactId && c.verified);
+  }
+
+  function contactPolicyLabel(contactId) {
+    const verified = state.contacts.some(c => c.contact_id === contactId && c.verified);
+    if (state.requireVerifiedContacts === null) {
+      return (verified ? "Verified" : "Unverified") + " contact · Verification policy unavailable";
+    }
+    if (state.requireVerifiedContacts === true) {
+      return verified ? "Verified contact · Verified contacts only" :
+        "Verified contacts only. Compare safety codes before sending.";
+    }
+    return verified ? "Verified contact · Verification optional" :
+      "Unverified contact. You can send now or compare safety codes first.";
+  }
+
+  function renderVerificationPolicy() {
+    if (state.unlocked) endRestrictedCall();
+    const available = state.unlocked && state.requireVerifiedContacts !== null;
+    const toggle = el("require-verified-contacts");
+    el("verification-policy-label").classList.toggle("hidden", !available);
+    toggle.disabled = !available || state.verificationSaving;
+    if (!state.verificationSaving) toggle.checked = available && state.requireVerifiedContacts;
+    const scope = currentScope();
+    const direct = state.unlocked && scope?.kind === "dm";
+    const note = el("compose-verification");
+    note.classList.toggle("hidden", !direct);
+    note.classList.toggle("needs-verification", direct &&
+      !state.contacts.some(c => c.contact_id === scope.id && c.verified));
+    note.textContent = direct ? contactPolicyLabel(scope.id) : "";
+    const draft = direct && state.composeDrafts.get(scopeKey("dm", scope.id));
+    if (direct) el("btn-send-message").disabled = Boolean(draft?.sending) || verificationRequired(scope.id);
+    if (attachmentShare) updateAttachmentShareButton();
+    if (state.call.deckOpen) renderCallDeck();
+  }
+
+  async function changeVerificationPolicy() {
+    if (!state.unlocked || state.requireVerifiedContacts === null || state.verificationSaving) return;
+    const session = state.mediaSession;
+    const required = el("require-verified-contacts").checked;
+    state.verificationSaving = true;
+    renderVerificationPolicy();
+    try {
+      const result = await apiRequest("POST", "/api/v1/account/verification-policy", {
+        require_verified_contacts: required,
+      });
+      if (result.require_verified_contacts !== required) throw new Error("policy_not_saved");
+      if (session === state.mediaSession) state.requireVerifiedContacts = required;
+    } catch (_err) {
+      if (session === state.mediaSession) showToast("Verification setting could not be confirmed. Check again before sending.", "error");
+    } finally {
+      if (session === state.mediaSession) {
+        state.verificationSaving = false;
+        renderVerificationPolicy();
+      }
+    }
+  }
+
   function renderConversationHeader() {
     const scope = currentScope();
+    renderVerificationPolicy();
     if (state.sharedVideoActivity && (scope?.kind !== "dm" || scope.id !== state.sharedVideoActivity.contactId)) {
       clearSharedVideoActivity();
     }
@@ -5380,6 +5595,20 @@
       " screen";
   }
 
+  function callRestriction(roomId) {
+    if (!roomId.startsWith("dm-")) return "";
+    if (!state.dmCallsEnabled) return "Direct calls are paused pending independent security review.";
+    return verificationRequired(roomId.slice(3)) ? "Verify this contact’s safety code before calling." : "";
+  }
+
+  function endRestrictedCall() {
+    const roomId = state.call.joinedRoomId;
+    if (!roomId || !callRestriction(roomId)) return false;
+    // Stop local capture synchronously, even if the leave request is delayed.
+    void leaveCallRoom();
+    return true;
+  }
+
   function renderCallDeck() {
     renderCallCamera();
     const deck = el("call-deck");
@@ -5391,12 +5620,16 @@
 
     const joined = Boolean(state.call.joinedRoomId);
     const roomLabel = state.call.joinedRoomId || resolvedCallRoomId();
-    el("call-room-id").textContent = roomLabel;
+    el("call-room-id").textContent = roomLabel.length > 32 ? shortId(roomLabel) : roomLabel;
+    const restriction = joined ? "" : callRestriction(roomLabel);
+    el("call-access-note").textContent = restriction;
+    el("call-access-note").classList.toggle("hidden", !restriction);
 
     const dot = el("call-live-dot");
     dot.className = "call-live-dot" + choose(joined, " live", "");
 
     const joinBtn = el("btn-call-join");
+    joinBtn.disabled = Boolean(restriction);
     const leaveBtn = el("btn-call-leave");
     const audioBtn = el("btn-call-audio-toggle");
     const talkBtn = el("btn-call-push-to-talk");
@@ -5448,7 +5681,8 @@
         } else if (r && r.room_id) {
           rid = r.room_id;
         }
-        partWrap.appendChild(makeEl("span", "participant-chip", "Active: " + rid));
+        partWrap.appendChild(makeEl("span", "participant-chip", "Active: " +
+          (rid.length > 32 ? shortId(rid) : rid)));
       }
     }
 
@@ -7376,7 +7610,10 @@
     const sent = new Date(message.created_at_ms).toLocaleString();
     row.appendChild(makeEl("div", "", label + " · " + sent));
     const receipt = normalizeReceiptState(message.receipt_state);
-    const detail = receipt === "AcceptedByCarrier" ? "Awaiting recipient confirmation" : "Queued on this device";
+    const detail = receipt === "AcceptedByCarrier" ?
+      "Awaiting recipient confirmation. Relay copies may expire or be evicted." +
+        (message.retry ? " This device will retry until the recipient confirms delivery." : "") :
+      "Queued on this device";
     row.appendChild(makeEl("p", "muted-note", detail +
       (message.retry ? "" : " · No saved retry copy")));
 
@@ -7793,7 +8030,9 @@
   function renderComposeStaging() {
     renderComposeConnection();
     const draft = activeComposeDraft();
-    el("btn-send-message").disabled = Boolean(draft?.sending);
+    const scope = currentScope();
+    el("btn-send-message").disabled = Boolean(draft?.sending) ||
+      (scope?.kind === "dm" && verificationRequired(scope.id));
     const replyBanner = el("compose-reply-banner");
     if (draft?.reply) {
       replyBanner.classList.remove("hidden");
@@ -11913,9 +12152,122 @@
     updateSecurityInspector();
   }
 
+  function relayHostAndPort(address) {
+    if (!address.startsWith("[") && address.split(":").length > 2) {
+      return { host: "[" + address + "]", port: "19410" };
+    }
+    const port = /:([0-9]*)$/.exec(address);
+    return { host: port ? address.slice(0, port.index) : address, port: port?.[1] || "19410" };
+  }
+
+  // Keep enrollment and relay selection on the same proof and recovery path.
+  function bindRelayForm(formId, inputId, submit, signup = false) {
+    const form = el(formId);
+    const input = el(inputId);
+    const actions = el(inputId + "-actions");
+    const note = makeEl("p", "muted-note");
+    note.setAttribute("role", "status");
+    const placeholder = input.placeholder;
+    let busy = false;
+    let invitation = false;
+    function action(label, handler) {
+      const button = makeEl("button", "btn btn-xs btn-secondary", label);
+      button.type = "button";
+      button.addEventListener("click", () => { if (!busy) handler(); });
+      actions.appendChild(button);
+      return button;
+    }
+    const retry = action("Retry", () => form.requestSubmit());
+    retry.classList.add("hidden");
+    const changePort = action("Change port", () => {
+      const raw = input.value.trim();
+      const address = raw.split("#")[0];
+      if (!address) {
+        note.textContent = "Enter the host first, then choose Change port.";
+        input.focus();
+        return;
+      }
+      // Keep an invitation's key intact, including during port changes.
+      const { host, port } = relayHostAndPort(address);
+      const endpoint = host + ":" + port;
+      input.value = endpoint + raw.slice(address.length);
+      input.focus();
+      input.setSelectionRange(host.length + 1, endpoint.length);
+      note.textContent = "Type the operator’s TCP port, then submit again.";
+      updateGateHandlePreview();
+    });
+    const invite = action("Use an invitation", () => {
+      invitation = !invitation;
+      invite.textContent = invitation ? "Use a host" : "Use an invitation";
+      input.placeholder = invitation ? "host:port#public_key" : placeholder;
+      note.textContent = invitation ?
+        "Paste the operator’s full relay address and public key. Contact invites are separate." : "";
+      input.focus();
+      input.select();
+    });
+    const offline = action(signup ? "Start offline" : "Offline options", () => {
+      if (signup) {
+        if (invitation) invite.click();
+        input.value = "";
+        updateGateHandlePreview();
+        retry.classList.add("hidden");
+        note.textContent = "Create the account locally. You can add a relay later in Mesh.";
+      } else {
+        note.textContent = "Quit Wobbegong and choose Open offline from the app menu to skip automatic connections. Current connections remain unchanged.";
+      }
+    });
+    actions.appendChild(note);
+    input.addEventListener("input", () => {
+      if (!busy) {
+        retry.classList.add("hidden");
+        if (!invitation) note.textContent = "";
+      }
+    });
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (busy) return;
+      const raw = input.value.trim();
+      if (invitation && !/^[^#\s]+:[0-9]+#[^#\s]+$/.test(raw)) {
+        note.textContent = "Use the full host:port#public_key from the operator, or choose Use a host.";
+        input.focus();
+        return;
+      }
+      const session = state.mediaSession;
+      const { host, port } = relayHostAndPort(raw.split("#")[0]);
+      const attempted = host.length > 255 || /^WBG0:/i.test(host) ? "Relay" : host + ":" + port;
+      busy = true;
+      input.readOnly = true;
+      retry.classList.add("hidden");
+      for (const button of [invite, changePort, offline]) button.disabled = true;
+      try {
+        note.textContent = raw ? "Checking " + attempted + "…" : "";
+        const relay = await approvedRelay(raw, () => { note.textContent = "Waiting for relay approval."; });
+        if (relay === null || state.mediaSession !== session) {
+          note.textContent = "Connection cancelled. No changes made.";
+          return;
+        }
+        note.textContent = relay ? "Connecting to " + relay.split("#")[0] + "…" : "";
+        await submit(relay);
+        note.textContent = "";
+      } catch (error) {
+        if (session !== state.mediaSession) return;
+        if (raw && state.relayPreviewEnabled) {
+          note.textContent = attempted + " · " + error.message;
+          retry.classList.remove("hidden");
+        } else {
+          showToast((signup ? "Account creation failed: " : "Server domain selection failed: ") + error.message, "error");
+        }
+      } finally {
+        busy = false;
+        input.readOnly = false;
+        for (const button of [invite, changePort, offline]) button.disabled = false;
+      }
+    });
+  }
+
   // The preview performs a proof-only handshake. Admission uses the exact
   // returned pin so a DNS or key change during the prompt cannot switch peers.
-  async function approvedRelay(raw) {
+  async function approvedRelay(raw, awaitingApproval) {
     const host = String(raw || "").trim();
     if (!host || !state.relayPreviewEnabled) return host;
     const session = state.mediaSession;
@@ -11924,8 +12276,7 @@
       preview = await apiRequest("POST", "/api/v1/server/preview", { domain: host });
     } catch (error) {
       if (error.code === "internal_error" || error.code === "invalid_input") {
-        throw new Error("Could not verify a relay at " + host.split("#")[0] +
-          ". Check the host or specify its port (default TCP 19410).");
+        throw new Error("Could not verify this relay. Check the host or specify its port (default TCP 19410).");
       }
       throw error;
     }
@@ -11935,6 +12286,7 @@
     dialog.id = "relay-trust-dialog";
     dialog.setAttribute("aria-labelledby", "relay-trust-title");
     const changed = !preview.peer_spec;
+    if (!changed) awaitingApproval?.();
     const title = makeEl("h3", "", changed ? "Relay key changed" : "Trust this relay?");
     title.id = "relay-trust-title";
     dialog.append(title, makeEl("strong", "", preview.address));
@@ -11974,9 +12326,7 @@
   }
 
   /* User Actions & Mutations */
-  async function createAccount(alias, passphrase, rawDomain) {
-    const relay = await approvedRelay(rawDomain);
-    if (relay === null) return;
+  async function createAccount(alias, passphrase, relay) {
     const homeDomain = stripDefaultRelayPort(relay);
     const res = await apiRequest("POST", "/api/v1/account/create", {
       alias,
@@ -11993,8 +12343,7 @@
     }
   }
 
-  async function selectServerDomain(rawDomain) {
-    const cleaned = await approvedRelay(rawDomain);
+  async function selectServerDomain(cleaned) {
     if (!cleaned) {
       return;
     }
@@ -12198,6 +12547,10 @@
 
   async function sendPrimaryMessage() {
     const scope = currentScope();
+    if (scope?.kind === "dm" && verificationRequired(scope.id)) {
+      openVerifyContactModal(scope.id);
+      return;
+    }
     const draft = activeComposeDraft();
     if (!draft) {
       showToast("Select a DM contact or Space channel first.", "error");
@@ -12311,6 +12664,9 @@
           const canRetry = scope.kind === "dm" && draft.dmSendAttempt;
           showToast(canRetry ? "The send result is unknown. Send this draft unchanged to retry the same DM." :
             "The send result is unknown. Check the conversation before sending again.", "error");
+        } else if (err.status === 403 && scope.kind === "dm") {
+          showToast("Check this contact’s safety code and your verification settings before sending.", "error");
+          void refreshDaemonStatus();
         } else {
           showToast(references.length && [404, 409].includes(err.status)
             ? "Could not reuse the saved attachment. Remove it and select a result again."
@@ -13039,19 +13395,10 @@
       }
     });
 
-    el("gate-create-form").addEventListener("submit", async (ev) => {
-      ev.preventDefault();
-      try {
-        await createAccount(
-          accountName(el("gate-create-alias")),
-          el("gate-create-passphrase").value,
-          el("gate-create-domain").value.trim()
-        );
-        el("gate-create-passphrase").value = "";
-      } catch (err) {
-        showToast("Account creation failed: " + err.message, "error");
-      }
-    });
+    bindRelayForm("gate-create-form", "gate-create-domain", async relay => {
+      await createAccount(accountName(el("gate-create-alias")), el("gate-create-passphrase").value, relay);
+      el("gate-create-passphrase").value = "";
+    }, true);
 
     // Vault Modal Forms
     el("btn-modal-unlock").addEventListener("click", async () => {
@@ -13063,6 +13410,7 @@
       }
     });
     el("btn-modal-lock").addEventListener("click", lockVault);
+    el("require-verified-contacts").addEventListener("change", changeVerificationPolicy);
     el("btn-manage-local-media").addEventListener("click", toggleLocalMediaInventory);
     el("btn-manage-relay-repairs").addEventListener("click", () => openRelayRepairView());
     el("relay-repair-form").addEventListener("submit", scheduleRelayRepair);
@@ -13098,29 +13446,13 @@
       }
     });
 
-    el("modal-create-account-form").addEventListener("submit", async (ev) => {
-      ev.preventDefault();
-      try {
-        await createAccount(
-          accountName(el("modal-create-alias")),
-          el("modal-create-passphrase").value,
-          el("modal-create-domain").value.trim()
-        );
-        el("modal-create-passphrase").value = "";
-      } catch (err) {
-        showToast("Create account failed: " + err.message, "error");
-      }
-    });
+    bindRelayForm("modal-create-account-form", "modal-create-domain", async relay => {
+      await createAccount(accountName(el("modal-create-alias")), el("modal-create-passphrase").value, relay);
+      el("modal-create-passphrase").value = "";
+    }, true);
 
     // Server Domain & Mesh Modal
-    el("server-domain-form").addEventListener("submit", async (ev) => {
-      ev.preventDefault();
-      try {
-        await selectServerDomain(el("server-domain-input").value.trim());
-      } catch (err) {
-        showToast("Server domain selection failed: " + err.message, "error");
-      }
-    });
+    bindRelayForm("server-domain-form", "server-domain-input", selectServerDomain);
 
     el("mesh-connect-form").addEventListener("submit", async (ev) => {
       ev.preventDefault();
@@ -13140,7 +13472,7 @@
         el("mesh-peer-addr").value = "";
         renderTopRibbon();
         renderMeshModalList();
-        showToast("Connected overlay hop: " + addr, "success");
+        showToast("Connected overlay hop: " + addr.split("#")[0], "success");
       } catch (err) {
         showToast("Peer connect failed: " + err.message, "error");
       }
@@ -13519,7 +13851,8 @@
       }
     });
     window.addEventListener("pagehide", () => {
-      clearRemoteScreenView();
+      closeDmNotifications();
+      stopScreenSharingOnDisconnect();
       stopCallCamera(false);
       clearCallCameraView();
       unloadYouTubePlayer(youtubeReview);
@@ -13698,6 +14031,7 @@
     el("btn-mute-call-participant").addEventListener("click", () => changeCallParticipantAudio(true));
     navigator.mediaDevices?.addEventListener?.("devicechange", refreshCallDevices);
     el("btn-call-deafen-toggle").addEventListener("click", toggleCallDeafen);
+    el("call-custom-room-input").addEventListener("input", renderCallDeck);
     el("btn-call-screen-toggle").addEventListener("click", toggleScreenShare);
     el("btn-stop-screen-sharing").addEventListener("click", stopSharingScreen);
     el("btn-call-send-test-frame").addEventListener("click", sendTestScreenFrame);
