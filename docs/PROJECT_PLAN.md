@@ -126,6 +126,29 @@ browser access behind SSH. Review protocol changes independently.
 - [x] REL-17 [released] Check Firefox and Chromium launcher pairing, a second browser, cancellation and manual recovery without leaking codes.
 - [ ] REL-18 Check headless pairing on both package families with default and selected vaults. Restart locked, unlock over SSH and release the vault on stop.
 - [x] REL-19 [released] Update PRIVACY.md and SECURITY.md. Link shipped capabilities to the exact release, including discovery limits, repair, streaming and disk use.
+- [ ] REL-20 Give plain-language examples at each router setup prompt. Suggest this computer’s LAN or VPN address, explain when to enter another Wobbegong router, and let users correct mistakes or start independently without rerunning setup.
+
+### Router setup examples for REL-20
+
+1. **Which address should people use to reach this computer?** Show the
+   detected LAN and VPN addresses with their interface names. For example,
+   “Press Enter to use this computer’s Wi-Fi address, 192.168.1.50, on TCP
+   port 19410. To change the port, enter 192.168.1.50:20000.” Explain that
+   the home router’s address is only appropriate if Wobbegong is running
+   on that device. If no usable address is available, explain how to find
+   one and ask again.
+   Catch unassigned addresses and `0.0.0.0` before changing any packages.
+2. **Do you already have another Wobbegong router to connect to?** For
+   example, “Enter its name or address, such as 192.168.1.60, or press
+   Enter if this is your first Wobbegong router.” Show the fingerprint
+   for comparison. If the host is unreachable, runs a different service
+   or fails verification, explain the problem. Offer retry, edit, start
+   independently or cancel. Never silently trust a changed key.
+3. **When starting independently**, explain that people can connect
+   directly using the displayed address and fingerprint. This router
+   waits for connections and will not automatically find another network.
+   Show how to add a trusted router later. Distinguish “Listening” from
+   “Connected to another Wobbegong router” in the final status.
 
 **Exit** — Storage failures are visible and retries are safe. Verify the
 upgrade from the preceding release without losing access to the same vault.
