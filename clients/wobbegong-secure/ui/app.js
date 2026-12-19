@@ -330,6 +330,11 @@
     relayConnections: null,
     relayPreviewEnabled: false,
     offlineLaunch: false,
+    network: null,
+    networkUnavailable: false,
+    networkTimer: null,
+    networkSaving: false,
+    networkRequest: 0,
     requireVerifiedContacts: null,
     verificationSaving: false,
     dmCallsEnabled: true,
@@ -1471,7 +1476,7 @@
       return refreshMediaStorageUsage();
     }
     if (modalId === "modal-mesh") {
-      return refreshMeshRelayStatus();
+      return Promise.all([refreshMeshRelayStatus(), refreshNetwork()]);
     }
   }
 
@@ -1843,6 +1848,11 @@
   function purgeUnlockedClientState() {
     showPhonePane("list");
     state.mediaSession += 1;
+    state.networkRequest += 1;
+    window.clearTimeout(state.networkTimer);
+    state.network = null;
+    state.networkSaving = false;
+    renderNetwork();
     closeDmNotifications();
     state.requireVerifiedContacts = null;
     state.verificationSaving = false;
@@ -2026,6 +2036,7 @@
           state.gateRelayPollTimer = null;
         }
         ensureEventStream();
+        void refreshNetwork();
         await Promise.all([refreshContacts(), refreshSpaces(), refreshDmUnreadCounts()]);
       } else {
         if (state.peerCount === 0 && !state.gateRelayPollTimer) {
@@ -2902,6 +2913,9 @@
       renderTopRibbon();
       renderMeshModalList();
       updateSecurityInspector();
+      if (state.peerCount !== previousCount || state.relayAddr !== previousRelay) {
+        void refreshNetwork();
+      }
       if (previousCount > 0 && state.peerCount === 0) {
         stopScreenSharingOnDisconnect();
         void stopCallCamera();
@@ -5187,11 +5201,15 @@
     const peers = state.peerCount + (state.peerCount === 1 ? " peer" : " peers");
     const route = !state.unlocked ? "Vault locked" :
       !state.streamConnected ? "Refreshing connection status…" :
-      state.relayAddr ? "Blind Relay · " + state.relayAddr.split("#")[0] + " · " + peers :
+      state.relayAddr ? "Blind Relay · " + (state.network?.single_relay ?
+        (state.network.active_strict ? "Strict · Waiting for a second router" : "Single relay · Reduced privacy") : peers) +
+        " · " + state.relayAddr.split("#")[0] :
       state.peerCount ? "Direct connection · " + peers :
+      state.network?.active_mode === "offline" ? "Offline · Mesh connections off" :
       state.offlineLaunch ? "Offline launch · Automatic connections off" :
       state.relayConnections?.entries?.some(entry => entry.role === "unavailable") ?
-        "Relay unavailable · Messages queued locally" : "Offline · No connected peers";
+        "Relay unavailable · Messages queued locally" : state.network?.discovery_enabled ?
+          "Waiting for a trusted router" : "Offline · No connected peers";
     el("mesh-status-label").textContent = route;
     el("mesh-route-status").textContent = route;
     el("mesh-modal-domain").textContent = activeDomain;
@@ -8017,10 +8035,12 @@
     const direct = state.unlocked && currentScope()?.kind === "dm";
     const noPeers = direct && state.streamConnected && state.peerCount === 0;
     const reconnecting = direct && !state.streamConnected;
+    const needsRouter = direct && state.relayAddr && state.network?.single_relay && state.network.active_strict;
     const message = noPeers ? "No peers connected. Encrypted DMs queue here and retry when a route is available."
-      : reconnecting ? "Live updates are reconnecting. Delivery status may be delayed." : "";
+      : reconnecting ? "Live updates are reconnecting. Delivery status may be delayed."
+      : needsRouter ? "Strict mode is waiting for a second router. You can add one in Mesh." : "";
     el("compose-connection").classList.toggle("hidden", !message);
-    el("btn-compose-pending-dms").classList.toggle("hidden", !noPeers);
+    el("btn-compose-pending-dms").classList.toggle("hidden", !noPeers && !needsRouter);
     const status = el("compose-connection-status");
     if (status.textContent !== message) {
       status.textContent = message;
@@ -11961,7 +11981,131 @@
     return state.navMode === "space" ? state.activeSpaceId : state.activeContactId;
   }
 
+  function networkChanged() {
+    return state.network && (state.network.settings_unavailable || el("network-mode").value !== state.network.mode ||
+      el("network-strict").checked !== state.network.strict);
+  }
+
+  async function refreshNetwork(action = "read") {
+    if (!state.unlocked || state.networkUnavailable || state.networkSaving ||
+        (action === "read" && document.hidden)) return;
+    const request = ++state.networkRequest;
+    window.clearTimeout(state.networkTimer);
+    const saving = action === "save";
+    const scan = action === "scan";
+    const first = !state.network;
+    state.networkSaving = saving;
+    if (saving) {
+      el("network-mode").disabled = el("network-strict").disabled = el("save-network").disabled = true;
+    }
+    if (scan) el("scan-routers").disabled = true;
+    try {
+      const settings = saving ? { mode: el("network-mode").value, strict: el("network-strict").checked } : {};
+      const data = await apiRequest(saving || scan ? "POST" : "GET",
+        scan ? "/api/v1/network/scan" : "/api/v1/network", settings);
+      if (request !== state.networkRequest || !state.unlocked || !Array.isArray(data.nearby)) return;
+      // Background refreshes must leave unsaved form changes alone.
+      if (saving || !networkChanged()) {
+        el("network-mode").value = data.mode;
+        el("network-strict").checked = data.strict;
+      }
+      state.network = data;
+      if (first) renderMeshModalList();
+      else renderNetwork();
+      renderTopRibbon();
+      if (saving) showToast(data.restart_required ? "Saved. Restart Wobbegong to apply." : "Network settings saved.", "success");
+      if (scan) showToast("Looking for nearby routers…", "info");
+    } catch (error) {
+      if (request !== state.networkRequest) return;
+      if (first && [404, 405].includes(error.status)) state.networkUnavailable = true;
+      if (saving || scan) showToast("Network request failed. " + error.message, "error");
+    } finally {
+      if (request === state.networkRequest) {
+        state.networkSaving = false;
+        el("network-mode").disabled = el("network-strict").disabled = el("scan-routers").disabled = false;
+        el("save-network").disabled = !networkChanged();
+        if (state.network && !document.hidden &&
+            ((!state.relayAddr && state.network.lan_enabled) || !el("modal-mesh").classList.contains("hidden"))) {
+          state.networkTimer = window.setTimeout(() => refreshNetwork(), scan || first ? 1500 : 15000);
+        }
+      }
+    }
+  }
+
+  function nearbyRouters() {
+    const data = state.network;
+    if (!state.unlocked || !state.relayPreviewEnabled || !data?.lan_enabled || data.active_mode !== "automatic") return [];
+    const known = new Set(state.relayConnections?.entries?.map(entry => entry.address));
+    return data.nearby.filter(addr => typeof addr === "string" && /^\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}$/.test(addr) &&
+      !known.has(addr) && state.relayAddr !== addr);
+  }
+
+  async function reviewNearbyRouter(address, button) {
+    if (!nearbyRouters().includes(address) || button.disabled) return;
+    const session = state.mediaSession;
+    button.disabled = true;
+    try {
+      // A LAN reply is only a suggestion. Reuse the proof and approval dialog
+      // for typed hosts and pass only the pin returned by that handshake.
+      const spec = await approvedRelay(address);
+      if (state.unlocked && session === state.mediaSession && spec?.includes("#")) {
+        await selectServerDomain(spec);
+        void refreshNetwork();
+      }
+    } catch (error) {
+      if (session === state.mediaSession) showToast("Could not connect. " + error.message, "error");
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  function renderNetwork() {
+    const data = state.network;
+    el("mesh-network").classList.toggle("hidden", !data);
+    const offline = data?.active_mode === "offline";
+    el("mesh-home-connect").classList.toggle("hidden", offline);
+    el("mesh-peer-connect").classList.toggle("hidden", offline);
+    const nearby = nearbyRouters();
+    const shortcut = el("nearby-router-shortcut");
+    shortcut.classList.toggle("hidden", !nearby.length || Boolean(state.relayAddr));
+    shortcut.textContent = nearby.length === 1 ? "Review nearby router · " + nearby[0] :
+      nearby.length ? "Review " + nearby.length + " nearby routers" : "";
+    const list = el("nearby-routers");
+    if (list.dataset.addresses !== nearby.join(",")) {
+      list.dataset.addresses = nearby.join(",");
+      list.replaceChildren();
+      for (const address of nearby) {
+        const button = makeEl("button", "btn btn-xs btn-emerald", "Review " + address);
+        button.type = "button";
+        button.addEventListener("click", () => reviewNearbyRouter(address, button));
+        list.appendChild(button);
+      }
+    }
+    if (!data) {
+      el("network-status").textContent = "";
+      return;
+    }
+    el("network-restart").classList.toggle("hidden", !data.restart_required);
+    el("scan-routers").classList.toggle("hidden", !data.lan_enabled || !state.relayPreviewEnabled);
+    const notes = [];
+    if (data.settings_unavailable) notes.push("Network settings could not be read. Save your choices again before restarting.");
+    if (offline) notes.push("Offline mode is active. Choose another mode and restart to connect.");
+    else if (data.active_mode === "saved_only") notes.push("Only routers you choose are allowed. Discovery is off.");
+    else if (!data.discovery_enabled) notes.push("Discovery is off for this launch.");
+    else if (!state.relayAddr) {
+      if (data.directory_status === "invalid") notes.push("The router list is invalid or expired.");
+      else if (data.recommendations) notes.push("Trying trusted routers automatically.");
+      else notes.push("No recommended routers are available. You can enter a host below.");
+      if (data.lan_enabled && !nearby.length) notes.push("Looking for nearby routers.");
+    }
+    if (nearby.length) notes.push("Only approve a nearby router after checking its fingerprint with the operator.");
+    if (data.single_relay) notes.push(data.active_strict ?
+      "Strict mode needs another router to send." : "With one router, an operator can link more of your traffic.");
+    el("network-status").textContent = notes.join(" ");
+  }
+
   function renderMeshModalList() {
+    renderNetwork();
     const ul = el("mesh-peers-list");
     ul.replaceChildren();
     const relayConnections = state.relayConnections;
@@ -11986,7 +12130,7 @@
         row.appendChild(relaySaveControls(entry.save_spec, key));
       } else if (state.unlocked && entry.saved && entry.saved_spec) {
         row.classList.add("relay-save-candidate");
-        if (entry.role === "unavailable") {
+        if (entry.role === "unavailable" && state.network?.active_mode !== "offline") {
           row.appendChild(relayConnectionControl(entry.address, "reconnect", entry.saved_spec, {
             label: "Reconnect saved relay", pending: "Reconnecting…", failure: "Could not reconnect to the saved relay.",
           }));
@@ -12205,13 +12349,13 @@
       input.focus();
       input.select();
     });
-    const offline = action(signup ? "Start offline" : "Offline options", () => {
+    const offline = action(signup ? "Skip host" : "Offline options", () => {
       if (signup) {
         if (invitation) invite.click();
         input.value = "";
         updateGateHandlePreview();
         retry.classList.add("hidden");
-        note.textContent = "Create the account locally. You can add a relay later in Mesh.";
+        note.textContent = "After setup, Wobbegong uses your network settings. Choose Open offline from the app menu to skip automatic connections.";
       } else {
         note.textContent = "Quit Wobbegong and choose Open offline from the app menu to skip automatic connections. Current connections remain unchanged.";
       }
@@ -12680,6 +12824,8 @@
       }
       if (session === state.mediaSession) {
         renderComposeStaging();
+        // A send can reveal a missing forwarding link without changing the peer count.
+        if (state.network && state.relayAddr && state.peerCount > 1) void refreshNetwork();
       }
     }
   }
@@ -13452,6 +13598,18 @@
     }, true);
 
     // Server Domain & Mesh Modal
+    el("network-form").addEventListener("change", () => {
+      el("save-network").disabled = state.networkSaving || !networkChanged();
+    });
+    el("network-form").addEventListener("submit", event => {
+      event.preventDefault();
+      if (networkChanged()) return refreshNetwork("save");
+    });
+    el("scan-routers").addEventListener("click", () => refreshNetwork("scan"));
+    el("nearby-router-shortcut").addEventListener("click", event => {
+      const nearby = nearbyRouters();
+      return nearby.length === 1 ? reviewNearbyRouter(nearby[0], event.currentTarget) : openModal("modal-mesh");
+    });
     bindRelayForm("server-domain-form", "server-domain-input", selectServerDomain);
 
     el("mesh-connect-form").addEventListener("submit", async (ev) => {
@@ -13839,6 +13997,7 @@
         clearCallCameraView();
       } else {
         renderCallCamera();
+        if (!state.network || !state.relayAddr || !el("modal-mesh").classList.contains("hidden")) void refreshNetwork();
         void markVisibleConversationRead();
         void refreshDmUnreadCounts();
       }

@@ -2496,3 +2496,16 @@ code,
 .relay-options { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
 .relay-options [role="status"] { flex-basis: 100%; overflow-wrap: anywhere; margin: 0; }
 .relay-options [role="status"]:empty { display: none; }
+#nearby-router-shortcut {
+  margin: 0 12px 6px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+#nearby-routers:empty { display: none; }
+#network-status, #network-restart { color: var(--text-secondary); line-height: 1.45; }
+#network-form select { min-width: 0; }
+#network-form .checkbox-row { align-items: flex-start; }
+.ribbon-center, #mesh-status-pill { min-width: 0; }
+#mesh-status-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#mesh-route-status { overflow-wrap: anywhere; }

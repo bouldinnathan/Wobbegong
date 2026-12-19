@@ -11,10 +11,12 @@ mod discord_archive;
 mod dm_route;
 pub mod error;
 pub mod ipc;
+mod lan_discovery;
 mod media_inventory;
 mod media_repair;
 pub mod relay_trust;
 mod replicas;
+mod router_directory;
 pub(crate) mod service;
 pub(crate) mod spaces;
 pub mod types;
@@ -249,7 +251,20 @@ impl DaemonHandle {
     #[cfg(target_os = "linux")]
     pub fn desktop_launch_url(&self) -> Result<String> {
         let ui = self.ui_pairing.get().ok_or(DaemonError::Io)?;
-        ui.pairing.desktop_launch(ui.addr)
+        ui.pairing.desktop_launch(ui.addr, &std::env::temp_dir())
+    }
+
+    /// Create a desktop launch file visible inside Firefox Snap's sandbox.
+    ///
+    /// # Errors
+    /// Returns an error if the gateway is unavailable or the user's Snap
+    /// directory cannot safely hold the one-use launch file.
+    #[cfg(target_os = "linux")]
+    pub fn firefox_snap_launch_url(&self) -> Result<String> {
+        let ui = self.ui_pairing.get().ok_or(DaemonError::Io)?;
+        let home = std::env::home_dir().ok_or(DaemonError::Io)?;
+        let directory = ipc::firefox_snap_directory(&home)?;
+        ui.pairing.desktop_launch(ui.addr, &directory)
     }
 
     /// Binds the headless browser interface, which pairs through the owner CLI.

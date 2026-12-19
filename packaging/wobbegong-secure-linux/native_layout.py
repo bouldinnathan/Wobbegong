@@ -28,9 +28,8 @@ def installed_files(payload, manifest, license_text, license_path, guide, third_
     if third_party_notices is not None:
         files[f"{doc_dir}/THIRD_PARTY_NOTICES.txt"] = (third_party_notices, 0o644)
     if package_name != NAME:
-        # Public clients may inspect an explicitly selected host and
-        # reconnect using saved pins. Private test profiles stay offline.
-        network = b"--allow-pinned-remote-relays --no-relay-discovery"
+        # Nearby suggestions still require approval. Test profiles stay offline.
+        network = b"--allow-pinned-remote-relays"
         service = f"usr/lib/systemd/user/{unit}"
         files[service] = (files[service][0].replace(
             b"Environment=WBG_HEADLESS_OFFLINE_FLAG=--offline",

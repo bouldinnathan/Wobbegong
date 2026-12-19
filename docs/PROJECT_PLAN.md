@@ -28,9 +28,11 @@ Four checks remain open in the release view.
 
 - **DAY-01** — The menu entries started the published binaries in separate
   Manjaro and Ubuntu 26.04 guests. The CLI reopened a 0.1.1 account on
-  Manjaro and created a fresh account on Ubuntu. Automatic pairing on
-  those desktops and use on two physical devices remain unconfirmed.
-  Ubuntu 26.04 is outside the supported installer list.
+  Manjaro and created a fresh account on Ubuntu. The released desktop
+  paired automatically on Manjaro. Ubuntu's Firefox Snap could not see
+  the temporary file. The development build uses a private Snap handoff
+  directory. Live confirmation of that fix and two physical devices remain
+  open. Ubuntu 26.04 is outside the supported installer list.
 - **DAY-06** — Restart, unlock and saved history passed. The browser vault
   still requires its files and passphrase. Native recovery tools use a
   different profile.
@@ -170,18 +172,28 @@ before publishing. Recheck only affected failures.
 
 ## NET | 2. Automatic networking (v0.2)
 
-- [ ] NET-01 Persist offline mode and routing privacy choices. Block silent single-relay fallback in strict mode and label degraded routes otherwise.
+The development build shows nearby routers for review and reconnects to
+approved keys. A provisioned [signed private list](PRIVATE_ROUTER_DIRECTORY.md)
+can connect fresh clients automatically. Two local clients exchanged encrypted
+text both ways and rejected a mismatched router key. Publishing a maintained
+list from independent operators and testing first use on separate machines
+are still open. A standalone router never chooses an upstream from LAN replies.
+In an isolated Linux network the client found a router over UDP 19410,
+connected over TCP 19410 after approval and reconnected after a process
+restart with discovery disabled. A full host reboot remains unverified.
+
+- [x] NET-01 Persist offline mode and routing privacy choices. Block silent single-relay fallback in strict mode and label degraded routes otherwise.
 - [x] NET-02 [released] Add retry, change port, invitation and offline choices. Show lock, approval, direct or relayed connections, pending messages and recovery.
 - [ ] NET-03 Separate disconnect, forget, block and verified key replacement. Keep old trust and queued data if replacement fails.
 - [ ] NET-04 Include a pinned address in router invitations. Refuse mismatches and unknown unattended hosts until approved.
 - [ ] NET-05 Enforce connection-bound permissions. Expire and withdraw public handles and explain residual metadata visible to operators.
-- [ ] NET-06 Separate discovery, key verification and admission. Bound peer selection and let optional LAN discovery fail without blocking other routes.
+- [x] NET-06 Separate discovery, key verification and admission. Bound peer selection and let optional LAN discovery fail without blocking other routes.
 - [ ] NET-07 Publish a signed, expiring list of ready-to-use routers from independent operators. Include verified identities and addresses. Check availability, rotate keys and remove revoked or expired entries. Keep the first-router path usable without the list.
 - [x] NET-08 [released] Schedule retries per peer with jitter. Suspend discovery offline, cancel it on shutdown and resume when connectivity returns.
 - [ ] NET-09 Respect IP disclosure preferences in direct connections and NAT traversal. Evaluate authenticated UDP alongside TCP. Preserve ordering on relay fallback and handoff.
 - [ ] NET-10 Review public exposure, metadata, abuse limits and operator shutdown before enabling internet routing. Leave firewall changes to operators.
 - [x] NET-11 [released] Exercise two clients and one router on default and custom ports. Cancel, approve, restart, reject a changed key and deliver queued text once.
-- [ ] NET-12 In automatic mode, connect two fresh installs through a healthy recommended router by pressing Enter. Verify its identity before use. Try another approved operator on failure. If none qualify, keep local routing available, show the reason and retry later.
+- [ ] NET-12 [implemented] In automatic mode, connect two fresh installs through a healthy recommended router by pressing Enter. Verify its identity before use. Try another approved operator on failure. If none qualify, keep local routing available, show the reason and retry later.
 - [ ] NET-13 Start a first router alone and join a second private mesh via authenticated introductions. Keep private groups distinct and make first-discovery celebrations optional.
 - [ ] NET-14 Support outbound-only helpers and isolated LANs without port forwarding. Mark reachability separately and keep private traffic off unapproved paths.
 - [ ] NET-15 Let recipients set hourly and daily limits on unsolicited requests. Bound relay traffic separately. Preserve valid personal invitations and explicit blocks without public identity tracking.

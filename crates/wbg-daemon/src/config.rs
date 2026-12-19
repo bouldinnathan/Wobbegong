@@ -258,6 +258,8 @@ pub struct DaemonConfig {
     pub relay_enabled: bool,
     /// Runs an account-free router with a separate state directory and forwarding limits.
     pub managed_router: bool,
+    /// Answer anonymous local discovery queries on a managed private IPv4 router.
+    pub advertise_on_lan: bool,
     /// Optional retention period for newly completed relay replicas.
     pub relay_retention_hours: Option<std::num::NonZeroU32>,
     /// Maximum encrypted block payload bytes stored by this node.
@@ -296,6 +298,7 @@ impl DaemonConfig {
             ipc_addr: SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)),
             relay_enabled: false,
             managed_router: false,
+            advertise_on_lan: false,
             relay_retention_hours: None,
             media_quota_bytes: DEFAULT_BLOCKSTORE_QUOTA_BYTES,
             relay_local_reserve_bytes: 0,
@@ -1096,7 +1099,7 @@ fn open_local_file_for_read(path: &Path) -> io::Result<File> {
     }
 }
 
-fn open_local_setting_for_read(path: &Path, max_bytes: u64) -> io::Result<File> {
+pub(crate) fn open_local_setting_for_read(path: &Path, max_bytes: u64) -> io::Result<File> {
     let file = open_local_file_for_read(path)?;
     let metadata = file.metadata()?;
     if !is_plain_local_file(&metadata) || metadata.len() > max_bytes {

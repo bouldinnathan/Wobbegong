@@ -337,6 +337,45 @@ fn prepare_desktop_vault(opts: &mut DesktopOptions) -> std::result::Result<bool,
     Ok(true)
 }
 
+#[cfg(target_os = "linux")]
+fn firefox_uses_snap() -> bool {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+
+    // Ubuntu ships a launcher script in /usr/bin ahead of /snap/bin.
+    // A native Firefox earlier on PATH should keep the usual /tmp handoff.
+    let snap = Path::new("/snap/bin/firefox");
+    if !snap.is_file() {
+        return false;
+    }
+    let Some(program) = env::split_paths(&env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join("firefox"))
+        .find(|path| {
+            path.metadata()
+                .is_ok_and(|info| info.is_file() && info.permissions().mode() & 0o111 != 0)
+        })
+    else {
+        return false;
+    };
+    if program == snap
+        || program.canonicalize().is_ok_and(|target| {
+            snap.canonicalize()
+                .is_ok_and(|snap_target| target == snap_target)
+        })
+    {
+        return true;
+    }
+    if program != Path::new("/usr/bin/firefox") && program != Path::new("/bin/firefox") {
+        return false;
+    }
+    let mut wrapper = String::new();
+    std::fs::File::open(program)
+        .and_then(|file| file.take(4096).read_to_string(&mut wrapper))
+        .is_ok()
+        && wrapper.starts_with("#!")
+        && (wrapper.contains("/snap/bin/firefox") || wrapper.contains("snap run firefox"))
+}
+
 fn try_launch_desktop_window(
     ui_url: &str,
     data_dir: &Path,
@@ -376,8 +415,13 @@ fn try_launch_desktop_window(
                 return Some(child);
             }
         }
+        let firefox_url = if firefox_uses_snap() {
+            handle.firefox_snap_launch_url().ok()
+        } else {
+            private_url
+        };
         if Command::new("firefox")
-            .args(["--new-window", launch_url])
+            .args(["--new-window", firefox_url.as_deref().unwrap_or(ui_url)])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

@@ -31,10 +31,40 @@ changes, verify it independently before removing the old entry in Mesh.
 Compare your contact safety codes separately before exchanging private data.
 Enable **Require verified contacts** to block new DMs and attachments to
 unverified contacts. The public build disables direct calls pending review.
-The packaged launchers disable additional relay discovery.
+The v0.1.2 launchers disable additional relay discovery.
 
-For a local-only launch, quit the running app and use
-`/usr/bin/wobbegong --offline`. Desktop clients need no inbound firewall rule.
+To skip automatic connections once, quit the running app and use
+`/usr/bin/wobbegong --offline`. You can still choose a relay manually.
+Desktop clients need no inbound firewall rule.
+
+## Automatic connections in development
+
+With an updated client and router, leave **Relay host** blank. Unlock your
+account and choose **Review nearby router**. Check the fingerprint with its
+operator once. After you approve it, Wobbegong saves the key and reconnects
+on future unlocks. If nothing appears, open **Mesh** and enter the host.
+Your home internet gateway is only a Wobbegong router if it runs Wobbegong.
+
+**Mesh** remembers your choices for the next launch. Quit and reopen
+Wobbegong after saving. Use **Only routers I choose** to reconnect to your
+routers without discovery. **Offline** disables mesh connections, including
+manual connections. Separately, you can require two different routers for
+outgoing routed messages. A DM waits in the local queue when a second
+forwarding router is unavailable. Otherwise the app warns about reduced
+privacy on a single router. These settings cover the mesh. Opening external
+content or fetching media has separate privacy implications.
+
+A client with no configured routers can send a short IPv4 broadcast
+on UDP 19410 after unlock. A managed router on a private IPv4 address can
+answer with its TCP port. Nearby devices can tell that Wobbegong is in use
+and see local IP addresses. The packets contain no account name, key or
+message. Do not forward UDP 19410 to the internet. If your LAN blocks
+broadcasts, use the router host or a verified invitation. Pass
+`--no-relay-discovery` to a managed router to disable replies.
+
+There is no public router list. An administrator can provision a
+[signed private router list](../../docs/PRIVATE_ROUTER_DIRECTORY.md) for
+automatic first connection. Existing manual settings take priority.
 
 ## Set up a router
 

@@ -27,6 +27,19 @@ See the [v0.1.2 media guide](https://github.com/bouldinnathan/Wobbegong/blob/v0.
 and [Linux instructions](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.2/packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md).
 The remaining sections describe design goals, experiments and policy limits.
 
+## Development changes after v0.1.2
+
+With automatic discovery enabled, an unlocked client with no configured
+routers can ask the local network for nearby routers. Other devices may see
+its local IP, timing and use of Wobbegong. Managed private IPv4 routers
+can answer on UDP 19410 with a TCP port. A response never approves a key.
+The client requires explicit approval or a separately authenticated
+[private list](PRIVATE_ROUTER_DIRECTORY.md). No public list is installed.
+Use **Only routers I choose** to prevent discovery or **Offline** to
+disable mesh access after restarting. Strict mode prevents a single-router
+fallback for outgoing routed messages. It does not anonymize directory
+requests, incoming connections, downloads or external content.
+
 ## Private-alpha identity, storage and cleanup — 2026-10-18
 
 The [current plan](PRIVATE_ALPHA_PLAN.md) uses pseudonymous accounts. Identity

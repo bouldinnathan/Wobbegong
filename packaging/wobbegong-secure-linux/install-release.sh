@@ -400,7 +400,14 @@ case "$mode" in
     desktop)
         printf '%s\n' 'If no window opens, keep this terminal open. In another terminal run:' \
             '/usr/bin/wbg ui url' 'Open that URL in a local browser, then run:' '/usr/bin/wbg ui access-code'
-        /usr/bin/wobbegong --allow-pinned-remote-relays --no-relay-discovery
+        # Match the installed package, including older packages that predate
+        # the distinction between a nearby suggestion and an approved pin.
+        if grep -Fxq 'Exec=/usr/bin/wobbegong --allow-pinned-remote-relays' \
+            /usr/share/applications/org.wobbegong.Wobbegong.desktop 2>/dev/null; then
+            /usr/bin/wobbegong --allow-pinned-remote-relays
+        else
+            /usr/bin/wobbegong --allow-pinned-remote-relays --no-relay-discovery
+        fi
         ;;
     headless)
         sudo loginctl enable-linger "$(id -un)"

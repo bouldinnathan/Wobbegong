@@ -101,6 +101,7 @@
           <button type="button" id="btn-accept-invite-open" class="btn btn-secondary btn-xs">Accept invite</button>
           <button type="button" id="btn-open-pending-dms" class="btn btn-secondary btn-xs" disabled>Pending delivery</button>
         </div>
+        <button type="button" id="nearby-router-shortcut" class="btn btn-secondary btn-xs hidden"></button>
         <div class="sidebar-section-label">CONTACTS</div>
         <div id="contacts-list" class="nav-list" role="list"></div>
       </div>
@@ -181,7 +182,7 @@
             <input type="text" id="gate-create-alias" class="field-input" maxlength="64">
             <label class="field-label" for="gate-create-domain">Relay host (optional)</label>
             <input type="text" id="gate-create-domain" class="field-input" placeholder="Hostname or IP, optional :port" autocomplete="off">
-            <p class="muted-note relay-setup-hint hidden">Uses TCP 19410 unless you specify a port. Leave blank to start offline.</p>
+            <p class="muted-note relay-setup-hint hidden">Leave blank to use your network settings after setup. A host uses TCP 19410 unless you specify a port.</p>
             <div id="gate-create-domain-actions" class="relay-setup-hint relay-options hidden"></div>
             <div id="gate-handle-preview" class="handle-preview-badge">Create a local account without a relay</div>
             <label class="field-label" for="gate-create-passphrase">New vault passphrase</label>
@@ -612,13 +613,33 @@
     <!-- Modal 2: Peer & Blind Relay Mesh -->
     <div id="modal-mesh" class="modal-card hidden">
       <div class="modal-header">
-        <h3>Home Server Domain &amp; Blind Relay Mesh</h3>
+        <h3>Mesh and routers</h3>
         <button type="button" class="modal-close" data-close-modal>×</button>
       </div>
       <div class="modal-body">
-        <div class="modal-section">
+        <p id="mesh-route-status" class="muted-note" role="status"></p>
+        <div id="mesh-network" class="modal-section hidden">
+          <p id="network-status" class="muted-note" role="status"></p>
+          <div id="nearby-routers" class="relay-options"></div>
+          <button type="button" class="btn btn-secondary btn-xs hidden" id="scan-routers">Find nearby routers</button>
+          <form id="network-form" class="stack-form">
+            <label for="network-mode" class="field-label">Network mode on next launch</label>
+            <select id="network-mode" class="field-input">
+              <option value="automatic">Automatic — find routers and use trusted ones</option>
+              <option value="saved_only">Only routers I choose — no discovery</option>
+              <option value="offline">Offline — no mesh connections</option>
+            </select>
+            <label class="checkbox-row">
+              <input type="checkbox" id="network-strict">
+              Require two different routers for outgoing routed messages
+            </label>
+            <p class="muted-note">Strict mode holds messages if a second router is unavailable. Downloads, incoming traffic and metadata are outside this setting.</p>
+            <button type="submit" class="btn btn-secondary btn-sm" id="save-network" disabled>Save for next launch</button>
+            <p id="network-restart" class="muted-note hidden" role="status">Quit and reopen Wobbegong to apply your changes. Current connections are unchanged.</p>
+          </form>
+        </div>
+        <div class="modal-section" id="mesh-home-connect">
           <h4>Home relay</h4>
-          <p id="mesh-route-status" class="muted-note" role="status"></p>
           <p class="muted-note relay-setup-hint hidden">Enter a hostname or IP. The recommended router port is TCP 19410. For another port use host:port.</p>
           <form id="server-domain-form" class="stack-form" autocomplete="off">
             <label class="field-label" for="server-domain-input">Relay host</label>
@@ -641,7 +662,7 @@
           </dl>
         </div>
 
-        <div class="modal-section">
+        <div class="modal-section" id="mesh-peer-connect">
           <h4>Connect Additional Peer or Blind Onion Relay</h4>
           <form id="mesh-connect-form" class="stack-form" autocomplete="off">
             <label class="field-label" for="mesh-peer-addr">Peer / Relay Socket Address</label>

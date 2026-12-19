@@ -200,6 +200,8 @@ where
     if check_router && !managed_router {
         return Err("--check-router-config requires --managed-router");
     }
+    // A first router can answer LAN queries without seeking an upstream.
+    let advertise_on_lan = managed_router && !no_relay_discovery;
     let router_pin = if managed_router {
         if data_dir.as_ref().is_none_or(|path| !path.is_absolute()) || profile.is_some() {
             return Err("a managed router requires its own absolute --data-dir");
@@ -238,6 +240,7 @@ where
     cfg.ipc_addr = ipc_addr;
     cfg.relay_enabled = relay_enabled;
     cfg.managed_router = managed_router;
+    cfg.advertise_on_lan = advertise_on_lan;
     if relay_advertise_addr.is_some() && !relay_enabled {
         return Err("--relay-advertise-addr requires --relay");
     }
@@ -328,7 +331,7 @@ fn usage_text() -> &'static str {
         "  --bootstrap-relay <ADDR>      Auto-connect to a blind relay endpoint (repeatable)\n",
         "  --allow-pinned-remote-relays  Allow non-loopback overlay and explicitly #KEY-pinned remote relays\n",
         "  --offline                     Skip relay discovery and automatic bootstrap or saved-relay connections\n",
-        "  --no-relay-discovery          Reconnect to saved relays without discovering additional endpoints\n",
+        "  --no-relay-discovery          Disable discovery and managed-router LAN replies, keep saved relays\n",
         "  --publish-public-handles      Publish guessable user@domain identity and route cards\n",
         "  -h, --help                    Print help\n",
         "  -V, --version                 Print version\n"

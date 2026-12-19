@@ -84,6 +84,7 @@ const PAIRING_CSP: &str =
     "default-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 const PAIRING_FORM: &str = concat!(
     "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">",
+    "<meta name=\"color-scheme\" content=\"light dark\">",
     "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
     "<title>Wobbegong Secure</title><main><h1>Connect this browser</h1>",
     "<p>Run <code>wbg ui access-code</code> in a terminal on the host ",
@@ -165,21 +166,71 @@ fn matches_ui_token(candidate: &[u8], expected: &[u8]) -> bool {
     candidate.len() == expected.len() && bool::from(candidate.ct_eq(expected))
 }
 
+// Firefox Snap has a private /tmp. Its per-user common directory is visible
+// on both sides of the sandbox, including between snap revisions.
+#[cfg(target_os = "linux")]
+pub(crate) fn firefox_snap_directory(home: &std::path::Path) -> Result<std::path::PathBuf> {
+    use std::fs::{DirBuilder, symlink_metadata};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    use std::path::Component;
+
+    let uid = rustix::process::geteuid().as_raw();
+    if !home.is_absolute()
+        || home.parent().is_none()
+        || home.components().any(|part| part == Component::ParentDir)
+    {
+        return Err(DaemonError::Io);
+    }
+    // Check parents before descending. Never follow a symlink or allow
+    // another user to replace a directory in the browser's file URL.
+    for ancestor in home.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        let info = symlink_metadata(ancestor)?;
+        let trusted_parent = ancestor != home && info.uid() == 0;
+        if !info.is_dir()
+            || (info.uid() != uid && !trusted_parent)
+            || (info.mode() & 0o022 != 0 && !(trusted_parent && info.mode() & 0o1000 != 0))
+        {
+            return Err(DaemonError::Io);
+        }
+    }
+    let mut directory = home.to_owned();
+    for part in ["snap", "firefox", "common", ".wobbegong-launch"] {
+        directory.push(part);
+        if let Err(error) = DirBuilder::new().mode(0o700).create(&directory)
+            && error.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            return Err(DaemonError::Io);
+        }
+        let info = symlink_metadata(&directory)?;
+        if !info.is_dir() || info.uid() != uid || info.mode() & 0o022 != 0 {
+            return Err(DaemonError::Io);
+        }
+        if part == ".wobbegong-launch" && info.mode() & 0o077 != 0 {
+            return Err(DaemonError::Io);
+        }
+    }
+    Ok(directory)
+}
+
 impl UiPairing {
     // Only the desktop launcher can request this handoff. Keep the ticket
     // out of process arguments, URL history, referrers and the manual code slot.
     #[cfg(target_os = "linux")]
-    pub(crate) fn desktop_launch(self: &Arc<Self>, addr: SocketAddr) -> Result<String> {
+    pub(crate) fn desktop_launch(
+        self: &Arc<Self>,
+        addr: SocketAddr,
+        directory: &std::path::Path,
+    ) -> Result<String> {
         use std::io::Write as _;
         let code = random_ui_token()?;
         let mut file = tempfile::Builder::new()
             .prefix("wbg-")
             .suffix(".html")
-            .tempfile()
+            .tempfile_in(directory)
             .map_err(|_| DaemonError::Io)?;
         let url = reqwest::Url::from_file_path(file.path()).map_err(|()| DaemonError::Io)?;
         write!(file, r#"<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer">
-<title>Opening Wobbegong</title>
+<meta name="color-scheme" content="light dark"><title>Opening Wobbegong</title>
 <form method="post" autocomplete="off" action="http://{addr}/desktop-pair"><input type="hidden" name="code" value="{}"></form>
 <script>document.forms[0].submit()</script>
 <a href="http://{addr}/">Open Wobbegong manually</a>"#, code.as_str()).map_err(|_| DaemonError::Io)?;
@@ -1319,7 +1370,7 @@ async fn redeem_browser_code(
     // The proof appears only in this uncacheable, one-use POST response.
     // A cookie alone can load the UI shell but can never recover the proof.
     let response = Zeroizing::new(format!(
-        r#"<!doctype html><meta charset="utf-8"><title>Opening Wobbegong</title>
+        r#"<!doctype html><meta charset="utf-8"><meta name="color-scheme" content="light dark"><title>Opening Wobbegong</title>
 <meta name="wbg-origin-proof" content="{}"><script src="/app.js" defer></script>
 <p>Opening Wobbegong. If this page stays open, enable cookies and site storage
 for this address, then <a href="/pair">pair again</a>.</p>"#,
@@ -2006,6 +2057,11 @@ async fn dispatch_json_route(
                 .await
         }
         ("GET", ["api", "v1", "status"]) => to_val(core.status().await),
+        ("GET", ["api", "v1", "network"]) => core.network_status().await,
+        ("POST", ["api", "v1", "network"]) => {
+            core.save_network_preferences(parse_json_body(body)?).await
+        }
+        ("POST", ["api", "v1", "network", "scan"]) => core.request_network_scan().await,
 
         ("POST", ["api", "v1", "account", "create"]) => {
             let req: CreateAccountRequest = parse_json_body(body)?;
@@ -3217,12 +3273,75 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
+    async fn desktop_ticket_for_firefox_snap_replaces_the_inaccessible_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let directory = firefox_snap_directory(home.path()).unwrap();
+        assert!(directory.starts_with(home.path().join("snap/firefox/common")));
+        assert_eq!(
+            directory.metadata().unwrap().permissions().mode() & 0o077,
+            0
+        );
+        let pairing = Arc::new(UiPairing::default());
+        let addr = "127.0.0.1:18420".parse().unwrap();
+        let launch = |dir: &std::path::Path| {
+            let url = pairing.desktop_launch(addr, dir).unwrap();
+            reqwest::Url::parse(&url).unwrap().to_file_path().unwrap()
+        };
+        let old = launch(home.path());
+        let path = launch(&directory);
+        assert!(!old.exists());
+        assert_eq!(path.parent(), Some(directory.as_path()));
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+        let ticket = pairing
+            .state
+            .lock()
+            .unwrap()
+            .desktop
+            .as_ref()
+            .unwrap()
+            .0
+            .clone();
+        assert!(
+            pairing
+                .redeem(ticket.as_bytes(), None, 0, true)
+                .unwrap()
+                .is_some()
+        );
+        assert!(!path.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn desktop_ticket_rejects_untrusted_firefox_snap_directories() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let home = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let snap = home.path().join("snap");
+        let elsewhere = tempfile::tempdir().unwrap();
+        symlink(elsewhere.path(), &snap).unwrap();
+        assert!(firefox_snap_directory(home.path()).is_err());
+        assert!(!elsewhere.path().join("firefox").exists());
+        std::fs::remove_file(&snap).unwrap();
+        std::fs::create_dir(&snap).unwrap();
+        std::fs::set_permissions(&snap, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(firefox_snap_directory(home.path()).is_err());
+        assert!(!snap.join("firefox").exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
     async fn desktop_ticket_is_private_single_use_and_separate_from_manual_pairing() {
         use std::os::unix::fs::PermissionsExt;
         let pairing = Arc::new(UiPairing::default());
         let manual = pairing.issue().unwrap();
         let url = pairing
-            .desktop_launch("127.0.0.1:18420".parse().unwrap())
+            .desktop_launch("127.0.0.1:18420".parse().unwrap(), &std::env::temp_dir())
             .unwrap();
         let path = reqwest::Url::parse(&url).unwrap().to_file_path().unwrap();
         assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);

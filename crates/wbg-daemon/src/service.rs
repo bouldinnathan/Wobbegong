@@ -88,6 +88,9 @@ use crate::types::{
 };
 use crate::video::{MediaChunkCache, playable_video_type};
 
+#[path = "network.rs"]
+mod network;
+
 const INITIAL_ONE_TIME_PREKEYS: u32 = 16;
 const MANAGED_ROUTER_FORWARD_BYTES_PER_SEC: usize = 1024 * 1024;
 const DM_HISTORY_PAGE_SIZE: u16 = 32;
@@ -280,6 +283,7 @@ pub(crate) struct DaemonCore {
     inbound_replay_notify: Notify,
     automatic_retries: Mutex<RelayRetries>,
     mesh_retries: Mutex<RelayRetries>,
+    network: network::NetworkState,
     pub(crate) events_tx: broadcast::Sender<DaemonEvent>,
     pub(crate) sync_notify: Notify,
     directory_publish_notify: Notify,
@@ -300,6 +304,7 @@ impl DaemonCore {
     ) -> Result<(Arc<Self>, Vec<JoinHandle<()>>)> {
         config.validate()?;
         let data_dir_lock = acquire_data_dir_lock(&config.data_dir)?;
+        let network = network::NetworkState::load(&mut config);
         let vault_status = config.vault_status();
         if config.managed_router && vault_status != VaultStatus::Missing {
             return Err(DaemonError::InvalidInput(
@@ -393,6 +398,7 @@ impl DaemonCore {
             inbound_replay_notify: Notify::new(),
             automatic_retries: Mutex::new(RelayRetries::default()),
             mesh_retries: Mutex::new(RelayRetries::default()),
+            network,
             events_tx,
             sync_notify: Notify::new(),
             directory_publish_notify: Notify::new(),
@@ -414,6 +420,22 @@ impl DaemonCore {
             Self::spawn_outbox_worker(Arc::clone(&core), shutdown_rx.clone()),
             Self::spawn_relay_repair_worker(Arc::clone(&core), shutdown_rx.clone()),
         ];
+        if core.config.managed_router && core.config.advertise_on_lan {
+            let listen = core.config.listen_addr;
+            let mut stop = shutdown_rx.clone();
+            tasks.push(tokio::spawn(async move {
+                tokio::select! {
+                    _ = stop.changed() => {},
+                    () = crate::lan_discovery::respond(listen) => {},
+                }
+            }));
+        }
+        if core.discovery_allowed() {
+            tasks.push(Self::spawn_network_worker(
+                Arc::clone(&core),
+                shutdown_rx.clone(),
+            ));
+        }
         if !core.config.relay_enabled {
             tasks.push(Self::spawn_relay_maintenance_worker(
                 Arc::clone(&core),
@@ -1429,6 +1451,7 @@ impl DaemonCore {
         let mut guard = self.unlocked.lock().await;
         self.set_unlocked_vault_mirror(Some(Arc::clone(&runtime.vault)));
         *guard = Some(runtime);
+        self.network.wake.notify_one();
     }
 
     pub(crate) fn save_runtime_bundle(rt: &UnlockedRuntime) -> Result<()> {
@@ -1678,7 +1701,7 @@ impl DaemonCore {
         from_saved: bool,
         session: Option<&watch::Receiver<()>>,
     ) -> Result<PeerEntry> {
-        if !self.config.peer_spec_allowed(spec) {
+        if self.network.offline() || !self.config.peer_spec_allowed(spec) {
             return Err(DaemonError::RemoteTransportDisabled);
         }
         let (addr, _) = parse_peer_spec(spec)?;
@@ -1694,6 +1717,17 @@ impl DaemonCore {
                 .overlay
                 .connect_saved_relay_checked(&spec, |_| require_vault_session(session))
                 .await;
+        }
+        // Recheck hints under the pin lock. A concurrent Forget must not
+        // turn a saved-key reconnect into admission by gossip or invitation.
+        if self.config.allow_pinned_remote_relays
+            && !cfg!(feature = "experimental-remote")
+            && !self.is_explicitly_pinned_remote_relay(&spec, saved)
+            && !self.candidate_bootstrap_relays().iter().any(|raw| {
+                normalize_relay_endpoint(raw).is_ok_and(|(configured, _)| configured == spec)
+            })
+        {
+            return Err(DaemonError::RelayKeyMismatch);
         }
         Ok(if spec.contains('#') {
             self.overlay.connect_discovered_relay(&spec).await?
@@ -1741,7 +1775,7 @@ impl DaemonCore {
         let connected = self.overlay.available_peers().await;
         let known = self.overlay.peers().await;
         let session = self.saved_relay_reconnect_session().await;
-        for hint in hints {
+        for hint in hints.iter().take(MAX_NEW_RELAYS_PER_DISCOVERY) {
             let Ok((spec, _)) = normalize_relay_endpoint(hint) else {
                 continue;
             };
@@ -1817,7 +1851,7 @@ impl DaemonCore {
             return false;
         };
         if !cfg!(feature = "experimental-remote")
-            && !is_loopback_peer_spec(&hop.addr)
+            && (self.config.allow_pinned_remote_relays || !is_loopback_peer_spec(&hop.addr))
             && !self.is_explicitly_pinned_remote_relay(&advertised, &saved)
         {
             return false;
@@ -1867,7 +1901,7 @@ impl DaemonCore {
         let candidates = specs.into_iter().filter(|spec| {
             (force || discovery.ready(spec))
                 && (cfg!(feature = "experimental-remote")
-                    || is_loopback_peer_spec(spec)
+                    || (!self.config.allow_pinned_remote_relays && is_loopback_peer_spec(spec))
                     || (self.config.allow_pinned_remote_relays
                         && self.is_explicitly_pinned_remote_relay(spec, &saved)))
                 && parse_peer_spec(spec).is_ok_and(|(addr, pin)| {
@@ -1965,28 +1999,39 @@ impl DaemonCore {
     /// Sends `message` to `dest` using 2-hop split-trust routing
     /// (`Sender -> Relay A (SafetyRoute) -> Relay B (PrivateRoute / tunnel) -> Recipient`)
     /// when a safety relay has an authenticated link to the recipient's entry relay.
-    /// Fall back to the recipient's entry route when no safety link is available.
+    /// Only use a single entry relay when the sender's privacy policy permits it.
     pub(crate) async fn send_route_message(
         &self,
         dest: &PrivateRoute,
         message: AppMessage,
     ) -> Result<()> {
+        if self.network.offline() {
+            return Err(DaemonError::RemoteTransportDisabled);
+        }
         let relay_hops = self.overlay.relay_peers().await;
         let preferred_addr = self.primary_relay_addr.lock().await.clone();
         let self_pk = self.overlay.hop_public_key();
-        let entry = dest.hops.first().filter(|h| {
+        let first_hop = dest.hops.first();
+        let connected_entry = first_hop.is_some_and(|hop| relay_hops.contains(hop));
+        let entry = first_hop.filter(|h| {
             h.addr
                 .parse::<SocketAddr>()
                 .is_ok_and(wbg_overlay::node::is_relay_advertise_addr)
         });
         let target_pk = dest.target_pk;
+        if self.network.saved_only() && !connected_entry {
+            return Err(DaemonError::RemoteTransportDisabled);
+        }
 
         let mut distinct_safety_hops: Vec<RouteHop> = relay_hops
             .iter()
             .filter(|r| {
                 r.hop_pk != self_pk
                     && r.hop_pk != target_pk
-                    && entry.is_some_and(|entry| r.hop_pk != entry.hop_pk)
+                    && entry.is_some_and(|entry| {
+                        r.hop_pk != entry.hop_pk
+                            && relay_pin_address(&r.addr) != relay_pin_address(&entry.addr)
+                    })
             })
             .cloned()
             .collect();
@@ -2000,6 +2045,9 @@ impl DaemonCore {
             .take(MAX_SAFETY_RELAY_CHECKS)
         {
             let Some(entry) = entry else { break };
+            if entry.hop_pk == target_pk {
+                break;
+            }
             if !self.overlay.relay_can_forward(&safety_hop, entry).await {
                 continue;
             }
@@ -2010,10 +2058,20 @@ impl DaemonCore {
                 .await
                 .is_ok()
             {
+                self.network.degraded.store(false, Ordering::Relaxed);
                 return Ok(());
             }
         }
 
+        self.network.degraded.store(true, Ordering::Relaxed);
+        if self.network.strict() {
+            return Err(OverlayError::Transport("a second forwarding relay is required").into());
+        }
+        // A cached route may outlive its router's authorization. Do not dial
+        // a withdrawn recommendation as the direct fallback for a message.
+        if self.discovery_allowed() && !connected_entry {
+            return Err(DaemonError::RemoteTransportDisabled);
+        }
         let empty_safety = SafetyRoute::empty();
         Ok(self
             .overlay
@@ -2232,7 +2290,7 @@ impl DaemonCore {
         make_primary: bool,
     ) -> Result<ConnectPeerResponse> {
         let (dial_addr, _display_domain) = normalize_relay_endpoint(raw_addr.trim())?;
-        if !self.config.peer_spec_allowed(&dial_addr) {
+        if self.network.offline() || !self.config.peer_spec_allowed(&dial_addr) {
             return Err(DaemonError::RemoteTransportDisabled);
         }
 
@@ -2289,6 +2347,13 @@ impl DaemonCore {
         remember_selection: bool,
     ) -> Result<PeerEntry> {
         let saved = read_saved_relays(&self.config.data_dir)?;
+        if self.network.saved_only()
+            && !remember_selection
+            && saved_relay_at(&saved, &parse_peer_spec(dial_addr)?.0).is_none()
+            && !self.is_explicitly_pinned_remote_relay(dial_addr, &saved)
+        {
+            return Err(DaemonError::RemoteTransportDisabled);
+        }
         let select_relay = remember_selection && relay_override != Some(false);
         // Re-check under the pin lock. A second window may have saved a
         // different key since the user opened the first-use prompt.

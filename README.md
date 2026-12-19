@@ -160,13 +160,17 @@ the repository root. Close any running instance first. This example uses a
 separate profile so your existing account stays untouched.
 
 ```sh
-cargo run --locked -p wbg-daemon --bin wobbegong -- --profile preview --allow-pinned-remote-relays --no-relay-discovery
+cargo run --locked -p wbg-daemon --bin wobbegong -- --profile preview --allow-pinned-remote-relays
 ```
 
-Enter the relay hostname or IP. Compare the fingerprint with the operator
-and choose **Trust and connect**. If it changes, verify the replacement
-independently. Use the [development Linux guide](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md)
-for the new client and router behavior.
+Leave the host blank. After you unlock, **Review nearby router** lets you
+check a local router’s fingerprint with its operator and choose **Trust and
+connect**. You can also enter a host under **Mesh**. Wobbegong reconnects to
+approved routers automatically. A first router can run on its own.
+
+This development build adds [automatic connections and privacy settings](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#automatic-connections-in-development).
+The published v0.1.2 packages still require a host on first use. There is
+currently no public list of recommended routers.
 
 The commands below are for private test packages and source builds.
 

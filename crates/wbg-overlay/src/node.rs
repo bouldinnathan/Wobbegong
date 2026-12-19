@@ -1412,6 +1412,32 @@ impl OverlayNode {
         Ok(entry)
     }
 
+    /// Withdraw a temporary recommendation without closing a tunnel the user
+    /// has since promoted to a persistent pin, or another endpoint for this key.
+    pub async fn retire_discovered_relay(&self, hop: &RouteHop) {
+        let key = hop.hop_pk;
+        let _bind = self.state.relay_bind_gate(key).lock_owned().await;
+        let retired = {
+            let mut peers = self.state.peers.write().await;
+            let mut tunnels = self.state.outbound_tunnels.lock().await;
+            let endpoint = canonical_relay_endpoint(&hop.addr);
+            if !tunnels.get(&key).is_some_and(|tunnel| {
+                tunnel.slot.discovery.is_some() && tunnel.endpoint == endpoint
+            }) {
+                return;
+            }
+            peers.retain(|peer| {
+                peer.hop_x25519_pk != key || canonical_relay_endpoint(&peer.addr) != endpoint
+            });
+            tunnels.remove(&key)
+        };
+        if let Some(tunnel) = retired {
+            tunnel.task.abort();
+            let _ = tunnel.task.await;
+            self.state.tunnel_loss_tx.send_replace(());
+        }
+    }
+
     /// Keeps reconnecting a live relay after its endpoint and key have been saved.
     pub async fn keep_relay_for_reconnect(&self, address: &str, key: [u8; 32]) {
         let endpoint = canonical_relay_endpoint(address);
