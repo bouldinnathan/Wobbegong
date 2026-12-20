@@ -1261,10 +1261,10 @@
     </div>
 
     <!-- Modal 8: Full-Viewport Decrypted Image & Screen Lightbox -->
-    <div id="modal-lightbox" class="modal-card modal-lightbox-card hidden">
+    <div id="modal-lightbox" class="modal-card modal-lightbox-card hidden" role="dialog" aria-modal="true" aria-labelledby="lightbox-title">
       <div class="modal-header">
         <h3 id="lightbox-title">Decrypted Media Preview</h3>
-        <button type="button" class="modal-close" data-close-modal>×</button>
+        <button type="button" id="btn-close-lightbox" class="modal-close" data-close-modal aria-label="Close image">×</button>
       </div>
       <div class="modal-body lightbox-body">
         <div class="lightbox-stage">

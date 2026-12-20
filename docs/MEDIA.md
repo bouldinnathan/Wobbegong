@@ -776,6 +776,16 @@ saved copy fails, **Check Wikimedia and add** makes a fresh provider request.
 Sent copies use the attachment player and can be kept for offline replay.
 [Commons file search](https://www.mediawiki.org/wiki/Help:CirrusSearch/en#filemime)
 
+### Keyboard and touch controls
+
+Tab to an image and press Enter to open it full size. **Close image** or
+Escape returns focus to the original image while it is still in the chat.
+In the GIF picker, use the arrow keys to move through results. Reduced
+motion shows a still frame until you choose **Play animation**.
+
+Long WBG0 codes fit on one line. Tap the shortened code or focus it and
+press Enter to copy the full value. Treat an invitation code as private.
+
 ### Voice notes
 
 In a DM, choose **Voice** and allow microphone access. **Stop recording**

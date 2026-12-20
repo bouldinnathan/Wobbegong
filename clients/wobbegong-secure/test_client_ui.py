@@ -7845,7 +7845,7 @@ process.exit(0);
             from playwright.sync_api import expect, sync_playwright
         except ImportError:
             self.skipTest("Python Playwright is unavailable")
-        from test_real_browser_e2e import locate_chromium_executable
+        from test_real_browser_e2e import generate_multi_chunk_banner_png, locate_chromium_executable
 
         daemon = self.mock_daemon.state
         daemon.account = {"account_id": "WBG0:motion_test", "alias": "Motion test"}
@@ -7865,20 +7865,64 @@ process.exit(0);
             "mime": attachment["mime"], "data_b64": gif_data,
         }
         daemon.offline_media.add(attachment["blob_cid"])
+        # Exercise the browser's local attachment path with the mock daemon.
+        # Real chunk authentication belongs to the paired-daemon fixture.
+        png = generate_multi_chunk_banner_png(self.temp_dir / "motion.png")
+        image = {
+            "blob_cid": "WBG0:motion_png", "media_key": "WBG0:motion_image_key",
+            "filename": "motion.png", "mime": "image/png",
+            "total_bytes": len(png), "chunk_count": (len(png) + 65535) // 65536,
+            "alt_text": "An illustrated shield.",
+        }
+        daemon.media_blobs[image["blob_cid"]] = {
+            "media_key": image["media_key"], "filename": image["filename"],
+            "mime": image["mime"], "data_b64": base64.b64encode(png).decode("ascii"),
+        }
+        daemon.offline_media.add(image["blob_cid"])
+        long_code = "WBG0:" + "local-fixture_1234567890" * 20
         message = {
-            "message_id": "motion-message", "sender_id": contact_id, "body": "Shared GIF",
+            "message_id": "motion-message", "sender_id": contact_id, "body": "Shared GIF\n\n" + long_code,
             "scope_id": contact_id, "scope_kind": "dm", "receipt_state": "ReadByRecipient",
-            "created_at_ms": 100, "attachments": [attachment],
+            "created_at_ms": 100, "attachments": [attachment, image],
         }
         daemon.dm_messages[contact_id] = [message]
         daemon.messages_index[message["message_id"]] = message
 
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(
-                executable_path=locate_chromium_executable(), args=["--no-sandbox"],
+                executable_path=locate_chromium_executable(),
+                args=["--no-sandbox", "--use-fake-device-for-media-stream",
+                      "--use-fake-ui-for-media-stream", "--mute-audio"],
             )
-            page = browser.new_page(reduced_motion="reduce")
+            page = browser.new_page(reduced_motion="reduce", has_touch=True)
             page.set_default_timeout(4000)
+            # Keep copied values inside this temporary page. Wait for actual
+            # encoded bytes from Chromium's simulated microphone before Stop.
+            page.add_init_script("""
+                window.fixtureCopies = [];
+                Object.defineProperty(navigator, "clipboard", {
+                  value: { writeText: async text => window.fixtureCopies.push(text) }
+                });
+                const start = MediaRecorder.prototype.start;
+                MediaRecorder.prototype.start = function (...args) {
+                  delete document.documentElement.dataset.fixtureVoiceReady;
+                  this.addEventListener("dataavailable", event => {
+                    if (event.data.size) document.documentElement.dataset.fixtureVoiceReady = "true";
+                  });
+                  return start.apply(this, args);
+                };
+            """)
+            unexpected = []
+
+            def local_only(route):
+                url = route.request.url
+                if not url.startswith((self.gateway.ui_url, "blob:", "data:")) or "/media/commons/" in url:
+                    unexpected.append(route.request.resource_type)
+                    route.abort()
+                else:
+                    route.continue_()
+
+            page.route("**/*", local_only)
             bundled_requests = []
             page.on("request", lambda request: bundled_requests.append(request.url)
                     if request.url.endswith("/gif-coffee.gif") else None)
@@ -7899,12 +7943,12 @@ process.exit(0);
                 animated = container.locator(".gif-motion-preview img")
                 expect(frame).to_be_visible()
                 self.assertIsNone(animated.get_attribute("src"))
-                container.get_by_role("button", name=f"Play animation for {name}").click()
+                container.get_by_role("button", name=f"Play animation for {name}").press("Enter")
                 expect(animated).to_be_visible()
                 expect(animated).to_have_attribute("src", re.compile(r"^blob:"))
                 expect(animated).to_have_attribute("alt", description)
                 expect(animated).to_have_js_property("naturalWidth", int.from_bytes(gif[6:8], "little"))
-                container.get_by_role("button", name=f"Stop animation for {name}").click()
+                container.get_by_role("button", name=f"Stop animation for {name}").tap()
                 expect(frame).to_be_visible()
                 self.assertIsNone(animated.get_attribute("src"))
 
@@ -7913,6 +7957,34 @@ process.exit(0);
             page.get_by_role("button", name="Unlock vault", exact=True).click()
             page.locator("#contacts-list").get_by_text("Motion peer", exact=True).click()
             shared = page.locator('[data-message-id="motion-message"]')
+            image_open = shared.get_by_role("button", name="Open image motion.png", exact=True)
+            expect(image_open).to_be_visible()
+            image_open.press("Enter")
+            lightbox = page.locator("#lightbox-img")
+            expect(lightbox).to_have_attribute("alt", image["alt_text"])
+            expect(lightbox).to_have_attribute("src", re.compile(r"^blob:"))
+            expect(lightbox).to_have_js_property("naturalWidth", 420)
+            close_image = page.get_by_role("button", name="Close image", exact=True)
+            expect(close_image).to_be_focused()
+            page.keyboard.press("Enter")
+            expect(image_open).to_be_focused()
+            self.assertIsNone(lightbox.get_attribute("src"))
+            image_open.tap()
+            expect(lightbox).to_be_visible()
+            close_image.tap()
+
+            copy_code = shared.get_by_role("button", name="Copy WBG0 code")
+            expect(copy_code).to_have_css("white-space", "nowrap")
+            self.assertLess(len(copy_code.inner_text()), 64)
+            self.assertNotIn(long_code, shared.inner_text())
+            self.assertTrue(copy_code.evaluate("""button => {
+                const text = document.createRange();
+                text.selectNodeContents(button);
+                return text.getClientRects().length === 1;
+            }"""))
+            copy_code.press("Space")
+            copy_code.tap()
+            self.assertEqual(page.evaluate("window.fixtureCopies"), [long_code, long_code])
             check_animation_controls(shared, "shared-coffee.gif", attachment["alt_text"])
             shared.get_by_role("button", name="Play animation for shared-coffee.gif").click()
             shared.get_by_role("img", name=attachment["alt_text"]).click()
@@ -7921,20 +7993,33 @@ process.exit(0);
             expect(page.locator("#lightbox-img")).to_have_attribute("alt", "Decrypted full-size preview")
 
             open_picker = page.get_by_role("button", name="Find a GIF")
-            open_picker.click()
+            open_picker.tap()
             picker = page.get_by_role("dialog", name="Find a GIF")
             bundled = picker.get_by_role("button", name=re.compile("Coffee hug"))
             expect(bundled.locator("canvas")).to_be_visible()
             self.assertIsNone(bundled.locator("img").get_attribute("src"))
-            picker.get_by_role("button", name="Preview saved saved-coffee.gif").click()
+            query = picker.get_by_role("searchbox", name="Search GIFs")
+            expect(query).to_be_focused()
+            with page.expect_request(lambda req: req.url.endswith("/api/v1/media/list-local")
+                                     and req.post_data_json["gif_filter"]["query"] == "saved-coffee") as search:
+                query.fill("saved-coffee")
+            self.assertFalse(search.value.post_data_json["gif_filter"]["include_relay_candidates"])
+            preview = picker.get_by_role("button", name="Preview saved saved-coffee.gif")
+            expect(preview).to_be_visible()
+            page.keyboard.press("ArrowDown")
+            expect(picker.get_by_role("button", name=re.compile("Add saved saved-coffee.gif"))).to_be_focused()
+            page.keyboard.press("ArrowDown")
+            expect(preview).to_be_focused()
+            page.keyboard.press("Enter")
             saved = picker.locator(".gif-result").filter(has_text="saved-coffee.gif")
+            expect(saved.get_by_role("button", name="Hide preview of saved-coffee.gif")).to_be_focused()
             check_animation_controls(saved, "saved-coffee.gif", "An illustrated coffee cup.")
             self.assertEqual(len(bundled_requests), 1)
             picker.get_by_role("button", name="Close", exact=True).click()
             expect(picker.locator(".gif-motion-preview")).to_have_count(0)
 
             page.emulate_media(reduced_motion="no-preference")
-            open_picker.click()
+            open_picker.press("Enter")
             expect(bundled.locator("img")).to_have_attribute("src", "/gif-coffee.gif")
             expect(bundled.locator("canvas")).to_have_count(0)
             bundled.click()
@@ -7945,6 +8030,34 @@ process.exit(0);
                 page.get_by_role("button", name="Send Sealed", exact=True).click()
             self.assertEqual(queued.value.post_data_json["attachments"][0]["alt_text"], draft_description)
             expect(page.get_by_role("img", name=draft_description)).to_be_visible()
+
+            record = page.get_by_role("button", name="Record a voice note")
+            stop = page.get_by_role("button", name="Stop recording", exact=True)
+            before = len(daemon.media_blobs)
+            record.press("Enter")
+            expect(stop).to_be_focused()
+            expect(page.locator("html")).to_have_attribute("data-fixture-voice-ready", "true")
+            stop.tap()
+            audio = page.get_by_label("Voice note preview")
+            expect(audio).to_have_attribute("src", re.compile(r"^blob:"))
+            expect(audio).to_be_focused()
+            self.assertEqual(len(daemon.media_blobs), before)
+            with page.expect_request("**/api/v1/media/upload") as upload:
+                page.get_by_role("button", name="Attach voice note").press("Enter")
+            note = upload.value.post_data_json
+            self.assertTrue(note["mime"].startswith("audio/"))
+            self.assertGreater(len(base64.b64decode(note["data_b64"])), 0)
+            remove = page.get_by_role("button", name=f"Remove {note['filename']} from draft")
+            expect(remove).to_be_visible()
+            self.assertIsNone(audio.get_attribute("src"))
+            remove.tap()
+            expect(remove).to_have_count(0)
+            record.tap()
+            expect(stop).to_be_visible()
+            page.get_by_role("button", name="Discard voice note").press("Enter")
+            expect(record).to_be_focused()
+            self.assertEqual(len(daemon.media_blobs), before + 1)
+            self.assertEqual(unexpected, [])
             page.close()
             browser.close()
 

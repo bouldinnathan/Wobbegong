@@ -423,7 +423,7 @@ keeps the same account through restarts, network changes and updates.
 
 ## MEDIA | 4. Improve calls and playback
 
-- [ ] MEDIA-01 Check encrypted file previews, voice notes and GIF search with keyboard, touch and reduced motion. Collapse long codes and copy the full value on request.
+- [x] MEDIA-01 Check encrypted file previews, voice notes and GIF search with keyboard, touch and reduced motion. Collapse long codes and copy the full value on request.
 - [x] MEDIA-02 Separate session playback from offline retention. Queue saves with per-item progress and cancellation. Recover partial saves.
 - [ ] MEDIA-03 Improve adaptive playback, source switching, formats and hardware decoding. Keep YouTube in its consented official player with provider ads and availability.
 - [ ] MEDIA-04 Synchronize play, pause, seek, late join and reconnect for uploads and authorized YouTube sessions.

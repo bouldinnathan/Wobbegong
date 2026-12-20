@@ -2247,6 +2247,7 @@
   }
 
   function closeModals() {
+    const imageOpener = lightboxOpener;
     const mediaPickerButton = el("modal-gifs").classList.contains("hidden") ? null : {
       gif: "btn-open-gifs", video: "btn-open-commons-videos", image: "btn-open-images",
     }[composerMediaKind];
@@ -2279,9 +2280,15 @@
     if (pendingDmsOpener && state.unlocked) {
       (pendingDmsOpener.classList.contains("hidden") ? el("compose-input") : pendingDmsOpener).focus();
     }
+    if (imageOpener && state.unlocked) {
+      (imageOpener.isConnected ? imageOpener : el("compose-input")).focus();
+    }
   }
 
+  let lightboxOpener = null;
+
   function clearImageLightbox() {
+    lightboxOpener = null;
     const image = el("lightbox-img");
     image.removeAttribute("src");
     image.alt = "Decrypted full-size preview";
@@ -2289,7 +2296,7 @@
     state.call.screenLightbox = false;
   }
 
-  function openImageLightbox(imgUrl, titleText, screenShare = false, description = titleText) {
+  function openImageLightbox(imgUrl, titleText, screenShare = false, description = titleText, opener = null) {
     if (!imgUrl) {
       return;
     }
@@ -2299,6 +2306,8 @@
     el("lightbox-download").href = imgUrl;
     el("lightbox-download").download = String(titleText || "decrypted-image.png");
     openModal("modal-lightbox");
+    lightboxOpener = opener;
+    el("btn-close-lightbox").focus();
     state.call.screenLightbox = screenShare;
   }
 
@@ -7727,17 +7736,20 @@
         const img = document.createElement("img");
         img.className = "attachment-media-img";
         img.alt = description || filename;
-        img.title = "Click to zoom in full-viewport lightbox";
-        img.addEventListener("click", () => {
-          openImageLightbox(decrypted.url, filename, false, img.alt);
+        const zoom = makeEl("button", "attachment-zoom");
+        zoom.type = "button";
+        zoom.setAttribute("aria-label", "Open image " + filename);
+        zoom.appendChild(img);
+        zoom.addEventListener("click", () => {
+          if (isCurrent()) openImageLightbox(decrypted.url, filename, false, img.alt, zoom);
         });
         if (mime === "image/gif") {
           card.appendChild(gifPreview(decrypted.url, {
-            image: img, blob: decrypted.blob, name: filename, description,
+            image: img, imageControl: zoom, blob: decrypted.blob, name: filename, description,
           }));
         } else {
           img.src = decrypted.url;
-          card.appendChild(img);
+          card.appendChild(zoom);
         }
       } else if (mime.startsWith("video/")) {
         const video = document.createElement("video");
@@ -9546,7 +9558,7 @@
     const bindPreview = (opened) => {
       opened.card = card;
       opened.show = () => {
-        preview.disabled = !opened.image;
+        preview.setAttribute("aria-disabled", String(!opened.image));
         if (!opened.image) {
           return;
         }
@@ -9559,7 +9571,7 @@
       };
       opened.hide = () => {
         imageArea.replaceChildren();
-        preview.disabled = false;
+        preview.setAttribute("aria-disabled", "false");
         preview.textContent = previewText;
         preview.setAttribute("aria-label", previewLabel);
       };
@@ -9583,7 +9595,7 @@
       bindPreview(savedImagePreview);
     }
     preview.addEventListener("click", async () => {
-      if (!active() || preview.disabled) {
+      if (!active() || preview.getAttribute("aria-disabled") === "true") {
         return;
       }
       const alreadyOpen = imageArea.children.length;
@@ -10162,13 +10174,13 @@
     return frame;
   }
 
-  function gifPreview(url, { image = previewImage(), blob, name, focusKey, description } = {}) {
+  function gifPreview(url, { image = previewImage(), imageControl = image, blob, name, focusKey, description } = {}) {
     if (description) {
       image.alt = description;
     }
     if (!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
       image.src = url;
-      return image;
+      return imageControl;
     }
 
     const panel = makeEl("span", "gif-motion-preview");
@@ -10179,11 +10191,12 @@
     let frameReady = false;
     let playing = false;
     image.classList.add("hidden");
-    panel.append(frame, image, status);
+    panel.append(frame, imageControl, status);
     const button = name ? makeEl("button", "btn btn-xs btn-secondary") : null;
     function updatePlayback() {
       frame.classList.toggle("hidden", playing || !frameReady);
       image.classList.toggle("hidden", !playing);
+      if (imageControl !== image) imageControl.classList.toggle("hidden", !playing);
       status.classList.toggle("hidden", playing || !status.textContent);
       if (button) {
         button.textContent = playing ? "Stop animation" : "Play animation";
