@@ -1,0 +1,102 @@
+"""Check the launchers and help installed by both Linux package profiles."""
+
+from configparser import ConfigParser
+from pathlib import Path
+import shlex
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import native_layout
+from native_layout import PACKAGE_DIR, PRIVATE, PUBLIC, installed_files
+
+
+def layout(profile, family):
+    payload = {f"bin/{name}": name.encode() for name in ("wobbegong", "wbgd", "wbg")}
+    return installed_files(payload, b"{}", b"license", b"notices", profile=profile, family=family)
+
+
+def desktop(files, name):
+    entry = ConfigParser(interpolation=None)
+    entry.read_string(files[f"usr/share/applications/{name}"][0].decode())
+    return entry
+
+
+def headless(files):
+    unit = files["usr/lib/systemd/user/wobbegong-headless.service"][0].decode()
+    settings = dict(shlex.split(line[12:])[0].split("=", 1)
+                    for line in unit.splitlines() if line.startswith("Environment="))
+    return unit, settings
+
+
+class NativeLayoutTests(unittest.TestCase):
+    def test_public_does_not_depend_on_private_templates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for filename in ("native-headless.service.in", "public.desktop.in",
+                             "public-router.service.in", "PUBLIC_INSTALL.md"):
+                (root / filename).write_bytes((PACKAGE_DIR / filename).read_bytes())
+            with patch.object(native_layout, "PACKAGE_DIR", root):
+                debian, arch = layout(PUBLIC, "debian"), layout(PUBLIC, "arch")
+        self.assertEqual(debian.pop("usr/share/doc/wobbegong/copyright"),
+                         arch.pop("usr/share/licenses/wobbegong/LICENSE"))
+        self.assertEqual(debian, arch)
+        guide = debian["usr/share/doc/wobbegong/INSTALL.md"][0]
+        self.assertEqual(guide, (PACKAGE_DIR / "PUBLIC_INSTALL.md").read_bytes())
+        self.assertNotIn(b"wobbegong-secure-private", guide)
+        for setting in (b"--allow-pinned-remote-relays", b"--choose-vault", b"--offline",
+                        b"--no-open", b"28421", b"headless-vault.path", b"--managed-router",
+                        b"router.env", b"64 MiB", b"24 hours"):
+            self.assertIn(setting, guide)
+        self.assertEqual(debian["usr/share/doc/wobbegong/THIRD_PARTY_NOTICES.txt"], (b"notices", 0o644))
+        for program in ("wobbegong", "wbgd", "wbg"):
+            self.assertEqual(debian[f"usr/bin/{program}"], (program.encode(), 0o755))
+
+    def test_public_launcher_and_installer_agree(self):
+        files = layout(PUBLIC, "debian")
+        entry = desktop(files, "org.wobbegong.Wobbegong.desktop")
+        command = "/usr/bin/wobbegong --allow-pinned-remote-relays"
+        self.assertEqual(entry["Desktop Entry"]["Name"], "Wobbegong")
+        self.assertEqual(entry["Desktop Entry"]["Exec"], command)
+        self.assertIn(f"'Exec={command}'", (PACKAGE_DIR / "install-release.sh").read_text())
+        self.assertEqual(entry["Desktop Entry"]["Actions"], "ChooseVault;Offline;")
+        self.assertEqual(entry["Desktop Action ChooseVault"]["Exec"], command + " --choose-vault")
+        self.assertEqual(entry["Desktop Action Offline"]["Exec"], "/usr/bin/wobbegong --offline")
+        unit, settings = headless(files)
+        self.assertEqual(settings, {
+            "WBG_HEADLESS_PROGRAM": "/usr/bin/wobbegong",
+            "WBG_HEADLESS_UI_PORT": "28421",
+            "WBG_HEADLESS_OFFLINE_FLAG": "--allow-pinned-remote-relays",
+        })
+        self.assertIn("EnvironmentFile=-%E/wobbegong/headless.env", unit)
+        self.assertIn('$WBG_HEADLESS_OFFLINE_FLAG --no-open --ui-port ${WBG_HEADLESS_UI_PORT} '
+                      '--service-vault-file "%E/wobbegong/headless-vault.path"', unit)
+        router = files["usr/lib/systemd/user/wobbegong-router.service"][0].decode()
+        self.assertIn("EnvironmentFile=%E/wobbegong/router.env", router)
+        self.assertIn("ExecStart=/usr/bin/wbgd --managed-router --relay --allow-pinned-remote-relays "
+                      "--media-quota-mib 64 --relay-retention-hours 24 --data-dir %S/wobbegong-router "
+                      "--listen-addr ${WBG_ROUTER_LISTEN} --bootstrap-relay ${WBG_ROUTER_BOOTSTRAP}", router)
+
+    def test_private_packages_stay_offline_with_family_help(self):
+        for family, doc in (("debian", "DEBIAN.md"), ("arch", "ARCH.md")):
+            with self.subTest(family=family):
+                files = layout(PRIVATE, family)
+                entry = desktop(files, "org.wobbegong.WobbegongSecureTest.desktop")
+                self.assertEqual(entry["Desktop Entry"]["Exec"], "/usr/bin/wobbegong --offline")
+                self.assertEqual(entry["Desktop Action ChooseVault"]["Exec"],
+                                 "/usr/bin/wobbegong --offline --choose-vault")
+                self.assertNotIn("usr/lib/systemd/user/wobbegong-router.service", files)
+                _, settings = headless(files)
+                self.assertEqual(settings["WBG_HEADLESS_OFFLINE_FLAG"], "--offline")
+                self.assertEqual(files["usr/share/doc/wobbegong-secure-private/INSTALL.md"][0],
+                                 (PACKAGE_DIR / doc).read_bytes())
+
+    def test_unknown_profile_never_enables_networking(self):
+        with self.assertRaises(ValueError):
+            layout("wobbegong", "arch")
+        with self.assertRaises(ValueError):
+            layout(PUBLIC, "other")
+
+
+if __name__ == "__main__":
+    unittest.main()

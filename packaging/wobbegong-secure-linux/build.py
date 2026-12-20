@@ -18,7 +18,7 @@ import zipfile
 
 import arch
 import debian
-from native_layout import NAME, installed_files
+from native_layout import PRIVATE, installed_files
 
 
 PACKAGE_DIR = Path(__file__).resolve().parent
@@ -108,11 +108,11 @@ def main():
         if build_debian:
             debian.check_tools()
             debian_version = debian.package_version(version, epoch, revision)
-            destination = output_dir / f"{NAME}_{debian_version}_amd64.deb"
+            destination = output_dir / f"{PRIVATE.name}_{debian_version}_amd64.deb"
         else:
             arch.check_tools()
             arch_version = arch.package_version(version, epoch, revision)
-            destination = output_dir / f"{NAME}-{arch_version}-1-x86_64.pkg.tar.zst"
+            destination = output_dir / f"{PRIVATE.name}-{arch_version}-1-x86_64.pkg.tar.zst"
     else:
         if native_profile:
             package = f"wobbegong-native-profile-private-{revision[:12]}-linux-{architecture}"
@@ -239,17 +239,17 @@ def main():
         if build_debian:
             files = debian.write_package(
                 archive, payload, manifest.encode(), license_text, debian_version, epoch,
-                third_party_notices=third_party_notices,
+                third_party_notices=third_party_notices, profile=PRIVATE,
             )
         elif build_arch:
             files = installed_files(
-                payload, manifest.encode(), license_text, f"usr/share/licenses/{NAME}/LICENSE_POLICY.md", "ARCH.md",
-                third_party_notices=third_party_notices,
+                payload, manifest.encode(), license_text, third_party_notices,
+                profile=PRIVATE, family="arch",
             )
             payload_archive = archive.with_name("wobbegong-payload.tar.gz")
             write_archive(payload_archive, "wobbegong-payload", files, False)
             arch.write_package(archive, payload_archive, arch_version, epoch, target_dir,
-                               build_details.get("elf_glibc_minimum"))
+                               build_details.get("elf_glibc_minimum"), profile=PRIVATE)
         else:
             checksums = "".join(
                 f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data in sorted(payload.items())

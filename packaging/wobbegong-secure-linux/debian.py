@@ -1,11 +1,11 @@
-"""Build the private Debian 13 amd64 package from the verified desktop payload."""
+"""Build a native amd64 Debian package from the verified desktop payload."""
 
 import hashlib
 import os
 import shutil
 import subprocess
 
-from native_layout import NAME, installed_files
+from native_layout import installed_files
 
 
 GLIBC = (2, 41, 0)
@@ -38,23 +38,17 @@ def check_abi(program, abi, glibc_minimum):
 
 
 def write_package(destination, payload, manifest, license_text, version, epoch, third_party_notices=None,
-                  *, package_name=NAME, minimum_glibc="2.41"):
-    description = "Wobbegong Secure private test client" if package_name == NAME else "Wobbegong encrypted chat"
-    maintainer = (
-        "Wobbegong internal development" if package_name == NAME
-        else "Wobbegong <packages@wobbegong.invalid>"
-    )
+                  *, profile, minimum_glibc="2.41"):
     files = installed_files(
-        payload, manifest, license_text, f"usr/share/doc/{package_name}/copyright", "DEBIAN.md",
-        third_party_notices=third_party_notices, package_name=package_name,
+        payload, manifest, license_text, third_party_notices, profile=profile, family="debian",
     )
     installed_size = sum((len(data) + 1023) // 1024 for data, _ in files.values())
     control = (
-        f"Package: {package_name}\nVersion: {version}\nArchitecture: amd64\n"
-        f"Section: net\nPriority: optional\nMaintainer: {maintainer}\n"
+        f"Package: {profile.name}\nVersion: {version}\nArchitecture: amd64\n"
+        f"Section: net\nPriority: optional\nMaintainer: {profile.debian_maintainer}\n"
         f"Installed-Size: {installed_size}\nDepends: libc6 (>= {minimum_glibc}), libgcc-s1\n"
         "Suggests: zenity\n"
-        f"Description: {description}\n"
+        f"Description: {profile.debian_description}\n"
         " Local browser launcher, encrypted vault, headless daemon and CLI.\n"
     )
     md5sums = "".join(

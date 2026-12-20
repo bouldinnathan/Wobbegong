@@ -17,7 +17,7 @@ import tempfile
 import arch
 import debian
 from build import BINARIES, write_archive
-from native_layout import PACKAGE_DIR, installed_files
+from native_layout import PACKAGE_DIR, PUBLIC, installed_files
 
 
 REPOSITORY = "https://github.com/bouldinnathan/Wobbegong"
@@ -118,22 +118,21 @@ def stage(args, stage_dir):
     release.mkdir()
     feed = stage_dir / "feed"
     package_version = f"{args.version}-{args.package_release}"
-    deb = release / f"wobbegong_{package_version}_amd64.deb"
-    pac = release / f"wobbegong-{package_version}-x86_64.pkg.tar.zst"
+    deb = release / f"{PUBLIC.name}_{package_version}_amd64.deb"
+    pac = release / f"{PUBLIC.name}-{package_version}-x86_64.pkg.tar.zst"
     with tempfile.TemporaryDirectory(dir=stage_dir) as directory:
         work = Path(directory)
         debian.write_package(
             work / deb.name, payload, manifest_bytes, license_text, package_version, epoch, notices,
-            package_name="wobbegong", minimum_glibc=glibc,
+            profile=PUBLIC, minimum_glibc=glibc,
         )
         files = installed_files(
-            payload, manifest_bytes, license_text, "usr/share/licenses/wobbegong/LICENSE", "ARCH.md",
-            notices, package_name="wobbegong",
+            payload, manifest_bytes, license_text, notices, profile=PUBLIC, family="arch",
         )
         archive = work / "wobbegong-payload.tar.gz"
         write_archive(archive, "wobbegong-payload", files, False)
         arch.write_package(
-            work / pac.name, archive, args.version, epoch, work, glibc, package_name="wobbegong",
+            work / pac.name, archive, args.version, epoch, work, glibc, profile=PUBLIC,
             package_release=args.package_release, build_root=args.arch_build_root,
         )
         shutil.move(work / deb.name, deb)

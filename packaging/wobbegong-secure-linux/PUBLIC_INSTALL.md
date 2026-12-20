@@ -7,6 +7,21 @@ page. Each command downloads the installer and checks its digest before
 running it. Run only the command for your role. If it stops, see
 [Fix missing tools](#fix-missing-tools).
 
+## What starts for each role
+
+The APT and pacman packages include the same three launchers. Installing
+the package alone does not enable either service.
+
+| Role | Default behavior |
+| --- | --- |
+| Desktop | The menu runs `/usr/bin/wobbegong --allow-pinned-remote-relays`. **Choose existing vault** adds `--choose-vault`. **Open offline** runs `/usr/bin/wobbegong --offline` to skip automatic connections for this launch. |
+| Headless | `wobbegong-headless.service` uses the same pinned relay policy with `--no-open` and a loopback browser interface on port **28421**. The optional files `~/.config/wobbegong/headless-vault.path` and `~/.config/wobbegong/headless.env` select the vault and override service defaults respectively. |
+| Router | `wobbegong-router.service` runs `/usr/bin/wbgd --managed-router --relay --allow-pinned-remote-relays` with the address and upstream in `~/.config/wobbegong/router.env`. It needs no account. It limits the media store to **64 MiB** and expires new relayed media after **24 hours**. Message queues have separate limits. |
+
+If you set `XDG_CONFIG_HOME`, use that directory in place of `~/.config`.
+The desktop and headless client honor saved mesh preferences. A nearby
+router suggestion still needs your approval.
+
 ## Open the desktop app
 
 Open Wobbegong from the application menu. Accept the suggested name or enter
@@ -111,10 +126,10 @@ changes, verify it independently before removing the old entry in Mesh.
 Compare your contact safety codes separately before exchanging private data.
 Enable **Require verified contacts** to block new DMs and attachments to
 unverified contacts. The public build disables direct calls pending review.
-The v0.1.2 launchers disable additional relay discovery.
+The original v0.1.2 launchers disabled additional relay discovery.
 
 To skip automatic connections once, quit the running app and use
-`/usr/bin/wobbegong --offline`. You can still choose a relay manually.
+`/usr/bin/wobbegong --offline`. Reopen the normal menu entry to use a remote relay.
 Desktop clients need no inbound firewall rule.
 
 ## Automatic connections in development
@@ -143,7 +158,7 @@ broadcasts, use the router host or a verified invitation. Pass
 `--no-relay-discovery` to a managed router to disable replies.
 
 There is no public router list. An administrator can provision a
-[signed private router list](../../docs/PRIVATE_ROUTER_DIRECTORY.md) for
+[signed private router list](https://github.com/bouldinnathan/Wobbegong/blob/main/docs/PRIVATE_ROUTER_DIRECTORY.md) for
 automatic first connection. Existing manual settings take priority.
 
 ## Set up a router

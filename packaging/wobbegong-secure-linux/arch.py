@@ -1,4 +1,4 @@
-"""Assemble the private x86-64 pacman package with makepkg."""
+"""Assemble a native x86-64 pacman package with makepkg."""
 
 import fcntl
 import hashlib
@@ -7,7 +7,7 @@ import re
 import shutil
 import subprocess
 
-from native_layout import NAME, PACKAGE_DIR
+from native_layout import PACKAGE_DIR, PRIVATE, PUBLIC
 
 
 def package_version(version, epoch, revision):
@@ -26,9 +26,11 @@ def check_tools():
 
 
 def write_package(destination, payload_archive, version, epoch, target_dir, glibc_minimum,
-                  *, package_name=NAME, package_release=1, build_root=None):
+                  *, profile, package_release=1, build_root=None):
+    if profile is not PRIVATE and profile is not PUBLIC:
+        raise ValueError("Select a defined native package profile")
     # makepkg includes the recipe and build paths in .BUILDINFO.
-    recipe_dir = target_dir / "arch-package" / (version if package_name == NAME else f"{package_name}-{version}")
+    recipe_dir = target_dir / "arch-package" / (version if profile is PRIVATE else f"{profile.name}-{version}")
     recipe_dir.mkdir(parents=True, exist_ok=True)
     with (recipe_dir / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -41,14 +43,9 @@ def write_package(destination, payload_archive, version, epoch, target_dir, glib
             "@PACKAGE_RELEASE@": str(package_release),
             "@PAYLOAD_SHA256@": digest,
             "@GLIBC_DEPENDENCY@": glibc_dependency,
-            "@PACKAGE_NAME@": package_name,
-            "@PACKAGE_DESCRIPTION@": (
-                "Wobbegong Secure private test client and headless daemon"
-                if package_name == NAME else "Wobbegong encrypted chat and headless daemon"
-            ),
-            "@PACKAGE_LICENSE@": (
-                "LicenseRef-Wobbegong-Private-Testing" if package_name == NAME else "LicenseRef-Wobbegong"
-            ),
+            "@PACKAGE_NAME@": profile.name,
+            "@PACKAGE_DESCRIPTION@": profile.arch_description,
+            "@PACKAGE_LICENSE@": profile.arch_license,
         }
         for token, value in substitutions.items():
             recipe = recipe.replace(token, value)
@@ -61,7 +58,7 @@ def write_package(destination, payload_archive, version, epoch, target_dir, glib
             command = [
                 "makepkg", *options, f"BUILDDIR={recipe_dir}", f"SRCDEST={recipe_dir}",
                 f"PKGDEST={destination.parent}",
-                "PACKAGER=Wobbegong internal development <packages@wobbegong.invalid>",
+                f"PACKAGER={profile.arch_packager}",
             ]
         else:
             command = [
@@ -72,7 +69,7 @@ def write_package(destination, payload_archive, version, epoch, target_dir, glib
                 "--clearenv", "--setenv", "PATH", "/usr/bin", "--setenv", "HOME", "/tmp",
                 "--setenv", "LC_ALL", "C", "--setenv", "SOURCE_DATE_EPOCH", str(epoch),
                 "/usr/bin/makepkg", *options, "BUILDDIR=/build", "SRCDEST=/build", "PKGDEST=/out",
-                "PACKAGER=Wobbegong <packages@wobbegong.invalid>",
+                f"PACKAGER={profile.arch_packager}",
             ]
         subprocess.run(
             command, cwd=recipe_dir,

@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=Wobbegong
+Comment=Open encrypted chat with your approved routers
+TryExec=/usr/bin/wobbegong
+Exec=/usr/bin/wobbegong --allow-pinned-remote-relays
+Icon=internet-chat
+Terminal=false
+Categories=Network;InstantMessaging;
+Actions=ChooseVault;Offline;
+
+[Desktop Action ChooseVault]
+Name=Choose existing vault
+Exec=/usr/bin/wobbegong --allow-pinned-remote-relays --choose-vault
+
+[Desktop Action Offline]
+Name=Open offline
+Exec=/usr/bin/wobbegong --offline

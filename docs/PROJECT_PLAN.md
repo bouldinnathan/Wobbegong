@@ -121,7 +121,7 @@ browser access behind SSH. Review protocol changes independently.
 - [ ] REL-04 [implemented] Replace fixed-epoch call keys in spaces.rs with fresh authenticated session keys. Retire old keys and obtain independent review.
 - [x] REL-05 [released] Apply the selected contact verification policy to text, attachments and calls. Show the effective policy before sending.
 - [x] REL-06 [released] Surface mailbox eviction, expiry and pending retries. Only a recipient receipt indicates delivery. Redeliver once after an outage.
-- [ ] REL-07 Replace private template substitutions with explicit public package profiles. Match installed help and launcher defaults to each role.
+- [x] REL-07 Replace private template substitutions with explicit public package profiles. Match installed help and launcher defaults to each role.
 - [x] REL-08 Correct the v0.1.0 headless notes, move private build instructions out of the quick start and give OS-specific prerequisite fixes.
 - [x] REL-09 [released] Check privileges, session readiness, locked or ambiguous vaults and shadowed launchers before setup. Give a usable pairing fallback.
 - [ ] REL-10 Preserve role, keys and settings on feed migration. Simulate cancellation, invalid signatures and failed refresh without breaking unrelated updates.
