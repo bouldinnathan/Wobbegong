@@ -1,12 +1,15 @@
 """Local trial packaging and updater checks. No device, keystore or network involved."""
 
 from argparse import Namespace
+import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 import xml.etree.ElementTree as ET
+import zipfile
 
 import build
 
@@ -14,8 +17,10 @@ import build
 class TrialTests(unittest.TestCase):
     def test_explicit_trial_only(self):
         args = Namespace(trial_version=None, version_code=None, keystore=None,
-                         key_alias=None, cert_sha256=None, abi=None)
+                         key_alias=None, cert_sha256=None, abi=None, previous_trial_apk=None)
         self.assertFalse(build.validate_trial(args))
+        with self.assertRaises(ValueError):
+            build.validate_trial(Namespace(**{**vars(args), "previous_trial_apk": Path("trial.apk")}))
         args.trial_version = "0.1.3"
         with self.assertRaises(ValueError):
             build.validate_trial(args)
@@ -36,6 +41,52 @@ class TrialTests(unittest.TestCase):
                         report + report.replace("#1", "#2")]:
             with self.assertRaises(SystemExit):
                 build.verify_signer(invalid, expected)
+
+    @patch.object(build.subprocess, "check_output")
+    def test_previous_trial_requires_a_newer_code_and_matching_identity(self, verify):
+        cert = "ab" * 32
+        args = Namespace(cert_sha256=cert.upper(), version_code=5, previous_trial_apk=None)
+        verify.return_value = f"Signer #1 certificate SHA-256 digest: {cert}\n"
+
+        def fixture(path, **changes):
+            info = dict(package_name=build.TRIAL_PACKAGE, signer_sha256=cert, version_code=4)
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr(build.BUILD_INVENTORY, json.dumps({**info, **changes}))
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            local = output / build.TRIAL_NAME
+            build.check_trial_upgrade(output, "apksigner", args)
+            verify.assert_not_called()
+            for change in ({"version_code": 5}, {"version_code": 6}, {"version_code": "4"},
+                           {"package_name": "org.wobbegong.android.test"}, {"signer_sha256": "cd" * 32}):
+                fixture(local, **change)
+                with self.subTest(change=change), self.assertRaises(SystemExit):
+                    build.check_trial_upgrade(output, "apksigner", args)
+            fixture(local)
+            build.check_trial_upgrade(output, "apksigner", args)
+            self.assertEqual(verify.call_args.args[0], ["apksigner", "verify", "--verbose", "--print-certs", local])
+            args.previous_trial_apk = output / "published.apk"
+            fixture(args.previous_trial_apk, version_code=7)
+            with self.assertRaisesRegex(SystemExit, "higher than"):
+                build.check_trial_upgrade(output, "apksigner", args)
+            args.version_code = 8
+            build.check_trial_upgrade(output, "apksigner", args)
+            verify.return_value = verify.return_value.replace(cert, "cd" * 32)
+            with self.assertRaisesRegex(SystemExit, "signing certificate"):
+                build.check_trial_upgrade(output, "apksigner", args)
+
+    def test_missing_trial_baseline_is_not_a_fresh_build(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            local = output / build.TRIAL_NAME
+            args = Namespace(previous_trial_apk=None)
+            build.sbom_path(local).write_text("{}", encoding="utf-8")
+            with self.assertRaisesRegex(SystemExit, "without its APK"):
+                build.check_trial_upgrade(output, "apksigner", args)
+            args.previous_trial_apk = output / "missing.apk"
+            with self.assertRaisesRegex(SystemExit, "missing or unreadable"):
+                build.check_trial_upgrade(output, "apksigner", args)
 
     def test_trial_isolates_debug_vault_and_scopes_install_permission(self):
         ns = build.ANDROID

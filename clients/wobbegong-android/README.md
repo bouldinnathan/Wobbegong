@@ -75,6 +75,17 @@ The example version and code are illustrative. Assign a new, strictly
 increasing numeric code to every update, including a build reverting a faulty
 change. The original debug build used code 1.
 
+On the first build, an empty output directory needs no previous APK.
+For updates, keep the last trial APK in the output directory or add
+`--previous-trial-apk /path/to/published/wobbegong-android.apk`
+to the command below. Use this option on a fresh build host. The build
+checks both copies when present. It verifies each signature against the
+publisher fingerprint, reads the signed package and version inventory,
+and requires a higher build number. Keep the actual APK with its
+CycloneDX inventory because the inventory alone lacks the build number.
+The check is local and cannot see releases you did not supply. To retry
+publishing an unchanged build, reuse the verified APK.
+
 ```sh
 python3 clients/wobbegong-android/build.py --sdk "$ANDROID_HOME" \
   --trial-version 0.1.3 --version-code 2 \

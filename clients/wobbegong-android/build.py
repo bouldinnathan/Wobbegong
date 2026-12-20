@@ -32,6 +32,7 @@ SDK_API = 35
 ANDROID = "{http://schemas.android.com/apk/res/android}"
 TRIAL_NAME = "wobbegong-android.apk"
 TRIAL_PACKAGE = "org.wobbegong.android.trial"
+BUILD_INVENTORY = "assets/wobbegong-build.json"
 STORE_PASSWORD = "WBG_ANDROID_STORE_PASSWORD"
 KEY_PASSWORD = "WBG_ANDROID_KEY_PASSWORD"
 
@@ -39,6 +40,8 @@ KEY_PASSWORD = "WBG_ANDROID_KEY_PASSWORD"
 def validate_trial(args):
     values = (args.trial_version, args.version_code, args.keystore, args.key_alias, args.cert_sha256)
     if all(value is None for value in values):
+        if args.previous_trial_apk is not None:
+            raise ValueError("--previous-trial-apk requires a signed trial build")
         return False
     if any(value is None for value in values):
         raise ValueError("trial builds require --trial-version, --version-code, --keystore, "
@@ -89,6 +92,50 @@ def verify_signer(report, expected):
                          report, flags=re.MULTILINE)
     if [digest.lower() for digest in digests] != [expected.lower()]:
         raise SystemExit("Trial APK must have exactly the expected signing certificate")
+
+
+def verify_trial_apk(apksigner, apk, expected):
+    try:
+        report = subprocess.check_output(
+            [apksigner, "verify", "--verbose", "--print-certs", apk], text=True, cwd=ROOT)
+    except subprocess.CalledProcessError:
+        raise SystemExit("Trial APK signature verification failed") from None
+    verify_signer(report, expected)
+
+
+def check_trial_upgrade(output, apksigner, args):
+    # Compare both the local candidate and the last published build when supplied.
+    # The CycloneDX sidecar alone does not contain the Android version code.
+    local = output / TRIAL_NAME
+    previous = []
+    if local.exists() or local.is_symlink():
+        previous.append(local)
+    elif sbom_path(local).exists() and args.previous_trial_apk is None:
+        raise SystemExit("Previous trial inventory found without its APK. Supply --previous-trial-apk.")
+    if args.previous_trial_apk is not None:
+        previous.append(args.previous_trial_apk.resolve())
+    for apk in dict.fromkeys(previous):
+        if not apk.is_file():
+            raise SystemExit("Previous trial APK is missing or unreadable")
+        verify_trial_apk(apksigner, apk, args.cert_sha256)
+        try:
+            with zipfile.ZipFile(apk) as archive:
+                entries = [e for e in archive.infolist() if e.filename == BUILD_INVENTORY]
+                if len(entries) != 1 or entries[0].file_size > 16 * 1024:
+                    raise ValueError
+                info = json.loads(archive.read(entries[0]))
+        except (OSError, ValueError, zipfile.BadZipFile):
+            raise SystemExit("Previous trial APK has a missing or invalid build inventory") from None
+        if not isinstance(info, dict) or info.get("package_name") != TRIAL_PACKAGE:
+            raise SystemExit("Previous APK is not a Wobbegong trial package")
+        signer = info.get("signer_sha256")
+        if not isinstance(signer, str) or signer.lower() != args.cert_sha256.lower():
+            raise SystemExit("Previous trial inventory does not match the signing certificate")
+        code = info.get("version_code")
+        if type(code) is not int or not 2 <= code <= 2_100_000_000:
+            raise SystemExit("Previous trial inventory has an invalid version code")
+        if args.version_code <= code:
+            raise SystemExit(f"Choose a --version-code higher than the previous trial build ({code})")
 
 
 def run(*command, **kwargs):
@@ -175,6 +222,7 @@ def main():
     parser.add_argument("--jobs", type=int, default=default_jobs)
     parser.add_argument("--trial-version", help="build a signed trial release, for example 0.1.3")
     parser.add_argument("--version-code", type=int, help="unique, increasing Android update number")
+    parser.add_argument("--previous-trial-apk", type=Path, help="also check against the last published trial APK")
     parser.add_argument("--keystore", type=Path, help="existing external trial keystore")
     parser.add_argument("--key-alias", help="trial signing alias")
     parser.add_argument("--cert-sha256", help="expected signer certificate in hex")
@@ -208,6 +256,8 @@ def main():
     reader = need(toolchain / "llvm-readelf")
     aapt, d8, zipalign, apksigner = (need(tools / name) for name in ("aapt2", "d8", "zipalign", "apksigner"))
     android_jar = need(sdk / "platforms" / f"android-{SDK_API}" / "android.jar")
+    if trial:
+        check_trial_upgrade(output, apksigner, args)
     abis = list(dict.fromkeys(args.abi or ABIS))
     original_source = source_state()
     source_revision, tracked_changes = original_source
@@ -261,7 +311,7 @@ def main():
             *sorted(classes.rglob("*.class")))
         with zipfile.ZipFile(base_apk, "a", compression=zipfile.ZIP_DEFLATED) as apk:
             apk.write(dex / "classes.dex", "classes.dex")
-            apk.writestr("assets/wobbegong-build.json", json.dumps(build_info, sort_keys=True) + "\n")
+            apk.writestr(BUILD_INVENTORY, json.dumps(build_info, sort_keys=True) + "\n")
             for abi, (engine, _) in engines.items():
                 engine_data = engine.read_bytes()
                 verify_embedded_ui(f"{abi} engine", engine_data, assets)
@@ -275,10 +325,7 @@ def main():
             run(apksigner, "sign", "--ks", args.keystore, "--ks-key-alias", args.key_alias,
                 "--ks-pass", "env:" + STORE_PASSWORD, "--key-pass", "env:" + KEY_PASSWORD,
                 "--out", signed_apk, aligned_apk, env={**os.environ, **passwords})
-            report = subprocess.check_output(
-                [apksigner, "verify", "--verbose", "--print-certs", signed_apk],
-                text=True, cwd=ROOT)
-            verify_signer(report, args.cert_sha256)
+            verify_trial_apk(apksigner, signed_apk, args.cert_sha256)
         else:
             run(apksigner, "sign", "--ks", debug_key(target_dir / "android-signing/debug.keystore"),
                 "--ks-pass", "pass:android", "--key-pass", "pass:android",

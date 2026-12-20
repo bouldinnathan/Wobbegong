@@ -136,6 +136,11 @@ jobs:
         uses: android-actions/setup-android@138b5fb1cf087fdb4c5f3c621466fe304d0cf2e3 # v4.0.3
         with:
           packages: 'platforms;android-35 build-tools;35.0.1 ndk;28.2.13676358'
+      - name: Check trial packaging and Android update policy
+        run: |
+          export ANDROID_JAR="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/platforms/android-35/android.jar"
+          test -f "$ANDROID_JAR"
+          python3 -B clients/wobbegong-android/test_updates.py -v
       - name: Build the Android test APK
         run: python3 scripts/build_package.py android --output-dir target/ci-android-package --jobs 2
       - uses: actions/upload-artifact@v4
