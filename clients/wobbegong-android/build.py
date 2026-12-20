@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build an internally signed Wobbegong APK on x86-64 Linux."""
+"""Build a debug APK or a versioned, publisher-signed Android trial APK."""
 
 import argparse
 import hashlib
@@ -7,9 +7,11 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 import zipfile
 
 
@@ -27,6 +29,66 @@ BUILD_TOOLS = "35.0.1"
 NDK = "28.2.13676358"
 MIN_API = 26
 SDK_API = 35
+ANDROID = "{http://schemas.android.com/apk/res/android}"
+TRIAL_NAME = "wobbegong-android.apk"
+TRIAL_PACKAGE = "org.wobbegong.android.trial"
+STORE_PASSWORD = "WBG_ANDROID_STORE_PASSWORD"
+KEY_PASSWORD = "WBG_ANDROID_KEY_PASSWORD"
+
+
+def validate_trial(args):
+    values = (args.trial_version, args.version_code, args.keystore, args.key_alias, args.cert_sha256)
+    if all(value is None for value in values):
+        return False
+    if any(value is None for value in values):
+        raise ValueError("trial builds require --trial-version, --version-code, --keystore, "
+                         "--key-alias and --cert-sha256 together")
+    if not re.fullmatch(r"[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}", args.trial_version):
+        raise ValueError("use a numeric trial version such as 0.1.3")
+    if not 2 <= args.version_code <= 2_100_000_000:
+        raise ValueError("use a new, increasing version code from 2 to 2100000000")
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", args.cert_sha256):
+        raise ValueError("supply the expected signing certificate SHA-256 as 64 hex digits")
+    if not args.key_alias.strip() or args.key_alias.lower() == "androiddebugkey":
+        raise ValueError("trial builds require a dedicated signing alias")
+    if args.abi and set(args.abi) != set(ABIS):
+        raise ValueError("the trial update channel requires a universal APK")
+    return True
+
+
+def trial_manifest(destination, version, code):
+    ET.register_namespace("android", ANDROID[1:-1])
+    manifest = ET.parse(APP / "AndroidManifest.xml")
+    root = manifest.getroot()
+    root.set(ANDROID + "versionName", version)
+    root.set(ANDROID + "versionCode", str(code))
+    # Keep differently signed development installs and their vaults intact.
+    namespace = root.attrib["package"]
+    root.set("package", TRIAL_PACKAGE)
+    app = root.find("application")
+    app.set(ANDROID + "label", "Wobbegong Trial")
+    app.find("activity").set(ANDROID + "name", namespace + ".MainActivity")
+    root.insert(1, ET.Element("uses-permission", {
+        ANDROID + "name": "android.permission.REQUEST_INSTALL_PACKAGES",
+    }))
+    ET.SubElement(app, "activity", {
+        ANDROID + "name": namespace + ".AppUpdates", ANDROID + "exported": "true",
+        ANDROID + "launchMode": "singleTask",
+        ANDROID + "configChanges": "keyboardHidden|orientation|screenSize",
+        ANDROID + "label": "Wobbegong updates",
+    })
+    ET.SubElement(app, "receiver", {
+        ANDROID + "name": namespace + ".AppUpdates$Result", ANDROID + "exported": "false",
+    })
+    manifest.write(destination, encoding="utf-8", xml_declaration=True)
+    return destination
+
+
+def verify_signer(report, expected):
+    digests = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([\da-fA-F]{64})\s*$",
+                         report, flags=re.MULTILINE)
+    if [digest.lower() for digest in digests] != [expected.lower()]:
+        raise SystemExit("Trial APK must have exactly the expected signing certificate")
 
 
 def run(*command, **kwargs):
@@ -111,7 +173,26 @@ def main():
     parser.add_argument("--abi", choices=ABIS, action="append", help="repeat to combine ABIs; default: both")
     default_jobs = max(1, min(8, int((os.cpu_count() or 1) * 0.8)))
     parser.add_argument("--jobs", type=int, default=default_jobs)
+    parser.add_argument("--trial-version", help="build a signed trial release, for example 0.1.3")
+    parser.add_argument("--version-code", type=int, help="unique, increasing Android update number")
+    parser.add_argument("--keystore", type=Path, help="existing external trial keystore")
+    parser.add_argument("--key-alias", help="trial signing alias")
+    parser.add_argument("--cert-sha256", help="expected signer certificate in hex")
     args = parser.parse_args()
+    # No signing passwords in the Rust build, Java tools, logs or process arguments.
+    passwords = {name: os.environ.pop(name, "") for name in (STORE_PASSWORD, KEY_PASSWORD)}
+    try:
+        trial = validate_trial(args)
+    except ValueError as problem:
+        parser.error(str(problem))
+    if trial:
+        args.keystore = args.keystore.resolve()
+        if not args.keystore.is_file() or args.keystore.is_relative_to(ROOT):
+            parser.error("use an existing trial keystore outside the checkout")
+        if not passwords[STORE_PASSWORD]:
+            parser.error(f"set {STORE_PASSWORD} for the trial signer")
+        if not passwords[KEY_PASSWORD]:
+            passwords[KEY_PASSWORD] = passwords[STORE_PASSWORD]
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         parser.error("the host SDK layout requires x86-64 Linux")
     if args.sdk is None or args.jobs < 1:
@@ -130,6 +211,8 @@ def main():
     abis = list(dict.fromkeys(args.abi or ABIS))
     original_source = source_state()
     source_revision, tracked_changes = original_source
+    if trial and tracked_changes is not None:
+        parser.error("trial builds require a clean, committed checkout")
     revision = source_revision[:12]
     if tracked_changes is not None:
         revision += "-dirty"
@@ -146,6 +229,9 @@ def main():
         "build_tools": BUILD_TOOLS,
         "ndk": NDK,
     }
+    if trial:
+        build_info.update(package_name=TRIAL_PACKAGE, version_name=args.trial_version, version_code=args.version_code,
+                          signer_sha256=args.cert_sha256.lower())
     source_commit = source_revision if tracked_changes is None else None
     engines = {
         abi: build_engine(abi, toolchain, target_dir, args.jobs, ui_sha256, source_commit) for abi in abis
@@ -163,7 +249,11 @@ def main():
         signed_apk = staging / "signed.apk"
 
         run(aapt, "compile", "--dir", APP / "res", "-o", resources)
-        run(aapt, "link", "-I", android_jar, "--manifest", APP / "AndroidManifest.xml",
+        manifest = APP / "AndroidManifest.xml"
+        if trial:
+            manifest = trial_manifest(staging / "AndroidManifest.xml",
+                                      args.trial_version, args.version_code)
+        run(aapt, "link", "-I", android_jar, "--manifest", manifest,
             "-o", base_apk, resources)
         run("javac", "--release", "8", "-classpath", android_jar, "-d", classes,
             *sorted((APP / "src").rglob("*.java")))
@@ -181,12 +271,21 @@ def main():
                 apk.writestr(entry, engine_data, compress_type=zipfile.ZIP_DEFLATED)
 
         run(zipalign, "-P", "16", "-f", "4", base_apk, aligned_apk)
-        run(apksigner, "sign", "--ks", debug_key(target_dir / "android-signing/debug.keystore"),
-            "--ks-pass", "pass:android", "--key-pass", "pass:android",
-            "--ks-key-alias", "androiddebugkey", "--out", signed_apk, aligned_apk)
-        run(apksigner, "verify", "--verbose", signed_apk)
+        if trial:
+            run(apksigner, "sign", "--ks", args.keystore, "--ks-key-alias", args.key_alias,
+                "--ks-pass", "env:" + STORE_PASSWORD, "--key-pass", "env:" + KEY_PASSWORD,
+                "--out", signed_apk, aligned_apk, env={**os.environ, **passwords})
+            report = subprocess.check_output(
+                [apksigner, "verify", "--verbose", "--print-certs", signed_apk],
+                text=True, cwd=ROOT)
+            verify_signer(report, args.cert_sha256)
+        else:
+            run(apksigner, "sign", "--ks", debug_key(target_dir / "android-signing/debug.keystore"),
+                "--ks-pass", "pass:android", "--key-pass", "pass:android",
+                "--ks-key-alias", "androiddebugkey", "--out", signed_apk, aligned_apk)
+            run(apksigner, "verify", "--verbose", signed_apk)
         suffix = "universal" if len(abis) == len(ABIS) else abis[0]
-        destination = output / f"wobbegong-android-test-{revision}-{suffix}.apk"
+        destination = output / (TRIAL_NAME if trial else f"wobbegong-android-test-{revision}-{suffix}.apk")
         with zipfile.ZipFile(signed_apk) as apk:
             entries = [entry for entry in apk.infolist() if not entry.is_dir()]
             payload = {entry.filename: apk.read(entry) for entry in entries}

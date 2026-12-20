@@ -1,4 +1,4 @@
-# Wobbegong Android test APK
+# Wobbegong Android trial and test builds
 
 This internal build uses the same Rust engine, SQLCipher vault, and local
 client as Wobbegong Secure. It requires Android 8.0 or newer and bundles
@@ -6,6 +6,33 @@ native code for ARM64 and x86-64. The app keeps the vault in its private
 storage and locks when it leaves the foreground. Its WebView and IPC stay on
 loopback. Device recovery, public relays, external link previews, and
 production distribution are outside this build.
+
+## Update a signed trial
+
+The trial channel needs a published, signed APK before the first install.
+No Play Store or Google services are required. For an installed **Wobbegong
+Trial**, open it once, then long-press its launcher icon and choose
+**Version & updates**. The screen shows the installed version and build number.
+Tap **Check for updates** to download the universal APK from GitHub. This uses
+network data and exposes your IP address to GitHub. The app makes no update
+request until you tap the button.
+
+The updater accepts only a newer version of the same package signed by the
+current certificate. It checks the downloaded APK itself, then asks Android
+to install it in place. If prompted, allow Wobbegong Trial to request installs
+and confirm the update. You can turn the permission off again in Android
+settings. Reopen the app and unlock your existing vault.
+
+If a download is interrupted, validation fails or you cancel, keep the
+installed app. Check the connection and free space, then retry from the
+shortcut. If the shortcut is unavailable, Android can also install a newer
+APK over the same app with the same signer. Check the package and certificate
+against the publisher's independently verified values before the first install.
+**Never uninstall or clear app data to get around a signature conflict.**
+Wobbegong Trial (`org.wobbegong.android.trial`) installs alongside Wobbegong
+Test (`org.wobbegong.android.test`). Each keeps its own signer and private
+vault. Keep your existing Test app if you have data there. Installing the
+trial does not migrate or link your account.
 
 ## Build on x86-64 Linux
 
@@ -33,6 +60,48 @@ only, append `--abi arm64-v8a`. The pipeline keeps its test signing key in
 `target/android-signing`. Reuse that key to update an existing installation
 while keeping its vault. Treat CI artifacts as independently signed test
 builds unless the signing key is the same.
+
+## Prepare a signed trial APK
+
+Use a clean committed checkout, the same SDK and both ABIs. The publisher
+provides an existing keystore outside the checkout, its alias and an
+independently recorded certificate SHA-256 fingerprint as 64 hex digits.
+Supply the store password through the build environment as
+`WBG_ANDROID_STORE_PASSWORD`. If the key has a separate password, also set
+`WBG_ANDROID_KEY_PASSWORD`. Keep passwords out of shell history and Git.
+
+Set the keystore path, alias and fingerprint from the publisher's configuration.
+The example version and code are illustrative. Assign a new, strictly
+increasing numeric code to every update, including a build reverting a faulty
+change. The original debug build used code 1.
+
+```sh
+python3 clients/wobbegong-android/build.py --sdk "$ANDROID_HOME" \
+  --trial-version 0.1.3 --version-code 2 \
+  --keystore "${WBG_ANDROID_KEYSTORE:?Set the external keystore path}" \
+  --key-alias "${WBG_ANDROID_ALIAS:?Set the publisher key alias}" \
+  --cert-sha256 "${WBG_ANDROID_CERT_SHA256:?Set the expected signing certificate digest}"
+```
+
+The build verifies the signed APK against the expected certificate before
+writing `target/android/wobbegong-android.apk` and its inventory. It does not
+publish anything. The updater looks for `wobbegong-android.apk` on the
+`android-trial` release of `bouldinnathan/Wobbegong`. Keep that trial asset
+separate from the default Linux release. Only the trial manifest requests
+permission to install updates. Normal test builds keep their debug signer.
+
+Run the signer, manifest and Java policy checks locally with the SDK configured.
+These checks need no signing secrets and do not install an app.
+
+```sh
+python3 -B clients/wobbegong-android/test_updates.py
+```
+
+Before promoting a build, verify an interrupted download, a canceled Android
+confirmation and an in-place upgrade on a real GrapheneOS device. Confirm
+that the original trial account and messages reopen afterward.
+
+## Previous test build results
 
 The universal test APK from `dc6a1cf` passed debug-signature verification,
 16 KiB ZIP alignment, and checks of the embedded UI and both native engines.

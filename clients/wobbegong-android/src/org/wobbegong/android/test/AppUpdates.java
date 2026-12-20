@@ -1,0 +1,382 @@
+package org.wobbegong.android.test;
+
+import android.app.Activity;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
+import android.content.pm.PackageManager;
+import android.content.pm.ShortcutInfo;
+import android.content.pm.ShortcutManager;
+import android.content.pm.Signature;
+import android.graphics.drawable.Icon;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.view.Gravity;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.lang.ref.WeakReference;
+import java.net.URL;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import javax.net.ssl.HttpsURLConnection;
+
+/** An opt-in Android trial update. No WebView, vault access or background network checks. */
+public final class AppUpdates extends Activity {
+    private static final String SOURCE =
+        "https://github.com/bouldinnathan/Wobbegong/releases/download/android-trial/wobbegong-android.apk";
+    private static final int MAX_BYTES = 128 * 1024 * 1024;
+    private static final String RETRY = " Your installed app and vault are unchanged. Try again later.";
+    private static WeakReference<AppUpdates> current = new WeakReference<>(null);
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private PackageInfo installed;
+    private File candidate;
+    private volatile int sessionId = -1;
+    private boolean visible;
+    private boolean awaitingPermission;
+
+    static void registerShortcut(Activity activity) {
+        try {
+            // The debug manifest deliberately omits this activity and the install permission.
+            ComponentName target = new ComponentName(activity, AppUpdates.class);
+            activity.getPackageManager().getActivityInfo(target, 0);
+            ShortcutManager manager = activity.getSystemService(ShortcutManager.class);
+            if (manager == null || manager.isRateLimitingActive()) return;
+            for (ShortcutInfo item : manager.getDynamicShortcuts()) {
+                if ("updates".equals(item.getId())) return;
+            }
+            ShortcutInfo shortcut = new ShortcutInfo.Builder(activity, "updates")
+                .setShortLabel("Version & updates")
+                .setIcon(Icon.createWithResource(activity, android.R.drawable.stat_sys_download))
+                .setIntent(new Intent(Intent.ACTION_VIEW).setComponent(target))
+                .build();
+            manager.addDynamicShortcuts(Collections.singletonList(shortcut));
+        } catch (PackageManager.NameNotFoundException | RuntimeException unavailable) {
+            // A disabled launcher shortcut must not prevent access to the vault.
+        }
+    }
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        current = new WeakReference<>(this);
+        try {
+            installed = getPackageManager().getPackageInfo(getPackageName(), signatureFlags());
+        } catch (PackageManager.NameNotFoundException failure) {
+            finish();
+            return;
+        }
+        // A previous download or install may have been interrupted by process death.
+        File[] old = getCacheDir().listFiles((dir, name) ->
+            name.startsWith("trial-update-") && name.endsWith(".apk"));
+        if (old != null) for (File file : old) file.delete();
+        showCheck("Check the Wobbegong trial on GitHub. This downloads the APK to verify "
+            + "its signature and version. You choose whether to install it.");
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        visible = true;
+        if (awaitingPermission) {
+            awaitingPermission = false;
+            offerInstall();
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        visible = false;
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (current.get() == this) current.clear();
+        worker.shutdownNow();
+        discard();
+        super.onDestroy();
+    }
+
+    private void discard() {
+        if (candidate != null) candidate.delete();
+        candidate = null;
+    }
+
+    private void show(String message, String button, Runnable action) {
+        if (isFinishing() || isDestroyed()) return;
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout pane = new LinearLayout(this);
+        pane.setOrientation(LinearLayout.VERTICAL);
+        pane.setGravity(Gravity.CENTER_HORIZONTAL);
+        int gap = Math.round(24 * getResources().getDisplayMetrics().density);
+        pane.setPadding(gap, gap, gap, gap);
+        TextView header = new TextView(this);
+        header.setTextSize(22);
+        header.setText("Wobbegong " + installed.versionName + " · build " + code(installed));
+        pane.addView(header);
+        TextView detail = new TextView(this);
+        detail.setPadding(0, gap, 0, gap);
+        detail.setTextSize(17);
+        detail.setText(message);
+        pane.addView(detail);
+        if (action != null) {
+            Button next = new Button(this);
+            next.setText(button);
+            next.setOnClickListener(view -> { next.setEnabled(false); action.run(); });
+            pane.addView(next);
+        }
+        Button close = new Button(this);
+        close.setText("Close");
+        close.setOnClickListener(view -> finish());
+        pane.addView(close);
+        scroll.addView(pane);
+        setContentView(scroll);
+    }
+
+    private void showCheck(String message) {
+        discard();
+        show(message, "Check for updates", () -> {
+            show("Downloading and checking the update…", null, null);
+            worker.execute(this::check);
+        });
+    }
+
+    private void check() {
+        File file = null;
+        try {
+            file = File.createTempFile("trial-update-", ".apk", getCacheDir());
+            download(file);
+            PackageInfo update = getPackageManager().getPackageArchiveInfo(file.getPath(), signatureFlags());
+            if (update == null || update.applicationInfo == null
+                    || update.applicationInfo.minSdkVersion > Build.VERSION.SDK_INT
+                    || !Policy.matches(installed.packageName, signer(installed),
+                                       update.packageName, signer(update))) {
+                throw new SecurityException();
+            }
+            if (!Policy.newer(code(installed), code(update))) {
+                runOnUiThread(() -> showCheck("No newer signed trial is available."));
+                return;
+            }
+            File verified = file;
+            file = null;
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing()) {
+                    verified.delete();
+                    return;
+                }
+                candidate = verified;
+                show("Verified Wobbegong " + update.versionName + " · build " + code(update)
+                    + ". Android will ask before replacing this app. Your vault stays on this device.",
+                    "Continue", this::offerInstall);
+            });
+        } catch (SecurityException invalid) {
+            runOnUiThread(() -> showCheck("Wrong app, incompatible APK or unrecognized signer." + RETRY));
+        } catch (IOException | RuntimeException failed) {
+            runOnUiThread(() -> showCheck("Could not get a complete trial update from GitHub." + RETRY));
+        } finally {
+            if (file != null) file.delete();
+        }
+    }
+
+    private void offerInstall() {
+        if (!getPackageManager().canRequestPackageInstalls()) {
+            show("To update in place, allow this app to request installs in Android settings. "
+                + "You can turn this permission off again afterward.", "Open settings", () -> {
+                try {
+                    awaitingPermission = true;
+                    startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName())));
+                } catch (RuntimeException unavailable) {
+                    awaitingPermission = false;
+                    showCheck("Install settings are unavailable." + RETRY);
+                }
+            });
+            return;
+        }
+        show("The signed trial is ready. Android will ask you to confirm.", "Install update", () -> {
+            File verified = candidate;
+            show("Waiting for Android to install the update…", null, null);
+            worker.execute(() -> install(verified));
+        });
+    }
+
+    private void install(File file) {
+        PackageInstaller installer = getPackageManager().getPackageInstaller();
+        try {
+            for (PackageInstaller.SessionInfo prior : installer.getMySessions()) {
+                if (getPackageName().equals(prior.getAppPackageName())) {
+                    installer.abandonSession(prior.getSessionId());
+                }
+            }
+            PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
+                PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+            params.setAppPackageName(getPackageName());
+            params.setSize(file.length());
+            if (Build.VERSION.SDK_INT >= 31) {
+                params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED);
+            }
+            sessionId = installer.createSession(params);
+            try (PackageInstaller.Session session = installer.openSession(sessionId)) {
+                try (InputStream in = new FileInputStream(file);
+                     OutputStream out = session.openWrite("base.apk", 0, file.length())) {
+                    Policy.copy(in, out, file.length());
+                    session.fsync(out);
+                }
+                // Android fills the status extras. Only a private, explicit receiver accepts them.
+                Intent result = new Intent(this, Result.class);
+                int flags = PendingIntent.FLAG_CANCEL_CURRENT;
+                if (Build.VERSION.SDK_INT >= 31) flags |= PendingIntent.FLAG_MUTABLE;
+                PendingIntent callback = PendingIntent.getBroadcast(this, sessionId, result, flags);
+                session.commit(callback.getIntentSender());
+            }
+        } catch (IOException | RuntimeException failed) {
+            abandon(installer, sessionId);
+            sessionId = -1;
+            runOnUiThread(() -> showCheck("Android could not stage this update." + RETRY));
+        } finally {
+            file.delete();
+        }
+    }
+
+    private static void abandon(PackageInstaller installer, int id) {
+        if (id < 0) return;
+        try {
+            installer.abandonSession(id);
+        } catch (RuntimeException ended) {
+            // A session can disappear between delivery of the callback and cancellation.
+        }
+    }
+
+    public static final class Result extends BroadcastReceiver {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            int id = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1);
+            int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+            AppUpdates owner = current.get();
+            if (id < 0 || owner == null || id != owner.sessionId) {
+                if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                    abandon(context.getPackageManager().getPackageInstaller(), id);
+                }
+                return;
+            }
+            if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                try {
+                    Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
+                    if (owner.visible && confirm != null) {
+                        owner.startActivity(confirm);
+                        return;
+                    }
+                } catch (RuntimeException unavailable) {
+                    // Restart the user-initiated flow if confirmation cannot be displayed.
+                }
+                abandon(context.getPackageManager().getPackageInstaller(), id);
+            }
+            owner.sessionId = -1;
+            if (status == PackageInstaller.STATUS_SUCCESS) owner.finish();
+            else owner.showCheck("Android canceled or could not install the update." + RETRY);
+        }
+    }
+
+    private static int signatureFlags() {
+        return Build.VERSION.SDK_INT >= 28 ? PackageManager.GET_SIGNING_CERTIFICATES
+                                           : PackageManager.GET_SIGNATURES;
+    }
+
+    private static long code(PackageInfo info) {
+        return Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
+    }
+
+    private static byte[] signer(PackageInfo info) {
+        Signature[] signatures = info.signatures;
+        if (Build.VERSION.SDK_INT >= 28) {
+            if (info.signingInfo == null) return null;
+            signatures = info.signingInfo.getApkContentsSigners();
+        }
+        if (signatures == null || signatures.length != 1) return null;
+        return signatures[0].toByteArray();
+    }
+
+    static final class Policy {
+        static boolean newer(long installed, long candidate) {
+            return candidate > installed && candidate <= 2_100_000_000L;
+        }
+
+        static boolean matches(String app, byte[] signer, String candidate, byte[] other) {
+            return app.equals(candidate) && signer != null && signer.length != 0
+                && Arrays.equals(signer, other);
+        }
+
+        static boolean allowed(URL url) {
+            String host = url.getHost();
+            return "https".equals(url.getProtocol()) && url.getUserInfo() == null
+                && (url.getPort() == -1 || url.getPort() == 443)
+                && ("github.com".equals(host) || "release-assets.githubusercontent.com".equals(host)
+                    || "objects.githubusercontent.com".equals(host));
+        }
+
+        static void copy(InputStream in, OutputStream out, long expected) throws IOException {
+            byte[] buffer = new byte[64 * 1024];
+            long total = 0;
+            long start = System.nanoTime();
+            int count;
+            while ((count = in.read(buffer)) != -1) {
+                total += count;
+                if (total > MAX_BYTES || (expected >= 0 && total > expected)
+                        || Thread.currentThread().isInterrupted()
+                        || System.nanoTime() - start > 180_000_000_000L) throw new IOException();
+                out.write(buffer, 0, count);
+            }
+            if (total == 0 || (expected >= 0 && total != expected)) throw new IOException();
+        }
+    }
+
+    private static void download(File file) throws IOException {
+        URL url = new URL(SOURCE);
+        for (int redirects = 0; redirects <= 4; redirects++) {
+            if (!Policy.allowed(url)) throw new IOException();
+            HttpsURLConnection connection = (HttpsURLConnection) url.openConnection();
+            try {
+                connection.setInstanceFollowRedirects(false);
+                connection.setConnectTimeout(10_000);
+                connection.setReadTimeout(20_000);
+                connection.setUseCaches(false);
+                connection.setRequestProperty("Accept-Encoding", "identity");
+                int status = connection.getResponseCode();
+                if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+                    String location = connection.getHeaderField("Location");
+                    if (location == null) throw new IOException();
+                    url = new URL(url, location);
+                    continue;
+                }
+                if (status != 200) throw new IOException();
+                long expected = connection.getContentLengthLong();
+                if (expected == 0 || expected > MAX_BYTES) throw new IOException();
+                try (InputStream in = connection.getInputStream();
+                     OutputStream out = new FileOutputStream(file)) {
+                    Policy.copy(in, out, expected);
+                }
+                return;
+            } finally {
+                connection.disconnect();
+            }
+        }
+        throw new IOException();
+    }
+
+}
