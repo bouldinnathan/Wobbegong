@@ -11,17 +11,17 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import tarfile
 import tempfile
 
 import arch
 import debian
-from build import BINARIES, write_archive
+from build import git, write_archive
 from native_layout import PACKAGE_DIR, PUBLIC, installed_files
+from release_inventory import read_build
+from release_record import verify_record, write_record
 
 
 REPOSITORY = "https://github.com/bouldinnathan/Wobbegong"
-BUILD_HOME_PATH = re.compile(rb"/(?:home|Users)/[^/\x00\r\n]+/")
 PORTABLE_PACKAGE = re.compile(
     r"wobbegong-((?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}-[1-9][0-9]{0,5})"
     r"-x86_64\.pkg\.tar\.zst"
@@ -113,28 +113,6 @@ def renew_index(args, stage_dir):
                        args.signing_key, int(datetime.now(timezone.utc).timestamp()))
 
 
-def read_payload(archive, commit):
-    prefix = f"wobbegong-secure-private-{commit[:12]}-linux-x86_64"
-    with tarfile.open(archive, "r:gz") as package:
-        def read(name):
-            member = package.getmember(f"{prefix}/{name}")
-            if not member.isfile():
-                raise ValueError(f"Expected a regular file in the build archive: {name}")
-            return package.extractfile(member).read()
-
-        manifest = json.loads(read("build.json"))
-        if manifest["source_commit"] != commit or manifest["architecture"] != "x86_64":
-            raise ValueError("The supplied archive does not match the source commit and architecture")
-        glibc = manifest["elf_glibc_minimum"]
-        if tuple(map(int, glibc.split("."))) > (2, 39, 0):
-            raise ValueError(f"The archive requires glibc {glibc}; Ubuntu 24.04 has glibc 2.39")
-        payload = {f"bin/{name}": read(f"bin/{name}") for name in BINARIES}
-        for name, binary in payload.items():
-            if BUILD_HOME_PATH.search(binary):
-                raise ValueError(f"{name} contains an absolute home path. Remap build paths before publishing.")
-        return payload, manifest, read("THIRD_PARTY_NOTICES.txt")
-
-
 def apt_feed(root, package, fingerprint):
     package_path = root / "pool/main/w/wobbegong" / package.name
     package_path.parent.mkdir(parents=True)
@@ -193,13 +171,19 @@ def stage(args, stage_dir):
     if args.renew_portable_index:
         renew_index(args, stage_dir)
         return
-    payload, manifest, notices = read_payload(args.archive, args.commit)
+    build = read_build(args.archive, args.sbom, args.commit)
+    payload, manifest, notices = build.payload, dict(build.manifest), build.notices
     license_text = args.license_file.read_bytes()
     manifest["release_version"] = args.version
     manifest["package_release"] = args.package_release
     manifest_bytes = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode()
     glibc = manifest["elf_glibc_minimum"]
-    epoch = int(datetime.now(timezone.utc).timestamp())
+    # Reassemble the same package with the source timestamp. Channel metadata
+    # still needs a fresh publication time and a bounded validity period.
+    revision, timestamp = git("--no-replace-objects", "show", "-s", "--format=%H %ct", args.commit).split()
+    if revision != args.commit or int(timestamp) <= 0:
+        raise ValueError("Expected the original source commit and timestamp in the local checkout")
+    epoch = int(timestamp)
     feed = stage_dir / "feed"
     release = feed / "portable/preview" if args.portable_preview else stage_dir / "release"
     release.mkdir(parents=True)
@@ -224,16 +208,17 @@ def stage(args, stage_dir):
             package_release=args.package_release, build_root=args.arch_build_root,
         )
         shutil.move(work / pac.name, pac)
+    published = int(datetime.now(timezone.utc).timestamp())
     if args.portable_preview:
         sign_file(pac, args.signing_key)
         gpg(args.signing_key, "--no-armor", "--output", release / "wobbegong.gpg",
             "--export", args.signing_key)
-        portable_index(release, pac, "preview", args.signing_key, epoch)
+        portable_index(release, pac, "preview", args.signing_key, published)
         return
     apt_feed(feed / "apt", deb, args.signing_key)
     signature = arch_feed(feed / "arch/x86_64", pac, args.signing_key)
     portable_index(feed / "portable/stable", feed / "arch/x86_64" / pac.name,
-                   "stable", args.signing_key, epoch)
+                   "stable", args.signing_key, published)
     shutil.copyfile(signature, release / signature.name)
     gpg(args.signing_key, "--output", feed / "wobbegong.gpg", "--export", args.signing_key)
     shutil.copyfile(feed / "wobbegong.gpg", release / "wobbegong.gpg")
@@ -241,8 +226,13 @@ def stage(args, stage_dir):
     bootstrap.write_text(installer)
     commit_file = release / "build.json"
     commit_file.write_bytes(manifest_bytes)
-    shutil.copyfile(args.sbom, release / args.sbom.name)
-    shutil.copyfile(args.license_file, release / "LICENSE.txt")
+    (release / (build.archive_identity["name"] + ".cdx.json")).write_bytes(build.sbom_bytes)
+    (release / "LICENSE.txt").write_bytes(license_text)
+    record = write_record(release, commit=args.commit, package_version=package_version,
+                          epoch=epoch, archive=build.archive_identity, scope=build.scope)
+    sign_file(record, args.signing_key)
+    verify_record(release, fingerprint=args.signing_key, package_version=package_version,
+                  commit=args.commit)
     write_install_instructions(stage_dir, args.version, bootstrap, package_version)
 
 

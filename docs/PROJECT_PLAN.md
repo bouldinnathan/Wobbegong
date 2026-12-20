@@ -708,6 +708,14 @@ and the invited Beta review remain separate checks.
 - [ ] PROD-04 Demonstrate recovery after a lost device or failed update. Stop unsafe rollout, notify users and issue a compatible signed revision without losing data.
 - [ ] PROD-05 Assign signing, security reporting and incident owners. Document response targets, disclosure, key rotation and user notification.
 
+The development [Linux release tools](../packaging/wobbegong-secure-linux/RELEASE.md#verify-a-complete-linux-release)
+check the inventory before signing and bind the final assets to a specific
+source commit and package revision. Using a disposable key and the same
+`5ead7d1` archive, two staging runs produced byte-identical Debian and Arch
+packages and fresh feed metadata. Independent builds from source and the
+license and update trust reviews remain open. The public and staged
+releases are unchanged.
+
 ### Platform decisions
 
 Track additional targets separately under the [platform order](PLATFORM_SUPPORT.md).

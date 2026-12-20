@@ -40,7 +40,16 @@ python3 -B packaging/wobbegong-secure-linux/stage-release.py \
   --output-dir "$wbg_release_output"
 ```
 
-Upload the contents of `release/` to the GitHub release at `v$wbg_version`.
+Keep the original source commit available in the local Git checkout.
+Staging uses its timestamp to assemble both packages. The portable index
+gets a fresh issue date and 30-day validity window on every publication.
+Before signing, staging checks the archive and its matching CycloneDX
+inventory, including the clean-source declaration, executable digests,
+packaged files and declared UI hashes. A renamed or mismatched sidecar
+stops staging.
+
+Upload the whole `release/` directory, including `release.json` and
+`release.json.sig`, as assets of the GitHub release at `v$wbg_version`.
 Commit the contents of `feed/` to the `packages` branch of the distribution
 repository. When updating the branch, copy the new feed over the old one so
 versioned package files and APT by-hash indexes stay available to clients with
@@ -66,6 +75,36 @@ full commit and the script's SHA-256 digest in all three README commands.
 Verify the downloaded bytes against the source. The installer already
 pins the public package key. Stable staging rejects a different signing key and
 copies the script unchanged into the next release.
+
+## Verify a complete Linux release
+
+For stable builds staged with this version of the tool, download all ten
+assets into an empty directory. Exclude GitHub's generated source archives.
+The public v0.1.3 and the original staged v0.1.4 predate this record.
+Run the following from a trusted source checkout using the previously
+approved publisher fingerprint, full source commit and package version.
+The package version includes the revision, for example `0.1.5-1`.
+
+```sh
+python3 -B packaging/wobbegong-secure-linux/release_record.py \
+  "${wbg_download_dir:?Set the release download directory}" \
+  --fingerprint "${wbg_release_fingerprint:?Set the approved publisher fingerprint}" \
+  --commit "${wbg_source_commit:?Set the approved 40-character source commit}" \
+  --package-version "${wbg_package_version:?Set the approved version and revision}"
+```
+
+The verifier checks the detached signature against the expected primary
+key and compares the release identity, filenames, lengths and SHA-256
+digests. It runs offline with a temporary keyring. A key supplied in the
+download cannot establish the publisher's identity on its own. Check for
+withdrawals and signing-key changes separately before distribution.
+
+The signed record identifies the input archive, its incomplete dependency
+inventory and the eight published assets. To compare package assembly,
+stage twice with the same inputs, source checkout, packaging tools and Arch
+root. Compare the `.deb` and `.pkg.tar.zst` bytes. Signatures and feed
+timestamps can differ. This comparison covers packaging an existing archive.
+Rebuilding its binaries independently from source is a separate check.
 
 ## Signed portable channels
 

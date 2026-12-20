@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-20T21:26:14Z",
+  "updated_at": "2026-12-20T21:30:55Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -85,7 +85,7 @@
       "milestone": "PRODUCTION",
       "title": "Complete independent security review and production hardening",
       "status": "in_progress",
-      "note": "Public Linux package revision 0.1.0-2 removes workstation build paths and uses isolated Arch build metadata. Signature and Ubuntu glibc compatibility metadata checks passed. Broader production hardening continues under this task."
+      "note": "Dev Linux staging validates the inventory and signs an eight-asset record. Two local runs from the same 5ead7d1 input archive reproduced the Debian and Arch packages with a disposable signer. Independent source builds and reviews remain open."
     },
     {
       "id": "P-02",
