@@ -201,6 +201,10 @@ CREATE TABLE IF NOT EXISTS muted_dm_alerts (
     contact_id TEXT PRIMARY KEY NOT NULL REFERENCES contacts(contact_id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS blocked_dm_contacts (
+    contact_id TEXT PRIMARY KEY NOT NULL REFERENCES contacts(contact_id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS relay_copy_goals (
     contact_id TEXT PRIMARY KEY NOT NULL REFERENCES contacts(contact_id) ON DELETE CASCADE,
     copies INTEGER NOT NULL CHECK (copies BETWEEN 1 AND 32)
@@ -1921,6 +1925,59 @@ impl VaultDb {
             conn.prepare("SELECT contact_id FROM muted_dm_alerts ORDER BY contact_id")?;
         let contacts = stmt.query_map([], |row| row.get(0))?;
         Ok(contacts.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Checks whether direct messages with this contact are blocked in this vault.
+    ///
+    /// # Errors
+    /// Returns an error on database read failure.
+    pub fn dm_blocked(&self, contact_id: &str) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM blocked_dm_contacts WHERE contact_id = ?1)",
+            [contact_id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Lists blocked DM contacts in stable account ID order.
+    ///
+    /// # Errors
+    /// Returns an error on database read failure.
+    pub fn blocked_dm_contacts(&self) -> Result<Vec<String>> {
+        let conn = self.lock_conn()?;
+        Self::read_blocked_dm_contacts(&conn)
+    }
+
+    fn read_blocked_dm_contacts(conn: &Connection) -> Result<Vec<String>> {
+        let mut stmt =
+            conn.prepare("SELECT contact_id FROM blocked_dm_contacts ORDER BY contact_id")?;
+        let contacts = stmt.query_map([], |row| row.get(0))?;
+        Ok(contacts.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Changes only this DM block, preserving sessions, history and queued messages.
+    ///
+    /// # Errors
+    /// Returns an error if the change or its updated contact list cannot be committed.
+    pub fn set_dm_blocked(&self, contact_id: &str, blocked: bool) -> Result<Vec<String>> {
+        let conn = self.lock_conn()?;
+        let tx = conn.unchecked_transaction()?;
+        if blocked {
+            tx.execute(
+                "INSERT INTO blocked_dm_contacts (contact_id) VALUES (?1)
+                 ON CONFLICT(contact_id) DO NOTHING",
+                [contact_id],
+            )?;
+        } else {
+            tx.execute(
+                "DELETE FROM blocked_dm_contacts WHERE contact_id = ?1",
+                [contact_id],
+            )?;
+        }
+        let contacts = Self::read_blocked_dm_contacts(&tx)?;
+        tx.commit()?;
+        Ok(contacts)
     }
 
     /// Reads the optional monitoring goal for a DM without changing placement.

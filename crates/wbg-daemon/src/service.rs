@@ -75,9 +75,9 @@ use crate::types::{
     AttachmentRef, CommonsFileRevision, CommonsMediaSource, ConnectPeerRequest,
     ConnectPeerResponse, ContactView, ContactsListResponse, CreateAccountRequest,
     CreateInviteResponse, DaemonEvent, DirectX3dhBootstrap, DirectX3dhEnvelope, DmAlertsRequest,
-    DmAlertsSnapshot, DmReceiptKey, DmWirePayload, EmbedPreview, HandleDirectoryCard,
-    InviteOfferPayload, InviteResponsePayload, InviteWireToken, KnownPeerEndpoint,
-    LockAccountResponse, MarkReadRequest, MarkReadResponse, MediaCacheFailure,
+    DmAlertsSnapshot, DmBlockRequest, DmBlocksSnapshot, DmReceiptKey, DmWirePayload, EmbedPreview,
+    HandleDirectoryCard, InviteOfferPayload, InviteResponsePayload, InviteWireToken,
+    KnownPeerEndpoint, LockAccountResponse, MarkReadRequest, MarkReadResponse, MediaCacheFailure,
     MediaDownloadRequest, MediaDownloadResponse, MediaReplicationReport, MediaStorageStatus,
     MediaUploadRequest, MediaUploadResponse, MessageEnvelopeResponse, MessageView,
     MessagesListResponse, OutboxJournalTask, PassphraseRequest, PendingContactInvite,
@@ -166,6 +166,7 @@ pub(crate) struct UnlockedRuntime {
     /// The issuer's unconsumed offers, keyed by sealed record ID.
     pub(crate) pending_invites: HashMap<[u8; 32], PendingContactInvite>,
     dm_alerts_revision: u64,
+    dm_blocks_revision: u64,
     relay_copy_goals_revision: u64,
     /// Known Space co-members (`account_id -> KnownPeerEndpoint`).
     pub(crate) known_endpoints: BTreeMap<String, KnownPeerEndpoint>,
@@ -221,7 +222,15 @@ impl UnlockedRuntime {
         Ok(())
     }
 
+    pub(crate) fn ensure_dm_allowed(&self, contact_id: &str) -> Result<()> {
+        if self.vault.dm_blocked(contact_id)? {
+            return Err(DaemonError::DmContactBlocked);
+        }
+        Ok(())
+    }
+
     pub(crate) fn authorized_dm_contact(&self, contact_id: &str) -> Result<ContactRecord> {
+        self.ensure_dm_allowed(contact_id)?;
         let contact = self
             .vault
             .get_contact(contact_id)?
@@ -1599,6 +1608,7 @@ impl DaemonCore {
             private_route,
             pending_invites: HashMap::new(),
             dm_alerts_revision: 0,
+            dm_blocks_revision: 0,
             relay_copy_goals_revision: 0,
             known_endpoints: BTreeMap::new(),
             active_calls: BTreeMap::new(),
@@ -1868,6 +1878,7 @@ impl DaemonCore {
             private_route,
             pending_invites,
             dm_alerts_revision: 0,
+            dm_blocks_revision: 0,
             relay_copy_goals_revision: 0,
             known_endpoints: parsed_bundle.known_endpoints.clone(),
             active_calls: BTreeMap::new(),
@@ -2493,6 +2504,27 @@ impl DaemonCore {
         dest: &PrivateRoute,
         message: AppMessage,
     ) -> Result<bool> {
+        self.send_route_message_report_for(dest, message, None)
+            .await
+    }
+
+    // Route selection may wait for other routers. Recheck the owner's
+    // decision immediately before every handoff, including fallbacks.
+    pub(crate) async fn send_route_message_report_for(
+        &self,
+        dest: &PrivateRoute,
+        message: AppMessage,
+        dm: Option<(&VaultDb, &str)>,
+    ) -> Result<bool> {
+        let check_block = || -> Result<()> {
+            if let Some((vault, peer)) = dm
+                && vault.dm_blocked(peer)?
+            {
+                return Err(DaemonError::DmContactBlocked);
+            }
+            Ok(())
+        };
+        check_block()?;
         if self.network.offline() || self.require_private_tunnel(dest).is_err() {
             return Err(DaemonError::RemoteTransportDisabled);
         }
@@ -2549,6 +2581,7 @@ impl DaemonCore {
             let mut outbound = dest.clone();
             outbound.hops[0] = next;
             let safety = SafetyRoute::new(vec![safety_hop.clone()]);
+            check_block()?;
             if let Ok(stored) = self
                 .overlay
                 .send_message_route_report(Some(&safety), &outbound, message.clone())
@@ -2571,6 +2604,7 @@ impl DaemonCore {
         {
             let mut outbound = dest.clone();
             outbound.hops[0] = dest.hops[0].router_session();
+            check_block()?;
             let stored = self
                 .overlay
                 .send_message_route_report(Some(&safety), &outbound, message)
@@ -2599,6 +2633,7 @@ impl DaemonCore {
             return Err(DaemonError::RemoteTransportDisabled);
         }
         let empty_safety = SafetyRoute::empty();
+        check_block()?;
         Ok(self
             .overlay
             .send_message_route_report(Some(&empty_safety), dest, message)
@@ -3524,6 +3559,7 @@ impl DaemonCore {
         let record_id_bytes = invitee_cap.record_id.to_bytes();
         let inviter_id = prekey_bundle.identity.account_id();
         let inviter_id_str = inviter_id.to_wbg0_string();
+        rt.ensure_dm_allowed(&inviter_id_str)?;
         rt.check_mesh_route(
             &inviter_id_str,
             &PrivateRoute::from_bytes(&offer.inviter_route_bytes)?,
@@ -4052,6 +4088,10 @@ impl DaemonCore {
                 revision: rt.dm_alerts_revision,
                 muted_contacts: rt.vault.muted_dm_alerts()?,
             },
+            dm_blocks: DmBlocksSnapshot {
+                revision: rt.dm_blocks_revision,
+                blocked_contacts: rt.vault.blocked_dm_contacts()?,
+            },
             relay_copy_goals: RelayCopyGoalsSnapshot {
                 revision: rt.relay_copy_goals_revision,
                 goals: rt.vault.relay_copy_goals()?,
@@ -4072,6 +4112,29 @@ impl DaemonCore {
             goals,
         };
         self.emit_event("relay_copy_goals_updated", json!(&snapshot));
+        Ok(snapshot)
+    }
+
+    pub(crate) async fn set_dm_block(&self, req: DmBlockRequest) -> Result<DmBlocksSnapshot> {
+        let mut guard = self.unlocked.lock().await;
+        let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
+        if rt.vault.get_contact(&req.contact_id)?.is_none() {
+            return Err(DaemonError::NotFound("contact".into()));
+        }
+        let blocked_contacts = rt.vault.set_dm_blocked(&req.contact_id, req.blocked)?;
+        rt.dm_blocks_revision += 1;
+        let snapshot = DmBlocksSnapshot {
+            revision: rt.dm_blocks_revision,
+            blocked_contacts,
+        };
+        if req.blocked {
+            if let Some(room_id) = rt.stop_blocked_dm_call(&req.contact_id) {
+                self.emit_event("call_state", json!({"room_id":room_id, "participants":[]}));
+            }
+        } else {
+            self.outbox_notify.notify_one();
+        }
+        self.emit_event("dm_blocks_updated", json!(&snapshot));
         Ok(snapshot)
     }
 
@@ -4578,6 +4641,7 @@ impl DaemonCore {
         let (msg_id, dest_route, frame, vault_arc) = {
             let guard = self.unlocked.lock().await;
             let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            rt.ensure_dm_allowed(contact_id)?;
             if let Some(message) = self.replay_dm_send(rt, contact_id, operation)? {
                 return Ok(MessageEnvelopeResponse { message });
             }
@@ -4677,6 +4741,7 @@ impl DaemonCore {
                 msg.scope_kind == MessageScopeKind::Dm && msg.sender_id == rt.account_id_str
             })
             .ok_or_else(|| DaemonError::NotFound("outgoing direct message".into()))?;
+        rt.ensure_dm_allowed(&record.scope_id)?;
         let entry_id = format!("dm:{message_id}");
         if record.deleted
             || record.receipt_state.is_recipient_confirmed()
@@ -4743,7 +4808,7 @@ impl DaemonCore {
                 now_ms.saturating_add(OUTBOX_DM_ACK_RETRY_MS),
             );
             self.record_dm_forwarding(&vault_arc, &msg_id, stored)?;
-        } else {
+        } else if !vault_arc.dm_blocked(contact_id)? {
             let now_ms = unix_ms();
             let _ = vault_arc.mark_outbox_attempt(
                 &format!("dm:{msg_id}"),
@@ -4781,6 +4846,7 @@ impl DaemonCore {
         let has_receipt = {
             let guard = self.unlocked.lock().await;
             let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            rt.ensure_dm_allowed(contact_id)?;
             let contact = rt
                 .vault
                 .get_contact(contact_id)?
@@ -5182,6 +5248,13 @@ impl DaemonCore {
             updated_at_ms: now_ms,
         };
 
+        // Keep the established ratchet in sync without accepting content,
+        // publishing receipts or replacing a trusted route while blocked.
+        if rt.vault.dm_blocked(sender_id_str)? {
+            rt.vault.put_dm_session(&next_session)?;
+            return Ok(InboundDmOutcome::Prime);
+        }
+
         if contact
             .dht_record_cap_opt
             .as_deref()
@@ -5255,6 +5328,9 @@ impl DaemonCore {
             let has_session = rt.vault.get_dm_session(&sender_id_str)?.is_some();
 
             if existing_contact.is_none() || !has_session {
+                if rt.vault.dm_blocked(&sender_id_str)? {
+                    return Ok(());
+                }
                 let Some(ref env) = direct_x3dh_env else {
                     return Ok(());
                 };
@@ -5281,6 +5357,9 @@ impl DaemonCore {
                 // If we already decrypted and stored `msg_id` earlier (sender outbox retry),
                 // re-emit `DmReceiptAck` idempotently!
                 if let Some(existing) = rt.vault.get_message(msg_id)? {
+                    if rt.vault.dm_blocked(&sender_id_str)? {
+                        return Ok(());
+                    }
                     if existing.scope_kind != MessageScopeKind::Dm
                         || existing.scope_id != sender_id_str
                         || existing.sender_id != sender_id_str
@@ -5457,6 +5536,9 @@ impl DaemonCore {
         msg_id: &str,
         state_code: u8,
     ) -> Result<()> {
+        if vault.dm_blocked(peer_id_str)? {
+            return Ok(());
+        }
         let Some(ack) = Self::dm_receipt_ack(vault, my_id_bytes, peer_id_str, msg_id, state_code)?
         else {
             return Ok(());
@@ -5589,6 +5671,18 @@ impl DaemonCore {
         })
     }
 
+    // A DM block does not revoke common space membership or stop a signed
+    // deletion. Content, contact handshakes and receipts are separate.
+    fn direct_push(message: &AppMessage) -> bool {
+        matches!(
+            message,
+            AppMessage::DmRatchetFrame { .. }
+                | AppMessage::DmReceiptAck { .. }
+                | AppMessage::DmRouteUpdate { .. }
+                | AppMessage::InviteHandshake { .. }
+        ) || matches!(message, AppMessage::ReactionFrame { scope_kind, .. } if scope_kind == "dm")
+    }
+
     pub(crate) async fn deliver_or_queue_route_push(
         &self,
         vault: &VaultDb,
@@ -5597,9 +5691,24 @@ impl DaemonCore {
         route: &PrivateRoute,
         msg: AppMessage,
     ) {
-        if self.send_route_message(route, msg.clone()).await.is_ok() {
-            let _ = vault.ack_outbox_entry(&entry_id);
-            return;
+        let dm = if Self::direct_push(&msg) {
+            let Some(peer) = peer_id.as_deref() else {
+                return;
+            };
+            Some((vault, peer))
+        } else {
+            None
+        };
+        match self
+            .send_route_message_report_for(route, msg.clone(), dm)
+            .await
+        {
+            Ok(_) => {
+                let _ = vault.ack_outbox_entry(&entry_id);
+                return;
+            }
+            Err(DaemonError::DmContactBlocked) => return,
+            Err(_) => {}
         }
         let receipt = matches!(&msg, AppMessage::DmReceiptAck { .. });
         if let Ok(entry) = self.route_push_outbox_entry(entry_id, peer_id, route, msg, 1)
@@ -5708,6 +5817,9 @@ impl DaemonCore {
                     if !force_unconfirmed_dm && entry.next_retry_ms > now_ms {
                         continue;
                     }
+                    if vault_arc.dm_blocked(&contact_id)? {
+                        continue;
+                    }
                     let maybe_route = self
                         .resolve_latest_peer_route(&contact_id, &mut refreshed_routes)
                         .await;
@@ -5715,10 +5827,23 @@ impl DaemonCore {
                         continue;
                     }
                     let report = if let Some(route) = maybe_route.as_ref() {
-                        self.send_route_message_report(route, message).await.ok()
+                        match self
+                            .send_route_message_report_for(
+                                route,
+                                message,
+                                Some((vault_arc, &contact_id)),
+                            )
+                            .await
+                        {
+                            Err(DaemonError::DmContactBlocked) => continue,
+                            result => result.ok(),
+                        }
                     } else {
                         None
                     };
+                    if report.is_none() && vault_arc.dm_blocked(&contact_id)? {
+                        continue;
+                    }
                     let base_delay = if let Some(stored) = report {
                         self.record_dm_forwarding(vault_arc, &msg_id, stored)?;
                         OUTBOX_DM_ACK_RETRY_MS
@@ -5740,6 +5865,17 @@ impl DaemonCore {
                     message,
                     ..
                 } => {
+                    let dm = if Self::direct_push(&message) {
+                        let Some(peer) = peer_id.as_deref() else {
+                            continue;
+                        };
+                        if vault_arc.dm_blocked(peer)? {
+                            continue;
+                        }
+                        Some((vault_arc.as_ref(), peer))
+                    } else {
+                        None
+                    };
                     if matches!(&message, AppMessage::DmRouteUpdate { .. }) {
                         self.flush_dm_route_update(vault_arc, &entry, message)
                             .await?;
@@ -5793,7 +5929,10 @@ impl DaemonCore {
                                 .as_ref()
                                 .is_some_and(|id| self.mesh_route_allowed(id, r)))
                     {
-                        self.send_route_message(r, message).await.is_ok()
+                        match self.send_route_message_report_for(r, message, dm).await {
+                            Err(DaemonError::DmContactBlocked) => continue,
+                            result => result.is_ok(),
+                        }
                     } else {
                         false
                     };
@@ -7438,6 +7577,7 @@ fn local_dm_commons(
 }
 
 fn require_share_destination(rt: &UnlockedRuntime, contact_id: &str) -> Result<()> {
+    rt.ensure_dm_allowed(contact_id)?;
     if rt.vault.get_contact(contact_id)?.is_none() || rt.vault.get_dm_session(contact_id)?.is_none()
     {
         return Err(DaemonError::NotFound("destination DM".into()));

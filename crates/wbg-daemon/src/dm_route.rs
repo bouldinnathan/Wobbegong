@@ -241,17 +241,24 @@ fn current_update_destination(
 }
 
 struct PublishedRoute {
+    peer_id: String,
     owner_pk: [u8; 32],
     entry: SignedSubkey,
 }
 
 impl PublishedRoute {
-    async fn send(&self, core: &DaemonCore, relay: &RouteHop) -> Result<()> {
+    async fn send(
+        &self,
+        core: &DaemonCore,
+        relay: &RouteHop,
+        session: &Weak<VaultDb>,
+    ) -> Result<()> {
         let register = AppCall::DhtRegister {
             owner_pk: self.owner_pk,
             schema_cbor: DhtSchema::SingleOwner { subkey_count: 1 }.to_canonical_cbor()?,
         };
         let _ = core.overlay.call_direct(relay, register).await?;
+        core.ensure_route_session(session, &self.peer_id).await?;
         let update = AppCall::DhtPut {
             record_id: self.entry.record_id.to_bytes(),
             subkey: ROUTE_SLOT,
@@ -290,7 +297,9 @@ impl DaemonCore {
             let mut updates = Vec::new();
             let route_bytes = rt.private_route.to_bytes()?;
             for contact in &contacts {
-                if rt.check_mesh_contact(contact).is_err() {
+                if rt.vault.dm_blocked(&contact.contact_id)?
+                    || rt.check_mesh_contact(contact).is_err()
+                {
                     continue;
                 }
                 let Some(peer) = verified_descriptor(contact) else {
@@ -326,6 +335,7 @@ impl DaemonCore {
                     self.outbox_notify.notify_one();
                 }
                 updates.push(PublishedRoute {
+                    peer_id: contact.contact_id.clone(),
                     owner_pk: cap.owner_pk,
                     entry,
                 });
@@ -333,14 +343,17 @@ impl DaemonCore {
             (updates, Arc::downgrade(&rt.vault))
         };
         for update in &updates {
-            if !self.current_route_vault(&session).await {
-                break;
+            match self.ensure_route_session(&session, &update.peer_id).await {
+                Ok(()) => {}
+                Err(DaemonError::DmContactBlocked) => continue,
+                Err(DaemonError::VaultLocked) => break,
+                Err(err) => return Err(err),
             }
             let mut jobs = FuturesUnordered::new();
             for relay in &relays {
                 jobs.push(tokio::time::timeout(
                     ROUTE_IO_TIMEOUT,
-                    update.send(self, relay),
+                    update.send(self, relay, &session),
                 ));
             }
             while jobs.next().await.is_some() {}
@@ -348,12 +361,14 @@ impl DaemonCore {
         Ok(())
     }
 
-    async fn current_route_vault(&self, session: &Weak<VaultDb>) -> bool {
+    async fn ensure_route_session(&self, session: &Weak<VaultDb>, peer_id: &str) -> Result<()> {
         self.unlocked
             .lock()
             .await
             .as_ref()
-            .is_some_and(|rt| session.ptr_eq(&Arc::downgrade(&rt.vault)))
+            .filter(|rt| session.ptr_eq(&Arc::downgrade(&rt.vault)))
+            .ok_or(DaemonError::VaultLocked)?
+            .ensure_dm_allowed(peer_id)
     }
 
     pub(crate) async fn flush_dm_route_update(
@@ -373,6 +388,10 @@ impl DaemonCore {
                 return Ok(());
             };
             if !still_pending()? {
+                return Ok(());
+            }
+            if vault.dm_blocked(&pending.target_id)? {
+                vault.ack_outbox_entry(&pending.entry_id)?;
                 return Ok(());
             }
             // Resolve again in case the recipient also moved during the outage.
@@ -395,8 +414,16 @@ impl DaemonCore {
             route
         };
         let sent = matches!(
-            tokio::time::timeout(ROUTE_IO_TIMEOUT, self.send_route_message(&route, message)).await,
-            Ok(Ok(()))
+            tokio::time::timeout(
+                ROUTE_IO_TIMEOUT,
+                self.send_route_message_report_for(
+                    &route,
+                    message,
+                    Some((vault, &pending.target_id))
+                ),
+            )
+            .await,
+            Ok(Ok(_))
         );
         {
             // A rebind may have replaced this packet during the send. Only
@@ -409,7 +436,7 @@ impl DaemonCore {
             {
                 return Ok(());
             }
-            if sent {
+            if sent || vault.dm_blocked(&pending.target_id)? {
                 vault.ack_outbox_entry(&pending.entry_id)?;
                 return Ok(());
             }
@@ -427,6 +454,7 @@ impl DaemonCore {
         let peer_id = AccountId(sender_id).to_wbg0_string();
         let guard = self.unlocked.lock().await;
         let rt = guard.as_ref()?;
+        rt.ensure_dm_allowed(&peer_id).ok()?;
         let peer = verified_descriptor(&rt.vault.get_contact(&peer_id).ok()??)?;
         let entry = SignedSubkey::from_cbor_bytes(bytes).ok()?;
         let previous = rt.vault.verified_dm_route(&peer_id).ok()?;
@@ -494,8 +522,12 @@ impl DaemonCore {
         vault: &Arc<VaultDb>,
     ) -> Result<bool> {
         let replacement = self.preferred_dm_route(peer_id, stored, vault).await?;
-        self.send_route_message_report(replacement.as_ref().unwrap_or(stored), frame)
-            .await
+        self.send_route_message_report_for(
+            replacement.as_ref().unwrap_or(stored),
+            frame,
+            Some((vault, peer_id)),
+        )
+        .await
     }
 
     pub(crate) async fn preferred_dm_route(
@@ -515,6 +547,7 @@ impl DaemonCore {
                 .as_ref()
                 .filter(|rt| std::ptr::eq(rt.vault.as_ref(), vault))
                 .ok_or(DaemonError::VaultLocked)?;
+            rt.ensure_dm_allowed(peer_id)?;
             (
                 Arc::downgrade(&rt.vault),
                 cached_verified_dm_route(rt, peer_id, allow_remote),
@@ -534,9 +567,7 @@ impl DaemonCore {
             }
             _ => self.refresh_verified_dm_route(peer_id).await,
         };
-        if !self.current_route_vault(&session).await {
-            return Err(DaemonError::VaultLocked);
-        }
+        self.ensure_route_session(&session, peer_id).await?;
         Ok(replacement)
     }
 
@@ -544,6 +575,7 @@ impl DaemonCore {
         let (cap, peer, session) = {
             let guard = self.unlocked.lock().await;
             let rt = guard.as_ref()?;
+            rt.ensure_dm_allowed(peer_id).ok()?;
             rt.check_mesh_account(peer_id).ok()?;
             let peer = verified_descriptor(&rt.vault.get_contact(peer_id).ok()??)?;
             let (cap, _) =
@@ -555,6 +587,7 @@ impl DaemonCore {
             subkey: ROUTE_SLOT,
         };
         let relays = self.client_routers().await;
+        self.ensure_route_session(&session, peer_id).await.ok()?;
         let mut queries = FuturesUnordered::new();
         for relay in relays.iter().take(ROUTE_RELAY_LIMIT) {
             queries.push(tokio::time::timeout(
@@ -577,6 +610,7 @@ impl DaemonCore {
             let guard = self.unlocked.lock().await;
             let rt = guard.as_ref()?;
             if !session.ptr_eq(&Arc::downgrade(&rt.vault))
+                || rt.ensure_dm_allowed(peer_id).is_err()
                 || verified_descriptor(&rt.vault.get_contact(peer_id).ok()??)? != peer
             {
                 return None;
@@ -611,12 +645,15 @@ impl DaemonCore {
         };
         let relay = &route.hops[0];
         let connected = self.client_routers().await;
-        if !self.reachable_dm_entry(&connected, &route).await
-            && !self.connect_verified_route_relay(relay).await
-        {
-            return None;
+        self.ensure_route_session(&session, peer_id).await.ok()?;
+        if !self.reachable_dm_entry(&connected, &route).await {
+            self.ensure_route_session(&session, peer_id).await.ok()?;
+            if !self.connect_verified_route_relay(relay).await {
+                return None;
+            }
         }
-        self.current_route_vault(&session).await.then_some(route)
+        self.ensure_route_session(&session, peer_id).await.ok()?;
+        Some(route)
     }
 }
 

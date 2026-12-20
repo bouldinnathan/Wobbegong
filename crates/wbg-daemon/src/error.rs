@@ -28,6 +28,10 @@ pub enum DaemonError {
     #[error("Router only paused this retry to protect your previous address.")]
     RouterOnlyHold,
 
+    /// This vault's owner blocked direct communication with an existing contact.
+    #[error("Unblock DMs for this contact before sending or calling.")]
+    DmContactBlocked,
+
     /// Direct attachment references cannot extend an existing audience.
     #[error("This attachment belongs to another conversation. Share a separately encrypted copy.")]
     AttachmentAudienceMismatch,
@@ -267,6 +271,7 @@ impl DaemonError {
             Self::RemoteTransportDisabled => (403, "Forbidden", "remote_transport_disabled"),
             Self::RelayTunnelRequired => (409, "Conflict", "relay_tunnel_required"),
             Self::RouterOnlyHold => (409, "Conflict", "router_only_hold"),
+            Self::DmContactBlocked => (403, "Forbidden", "dm_contact_blocked"),
             Self::AttachmentAudienceMismatch => (403, "Forbidden", "attachment_audience_mismatch"),
             Self::RelayKeyMismatch => (409, "Conflict", "relay_key_mismatch"),
             Self::RelaySetup(

@@ -464,9 +464,31 @@ pub struct ContactsListResponse {
     /// Alert preferences for the current unlocked vault.
     #[serde(default)]
     pub dm_alerts: DmAlertsSnapshot,
+    /// Direct communication blocks, separate from request limits and muting.
+    #[serde(default)]
+    pub dm_blocks: DmBlocksSnapshot,
     /// Optional monitoring goals for explicit DM attachment checks.
     #[serde(default)]
     pub relay_copy_goals: RelayCopyGoalsSnapshot,
+}
+
+/// This vault's direct communication blocks, ordered within an unlocked session.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DmBlocksSnapshot {
+    /// Increases after a block or unblock.
+    pub revision: u64,
+    /// Existing contacts with DMs blocked.
+    pub blocked_contacts: Vec<String>,
+}
+
+/// Explicit owner action on an existing contact.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DmBlockRequest {
+    /// Full account ID of the DM contact.
+    pub contact_id: String,
+    /// Set a block or allow direct communication again.
+    pub blocked: bool,
 }
 
 /// Local relay copy goals, ordered within one unlocked vault session.

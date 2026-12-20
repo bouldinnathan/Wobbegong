@@ -65,6 +65,7 @@ impl DaemonCore {
 
 impl UnlockedRuntime {
     pub(crate) fn check_request_sender(&self, id: &str) -> Result<()> {
+        self.ensure_dm_allowed(id)?;
         if self.vault.request_sender_blocked(id)? && self.vault.get_contact(id)?.is_none() {
             return Err(VaultError::RequestSenderBlocked.into());
         }

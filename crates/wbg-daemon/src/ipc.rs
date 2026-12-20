@@ -2353,6 +2353,9 @@ async fn dispatch_json_route(
         }
 
         ("GET", ["api", "v1", "contacts"]) => to_val(core.list_contacts().await?),
+        ("POST", ["api", "v1", "contacts", "dm-blocks"]) => {
+            to_val(core.set_dm_block(parse_json_body(body)?).await?)
+        }
         ("POST", ["api", "v1", "contacts", "dm-alerts"]) => {
             let req: DmAlertsRequest = parse_json_body(body)?;
             to_val(core.set_dm_alerts(req).await?)

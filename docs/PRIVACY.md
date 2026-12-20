@@ -143,6 +143,22 @@ locked when unattended. Revoke a lost controller on the router with
 `wbg router unclaim`. Removing the account's saved key alone leaves the
 router's approval in place. A backup may contain a copy of the key.
 
+## Development build after v0.1.4 — blocking a contact
+
+In a direct chat, open **Inspector → Security → Block DMs** and confirm.
+The encrypted vault keeps the block across restarts. Muting only silences
+alerts. Blocking new requests in account settings affects unknown senders.
+
+Blocking an existing contact stops new outgoing DMs and direct calls. The
+client authenticates incoming DMs to keep the session synchronized, then
+discards their content without sending a receipt. Unblocking cannot recover
+that discarded content. Old chat history and keys stay in the vault.
+
+Pending sends pause and can resume on unblock. A message already in transit
+cannot be recalled. Messages delayed in a mailbox until after unblocking can
+still arrive. Shared spaces and signed deletions remain separate. Blocking
+does not prevent network traffic or tell the other person you blocked them.
+
 ## Development build after v0.1.4 — private DM reports
 
 For a received DM, choose **Report** to preview its sender ID, message ID

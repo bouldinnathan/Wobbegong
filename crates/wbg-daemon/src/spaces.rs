@@ -1451,6 +1451,7 @@ impl DaemonCore {
             let maybe_space_id = if msg.scope_kind == MessageScopeKind::Channel {
                 rt.vault.get_channel(&msg.scope_id)?.map(|ch| ch.space_id)
             } else {
+                rt.ensure_dm_allowed(&msg.scope_id)?;
                 None
             };
 
@@ -1544,16 +1545,31 @@ impl DaemonCore {
             };
             sender_desc.verify_message(&transcript, &sig_arr)?;
 
+            // Reactions are stored by message ID. A shared channel must never
+            // authorize a reaction on the sender's blocked direct conversation.
+            let Some(target) = rt.vault.get_message(msg_id)? else {
+                return Ok(());
+            };
             match scope_kind {
                 "dm" => {
+                    rt.ensure_dm_allowed(&sender_id_str)?;
                     if rt.vault.get_contact(&sender_id_str)?.is_none() {
                         return Err(DaemonError::Forbidden("unknown DM reactor".to_string()));
                     }
-                    if scope_id != rt.account_id_str && scope_id != sender_id_str {
+                    if target.scope_kind != MessageScopeKind::Dm
+                        || target.scope_id != sender_id_str
+                        || (scope_id != rt.account_id_str && scope_id != sender_id_str)
+                    {
                         return Err(DaemonError::Forbidden("DM reaction scope mismatch".into()));
                     }
                 }
                 "channel" => {
+                    if target.scope_kind != MessageScopeKind::Channel || target.scope_id != scope_id
+                    {
+                        return Err(DaemonError::Forbidden(
+                            "channel reaction scope mismatch".into(),
+                        ));
+                    }
                     let Some(ch) = rt.vault.get_channel(scope_id)? else {
                         return Ok(());
                     };
@@ -2069,7 +2085,11 @@ impl DaemonCore {
                     )?;
                     (route, frame, Arc::clone(&rt.vault))
                 };
-                let _ = self.send_dm_frame(scope_id, &route, frame, &vault).await;
+                if let Err(DaemonError::DmContactBlocked) =
+                    self.send_dm_frame(scope_id, &route, frame, &vault).await
+                {
+                    return Err(DaemonError::DmContactBlocked);
+                }
                 return Ok(TypingResponse { sent: true });
             }
             "channel" => {
@@ -2749,7 +2769,7 @@ impl DaemonCore {
         if camera {
             validate_camera_frame(&raw_frame)?;
         }
-        let (wire_msg, routes, recipient_count) = {
+        let (wire_msg, routes, recipient_count, dm_vault) = {
             let mut guard = self.unlocked.lock().await;
             let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
             let resolved = if camera {
@@ -2782,17 +2802,19 @@ impl DaemonCore {
                 .or_default()
                 .insert(rt.account_id_str.clone());
             let routes = Self::routes_for_peer_ids(rt, &resolved.recipient_ids);
-            (msg, routes, resolved.recipient_ids.len())
+            let dm_vault = direct_peer(&room_id).map(|_| Arc::clone(&rt.vault));
+            (msg, routes, resolved.recipient_ids.len(), dm_vault)
         };
 
+        let dm = dm_vault.as_deref().zip(direct_peer(&room_id));
         let picture_stop = if screen || camera {
             let frame = &wire_msg;
-            let mut sends =
-                stream::iter(routes)
-                    .map(move |route| async move {
-                        self.send_route_message(&route, frame.clone()).await
-                    })
-                    .buffer_unordered(MAX_CONCURRENT_PICTURE_FRAME_ROUTES);
+            let mut sends = stream::iter(routes)
+                .map(move |route| async move {
+                    self.send_route_message_report_for(&route, frame.clone(), dm)
+                        .await
+                })
+                .buffer_unordered(MAX_CONCURRENT_PICTURE_FRAME_ROUTES);
             let mut submitted_routes = 0;
             let _ = tokio::time::timeout(PICTURE_FRAME_DISPATCH_TIMEOUT, async {
                 while let Some(result) = sends.next().await {
@@ -2806,7 +2828,9 @@ impl DaemonCore {
             })
         } else {
             for route in routes {
-                let _ = self.send_route_message(&route, wire_msg.clone()).await;
+                let _ = self
+                    .send_route_message_report_for(&route, wire_msg.clone(), dm)
+                    .await;
             }
             None
         };
@@ -3489,6 +3513,17 @@ fn direct_peer(room_id: &str) -> Option<&str> {
 }
 
 impl UnlockedRuntime {
+    pub(crate) fn stop_blocked_dm_call(&mut self, peer: &str) -> Option<String> {
+        // Keep the remote sequence watermark, but discard both media keys.
+        if let Some(call) = self.direct_calls.get_mut(peer) {
+            call.retire();
+        }
+        self.clear_direct_frames(peer);
+        let room = format!("dm-{peer}");
+        self.joined_calls.remove(&room);
+        self.active_calls.remove(&room).map(|_| room)
+    }
+
     fn clear_direct_frames(&mut self, peer: &str) {
         let room = format!("dm-{peer}");
         let wire = outbound_wire_room_id(&room, &self.account_id_str, &[peer.to_owned()]);
@@ -3541,6 +3576,8 @@ impl UnlockedRuntime {
         }
         if offer.is_some() {
             self.authorized_dm_contact(peer)?;
+        } else {
+            self.ensure_dm_allowed(peer)?;
         }
         let room = format!("dm-{peer}");
         let call = self.direct_calls.entry(peer.to_owned()).or_default();

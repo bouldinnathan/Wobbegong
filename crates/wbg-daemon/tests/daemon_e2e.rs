@@ -7604,6 +7604,102 @@ async fn media_dm_pair(root: &Path, passphrase: &str) -> (DaemonHandle, DaemonHa
     )
 }
 
+#[tokio::test]
+async fn dm_block_survives_restart_without_losing_history_or_ratchet() {
+    const BLOCKS: &str = "/api/v1/contacts/dm-blocks";
+    const WAIT: Duration = Duration::from_secs(4);
+    let tmp = TempDir::new().unwrap();
+    let passphrase = "dm-block-fixture";
+    let (sender, receiver, peer) = media_dm_pair(tmp.path(), passphrase).await;
+    let sender_api = IpcTestClient::from_handle(&sender);
+    let receiver_api = IpcTestClient::from_handle(&receiver);
+    let sender_id = sender_api.get("/api/v1/status").await.1["account"]["account_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let send = format!("/api/v1/dms/{}/send", pct_seg(&peer));
+    let reply = format!("/api/v1/dms/{}/send", pct_seg(&sender_id));
+    let history = format!("/api/v1/dms/{}/messages", pct_seg(&sender_id));
+    let dir = tmp.path().join("peer");
+    let vault = VaultDb::open_existing(&dir, passphrase.as_bytes()).unwrap();
+    wait_until(WAIT, || async {
+        vault.get_dm_session(&sender_id).unwrap().is_some()
+    })
+    .await;
+    let (status, sent) = sender_api.post(&send, json!({"body": "Keep this"})).await;
+    assert_eq!(status, 200);
+    let first = sent["message"]["message_id"].as_str().unwrap();
+    wait_until(WAIT, || async {
+        vault.get_message(first).unwrap().is_some()
+    })
+    .await;
+
+    let block = |blocked: bool| json!({"contact_id": sender_id, "blocked": blocked});
+    assert_eq!(
+        receiver_api.post(BLOCKS, block(true)).await,
+        (200, json!({"revision": 1, "blocked_contacts": [sender_id]}))
+    );
+    assert_eq!(
+        receiver_api.post(&reply, json!({"body": "Held"})).await.0,
+        403
+    );
+    // Require evidence that the recipient handled the frame. An undelivered
+    // packet would also be missing from history, but would leave the ratchet unchanged.
+    let session = || vault.get_dm_session(&sender_id).unwrap().unwrap();
+    let before = session();
+    let (status, sent) = sender_api
+        .post(&send, json!({"body": "Discard this"}))
+        .await;
+    assert_eq!(status, 200);
+    let discarded = sent["message"]["message_id"].as_str().unwrap();
+    wait_until(WAIT, || async {
+        session().ratchet_state_bytes != before.ratchet_state_bytes
+    })
+    .await;
+    assert!(vault.get_message(discarded).unwrap().is_none());
+    assert!(vault.dm_receipt_key(discarded).unwrap().is_none());
+    drop(before);
+    drop(vault);
+    receiver.shutdown().await;
+
+    let receiver = DaemonHandle::spawn(fast_daemon_config(&dir, false))
+        .await
+        .unwrap();
+    let api = IpcTestClient::from_handle(&receiver);
+    assert_eq!(
+        api.post("/api/v1/account/unlock", json!({"passphrase": passphrase}))
+            .await
+            .0,
+        200
+    );
+    assert_eq!(
+        api.get("/api/v1/contacts").await.1["dm_blocks"],
+        json!({"revision": 0, "blocked_contacts": [sender_id]})
+    );
+    let (status, retained) = api.get(&history).await;
+    assert_eq!(status, 200);
+    assert_eq!(retained["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(retained["messages"][0]["message_id"], first);
+    assert_eq!(
+        api.post(BLOCKS, block(false)).await,
+        (200, json!({"revision": 1, "blocked_contacts": []}))
+    );
+    let (status, sent) = api.post(&reply, json!({"body": "Back in touch"})).await;
+    assert_eq!(status, 200);
+    let resumed = sent["message"]["message_id"].as_str().unwrap();
+    let other_history = format!("/api/v1/dms/{}/messages", pct_seg(&peer));
+    wait_until(WAIT, || async {
+        sender_api.get(&other_history).await.1["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| message["message_id"] == resumed)
+    })
+    .await;
+    receiver.shutdown().await;
+    sender.shutdown().await;
+}
+
 async fn send_video_reference(
     api: &IpcTestClient,
     contact_id: &str,

@@ -48,6 +48,7 @@
   const BASE_DOC_TITLE = "Wobbegong Secure — WBG0 Signal-Grade E2EE Client";
   // Keep this breakpoint aligned with the single-pane workspace in styles.css.
   const phoneLayout = window.matchMedia?.("(max-width: 720px)");
+  const tabletLayout = window.matchMedia?.("(min-width: 721px) and (max-width: 1100px)");
   const SCREEN_IDLE_MS = 4000;
   const SCREEN_FRAME_MS = 350;
   const MAX_ADDITIONAL_SCREENS = 2;
@@ -75,6 +76,7 @@
   const WATCH_MAX_RATE_MILLI = 4000;
   const WATCH_SHARING_NOTE = "Sharing play, pause, and seek with your contact.";
   const WATCH_DISCONNECTED_NOTE = "Connection lost. Playback paused while Wobbegong reconnects.";
+  const DM_BLOCKED_NOTE = "DMs blocked. To resume messages and calls, choose Unblock DMs in Inspector → Security.";
   const PREF_KEY_NOTIFY = "wbg_ui_pref_notify";
   const PREF_KEY_MEDIA_CACHE = "wbg_ui_pref_media_cache";
   const PREF_KEY_SAVE_DM_VIDEOS = "wbg_ui_pref_save_dm_videos";
@@ -429,6 +431,9 @@
 
     contacts: [],
     dmAlerts: null,
+    dmBlocks: null,
+    dmBlockPrompt: null,
+    dmBlockUpdate: null,
     relayCopyGoals: null,
     relayGoalUpdate: null,
     dmAlertUpdate: null,
@@ -674,6 +679,8 @@
         message = "Router only requires a connected router. Open Mesh and routers, connect to a trusted router under Home relay, then try again.";
       } else if (detail === "request_sender_blocked") {
         message = "You blocked new requests from this account. To accept, unblock it in Account and Vault → New requests, then try again.";
+      } else if (detail === "dm_contact_blocked") {
+        message = DM_BLOCKED_NOTE;
       } else if (detail === "request_limit_reached") {
         message = "You’ve reached a new request limit. Review your limits in Account and Vault → New requests.";
       } else if (detail === "relay_timeout") {
@@ -964,6 +971,7 @@
   }
 
   function showPhonePane(pane) {
+    if (pane !== "inspector" && state.dmBlockPrompt) cancelDmBlockPrompt();
     el("workspace-grid").dataset.phonePane = pane;
     const chats = el("btn-phone-chats");
     chats.setAttribute("aria-expanded", String(pane === "list"));
@@ -1333,7 +1341,8 @@
     if (!state.notificationsEnabled || state.call.screenCapture) {
       return;
     }
-    if (msg.scope_kind === "dm" && (!state.dmAlerts || state.dmAlerts.mutedContacts.has(msg.scope_id))) {
+    if (msg.scope_kind === "dm" && (!state.dmAlerts || state.dmAlerts.mutedContacts.has(msg.scope_id) ||
+        dmBlocked(msg.scope_id))) {
       return;
     }
     const isHidden = Boolean(document.hidden);
@@ -1402,6 +1411,7 @@
     const scopeKind = String(data.scope_kind || "dm").toLowerCase();
     let scopeId = String(data.scope_id || "");
     if (scopeKind === "dm") {
+      if (dmBlocked(senderId)) return;
       if (!scopeId || (state.account && scopeId === state.account.account_id)) {
         scopeId = senderId;
       }
@@ -1484,7 +1494,7 @@
       return;
     }
     const scope = currentScope();
-    if (!scope) {
+    if (!scope || (scope.kind === "dm" && dmBlocked(scope.id))) {
       return;
     }
     const text = el("compose-input").value.trim();
@@ -2476,6 +2486,10 @@
     state.contacts = [];
     state.dmAlerts = null;
     state.dmAlertUpdate = null;
+    state.dmBlocks = null;
+    state.dmBlockPrompt = null;
+    state.dmBlockUpdate = null;
+    renderDmBlockControls();
     state.relayCopyGoals = null;
     state.relayGoalUpdate = null;
     state.spaces = [];
@@ -2696,6 +2710,124 @@
     }
   }
 
+  function dmBlocked(contactId) {
+    return state.dmBlocks?.blockedContacts.has(contactId) === true;
+  }
+
+  function applyDmBlocks(snapshot) {
+    if (!state.unlocked || !Number.isSafeInteger(snapshot?.revision) ||
+        snapshot.revision <= (state.dmBlocks?.revision ?? -1) ||
+        !Array.isArray(snapshot.blocked_contacts) ||
+        !snapshot.blocked_contacts.every(id => typeof id === "string" && id)) return;
+    const scope = currentScope();
+    const previous = state.dmBlocks;
+    const changed = id => dmBlocked(id) !== Boolean(previous?.blockedContacts.has(id));
+    state.dmBlocks = { revision: snapshot.revision, blockedContacts: new Set(snapshot.blocked_contacts) };
+    for (const id of state.dmBlocks.blockedContacts) {
+      closeDmNotification(id);
+      clearSenderTyping("dm", id, id);
+    }
+    renderDmBlockControls();
+    renderVerificationPolicy();
+    if (scope?.kind === "dm" && changed(scope.id)) {
+      // Keep local players and unsent edits intact when the block list changes.
+      for (const retry of el("message-timeline").querySelectorAll("[data-dm-retry]")) {
+        retry.classList.toggle("hidden", dmBlocked(scope.id));
+      }
+    }
+    if (dmBlocked(state.sharedVideoActivity?.contactId)) clearSharedVideoActivity();
+    const watch = state.watchSession;
+    if (watch?.allowSync && changed(watch.contactId)) {
+      if (dmBlocked(watch.contactId)) stopWatchSync(watch, false);
+      setWatchControls("Playback controls are local.");
+    }
+    if (youtubeReview?.watch && changed(youtubeReview.watch.contactId)) {
+      if (dmBlocked(youtubeReview.watch.contactId)) stopYouTubeWatch(youtubeReview, false);
+      updateYouTubeWatchControls(youtubeReview, "Playback controls are local.");
+    }
+    if (pendingDmsView) refreshPendingDms();
+  }
+
+  function dmBlockContact() {
+    const scope = currentScope();
+    return state.unlocked && state.dmBlocks && scope?.kind === "dm"
+      ? state.contacts.find(contact => contact.contact_id === scope.id) : null;
+  }
+
+  function renderDmBlockControls() {
+    const contact = dmBlockContact();
+    const id = contact?.contact_id;
+    const blocked = dmBlocked(id);
+    const panel = el("dm-block-panel");
+    panel.classList.toggle("hidden", !contact);
+    if (!contact || state.dmBlockPrompt?.contact_id !== id || state.dmBlockPrompt?.blocked === blocked) {
+      state.dmBlockPrompt = null;
+    }
+    const prompt = state.dmBlockPrompt;
+    const toggle = el("btn-toggle-dm-block");
+    toggle.disabled = !contact || Boolean(state.dmBlockUpdate);
+    toggle.textContent = blocked ? "Unblock DMs" : "Block DMs";
+    toggle.className = "btn btn-sm " + (blocked ? "btn-secondary" : "btn-danger-outline");
+    toggle.setAttribute("aria-expanded", String(Boolean(prompt)));
+    el("dm-block-confirmation").classList.toggle("hidden", !prompt);
+    const confirm = el("dm-block-confirm");
+    confirm.disabled = !prompt;
+    confirm.textContent = blocked ? "Confirm unblock" : "Confirm block";
+    confirm.className = "btn btn-sm " + (blocked ? "btn-primary" : "btn-danger");
+    const warning = el("dm-block-warning");
+    warning.textContent = "";
+    if (prompt) {
+      const name = contact.alias + " (" + shortId(id) + ")";
+      warning.textContent = (blocked
+        ? `Resume DMs and direct calls with ${name}? Queued sends will resume. Discarded messages cannot be recovered. `
+        : `Block DMs and direct calls with ${name}? Incoming DMs processed while blocked are permanently discarded. Queued sends pause until you unblock. `) +
+        "Delayed messages or messages already in transit may still arrive. History and shared spaces are unchanged.";
+    }
+    el("dm-block-status").textContent = !contact ? "" : state.dmBlockUpdate?.contact_id === id ?
+      "Saving…" : blocked ? "DMs and direct calls are blocked. Queued sends are paused." : "";
+  }
+
+  function cancelDmBlockPrompt() {
+    state.dmBlockPrompt = null;
+    renderDmBlockControls();
+  }
+
+  function toggleDmBlockPrompt() {
+    const contact = dmBlockContact();
+    if (!contact || state.dmBlockUpdate) return;
+    const id = contact.contact_id;
+    state.dmBlockPrompt = state.dmBlockPrompt ? null : { contact_id: id, blocked: !dmBlocked(id) };
+    renderDmBlockControls();
+    el(state.dmBlockPrompt ? "dm-block-cancel" : "btn-toggle-dm-block").focus();
+  }
+
+  async function confirmDmBlock() {
+    const update = state.dmBlockPrompt;
+    if (!update || state.dmBlockUpdate || dmBlockContact()?.contact_id !== update.contact_id ||
+        dmBlocked(update.contact_id) === update.blocked) return;
+    state.dmBlockUpdate = update;
+    cancelDmBlockPrompt();
+    let failed = false;
+    try {
+      const snapshot = await apiRequest("POST", "/api/v1/contacts/dm-blocks", update);
+      if (state.dmBlockUpdate === update) applyDmBlocks(snapshot);
+    } catch (_err) {
+      failed = true;
+    } finally {
+      if (state.dmBlockUpdate === update) {
+        state.dmBlockUpdate = null;
+        renderDmBlockControls();
+        if (dmBlockContact()?.contact_id === update.contact_id) {
+          if (failed && dmBlocked(update.contact_id) !== update.blocked) {
+            el("dm-block-status").textContent = "Could not confirm the change. Check your connection and try again.";
+          } else if (!dmBlocked(update.contact_id) && !update.blocked) {
+            el("dm-block-status").textContent = "DMs unblocked. Queued sends can resume.";
+          }
+        }
+      }
+    }
+  }
+
   function applyRelayCopyGoals(snapshot) {
     if (!state.unlocked || !Number.isSafeInteger(snapshot?.revision) ||
         snapshot.revision <= (state.relayCopyGoals?.revision ?? -1) ||
@@ -2770,6 +2902,7 @@
     const rawList = choose(Array.isArray(res.contacts), res.contacts, []);
     state.contacts = rawList.map(normalizeContact).filter(Boolean);
     applyDmAlerts(res.dm_alerts);
+    applyDmBlocks(res.dm_blocks);
     applyRelayCopyGoals(res.relay_copy_goals);
     if (state.navMode === "dm" && !state.activeContactId && state.contacts.length > 0) {
       await selectDmContact(state.contacts[0].contact_id, false);
@@ -3053,7 +3186,7 @@
     let updated = false;
     for (const msg of messages) {
       const scope = viewedScope();
-      if (scope?.kind !== "dm" || scope.id !== contactId ||
+      if (scope?.kind !== "dm" || scope.id !== contactId || dmBlocked(contactId) ||
           state.dmHistory !== history || state.mediaSession !== session) {
         break;
       }
@@ -3511,6 +3644,8 @@
     } else if (eventName === "dm_alerts_updated") {
       applyDmAlerts(data);
       renderConversationHeader();
+    } else if (eventName === "dm_blocks_updated") {
+      applyDmBlocks(data);
     } else if (eventName === "contact_updated") {
       const updated = normalizeContact(data.contact || data);
       if (updated) {
@@ -3718,7 +3853,7 @@
     const id = el("attachment-share-contact").value;
     el("attachment-share-policy").textContent = id ? contactPolicyLabel(id) : "";
     el("btn-attachment-share").disabled = !attachmentShare || attachmentShare.sending ||
-      !id || verificationRequired(id) || !el("attachment-share-consent").checked;
+      !id || dmSendRestricted(id) || !el("attachment-share-consent").checked;
   }
 
   function openAttachmentShare(message, index, filename) {
@@ -3752,7 +3887,7 @@
     const consent = el("attachment-share-consent");
     const contactId = select.value;
     if (!share || share.sending || !state.unlocked || !contactId || !consent.checked ||
-        verificationRequired(contactId)) {
+        dmSendRestricted(contactId)) {
       return;
     }
     share.sending = true;
@@ -3803,7 +3938,7 @@
             : "The share result is unknown. Check the destination DM before sharing again.";
         } else {
           status.textContent = err.status === 507 ? showMediaQuotaNotice(err.code) :
-            ["relay_tunnel_required", "mesh_access_denied"].includes(err.code) ? err.message :
+            ["relay_tunnel_required", "mesh_access_denied", "dm_contact_blocked"].includes(err.code) ? err.message :
             err.status === 403 ? "Check the contact’s safety code and your verification settings before forwarding." :
             err.status === 404 ? "A complete attachment copy or the destination DM is unavailable." :
             err.status === 409 ? "Another attachment transfer is running or the source changed." :
@@ -6268,7 +6403,12 @@
       !state.contacts.some(c => c.contact_id === contactId && c.verified);
   }
 
+  function dmSendRestricted(contactId) {
+    return dmBlocked(contactId) || verificationRequired(contactId);
+  }
+
   function contactPolicyLabel(contactId) {
+    if (dmBlocked(contactId)) return DM_BLOCKED_NOTE;
     const verified = state.contacts.some(c => c.contact_id === contactId && c.verified);
     if (state.requireVerifiedContacts === null) {
       return (verified ? "Verified" : "Unverified") + " contact · Verification policy unavailable";
@@ -6293,10 +6433,10 @@
     const note = el("compose-verification");
     note.classList.toggle("hidden", !direct);
     note.classList.toggle("needs-verification", direct &&
-      !state.contacts.some(c => c.contact_id === scope.id && c.verified));
+      (dmBlocked(scope.id) || !state.contacts.some(c => c.contact_id === scope.id && c.verified)));
     note.textContent = direct ? contactPolicyLabel(scope.id) : "";
     const draft = direct && state.composeDrafts.get(scopeKey("dm", scope.id));
-    if (direct) el("btn-send-message").disabled = Boolean(draft?.sending) || verificationRequired(scope.id);
+    if (direct) el("btn-send-message").disabled = Boolean(draft?.sending) || dmSendRestricted(scope.id);
     if (attachmentShare) updateAttachmentShareButton();
     if (state.call.deckOpen) renderCallDeck();
   }
@@ -6418,6 +6558,7 @@
 
   function callRestriction(roomId) {
     if (!roomId.startsWith("dm-")) return "";
+    if (dmBlocked(roomId.slice(3))) return contactPolicyLabel(roomId.slice(3));
     if (!state.dmCallsEnabled) return "Direct calls are paused pending independent security review.";
     return verificationRequired(roomId.slice(3)) ? "Verify this contact’s safety code before calling." : "";
   }
@@ -6425,6 +6566,12 @@
   function endRestrictedCall() {
     const roomId = state.call.joinedRoomId;
     if (!roomId || !callRestriction(roomId)) return false;
+    if (roomId.startsWith("dm-") && dmBlocked(roomId.slice(3))) {
+      // The daemon already removed this call. Stop capture without sending more frames.
+      stopAllCallMedia();
+      renderCallDeck();
+      return true;
+    }
     // Stop local capture synchronously, even if the leave request is delayed.
     void leaveCallRoom();
     return true;
@@ -6664,9 +6811,10 @@
   function setWatchControls(status) {
     const watch = state.watchSession;
     const mode = watch?.mode;
-    el("watch-status").textContent = status;
-    el("btn-watch-share").classList.toggle("hidden", !watch?.allowSync || Boolean(mode));
-    el("btn-watch-follow").classList.toggle("hidden", !watch?.allowSync || Boolean(mode));
+    const blocked = watch?.allowSync && dmBlocked(watch.contactId);
+    el("watch-status").textContent = blocked ? "DMs blocked. Playback controls are local." : status;
+    el("btn-watch-share").classList.toggle("hidden", !watch?.allowSync || blocked || Boolean(mode));
+    el("btn-watch-follow").classList.toggle("hidden", !watch?.allowSync || blocked || Boolean(mode));
     el("btn-watch-resync").classList.toggle("hidden", mode !== "follow");
     el("btn-watch-stop").classList.toggle("hidden", !mode);
     el("btn-watch-open-full").classList.toggle("hidden", !watch?.streamFailed);
@@ -6982,7 +7130,8 @@
       if (playback && watch.queuedPlayback === playback) {
         watch.queuedPlayback = null;
       }
-      if (!state.unlocked || !state.streamConnected || watch.vaultSession !== state.mediaSession ||
+      if (!state.unlocked || !state.streamConnected || dmBlocked(watch.contactId) ||
+          watch.vaultSession !== state.mediaSession ||
           watch.modeRevision !== modeRevision ||
           (action !== "stop" && !isActive())) {
         return;
@@ -7148,7 +7297,7 @@
 
   function followWatchPlayback() {
     const watch = state.watchSession;
-    if (watch?.allowSync && !watch.mode) {
+    if (watch?.allowSync && !watch.mode && !dmBlocked(watch.contactId)) {
       watch.mode = "follow";
       return requestWatchPlayback(watch);
     }
@@ -7219,6 +7368,7 @@
     const request = data.request;
     const action = request?.signal?.action;
     if (!state.unlocked || !state.streamConnected || scope?.kind !== "dm" || scope.id !== data.contact_id ||
+        dmBlocked(data.contact_id) ||
         !["playback", "stop"].includes(action) || !request.message_id ||
         !Number.isSafeInteger(data.sequence) || data.sequence <= 0) {
       return;
@@ -7332,6 +7482,7 @@
   }
 
   function handleWatchSignal(data) {
+    if (dmBlocked(data.contact_id)) return;
     const request = data.request;
     const watch = request?.youtube_video_id ? youtubeReview?.watch : state.watchSession;
     const sameMedia = watch?.videoId ? watch.videoId === request?.youtube_video_id :
@@ -7385,7 +7536,8 @@
 
   function updateYouTubeWatchControls(review, status = "") {
     const mode = review.watch?.mode;
-    el("youtube-watch-controls").classList.toggle("hidden", !review.watch || !review.playerReady);
+    el("youtube-watch-controls").classList.toggle("hidden",
+      !review.watch || !review.playerReady || dmBlocked(review.watch.contactId));
     el("btn-youtube-watch-share").classList.toggle("hidden", Boolean(mode));
     el("btn-youtube-watch-follow").classList.toggle("hidden", Boolean(mode));
     el("btn-youtube-watch-resync").classList.toggle("hidden", mode !== "follow");
@@ -7395,7 +7547,7 @@
 
   function startYouTubeWatch(mode) {
     const review = youtubeReview;
-    if (!review?.watch || !review.playerReady || review.watch.mode) {
+    if (!review?.watch || !review.playerReady || review.watch.mode || dmBlocked(review.watch.contactId)) {
       return;
     }
     if (mode === "share") {
@@ -8596,9 +8748,11 @@
     const sent = new Date(message.created_at_ms).toLocaleString();
     row.appendChild(makeEl("div", "", label + " · " + sent));
     const stage = receiptDetails(receipt, !message.retry, message.retry_held);
+    const blocked = dmBlocked(message.contact_id);
     row.appendChild(makeEl("span", "receipt-badge receipt-" + receipt, stage.label));
     row.appendChild(makeEl("p", "muted-note", stage.hint +
-      (message.retry && !message.retry_held ? " This device will retry automatically." : "")));
+      (blocked ? " DMs blocked. Queued sends are paused." :
+        message.retry && !message.retry_held ? " This device will retry automatically." : "")));
 
     const actions = makeEl("div", "inline-row");
     const open = makeEl("button", "btn btn-xs btn-secondary", "Open message");
@@ -8607,10 +8761,10 @@
       kind: "message", scopeKind: "dm", scopeId: message.contact_id, messageId: message.message_id,
     }));
     actions.appendChild(open);
-    if (message.retry && !message.retry_held) {
+    if (message.retry && !message.retry_held && !blocked) {
       const retry = makeEl("button", "btn btn-xs btn-secondary", "Retry delivery");
       retry.type = "button";
-      retry.addEventListener("click", () => requestDmRetry(message.message_id, retry, () => {
+      retry.addEventListener("click", () => requestDmRetry(message.message_id, message.contact_id, retry, () => {
         if (pendingDmsView === view && el("pending-dms-list").contains(retry)) {
           return loadPendingDms(view, before);
         }
@@ -8621,8 +8775,8 @@
     return row;
   }
 
-  async function requestDmRetry(messageId, button, refreshAfterRetry) {
-    if (!state.unlocked || button.disabled) {
+  async function requestDmRetry(messageId, contactId, button, refreshAfterRetry) {
+    if (!state.unlocked || button.disabled || dmBlocked(contactId)) {
       return;
     }
     const session = state.mediaSession;
@@ -8643,7 +8797,7 @@
       }
     } catch (err) {
       if (isCurrent()) {
-        if (err.code === "relay_tunnel_required" || err.code === "router_only_hold") showToast(err.message, "error");
+        if (["relay_tunnel_required", "router_only_hold", "dm_contact_blocked"].includes(err.code)) showToast(err.message, "error");
         else showToast(err.status === 409 ? "A delivery retry was just requested." : "Could not request a delivery retry.", "info");
       }
     } finally {
@@ -8782,7 +8936,9 @@
       if (unconfirmed && msg.retry_pending === true && !msg.retry_held) {
         const retry = makeEl("button", "btn btn-xs btn-secondary", "Retry delivery");
         retry.type = "button";
-        retry.addEventListener("click", () => requestDmRetry(msg.message_id, retry, (scheduled) => {
+        retry.dataset.dmRetry = "";
+        retry.classList.toggle("hidden", dmBlocked(msg.scope_id));
+        retry.addEventListener("click", () => requestDmRetry(msg.message_id, msg.scope_id, retry, (scheduled) => {
           if (!scheduled) {
             return refreshDmHistory(msg.scope_id);
           }
@@ -9105,7 +9261,7 @@
     const draft = activeComposeDraft();
     const scope = currentScope();
     el("btn-send-message").disabled = Boolean(draft?.sending) ||
-      (scope?.kind === "dm" && verificationRequired(scope.id));
+      (scope?.kind === "dm" && dmSendRestricted(scope.id));
     const replyBanner = el("compose-reply-banner");
     if (draft?.reply) {
       replyBanner.classList.remove("hidden");
@@ -13058,9 +13214,11 @@
 
   /* Inspector Tabs: Thread, Members & Epoch, Security */
   function setInspectorTab(tabName) {
+    if (tabName !== "security" && state.dmBlockPrompt) cancelDmBlockPrompt();
     state.inspectorTab = tabName;
     state.inspectorOpen = true;
     el("workspace-grid").classList.remove("inspector-collapsed");
+    el("workspace-grid").classList.toggle("inspector-overlay", Boolean(tabletLayout?.matches));
     if (phoneLayout?.matches && el("workspace-grid").dataset.phonePane !== "inspector") {
       showPhonePane("inspector");
     }
@@ -13207,6 +13365,7 @@
   }
 
   function updateSecurityInspector() {
+    renderDmBlockControls();
     renderRelayCopyGoal();
     const addrEl = el("sec-local-address");
     const domEl = el("sec-home-domain");
@@ -14264,6 +14423,10 @@
 
   async function sendPrimaryMessage() {
     const scope = currentScope();
+    if (scope?.kind === "dm" && dmBlocked(scope.id)) {
+      showToast(contactPolicyLabel(scope.id), "info");
+      return;
+    }
     if (scope?.kind === "dm" && verificationRequired(scope.id)) {
       openVerifyContactModal(scope.id);
       return;
@@ -14380,6 +14543,9 @@
             draft.revision === revision && bodyInput.value === text;
           showToast(canRetry ? "The send result is unknown. Send this draft unchanged to retry the same DM." :
             "The send result is unknown. Check the conversation before sending again.", "error");
+        } else if (err.code === "dm_contact_blocked") {
+          showToast(err.message, "error");
+          void refreshContacts().catch(() => {});
         } else if (err.code === "relay_tunnel_required" || err.code === "attachment_audience_mismatch") {
           showToast(err.message, "error");
         } else if (err.status === 403 && scope.kind === "dm") {
@@ -14818,7 +14984,7 @@
     el("btn-watch-open-full").addEventListener("click", () => openCompleteWatchFile(false));
     el("btn-watch-share").addEventListener("click", () => {
       const watch = state.watchSession;
-      if (watch?.allowSync && !watch.mode) {
+      if (watch?.allowSync && !watch.mode && !dmBlocked(watch.contactId)) {
         startSharingPlayback(watch);
         setWatchControls(WATCH_SHARING_NOTE);
         return shareWatchSnapshot(watch);
@@ -14851,6 +15017,11 @@
         return;
       }
       if (ev.key === "Escape") {
+        if (state.dmBlockPrompt && el("modal-backdrop").classList.contains("hidden")) {
+          cancelDmBlockPrompt();
+          el("btn-toggle-dm-block").focus();
+          return;
+        }
         closeEmojiPicker();
         closeModals();
       }
@@ -15368,6 +15539,12 @@
       }
     });
     el("btn-toggle-dm-alerts").addEventListener("click", toggleDmAlerts);
+    el("btn-toggle-dm-block").addEventListener("click", toggleDmBlockPrompt);
+    el("dm-block-cancel").addEventListener("click", () => {
+      cancelDmBlockPrompt();
+      el("btn-toggle-dm-block").focus();
+    });
+    el("dm-block-confirm").addEventListener("click", confirmDmBlock);
     el("dm-report-include-text").addEventListener("change", renderDmReport);
     el("dm-report-copy").addEventListener("click", copyDmReport);
     el("dm-relay-copy-form").addEventListener("submit", saveRelayCopyGoal);
@@ -15803,12 +15980,18 @@
 
     // Inspector & Thread Reply
     el("btn-toggle-inspector").addEventListener("click", () => {
-      if (phoneLayout?.matches) {
+      const grid = el("workspace-grid");
+      if (phoneLayout?.matches || (tabletLayout?.matches && !grid.classList.contains("inspector-overlay"))) {
         setInspectorTab(state.inspectorTab);
+        if (tabletLayout?.matches) el("btn-close-inspector").focus();
         return;
       }
       state.inspectorOpen = !state.inspectorOpen;
-      el("workspace-grid").classList.toggle("inspector-collapsed", !state.inspectorOpen);
+      grid.classList.toggle("inspector-collapsed", !state.inspectorOpen);
+      if (!state.inspectorOpen) {
+        grid.classList.remove("inspector-overlay");
+        cancelDmBlockPrompt();
+      }
     });
     el("btn-close-inspector").addEventListener("click", () => {
       if (phoneLayout?.matches) {
@@ -15816,7 +15999,10 @@
         return;
       }
       state.inspectorOpen = false;
+      if (tabletLayout?.matches) el("btn-toggle-inspector").focus();
+      el("workspace-grid").classList.remove("inspector-overlay");
       el("workspace-grid").classList.add("inspector-collapsed");
+      cancelDmBlockPrompt();
     });
     document.querySelectorAll("[data-inspector-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {

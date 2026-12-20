@@ -1846,6 +1846,20 @@ body.pairing {
   border: 1px solid var(--border-subtle);
 }
 
+#dm-block-panel .inline-row {
+  flex-wrap: wrap;
+}
+
+#dm-block-panel .muted-note {
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+#dm-block-panel :focus-visible {
+  outline: 2px solid var(--text-info);
+  outline-offset: 2px;
+}
+
 .inspector-section-title {
   font-size: 10.5px;
   font-weight: 700;
@@ -2837,6 +2851,21 @@ body.pairing {
   }
   .call-deck-body {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (min-width: 721px) and (max-width: 1100px) {
+  .workspace-grid.inspector-overlay {
+    position: relative;
+  }
+
+  .workspace-grid.inspector-overlay:not(.inspector-collapsed) .right-inspector {
+    display: flex;
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 0;
+    width: 320px;
+    z-index: 35;
   }
 }
 

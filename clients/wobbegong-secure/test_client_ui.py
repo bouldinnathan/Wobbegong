@@ -68,6 +68,8 @@ class MockWbgdState:
         self.contacts: dict[str, dict[str, object]] = {}
         self.muted_dm_alerts: set[str] = set()
         self.dm_alerts_revision = 0
+        self.blocked_dm_contacts: set[str] = set()
+        self.dm_blocks_revision = 0
         self.relay_copy_goals: dict[str, int] = {}
         self.relay_copy_revision = 0
         self.active_invites: dict[str, dict[str, object]] = {}
@@ -94,6 +96,9 @@ class MockWbgdState:
 
     def dm_alerts_snapshot(self) -> dict[str, object]:
         return {"revision": self.dm_alerts_revision, "muted_contacts": sorted(self.muted_dm_alerts)}
+
+    def dm_blocks_snapshot(self) -> dict[str, object]:
+        return {"revision": self.dm_blocks_revision, "blocked_contacts": sorted(self.blocked_dm_contacts)}
 
     def relay_copy_snapshot(self) -> dict[str, object]:
         return {"revision": self.relay_copy_revision, "goals": self.relay_copy_goals.copy()}
@@ -221,6 +226,7 @@ class MockWbgdHandler(http.server.BaseHTTPRequestHandler):
         if path == "/api/v1/contacts":
             self._send_json(200, {
                 "contacts": list(st.contacts.values()), "dm_alerts": st.dm_alerts_snapshot(),
+                "dm_blocks": st.dm_blocks_snapshot(),
                 "relay_copy_goals": st.relay_copy_snapshot(),
             })
             return
@@ -541,6 +547,21 @@ class MockWbgdHandler(http.server.BaseHTTPRequestHandler):
                 st.relay_copy_goals.pop(cid, None)
             st.relay_copy_revision += 1
             self._send_json(200, st.relay_copy_snapshot())
+            return
+
+        if path == "/api/v1/contacts/dm-blocks":
+            cid = str(body["contact_id"])
+            if cid not in st.contacts or not isinstance(body.get("blocked"), bool):
+                self._send_json(400, {"error": "bad_request"})
+                return
+            if body["blocked"]:
+                st.blocked_dm_contacts.add(cid)
+            else:
+                st.blocked_dm_contacts.discard(cid)
+            st.dm_blocks_revision += 1
+            snapshot = st.dm_blocks_snapshot()
+            st.publish_event("dm_blocks_updated", snapshot)
+            self._send_json(200, snapshot)
             return
 
         if path == "/api/v1/contacts/dm-alerts":
@@ -4526,6 +4547,25 @@ await waitForUi(() => reportModal.classList.contains("hidden") && !reportPreview
   "A deletion from another session must close and clear the pending disclosure");
 await byId.get("dm-report-copy").click();
 if (clipboardWrites.length !== reportCopies + 1) throw new Error("A stale report cannot be copied");
+
+const blockDms = byId.get("btn-toggle-dm-block");
+const blockPrompt = byId.get("dm-block-confirmation");
+const blockConfirm = byId.get("dm-block-confirm");
+await blockDms.click();
+if (blockPrompt.classList.contains("hidden") || blockDms.textContent !== "Block DMs") {
+  throw new Error("Blocking a DM needs a separate confirmation");
+}
+await byId.get("dm-block-cancel").click();
+if (!blockPrompt.classList.contains("hidden") || byId.get("btn-send-message").disabled) {
+  throw new Error("Cancelling a DM block must leave the chat usable");
+}
+await blockDms.click();
+await blockConfirm.click();
+await waitForUi(() => blockDms.textContent === "Unblock DMs" && byId.get("btn-send-message").disabled,
+  "Blocked DMs must disable the composer");
+await alertsFixturePost("/api/v1/contacts/dm-blocks", {contact_id: bobAlertsContact, blocked: false});
+await waitForUi(() => blockDms.textContent === "Block DMs" && !byId.get("btn-send-message").disabled,
+  "An unblock from another browser must restore the composer");
 
 await globalThis.document.dispatch("keydown", { key: "k", ctrlKey: true });
 if (byId.get("modal-search").classList.contains("hidden")) {

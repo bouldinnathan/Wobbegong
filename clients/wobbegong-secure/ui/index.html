@@ -529,6 +529,20 @@
           </dl>
         </div>
 
+        <div id="dm-block-panel" class="inspector-card stack-form hidden">
+          <button type="button" id="btn-toggle-dm-block" class="btn btn-sm btn-danger-outline"
+                  aria-expanded="false" aria-controls="dm-block-confirmation">Block DMs</button>
+          <div id="dm-block-confirmation" class="stack-form hidden">
+            <p id="dm-block-warning" class="muted-note"></p>
+            <div class="inline-row">
+              <button type="button" id="dm-block-cancel" class="btn btn-sm btn-secondary">Cancel</button>
+              <button type="button" id="dm-block-confirm" class="btn btn-sm btn-danger"
+                      aria-describedby="dm-block-warning">Confirm block</button>
+            </div>
+          </div>
+          <p id="dm-block-status" class="muted-note" role="status"></p>
+        </div>
+
         <form id="dm-relay-copy-form" class="inspector-card hidden" autocomplete="off">
           <label class="field-label" for="dm-relay-copy-goal">Relay copy goal for this DM</label>
           <div class="inline-row">
