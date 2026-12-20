@@ -574,6 +574,27 @@ Locking the vault, cancelling the schedule, or deleting the message
 prevents further chunks from being submitted under that authorization.
 A chunk already submitted can still finish.
 
+### Search saved media first
+
+Typing in the GIF, image or video picker searches saved conversations.
+Choosing Wikimedia Commons or Openverse waits for the current saved search.
+Wobbegong follows empty local pages until it finds a match or reaches the
+end. Changing the query, filter or DM cancels a pending provider choice.
+Choose **More** to browse later pages. Each provider page needs a click.
+
+Pasting a supported Commons file link into a DM also checks saved copies
+before the provider lookup. If a local lookup fails, **Retry saved search**
+keeps the query on this device. The separately labelled **anyway** action
+lets you contact the named provider despite the failed lookup.
+
+### Links in messages
+
+The preview target omits recognized tracking fields when the rest of the
+query is understood. Choose **Remove tracking from draft** to edit the
+first detected link before sending. The original stays in the draft until
+you do. In a received message, select the link to **Copy clean link** or
+**Copy original**. The stored message stays unchanged.
+
 ### Images in direct messages
 
 Choose **Images** in a DM to find PNG, JPEG, and WebP attachments by filename

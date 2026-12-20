@@ -355,9 +355,11 @@
           <div id="compose-unfurl-bar" class="compose-banner compose-banner-privacy hidden">
             <div class="unfurl-prompt-text">
               <span class="privacy-tag">Privacy Guard</span>
-              URL detected (<code id="compose-detected-url"></code>). Wobbegong never auto-fetches links.
+              Preview target (<code id="compose-detected-url"></code>). Your draft keeps the original until you edit it.
             </div>
             <div class="unfurl-prompt-actions">
+              <button type="button" id="btn-clean-compose-url" class="btn btn-xs btn-secondary hidden">Remove tracking from draft</button>
+              <button type="button" id="btn-copy-original-url" class="btn btn-xs btn-secondary hidden">Copy original</button>
               <button type="button" id="btn-consent-compose-unfurl" class="btn btn-xs btn-primary">
                 Preview link
               </button>
@@ -372,6 +374,7 @@
               <div id="commons-file-alternate"></div>
             </div>
             <div class="unfurl-prompt-actions">
+              <button type="button" id="btn-retry-commons-local" class="btn btn-xs btn-secondary hidden">Retry saved search</button>
               <button type="button" id="btn-check-commons-file" class="btn btn-xs btn-secondary">Check Commons file</button>
               <button type="button" id="btn-attach-commons-file" class="btn btn-xs btn-primary hidden">Attach selected version</button>
             </div>

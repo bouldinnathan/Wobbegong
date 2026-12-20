@@ -315,6 +315,38 @@
     return match[0].replace(/[.,;:!]+$/, "");
   }
 
+  // Preserve the raw order, escapes and repeated values. Unknown fields
+  // could carry a signature or capability. Leave those links intact.
+  function withoutLinkTracking(raw) {
+    const query = raw.indexOf("?");
+    const hash = raw.indexOf("#");
+    if (query < 0 || (hash >= 0 && hash < query) || /[\s\\\u0000-\u001f]|%(?![0-9a-f]{2})/i.test(raw)) {
+      return raw;
+    }
+    try {
+      const url = new URL(raw);
+      if (!["https:", "http:"].includes(url.protocol) || url.username || url.password ||
+          !/^https?:\/\/[^/?#@]+(?:[/?#]|$)/i.test(raw)) return raw;
+    } catch (_err) {
+      return raw;
+    }
+    const fields = raw.slice(query + 1, hash < 0 ? undefined : hash).split("&");
+    const kept = [];
+    for (const field of fields) {
+      if (!field.includes("=") || field.includes(";")) return raw;
+      const name = field.slice(0, field.indexOf("="));
+      if (/^(?:utm_(?:source|medium|campaign|term|content|id|source_platform|creative_format|marketing_tactic)|fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|igshid)$/i.test(name)) {
+        continue;
+      }
+      if (!/^(?:id|v|t|list|index|start|end|page|q|search|sort|lang|hl|time_continue)$/i.test(name)) {
+        return raw;
+      }
+      kept.push(field);
+    }
+    return raw.slice(0, query) + (kept.length ? "?" + kept.join("&") : "") +
+      (hash < 0 ? "" : raw.slice(hash));
+  }
+
   function readUiPref(key, fallback) {
     try {
       if (window.localStorage && typeof window.localStorage.getItem === "function") {
@@ -4182,10 +4214,11 @@
     }
   }
 
-  async function consentAndUnfurlUrl(url, targetMessageId) {
+  async function consentAndUnfurlUrl(original, targetMessageId) {
     if (!state.unlocked) {
       return;
     }
+    const url = withoutLinkTracking(original);
     const youtube = youtubeLink(url);
     if (youtube) {
       openYouTubeReview(youtube.videoId, targetMessageId);
@@ -4196,6 +4229,10 @@
       return;
     }
     const session = state.mediaSession;
+    // A pasted Commons file can also be opened via the generic link card.
+    const link = draft && commonsComposerLink();
+    if (link && !(await savedCommonsReady(link))) return;
+    if (draft && (activeComposeDraft() !== draft || extractFirstUrl(el("compose-input").value) !== original)) return;
     try {
       const res = await apiRequest("POST", "/api/v1/embeds/unfurl", {
         url,
@@ -4212,7 +4249,7 @@
       } else {
         const active = activeComposeDraft() === draft;
         const text = active ? el("compose-input").value : draft.text;
-        if (extractFirstUrl(text) !== url || draft.dismissedUrl === url) {
+        if (extractFirstUrl(text) !== original || draft.dismissedUrl === original) {
           return;
         }
         draft.embed = embed;
@@ -7910,8 +7947,9 @@
         }
         if (rawUrl.length > 8) {
           flushPlain();
-          const youtube = youtubeLink(rawUrl);
-          const linkSpan = makeEl("span", "md-safe-link", rawUrl);
+          const clean = withoutLinkTracking(rawUrl);
+          const youtube = youtubeLink(clean);
+          const linkSpan = makeEl("span", "md-safe-link", clean);
           if (typeof linkSpan.setAttribute === "function") {
             linkSpan.setAttribute("role", "button");
           }
@@ -7929,22 +7967,28 @@
             actionTray.style.display = "inline-flex";
             actionTray.style.marginLeft = "6px";
             const unfurlBtn = makeEl("button", "btn btn-xs btn-primary");
-            setLinkPreviewAction(unfurlBtn, rawUrl, youtube);
+            setLinkPreviewAction(unfurlBtn, clean, youtube);
             unfurlBtn.type = "button";
             unfurlBtn.addEventListener("click", (ev) => {
               ev.stopPropagation();
               consentAndUnfurlUrl(rawUrl, messageId || null);
             });
-            const copyBtn = makeEl("button", "btn btn-xs btn-secondary", "Copy URL");
+            const copyBtn = makeEl("button", "btn btn-xs btn-secondary", clean === rawUrl ? "Copy URL" : "Copy clean link");
             copyBtn.type = "button";
             copyBtn.addEventListener("click", (ev) => {
               ev.stopPropagation();
-              copyToClipboard(rawUrl, "URL");
+              copyToClipboard(clean, "URL");
             });
             if (!youtube || youtube.videoId) {
               actionTray.appendChild(unfurlBtn);
             }
             actionTray.appendChild(copyBtn);
+            if (clean !== rawUrl) {
+              const original = makeEl("button", "btn btn-xs btn-secondary", "Copy original");
+              original.type = "button";
+              original.addEventListener("click", () => copyToClipboard(rawUrl, "Original link"));
+              actionTray.appendChild(original);
+            }
             if (linkSpan.nextSibling) {
               parent.insertBefore(actionTray, linkSpan.nextSibling);
             } else {
@@ -8470,7 +8514,8 @@
     if (activeEmbed) {
       card.appendChild(renderEmbedElement(activeEmbed));
     } else {
-      const detectedUrl = extractFirstUrl(msg.body);
+      const raw = extractFirstUrl(msg.body);
+      const detectedUrl = raw && withoutLinkTracking(raw);
       if (detectedUrl) {
         const consentBar = makeEl("div", "consent-unfurl-box");
         consentBar.appendChild(
@@ -8480,7 +8525,7 @@
         setLinkPreviewAction(unfurlBtn, detectedUrl, youtubeLink(detectedUrl));
         unfurlBtn.type = "button";
         unfurlBtn.addEventListener("click", () => {
-          consentAndUnfurlUrl(detectedUrl, msg.message_id);
+          consentAndUnfurlUrl(raw, msg.message_id);
         });
         consentBar.appendChild(unfurlBtn);
         card.appendChild(consentBar);
@@ -8753,11 +8798,14 @@
     const foundUrl = extractFirstUrl(text);
     if (draft && foundUrl && !draft.embed && draft.dismissedUrl !== foundUrl) {
       bar.classList.remove("hidden");
-      el("compose-detected-url").textContent = foundUrl;
-      const youtube = youtubeLink(foundUrl);
+      const clean = withoutLinkTracking(foundUrl);
+      el("compose-detected-url").textContent = clean;
+      el("btn-clean-compose-url").classList.toggle("hidden", clean === foundUrl);
+      el("btn-copy-original-url").classList.toggle("hidden", clean === foundUrl);
+      const youtube = youtubeLink(clean);
       const action = el("btn-consent-compose-unfurl");
       action.classList.toggle("hidden", Boolean(youtube && !youtube.videoId));
-      setLinkPreviewAction(action, foundUrl, youtube);
+      setLinkPreviewAction(action, clean, youtube);
     } else {
       bar.classList.add("hidden");
       el("compose-detected-url").textContent = "";
@@ -8795,7 +8843,7 @@
     if (scope?.kind !== "dm" || !draft || !raw || raw === draft.dismissedUrl) {
       return null;
     }
-    const url = commonsFileUrl(raw);
+    const url = commonsFileUrl(withoutLinkTracking(raw));
     const title = url ? commonsFileTitle(url) : "";
     const format = commonsFileFormat(title);
     if (!format) {
@@ -8830,6 +8878,7 @@
     };
     let after = null;
     let relayCandidate = null;
+    const seen = new Set();
     while (isCurrent()) {
       const page = await apiRequest("POST", "/api/v1/media/list-local", {
         after, commons_filter: { url: link.url, ...filter },
@@ -8847,9 +8896,12 @@
       if (!currentDm && includeRelayCandidates) {
         relayCandidate ||= entries[0] || null;
       }
-      if (!page.next || (after?.row_id === page.next.row_id && after?.index === page.next.index)) {
+      if (!page.next) {
         return relayCandidate;
       }
+      const cursor = JSON.stringify([page.next.row_id, page.next.index]);
+      if (seen.has(cursor)) throw new Error("Repeated saved media page");
+      seen.add(cursor);
       after = page.next;
     }
     return null;
@@ -8933,6 +8985,8 @@
         await findSavedCommonsCopy(lookup, false, isCurrent);
     } catch (_err) {
       lookup.entry = null;
+      lookup.failed = true;
+      lookup.note = "Could not check saved copies. Retry or choose to contact Wikimedia.";
     } finally {
       if (isCurrent()) {
         renderCommonsLinkPreview();
@@ -8940,17 +8994,32 @@
     }
   }
 
+  function startSavedCommonsLookup(lookup) {
+    window.clearTimeout(lookup.timer);
+    lookup.request ??= lookupSavedCommonsLink(lookup);
+    return lookup.request;
+  }
+
+  async function savedCommonsReady(link, allowFailed = false) {
+    if (findCommonsLinkInDm(link)) return true;
+    const lookup = updateSavedCommonsLookup(link, null);
+    const override = allowFailed && lookup.failed;
+    await startSavedCommonsLookup(lookup);
+    return savedCommonsLinkIsCurrent(lookup) && (!lookup.failed || override);
+  }
+
   function updateSavedCommonsLookup(link, existing) {
     if (sameCommonsLink(savedCommonsLink, link)) {
       return savedCommonsLink;
     }
+    if (savedCommonsLink) window.clearTimeout(savedCommonsLink.timer);
     savedCommonsLink = null;
     if (!link || existing) {
       return null;
     }
     const lookup = { ...link, entry: null, review: false, busy: false, note: "" };
     savedCommonsLink = lookup;
-    window.setTimeout(() => lookupSavedCommonsLink(lookup), 250);
+    lookup.timer = window.setTimeout(() => startSavedCommonsLookup(lookup), 250);
     return lookup;
   }
 
@@ -9032,7 +9101,9 @@
     const check = el("btn-check-commons-file");
     check.classList.toggle("hidden", Boolean(choice));
     check.disabled = Boolean(active?.busy || saved?.busy);
-    check.textContent = sameDm || saved ? "Check current Commons revision" :
+    el("btn-retry-commons-local").classList.toggle("hidden", !savedCommonsLink?.failed || Boolean(choice));
+    check.textContent = savedCommonsLink?.failed ? "Check Wikimedia anyway" :
+      sameDm || saved ? "Check current Commons revision" :
       "Check Commons " + link.label;
     const attach = el("btn-attach-commons-file");
     attach.classList.toggle("hidden", !choice && !existing && !saved);
@@ -9044,7 +9115,8 @@
 
   async function checkCommonsLink() {
     const link = commonsComposerLink();
-    if (!link || commonsLinkPreview?.busy) {
+    if (!link || commonsLinkPreview?.busy || !(await savedCommonsReady(link, true)) ||
+        !sameCommonsLink(link, commonsComposerLink()) || commonsLinkPreview?.busy) {
       return;
     }
     const preview = { ...link, busy: true, note: "Checking the Commons file…" };
@@ -9418,7 +9490,8 @@
   function savedMediaSearchIsCurrent(search) {
     const scope = currentScope();
     const offlineOnly = el("gif-offline-only").checked;
-    return state.unlocked && savedMediaSearch === search && composerMediaKind === search.kind &&
+    return Boolean(search) && state.unlocked && savedMediaSearch === search &&
+      search.session === state.mediaSession && composerMediaKind === search.kind &&
       scope?.kind === "dm" && scope.id === search.contactId &&
       el("gif-query").value.trim() === search.query &&
       offlineOnly === search.offlineOnly &&
@@ -9426,9 +9499,7 @@
   }
 
   function updateComposerMediaQuery() {
-    if (commonsMediaSearch && !commonsSearchIsCurrent(commonsMediaSearch)) {
-      commonsMediaSearch = null;
-    }
+    commonsMediaSearch = null;
     searchSavedMedia();
   }
 
@@ -9441,6 +9512,7 @@
         kind: composerMediaKind, contactId: scope.id, query: el("gif-query").value.trim(),
         offlineOnly, includeRelayCandidates: !offlineOnly && el("gif-include-relays").checked,
         entries: [], offlineCids: new Set(), next: null, busy: true, note: "",
+        session: state.mediaSession, cursors: new Set(),
       };
       savedMediaSearch = search;
       savedMediaSearchTimer = window.setTimeout(() => {
@@ -9451,12 +9523,20 @@
     renderMediaPickerResults();
   }
 
-  async function loadSavedMediaPage(search) {
+  function loadSavedMediaPage(search) {
+    if (!search.request) {
+      search.request = readSavedMediaPage(search).finally(() => { search.request = null; });
+    }
+    return search.request;
+  }
+
+  async function readSavedMediaPage(search) {
     if (!savedMediaSearchIsCurrent(search)) {
       return;
     }
     search.busy = true;
     search.note = "";
+    search.failed = false;
     renderMediaPickerResults();
     try {
       const page = await apiRequest("POST", "/api/v1/media/list-local", {
@@ -9469,6 +9549,12 @@
         },
       });
       if (savedMediaSearchIsCurrent(search)) {
+        if (!Array.isArray(page.entries)) throw new Error("Invalid saved media page");
+        if (page.next) {
+          const cursor = JSON.stringify([page.next.row_id, page.next.index]);
+          if (search.cursors.has(cursor)) throw new Error("Repeated saved media page");
+          search.cursors.add(cursor);
+        }
         const resultKey = (entry) => JSON.stringify([Boolean(entry.from_current_dm), entry.blob_cid]);
         const seen = new Set(search.entries.map(resultKey));
         for (const entry of page.entries || []) {
@@ -9481,6 +9567,7 @@
         search.next = page.next || null;
       }
     } catch (_err) {
+      search.failed = true;
       search.note = "Could not search saved " + COMMONS_PICKER_FORMATS[search.kind].name + "s.";
     } finally {
       search.busy = false;
@@ -9767,10 +9854,26 @@
   }
 
   function commonsSearchIsCurrent(search) {
-    const scope = currentScope();
-    return state.unlocked && commonsMediaSearch === search && composerMediaKind === search.kind &&
-      scope?.kind === "dm" && scope.id === search.contactId && !el("gif-offline-only").checked &&
-      el("gif-query").value.trim() === search.query;
+    return commonsMediaSearch === search && savedMediaSearchIsCurrent(search.saved) &&
+      !search.saved.offlineOnly;
+  }
+
+  async function finishSavedLookup(saved) {
+    // An explicit click can arrive before the typing delay expires. Run that
+    // same local lookup now and share it with the pending picker render.
+    if (savedMediaSearchTimer !== null) {
+      window.clearTimeout(savedMediaSearchTimer);
+      savedMediaSearchTimer = null;
+      await loadSavedMediaPage(saved);
+    } else if (saved.request) {
+      await saved.request;
+    }
+    // A page scans a bounded set of messages, possibly with no matches.
+    while (savedMediaSearchIsCurrent(saved) && !saved.failed &&
+           !saved.entries.length && saved.next) {
+      await loadSavedMediaPage(saved);
+    }
+    return savedMediaSearchIsCurrent(saved) && !saved.failed;
   }
 
   async function searchCommonsMedia(provider) {
@@ -9778,12 +9881,25 @@
     const query = el("gif-query").value.trim();
     const openverse = provider === "openverse";
     const button = el(openverse ? "btn-search-openverse" : "btn-search-commons-gifs");
+    const saved = savedMediaSearch;
     if (!state.unlocked || scope?.kind !== "dm" || !query || el("gif-offline-only").checked ||
+        !savedMediaSearchIsCurrent(saved) || saved.pendingProvider ||
         button.disabled || (openverse && composerMediaKind === "video")) {
       return;
     }
+    if (!saved.failed) {
+      saved.pendingProvider = true;
+      renderMediaPickerResults();
+      const ready = await finishSavedLookup(saved);
+      saved.pendingProvider = false;
+      if (!ready) {
+        if (savedMediaSearchIsCurrent(saved)) renderMediaPickerResults();
+        return;
+      }
+    }
+    if (!savedMediaSearchIsCurrent(saved)) return;
     const search = {
-      kind: composerMediaKind, query, contactId: scope.id, provider,
+      kind: composerMediaKind, query, contactId: scope.id, provider, saved,
       providerLabel: openverse ? "Openverse" : "Wikimedia",
       choices: [], nextOffset: null, busy: false, note: "",
     };
@@ -10425,6 +10541,14 @@
   }
 
   function appendMoreSavedMedia(results, saved) {
+    if (saved?.failed) {
+      const retry = makeEl("button", "btn btn-secondary", "Retry saved search");
+      retry.type = "button";
+      retry.dataset.gifFocus = "retry-saved";
+      retry.addEventListener("click", () => loadSavedMediaPage(saved));
+      results.appendChild(retry);
+      return;
+    }
     if (!saved?.next) {
       return;
     }
@@ -10458,10 +10582,14 @@
     el("openverse-media-search").classList.toggle("hidden", !openverseAllowed);
     const searchingCommons = commonsMediaSearch && commonsSearchIsCurrent(commonsMediaSearch) &&
       (commonsMediaSearch.busy || commonsMediaSearch.adding);
-    const providerDisabled = !inDm || offlineOnly || !query || Boolean(searchingCommons);
+    const saved = savedMediaSearchIsCurrent(savedMediaSearch) ? savedMediaSearch : null;
+    const providerDisabled = !saved || offlineOnly || !query || Boolean(searchingCommons || saved.pendingProvider);
+    el("btn-search-commons-gifs").textContent = saved?.failed ?
+      "Search Wikimedia Commons anyway" : "Search Wikimedia Commons";
+    el("btn-search-openverse").textContent = saved?.failed ?
+      "Search Openverse anyway" : "Search Openverse";
     el("btn-search-commons-gifs").disabled = providerDisabled;
     el("btn-search-openverse").disabled = providerDisabled || !openverseAllowed;
-    const saved = savedMediaSearch && savedMediaSearchIsCurrent(savedMediaSearch) ? savedMediaSearch : null;
     if (!gif) {
       for (const entry of saved?.entries || []) {
         results.appendChild(savedVisualMediaResult(entry, saved));
@@ -15017,6 +15145,23 @@
       }
     });
 
+    el("btn-clean-compose-url").addEventListener("click", () => {
+      const input = el("compose-input");
+      const draft = activeComposeDraft();
+      const original = extractFirstUrl(input.value);
+      if (!draft || !original || draft.sending) return;
+      const clean = withoutLinkTracking(original);
+      if (clean === original) return;
+      input.value = input.value.replace(original, () => clean);
+      draft.text = input.value;
+      draft.revision += 1;
+      updateComposeUrlDetection();
+      input.focus();
+    });
+    el("btn-copy-original-url").addEventListener("click", () => {
+      const original = extractFirstUrl(el("compose-input").value);
+      if (state.unlocked && original) copyToClipboard(original, "Original link");
+    });
     el("btn-consent-compose-unfurl").addEventListener("click", () => {
       const url = extractFirstUrl(el("compose-input").value);
       if (url) {
@@ -15112,6 +15257,12 @@
         draft.dismissedUrl = extractFirstUrl(el("compose-input").value);
         updateComposeUrlDetection();
       }
+    });
+    el("btn-retry-commons-local").addEventListener("click", () => {
+      if (!savedCommonsLink?.failed || !savedCommonsLinkIsCurrent(savedCommonsLink)) return;
+      savedCommonsLink = null;
+      renderCommonsLinkPreview();
+      if (savedCommonsLink) return startSavedCommonsLookup(savedCommonsLink);
     });
     el("btn-check-commons-file").addEventListener("click", checkCommonsLink);
     el("btn-attach-commons-file").addEventListener("click", attachCommonsLink);

@@ -417,6 +417,13 @@ analytics do not contact a third party before consent. Generate link previews
 on an authorized endpoint and encrypt them to the room, or use an explicitly
 chosen privacy relay that receives only the deliberately disclosed URL.
 
+The secure client can omit common campaign and click identifiers from a
+link preview or clipboard copy. It leaves unrecognized query fields, signed
+queries and credentialed links intact. Other fields, paths and fragments
+can still identify you. Check the preview target before choosing **Preview
+from website**. Cleaning a link does not contact the site. Sending a draft
+keeps the original URL unless you choose to edit it.
+
 A YouTube link initially renders a safe local placeholder. Loading the official
 player requires a local opt-in and a disclosure that YouTube/Google receives
 required network, device, origin/client, and usage data. Click-to-load and a

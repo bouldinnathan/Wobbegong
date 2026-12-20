@@ -2385,6 +2385,7 @@ const lateImageDraft = {
 };
 const commonsRequests = [];
 const savedGifCalls = [];
+let finishSavedPage = null;
 let festivalGifOnDisk = false;
 let holdFestivalGifPreview = false;
 let finishFestivalGifPreview = null;
@@ -2981,6 +2982,15 @@ globalThis.window = {
       }
       if (body.gif_filter) {
         savedGifCalls.push({ path, body });
+        if (body.gif_filter.query === "saved first") {
+          if (!body.after) return Response.json({ entries: [], next: { row_id: 76, index: 1 } });
+          return new Promise((resolve) => {
+            finishSavedPage = () => resolve(Response.json({ entries: [], next: null }));
+          });
+        }
+        if (body.gif_filter.query === "saved unavailable") {
+          return Response.json({ error: "unavailable" }, { status: 503 });
+        }
         let entries = body.gif_filter.query === "lantern" ? [{
           message_id: "saved-gif-message", attachment_index: 0,
           blob_cid: "WBG0:source-gif", filename: "saved-lantern.gif", conversation: "navigator",
@@ -4012,8 +4022,31 @@ if (peerSafetyCode.value || localSafetyCode.value) {
 }
 
 // 3. Verify consent-gated link unfurl (MUST NOT auto-fetch on input!)
-byId.get("compose-input").value = "Read https://wobbegong.example/doc";
-await byId.get("compose-input").dispatch("input");
+const linkInput = byId.get("compose-input");
+const detectedUrl = byId.get("compose-detected-url");
+const trackedUrl = "https://example.org/read?id=A%2fb&utm_source=chat&id=x+y&fbclid=foo#here";
+const cleanedUrl = "https://example.org/read?id=A%2fb&id=x+y#here";
+linkInput.value = "Read " + trackedUrl + " today";
+await linkInput.dispatch("input");
+if (detectedUrl.textContent !== cleanedUrl || linkInput.value !== "Read " + trackedUrl + " today") {
+  throw new Error("The preview should omit tracking without rewriting the draft or re-encoding other parameters");
+}
+await byId.get("btn-copy-original-url").click();
+if (clipboardWrites.at(-1) !== trackedUrl) throw new Error("Copy original must preserve the exact link");
+await byId.get("btn-clean-compose-url").click();
+if (linkInput.value !== "Read " + cleanedUrl + " today") {
+  throw new Error("Explicit cleanup should change only the detected URL");
+}
+for (const key of ["X-Amz-Signature", "token"]) {
+  const signedUrl = "https://example.org/file?utm_source=chat&" + key + "=a%2fb&fbclid=foo#here";
+  linkInput.value = signedUrl;
+  await linkInput.dispatch("input");
+  if (detectedUrl.textContent !== signedUrl || linkInput.value !== signedUrl) {
+    throw new Error("Signed and token-bearing URLs must keep their entire query intact");
+  }
+}
+linkInput.value = "Read " + trackedUrl;
+await linkInput.dispatch("input");
 if (unfurlCalls.length !== 0) {
   throw new Error("Privacy violation: URL was auto-unfurled without user consent!");
 }
@@ -4025,8 +4058,9 @@ if (byId.get("btn-consent-compose-unfurl").textContent !== "Preview from website
 }
 await byId.get("btn-consent-compose-unfurl").click();
 await new Promise((r) => setTimeout(r, 60));
-if (unfurlCalls.length !== 1 || unfurlCalls[0].user_consented !== true) {
-  throw new Error("Consent button did not send user_consented: true");
+if (unfurlCalls.length !== 1 || unfurlCalls[0].user_consented !== true || unfurlCalls[0].url !== cleanedUrl ||
+    linkInput.value !== "Read " + trackedUrl) {
+  throw new Error("Preview must send only the cleaned URL with consent and leave the draft unchanged");
 }
 
 // 4. Direct delivery can skip storage. A delayed queue event cannot undo it.
@@ -5210,6 +5244,41 @@ if (commonsRequests.length !== beforePagedGif + 2 || commonsRequests.at(-1).body
   throw new Error("The continued GIF search must show eligible results from the next page");
 }
 
+// A quick provider click must wait for local pagination, even after an empty page.
+for (const changeFilter of [true, false]) {
+  await byId.get("btn-open-gifs").click();
+  mediaQuery.value = "saved first";
+  await mediaQuery.dispatch("input");
+  const localBefore = savedGifCalls.length;
+  const externalBefore = commonsRequests.length;
+  finishSavedPage = null;
+  const pending = openverseSearch.click();
+  await Promise.resolve();
+  if (savedGifCalls.length === localBefore) throw new Error("Provider click must flush the pending saved search");
+  await waitForUi(() => finishSavedPage, "An empty local page must follow its continuation before provider contact");
+  const cursor = savedGifCalls.at(-1).body.after;
+  if (cursor?.row_id !== 76 || cursor.index !== 1 || commonsRequests.length !== externalBefore) {
+    throw new Error("The provider must wait for the next saved page");
+  }
+  if (changeFilter) {
+    const filter = byId.get("gif-include-relays");
+    filter.checked = true;
+    await filter.dispatch("change");
+  }
+  finishSavedPage();
+  await pending;
+  if (commonsRequests.length !== externalBefore + (changeFilter ? 0 : 1)) {
+    throw new Error("Only a still-current provider click may continue after the saved search finishes");
+  }
+}
+const beforeSavedFailure = commonsRequests.length;
+mediaQuery.value = "saved unavailable";
+await mediaQuery.dispatch("input");
+await searchCommons.click();
+if (commonsRequests.length !== beforeSavedFailure || !pickVideo("Retry saved search")) {
+  throw new Error("A failed local search must offer a retry without sending the query to Wikimedia");
+}
+
 const providerBeforeOfflineSearch = commonsRequests.length;
 await byId.get("btn-open-commons-videos").click();
 const videoOfflineOnly = byId.get("gif-offline-only");
@@ -5858,10 +5927,12 @@ const startedRelayPreview = savedGifCalls.length;
 const pendingRelayPreview = relayFestivalPreview.click();
 await waitForUi(() => finishFestivalGifPreview, "The relay preview must start after an explicit click");
 await savedControl("More GIFs").click();
-if (!savedControl("Preview festival.gif from relay")?.disabled ||
+if (savedControl("Preview festival.gif from relay")?.getAttribute("aria-disabled") !== "true" ||
     !savedControl("Preview saved older-festival.gif")) {
   throw new Error("Loading an older page must keep the exact pending preview and append new results");
 }
+// A focusable busy button must still ignore a second request.
+await savedControl("Preview festival.gif from relay").click();
 holdFestivalGifPreview = false;
 finishFestivalGifPreview();
 await pendingRelayPreview;

@@ -1616,11 +1616,14 @@ body.pairing {
   gap: 6px;
 }
 
+#compose-unfurl-bar,
+#compose-unfurl-bar .unfurl-prompt-actions,
 #compose-commons-file,
 #compose-commons-file .unfurl-prompt-actions {
   flex-wrap: wrap;
 }
 
+#compose-unfurl-bar .unfurl-prompt-text,
 #compose-commons-file .unfurl-prompt-text {
   flex: 1 1 240px;
   min-width: 0;
