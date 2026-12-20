@@ -61,6 +61,7 @@ ALPHA_REVIEW_ASSETS = frozenset({
     "clients/wobbegong-android/src/org/wobbegong/android/test/ArchiveExport.java",
     "clients/wobbegong-android/src/org/wobbegong/android/test/DocumentPicker.java",
     "clients/wobbegong-android/src/org/wobbegong/android/test/MainActivity.java",
+    "clients/wobbegong-android/src/org/wobbegong/android/test/WifiRouterScan.java",
     "clients/wobbegong-android/test_updates.py",
     "clients/wobbegong-secure/README.md",
     "clients/wobbegong-secure/launch.py",

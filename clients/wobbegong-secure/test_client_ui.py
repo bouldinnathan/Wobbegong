@@ -3724,14 +3724,113 @@ async function discardPendingCommonsDraft(path, button, leaveContext) {
   }
 }
 
-// Execute UI client script
-new Function(fs.readFileSync(themeJsPath, "utf8"))();
-const runFn = new Function(appCode);
-runFn();
-
-for (const fn of (docListeners.get("DOMContentLoaded") || [])) {
-  fn();
+function startClient() {
+  new Function(fs.readFileSync(themeJsPath, "utf8"))();
+  new Function(appCode)();
+  for (const fn of (docListeners.get("DOMContentLoaded") || [])) fn();
 }
+
+// The native confirmation and the relay trust dialog are separate decisions.
+// Run this WebView fixture with local replies only, independently of desktop.
+if (process.argv.includes("--android-wifi")) {
+  const address = "192.168.1.3:19410";
+  const pin = address + "#" + "k".repeat(43);
+  const urls = [], posts = [];
+  const status = { unlocked: true, vault_exists: true, relay_preview_enabled: true,
+    account: { account_id: "WBG0:test", alias: "Tester" }, relay_connections: { entries: [] } };
+  window.navigator = { userAgent: "WobbegongAndroidTest" };
+  window.location.assign = path => urls.push(path);
+  let expire;
+  const timer = window.setTimeout;
+  window.setTimeout = (fn, ms) => {
+    if (ms !== 30000) return timer(fn, ms);
+    expire = fn;
+    return 0;
+  };
+  FakeElement.prototype.append = function(...nodes) { nodes.forEach(n => this.appendChild(n)); };
+  FakeElement.prototype.showModal = function() { this.open = true; };
+  FakeElement.prototype.close = function(result) {
+    this.open = false;
+    this.returnValue = result;
+    return this.dispatch("close");
+  };
+  window.fetch = async (path, init) => {
+    if (path === "/api/v1/events") return new Promise(() => {});
+    if (init.method === "POST") posts.push([path, JSON.parse(init.body)]);
+    if (path === "/api/v1/status") return Response.json(status);
+    if (path === "/api/v1/network") return Response.json({ ...networkFixture,
+      active_mode: "relay_only", mode: "relay_only", android_wifi_scan_allowed: true });
+    if (path === "/api/v1/server/preview") return Response.json({
+      address, peer_spec: pin, needs_approval: true, fingerprint: "SHA256:" + "a".repeat(43) });
+    if (path === "/api/v1/server/select") return Response.json({ ...status, relay_addr: address });
+    return Response.json({ contacts: [], spaces: [], unread: [] });
+  };
+  startClient();
+  await waitForUi(() => byId.get("vault-status-label").textContent === "SQLCipher Unlocked", "WebView unlock");
+  await byId.get("mesh-status-pill").click();
+  const section = byId.get("android-wifi-search");
+  const hints = byId.get("android-wifi-routers");
+  const tap = async () => {
+    const count = urls.length;
+    await byId.get("android-wifi-scan").click();
+    const url = urls.at(-1);
+    if (urls.length !== count + 1 || !/^\/android\/nearby-routers\/[0-9a-f]{32}$/.test(url) ||
+        new Set(urls).size !== urls.length) {
+      throw new Error("Each WebView search must open a fresh, local confirmation");
+    }
+    return url.split("/").at(-1);
+  };
+  const check = async request => {
+    let allowed = false;
+    await document.dispatch("wbg-wifi-scan-check", {
+      detail: { request }, cancelable: true, preventDefault() { allowed = true; },
+    });
+    return allowed;
+  };
+  const reply = (request, addresses = [address]) =>
+    document.dispatch("wbg-wifi-scan-result", { detail: { request, addresses, status: "ok" } });
+  if (section.classList.contains("hidden") || urls.length || posts.length) throw new Error("Search must be opt-in");
+  const old = await tap();
+  await reply(old);
+  if (hints.children.length) throw new Error("No hints before native confirmation");
+  byId.get("network-mode").value = "offline";
+  await byId.get("network-form").dispatch("change");
+  if (!section.classList.contains("hidden") || await check(old)) throw new Error("Mode edit must cancel search");
+  byId.get("network-mode").value = "relay_only";
+  await byId.get("network-form").dispatch("change");
+  const current = await tap();
+  if (await check(old) || !await check(current) || await check(current)) throw new Error("Confirmation must be single-use");
+  await reply(old);
+  await reply(current, ["8.8.8.8:19410"]);
+  if (hints.children.length) throw new Error("Ignore late results and non-private IPs");
+  await reply(current);
+  const stale = hints.children[0];
+  expire();
+  await stale.click();
+  if (hints.children.length || posts.length) throw new Error("Expired suggestions must not contact routers");
+  const fresh = await tap();
+  if (!await check(fresh)) throw new Error("New confirmation was refused");
+  await reply(fresh);
+  if (posts.length || hints.children.length !== 1 || !collectText(hints).includes(address)) {
+    throw new Error("Wi-Fi replies may only suggest a router to review");
+  }
+  const review = hints.children[0].click();
+  const trust = () => findNodes(fakeBody, node => node.textContent === "Trust and connect")[0];
+  await waitForUi(trust, "A suggestion must require fingerprint review");
+  if (posts.length !== 1 || posts[0][0] !== "/api/v1/server/preview" || posts[0][1].domain !== address) {
+    throw new Error("Review may perform only the proof handshake");
+  }
+  await trust().click();
+  await review;
+  if (posts.length !== 2 || posts[1][0] !== "/api/v1/server/select" || posts[1][1].domain !== pin ||
+      !section.classList.contains("hidden") || hints.children.length) {
+    throw new Error("Only the reviewed pin may be selected, and further discovery must stop");
+  }
+  process.exit(0);
+}
+
+startClient();
+if (!byId.get("android-wifi-search").classList.contains("hidden")) throw new Error("Desktop must hide Wi-Fi search");
 
 // 1. Verify live handle preview & create pseudonymous account with home_domain
 const vaultDiscovery = byId.get("gate-vault-discovery");
@@ -8972,23 +9071,21 @@ process.exit(0);
             encoding="utf-8",
         )
 
-        proc = subprocess.run(
-            [
-                node_bin,
-                str(harness_js),
-                str(CLIENT_DIR / "ui" / "index.html"),
-                str(CLIENT_DIR / "ui" / "app.js"),
-                f"http://127.0.0.1:{self.gateway.server_port}",
-                cookie_hdr,
-                str(CLIENT_DIR / "ui" / "youtube-player.js"),
-                str(CLIENT_DIR / "ui" / "theme.js"),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=15.0,
-            check=False,
-        )
-        self.assertEqual(proc.returncode, 0, f"STDOUT: {proc.stdout}\nSTDERR: {proc.stderr}")
+        harness_args = [
+            node_bin,
+            str(harness_js),
+            str(CLIENT_DIR / "ui" / "index.html"),
+            str(CLIENT_DIR / "ui" / "app.js"),
+            f"http://127.0.0.1:{self.gateway.server_port}",
+            cookie_hdr,
+            str(CLIENT_DIR / "ui" / "youtube-player.js"),
+            str(CLIENT_DIR / "ui" / "theme.js"),
+        ]
+        for extra in (["--android-wifi"], []):
+            proc = subprocess.run(
+                [*harness_args, *extra], capture_output=True, text=True, timeout=15.0, check=False,
+            )
+            self.assertEqual(proc.returncode, 0, f"STDOUT: {proc.stdout}\nSTDERR: {proc.stderr}")
 
 
     def test_gif_previews_respect_reduced_motion_and_alt_text(self) -> None:

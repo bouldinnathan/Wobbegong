@@ -477,6 +477,17 @@ impl DaemonCore {
             && self.discovery_allowed()
             && relays.is_empty()
             && directory.status != "disabled";
+        // Only the Android wrapper can offer this foreground action. The normal
+        // scan endpoint stays off in Router only, even on the phone.
+        let android_wifi_scan_allowed = self.config.allow_pinned_relays_in_router_only
+            && self.network.relay_only()
+            && saved.as_ref().is_ok_and(|p| *p == self.network.active)
+            && !self.overlay.mesh_restricted()
+            && !self.config.private_router_directory
+            && self.config.overlay_interface.is_none()
+            && self.config.bootstrap_relays.is_empty()
+            && relays.is_empty()
+            && read_saved_relays(&self.config.data_dir).is_ok_and(|pins| pins.is_empty());
         let nearby = if lan_enabled {
             self.network.nearby.lock().await.clone()
         } else {
@@ -516,6 +527,7 @@ impl DaemonCore {
             "settings_unavailable": saved.is_err(),
             "discovery_enabled": self.config.automatic_relay_discovery,
             "lan_enabled": lan_enabled,
+            "android_wifi_scan_allowed": android_wifi_scan_allowed,
             "nearby": nearby,
             "recommendations": directory.pins.len(),
             "directory_status": directory.status,
@@ -1122,6 +1134,8 @@ mod tests {
         let status = first.core.request_network_scan().await.unwrap();
         assert_eq!(status["active_mode"], "relay_only");
         assert_eq!(status["lan_enabled"], false);
+        assert_eq!(status["android_wifi_scan_allowed"], true);
+        assert!(!first.core.network.scan_requested.load(Ordering::Relaxed));
         assert_eq!(status["directory_status"], "disabled");
         assert!(first.core.candidate_bootstrap_relays().is_empty());
         assert!(matches!(
@@ -1153,6 +1167,10 @@ mod tests {
             .await
             .unwrap();
         wait_for_relay(&alice, &pin).await;
+        assert_eq!(
+            alice.core.network_status().await.unwrap()["android_wifi_scan_allowed"],
+            false
+        );
         let route = alice.core.allocate_active_private_route().await.unwrap();
         assert!(crate::dm_route::is_relay_tunnel_route(&route, true));
 

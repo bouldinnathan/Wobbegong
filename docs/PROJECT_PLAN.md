@@ -418,6 +418,12 @@ desktop enrollment and background delivery remain open.
 - [ ] MOB-06 Qualify broader Android hardware and document installation, update, recovery and support limits.
 - [ ] MOB-08 [implemented] Offer clear per-device usage limits. Default cellular and secondary battery-device help off. Pause on low battery, thermal pressure or metered links.
 
+The Android trial offers a [single Wi-Fi search](../clients/wobbegong-android/README.md#find-your-first-router-on-wi-fi)
+for the first router. The phone asks before broadcasting on its default
+Wi-Fi interface. Replies only suggest an address for fingerprint review.
+MOB-05 still needs a real phone check of consent, network changes and
+discovery, plus offline exchange between devices.
+
 The Android trial has [per-device limits](../clients/wobbegong-android/README.md#limit-storage-and-transfers)
 and pauses optional media transfers. The host engine, phone-sized browser
 and Java policy checks passed. Confirm actual power and network transitions

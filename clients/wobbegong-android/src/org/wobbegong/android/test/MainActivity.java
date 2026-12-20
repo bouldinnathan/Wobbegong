@@ -37,6 +37,10 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
     private static final String LOOPBACK = "127.0.0.1";
@@ -44,6 +48,8 @@ public final class MainActivity extends Activity {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final DocumentPicker documentPicker = new DocumentPicker(this, this::stopClient);
     private final ArchiveExport archiveExport = new ArchiveExport(this, this::stopClient);
+    private final WifiRouterScan wifiScan = new WifiRouterScan(this);
+    private static final Pattern WIFI_SCAN = Pattern.compile("/android/nearby-routers/([0-9a-f]{32})");
     private boolean resumed;
     private Session active;
     private WebView webView;
@@ -98,6 +104,7 @@ public final class MainActivity extends Activity {
         cancelStartupTimeout();
         Session previous = active;
         active = null;
+        wifiScan.cancel();
         if (webView != null) {
             WebView previousView = webView;
             webView = null;
@@ -132,6 +139,7 @@ public final class MainActivity extends Activity {
         }
         documentPicker.onDestroy();
         archiveExport.onDestroy();
+        wifiScan.onDestroy();
         nativeWorker.shutdown();
         super.onDestroy();
     }
@@ -192,6 +200,48 @@ public final class MainActivity extends Activity {
             && uri.getPort() == port && uri.getUserInfo() == null;
     }
 
+    private boolean currentPage(WebView view, Session session) {
+        return resumed && active == session && !session.stopped && webView == view
+            && view.getUrl() != null && isEngineOrigin(Uri.parse(view.getUrl()), session.uiPort);
+    }
+
+    // Only accept a foreground top-level tap on the paired engine's own page.
+    // A native prompt confirms the interface. Recheck eligibility after it closes
+    // because the WebView can lock or discard the request while the prompt is up.
+    private boolean interceptWifiScan(WebView view, Session session, WebResourceRequest nav) {
+        Uri uri = nav.getUrl();
+        String path = uri.getEncodedPath();
+        if (path == null || !path.startsWith("/android/nearby-routers/")) return false;
+        Matcher match = WIFI_SCAN.matcher(path);
+        if (!nav.isForMainFrame() || !nav.hasGesture() || nav.isRedirect()
+                || !"GET".equals(nav.getMethod()) || uri.getEncodedQuery() != null
+                || uri.getEncodedFragment() != null || !match.matches()) return true;
+        String request = JSONObject.quote(match.group(1));
+        view.post(() -> {
+            if (!currentPage(view, session)) return;
+            wifiScan.start(send -> {
+                if (!currentPage(view, session)) {
+                    wifiScan.cancel();
+                    return;
+                }
+                view.evaluateJavascript(
+                    "!document.dispatchEvent(new CustomEvent('wbg-wifi-scan-check',"
+                    + "{cancelable:true,detail:{request:" + request + "}}))", allowed -> {
+                        if (!currentPage(view, session)) return;
+                        if ("true".equals(allowed)) send.run();
+                        else wifiScan.cancel();
+                    });
+            }, (status, addresses) -> {
+                if (!currentPage(view, session)) return;
+                view.evaluateJavascript(
+                    "document.dispatchEvent(new CustomEvent('wbg-wifi-scan-result',"
+                    + "{detail:{request:" + request + ",status:" + JSONObject.quote(status)
+                    + ",addresses:" + new JSONArray(addresses) + "}}))", null);
+            });
+        });
+        return true;
+    }
+
     private void openClient(Session session, String url, String token) {
         if (active != session || session.stopped) {
             return;
@@ -222,6 +272,7 @@ public final class MainActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) {
                 return !isEngineOrigin(request.getUrl(), port)
+                    || interceptWifiScan(v, session, request)
                     || archiveExport.intercept(v, request, port, () ->
                         resumed && webView == v && active == session && !session.stopped);
             }
@@ -442,6 +493,7 @@ public final class MainActivity extends Activity {
                     if (active == this && !stopped) {
                         cancelStartupTimeout();
                         stop();
+                        wifiScan.cancel();
                         if (webView != null) {
                             WebView previousView = webView;
                             webView = null;

@@ -1,4 +1,4 @@
-"""Local trial packaging and updater checks. No device, keystore or network involved."""
+"""Local trial packaging, updater and Wi-Fi checks. No device, keystore or network involved."""
 
 from argparse import Namespace
 import json
@@ -129,11 +129,53 @@ class TrialTests(unittest.TestCase):
 JVM_CHECK = """
 package org.wobbegong.android.test;
 import java.io.*;
+import java.net.InetAddress;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import org.wobbegong.android.test.AppUpdates.Policy;
 import org.wobbegong.android.test.MainActivity.TransferPolicy;
 public class Check {
+    private static void wifiReplies() throws Exception {
+        assert WifiRouterScan.eligible(true, false, false, true);
+        assert !WifiRouterScan.eligible(false, false, false, true);
+        assert !WifiRouterScan.eligible(true, true, false, true);
+        assert !WifiRouterScan.eligible(true, false, true, true);
+        assert !WifiRouterScan.eligible(true, false, false, false);
+        InetAddress local = InetAddress.getByName("192.168.1.11");
+        InetAddress router = InetAddress.getByName("192.168.1.7");
+        assert WifiRouterScan.usable(local, 25);
+        for (int prefixLength : new int[] {15, 31, 32, 33}) {
+            assert !WifiRouterScan.usable(local, prefixLength);
+        }
+        assert !WifiRouterScan.usable(InetAddress.getByName("203.0.113.7"), 25);
+
+        // lan_discovery.rs uses an eight-byte magic, a 16-byte challenge and a big-endian port.
+        byte[] request = WifiRouterScan.query("0123456789abcdef".getBytes(StandardCharsets.US_ASCII));
+        byte[] prefix = "WBGLAN010123456789abcdef".getBytes(StandardCharsets.US_ASCII);
+        assert Arrays.equals(request, Arrays.copyOf(prefix, 26));
+        assert WifiRouterScan.hint(request, request, 26, router, 19410, local, 25) == null;
+        byte[] reply = Arrays.copyOf(request, 27); // One extra byte detects truncation.
+        reply[24] = 0x52;
+        reply[25] = (byte) 0x82;
+        assert "192.168.1.7:21122".equals(WifiRouterScan.hint(request, reply, 26, router, 19410, local, 25));
+        assert WifiRouterScan.hint(request, reply, 26, router, 21122, local, 25) == null;
+        for (int length : new int[] {25, 27}) {
+            assert WifiRouterScan.hint(request, reply, length, router, 19410, local, 25) == null;
+        }
+        for (String source : new String[] {"192.168.1.0", "192.168.1.11", "192.168.1.127",
+                                            "192.168.1.130", "127.0.0.1", "203.0.113.1"}) {
+            assert WifiRouterScan.hint(request, reply, 26, InetAddress.getByName(source), 19410, local, 25) == null;
+        }
+        for (int index : new int[] {0, 8, 23}) {
+            byte[] mismatch = reply.clone();
+            mismatch[index] ^= 1;
+            assert WifiRouterScan.hint(request, mismatch, 26, router, 19410, local, 25) == null;
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        wifiReplies();
         assert TransferPolicy.power(true, 60, false, 1);
         assert TransferPolicy.power(true, 100, false, 0);
         assert !TransferPolicy.power(false, 100, false, 0);

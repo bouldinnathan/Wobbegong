@@ -139,6 +139,7 @@
   const MAX_DISCORD_SNAPSHOT_FILE_BYTES = 64 * 1024 * 1024;
   const DISCORD_SNAPSHOT_FORMAT = "wobbegong.discord-channel";
   const androidWebView = /\bWobbegongAndroidTest\b/.test(window.navigator?.userAgent || "");
+  let wifiScan = null;
   const MAX_DISCORD_MESSAGES = 20_000;
   const MAX_DISCORD_MESSAGE_VERSIONS = 16;
   const MAX_DISCORD_EXPORT_PARTS = 64;
@@ -1670,6 +1671,7 @@
   }
 
   function openModal(modalId) {
+    if (modalId !== "modal-mesh") clearWifiScan();
     if (!activeModal) modalOpener = document.activeElement;
     clearManualCodeCopy(el("btn-copy-space-invite"));
     if (modalId !== "modal-invites") {
@@ -2545,6 +2547,7 @@
   }
 
   function closeModals() {
+    clearWifiScan();
     const opener = modalOpener;
     modalOpener = null;
     activeModal = null;
@@ -4300,7 +4303,7 @@
       const request = { contact_id: contactId, user_consented: true };
       if (retryable) {
         if (!share.operationIds.has(contactId)) {
-          share.operationIds.set(contactId, newDmOperationId());
+          share.operationIds.set(contactId, randomHexId());
         }
         request.operation_id = share.operationIds.get(contactId);
       }
@@ -14585,6 +14588,7 @@
     state.networkSaving = saving;
     if (saving) {
       el("network-mode").disabled = el("network-strict").disabled = el("save-network").disabled = true;
+      renderWifiSearch();
     }
     if (scan) el("scan-routers").disabled = true;
     try {
@@ -14617,12 +14621,109 @@
       if (request === state.networkRequest) {
         state.networkSaving = false;
         state.networkBusy = false;
+        renderWifiSearch();
         el("network-mode").disabled = el("network-strict").disabled = el("scan-routers").disabled = false;
         el("save-network").disabled = !networkChanged();
         if (!document.hidden && needsNetworkPoll()) {
           state.networkTimer = window.setTimeout(() => refreshNetwork("poll"), scan || first ? 1500 : 15000);
         }
       }
+    }
+  }
+
+  function wifiSearchAllowed() {
+    const data = state.network;
+    return androidWebView && state.unlocked && !document.hidden && activeModal === el("modal-mesh") &&
+      state.relayPreviewEnabled && data?.android_wifi_scan_allowed === true &&
+      data.active_mode === "relay_only" && data.mode === "relay_only" &&
+      !data.restart_required && !networkChanged() && !state.networkSaving && !state.relayAddr &&
+      !state.relayConnections?.saved_pins_unavailable && !state.relayConnections?.restore_targets?.length &&
+      !state.relayConnections?.entries?.some(entry => entry.saved || ["primary", "standby"].includes(entry.role));
+  }
+
+  function clearWifiScan(message = "") {
+    if (!androidWebView) return;
+    const scan = wifiScan;
+    wifiScan = null;
+    if (scan) {
+      window.clearTimeout(scan.timer);
+      if (scan.dialog?.open) scan.dialog.close();
+    }
+    el("android-wifi-routers").replaceChildren();
+    el("android-wifi-status").textContent = message;
+    el("android-wifi-scan").disabled = false;
+  }
+
+  function renderWifiSearch() {
+    if (!androidWebView) return;
+    const eligible = wifiSearchAllowed();
+    if (!eligible) clearWifiScan();
+    el("android-wifi-search").classList.toggle("hidden", !eligible);
+  }
+
+  function currentWifiScan(scan) {
+    return scan && scan === wifiScan && scan.session === state.mediaSession && wifiSearchAllowed() &&
+      Date.now() < scan.expires;
+  }
+
+  function expireWifiScan(scan) {
+    window.clearTimeout(scan.timer);
+    scan.expires = Date.now() + 30000;
+    scan.timer = window.setTimeout(() => {
+      if (scan === wifiScan) clearWifiScan(scan.pending ? "Search timed out. Try again." : "");
+    }, 30000);
+  }
+
+  function startWifiScan() {
+    if (!wifiSearchAllowed() || wifiScan?.pending) return;
+    clearWifiScan();
+    const scan = { request: randomHexId(), session: state.mediaSession, pending: true, checked: false };
+    wifiScan = scan;
+    expireWifiScan(scan);
+    el("android-wifi-scan").disabled = true;
+    el("android-wifi-status").textContent = "Waiting for Android confirmation…";
+    try {
+      // Keep the actual tap's user gesture. Android handles this navigation locally.
+      window.location.assign("/android/nearby-routers/" + scan.request);
+    } catch (_err) {
+      clearWifiScan("Wi-Fi search is unavailable.");
+    }
+  }
+
+  function validWifiRouter(address) {
+    if (typeof address !== "string" || !/^\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}$/.test(address)) return false;
+    const [host, port] = address.split(":");
+    const octets = host.split(".").map(Number);
+    const [a, b] = octets;
+    return octets.every(n => n <= 255) && Number(port) > 0 && Number(port) <= 65535 &&
+      address === octets.join(".") + ":" + Number(port) &&
+      (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168));
+  }
+
+  function finishWifiScan(event) {
+    const scan = wifiScan;
+    if (!currentWifiScan(scan) || !scan.pending || event.detail?.request !== scan.request) return;
+    const { status, addresses } = event.detail;
+    if (typeof status !== "string") return;
+    const errors = {
+      unavailable: "Wi-Fi search is unavailable. Connect to trusted Wi-Fi or enter a router address.",
+      cancelled: "Search cancelled.", failed: "Wi-Fi search failed. Try again or enter a router address.",
+      changed: "The network changed. Check your Wi-Fi and try again.",
+    };
+    if (Object.hasOwn(errors, status)) return clearWifiScan(errors[status]);
+    if (status !== "ok" || !scan.checked || !Array.isArray(addresses) || addresses.length > 8 ||
+        ![...addresses].every(validWifiRouter)) return;
+    scan.pending = false;
+    expireWifiScan(scan);
+    el("android-wifi-scan").disabled = false;
+    el("android-wifi-status").textContent = addresses.length
+      ? "Unverified suggestions. Compare the fingerprint with the operator before trusting a router."
+      : "No routers replied. You can still enter a router address.";
+    for (const address of new Set(addresses)) {
+      const button = makeEl("button", "btn btn-xs btn-secondary", "Review " + address);
+      button.type = "button";
+      button.addEventListener("click", () => reviewNearbyRouter(address, button, scan));
+      el("android-wifi-routers").appendChild(button);
     }
   }
 
@@ -14634,21 +14735,24 @@
       !known.has(addr) && state.relayAddr !== addr);
   }
 
-  async function reviewNearbyRouter(address, button) {
-    if (!nearbyRouters().includes(address) || button.disabled) return;
+  async function reviewNearbyRouter(address, button, scan = null) {
+    if (button.disabled || (scan ? scan.reviewing || !currentWifiScan(scan) : !nearbyRouters().includes(address))) return;
+    if (scan) scan.reviewing = true;
     const session = state.mediaSession;
     button.disabled = true;
     try {
       // A LAN reply is only a suggestion. Reuse the proof and approval dialog
       // for typed hosts and pass only the pin returned by that handshake.
-      const spec = await approvedRelay(address);
-      if (state.unlocked && session === state.mediaSession && spec?.includes("#")) {
+      const spec = await approvedRelay(address, undefined, scan);
+      if ((!scan || currentWifiScan(scan)) && state.unlocked && session === state.mediaSession && spec?.includes("#")) {
+        if (scan) clearWifiScan();
         await selectServerDomain(spec);
         void refreshNetwork();
       }
     } catch (error) {
       if (session === state.mediaSession) showToast("Could not connect. " + error.message, "error");
     } finally {
+      if (scan) scan.reviewing = false;
       button.disabled = false;
     }
   }
@@ -14725,6 +14829,7 @@
 
   function renderNetwork() {
     const data = state.network;
+    renderWifiSearch();
     renderNetworkDiagnostics(data?.diagnostics);
     renderNetworkModeHelp();
     el("mesh-network").classList.toggle("hidden", !data);
@@ -14761,7 +14866,7 @@
     const notes = [];
     if (data.settings_unavailable) notes.push("Network settings could not be read. Save your choices again before restarting.");
     if (offline) notes.push("Offline mode is active. Choose another mode and restart to connect.");
-    else if (routerOnly) notes.push("Router only is active. Direct peer connections and LAN discovery are off.");
+    else if (routerOnly) notes.push("Router only is active. Direct peer connections and automatic LAN discovery are off.");
     else if (data.active_mode === "saved_only") notes.push("Only routers you choose are allowed. Discovery is off.");
     else if (!data.discovery_enabled) notes.push("Discovery is off for this launch.");
     else if (!state.relayAddr) {
@@ -15269,7 +15374,7 @@
 
   // The preview performs a proof-only handshake. Admission uses the exact
   // returned pin so a DNS or key change during the prompt cannot switch peers.
-  async function approvedRelay(raw, awaitingApproval) {
+  async function approvedRelay(raw, awaitingApproval, scan = null) {
     const host = String(raw || "").trim();
     if (!host || !state.relayPreviewEnabled) return host;
     const session = state.mediaSession;
@@ -15285,6 +15390,7 @@
       }
       throw error;
     }
+    if (scan && !currentWifiScan(scan)) return null;
     const changed = !preview.peer_spec ||
       (preview.previous_fingerprint && preview.previous_fingerprint !== preview.fingerprint);
     if (!changed && !preview.needs_approval) return preview.peer_spec;
@@ -15317,6 +15423,7 @@
       actions.appendChild(trust);
     }
     dialog.appendChild(actions);
+    if (scan) scan.dialog = dialog;
     const decision = await showRelayTrustDialog(dialog);
     if (state.mediaSession !== session) return null;
     if (changed) throw new Error(RELAY_KEY_MISMATCH);
@@ -15607,7 +15714,7 @@
       (err.status >= 500 && err.status !== 507 && err.code !== "local_request_busy");
   }
 
-  function newDmOperationId() {
+  function randomHexId() {
     return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
       byte.toString(16).padStart(2, "0")).join("");
   }
@@ -15672,7 +15779,7 @@
         if (sendOnce) {
           const payload = JSON.stringify(request);
           if (draft.dmSendAttempt?.payload !== payload) {
-            draft.dmSendAttempt = { payload, operationId: newDmOperationId() };
+            draft.dmSendAttempt = { payload, operationId: randomHexId() };
           }
           request.operation_id = draft.dmSendAttempt.operationId;
         }
@@ -16630,6 +16737,7 @@
     // Server Domain & Mesh Modal
     el("network-form").addEventListener("change", () => {
       renderNetworkModeHelp();
+      renderWifiSearch();
       el("save-network").disabled = state.networkSaving || !networkChanged();
     });
     el("network-form").addEventListener("submit", event => {
@@ -16637,6 +16745,18 @@
       if (networkChanged()) return refreshNetwork("save");
     });
     el("scan-routers").addEventListener("click", () => refreshNetwork("scan"));
+    if (androidWebView) {
+      el("android-wifi-scan").addEventListener("click", startWifiScan);
+      document.addEventListener("wbg-wifi-scan-check", event => {
+        const scan = wifiScan;
+        if (!event.cancelable || !currentWifiScan(scan) || !scan.pending || scan.checked ||
+            event.detail?.request !== scan.request) return;
+        scan.checked = true;
+        event.preventDefault();
+        el("android-wifi-status").textContent = "Searching this Wi-Fi…";
+      });
+      document.addEventListener("wbg-wifi-scan-result", finishWifiScan);
+    }
     el("nearby-router-shortcut").addEventListener("click", event => {
       const nearby = nearbyRouters();
       return nearby.length === 1 ? reviewNearbyRouter(nearby[0], event.currentTarget) : openModal("modal-mesh");
@@ -17085,6 +17205,7 @@
     el("btn-youtube-watch-resync").addEventListener("click", () => requestWatchPlayback(youtubeReview?.watch));
     el("btn-youtube-watch-stop").addEventListener("click", () => stopYouTubeWatch(youtubeReview));
     document.addEventListener("visibilitychange", () => {
+      renderWifiSearch();
       if (!document.hidden) refreshQuietHours();
       if (savedVideoPreview) renderSavedVideoStorage(savedVideoPreview);
       if (document.hidden) {

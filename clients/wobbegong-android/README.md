@@ -32,6 +32,26 @@ reconnect to the saved router. To stop mesh connections, select **Offline**,
 save and reopen. The phone needs no inbound port forwarding. Physical
 GrapheneOS testing is still pending.
 
+### Find your first router on Wi-Fi
+
+In the development build, select **Router only**, save, restart and unlock
+as above. If you have no configured router, open **Chats → NET → Search
+this Wi-Fi once**. Check the interface and phone IP in the Android prompt.
+On a trusted network, choose **Search once** within 15 seconds. Select a
+result and compare its fingerprint with the Linux operator before connecting.
+
+This sends one UDP 19410 broadcast on the phone's current Wi-Fi. Nearby
+devices can see the phone's local address and use of Wobbegong. The packet
+contains a random challenge and no account details. Replies expire from
+the list after 30 seconds. The search never approves a router.
+
+The search requires a single private IPv4 address on the default Wi-Fi
+network. It stops if you leave the app or change networks during the scan.
+For a VPN, cellular connection, isolated Wi-Fi, or a network that blocks UDP,
+use the operator's address instead. The interface choice applies to the search.
+Subsequent TCP connections use Android's usual routing. No Bluetooth,
+location access, background scan or push service is required.
+
 ## Limit storage and transfers
 
 Unlock, open **Account and Vault** and expand **Storage and transfers on

@@ -933,6 +933,12 @@
           </details>
           <div id="nearby-routers" class="relay-options"></div>
           <button type="button" class="btn btn-secondary btn-xs hidden" id="scan-routers">Find nearby routers</button>
+          <div id="android-wifi-search" class="stack-form hidden">
+            <p id="android-wifi-privacy" class="muted-note">On trusted Wi-Fi, you can search once for a first router. After you confirm, other devices on this Wi-Fi can see your local IP and that you’re looking for Wobbegong. No account details are sent.</p>
+            <button type="button" class="btn btn-secondary btn-sm" id="android-wifi-scan" aria-describedby="android-wifi-privacy">Search this Wi-Fi once</button>
+            <p id="android-wifi-status" class="muted-note" role="status"></p>
+            <div id="android-wifi-routers" class="relay-options"></div>
+          </div>
           <form id="network-form" class="stack-form">
             <label for="network-mode" class="field-label">Network mode on next launch</label>
             <select id="network-mode" class="field-input">
@@ -941,7 +947,7 @@
               <option value="relay_only">Router only — no direct peer connections</option>
               <option value="offline">Offline — no mesh connections</option>
             </select>
-            <p id="network-router-only-help" class="muted-note hidden">After you save and restart, your client connects only to approved routers. Direct peer connections and LAN discovery turn off. Connect to a router before inviting someone. The router can see your IP address. Retries that could expose a previous address pause. Earlier disclosures and external web media are outside this setting. Strict mode is a separate choice.</p>
+            <p id="network-router-only-help" class="muted-note hidden">After you save and restart, your client connects only to approved routers. Direct peer connections and automatic LAN discovery turn off. Connect to a router before inviting someone. The router can see your IP address. Retries that could expose a previous address pause. Earlier disclosures and external web media are outside this setting. Strict mode is a separate choice.</p>
             <label class="checkbox-row">
               <input type="checkbox" id="network-strict">
               Require two different routers for outgoing routed messages
