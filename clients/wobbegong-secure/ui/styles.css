@@ -1484,22 +1484,24 @@ body.pairing {
   font-size: 12.5px;
 }
 
-/* Hover / Action Toolbar on Messages */
+/* Message actions stay visible without hover. */
 .msg-actions {
   display: flex;
   flex-wrap: wrap;
+  max-width: 100%;
   margin-inline-start: auto;
   align-items: center;
   gap: 4px;
 }
 
 .msg-action-btn {
+  min-height: 24px;
   padding: 2px 7px;
   border-radius: var(--radius-xs);
   border: 1px solid var(--border-subtle);
   background: var(--bg-sidebar);
-  color: var(--text-muted);
-  font-size: 11px;
+  color: var(--text-secondary);
+  font-size: 12px;
   cursor: pointer;
 }
 .msg-action-btn:hover {
@@ -2644,7 +2646,8 @@ body.pairing {
 
 .modal-card:focus-visible,
 .modal-card :focus-visible,
-.msg-action-btn:focus-visible {
+.msg-action-btn:focus-visible,
+.msg-edit-box :focus-visible {
   outline: 2px solid var(--text-info);
   outline-offset: 2px;
 }
@@ -2832,7 +2835,29 @@ body.pairing {
 
 .msg-edit-textarea {
   font-size: 13.5px;
+  min-width: 0;
   min-height: 54px;
+  resize: vertical;
+  overflow-wrap: anywhere;
+}
+
+.msg-edit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+@media (any-pointer: coarse), (max-width: 720px) {
+  .msg-action-btn,
+  .msg-edit-actions .btn {
+    min-width: 44px;
+    min-height: 44px;
+    font-size: 13px;
+  }
+
+  .msg-edit-textarea {
+    font-size: 16px;
+  }
 }
 
 .msg-highlight-flash {

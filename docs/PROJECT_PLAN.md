@@ -674,7 +674,11 @@ separate native v1 carrier still needs production integration and review.
   An [idle Linux check](LIMITATIONS.md#operations-governance-and-evidence-limits)
   found repeated notifications for unchanged Spaces. Development builds
   suppress those duplicates while still accepting channel changes and
-  enforcing membership revocations.
+  enforcing membership revocations. Message edits keep focus and selection
+  during live updates. Chromium checked keyboard editing in a channel and
+  thread, and touch targets at a 390-pixel viewport. Simulated composition
+  keys did not send, save or discard drafts. Physical input methods and
+  screen readers still need verification.
 
 - [ ] EXT-10 Separate view-only sharing from remote assistance. Require explicit grants, visible controls, an immediate stop and separately enrolled unattended administration.
 - [ ] EXT-11 Review source licensing, contributor rights, branding, interoperability and independent distribution. Document maintainer delegation, succession and release-key recovery.

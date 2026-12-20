@@ -475,8 +475,7 @@
     lastTypingSentAt: 0,
     typingEndpointUnsupported: false,
 
-    editingMessageId: null,
-    editingDraftText: "",
+    messageEdit: null,
     openEmojiPickerMsgId: null,
     highlightedMessageId: null,
 
@@ -1132,10 +1131,7 @@
     if ([lightboxMessageId, youtubeReview?.watch?.messageId, dmReport?.id, offlineDm?.id,
          relayRepairView?.target?.messageId, attachmentShare?.messageId, state.watchSession?.messageId]
         .some(id => removed.has(id))) closeModals();
-    if (removed.has(state.editingMessageId)) {
-      state.editingMessageId = null;
-      state.editingDraftText = "";
-    }
+    if (removed.has(state.messageEdit?.messageId)) state.messageEdit = null;
     if (removed.has(savedImagePreview?.entry.message_id)) clearSavedImagePreview();
     if (removed.has(savedVideoPreview?.messageId)) clearSavedVideoPreview();
     if (savedMediaSearch && (savedMediaSearch.busy ||
@@ -3104,8 +3100,7 @@
     state.activeSpaceId = null;
     state.activeChannelId = null;
     state.activeThreadRootId = null;
-    state.editingMessageId = null;
-    state.editingDraftText = "";
+    state.messageEdit = null;
     state.openEmojiPickerMsgId = null;
     state.highlightedMessageId = null;
     state.composeDrafts.clear();
@@ -3354,8 +3349,7 @@
       state.activeContactId = null;
       state.dmHistory = null;
       if (state.navMode === "dm") {
-        state.editingMessageId = null;
-        state.editingDraftText = "";
+        state.messageEdit = null;
         state.openEmojiPickerMsgId = null;
         if (el("modal-vault").classList.contains("hidden")) closeModals();
         renderComposeStaging();
@@ -3877,8 +3871,7 @@
       closeModals();
       state.navMode = "dm";
       state.activeThreadRootId = null;
-      state.editingMessageId = null;
-      state.editingDraftText = "";
+      state.messageEdit = null;
       state.openEmojiPickerMsgId = null;
       el("thread-compose-input").value = "";
       if (currentScope()?.kind === "dm" && state.dmHistory?.contactId !== state.activeContactId) {
@@ -5969,8 +5962,12 @@
     renderCallDeck();
   }
 
+  function composingKey(event) {
+    return event.isComposing || event.keyCode === 229;
+  }
+
   function plainCallKey(event) {
-    return !event.defaultPrevented && !event.isComposing && event.keyCode !== 229 &&
+    return !event.defaultPrevented && !composingKey(event) &&
       !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
   }
 
@@ -10605,6 +10602,8 @@
 
   function buildMessageCard(msg, allMessages, options) {
     const inThreadDrawer = Boolean(options && options.inThreadDrawer);
+    const listId = !inThreadDrawer ? "message-timeline" :
+      msg.thread_root_id ? "thread-replies-list" : "thread-root-container";
     const myId = state.account && state.account.account_id;
     const isMine = Boolean(myId && msg.sender_id === myId);
     const isHighlighted = state.highlightedMessageId === msg.message_id;
@@ -10714,13 +10713,19 @@
       }
 
       if (isMine) {
-        const editBtn = makeEl("button", "msg-action-btn", "Edit");
+        const editBtn = makeEl("button", "msg-action-btn msg-edit-trigger", "Edit");
         editBtn.type = "button";
         editBtn.addEventListener("click", () => {
-          state.editingMessageId = msg.message_id;
-          state.editingDraftText = msg.body || "";
+          if (!state.unlocked || msg.deleted || !editBtn.isConnected) return;
+          const current = state.messageEdit;
+          if (current?.messageId === msg.message_id) {
+            current.listId = listId;
+          } else {
+            state.messageEdit = { messageId: msg.message_id, listId, text: msg.body || "", saving: false };
+          }
           renderTimeline();
           renderThreadDrawer();
+          el(listId).querySelector?.(".msg-edit-textarea")?.focus();
         });
         actions.appendChild(editBtn);
       }
@@ -10749,24 +10754,31 @@
       return card;
     }
 
-    if (isMine && state.editingMessageId === msg.message_id) {
+    const edit = state.messageEdit;
+    if (isMine && edit?.messageId === msg.message_id && edit.listId === listId) {
       const editBox = makeEl("div", "msg-edit-box");
       const editArea = makeEl("textarea", "field-textarea msg-edit-textarea");
+      editArea.setAttribute("aria-label", "Edit message");
       editArea.rows = 2;
-      editArea.value = state.editingDraftText;
+      editArea.value = edit.text;
       editArea.addEventListener("input", () => {
-        state.editingDraftText = editArea.value;
+        edit.text = editArea.value;
       });
+      const cancel = () => {
+        if (state.messageEdit !== edit) return;
+        state.messageEdit = null;
+        renderTimeline();
+        renderThreadDrawer();
+        focusEditTrigger(edit);
+      };
       editArea.addEventListener("keydown", (ev) => {
+        if (ev.defaultPrevented || composingKey(ev)) return;
         if (ev.key === "Enter" && !ev.shiftKey) {
           ev.preventDefault();
-          submitMessageEdit(msg.message_id, editArea.value);
+          if (!ev.repeat) return submitMessageEdit(edit);
         } else if (ev.key === "Escape") {
           ev.stopPropagation();
-          state.editingMessageId = null;
-          state.editingDraftText = "";
-          renderTimeline();
-          renderThreadDrawer();
+          cancel();
         }
       });
       editBox.appendChild(editArea);
@@ -10774,17 +10786,10 @@
       const editActions = makeEl("div", "msg-edit-actions");
       const saveBtn = makeEl("button", "btn btn-xs btn-emerald", "Save");
       saveBtn.type = "button";
-      saveBtn.addEventListener("click", () => {
-        submitMessageEdit(msg.message_id, editArea.value);
-      });
+      saveBtn.addEventListener("click", () => submitMessageEdit(edit));
       const cancelBtn = makeEl("button", "btn btn-xs btn-secondary", "Cancel");
       cancelBtn.type = "button";
-      cancelBtn.addEventListener("click", () => {
-        state.editingMessageId = null;
-        state.editingDraftText = "";
-        renderTimeline();
-        renderThreadDrawer();
-      });
+      cancelBtn.addEventListener("click", cancel);
       editActions.appendChild(saveBtn);
       editActions.appendChild(cancelBtn);
       editBox.appendChild(editActions);
@@ -10912,6 +10917,40 @@
     older.disabled = latest.disabled = Boolean(history?.loading);
   }
 
+  function focusEditTrigger({ listId, messageId }) {
+    const card = Array.from(el(listId).children).find(node => node.dataset.messageId === messageId);
+    card?.querySelector?.(".msg-edit-trigger")?.focus();
+  }
+
+  function replaceMessageCards(list, cards) {
+    // Keep the editor attached during incoming messages and receipt updates.
+    // Refocusing a new textarea would interrupt the user's input method.
+    const edit = state.messageEdit;
+    const box = edit?.listId === list.id && list.querySelector?.(".msg-edit-box");
+    const replacement = box && cards.find(card => card.dataset.messageId === edit.messageId);
+    const nextBox = replacement && replacement.querySelector(".msg-edit-box");
+    if (!nextBox || box.parentNode.dataset.messageId !== edit.messageId) {
+      list.replaceChildren(...cards);
+      return;
+    }
+    // Rebuild all other content, including changed references and permissions.
+    function replaceAround(kept, placeholder, siblings) {
+      const parent = kept.parentNode;
+      for (const old of Array.from(parent.children)) {
+        if (old !== kept) old.remove();
+      }
+      let before = kept;
+      for (const child of siblings) {
+        if (child === placeholder) before = null;
+        else parent.insertBefore(child, before);
+      }
+    }
+    const card = box.parentNode;
+    card.className = replacement.className;
+    replaceAround(box, nextBox, Array.from(replacement.children));
+    replaceAround(card, replacement, cards);
+  }
+
   function renderTimeline(prepending = false) {
     if (state.videoExport && !state.videoExport.current()) cancelVideoExport();
     if (dmReport && !currentReportMessage(dmReport)) closeModals();
@@ -10933,10 +10972,9 @@
     }
     timeline.dataset.view = view;
     renderDmHistoryControls(history);
-    timeline.replaceChildren();
 
     if (!scope) {
-      timeline.appendChild(
+      timeline.replaceChildren(
         makeEl(
           "div",
           "empty-timeline-card",
@@ -10969,24 +11007,25 @@
     if (visibleMsgs.length === 0) {
       const empty = history?.loading ? "Loading saved messages…" :
         history?.failed ? "Could not open saved messages." : "No messages yet.";
-      timeline.appendChild(makeEl("div", "empty-timeline-card", empty));
+      timeline.replaceChildren(makeEl("div", "empty-timeline-card", empty));
       return;
     }
 
-    for (const msg of visibleMsgs) {
+    const cards = visibleMsgs.map(msg => {
       if (msg.thread_root_id) {
         const missing = makeEl("article", "msg-card");
         missing.appendChild(makeEl("p", "muted-note", "Original message unavailable"));
         missing.appendChild(threadLink(scope.id, msg.thread_root_id, threadCounts.get(msg.thread_root_id)));
-        timeline.appendChild(missing);
-      } else {
-        timeline.appendChild(buildMessageCard(msg, allMsgs, { threadCount: threadCounts.get(msg.message_id) }));
+        return missing;
       }
-    }
+      return buildMessageCard(msg, allMsgs, { threadCount: threadCounts.get(msg.message_id) });
+    });
+    const editingHere = state.messageEdit?.listId === timeline.id && timeline.contains(document.activeElement);
+    replaceMessageCards(timeline, cards);
     if (prepending && sameView) {
       timeline.scrollTop = top + timeline.scrollHeight - height;
     } else {
-      timeline.scrollTop = sameView && !nearBottom ? top : timeline.scrollHeight;
+      timeline.scrollTop = editingHere || (sameView && !nearBottom) ? top : timeline.scrollHeight;
     }
   }
 
@@ -15176,18 +15215,15 @@
     emptyState.classList.add("hidden");
     activeWrap.classList.remove("hidden");
     const rootWrap = el("thread-root-container");
-    rootWrap.replaceChildren(rootMsg
+    replaceMessageCards(rootWrap, [rootMsg
       ? buildMessageCard(rootMsg, msgs, { inThreadDrawer: true })
-      : makeEl("p", "muted-note", "Original message unavailable"));
+      : makeEl("p", "muted-note", "Original message unavailable")]);
 
     const repliesWrap = el("thread-replies-list");
-    repliesWrap.replaceChildren();
     if (replies.length === 0) {
-      repliesWrap.appendChild(makeEl("p", "muted-note", "No thread replies yet."));
+      repliesWrap.replaceChildren(makeEl("p", "muted-note", "No thread replies yet."));
     } else {
-      for (const reply of replies) {
-        repliesWrap.appendChild(buildMessageCard(reply, msgs, { inThreadDrawer: true }));
-      }
+      replaceMessageCards(repliesWrap, replies.map(reply => buildMessageCard(reply, msgs, { inThreadDrawer: true })));
     }
   }
 
@@ -16464,13 +16500,16 @@
     showToast("Connected via handle: " + address, "success");
   }
 
-  async function submitMessageEdit(messageId, rawBody) {
+  async function submitMessageEdit(edit) {
+    if (!state.unlocked || state.messageEdit !== edit || edit.saving) return;
+    const { messageId, text: rawBody } = edit;
     const session = state.mediaSession;
     const body = String(rawBody || "").trim();
     if (!body) {
       showToast("Enter a message or choose Delete.", "error");
       return;
     }
+    edit.saving = true;
     try {
       const res = await apiRequest(
         "POST",
@@ -16479,17 +16518,19 @@
       );
       if (session !== state.mediaSession || findMessageById(messageId)?.deleted) return;
       const updated = res.message || res;
-      if (state.editingMessageId === messageId) {
-        state.editingMessageId = null;
-        state.editingDraftText = "";
-      }
+      const finished = state.messageEdit === edit && edit.text === rawBody;
+      const restore = finished && el(edit.listId).querySelector?.(".msg-edit-box")?.contains(document.activeElement);
+      if (finished) state.messageEdit = null;
       applyMessageChange({
         message_id: messageId, body: updated.body ?? body, edited_at_ms: updated.edited_at_ms,
       }, false);
+      if (restore) focusEditTrigger(edit);
       showToast("Updated encrypted message.", "success");
     } catch (err) {
       if (session !== state.mediaSession) return;
       showToast("Message edit failed: " + err.message, "error");
+    } finally {
+      edit.saving = false;
     }
   }
 
@@ -17206,6 +17247,7 @@
     });
     document.addEventListener("keydown", (ev) => {
       if (document.getElementById("relay-trust-dialog")?.open) return;
+      if (composingKey(ev)) return;
       if (ev.key === "Tab") {
         cycleDialogFocus(ev);
         return;
@@ -17335,7 +17377,7 @@
     for (const id of ["discord-archive-query", "discord-search-phrase", "discord-search-exclude",
       "discord-search-message", "discord-search-attachment"]) {
       el(id).addEventListener("keydown", (ev) => {
-        if (ev.key === "Enter" && !ev.isComposing) {
+        if (ev.key === "Enter" && !composingKey(ev)) {
           ev.preventDefault();
           return searchSavedDiscordArchives();
         }
@@ -17423,7 +17465,7 @@
       }
     });
     el("search-query-input").addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter") {
+      if (ev.key === "Enter" && !composingKey(ev)) {
         ev.preventDefault();
         if (timelineSearchMatches.length > 0) {
           return jumpToSearchResult(timelineSearchMatches[0]);
@@ -18042,9 +18084,10 @@
     });
 
     el("compose-input").addEventListener("keydown", (ev) => {
+      if (ev.defaultPrevented || composingKey(ev)) return;
       if (ev.key === "Enter" && !ev.shiftKey) {
         ev.preventDefault();
-        sendPrimaryMessage();
+        if (!ev.repeat) return sendPrimaryMessage();
       }
     });
 

@@ -2765,6 +2765,7 @@ const savedDmSearches = [];
 const savedAttachmentSearches = [];
 let finishAttachmentSearch = null;
 let peerChannelMessage = null;
+let messageWriteAttempts = 0;
 const searchableFile = { filename: "ferry-route.pdf", mime: "application/pdf", total_bytes: 1024 };
 const documentShareAttempts = [];
 let releaseInitialStatus;
@@ -2853,6 +2854,7 @@ globalThis.window = {
     winListeners.get(type).push(fn);
   },
   async fetch(path, init = {}) {
+    if (init.method === "POST" && /\/(?:send(?:-once)?|edit)$/.test(path)) messageWriteAttempts += 1;
     if (mediaRouterFixture && ["/api/v1/status", "/api/v1/peers/deny-media", "/api/v1/peers/allow-media"].includes(path)) {
       if (init.method === "POST") {
         const body = JSON.parse(init.body);
@@ -4729,7 +4731,19 @@ if (!diagnostics.open || !pendingDmsModal.classList.contains("hidden") ||
 await closeModalBtns[0].click();
 
 // 4b. Safe Rich Markdown & Fenced Code Block pure-DOM rendering + Message Editing
+async function checkCompositionKey(field, key) {
+  const text = field.value;
+  const writes = messageWriteAttempts;
+  for (const flags of [{ isComposing: true }, { keyCode: 229 }]) {
+    let prevented = false;
+    await field.dispatch("keydown", { key, ...flags, preventDefault() { prevented = true; } });
+    if (prevented || messageWriteAttempts !== writes || !field.isConnected || field.value !== text) {
+      throw new Error("The input method must handle " + key + " without sending, saving or discarding the draft");
+    }
+  }
+}
 byId.get("compose-input").value = "```rust\nlet sealed = true;\n```\n> cipher quote\nUse `blake3` **bold** *italic*";
+await checkCompositionKey(byId.get("compose-input"), "Enter");
 await byId.get("compose-form").dispatch("submit");
 await new Promise((r) => setTimeout(r, 80));
 
@@ -4747,8 +4761,8 @@ if (editBtns.length === 0) {
 }
 await editBtns[editBtns.length - 1].click();
 const editAreas = findNodes(byId.get("message-timeline"), (n) => n.classList && n.classList.contains("msg-edit-textarea"));
-if (editAreas.length !== 1) {
-  throw new Error("Expected inline msg-edit-textarea when editing");
+if (editAreas.length !== 1 || editAreas[0].getAttribute("aria-label") !== "Edit message") {
+  throw new Error("Expected one inline editor named Edit message");
 }
 const longCode = "WBG0:" + "Abc-_013".repeat(20);
 const inlineCode = "WBG0:" + "Inline-123".repeat(8);
@@ -4756,6 +4770,8 @@ const fencedCode = "WBG0:" + "Fenced-234".repeat(8);
 editAreas[0].value = "Updated **sealed** markdown payload " + longCode +
   " `" + inlineCode + "`\n```\n" + fencedCode + "\n```";
 await editAreas[0].dispatch("input");
+await checkCompositionKey(editAreas[0], "Enter");
+await checkCompositionKey(editAreas[0], "Escape");
 const saveBtns = findNodes(byId.get("message-timeline"), (n) => n.tagName === "BUTTON" && n.textContent === "Save");
 await saveBtns[0].click();
 await new Promise((r) => setTimeout(r, 80));
