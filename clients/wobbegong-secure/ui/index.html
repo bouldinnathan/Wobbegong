@@ -682,6 +682,26 @@
             <input type="checkbox" id="require-verified-contacts">
             Require verified contacts for direct messages, files and calls
           </label>
+          <details id="quiet-hours">
+            <summary>Quiet hours</summary>
+            <form id="quiet-hours-form" class="stack-form" autocomplete="off">
+              <label class="checkbox-row">
+                <input id="quiet-hours-enabled" type="checkbox">
+                Silence message sounds and desktop alerts every day
+              </label>
+              <div class="inline-row">
+                <label class="field-label">From
+                  <input class="field-input" id="quiet-hours-start" type="time" step="60" required disabled>
+                </label>
+                <label class="field-label">Until
+                  <input class="field-input" id="quiet-hours-end" type="time" step="60" required disabled>
+                </label>
+                <button type="submit" class="btn btn-secondary btn-sm">Save quiet hours</button>
+              </div>
+              <p class="muted-note">Uses your device’s local time, including overnight. Applies to this browser at this address. Calls and unread counts stay on.</p>
+              <p id="quiet-hours-status" class="muted-note" role="status"></p>
+            </form>
+          </details>
           <details id="removed-contacts" class="hidden">
             <summary>Removed contacts</summary>
             <p class="muted-note">Restore a contact to see your saved chat again. DMs and direct calls stay blocked until you choose Unblock DMs in Inspector → Security.</p>

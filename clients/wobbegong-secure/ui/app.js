@@ -78,6 +78,7 @@
   const WATCH_DISCONNECTED_NOTE = "Connection lost. Playback paused while Wobbegong reconnects.";
   const DM_BLOCKED_NOTE = "DMs blocked. To resume messages and calls, choose Unblock DMs in Inspector → Security.";
   const PREF_KEY_NOTIFY = "wbg_ui_pref_notify";
+  const PREF_KEY_QUIET_HOURS = "wbg_ui_pref_quiet_hours";
   const PREF_KEY_MEDIA_CACHE = "wbg_ui_pref_media_cache";
   const PREF_KEY_SAVE_DM_VIDEOS = "wbg_ui_pref_save_dm_videos";
   const PREF_KEY_DISABLE_YOUTUBE = "wbg_ui_pref_disable_youtube";
@@ -424,6 +425,8 @@
     dmShareDeduplication: false,
 
     notificationsEnabled: false,
+    quietHours: { enabled: false, start: "22:00", end: "07:00" },
+    quietTimer: null,
 
     navMode: "dm", // "dm" | "space"
     activeContactId: null,
@@ -1164,17 +1167,92 @@
     showToast("Switched theme to " + window.wbgTheme.current.label + ".", "info");
   }
 
+  function validQuietTimes(start, end) {
+    const time = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+    return typeof start === "string" && typeof end === "string" &&
+      time.test(start) && time.test(end) && start !== end;
+  }
+
+  function inQuietHours(now = new Date()) {
+    const { enabled, start, end } = state.quietHours;
+    if (!enabled) return false;
+    const time = String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0");
+    return start < end ? time >= start && time < end : time >= start || time < end;
+  }
+
+  function refreshQuietHours() {
+    window.clearTimeout(state.quietTimer);
+    state.quietTimer = null;
+    renderNotifyToggleButton();
+  }
+
+  function syncQuietHours() {
+    const { enabled, start, end } = state.quietHours;
+    el("quiet-hours-enabled").checked = enabled;
+    el("quiet-hours-start").value = start;
+    el("quiet-hours-end").value = end;
+    el("quiet-hours-start").disabled = el("quiet-hours-end").disabled = !enabled;
+    refreshQuietHours();
+  }
+
+  function loadQuietHours() {
+    let pref;
+    try { pref = JSON.parse(readUiPref(PREF_KEY_QUIET_HOURS, "null")); } catch (_) {}
+    state.quietHours = typeof pref?.enabled === "boolean" && validQuietTimes(pref.start, pref.end)
+      ? { enabled: pref.enabled, start: pref.start, end: pref.end }
+      : { enabled: false, start: "22:00", end: "07:00" };
+    el("quiet-hours-status").textContent = "";
+    syncQuietHours();
+  }
+
+  function saveQuietHours(event) {
+    event.preventDefault();
+    const enabled = el("quiet-hours-enabled").checked;
+    const start = el("quiet-hours-start").value;
+    const end = el("quiet-hours-end").value;
+    const status = el("quiet-hours-status");
+    if (enabled && !validQuietTimes(start, end)) {
+      status.textContent = "Choose different start and end times.";
+      return;
+    }
+    state.quietHours = enabled ? { enabled, start, end } : { ...state.quietHours, enabled };
+    const value = JSON.stringify(state.quietHours);
+    writeUiPref(PREF_KEY_QUIET_HOURS, value);
+    syncQuietHours();
+    const message = enabled ? "Quiet hours saved." : "Quiet hours off.";
+    status.textContent = readUiPref(PREF_KEY_QUIET_HOURS, "") === value
+      ? message : "Applied in this tab only. This browser could not save the setting.";
+  }
+
   function renderNotifyToggleButton() {
     const btn = el("btn-toggle-notify");
     if (!btn) {
       return;
     }
     btn.disabled = Boolean(state.call.screenCapture);
+    const now = new Date();
+    const quiet = inQuietHours(now);
+    if (quiet || !state.notificationsEnabled) closeMessageNotifications();
+    if (!state.unlocked || !state.notificationsEnabled || !state.quietHours.enabled) {
+      window.clearTimeout(state.quietTimer);
+      state.quietTimer = null;
+    } else if (state.quietTimer === null) {
+      // Every message rechecks wall time even if the browser suspended this timer.
+      const next = [state.quietHours.start, state.quietHours.end].map(time => {
+        const [hour, minute] = time.split(":").map(Number);
+        const date = new Date(now);
+        date.setHours(hour, minute, 0, 0);
+        if (date <= now) date.setDate(date.getDate() + 1);
+        return date - now;
+      });
+      state.quietTimer = window.setTimeout(refreshQuietHours, Math.min(...next, 3600000));
+    }
     btn.textContent = btn.disabled && state.notificationsEnabled ? "Alerts: Paused" :
+      quiet && state.notificationsEnabled ? "Alerts: Quiet" :
       choose(state.notificationsEnabled, "Alerts: On", "Alerts: Off");
     btn.setAttribute("aria-pressed", String(state.notificationsEnabled));
     btn.className =
-      "ribbon-btn" + choose(state.notificationsEnabled, " btn-emerald", "");
+      "ribbon-btn" + choose(state.notificationsEnabled && !quiet && !btn.disabled, " btn-emerald", "");
   }
 
   function playNotificationChime() {
@@ -1214,7 +1292,7 @@
     writeUiPref(PREF_KEY_NOTIFY, choose(state.notificationsEnabled, "1", "0"));
     renderNotifyToggleButton();
     if (state.notificationsEnabled) {
-      playNotificationChime();
+      if (!inQuietHours()) playNotificationChime();
       if (
         typeof window.Notification === "function" &&
         window.Notification.permission === "default" &&
@@ -1226,7 +1304,7 @@
           // Ignore permission error
         }
       }
-      showToast("Enabled sound and private desktop alerts.", "info");
+      showToast(inQuietHours() ? "Alerts will resume after quiet hours." : "Enabled sound and private desktop alerts.", "info");
     } else {
       closeMessageNotifications();
       showToast("Muted background notification alerts.", "info");
@@ -1350,7 +1428,7 @@
     if (!msg || msg.deleted || (myId && msg.sender_id === myId)) {
       return;
     }
-    if (!state.notificationsEnabled || state.call.screenCapture) {
+    if (!state.notificationsEnabled || state.call.screenCapture || inQuietHours()) {
       return;
     }
     if (msg.scope_kind === "dm" && (!state.dmAlerts || state.dmAlerts.mutedContacts.has(msg.scope_id) ||
@@ -16156,6 +16234,15 @@
     el("btn-export-discord-archive").addEventListener("click", exportSavedDiscordArchive);
     el("btn-remove-discord-archive").addEventListener("click", deleteSavedDiscordArchive);
     el("btn-toggle-notify").addEventListener("click", toggleNotificationsPreference);
+    el("quiet-hours-enabled").addEventListener("change", () => {
+      el("quiet-hours-start").disabled = el("quiet-hours-end").disabled = !el("quiet-hours-enabled").checked;
+      el("quiet-hours-status").textContent = "";
+    });
+    el("quiet-hours-form").addEventListener("submit", saveQuietHours);
+    window.addEventListener("focus", refreshQuietHours);
+    window.addEventListener("storage", event => {
+      if (event.key === PREF_KEY_QUIET_HOURS || event.key === null) loadQuietHours();
+    });
     el("btn-cycle-theme").addEventListener("click", cycleTheme);
 
     el("search-query-input").addEventListener("input", (ev) => {
@@ -16873,6 +16960,7 @@
     el("btn-youtube-watch-resync").addEventListener("click", () => requestWatchPlayback(youtubeReview?.watch));
     el("btn-youtube-watch-stop").addEventListener("click", () => stopYouTubeWatch(youtubeReview));
     document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) refreshQuietHours();
       if (savedVideoPreview) renderSavedVideoStorage(savedVideoPreview);
       if (document.hidden) {
         window.clearTimeout(state.networkTimer);
@@ -17155,6 +17243,7 @@
 
   document.addEventListener("DOMContentLoaded", () => {
     state.notificationsEnabled = readUiPref(PREF_KEY_NOTIFY, "0") === "1";
+    loadQuietHours();
     renderThemeButton();
     const cacheMedia = el("cache-downloaded-media");
     cacheMedia.checked = readUiPref(PREF_KEY_MEDIA_CACHE, "0") === "1";

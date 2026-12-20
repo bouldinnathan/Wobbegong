@@ -2388,8 +2388,24 @@ body.pairing {
   justify-content: space-between;
 }
 .vault-session-heading,
+#quiet-hours-form .inline-row,
 #vault-passphrase-form .inline-row {
   flex-wrap: wrap;
+}
+#quiet-hours-form {
+  margin-top: 10px;
+}
+#quiet-hours-form .inline-row {
+  align-items: flex-end;
+}
+#quiet-hours-form .field-label {
+  display: grid;
+  flex: 1 1 7rem;
+  gap: 4px;
+  min-width: 0;
+}
+#quiet-hours-form input:disabled {
+  opacity: 0.6;
 }
 #modal-unlock-passphrase {
   flex: 1 1 11rem;

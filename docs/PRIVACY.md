@@ -143,6 +143,20 @@ locked when unattended. Revoke a lost controller on the router with
 `wbg router unclaim`. Removing the account's saved key alone leaves the
 router's approval in place. A backup may contain a copy of the key.
 
+## Development build after v0.1.4 — quiet hours
+
+In **Account and Vault → Quiet hours**, enable the schedule, choose the
+start and end times, then select **Save quiet hours**. The suggested
+schedule runs from 10 pm until 7 am in the device's local time. During
+that window Wobbegong suppresses message sounds and desktop notifications.
+Unread counts and calls continue. The app never replays silenced alerts.
+Switching global alerts off or muting a DM still takes priority.
+
+The browser stores the schedule locally for this address and port. Tabs
+at that address share the setting. A different browser, port or device
+can have its own schedule. If storage is unavailable, the change lasts
+only in the open tab.
+
 ## Development build after v0.1.4 — local passphrase changes
 
 The Linux [passphrase command](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#change-a-vault-passphrase)

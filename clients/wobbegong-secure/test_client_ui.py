@@ -4565,6 +4565,54 @@ await waitForUi(() => byId.get("btn-phone-chats").textContent === "Chats (1)",
   "A read on another browser must refresh the saved count without opening the DM");
 
 await alertsFixturePost("/api/v1/contacts/dm-alerts", { contact_id: bobAlertsContact, muted: false });
+{
+  const form = byId.get("quiet-hours-form");
+  const enabled = byId.get("quiet-hours-enabled");
+  const start = byId.get("quiet-hours-start");
+  const end = byId.get("quiet-hours-end");
+  const preference = "wbg_ui_pref_quiet_hours";
+  const submitHours = async (from, to) => {
+    start.value = from;
+    end.value = to;
+    await form.dispatch("submit");
+  };
+  // Both choices leave a wide margin around local midnight and noon.
+  const morning = new Date().getHours() < 12;
+  enabled.checked = true;
+  await enabled.dispatch("change");
+  await submitHours(...(morning ? ["17:00", "20:00"] : ["05:00", "08:00"]));
+  if (globalAlerts.textContent !== "Alerts: On") {
+    throw new Error("Enabling quiet hours outside the selected window must leave alerts on");
+  }
+  const [from, to] = morning ? ["22:00", "14:00"] : ["10:00", "02:00"];
+  await submitHours(from, to);
+  const saved = localStore.get(preference);
+  const hours = JSON.parse(saved || "{}");
+  if (globalAlerts.textContent !== "Alerts: Quiet" || hours.enabled !== true || hours.start !== from || hours.end !== to) {
+    throw new Error("The local overnight schedule must persist and silence alerts immediately");
+  }
+  await submitHours("08:00", "08:00");
+  if (localStore.get(preference) !== saved || globalAlerts.textContent !== "Alerts: Quiet") {
+    throw new Error("Equal start and end times must not replace the working schedule");
+  }
+  const quietDm = await (await alertsFixturePost("/api/v1/fixture/incoming-dm", { contact_id: bobAlertsContact })).json();
+  await waitForUi(() => byId.get("btn-phone-chats").textContent === "Chats (2)",
+    "Quiet hours must still count an incoming DM from an unmuted contact");
+  if (desktopAlerts.length !== displayedNotifications || alertChimes !== chimesBeforeDm) {
+    throw new Error("Quiet hours must suppress both desktop banners and chimes");
+  }
+  await alertsFixturePost("/api/v1/dms/" + encodeURIComponent(bobAlertsContact) + "/read",
+    { message_id: quietDm.message_id });
+  await waitForUi(() => byId.get("btn-phone-chats").textContent === "Chats (1)",
+    "Reading the quiet DM must preserve the previous unread count");
+  enabled.checked = false;
+  await enabled.dispatch("change");
+  await submitHours(from, to);
+  if (globalAlerts.textContent !== "Alerts: On" || JSON.parse(localStore.get(preference) || "{}").enabled !== false ||
+      desktopAlerts.length !== displayedNotifications || alertChimes !== chimesBeforeDm) {
+    throw new Error("Disabling quiet hours must resume alerts without replaying suppressed ones");
+  }
+}
 await alertsFixturePost("/api/v1/fixture/incoming-dm", { contact_id: bobAlertsContact });
 await waitForUi(() => desktopAlerts.length === displayedNotifications + 1,
   "Unmuting a DM in another browser session must resume alerts");
