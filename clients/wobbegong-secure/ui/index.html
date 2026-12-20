@@ -259,12 +259,23 @@
               <button type="button" id="btn-call-audio-toggle" class="btn btn-xs btn-secondary" disabled>Unmute microphone</button>
               <button type="button" id="btn-call-deafen-toggle" class="btn btn-xs btn-secondary" aria-pressed="false" disabled>Deafen</button>
               <button type="button" id="btn-call-camera-toggle" class="btn btn-xs btn-secondary" aria-pressed="false" disabled>Start camera</button>
-              <button type="button" id="btn-call-screen-toggle" class="btn btn-xs btn-secondary" disabled>Share Screen</button>
               <button type="button" id="btn-call-send-test-frame" class="btn btn-xs btn-primary" disabled title="Transmit Encrypted Test Screen Frame">Send Test Frame</button>
             </div>
           </div>
 
           <p id="call-access-note" role="status" class="muted-note hidden"></p>
+          <div class="call-presentation" role="group" aria-label="Screen sharing">
+            <label for="call-screen-quality" class="field-label">Screen quality</label>
+            <select id="call-screen-quality" class="field-input field-input-sm">
+              <option value="standard" selected>Standard · 640 × 320 · up to 3 fps</option>
+              <option value="economy">Economy · 384 × 192 · up to 1 fps</option>
+            </select>
+            <button type="button" id="btn-call-screen-toggle" class="btn btn-xs btn-secondary"
+                    aria-describedby="call-screen-guidance" disabled>Share Screen</button>
+            <p id="call-screen-guidance">Share one window or tab and silence system alerts.
+              Wobbegong message alerts pause in this tab while you choose or share a screen.
+              Screen audio is off. Your microphone is separate.</p>
+          </div>
           <div id="call-deck-body" class="call-deck-body">
             <div class="call-sidebar-col">
               <div class="call-meter-wrap">
@@ -310,12 +321,15 @@
             </div>
 
             <div id="screen-share-panel" class="call-canvas-wrap hidden">
-              <canvas id="screen-share-canvas" class="hidden" width="640" height="320"></canvas>
+              <canvas id="screen-share-canvas" class="hidden" width="640" height="320" role="button" tabindex="0"
+                      aria-label="Enlarge shared screen" aria-describedby="screen-share-label"></canvas>
+              <span id="screen-share-label">Shared screen</span>
               <div id="screen-canvas-overlay" class="screen-canvas-overlay">
                 No active screen share
               </div>
             </div>
           </div>
+          <div id="screen-share-others" class="hidden" role="group" aria-label="Other shared screens"></div>
           <div id="call-camera-panel" class="call-camera-panel hidden" aria-label="Call cameras">
             <figure id="call-local-camera-tile" class="hidden">
               <video id="call-local-camera" autoplay muted playsinline aria-label="Your camera preview"></video>

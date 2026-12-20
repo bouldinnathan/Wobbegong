@@ -2085,7 +2085,9 @@ class WobbegongSecureClientTests(unittest.TestCase):
                 commands = {
                     "first": [("WBG0:screen-one", 1, True)],
                     "second": [("WBG0:screen-two", 2, True)],
-                    "stop": [("WBG0:screen-two", 3, False), ("WBG0:screen-two", 1, True)],
+                    "second-pending": [("WBG0:screen-two", 3, True)],
+                    "stop": [("WBG0:screen-two", 4, False), ("WBG0:screen-two", 1, True)],
+                    "stop-first": [("WBG0:screen-one", 2, False)],
                     "resume": [("WBG0:screen-three", 1, True)],
                     "pending": [("WBG0:screen-three", 2, True)],
                     "stale-during-reconnect": [("WBG0:screen-reloading", 1, True)],
@@ -2673,7 +2675,9 @@ globalThis.window = {
       });
       return id;
     }
-    return setTimeout(fn, fn.name === "clearScreenView" ? ms : Math.min(ms, 80));
+    // Keep the presenter's real idle timeout for both the main picture and the other tiles.
+    const screenIdle = fn.name === "clearScreenView" || (deferImageDecoding && ms === 4000);
+    return setTimeout(fn, screenIdle ? ms : Math.min(ms, 80));
   },
   clearTimeout(id) {
     if (typeof id === "symbol") {
@@ -6900,6 +6904,7 @@ if (!hasNewCallPeer()) {
 await byId.get("btn-call-send-test-frame").click();
 
 const shareCanvas = byId.get("screen-share-canvas");
+const otherShares = byId.get("screen-share-others");
 const shareLightbox = byId.get("modal-lightbox");
 deferImageDecoding = true;
 async function queueScreenEvent(command, ready) {
@@ -6944,18 +6949,33 @@ if (shareCanvas.lastDrawnRect.join(",") !== "230,0,180,320") {
   throw new Error("An incoming portrait picture should retain its shape inside the preview");
 }
 await queueScreenEvent("second", () => deferredImages.length === 2);
-if (shareCanvas.lastDrawnImage || !shareLightbox.classList.contains("hidden")) {
-  throw new Error("Switching sharers must clear the previous image and dismiss its lightbox before decoding");
+const secondPicture = deferredImages.pop();
+secondPicture.onload();
+const secondTile = otherShares.children[0];
+const secondCanvas = secondTile?.children[0];
+if (otherShares.classList.contains("hidden") || otherShares.children.length !== 1 ||
+    secondTile?.tagName !== "BUTTON" || !secondTile.children[1]?.textContent ||
+    secondCanvas?.lastDrawnImage !== secondPicture || shareCanvas.lastDrawnImage !== deferredImages[0] ||
+    shareLightbox.classList.contains("hidden")) {
+  throw new Error("A second presenter must have a labeled tile and leave the first picture enlarged");
 }
+await queueScreenEvent("second-pending", () => deferredImages.length === 2);
 const stoppedImage = deferredImages[1];
 const stoppedUrl = stoppedImage.sourceUrl;
 const lateStopDecode = stoppedImage.onload;
-await queueScreenEvent("stop", () => shareCanvas.classList.contains("hidden"));
+await queueScreenEvent("stop", () => otherShares.children.length === 0);
 lateStopDecode();
 await new Promise((resolve) => setTimeout(resolve, 30));
-if (!shareCanvas.classList.contains("hidden") || shareCanvas.lastDrawnImage || deferredImages.length !== 2 ||
+if (!otherShares.classList.contains("hidden") || otherShares.children.length || secondCanvas.lastDrawnImage ||
+    shareCanvas.classList.contains("hidden") || shareCanvas.lastDrawnImage !== deferredImages[0] ||
+    shareLightbox.classList.contains("hidden") || deferredImages.length !== 2 ||
     stoppedImage.sourceUrl || !revokedObjectUrls.includes(stoppedUrl)) {
-  throw new Error("A pending decode or older frame must not restore a stopped share");
+  throw new Error("Stopping a tile must discard late pictures and keep the other presenter enlarged");
+}
+await queueScreenEvent("stop-first", () => shareCanvas.classList.contains("hidden"));
+if (shareCanvas.lastDrawnImage || !shareLightbox.classList.contains("hidden") ||
+    !byId.get("screen-share-panel").classList.contains("hidden")) {
+  throw new Error("Stopping the last presenter must clear the picture, panel, and lightbox");
 }
 
 await queueScreenEvent("resume", () => deferredImages.length === 3);
@@ -7035,8 +7055,25 @@ navigator.mediaDevices.getDisplayMedia = () => new Promise((resolve) => { finish
 const stopSharingControl = byId.get("screen-sharing-control");
 const stopScreenButton = byId.get("btn-stop-screen-sharing");
 const screenStatus = byId.get("screen-sharing-status");
+const screenQuality = byId.get("call-screen-quality");
+await globalAlerts.click();
+const alertsBeforeShare = desktopAlerts.length;
+const chimesBeforeShare = alertChimes;
+// Keep the incoming DM out of the open conversation, which acknowledges it immediately.
+const presentationContact = byId.get("conv-contact-id").textContent === bobAlertsContact
+  ? "WBG0:handle_navigator" : bobAlertsContact;
+async function expectQuietScreenRequest() {
+  const chats = byId.get("btn-phone-chats");
+  const before = chats.textContent;
+  await alertsFixturePost("/api/v1/fixture/incoming-dm", { contact_id: presentationContact });
+  await waitForUi(() => chats.textContent !== before, "Incoming DMs should still update unread counts");
+  if (!globalAlerts.disabled || desktopAlerts.length !== alertsBeforeShare || alertChimes !== chimesBeforeShare) {
+    throw new Error("Choosing or sharing a screen must pause desktop alerts and chimes");
+  }
+}
 const requestScreen = byId.get("btn-call-screen-toggle").click();
 await waitForUi(() => finishScreenPicker, "The screen request should await permission");
+await expectQuietScreenRequest();
 await byId.get("btn-toggle-call-deck").click();
 if (stopSharingControl.classList.contains("hidden") || stopScreenButton.textContent !== "Cancel screen request" ||
     !byId.get("call-deck").classList.contains("hidden")) {
@@ -7046,7 +7083,7 @@ await stopScreenButton.click();
 finishScreenPicker(shareStream);
 await requestScreen;
 if (stoppedTracks !== 1 || !stopSharingControl.classList.contains("hidden") ||
-    !shareCanvas.classList.contains("hidden") || releaseScreenStop) {
+    !shareCanvas.classList.contains("hidden") || releaseScreenStop || globalAlerts.disabled || screenQuality.disabled) {
   throw new Error("Cancelling before permission must discard the late screen stream");
 }
 await byId.get("btn-toggle-call-deck").click();
@@ -7065,10 +7102,12 @@ if (stopSharingControl.classList.contains("hidden") || shareCanvas.classList.con
 }
 await waitForUi(() => shareCanvas.lastDrawnImage?.srcObject === shareStream,
   "An active capture should draw a picture");
-if (screenCaptureOptions?.audio !== false || shareCanvas.lastDrawnRect.join(",") !== "35,0,569,320" ||
+if (screenCaptureOptions?.audio !== false || !screenQuality.disabled ||
+    shareCanvas.width !== 640 || shareCanvas.height !== 320 || shareCanvas.lastDrawnRect.join(",") !== "35,0,569,320" ||
     screenStatus.textContent !== "Sharing a window · Screen audio off · 569 × 320 · Up to 3 fps") {
   throw new Error("The share should preserve 16:9 video and report the source, size, and audio state");
 }
+await expectQuietScreenRequest();
 const stopSharing = byId.get("btn-stop-screen-sharing").click();
 await waitForUi(() => releaseScreenStop, "The stop signal should be awaiting its route result");
 if (stoppedTracks !== 2 || !stopSharingControl.classList.contains("hidden") ||
@@ -7081,6 +7120,10 @@ await stopSharing;
 if (!collectText(byId.get("toast-container")).includes("Some viewers may briefly see the last picture")) {
   throw new Error("An incomplete stop notification must explain the idle preview");
 }
+await alertsFixturePost("/api/v1/fixture/incoming-dm", { contact_id: presentationContact });
+await waitForUi(() => desktopAlerts.length === alertsBeforeShare + 1 && alertChimes === chimesBeforeShare + 1,
+  "Stopping a share must restore desktop alerts and chimes");
+await globalAlerts.click();
 
 const screenToggle = byId.get("btn-call-screen-toggle");
 releaseScreenStop = null;
@@ -7116,7 +7159,17 @@ if (stoppedTracks !== 4 || !shareCanvas.classList.contains("hidden") || releaseS
   throw new Error("Losing the last peer must discard the pending selection and release a late grant");
 }
 navigator.mediaDevices.getDisplayMedia = async () => shareStream;
+if (screenQuality.disabled) throw new Error("Screen quality must be available between captures");
+screenQuality.value = "economy";
+await screenQuality.dispatch("change");
 await screenToggle.click();
+await waitForUi(() => shareCanvas.lastDrawnImage?.srcObject === shareStream,
+  "Economy capture must draw a live picture", 2000);
+if (!screenQuality.disabled || shareCanvas.width !== 384 || shareCanvas.height !== 192 ||
+    shareCanvas.lastDrawnRect.join(",") !== "21,0,341,192" ||
+    screenStatus.textContent !== "Sharing a window · Screen audio off · 341 × 192 · Up to 1 fps") {
+  throw new Error("Economy capture must keep the window's proportions and report the lower frame rate");
+}
 loseCapturePermission();
 await waitForUi(() => releaseScreenStop, "A muted source must notify viewers promptly");
 if (stoppedTracks !== 5 || !shareCanvas.classList.contains("hidden") ||

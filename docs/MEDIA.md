@@ -1046,12 +1046,20 @@ the browser grants permission later. Viewers clear their last picture when
 the stop arrives or their preview times out. After reconnecting, choose
 **Share Screen** to start a new share.
 
-During browser screen sharing, the persistent stop control shows the type of
-surface when the browser reports it, the transmitted picture size, and that
-screen audio is off. The preview fits the whole picture into a 640 × 320
-frame at up to three frames per second. Borders preserve the source shape
-for both the sharer and viewers. Stopping capture clears the local preview
-and share details immediately.
+Before selecting a screen, choose **Standard** (640 × 320, up to three
+frames per second) or **Economy** (384 × 192, one frame per second).
+Both fit the whole picture inside the frame. The persistent stop control
+shows the selected surface when available, picture size and audio state.
+The call can show a main picture and up to two more presenters. Select a
+picture to enlarge it. A stop, departure or four seconds of inactivity
+clears that presenter's picture and any enlarged view of it. Stopping your
+own capture clears your preview immediately, even if the network stalls.
+
+While the picker is open or capture is active, this tab pauses message
+chimes and desktop alerts. Unread counts still update. Cancel or stop to
+restore your previous alert setting. Silence other apps and tabs yourself
+and share a single window when possible. Screen audio is off and your
+microphone has its own control.
 
 Camera and screen sources are separately authorized tracks. Starting or
 changing a screen share requires current user action and the platform's native

@@ -50,6 +50,7 @@
   const phoneLayout = window.matchMedia?.("(max-width: 720px)");
   const SCREEN_IDLE_MS = 4000;
   const SCREEN_FRAME_MS = 350;
+  const MAX_ADDITIONAL_SCREENS = 2;
   const SCREEN_SURFACE_LABELS = new Map([
     ["browser", "a browser tab"],
     ["window", "a window"],
@@ -439,6 +440,7 @@
     unreadCounts: new Map(), // scopeKey -> count
     dmUnreadCounts: new Map(), // contact ID -> saved count
     dmNotifications: new Map(),
+    channelNotification: null,
     dmUnreadRefresh: null,
     readAckSent: new Set(),
 
@@ -502,8 +504,9 @@
       screenSend: null,
       screenStop: null,
       screenView: null,
+      screenTiles: new Map(),
       screenIdleTimer: null,
-      screenLightbox: false,
+      screenLightbox: null,
       screenSequences: new Map(),
       cameraInputId: "",
       cameraInputAvailable: true,
@@ -1145,7 +1148,9 @@
     if (!btn) {
       return;
     }
-    btn.textContent = choose(state.notificationsEnabled, "Alerts: On", "Alerts: Off");
+    btn.disabled = Boolean(state.call.screenCapture);
+    btn.textContent = btn.disabled && state.notificationsEnabled ? "Alerts: Paused" :
+      choose(state.notificationsEnabled, "Alerts: On", "Alerts: Off");
     btn.setAttribute("aria-pressed", String(state.notificationsEnabled));
     btn.className =
       "ribbon-btn" + choose(state.notificationsEnabled, " btn-emerald", "");
@@ -1183,6 +1188,7 @@
   }
 
   function toggleNotificationsPreference() {
+    if (state.call.screenCapture) return;
     state.notificationsEnabled = !state.notificationsEnabled;
     writeUiPref(PREF_KEY_NOTIFY, choose(state.notificationsEnabled, "1", "0"));
     renderNotifyToggleButton();
@@ -1290,6 +1296,8 @@
   }
 
   function closeDmNotifications() {
+    state.channelNotification?.close?.();
+    state.channelNotification = null;
     for (const id of state.dmNotifications.keys()) {
       closeDmNotification(id);
     }
@@ -1321,7 +1329,7 @@
     if (!msg || msg.deleted || (myId && msg.sender_id === myId)) {
       return;
     }
-    if (!state.notificationsEnabled) {
+    if (!state.notificationsEnabled || state.call.screenCapture) {
       return;
     }
     if (msg.scope_kind === "dm" && (!state.dmAlerts || state.dmAlerts.mutedContacts.has(msg.scope_id))) {
@@ -1338,7 +1346,12 @@
           const note = new window.Notification("Wobbegong Secure", {
             body: "New message",
           });
-          if (msg.scope_kind === "dm") linkDmNotification(note, msg.scope_id);
+          if (msg.scope_kind === "dm") {
+            linkDmNotification(note, msg.scope_id);
+          } else {
+            state.channelNotification?.close?.();
+            state.channelNotification = note;
+          }
         } catch (_err) {
           // Ignore Notification constructor errors
         }
@@ -2330,10 +2343,10 @@
     image.removeAttribute("src");
     image.alt = "Decrypted full-size preview";
     el("lightbox-download").removeAttribute("href");
-    state.call.screenLightbox = false;
+    state.call.screenLightbox = null;
   }
 
-  function openImageLightbox(imgUrl, titleText, screenShare = false, description = titleText, opener = null) {
+  function openImageLightbox(imgUrl, titleText, screenCanvas = null, description = titleText, opener = null) {
     if (!imgUrl) {
       return;
     }
@@ -2345,7 +2358,7 @@
     openModal("modal-lightbox");
     lightboxOpener = opener;
     el("btn-close-lightbox").focus();
-    state.call.screenLightbox = screenShare;
+    state.call.screenLightbox = screenCanvas;
   }
 
   /* Vault Lock & Full Ephemeral Cleanup */
@@ -4577,6 +4590,9 @@
     setCallParticipants(participants);
     const sender = call.screenView?.sender;
     if (sender && !call.participants.includes(sender)) clearScreenView();
+    for (const id of call.screenTiles.keys()) {
+      if (!call.participants.includes(id)) clearScreenTile(id);
+    }
   }
 
   function applyActiveCalls(rooms) {
@@ -4907,6 +4923,7 @@
     clearCallCameraView();
     state.call.lastCameraSequence = 0;
     clearScreenView();
+    clearRemoteScreenView();
     state.call.screenSequences.clear();
     if (state.call.playbackCtx) {
       try {
@@ -5188,6 +5205,68 @@
     if (state.call.screenView?.sender) {
       clearScreenView();
     }
+    for (const sender of state.call.screenTiles.keys()) clearScreenTile(sender);
+  }
+
+  function clearScreenTile(sender) {
+    const tiles = state.call.screenTiles;
+    const tile = tiles.get(sender);
+    if (!tile) return;
+    tiles.delete(sender);
+    window.clearTimeout(tile.timer);
+    releaseScreenDecode(tile);
+    tile.canvas.getContext("2d")?.clearRect(0, 0, tile.canvas.width, tile.canvas.height);
+    tile.button.remove();
+    el("screen-share-others").classList.toggle("hidden", tiles.size === 0);
+    if (state.call.screenLightbox === tile.canvas) closeModals();
+  }
+
+  function enlargeScreen(canvas, opener) {
+    const url = canvas.toDataURL("image/png");
+    if (!url) return;
+    const title = "Encrypted Screen Share — " + (state.call.joinedRoomId || "Room");
+    openImageLightbox(url, title, canvas, title, opener);
+  }
+
+  function remoteScreenView(sender) {
+    const { screenView, screenTiles } = state.call;
+    const previous = screenTiles.get(sender);
+    if (!previous && (!screenView || screenView.sender === sender ||
+        (!screenView.sender && !state.call.screenActive))) {
+      if (screenView && screenView.sender !== sender) clearScreenView();
+      return showScreenView(sender, true);
+    }
+    if (!previous && screenTiles.size >= MAX_ADDITIONAL_SCREENS) return null;
+    let button = previous?.button;
+    let canvas = previous?.canvas;
+    if (previous) {
+      window.clearTimeout(previous.timer);
+      releaseScreenDecode(previous);
+    } else {
+      button = makeEl("button", "screen-share-tile");
+      button.type = "button";
+      const label = resolveAuthorLabel(sender) + "’s screen";
+      button.setAttribute("aria-label", "Enlarge " + label);
+      canvas = document.createElement("canvas");
+      canvas.width = 640;
+      canvas.height = 320;
+      button.appendChild(canvas);
+      button.appendChild(makeEl("span", "", label));
+      button.addEventListener("click", () => {
+        if (screenTiles.get(sender)?.canvas === canvas) enlargeScreen(canvas, button);
+      });
+      const others = el("screen-share-others");
+      others.appendChild(button);
+      others.classList.remove("hidden");
+    }
+    // A new view per frame prevents late image callbacks from painting over
+    // a newer picture, a stopped presenter or a reused canvas.
+    const view = { sender, canvas, button, releaseDecode: null };
+    screenTiles.set(sender, view);
+    view.timer = window.setTimeout(() => {
+      if (screenTiles.get(sender) === view) clearScreenTile(sender);
+    }, SCREEN_IDLE_MS);
+    return view;
   }
 
   function stopScreenSharingOnDisconnect() {
@@ -5204,13 +5283,19 @@
     state.call.screenIdleTimer = null;
     releaseScreenDecode(state.call.screenView);
     state.call.screenView = null;
+    updateTestFrameControl();
     const canvas = el("screen-share-canvas");
     canvas.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
+    if (!state.call.screenActive) {
+      canvas.width = 640;
+      canvas.height = 320;
+    }
     canvas.classList.add("hidden");
     el("screen-share-panel").classList.add("hidden");
+    el("screen-share-label").textContent = "";
     el("call-deck-body").classList.remove("showing-screen");
     el("screen-canvas-overlay").classList.remove("hidden");
-    if (state.call.screenLightbox) {
+    if (state.call.screenLightbox === canvas) {
       closeModals();
     }
   }
@@ -5218,8 +5303,10 @@
   function showScreenView(sender, expires) {
     window.clearTimeout(state.call.screenIdleTimer);
     releaseScreenDecode(state.call.screenView);
-    const view = { sender, releaseDecode: null };
+    const view = { sender, canvas: el("screen-share-canvas"), releaseDecode: null };
     state.call.screenView = view;
+    el("screen-share-label").textContent = sender ? resolveAuthorLabel(sender) + "’s screen" :
+      state.call.screenActive ? "Your screen" : "Test frame";
     el("screen-share-panel").classList.remove("hidden");
     el("call-deck-body").classList.add("showing-screen");
     el("screen-share-canvas").classList.remove("hidden");
@@ -5247,10 +5334,12 @@
   }
 
   function renderScreenSharingControl() {
+    updateTestFrameControl();
     const control = el("screen-sharing-control");
     const active = state.call.screenActive;
     const capture = state.call.screenCapture;
     const pending = Boolean(capture) && !active;
+    el("call-screen-quality").disabled = Boolean(capture);
     const camera = state.call.cameraCapture;
     const toggle = el("btn-call-screen-toggle");
     toggle.disabled = !state.call.joinedRoomId || Boolean(state.call.screenStop) ||
@@ -5265,7 +5354,7 @@
       label = "Sharing " + capture.surface + " · Screen audio off";
       if (capture.picture) {
         label += " · " + capture.picture[2] + " × " + capture.picture[3] +
-          " · Up to " + Math.ceil(1000 / SCREEN_FRAME_MS) + " fps";
+          " · Up to " + Math.ceil(1000 / capture.frameMs) + " fps";
       }
     }
     if (status.textContent !== label) {
@@ -5295,6 +5384,7 @@
     call.screenStream = null;
     stream?.getTracks().forEach((track) => track.stop());
     renderScreenSharingControl();
+    renderNotifyToggleButton();
   }
 
   function stopSharingScreen() {
@@ -5339,8 +5429,13 @@
     return call.screenStop;
   }
 
+  function updateTestFrameControl() {
+    el("btn-call-send-test-frame").disabled = Boolean(!state.call.joinedRoomId || state.call.screenCapture ||
+      state.call.screenStop || state.call.screenView?.sender || !state.streamConnected);
+  }
+
   async function sendTestScreenFrame() {
-    if (!state.call.joinedRoomId) {
+    if (el("btn-call-send-test-frame").disabled) {
       return;
     }
     const canvas = el("screen-share-canvas");
@@ -5388,8 +5483,11 @@
       showToast("Screen capture is unavailable in this browser.", "error");
       return;
     }
-    const capture = {};
+    const economy = el("call-screen-quality").value === "economy";
+    const capture = { frameMs: economy ? 1000 : SCREEN_FRAME_MS };
     call.screenCapture = capture;
+    closeDmNotifications();
+    renderNotifyToggleButton();
     renderScreenSharingControl();
     renderCallDeck();
     try {
@@ -5421,6 +5519,8 @@
         return;
       }
       const canvas = el("screen-share-canvas");
+      canvas.width = economy ? 384 : 640;
+      canvas.height = economy ? 192 : 320;
       const ctx = canvas.getContext("2d");
       capture.picture = screenPictureRect(canvas, video.videoWidth, video.videoHeight);
       call.screenActive = true;
@@ -5451,7 +5551,7 @@
         }).catch(() => {
           // The next interval retries with a fresh picture.
         }).finally(() => { call.screenSend = null; });
-      }, SCREEN_FRAME_MS);
+      }, capture.frameMs);
       renderCallDeck();
     } catch (_err) {
       if (call.screenCapture === capture) {
@@ -5694,20 +5794,20 @@
         if (state.call.screenView?.sender === sender) {
           clearScreenView();
         }
+        clearScreenTile(sender);
         return;
       }
-      if (document.hidden || state.call.screenActive) {
+      if (document.hidden) {
         return;
       }
       const bytes = base64ToBytes(rawB64);
-      if (state.call.screenView && state.call.screenView.sender !== sender) {
-        clearScreenView();
-      }
+      const view = remoteScreenView(sender);
+      if (!view) return;
+      const { canvas } = view;
+      const isCurrent = () => state.call.screenView === view || state.call.screenTiles.get(sender) === view;
       state.call.rxScreenFrames += 1;
       state.call.deckOpen = true;
       renderCallDeck();
-      const canvas = el("screen-share-canvas");
-      const view = showScreenView(sender, true);
 
       const isPng = bytes.length > 4 && bytes[0] === 0x89 && bytes[1] === 0x50;
       const isJpeg = bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8;
@@ -5725,7 +5825,7 @@
         img.onload = () => {
           const ctx = canvas.getContext("2d");
           const rect = screenPictureRect(canvas, img.naturalWidth, img.naturalHeight);
-          if (ctx && rect && state.call.screenView === view && !document.hidden) {
+          if (ctx && rect && isCurrent() && !document.hidden) {
             drawScreenPicture(canvas, ctx, img, rect);
           }
           releaseScreenDecode(view);
@@ -5733,6 +5833,8 @@
         img.onerror = () => {
           if (state.call.screenView === view) {
             clearScreenView();
+          } else if (state.call.screenTiles.get(sender) === view) {
+            clearScreenTile(sender);
           }
         };
         img.src = tempUrl;
@@ -6242,20 +6344,18 @@
     const audioBtn = el("btn-call-audio-toggle");
     const talkBtn = el("btn-call-push-to-talk");
     const deafenBtn = el("btn-call-deafen-toggle");
-    const testFrameBtn = el("btn-call-send-test-frame");
+    updateTestFrameControl();
 
     if (joined) {
       joinBtn.classList.add("hidden");
       leaveBtn.classList.remove("hidden");
       audioBtn.disabled = !state.streamConnected;
       deafenBtn.disabled = false;
-      testFrameBtn.disabled = false;
     } else {
       joinBtn.classList.remove("hidden");
       leaveBtn.classList.add("hidden");
       audioBtn.disabled = true;
       deafenBtn.disabled = true;
-      testFrameBtn.disabled = true;
     }
 
     const microphone = typeof navigator.mediaDevices?.getUserMedia === "function";
@@ -7796,7 +7896,7 @@
         zoom.setAttribute("aria-label", "Open image " + filename);
         zoom.appendChild(img);
         zoom.addEventListener("click", () => {
-          if (isCurrent()) openImageLightbox(decrypted.url, filename, false, img.alt, zoom);
+          if (isCurrent()) openImageLightbox(decrypted.url, filename, null, img.alt, zoom);
         });
         if (mime === "image/gif") {
           card.appendChild(gifPreview(decrypted.url, {
@@ -15487,16 +15587,16 @@
     el("btn-call-screen-toggle").addEventListener("click", toggleScreenShare);
     el("btn-stop-screen-sharing").addEventListener("click", stopSharingScreen);
     el("btn-call-send-test-frame").addEventListener("click", sendTestScreenFrame);
-    el("screen-share-canvas").addEventListener("click", () => {
-      if (!state.call.screenView) {
-        return;
+    const primaryScreen = el("screen-share-canvas");
+    primaryScreen.addEventListener("click", () => {
+      if (state.call.screenView && el("screen-canvas-overlay").classList.contains("hidden")) {
+        enlargeScreen(primaryScreen, primaryScreen);
       }
-      if (!el("screen-canvas-overlay").classList.contains("hidden")) {
-        return;
-      }
-      const dataUrl = el("screen-share-canvas").toDataURL("image/png");
-      if (dataUrl) {
-        openImageLightbox(dataUrl, "Encrypted Screen Share — " + (state.call.joinedRoomId || "Room"), true);
+    });
+    primaryScreen.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        if (!event.repeat) primaryScreen.click();
       }
     });
 
