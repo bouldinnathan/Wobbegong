@@ -45,8 +45,17 @@ Staging uses its timestamp to assemble both packages. The portable index
 gets a fresh issue date and 30-day validity window on every publication.
 Before signing, staging checks the archive and its matching CycloneDX
 inventory, including the clean-source declaration, executable digests,
-packaged files and declared UI hashes. A renamed or mismatched sidecar
-stops staging.
+packaged files and declared UI hashes. Staging compares the observed Cargo
+components and registry checksums to that commit’s `Cargo.lock`. It checks
+the registry packages against the crate index in `THIRD_PARTY_NOTICES.txt`,
+including names, versions, sources, license expressions and text references.
+A renamed or mismatched sidecar stops staging.
+
+Read each **Review before publication** warning. Missing notice files,
+undeclared licenses and older private testing headers need a distribution
+review. Warnings leave the original notices intact. These checks cannot
+establish license compatibility or prove that the build captured every
+dependency. The lockfile also lists crates for other platforms.
 
 Upload the whole `release/` directory, including `release.json` and
 `release.json.sig`, as assets of the GitHub release at `v$wbg_version`.

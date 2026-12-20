@@ -8,14 +8,16 @@ import json
 from pathlib import Path
 import re
 import tarfile
+import tomllib
 import zlib
 
-from build import BINARIES
+from build import BINARIES, git
 from package_manifest import (
     LINUX_ARCHIVE_FILES, MAX_INSTALL_ARCHIVE_BYTES, MAX_INSTALL_UNPACKED_BYTES,
     MAX_INVENTORY_BYTES, read_bounded, unique_fields,
 )
 from packaged_ui import UI_FILES
+from package_sbom import CRATES_IO, normalize_spdx_expression
 
 
 SCOPE = "Cargo build packages, shipped files, embedded UI, and direct native imports"
@@ -32,6 +34,7 @@ class BuildInventory:
     sbom_bytes: bytes
     archive_identity: dict
     scope: str
+    notice_warnings: tuple[str, ...]
 
 
 def _check(condition, message):
@@ -98,7 +101,66 @@ def _digest(component):
     return item["content"]
 
 
-def _check_inventory(document, identity, commit, files):
+def _check_notices(raw, identity, commit, libraries):
+    """Reconcile the generated crate index without interpreting license prose."""
+    notices = raw.decode("utf-8")
+    expected = ("THIRD-PARTY SOFTWARE NOTICES AND LICENSE INFORMATION\n"
+                f"Artifact: {identity['name']}\nSource commit: {commit}\n")
+    _check(notices.startswith(expected), "Third-party notices describe another build")
+    parts = notices.split("\n" + "=" * 80 + "\n")
+    headings = [i for i, part in enumerate(parts) if part.startswith("2. THIRD-PARTY RUST CRATES ")]
+    _check(len(headings) == 1 and headings[0] + 3 < len(parts), "Expected one complete notice index")
+    index = headings[0]
+    rows = parts[index + 1].strip().split("\n\n") if parts[index + 1].strip() else []
+    _check(parts[index] == f"2. THIRD-PARTY RUST CRATES ({len(rows)} packages)",
+           "Unexpected notice count")
+    text_ids = re.findall(r"^\[(TEXT-[0-9]{3,})\] Referenced by:$",
+                          "\n".join(parts[index + 3:]), re.MULTILINE)
+    _check(parts[index + 2] == f"3. FULL THIRD-PARTY LICENSE AND NOTICE TEXTS ({len(text_ids)} unique texts)"
+           and len(set(text_ids)) == len(text_ids), "Duplicate or missing license text")
+    warnings = []
+    if "executed private-testing permission record" in parts[0]:
+        warnings.append("This older notice header refers to private testing. Review the public package terms.")
+    seen = set()
+    referenced = set()
+    for row in rows:
+        lines = row.split("\n")
+        crate = re.fullmatch(r"Crate: ([A-Za-z0-9_-]+) ([0-9][A-Za-z0-9.+-]*)", lines[0])
+        _check(crate and len(lines) >= 4, "Malformed notice entry")
+        name, version = crate.groups()
+        key = f"cargo:{name}@{version}"
+        _check(key in libraries and key not in seen, "Missing dependency or duplicate notice entry")
+        seen.add(key)
+        entry = libraries[key]
+        declared = _properties(entry).get("wobbegong:cargo-declared-license")
+        expression = normalize_spdx_expression(declared) if declared else "UNDECLARED"
+        _check(lines[1] == "  Declared license: " + expression, "Conflicting license declaration")
+        if "purl" in entry:
+            _check(lines[2] == f"  Source: https://crates.io/crates/{name}/{version}",
+                   "Registry notice source mismatch")
+        else:
+            _check(lines[2].startswith("  Source: vendored in repository (third_party/"),
+                   "Vendored notice source mismatch")
+        _check(all(line.startswith(("  Repository: ", "  Authors: ")) for line in lines[3:-1]),
+               "Unexpected field in crate notice")
+        if lines[-1] == "  License/Notice files: (none bundled in crate root; see declared license above)":
+            warnings.append(f"No bundled license or notice text for {name} {version}.")
+        else:
+            refs = re.findall(r" -> \[(TEXT-[0-9]{3,})\]", lines[-1])
+            _check(lines[-1].startswith("  License/Notice files: ") and refs,
+                   "Missing license text reference")
+            referenced.update(refs)
+    _check(referenced == set(text_ids), "Dangling or unreferenced license text")
+    _check(all(key in seen for key, item in libraries.items() if "purl" in item),
+           "Missing registry dependency in notices")
+    undeclared = sorted(key.removeprefix("cargo:") for key, item in libraries.items()
+                        if key.startswith("cargo:") and "licenses" not in item)
+    if undeclared:
+        warnings.append("No Cargo license declaration for " + ", ".join(undeclared) + ".")
+    return tuple(warnings)
+
+
+def _check_inventory(document, identity, commit, files, lock):
     meta = document["metadata"]
     root = meta["component"]
     ref = "artifact:" + identity["name"]
@@ -139,15 +201,31 @@ def _check_inventory(document, identity, commit, files):
     _check(ui.hexdigest() == props["wobbegong:embedded-ui-sha256"], "Inconsistent embedded UI digest")
 
     libraries = unique_fields((item["bom-ref"], item) for item in document["components"])
+    # Cargo.lock covers other targets as well. Check each observed component
+    # against the source commit without claiming every locked crate was used.
+    locked = tomllib.loads(lock)["package"]
+    registry = unique_fields((f"cargo:{p['name']}@{p['version']}", p["checksum"])
+                             for p in locked if p.get("source") == CRATES_IO.removesuffix("#"))
+    local = {f"cargo:{p['name']}@{p['version']}" for p in locked if "source" not in p}
     loaders = set()
     for key, item in libraries.items():
         _check(item["type"] == "library", "Unexpected dependency type")
         if key.startswith("cargo:"):
+            props = _properties(item)
             _check(key == f"cargo:{item['name']}@{item['version']}"
-                   and _properties(item)["wobbegong:cargo-targets"] == TARGET,
+                   and re.fullmatch(r"cargo:[A-Za-z0-9_-]+@[0-9][A-Za-z0-9.+-]*", key)
+                   and props["wobbegong:cargo-targets"] == TARGET,
                    "Unexpected Cargo component or target")
+            declared = props.get("wobbegong:cargo-declared-license")
+            expected = [{"expression": normalize_spdx_expression(declared)}] if declared else None
+            _check(item.get("licenses") == expected, "Inconsistent SBOM license expression")
+            _check(("purl" in item) == ("hashes" in item), "Incomplete registry dependency")
             if "purl" in item:
-                _digest(item)
+                _check(item["purl"] == f"pkg:cargo/{item['name']}@{item['version']}",
+                       "Unexpected registry package identifier")
+                _check(registry.get(key) == _digest(item), "Registry dependency differs from Cargo.lock")
+            else:
+                _check(key in local, "Local dependency differs from Cargo.lock")
         else:
             _check(key == f"loader:{TARGET}:{item['name']}", "Unexpected native import")
             loaders.add(key)
@@ -156,6 +234,7 @@ def _check_inventory(document, identity, commit, files):
     _check(imports.keys() == {"payload:" + name for name in PROGRAMS}
            and all(isinstance(refs, list) and len(refs) == len(set(refs)) for refs in imports.values())
            and set().union(*imports.values()) == loaders, "Inconsistent native import inventory")
+    return _check_notices(files["THIRD_PARTY_NOTICES.txt"], identity, commit, libraries)
 
 
 def read_build(archive: Path, sbom: Path, commit: str) -> BuildInventory:
@@ -171,9 +250,10 @@ def read_build(archive: Path, sbom: Path, commit: str) -> BuildInventory:
     try:
         files = _unpack(snapshot, prefix)
         manifest = _manifest(files, commit)
-        _check_inventory(_json(inventory), identity, commit, files)
+        source_lock = git("--no-replace-objects", "show", f"{commit}:Cargo.lock")
+        warnings = _check_inventory(_json(inventory), identity, commit, files, source_lock)
     except (KeyError, TypeError, AttributeError, RecursionError, tarfile.TarError,
             EOFError, gzip.BadGzipFile, zlib.error) as error:
         raise ValueError("Malformed Linux build archive or inventory") from error
     return BuildInventory({name: files[name] for name in sorted(PROGRAMS)}, manifest,
-                          files["THIRD_PARTY_NOTICES.txt"], inventory, identity, SCOPE)
+                          files["THIRD_PARTY_NOTICES.txt"], inventory, identity, SCOPE, warnings)

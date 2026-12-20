@@ -7,10 +7,11 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from build import archive_entry, write_archive
 from package_manifest import LINUX_ARCHIVE_FILES
-from package_sbom import write_sbom
+from package_sbom import CRATES_IO, render_third_party_notices, write_sbom
 from packaged_ui import UI_FILES
 from release_inventory import PROGRAMS, SCOPE, TARGET, read_build
 
@@ -26,19 +27,40 @@ class ReleaseInventoryTests(unittest.TestCase):
         self.root = Path(tmp.name)
         self.archive = self.root / (PREFIX + ".tar.gz")
         self.sbom = self.archive.with_name(self.archive.name + ".cdx.json")
-        (self.root / "Cargo.lock").write_text("package = []\n")
+        checksum = hashlib.sha256(b"fixture").hexdigest()
+        (self.root / "Cargo.lock").write_text(
+            '[[package]]\nname = "wbg-daemon"\nversion = "0.1.4"\n'
+            '[[package]]\nname = "fixture"\nversion = "1.0.0"\n'
+            f'source = "{CRATES_IO.removesuffix("#")}"\nchecksum = "{checksum}"\n'
+        )
         (self.root / "Cargo.toml").write_text(
             '[workspace.package]\nversion = "0.1.4"\n[package]\nname = "wbg-daemon"\nversion.workspace = true\n'
         )
+        crate = self.root / "registry" / "fixture-1.0.0"
+        crate.mkdir(parents=True)
+        (crate / "Cargo.toml").write_text(
+            '[package]\nname = "fixture"\nversion = "1.0.0"\nlicense = "MIT/Apache-2.0"\n'
+        )
+        self.license_file = crate / "LICENSE"
+        self.license_file.write_text("Example notice for the test fixture.\n")
+        self.builds = {TARGET: {
+            "test": self.root / "Cargo.toml",
+            CRATES_IO + "fixture@1.0.0": crate / "Cargo.toml",
+        }}
         self.manifest = {
             "source_commit": COMMIT, "architecture": "x86_64", "embedded_source_commit": True,
             "experimental_remote": False, "pinned_remote_relays": True,
             "rustc": "rustc 1.91.0", "elf_glibc_minimum": "2.39",
         }
         self.files = {name: name.encode() for name in LINUX_ARCHIVE_FILES}
+        self.files["THIRD_PARTY_NOTICES.txt"] = self.notices()
         for name in PROGRAMS:
             self.files[name] += COMMIT.encode()
         self.write_fixture()
+
+    def notices(self):
+        return render_third_party_notices(self.builds, root=self.root,
+                                          artifact_name=self.archive.name, revision=COMMIT)
 
     def write_fixture(self):
         self.files["build.json"] = json.dumps(self.manifest).encode()
@@ -48,12 +70,15 @@ class ReleaseInventoryTests(unittest.TestCase):
         write_archive(self.archive, PREFIX, {name: (data, 0o755 if name in PROGRAMS else 0o644)
                                             for name, data in self.files.items()}, False)
         self.sbom.unlink(missing_ok=True)
-        write_sbom(self.archive, self.archive.name, COMMIT, {TARGET: {"test": self.root / "Cargo.toml"}},
+        write_sbom(self.archive, self.archive.name, COMMIT, self.builds,
                    root=self.root, ui_assets={name: name.encode() for name in UI_FILES}, payload=self.files,
                    native_imports={name: (TARGET, ["libc.so.6"]) for name in PROGRAMS})
 
     def read(self):
-        return read_build(self.archive, self.sbom, COMMIT)
+        with patch("release_inventory.git", return_value=(self.root / "Cargo.lock").read_text()) as source:
+            build = read_build(self.archive, self.sbom, COMMIT)
+            source.assert_called_once_with("--no-replace-objects", "show", f"{COMMIT}:Cargo.lock")
+            return build
 
     def test_consistent_inputs_are_staged_from_the_verified_snapshots(self):
         build = self.read()
@@ -68,6 +93,52 @@ class ReleaseInventoryTests(unittest.TestCase):
         self.assertEqual(build.manifest, self.manifest)
         self.assertEqual(build.notices, self.files["THIRD_PARTY_NOTICES.txt"])
         self.assertEqual(build.scope, SCOPE)
+        self.assertFalse(any("fixture" in warning for warning in build.notice_warnings))
+
+    def test_registry_components_must_match_bundled_notices(self):
+        original = json.loads(self.sbom.read_bytes())
+        for case in ("omitted crate", "different license", "different checksum", "stripped registry"):
+            with self.subTest(case=case):
+                doc = copy.deepcopy(original)
+                crate = next(item for item in doc["components"] if item["name"] == "fixture")
+                if case == "omitted crate":
+                    doc["components"].remove(crate)
+                elif case == "different checksum":
+                    crate["hashes"][0]["content"] = "a" * 64
+                elif case == "stripped registry":
+                    del crate["purl"], crate["hashes"]
+                else:
+                    # Both SBOM fields agree with each other, but contradict the notice.
+                    crate["licenses"] = [{"expression": "ISC"}]
+                    next(p for p in crate["properties"]
+                         if p["name"] == "wobbegong:cargo-declared-license")["value"] = "ISC"
+                self.sbom.write_text(json.dumps(doc))
+                with self.assertRaises(ValueError):
+                    self.read()
+
+    def test_notices_are_checked_even_when_payload_hashes_match(self):
+        notices = self.files["THIRD_PARTY_NOTICES.txt"]
+        start = notices.index(b"Crate: fixture 1.0.0\n")
+        end = notices.index(b"\n\n", start) + 2
+        entry = notices[start:end]
+        for case, altered in (
+            ("duplicate crate", notices[:start] + entry + notices[start:]),
+            ("missing crate", notices[:start] + notices[end:]),
+            ("dangling text", notices.replace(b"-> [TEXT-001]", b"-> [TEXT-999]", 1)),
+        ):
+            with self.subTest(case=case):
+                self.assertNotEqual(altered, notices)
+                self.files["THIRD_PARTY_NOTICES.txt"] = altered
+                self.write_fixture()
+                with self.assertRaises(ValueError):
+                    self.read()
+
+    def test_missing_crate_notice_text_is_reported_for_review(self):
+        self.license_file.unlink()
+        self.files["THIRD_PARTY_NOTICES.txt"] = self.notices()
+        self.write_fixture()
+        warnings = self.read().notice_warnings
+        self.assertTrue(any("fixture" in warning and "1.0.0" in warning for warning in warnings))
 
     def test_mismatched_or_ambiguous_inventory_is_refused(self):
         original = json.loads(self.sbom.read_bytes())

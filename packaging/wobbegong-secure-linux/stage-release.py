@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 import arch
@@ -191,6 +192,8 @@ def stage(args, stage_dir):
                        channel, args.signing_key, int(datetime.now(timezone.utc).timestamp()))
         return
     build = read_build(args.archive, args.sbom, args.commit)
+    for warning in build.notice_warnings:
+        print(f"Review before publication: {warning}", file=sys.stderr)
     payload, manifest, notices = build.payload, dict(build.manifest), build.notices
     license_text = args.license_file.read_bytes()
     manifest["release_version"] = args.version
