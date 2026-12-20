@@ -15,10 +15,23 @@ paid service, shared storage or automatic discovery is needed for this path.
 From the repository root, run `./watch_coverage` (also `./watch-coverage`)
 for progress, `./watch_coverage --list ROUTING` for the three routing rounds,
 `./watch_coverage --list PATCH` for the Linux v0.1.3 checklist,
+`./watch_coverage --list LINUX` for the four supported Linux installations,
 `./watch_coverage --list DAILY` for the first session
 and `./watch_coverage --plan` for this file. Mark a verified
 result with `./watch_coverage --check DAY-01`. See the
 [tracker guide](PROJECT_TRACKER.md) for implementation, publication and blockers.
+
+### Linux v0.1.4 candidate
+
+Packages signed from `5ead7d1a7922` upgraded a disposable Manjaro
+installation from v0.1.3. The four isolated networks used the same
+forwarded port and outbound-only helper as the v0.1.3 trial below.
+Both routers kept their keys. Both clients saw the six original trial
+DMs in order, including the queued messages after an outage and a key
+mismatch. The recipient then disconnected. The sender saw a seventh DM
+marked **Stored remotely** and locked its vault. After the mailbox router
+restarted, the recipient reopened the vault and received that DM once.
+Unlocking the sender cleared the pending entry with a recipient receipt.
 
 ### Linux v0.1.3 release check
 
@@ -48,8 +61,13 @@ Headless pairing passed on Arch and with the signed Debian package on an
 Ubuntu 26.04 VM. Both the default and a moved, explicitly selected vault
 rejected reuse of a pairing code, restarted locked, reopened the same
 account over SSH and released the vault lock on stop. Ubuntu 26.04 is
-outside the installer support list. The Ubuntu 24.04 and Debian 13
-installer checks are tracked separately in REL-13 and REL-14.
+outside the installer support list.
+
+An isolated Ubuntu 24.04 system also passed the v0.1.2 to v0.1.3 APT
+upgrade. The installer migrated the old repository, enabled automatic
+updates on request, preserved the choice on Enter and removed the
+preference on opt-out. After removal and reinstall the original account
+unlocked. REL-14 tracks the separate Debian 13 check.
 
 ### Linux v0.1.2 release check
 
@@ -104,6 +122,7 @@ verified work in this plan, never elapsed effort or security assurance.
 | --- | --- | --- |
 | ROUTING | DM routing updates | NET-19 NET-20 NET-21 NET-22 NET-23 NET-28 NET-24 NET-25 NET-13 NET-14 NET-26 NET-27 NET-16 NET-17 NET-18 NET-10 NET-07 NET-12 |
 | PATCH | Linux v0.1.3 trial | NET-19 NET-20 NET-21 NET-22 NET-23 NET-28 NET-25 DAY-09 NET-01 NET-06 REL-07 REL-08 REL-10 REL-11 REL-12 REL-20 |
+| LINUX | Linux install and update | REL-13 REL-14 REL-15 REL-16 REL-18 REL-20 |
 | DAILY | Daily usability | DAY-01 DAY-09 DAY-02 DAY-03 REL-05 DAY-04 REL-06 NET-11 DAY-05 DAY-06 REL-03 |
 | RELEASE | Linux release v0.1.2 | DAY-01 DAY-02 DAY-03 REL-05 DAY-04 REL-06 NET-11 DAY-05 DAY-06 REL-03 REL-01 REL-02 REL-04 REL-09 REL-17 NET-02 NET-08 DAY-07 DAY-08 MEDIA-06 REL-16 REL-19 |
 | NETWORK | Networking | ROUTING NET |
@@ -161,7 +180,7 @@ browser access behind SSH. Review protocol changes independently.
 - [x] REL-10 [released] Preserve role, keys and settings on feed migration. Simulate cancellation, invalid signatures and failed refresh without breaking unrelated updates.
 - [x] REL-11 [released] Show effective update settings, last result and running versus installed versions. Offer safe restart choices and warn about vault locking.
 - [x] REL-12 [released] Remove only project services, timers and feed entries on request. Preserve data by default and document separate permanent deletion.
-- [ ] REL-13 Verify fresh install and upgrade on Ubuntu 24.04, including APT migration and update preferences.
+- [x] REL-13 [released] Verify fresh install and upgrade on Ubuntu 24.04, including APT migration and update preferences.
 - [ ] REL-14 Verify fresh install and upgrade on Debian 13, including removal, reinstall and same-account unlock.
 - [x] REL-15 [released] Verify fresh install and upgrade on Arch Linux, including pacman migration and full-system upgrade consent.
 - [x] REL-16 [released] Verify fresh install and upgrade on Manjaro, including timer changes, removal and preserved node identity.

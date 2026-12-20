@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-20T12:00:28Z",
+  "updated_at": "2026-12-20T12:06:54Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Linux v0.1.3 published and all 16 patch checks passed. NET-24, NET-13 and NET-14 verified on dev. Four routers formed two separate groups using signed directories. Outbound-only helpers retained approved return paths and withdrew routes on list removal. Android updater checks passed with API 35. Three-router failover, membership controls, account recovery and mobile delivery remain open."
+      "note": "Linux v0.1.3 released with all 16 patch checks complete, plus Ubuntu 24.04 APT migration and update choices. Signed v0.1.4 candidate 5ead7d1 passed a staged upgrade with seven ordered DMs, offline storage across restart and verified recipient receipts. Two isolated groups of private routers passed with inbound TCP blocked on each helper. Still open are Debian 13, public v0.1.4 approval, three-router failover, membership controls, recovery and mobile."
     },
     {
       "id": "B-02",

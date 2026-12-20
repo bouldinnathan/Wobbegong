@@ -7,13 +7,16 @@ Both names start the same watcher. The dashboard refreshes
 when the [delivery plan](PROJECT_PLAN.md) changes. Press Ctrl+C to leave.
 Use `--once` for a snapshot or `--watch` to keep watching when piping output.
 
-Start with `./watch_coverage --list ROUTING` for the next three updates.
+Start with `./watch_coverage --list ROUTING` for the three routing rounds.
 NET-19 through NET-23 cover two-router delivery. NET-28 checks the installed
-services across separate networks and a forwarded port. NET-24 and NET-25 cover
-diagnostics, and the remaining entries cover automatic mesh formation.
+services across separate networks and a forwarded port. NET-24 and NET-25
+cover storage confirmations and diagnostics. NET-13 and NET-14 cover
+private router lists and outbound connections.
 The six steps for NET-23 are in the [delivery plan](PROJECT_PLAN.md#round-1--reliable-two-router-dms-target-v013).
 Use `--list DAILY` for everyday client checks and
-`--list PATCH` for the Linux v0.1.3 trial. Use `--list NETWORK` and `--list MOBILE`
+`--list PATCH` for the Linux v0.1.3 trial. Use `--list LINUX` for the
+supported distributions, headless pairing and router startup checks.
+Use `--list NETWORK` and `--list MOBILE`
 for parallel work, `--list INFRA` for nodes and storage, `--list READY`
 for Beta and production reviews, or `--list FULL` for every task.
 A section such as `REL` lists its own steps only. The `RELEASE` view
