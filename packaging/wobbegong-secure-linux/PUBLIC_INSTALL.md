@@ -157,6 +157,31 @@ the correct passphrase. Avoid restarting, updating or locking the app.
 The check only verifies the open vault. You still need its original files
 to reopen the same account, and a paired browser cannot replace them.
 
+### Change a vault passphrase
+
+In Linux development builds after v0.1.4, [check the current passphrase](#check-before-locking-your-last-open-vault)
+before closing the desktop or stopping the headless service. Leave room for
+an encrypted copy of `vault.db` and its temporary journal. Use the same
+Linux user and vault selection as usual. For the default desktop vault run
+
+```sh
+wbg account change-passphrase
+```
+
+For a named profile put `--profile NAME` before `account`. For a headless
+service with an explicitly selected vault use `--service-vault` there.
+The terminal hides the current passphrase and both entries of the new one.
+Pipes and command-line passwords are disabled for this operation.
+Restart Wobbegong and unlock with the new passphrase.
+
+The command checks the encrypted copy before it replaces the database.
+Keep both passphrases until the vault reopens. After a crash, reopen and
+close the original app normally if it needs to recover a pending journal.
+Never manually remove a vault journal. Old backups still need their old
+passphrases. This changes the lock on one local vault. It cannot reset a
+forgotten passphrase, protect an already stolen copy or replace account
+keys known to someone else.
+
 ## Pair a headless client
 
 The original v0.1.0 installer and README told everyone to use

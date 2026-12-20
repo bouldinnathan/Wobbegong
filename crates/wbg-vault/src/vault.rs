@@ -719,6 +719,98 @@ impl VaultDb {
         })
     }
 
+    /// Re-encrypts an existing vault without changing its identity or salt.
+    /// The caller must hold the exclusive daemon directory lease with all
+    /// live connections closed for the entire operation.
+    ///
+    /// # Errors
+    /// Fails before replacement on authentication, staging or verification
+    /// errors. [`VaultError::PassphraseSync`] indicates a post-rename failure.
+    #[cfg(target_os = "linux")]
+    pub fn change_passphrase_offline(dir: &Path, current: &[u8], new: &[u8]) -> Result<()> {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+
+        if current.is_empty() || new.is_empty() || bool::from(current.ct_eq(new)) {
+            return Err(VaultError::InvalidInput("choose a new passphrase".into()));
+        }
+        let dir = fs::canonicalize(dir)?;
+        let db = dir.join(VAULT_DB_FILENAME);
+        let salt_path = dir.join(VAULT_SALT_FILENAME);
+        let salt = read_exact_salt(&salt_path)?;
+        let old_key = format_sqlcipher_raw_key(&*derive_vault_key(current, &salt)?);
+        let mut source = open_vault_reader(&db)?.ok_or(VaultError::NotInitialized)?;
+        let before = source.metadata()?;
+        require_no_sidecars(&dir)?;
+        // Avoid schema migrations and cleanup on the original. A failed
+        // change must leave the previous database and salt untouched.
+        let original = open_for_rotation(&db, &old_key, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let account = rotation_account(&original)?;
+        original.close().map_err(|(_, err)| err)?;
+
+        let work = tempfile::Builder::new()
+            .prefix(".vault-rotation-")
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(&dir)?;
+        let staged = work.path().join(VAULT_DB_FILENAME);
+        let mut output = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&staged)?;
+        if std::io::copy(&mut source, &mut output)? != before.len() {
+            return Err(VaultError::CorruptVault("incomplete vault snapshot".into()));
+        }
+        output.sync_all()?;
+        drop(output);
+
+        let new_key = format_sqlcipher_raw_key(&*derive_vault_key(new, &salt)?);
+        let copy = open_for_rotation(&staged, &old_key, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        copy.pragma_update(None, "synchronous", "FULL")?;
+        copy.pragma_update(None, "rekey", new_key.as_str())?;
+        copy.close().map_err(|(_, err)| err)?;
+        // A successful rekey call is not proof that all pages were committed.
+        // Open the staged bytes independently before replacing anything.
+        require_no_sidecars(work.path())?;
+        let checked = open_for_rotation(&staged, &new_key, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|_| VaultError::CorruptVault("cannot reopen re-encrypted vault".into()))?;
+        if rotation_account(&checked)? != account
+            || checked.query_row("PRAGMA integrity_check(1)", [], |row| {
+                row.get::<_, String>(0)
+            })? != "ok"
+            || checked
+                .prepare("PRAGMA cipher_integrity_check")?
+                .query([])?
+                .next()?
+                .is_some()
+        {
+            return Err(VaultError::CorruptVault("vault verification failed".into()));
+        }
+        checked.close().map_err(|(_, err)| err)?;
+        fs::File::open(&staged)?.sync_all()?;
+        require_no_sidecars(&dir)?;
+        let after = vault_file_metadata(&db)?.ok_or(VaultError::NotInitialized)?;
+        if (
+            before.dev(),
+            before.ino(),
+            before.len(),
+            before.ctime(),
+            before.ctime_nsec(),
+        ) != (
+            after.dev(),
+            after.ino(),
+            after.len(),
+            after.ctime(),
+            after.ctime_nsec(),
+        ) || read_exact_salt(&salt_path)? != salt
+        {
+            return Err(VaultError::InvalidInput(
+                "vault changed during rotation".into(),
+            ));
+        }
+        fs::rename(&staged, &db)?;
+        sync_setup_directory(&dir).map_err(|_| VaultError::PassphraseSync)
+    }
+
     /// Opens an ephemeral in-memory `SQLCipher` vault unlocked via `Argon2id`.
     ///
     /// # Errors
@@ -4735,6 +4827,42 @@ impl VaultDb {
 // -----------------------------------------------------------------------------
 // Internal SQLCipher unlock & conversion helpers
 // -----------------------------------------------------------------------------
+
+#[cfg(target_os = "linux")]
+fn require_no_sidecars(dir: &Path) -> Result<()> {
+    for suffix in ["-journal", "-shm", "-wal"] {
+        if vault_file_metadata(&dir.join(format!("{VAULT_DB_FILENAME}{suffix}")))?.is_some() {
+            return Err(VaultError::InvalidInput("pending vault journal".into()));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn open_for_rotation(path: &Path, key: &str, mode: OpenFlags) -> Result<Connection> {
+    let conn = Connection::open_with_flags(path, mode | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+    unlock_connection(&conn, key)?;
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    validate_existing_schema(&conn)?;
+    let mode: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+    if mode != "delete" {
+        return Err(VaultError::InvalidInput(
+            "unsupported vault journal mode".into(),
+        ));
+    }
+    Ok(conn)
+}
+
+#[cfg(target_os = "linux")]
+fn rotation_account(conn: &Connection) -> Result<String> {
+    conn.query_row(
+        "SELECT account_id FROM local_account WHERE singleton_id = 1",
+        [],
+        |row| row.get(0),
+    )
+    .optional()?
+    .ok_or(VaultError::NoLocalAccount)
+}
 
 fn open_and_unlock_file(
     db_path: &Path,

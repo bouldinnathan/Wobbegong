@@ -37,6 +37,8 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use wbg_overlay::OverlayNode;
 
+#[cfg(target_os = "linux")]
+pub use config::change_vault_passphrase;
 pub use config::{
     DAEMON_IPC_FILENAME, DEFAULT_HOME_DOMAIN, DEFAULT_PUBLIC_RELAYS, DEFAULT_RELAY_PORT,
     DEFAULT_SYNC_INTERVAL, DaemonConfig, DaemonIpcFile, DaemonIpcInfo, HOP_KEY_FILENAME,

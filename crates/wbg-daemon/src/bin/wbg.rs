@@ -813,6 +813,59 @@ fn valid_passphrase_input(passphrase: &str) -> bool {
             .any(|byte| matches!(byte, b'\r' | b'\n' | 0))
 }
 
+fn read_hidden_passphrase(prompt: &str) -> Result<Zeroizing<String>, String> {
+    rpassword::prompt_password(prompt)
+        .map(Zeroizing::new)
+        .map_err(|_| "could not read the hidden terminal passphrase".to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn change_passphrase_command(data_dir: &Path) -> Result<ExitCode, String> {
+    if !io::stdin().is_terminal() {
+        return Err("Use a private interactive terminal. Piped passphrases are disabled.".into());
+    }
+    if wbg_vault::VaultDb::inspect_files(data_dir) != wbg_vault::VaultFiles::Found {
+        return Err(
+            "No complete vault found. Check the selection with wbg vault list --selected.".into(),
+        );
+    }
+    // On Linux rpassword prompts and reads from /dev/tty. This offline
+    // operation does not depend on the daemon's IPC file.
+    let current = read_hidden_passphrase(
+        "Close Wobbegong and stop wbgd for this vault first. Leave space for a second encrypted vault.\n\
+         Existing backups will still use the old passphrase.\n\
+         Current vault passphrase (hidden) ",
+    )?;
+    if !valid_passphrase_input(&current) || current.trim().is_empty() {
+        return Err("Enter the current passphrase, up to 4096 bytes.".into());
+    }
+    let new = read_hidden_passphrase("New vault passphrase (hidden) ")?;
+    if !valid_passphrase_input(&new) || new.trim().is_empty() {
+        return Err("Choose a nonblank passphrase of at most 4096 bytes.".into());
+    }
+    if *current == *new {
+        return Err("Choose a different passphrase.".into());
+    }
+    let confirmation = read_hidden_passphrase("Repeat the new vault passphrase (hidden) ")?;
+    if *confirmation != *new {
+        return Err("The new passphrases did not match.".into());
+    }
+    drop(confirmation);
+    wbg_daemon::change_vault_passphrase(data_dir, current.as_bytes(), new.as_bytes())
+        .map_err(|error| match error {
+            DaemonError::DataDirInUse => "Close Wobbegong and stop wbgd for this vault, then retry.",
+            DaemonError::InvalidPassphrase => "The current vault passphrase was incorrect.",
+            DaemonError::Vault(wbg_vault::VaultError::PassphraseSync) => "The new passphrase was installed, but the final disk sync failed. Keep both passphrases until you reopen the vault.",
+            DaemonError::InvalidInput(_) => "Check the vault selection. If a journal remains, reopen and close Wobbegong normally before retrying.",
+            DaemonError::InvalidVaultLock => "Check the selected vault folder and its lock file permissions.",
+            DaemonError::VaultNotInitialized | DaemonError::InvalidVault => "Check the selected vault and its matching vault.db and vault.salt files.",
+            DaemonError::DiskFull => "Free space for a second encrypted vault and try again.",
+            _ => "Could not confirm the change. Keep both passphrases and check vault permissions and free disk space.",
+        })?;
+    println!("Vault passphrase changed. Restart Wobbegong and unlock with the new passphrase.");
+    Ok(ExitCode::SUCCESS)
+}
+
 fn prompt_account_passphrase(
     data_dir: &Path,
     confirm_new: bool,
@@ -828,17 +881,12 @@ fn prompt_account_passphrase(
     } else {
         "Vault passphrase (hidden) "
     };
-    let read_hidden = |prompt| {
-        rpassword::prompt_password(prompt)
-            .map(Zeroizing::new)
-            .map_err(|_| "could not read the hidden terminal passphrase".to_string())
-    };
-    let passphrase = read_hidden(prompt)?;
+    let passphrase = read_hidden_passphrase(prompt)?;
     if !valid_passphrase_input(&passphrase) {
         return Err("enter a nonempty passphrase of at most 4096 bytes".into());
     }
     if confirm_new {
-        let confirmation = read_hidden("Repeat the vault passphrase (hidden) ")?;
+        let confirmation = read_hidden_passphrase("Repeat the vault passphrase (hidden) ")?;
         if *passphrase != *confirmation {
             return Err("the passphrases did not match".into());
         }
@@ -1555,8 +1603,21 @@ fn execute_subcommand(
             }
 
             "account" => {
-                let sub = pop_positional(&mut rest, "create|unlock|check-passphrase|lock")?;
+                let sub = pop_positional(
+                    &mut rest,
+                    "create|unlock|check-passphrase|change-passphrase|lock",
+                )?;
                 match sub.as_str() {
+                    "change-passphrase" => {
+                        if !rest.is_empty() {
+                            rest.zeroize();
+                            return Err("Usage: wbg account change-passphrase".into());
+                        }
+                        #[cfg(target_os = "linux")]
+                        return change_passphrase_command(data_dir);
+                        #[cfg(not(target_os = "linux"))]
+                        return Err("Changing the vault passphrase is available on Linux.".into());
+                    }
                     "create" => {
                         let from_stdin = take_flag(&mut rest, "--passphrase-stdin");
                         let alias = match take_opt(&mut rest, "--alias")? {
@@ -1597,7 +1658,7 @@ fn execute_subcommand(
                     "lock" => ("POST", "/api/v1/account/lock".to_string(), None, None),
                     _ => {
                         return Err(
-                            "unknown account subcommand (expected create|unlock|check-passphrase|lock)".into()
+                            "unknown account subcommand (expected create|unlock|check-passphrase|change-passphrase|lock)".into()
                         );
                     }
                 }
@@ -2602,6 +2663,7 @@ fn usage_text() -> &'static str {
         "  account create --alias <ALIAS> [--passphrase-stdin]\n",
         "  account unlock [--passphrase-stdin]\n",
         "  account check-passphrase [--passphrase-stdin]  Check the unlocked vault without changing the session\n",
+        "  account change-passphrase  Linux only. Stop Wobbegong and wbgd first. Hidden terminal prompts only.\n",
         "  account lock\n",
         "    Create, unlock and check-passphrase use a hidden terminal prompt. Use --passphrase-stdin for a pipe.\n",
         "  handles [status]          Show public discovery and pending withdrawals for this unlocked account\n",

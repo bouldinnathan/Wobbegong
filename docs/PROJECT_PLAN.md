@@ -526,8 +526,11 @@ when a peer leaves. Follow the [shared storage decisions](DISCORD_COMMUNITY_BETA
 The host can [list and revoke browser sessions](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#if-a-paired-browser-is-lost-or-untrusted).
 Development builds add `wbg ui lockdown` for this vault. The owner receives
 counts of disconnected browsers and cancelled tickets plus a lock
-confirmation. Account key rotation, warnings to verified contacts and
-lost-device revocation across independent installations remain open.
+confirmation. Linux also supports [offline passphrase changes](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#change-a-vault-passphrase).
+A failed snapshot write left the original intact. After a successful change,
+the same account and history reopened with the new passphrase. Account key
+rotation, warnings to verified contacts and lost-device revocation across
+independent installations remain open.
 
 - [ ] COM-03 Finish encrypted channels, groups, threads, roles and search. Display effective audience, external participants and forwarding permissions.
 - [ ] COM-04 Rotate membership keys and enforce current access across history, media, caches and linked devices. Block backfill after a ban.

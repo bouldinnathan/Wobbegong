@@ -1642,6 +1642,17 @@ pub(crate) fn bind_profile_role(config: &DaemonConfig, vault: VaultStatus) -> Re
     write_atomic_0600(&marker, role.as_bytes())
 }
 
+/// Changes the local vault passphrase while the daemon is stopped.
+///
+/// # Errors
+/// Returns an error on a busy or missing directory, failed authentication,
+/// or failure to verify and install the re-encrypted database.
+#[cfg(target_os = "linux")]
+pub fn change_vault_passphrase(dir: &Path, current: &[u8], new: &[u8]) -> Result<()> {
+    let _lease = lock_data_dir(dir, false)?;
+    Ok(VaultDb::change_passphrase_offline(dir, current, new)?)
+}
+
 /// Compacts the encrypted media blockstore for an initialized node with its daemon stopped.
 ///
 /// # Errors

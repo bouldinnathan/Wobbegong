@@ -14,6 +14,10 @@ pub enum VaultError {
     #[error("invalid vault passphrase or unauthenticated database header")]
     InvalidPassphrase,
 
+    /// The passphrase was changed but durability of the rename is uncertain.
+    #[error("the new vault was installed but the directory sync failed")]
+    PassphraseSync,
+
     /// Attempted to unlock an existing vault directory before initialization.
     #[error("vault is not initialized in target directory")]
     NotInitialized,

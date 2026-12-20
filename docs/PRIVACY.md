@@ -143,6 +143,18 @@ locked when unattended. Revoke a lost controller on the router with
 `wbg router unclaim`. Removing the account's saved key alone leaves the
 router's approval in place. A backup may contain a copy of the key.
 
+## Development build after v0.1.4 — local passphrase changes
+
+The Linux [passphrase command](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#change-a-vault-passphrase)
+requires a stopped daemon and the current passphrase. It re-encrypts a
+private snapshot on the same filesystem, checks the account and database
+integrity and atomically replaces `vault.db`. It preserves the existing
+salt, identity, contacts, keys and history. Normal completion removes
+temporary files. An interrupted change can leave a private
+`.vault-rotation-…` directory containing an encrypted snapshot. Protect it
+like a backup. Existing copies may still open with the old passphrase.
+Changing the passphrase does not revoke a compromised identity.
+
 ## Development build after v0.1.4 — temporary DM sharing
 
 [Temporary sharing](MEDIA.md#share-a-local-original-temporarily) gives one

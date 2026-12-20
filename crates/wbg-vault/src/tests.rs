@@ -297,6 +297,54 @@ fn sqlcipher_raw_disk_file_contains_zero_plaintext_canaries() {
     assert_eq!(msg.body, "CANARY_TOP_SECRET_MESSAGE_BODY_4455");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn offline_passphrase_change_preserves_history_and_rejects_stale_credentials() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path();
+    let db = path.join(VAULT_DB_FILENAME);
+    let old = b"first-disposable-secret";
+    let new = b"second-disposable-secret";
+    let vault = VaultDb::create_new(path, old).unwrap();
+    populate_canary_vault(&vault);
+    let original = vault.get_local_account().unwrap().unwrap();
+    let message = vault.get_message("msg-canary-1").unwrap().unwrap();
+    drop(vault);
+    let before = fs::read(&db).unwrap();
+    let salt = fs::read(path.join(VAULT_SALT_FILENAME)).unwrap();
+    assert!(matches!(
+        VaultDb::change_passphrase_offline(path, b"wrong", new),
+        Err(VaultError::InvalidPassphrase)
+    ));
+    let sidecar = path.join("vault.db-wal");
+    fs::write(&sidecar, b"pending").unwrap();
+    assert!(VaultDb::change_passphrase_offline(path, old, new).is_err());
+    assert_eq!(fs::read(&sidecar).unwrap(), b"pending");
+    fs::remove_file(sidecar).unwrap();
+    assert_eq!(before, fs::read(&db).unwrap());
+    VaultDb::change_passphrase_offline(path, old, new).unwrap();
+    let after = fs::read(&db).unwrap();
+    assert_ne!(before, after);
+    assert_eq!(salt, fs::read(path.join(VAULT_SALT_FILENAME)).unwrap());
+    assert!(
+        DISK_CANARIES
+            .iter()
+            .all(|item| !contains_subslice(&after, item))
+    );
+    assert!(matches!(
+        VaultDb::open_existing(path, old),
+        Err(VaultError::InvalidPassphrase)
+    ));
+    let reopened = VaultDb::open_existing(path, new).unwrap();
+    assert_eq!(reopened.get_local_account().unwrap().unwrap(), original);
+    assert_eq!(
+        reopened.get_message("msg-canary-1").unwrap().unwrap(),
+        message
+    );
+    assert!(reopened.verify_passphrase(old).is_err());
+    reopened.verify_passphrase(new).unwrap();
+}
+
 #[test]
 fn wrong_passphrase_and_corrupted_salt_rejected_cleanly() {
     let dir = TempDir::new().expect("create tempdir");
