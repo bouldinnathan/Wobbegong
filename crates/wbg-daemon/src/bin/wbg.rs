@@ -2535,6 +2535,7 @@ fn usage_text() -> &'static str {
         "  status\n",
         "  doctor                  Check the selected client locally without printing private identifiers\n",
         "  directory check <DIR>   Validate private router list files locally without contacting routers\n",
+        "  directory install <PROFILE> <ISSUE_DIR>  Install a private list against a pinned key on Linux\n",
         "  storage usage            Measure local profile disk use by category in bytes\n",
         "  updates                  Show Linux update settings, versions and restart instructions\n",
         "  ui url [--port]          Print the headless browser URL or its port\n",
@@ -2671,11 +2672,45 @@ fn usage_text() -> &'static str {
 
 fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
     if args.first().is_some_and(|command| command == "directory") {
+        #[cfg(target_os = "linux")]
+        if let [_, action, profile, issue] = args.as_slice()
+            && action == "install"
+            && !profile.is_empty()
+            && !issue.is_empty()
+        {
+            return Ok(
+                match wbg_daemon::install_router_directory(
+                    std::path::Path::new(profile),
+                    std::path::Path::new(issue),
+                ) {
+                    Ok(true) => {
+                        println!(
+                            "Signed router list installed. The trusted publisher key is unchanged."
+                        );
+                        ExitCode::SUCCESS
+                    }
+                    Ok(false) => {
+                        println!("This signed router list is already installed.");
+                        ExitCode::SUCCESS
+                    }
+                    Err(reason) => {
+                        eprintln!("{reason}");
+                        ExitCode::FAILURE
+                    }
+                },
+            );
+        }
         let [_, action, dir] = args.as_slice() else {
-            return Err("Usage: wbg directory check DIR".into());
+            return Err(
+                "Usage: wbg directory check DIR or wbg directory install PROFILE ISSUE_DIR (Linux)"
+                    .into(),
+            );
         };
         if action != "check" || dir.is_empty() {
-            return Err("Usage: wbg directory check DIR".into());
+            return Err(
+                "Usage: wbg directory check DIR or wbg directory install PROFILE ISSUE_DIR (Linux)"
+                    .into(),
+            );
         }
         return Ok(
             match wbg_daemon::check_router_directory(std::path::Path::new(dir)) {

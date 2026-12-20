@@ -51,39 +51,37 @@ Anyone with the list can read its private addresses and operator names.
 
 ## Verify and renew the list
 
+On Linux, use the development CLI as the owner of the receiving profile.
 Before first use, compare the **entire signer public key** through an
-independent trusted channel. Install that verified key in the chosen
-profile as described below. A signature checked against a key supplied
-in the same folder cannot establish who signed the list.
+independent trusted channel. Save that verified key as `router-directory.pub`
+(mode 0600) in the existing private profile directory (mode 0700).
 
-On the receiving computer, use the development `wbg` CLI. Its read-only
-`wbg directory check DIR` prints only the router count and expiry on
-success, exits nonzero on failure and never probes routers. Keep the
-system clock accurate.
-
-Set `profile` to the existing data directory and `incoming` to the new
-issue folder. For initial installation and renewal, verify the incoming
-list against the pinned key, then atomically replace **only the list**.
+For first installation and renewal, set `profile` to that directory and
+`incoming` to a local copy of the new issue folder. The receiving user
+must own the incoming list. Use mode 0600 and keep the system clock accurate.
 
 ```sh
-(
-  set -eu
-  : "${profile:?Set profile to the receiving data directory}"
-  : "${incoming:?Set incoming to the new issue folder}"
-  stage=$(mktemp -d -- "$profile/.directory-check.XXXXXX")
-  trap 'rm -r -- "$stage"' EXIT
-  install -m 600 -- "$profile/router-directory.pub" "$stage/router-directory.pub"
-  install -m 600 -- "$incoming/router-directory.json" "$stage/router-directory.json"
-  wbg directory check "$stage"
-  mv -fT -- "$stage/router-directory.json" "$profile/router-directory.json"
-)
+wbg directory install "$profile" "$incoming"
 ```
 
-Renew before expiry. A still-valid older list can pass verification, so
-confirm the expected issue before replacing the list. For signer rotation,
-stop the profile, independently verify and provision the new public key,
-then check and install the newly signed list before restarting. Repeat
-on every affected profile.
+The command reads only `router-directory.json` from the issue folder.
+It verifies the list against the profile's pinned key, then replaces
+the list atomically. It never imports the key beside the incoming list.
+To inspect the installed pair, run `wbg directory check "$profile"`.
+This read-only check prints only the router count and expiry on success,
+exits nonzero on failure and never probes routers.
+
+Renew before expiry. Reinstalling an identical current issue is safe.
+Even if the installed list has expired, the installer rejects an earlier
+`issued_at` or different content with the same timestamp. It compares
+only against the installed list. Deleting or manually replacing that
+file bypasses the rollback check.
+
+If the installed list is corrupt or the signer changes, stop the profile.
+Back up both files privately outside the profile. Independently confirm
+the intended signer's full public key before changing trust. Move the old
+list aside, provision the verified key, and install and check the current
+signed list before restarting. Repeat for each affected profile.
 
 ## Configure a client
 
@@ -94,7 +92,7 @@ on every affected profile.
    base64url and an optional line ending. Keep the private signing key off
    the client. A list cannot authorize its own signer.
 3. Put the signed document in `router-directory.json` in the same directory.
-   The development CLI can [verify it first](#verify-and-renew-the-list).
+   On Linux the development CLI can [verify and install it](#verify-and-renew-the-list).
    Both files must be regular files owned by the account running the client.
    On Linux use mode 0600. Replace files atomically when updating them.
 4. Start the client and unlock the vault. For a new account, keep the

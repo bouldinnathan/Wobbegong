@@ -55,6 +55,8 @@ pub use discord_archive::{
 pub use error::{DaemonError, Result};
 pub use ipc::{CAPABILITY_HEADER, LOOPBACK_HOST, STRICT_UI_CSP, UI_CSRF_HEADER};
 pub use router_directory::check_router_directory;
+#[cfg(target_os = "linux")]
+pub use router_directory::install_router_directory;
 pub use types::{
     AcceptInviteRequest, AccountSummary, ActiveCallView, ActiveCallsResponse, AttachmentRef,
     CallRoomRequest, ChannelEnvelopeResponse, ChannelView, CommonsGifSource, CommonsMediaSource,

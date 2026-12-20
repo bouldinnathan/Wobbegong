@@ -34,7 +34,7 @@ struct SignedDirectory {
     signature: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct DirectoryBody {
     issued_at: u64,
@@ -42,7 +42,7 @@ struct DirectoryBody {
     routers: Vec<Router>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Router {
     operator: String,
@@ -82,11 +82,14 @@ fn read_verified(dir: &Path) -> Result<Option<VerifiedDirectory>, &'static str> 
     } else {
         "Cannot read router-directory.json. Check ownership, permissions, file type and the 4096-byte limit."
     })?;
-    let now = SystemTime::now()
+    verify(&key, &list, current_time()?).map(Some)
+}
+
+fn current_time() -> Result<u64, &'static str> {
+    SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_err(|_| "Check the system clock.")?
-        .as_secs();
-    verify(&key, &list, now).map(Some)
+        .map(|duration| duration.as_secs())
+        .map_err(|_| "Check the system clock.")
 }
 
 pub(crate) fn load(dir: &Path) -> Directory {
@@ -124,11 +127,12 @@ fn signed_bytes(body: &DirectoryBody) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-fn verify(key: &[u8], list: &[u8], now: u64) -> Result<VerifiedDirectory, &'static str> {
+// Verify the previous issue even when it has expired. Otherwise expiry
+// would let an older but longer-lived recommendation replace a withdrawal.
+fn authenticate(key: &[u8], list: &[u8]) -> Result<DirectoryBody, &'static str> {
     const BAD_KEY: &str =
         "Invalid directory publisher key. Recheck the independently verified key.";
     const BAD_SIGNATURE: &str = "The directory signature does not match the publisher key. Keep the trusted key and ask for a newly signed list.";
-    const BAD_PIN: &str = "Invalid router entry. Use a private IPv4 address, a nonzero port and the full router public key.";
     let key = key.strip_suffix(b"\n").unwrap_or(key);
     let key = key.strip_suffix(b"\r").unwrap_or(key);
     let key = URL_SAFE_NO_PAD
@@ -151,6 +155,15 @@ fn verify(key: &[u8], list: &[u8], now: u64) -> Result<VerifiedDirectory, &'stat
     verifier
         .verify_strict(&signed_bytes(&directory).ok_or(BAD_SIGNATURE)?, &signature)
         .map_err(|_| BAD_SIGNATURE)?;
+    Ok(directory)
+}
+
+fn verify(key: &[u8], list: &[u8], now: u64) -> Result<VerifiedDirectory, &'static str> {
+    validate(authenticate(key, list)?, now)
+}
+
+fn validate(directory: DirectoryBody, now: u64) -> Result<VerifiedDirectory, &'static str> {
+    const BAD_PIN: &str = "Invalid router entry. Use a private IPv4 address, a nonzero port and the full router public key.";
     if directory.issued_at >= directory.expires_at
         || directory.expires_at - directory.issued_at > MAX_LIFETIME_SECS
     {
@@ -205,6 +218,75 @@ fn verify(key: &[u8], list: &[u8], now: u64) -> Result<VerifiedDirectory, &'stat
     })
 }
 
+/// Install a private list against the profile's independently provisioned publisher.
+/// Returns false if the same signed issue is already installed. Cooperating
+/// installers serialize on the pinned key. Other local writers remain trusted.
+///
+/// # Errors
+/// Rejects unsafe profiles, unverified or expired input, older or conflicting
+/// issues, and an installed list that cannot be authenticated.
+#[cfg(target_os = "linux")]
+pub fn install_router_directory(profile: &Path, issue: &Path) -> Result<bool, &'static str> {
+    use std::io::Write as _;
+    use std::os::unix::fs::MetadataExt as _;
+
+    const PROFILE: &str = "Choose your existing private profile directory with mode 0700.";
+    const KEY: &str = "Install the independently verified publisher key in the profile first.";
+    const PREVIOUS: &str = "Cannot verify the installed list with the pinned key. Review the existing files before replacing them.";
+    const WRITE: &str = "Could not save the signed list. Check free space and profile permissions.";
+    let metadata = profile.symlink_metadata().map_err(|_| PROFILE)?;
+    if !metadata.is_dir()
+        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.mode() & 0o077 != 0
+    {
+        return Err(PROFILE);
+    }
+    let publisher = open_local_setting_for_read(&profile.join(KEY_FILE), 128).map_err(|_| KEY)?;
+    publisher
+        .try_lock()
+        .map_err(|_| "Another installation may be in progress. Retry later.")?;
+    let mut key = Vec::new();
+    (&publisher)
+        .take(129)
+        .read_to_end(&mut key)
+        .map_err(|_| KEY)?;
+    let incoming = bounded_read(&issue.join(LIST_FILE), 4096)
+        .map_err(|_| "Cannot read the incoming router-directory.json. Check the folder and file permissions.")?;
+    let next = authenticate(&key, &incoming)?;
+    let target = profile.join(LIST_FILE);
+    let previous = match bounded_read(&target, 4096) {
+        Ok(bytes) => Some(authenticate(&key, &bytes).map_err(|_| PREVIOUS)?),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(_) => return Err(PREVIOUS),
+    };
+    if let Some(old) = &previous {
+        if next.issued_at < old.issued_at {
+            return Err(
+                "The incoming list is older than the installed issue. Request a newer list.",
+            );
+        }
+        if next.issued_at == old.issued_at && next != *old {
+            return Err(
+                "Different lists have the same issue time. Ask the publisher to sign a newer issue.",
+            );
+        }
+    }
+    let unchanged = previous.as_ref() == Some(&next);
+    validate(next, current_time()?)?;
+    if unchanged {
+        return Ok(false);
+    }
+    let mut staged = tempfile::NamedTempFile::new_in(profile).map_err(|_| WRITE)?;
+    staged.write_all(&incoming).map_err(|_| WRITE)?;
+    staged.as_file().sync_all().map_err(|_| WRITE)?;
+    if previous.is_none() {
+        staged.persist_noclobber(&target).map_err(|_| WRITE)?;
+    } else {
+        staged.persist(&target).map_err(|_| WRITE)?;
+    }
+    Ok(true)
+}
+
 #[cfg(test)]
 pub(crate) use tests::install_test_directory;
 
@@ -237,6 +319,10 @@ mod tests {
 
     fn sign(body: &DirectoryBody) -> (String, Vec<u8>) {
         let signer = SigningKey::generate(&mut rand_core::OsRng);
+        sign_with(&signer, body)
+    }
+
+    fn sign_with(signer: &SigningKey, body: &DirectoryBody) -> (String, Vec<u8>) {
         let key = URL_SAFE_NO_PAD.encode(signer.verifying_key().as_bytes());
         let signature = signer.sign(&signed_bytes(body).unwrap());
         let list = serde_json::json!({
@@ -287,6 +373,53 @@ mod tests {
         assert!(verify(key.as_bytes(), &list, body.issued_at).is_err());
         std::fs::write(dir.path().join(LIST_FILE), [0; 4097]).unwrap();
         assert_eq!(load(dir.path()).status, "invalid");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn renewals_keep_the_pinned_key_and_reject_rollback_after_expiry() {
+        let profile = tempfile::tempdir().unwrap();
+        let issue = tempfile::tempdir().unwrap();
+        let profile = profile.path();
+        let issue = issue.path();
+        let signer = SigningKey::generate(&mut rand_core::OsRng);
+        let mut next = body(&[RouteHop::new("10.0.0.1:19410", [7; 32]).to_peer_spec()]);
+        next.issued_at -= 30;
+        let (key, first) = sign_with(&signer, &next);
+        let stage =
+            |bytes: &[u8]| crate::config::write_atomic_0600(&issue.join(LIST_FILE), bytes).unwrap();
+        stage(&first);
+        crate::config::write_atomic_0600(&issue.join(KEY_FILE), key.as_bytes()).unwrap();
+        assert!(install_router_directory(profile, issue).is_err());
+        crate::config::write_atomic_0600(&profile.join(KEY_FILE), key.as_bytes()).unwrap();
+        assert_eq!(install_router_directory(profile, issue), Ok(true));
+        assert_eq!(install_router_directory(profile, issue), Ok(false));
+        let target = profile.join(LIST_FILE);
+        next.routers[0].operator = "replacement".into();
+        stage(&sign_with(&signer, &next).1);
+        assert!(
+            install_router_directory(profile, issue).is_err_and(|e| e.contains("same issue time"))
+        );
+        super::install_test_directory(issue, &[next.routers[0].pin.clone()]);
+        assert!(install_router_directory(profile, issue).is_err_and(|e| e.contains("signature")));
+        assert_eq!(std::fs::read(&target).unwrap(), first);
+        next.issued_at += 1;
+        next.expires_at = next.issued_at + 1;
+        let expired = sign_with(&signer, &next).1;
+        crate::config::write_atomic_0600(&target, &expired).unwrap();
+        stage(&first);
+        assert!(install_router_directory(profile, issue).is_err_and(|e| e.contains("older")));
+        assert_eq!(std::fs::read(&target).unwrap(), expired);
+        next.issued_at += 1;
+        next.expires_at = next.issued_at + 3600;
+        let current = sign_with(&signer, &next).1;
+        stage(&current);
+        assert_eq!(install_router_directory(profile, issue), Ok(true));
+        assert_eq!(std::fs::read(target).unwrap(), current);
+        assert_eq!(
+            std::fs::read(profile.join(KEY_FILE)).unwrap(),
+            key.as_bytes()
+        );
     }
 
     #[test]
