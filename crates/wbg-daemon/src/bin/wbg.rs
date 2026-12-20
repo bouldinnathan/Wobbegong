@@ -41,6 +41,8 @@ mod archive_zip;
 mod discord_package;
 #[path = "wbg/discrub.rs"]
 mod discrub;
+#[path = "wbg/doctor.rs"]
+mod doctor;
 #[path = "wbg/media_handoff.rs"]
 mod media_handoff;
 #[path = "wbg/node_links.rs"]
@@ -2531,6 +2533,7 @@ fn usage_text() -> &'static str {
         "  --service-vault          Use the vault explicitly selected for the Linux user service\n\n",
         "Commands:\n",
         "  status\n",
+        "  doctor                  Check the selected client locally without printing private identifiers\n",
         "  storage usage            Measure local profile disk use by category in bytes\n",
         "  updates                  Show Linux update settings, versions and restart instructions\n",
         "  ui url [--port]          Print the headless browser URL or its port\n",
@@ -2579,6 +2582,7 @@ fn usage_text() -> &'static str {
         "  router fingerprint         Show the installed router's fingerprint\n",
         "  router links               Show uptime, peer activity, retries, links and return paths\n",
         "  router status              Inspect the router without selecting a chat vault\n",
+        "  router doctor              Check local routing, mailbox and media status privately\n",
         "  router traffic [--json]    Show local forwarding and mailbox totals for seven days\n",
         "  router settings            Manage the installed Linux router and new media copies\n",
         "  router limits [suggested|default]  Show configured limits, preview suggestions or save fixed defaults\n",
@@ -2694,6 +2698,14 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
             );
         }
         match args.as_slice() {
+            [_, cmd, options @ ..] if cmd == "doctor" => {
+                if !options.is_empty() {
+                    return Err("Usage: wbg router doctor".into());
+                }
+                return Ok(doctor::router(
+                    explicit.as_deref().ok_or("Missing router directory")?,
+                ));
+            }
             [_, cmd, ..] if matches!(cmd.as_str(), "claim" | "unclaim") => {
                 return node_links::router(
                     explicit.as_deref().ok_or("Missing router directory")?,
@@ -2878,6 +2890,14 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     let config = DaemonConfig::with_discovered_vault(explicit, profile.as_deref());
+    if let [cmd, options @ ..] = args.as_slice()
+        && cmd == "doctor"
+    {
+        if !options.is_empty() {
+            return Err("Usage: wbg doctor".into());
+        }
+        return Ok(doctor::client(&config, service_vault));
+    }
     if matches!(args.as_slice(), [command] if command == "updates") {
         #[cfg(target_os = "linux")]
         {

@@ -89,6 +89,22 @@ use that number for the **last** port in the SSH command. Leave the browser
 address on your workstation at `http://127.0.0.1:28421/`. Keep both ends
 on loopback. A router runs independently and needs no browser code.
 
+## Check local status in a development build
+
+Run one command as the user running Wobbegong.
+
+| What to check | Command |
+| --- | --- |
+| Selected desktop vault or default headless vault | `wbg doctor` |
+| Headless service with an explicitly selected vault only | `wbg --service-vault doctor` |
+| Managed router | `wbg router doctor` |
+
+The report uses fixed messages for daemon and vault status, connections,
+pending delivery and whether there is room for uploads. It suggests local
+next steps without changing settings or contacting other computers. It omits
+personal labels and identifiers, but can reveal whether a link is up or
+messages are pending. It cannot confirm inbound reachability or DM delivery.
+
 ## Fix missing tools
 
 The signed packages support **x86-64** Linux. Check with `uname -m` and

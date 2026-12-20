@@ -250,6 +250,16 @@ identity and copies held elsewhere alone.
 
 ## Check whether the router is doing work
 
+On a development build, run `wbg router doctor` as the managed router’s
+Linux user. It reads local daemon, link and upload status and suggests
+next steps. On the sending client, use `wbg doctor` for the selected
+desktop vault or default headless vault. Use `wbg --service-vault doctor`
+only if you explicitly selected a vault for the headless service.
+
+These read-only reports use fixed messages without personal identifiers.
+They can still reveal link state and pending delivery. They make no
+external probes and cannot confirm inbound reachability or DM delivery.
+
 The development build adds a summary to `wbg router links`. It includes
 connections already open the first time you check. It counts each connected
 client or router once, even if connected in both directions. An active peer

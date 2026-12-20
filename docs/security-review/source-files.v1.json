@@ -58,6 +58,7 @@
     "crates/wbg-daemon/src/bin/wbg/discord_package.rs",
     "crates/wbg-daemon/src/bin/wbg/discord_package/zip_input.rs",
     "crates/wbg-daemon/src/bin/wbg/discrub.rs",
+    "crates/wbg-daemon/src/bin/wbg/doctor.rs",
     "crates/wbg-daemon/src/bin/wbg/media_handoff.rs",
     "crates/wbg-daemon/src/bin/wbg/node_links.rs",
     "crates/wbg-daemon/src/bin/wbg/router_settings.rs",

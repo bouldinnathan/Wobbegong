@@ -1,0 +1,261 @@
+//! Read-only local diagnostics. Only fixed findings can enter the report.
+//! The underlying IPC responses contain private account and route information.
+
+use std::net::SocketAddr;
+use std::path::Path;
+use std::process::ExitCode;
+
+use serde_json::Value;
+use wbg_daemon::{
+    BUILD_SOURCE_COMMIT, BUILD_VERSION, DaemonConfig, VaultStatus, read_daemon_ipc_file,
+};
+
+use super::send_ipc_to;
+
+#[derive(Default)]
+struct Report {
+    lines: Vec<&'static str>,
+    attention: bool,
+}
+
+impl Report {
+    fn note(&mut self, text: &'static str) {
+        self.lines.push(text);
+    }
+
+    fn check(&mut self, text: &'static str) {
+        self.attention = true;
+        self.lines.push(text);
+    }
+
+    fn print(self) -> ExitCode {
+        println!("Wobbegong local check · no external probes");
+        for line in self.lines {
+            println!("- {line}");
+        }
+        if self.attention {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        }
+    }
+
+    fn runtime(&mut self, status: &Value) {
+        self.note("Local process responded.");
+        if let Some(version) = status["build_version"].as_str()
+            && (version != BUILD_VERSION
+                || BUILD_SOURCE_COMMIT
+                    .zip(status["build_source_commit"].as_str())
+                    .is_some_and(|(a, b)| a != b))
+        {
+            self.check("The running build differs from this CLI. Check the selected installation before restarting.");
+        }
+        if status["relay_connections"]["saved_pins_unavailable"] == true {
+            self.check("Saved router approvals are unreadable. Check the saved configuration before reconnecting. Keep the original keys.");
+        }
+        let storage = &status["media_storage"];
+        if storage["configured_quota_unavailable"] == true
+            || storage["configured_relay_copy_limit_unavailable"] == true
+        {
+            self.check("A saved storage setting is unreadable. Review the media limits.");
+        }
+        if storage["available_bytes"] == 0
+            || storage["over_quota_bytes"].as_u64().is_some_and(|n| n > 0)
+        {
+            self.check("Media quota has no free space. Review local copies or raise the limit before saving more.");
+        }
+    }
+
+    fn routing(&mut self, status: &Value, network: &Value) {
+        let diagnostics = &network["diagnostics"];
+        if network["settings_unavailable"] == true {
+            self.check("Saved network settings are unavailable. Review Mesh and routers.");
+        } else if network["restart_required"] == true {
+            self.note("Network settings changed. Restart when ready to apply them.");
+        }
+        if status["relay_addr"]
+            .as_str()
+            .is_some_and(|addr| !addr.is_empty())
+        {
+            self.note(
+                "A home relay is connected. This alone cannot confirm the route to a contact.",
+            );
+        } else if status["peer_count"].as_u64().is_some_and(|n| n > 0) {
+            self.note("Peers are available without a primary relay. Check Mesh if you need router delivery.");
+        } else if network["active_mode"] == "offline" || status["offline_launch"] == true {
+            self.note(
+                "Automatic connections are off. Open Mesh and routers to choose a trusted relay.",
+            );
+        } else if status["peer_count"] == 0 {
+            self.check("No peers are connected. Check the host, TCP port and approved fingerprint in Mesh.");
+        }
+        if network["single_relay"] == true {
+            self.note("Routing is limited. Review the forwarding path and your privacy mode in Network diagnostics.");
+        }
+        if !diagnostics.is_object() {
+            self.note("Delivery status is unavailable.");
+            return;
+        }
+        let queued = diagnostics["pending_dms"].as_u64().unwrap_or(0) > 0;
+        let awaiting = diagnostics["waiting_for_receipt"].as_u64().unwrap_or(0) > 0;
+        if queued {
+            self.note("Some DMs are queued. Open Pending messages on the sending device.");
+        }
+        if awaiting {
+            self.note("Some DMs await a recipient receipt. The recipient may be offline.");
+        }
+        // A historical path failure may have been resolved on a later attempt.
+        if (queued || awaiting)
+            && diagnostics["last_failure_ms"]
+                .as_u64()
+                .is_some_and(|t| t > diagnostics["last_success_ms"].as_u64().unwrap_or(0))
+        {
+            self.check(match diagnostics["last_failure"].as_str() {
+                Some("approval_required") => "Forwarding needs approval. The router operators should verify the other router's fingerprint.",
+                Some("update_local") => "The first router needs a compatible update. Ask its operator to check the running version.",
+                Some("update_remote") => "The next router needs a compatible update. Ask its operator to check the running version.",
+                Some("no_route") => "The last route was unavailable. Ask both operators to check the link between their routers.",
+                Some("timeout") => "The forwarding check timed out. Check that the other router is running and reachable on its chosen TCP port.",
+                _ => "The last forwarding check failed. Review Network diagnostics on the sending device.",
+            });
+        }
+    }
+
+    fn managed_router(&mut self, status: &Value) {
+        let router = &status["router"];
+        if !router.is_object() {
+            self.check("This process is not running as a router. Check the selected directory and router service.");
+            return;
+        }
+        match status["listen_addr"].as_str().and_then(|s| s.parse::<SocketAddr>().ok()) {
+            Some(addr) if addr.ip().is_loopback() => self.check("Only this computer can connect. To serve other devices, configure the router to listen on this computer's LAN or VPN address."),
+            Some(addr) if addr.ip().is_unspecified() => self.note("Listening on all interfaces for this address family. Share a reachable LAN or VPN address with trusted peers."),
+            Some(_) => self.note("A listening address is configured. Check the chosen TCP port from a trusted LAN or VPN device."),
+            None => self.check("Could not confirm the listening address. Check wbg router settings."),
+        }
+        if status["relay_addr"].as_str().is_some_and(|s| !s.is_empty()) {
+            self.note("An upstream router is connected.");
+        } else {
+            self.note("No upstream connection reported. This is normal for the first router. Check wbg router links if you expect another router.");
+        }
+        if router["draining"] == true {
+            self.note(
+                "The router is draining. Check wbg router settings before expecting new traffic.",
+            );
+        }
+        if router["mailbox_pending"].as_u64().unwrap_or(0) > 0 {
+            self.note("The mailbox has pending items. A stored item does not confirm delivery.");
+        }
+        if router["mailbox_evicted_since_start"].as_u64().unwrap_or(0) > 0 {
+            self.check("Mailbox items were evicted since startup. Review mailbox load in wbg router links.");
+        }
+        if router["mailbox_expired_since_start"].as_u64().unwrap_or(0) > 0 {
+            self.note(
+                "Some mailbox items expired since startup. Check whether recipients can reconnect.",
+            );
+        }
+        let media = &status["media_storage"];
+        if media["relay_uploads_paused"] == true {
+            self.note("New media uploads are paused. Review wbg router settings.");
+        } else if media["relay_disk_space_unknown"] == true {
+            self.check("Free disk space is unknown. Check the router filesystem before accepting new copies.");
+        } else if media["relay_new_copy_limit_bytes"] == 0 {
+            self.check("No room for new media copies. Check free disk space, active uploads and wbg router limits.");
+        } else if media["relay_disk_space_limited"] == true {
+            self.note("Free disk space limits new copies. Review wbg router limits.");
+        } else if media["relay_new_copy_limit_bytes"].as_u64().is_some() {
+            self.note("The router reports room for new media copies.");
+        } else {
+            self.note("Upload capacity is unavailable.");
+        }
+    }
+}
+
+fn local_status(dir: &Path) -> Option<(wbg_daemon::DaemonIpcFile, Value)> {
+    let ipc = read_daemon_ipc_file(dir).ok()?;
+    let (200, status) = send_ipc_to(&ipc, "GET", "/api/v1/status", None).ok()? else {
+        return None;
+    };
+    status.is_object().then_some((ipc, status))
+}
+
+pub(super) fn router(dir: &Path) -> ExitCode {
+    let mut report = Report::default();
+    if let Some((_, status)) = local_status(dir) {
+        report.runtime(&status);
+        report.managed_router(&status);
+    } else {
+        report.check("Could not reach the local router. Check the selected directory or run systemctl --user status wobbegong-router.service privately.");
+    }
+    report.print()
+}
+
+pub(super) fn client(config: &DaemonConfig, service_vault: bool) -> ExitCode {
+    let mut report = Report::default();
+    match config.vault_status() {
+        VaultStatus::Found => report.note("Vault files are present."),
+        VaultStatus::Missing => report.note("No vault files found. For an existing account, check wbg vault list privately before setup."),
+        VaultStatus::Invalid => report.check("The vault looks incomplete or unreadable. Keep the files and check the original location and permissions."),
+        VaultStatus::SelectionRequired => report.check("Multiple vaults found. Review wbg vault list privately and select the intended vault."),
+        VaultStatus::RememberedUnavailable => report.check("The saved vault selection is unavailable. Reconnect its storage or review wbg vault list privately."),
+    }
+    if report.attention {
+        return report.print();
+    }
+    let Some((ipc, status)) = local_status(&config.data_dir) else {
+        report.check(if service_vault {
+            "Could not reach the local service. Check systemctl --user status wobbegong-headless.service privately."
+        } else {
+            "Could not reach the local client. Check the selected vault and launch Wobbegong or check the headless service."
+        });
+        return report.print();
+    };
+    report.runtime(&status);
+    if status["router"].is_object() {
+        report.check("This process is a router. Use wbg router doctor or choose your chat vault.");
+    } else if status["unlocked"] == true {
+        report.note("The vault is unlocked.");
+        match send_ipc_to(&ipc, "GET", "/api/v1/network", None) {
+            Ok((200, network)) if network.is_object() => report.routing(&status, &network),
+            _ => report.check("Network status is unavailable. Check that the vault is still unlocked and reopen Mesh."),
+        }
+    } else if status["unlocked"] == false {
+        report.note(
+            "The vault is locked or needs setup. Open Wobbegong and unlock it to check delivery.",
+        );
+    } else {
+        report.check("The client did not report its vault state. Check the running version.");
+    }
+    report.print()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn local_findings_omit_identifiers_and_resolved_failures() {
+        let status = json!({
+            "account":{"name":"PRIVATE"}, "relay_addr":"PRIVATE#PRIVATE",
+            "listen_addr":"192.0.2.33:19410", "build_version":"PRIVATE",
+            "router":{"name":"PRIVATE","mailbox_pending":1},
+            "media_storage":{"relay_new_copy_limit_bytes":0}
+        });
+        let mut network = json!({"diagnostics":{
+            "links":[{"address":"PRIVATE"}], "pending_dms":1, "waiting_for_receipt":1,
+            "last_failure":"approval_required", "last_failure_ms":7, "last_success_ms":2
+        }});
+        let mut report = Report::default();
+        report.runtime(&status);
+        report.managed_router(&status);
+        report.routing(&status, &network);
+        let text = report.lines.join("\n");
+        assert!(report.attention && text.contains("needs approval") && text.contains("No room"));
+        assert!(!text.contains("PRIVATE") && !text.contains("192.0.2.33"));
+        network["diagnostics"]["last_success_ms"] = json!(9);
+        let mut recovered = Report::default();
+        recovered.routing(&status, &network);
+        assert!(!recovered.attention);
+    }
+}
