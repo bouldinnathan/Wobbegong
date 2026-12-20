@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-20T23:24:19Z",
+  "updated_at": "2026-12-20T23:27:55Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Dev wbg doctor reports browser pairing without secrets. Chromium pairing and handoff passed. Ubuntu Firefox Snap needs graphical verification because even a local control page failed headlessly."
+      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Chromium played a ranged WebM. A QuickTime-labeled fixture fetched once after a sized full-file choice, without offline retention. Gateway checked format failure handling. Adaptive quality and hardware decoding remain open."
     },
     {
       "id": "B-02",

@@ -2081,25 +2081,24 @@ class WobbegongSecureClientTests(unittest.TestCase):
             "filename": "preview.gif", "mime": "image/gif",
             "data_b64": "AQID", "media_key": "01" * 32,
         }
-        video_refs = []
-        for name in ("session.webm", "offline.webm", "quota.webm"):
+
+        def video_ref(name: str, mime: str = "video/webm") -> dict[str, object]:
             cid = f"WBG0:fixture_{name}"
             mock_state.media_blobs[cid] = {
                 "filename": name,
-                "mime": "video/webm",
+                "mime": mime,
                 "data_b64": "AQID",
                 "media_key": secrets.token_hex(32),
             }
-            video_refs.append(
-                {
-                    "blob_cid": cid,
-                    "media_key": mock_state.media_blobs[cid]["media_key"],
-                    "filename": name,
-                    "mime": "video/webm",
-                    "total_bytes": 3,
-                    "chunk_count": 1,
-                }
-            )
+            return {
+                "blob_cid": cid,
+                "media_key": mock_state.media_blobs[cid]["media_key"],
+                "filename": name,
+                "mime": mime,
+                "total_bytes": 3,
+                "chunk_count": 1,
+            }
+
         mock_state.dm_messages["WBG0:peer_bob_99"] = [
             {
                 "message_id": "seed-read-msg-1",
@@ -2116,7 +2115,9 @@ class WobbegongSecureClientTests(unittest.TestCase):
                         "total_bytes": 42,
                         "chunk_count": 1,
                     },
-                    *video_refs,
+                    video_ref("session.webm"),
+                    video_ref("offline.webm"),
+                    video_ref("quota.webm"),
                     {
                         "blob_cid": "WBG0:preview_gif",
                         "media_key": "01" * 32,
@@ -2125,6 +2126,7 @@ class WobbegongSecureClientTests(unittest.TestCase):
                         "total_bytes": 3,
                         "chunk_count": 1,
                     },
+                    video_ref("full-only.mov", "video/quicktime"),
                 ],
                 "embed": None,
                 "receipt_state": "read_by_recipient",
@@ -2348,6 +2350,7 @@ class FakeElement {
   }
   getAttribute(k) { return this.attributes[k] || null; }
   removeAttribute(k) { delete this.attributes[k]; if (k === "src") { this.src = ""; } }
+  canPlayType(mime) { return mime === "video/quicktime" ? "" : "maybe"; }
   play() {
     this.paused = false;
     if (this.srcObject?.frameSize) {
@@ -6993,6 +6996,21 @@ await preferOffline.dispatch("change");
 if (videoRequests().length || videoCopyStatusCalls.length) {
   throw new Error("Browsing the DM must not open attached video or check its local copy");
 }
+{
+  const card = attachmentCard("full-only.mov");
+  const requests = () => mediaDownloads.filter(({ attachment }) => attachment.mime === "video/quicktime");
+  const button = label => findNodes(card, node => node.tagName === "BUTTON" && node.textContent === label)[0];
+  const open = button("Open full video for this session (3 B)");
+  if (!/may not play/i.test(collectText(card)) || !open || !button("Open full video and keep offline (3 B)") ||
+      requests().length || /may not play/i.test(collectText(attachmentCard("session.webm")))) {
+    throw new Error("Warn about an unsupported video and disclose full transfer sizes before fetching it");
+  }
+  await open.click();
+  if (requests().length !== 1 || requests()[0].cache_on_disk !== false ||
+      !collectText(attachmentCard("full-only.mov")).includes("Open for this session")) {
+    throw new Error("Opening a full video for this session should fetch it once without saving it");
+  }
+}
 const openSession = findNodes(attachmentCard("session.webm"), (node) =>
   node.tagName === "BUTTON" && node.textContent === "Open video for this session")[0];
 await openSession.click();
@@ -7055,6 +7073,12 @@ if (videoRelayChecks.length || checkVideoRelays.classList.contains("hidden")) {
   await sessionPlayer.dispatch("error");
   if (!/decode/i.test(streamNote.textContent) || !retry.classList.contains("hidden") || videoRequests().length) {
     throw new Error("A decode error must explain the problem without retrying the stream or downloading the file");
+  }
+  sessionPlayer.error = { code: 4 };
+  await sessionPlayer.dispatch("error");
+  if (!/format|codec/i.test(streamNote.textContent) || !retry.classList.contains("hidden") ||
+      full.classList.contains("hidden") || full.textContent !== "Fetch full file (3 B)" || videoRequests().length) {
+    throw new Error("A format error should offer a sized full-file choice without retrying or downloading");
   }
   sessionPlayer.error = null;
   sessionPlayer.pause();

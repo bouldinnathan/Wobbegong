@@ -190,6 +190,16 @@ Choose **Remove local copy** and confirm to free the
 local bytes. Other messages using the same file lose their offline copy on
 this device. Relay copies keep their own retention policy.
 
+### Video transfer and playback
+
+In development builds, Wobbegong asks the browser locally whether it
+recognizes the attachment's video type. A warning leaves you free to try
+playback. A recognized container can still use an unsupported codec.
+Formats outside WebM, MP4 and Ogg require the whole file. The buttons
+show the file size when known. **Open full video for this session** keeps
+the copy temporary. **Open full video and keep offline** also requests
+an encrypted copy on this device. Reading the message starts neither action.
+
 The WebM, MP4, and Ogg player checks this device for a saved copy and any
 parts cached during the current session. The check sends no request to a
 relay or provider. Playback can fetch missing parts from connected relays.
@@ -209,8 +219,10 @@ the same attachment and restores the playback position, speed and playing
 or paused state. A brief interruption clears on its own. In the saved
 video picker, **Retry playback** on a local copy reads only this device.
 A decoding error can indicate an unsupported codec or a damaged file.
-Changing routers may not help. The app never switches to a full-file
-download on its own.
+Changing routers may not help. When the browser rejects a source or format,
+the player explains the error and offers a separate **Fetch full file**
+action with the size for a streamed attachment. A local-only preview stays
+local. The app never switches to a full-file download on its own.
 
 Once the complete file opens, the player uses its verified browser copy
 and resumes at the current position. That copy stays playable for the session

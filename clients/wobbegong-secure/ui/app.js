@@ -7714,13 +7714,21 @@
     renderCallTelemetry();
   }
 
+  function videoSizeLabel(att) {
+    return Number.isSafeInteger(att?.total_bytes) && att.total_bytes > 0
+      ? " (" + formatByteSize(att.total_bytes) + ")" : " (size unknown)";
+  }
+
   function renderAttachmentOpenControls(att, openRangePlayer = null, isCurrent = () => true, autoSave = false) {
     const controls = makeEl("div", "attachment-actions");
     const defaultKeep = el("cache-downloaded-media").checked;
     const isVideo = att.mime?.startsWith("video/");
-    const sessionLabel = autoSave ? "Play and save as you watch" :
+    const fullVideo = isVideo && !openRangePlayer;
+    const sessionLabel = fullVideo ? "Open full video for this session" + videoSizeLabel(att) :
+      autoSave ? "Play and save as you watch" :
       isVideo ? "Open video for this session" : "Open for this session";
-    for (const [keepOffline, label] of [[false, sessionLabel], [true, "Open and keep offline"]]) {
+    const keepLabel = fullVideo ? "Open full video and keep offline" + videoSizeLabel(att) : "Open and keep offline";
+    for (const [keepOffline, label] of [[false, sessionLabel], [true, keepLabel]]) {
       const style = keepOffline === defaultKeep ? "btn-primary" : "btn-secondary";
       const button = makeEl("button", "btn btn-xs " + style, label);
       button.type = "button";
@@ -8230,8 +8238,10 @@
     if (note.textContent !== text) note.textContent = text;
     el(watch ? "btn-watch-retry-stream" : "btn-saved-video-retry").classList.toggle("hidden", !retry);
     if (watch) {
-      session.streamFailed = offerFile && !session.fullSessionFile;
-      el("btn-watch-open-full").classList.toggle("hidden", !session.streamFailed);
+      session.streamFailed = Boolean(offerFile && session.attachment && !session.fullSessionFile);
+      const full = el("btn-watch-open-full");
+      full.classList.toggle("hidden", !session.streamFailed);
+      if (session.streamFailed) full.textContent = "Fetch full file" + videoSizeLabel(session.attachment);
     }
   }
 
@@ -8274,6 +8284,12 @@
       }
       if (code === 3) {
         playbackNotice(session, "This browser could not decode the video. The codec may be unsupported or the file damaged.", false, canStream);
+      } else if (code === 4) {
+        // Browsers can also report an unavailable source as unsupported.
+        playbackNotice(session, session.localOnly
+          ? "This browser could not open the saved copy. Check its format or codec. Only this device was used."
+          : "The video source is unavailable or this browser cannot play its format or codec.",
+          false, canStream);
       } else if (!canStream) {
         playbackNotice(session, "This browser could not play the complete video. Check the file format and codec.");
       } else if (session.localOnly) {
@@ -9726,6 +9742,9 @@
       card.appendChild(renderRelayCopyRestore(message.message_id, attachmentIndex, hasDeviceCopy, filename, message.scope_id));
     }
 
+    if (mime.startsWith("video/") && el("watch-video").canPlayType?.(mime) === "") {
+      card.appendChild(makeEl("p", "muted-note", "This video may not play in this browser. Check the format or try a different browser."));
+    }
     if (decrypted) {
       if (mime.startsWith("image/")) {
         const description = att.alt_text?.trim();
@@ -9753,9 +9772,18 @@
         video.controls = true;
         video.preload = "metadata";
         video.playsInline = true;
+        const warning = makeEl("p", "muted-note");
+        warning.setAttribute("role", "status");
+        video.addEventListener("error", () => {
+          if (video.error?.code !== 1) {
+            warning.textContent = "This browser could not play the complete video. Check the file format and codec.";
+          }
+        });
+        video.addEventListener("playing", () => { warning.textContent = ""; });
         video.src = decrypted.url;
         video.setAttribute("aria-label", filename);
         card.appendChild(video);
+        card.appendChild(warning);
         if (message.scope_kind === "dm") {
           const watch = makeEl("button", "btn btn-xs btn-secondary", "Watch together");
           watch.type = "button";
@@ -9793,6 +9821,9 @@
         card.appendChild(renderLocalCopyRemoval(message.message_id, attachmentIndex, decrypted.blobCid));
       }
     } else if (mime.startsWith("video/")) {
+      if (!supportsVideoRanges(att)) {
+        card.appendChild(makeEl("p", "muted-note", "Opening this format fetches the whole video before playback."));
+      }
       card.appendChild(renderVideoOpenControls(att, message, attachmentIndex, isCurrent));
     } else {
       const isAutoInline = mime.startsWith("image/") || mime.startsWith("audio/");
