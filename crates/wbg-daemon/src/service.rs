@@ -327,13 +327,9 @@ impl DaemonCore {
     ) -> Result<(Arc<Self>, Vec<JoinHandle<()>>)> {
         config.validate()?;
         let data_dir_lock = acquire_data_dir_lock(&config.data_dir)?;
-        let network = network::NetworkState::load(&mut config);
         let vault_status = config.vault_status();
-        if config.managed_router && vault_status != VaultStatus::Missing {
-            return Err(DaemonError::InvalidInput(
-                "the router needs a separate directory without a chat vault".into(),
-            ));
-        }
+        crate::config::bind_profile_role(&config, vault_status)?;
+        let network = network::NetworkState::load(&mut config);
         let existing_vault_seen = vault_status == VaultStatus::Found;
         if config.media_relay_limit.is_none() {
             // An unreadable preference must not turn local-only uploads into relay copies.
@@ -1574,7 +1570,7 @@ impl DaemonCore {
     }
 
     async fn start_vault_activation(&self) -> Result<MutexGuard<'_, ()>> {
-        if self.config.managed_router {
+        if self.config.relay_enabled {
             return Err(DaemonError::Forbidden(
                 "chat accounts belong in the desktop or headless client".into(),
             ));
@@ -2784,10 +2780,9 @@ impl DaemonCore {
         let record_id = self.store_dht_record(entry.record_id, owner_pk, schema.clone())?;
         self.store_dht_subkey(entry.clone())?;
 
-        let peers = self.overlay.available_peers().await;
+        let peers = self.overlay.relay_peers().await;
         let mut accepted_peers = 0usize;
-        for peer in peers {
-            let hop = peer.to_route_hop();
+        for hop in peers {
             let registration = self
                 .overlay
                 .call_direct(
@@ -2831,7 +2826,7 @@ impl DaemonCore {
         if self.relay_dht.is_some() {
             return Ok(());
         }
-        let peers = self.overlay.available_peers().await;
+        let peers = self.overlay.relay_peers().await;
         if peers.is_empty() {
             return Ok(());
         }
@@ -2852,8 +2847,7 @@ impl DaemonCore {
             subs.retain(|sub| permitted.contains(&sub.record_id_hex));
             (hdrs, subs)
         };
-        for peer in &peers {
-            let hop = peer.to_route_hop();
+        for hop in peers {
             for rec in &records.0 {
                 let _ = self
                     .overlay
@@ -2894,9 +2888,7 @@ impl DaemonCore {
         subkey: u16,
     ) -> Result<Option<SignedSubkey>> {
         self.expire_relay_directory()?;
-        let peers = self.overlay.available_peers().await;
-        for peer in peers {
-            let hop = peer.to_route_hop();
+        for hop in self.overlay.relay_peers().await {
             if let Ok(AppReply::DhtGetResult {
                 signed_subkey_cbor: Some(cbor),
                 descriptor_cbor,
@@ -3141,13 +3133,13 @@ impl DaemonCore {
             return Err(DaemonError::InviteRevoked);
         }
         // Continue across stale or invalid replies until a signed owner notice is found.
-        let peers = self.overlay.available_peers().await;
+        let peers = self.overlay.relay_peers().await;
         tokio::time::timeout(INVITE_REVOCATION_RELAY_TIMEOUT, async {
             let mut replies = stream::iter(peers)
                 .map(|peer| async move {
                     self.overlay
                         .call_direct(
-                            &peer.to_route_hop(),
+                            &peer,
                             AppCall::DhtGet {
                                 record_id: record_id.to_bytes(),
                                 subkey: INVITE_OFFER_SUBKEY,
@@ -6668,9 +6660,21 @@ fn handle_dht_put_call(
 }
 
 fn handle_overlay_rpc_call(call: AppCall, core: &DaemonCore) -> AppReply {
-    if core.managed_mesh() && !core.config.relay_enabled {
+    // Reads are sensitive too. Never let a caller probe the local cache,
+    // including after the vault is locked. Ping is used for peer liveness.
+    if !core.config.relay_enabled
+        && (core.managed_mesh()
+            || matches!(
+                call,
+                AppCall::DhtRegister { .. }
+                    | AppCall::DhtPut { .. }
+                    | AppCall::DhtGet { .. }
+                    | AppCall::DhtGetSince { .. }
+                    | AppCall::DhtWatch { .. }
+            ))
+    {
         return AppReply::Error {
-            message: "managed clients do not host records".into(),
+            message: "chat clients do not host records".into(),
         };
     }
     let dht = &core.dht;
@@ -7079,6 +7083,82 @@ fn verify_dm_receipt_proof(
 ) -> bool {
     let expected = dm_receipt_proof(key, acknowledging_peer, original_sender, message_id, state);
     bool::from(expected.as_slice().ct_eq(proof))
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn client_cache_is_private_and_router_never_opens_a_personal_profile() {
+    let temp = tempfile::tempdir().unwrap();
+    let client = DaemonConfig::new(temp.path());
+    let mut router = client.clone();
+    router.relay_enabled = true;
+    let daemon = crate::DaemonHandle::spawn(client.clone()).await.unwrap();
+    let core = &daemon.core;
+    core.create_account(CreateAccountRequest {
+        alias: "Owner".into(),
+        passphrase: "local-role-fixture".into(),
+        home_domain: None,
+    })
+    .await
+    .unwrap();
+    let owner_pk = [9; 32];
+    let cap = create_contact_directory(owner_pk, 1).unwrap();
+    let record_id = cap.record_id.to_bytes();
+    let register = || AppCall::DhtRegister {
+        owner_pk,
+        schema_cbor: cap.schema.to_canonical_cbor().unwrap(),
+    };
+    assert!(matches!(
+        handle_overlay_rpc_call(register(), core),
+        AppReply::Error { .. }
+    ));
+    assert!(!core.dht.has_record(cap.record_id));
+    core.store_dht_record(cap.record_id, owner_pk, cap.schema.clone())
+        .unwrap();
+    for locked in [false, true] {
+        if locked {
+            core.lock_account().await;
+        }
+        for request in [
+            register(),
+            AppCall::DhtGet {
+                record_id,
+                subkey: 0,
+            },
+            AppCall::DhtGetSince {
+                record_id,
+                since_seq: 0,
+            },
+            AppCall::DhtWatch { record_id },
+            AppCall::DhtPut {
+                record_id,
+                subkey: 0,
+                seq: 1,
+                signed_subkey_cbor: vec![],
+            },
+        ] {
+            assert!(matches!(
+                handle_overlay_rpc_call(request, core),
+                AppReply::Error { .. }
+            ));
+        }
+    }
+    daemon.shutdown().await;
+    assert!(matches!(
+        crate::DaemonHandle::spawn(router.clone()).await,
+        Err(DaemonError::ProfileRoleConflict)
+    ));
+    assert!(!temp.path().join("relay-dht").exists());
+    // A legacy mixed directory remains available to its owner as a client.
+    std::fs::remove_file(temp.path().join("profile-role")).unwrap();
+    std::fs::create_dir(temp.path().join("relay-dht")).unwrap();
+    assert!(matches!(
+        crate::DaemonHandle::spawn(router).await,
+        Err(DaemonError::ProfileRoleConflict)
+    ));
+    let recovered = crate::DaemonHandle::spawn(client).await.unwrap();
+    assert_eq!(recovered.core.vault_status(), VaultStatus::Found);
+    recovered.shutdown().await;
 }
 
 #[cfg(test)]

@@ -246,7 +246,19 @@ where
         None
     };
 
-    let mut cfg = DaemonConfig::with_discovered_vault(data_dir, profile.as_deref());
+    let mut cfg = if relay_enabled {
+        if profile.is_some() || publish_public_handles {
+            return Err("--relay cannot use --profile or --publish-public-handles");
+        }
+        // Never use WBG_DATA_DIR, a remembered vault or account discovery
+        // for a router. Managed routers already require an explicit path.
+        let directory = data_dir
+            .or_else(wbg_daemon::config::default_router_directory)
+            .ok_or("Use --data-dir to select your router's state directory.")?;
+        DaemonConfig::new(directory)
+    } else {
+        DaemonConfig::with_discovered_vault(data_dir, profile.as_deref())
+    };
     cfg.media_relay_limit = media_relay_limit;
     cfg.listen_addr = listen_addr;
     cfg.overlay_interface = overlay_interface;
@@ -264,7 +276,7 @@ where
         return Err("--relay-retention-hours requires --relay");
     }
     cfg.relay_retention_hours = retention_hours;
-    cfg.reconnect_saved_relays = !offline && !private_router_directory;
+    cfg.reconnect_saved_relays = !offline && !relay_enabled;
     cfg.automatic_relay_discovery = !(offline || no_relay_discovery);
     cfg.publish_public_handles = publish_public_handles;
     cfg.allow_pinned_remote_relays = allow_pinned_remote_relays;
@@ -334,26 +346,29 @@ fn usage_text() -> &'static str {
         "Usage: wbgd [OPTIONS]\n\n",
         "Options:\n",
         "  --data-dir <DIR>              Node state directory\n",
-        "  --profile <NAME>             Named local account profile\n",
+        "  --profile <NAME>              Named local account profile (client only)\n",
         "  --media-quota-mib <MiB>       Override the saved block limit (default: 256)\n",
         "  --media-relay-limit <0-32>   Limit relays contacted per new attachment (default: all)\n",
         "  --listen-addr <HOST:PORT>     Overlay P2P listen address (default: 127.0.0.1:0)\n",
         "  --overlay-interface <NAME>  Bind experimental Linux TCP overlay to a network interface\n",
         "  --ipc-addr <127.0.0.1:PORT>   Loopback HTTP/1.1 IPC bind address (default: 127.0.0.1:0)\n",
-        "  --relay                       Enable blind onion relay, zero-knowledge DHT & BlockStore hosting\n",
-        "  --managed-router              Choose one --bootstrap-relay value (HOST:PORT#KEY, none or directory)\n",
+        "  --relay                       Run a router without a chat vault or account\n",
+        "    Use a separate --data-dir or the default $XDG_STATE_HOME/wobbegong-router\n",
+        "    (normally ~/.local/state/wobbegong-router).\n",
+        "  --managed-router              Requires --relay and an absolute --data-dir\n",
+        "    Choose one --bootstrap-relay value (HOST:PORT#KEY, none or directory).\n",
         "  --bootstrap-relay none        Start the first managed router without an upstream\n",
         "  --bootstrap-relay directory   Use only the signed private list in --data-dir, with private IPv4 addresses and no LAN discovery\n",
         "  --notify-first-router         Print a one-time notice when the first directory router connects\n",
         "  --check-router-config         Validate managed router arguments without starting it\n",
         "  --relay-advertise-addr <IP:PORT>  Advertise a forwarded endpoint in an experimental relay build\n",
         "  --relay-retention-hours <N>   Expire new opaque copies after N hours (requires --relay)\n",
-        "  --relay-local-reserve-mib <MiB>  Leave space for local attachments (requires --relay)\n",
+        "  --relay-local-reserve-mib <MiB>  Keep this much router media quota free (requires --relay)\n",
         "  --bootstrap-relay <ADDR>      Auto-connect to a blind relay endpoint (repeatable)\n",
         "  --allow-pinned-remote-relays  Allow non-loopback overlay and explicitly #KEY-pinned remote relays\n",
         "  --offline                     Skip relay discovery and automatic bootstrap or saved-relay connections\n",
         "  --no-relay-discovery          Disable discovery and managed-router LAN replies, keep saved relays\n",
-        "  --publish-public-handles      Publish guessable user@domain identity and route cards\n",
+        "  --publish-public-handles      Publish guessable user@domain identity and route cards (client only)\n",
         "  -h, --help                    Print help\n",
         "  -V, --version                 Print version\n"
     )
@@ -437,7 +452,7 @@ async fn main() -> ExitCode {
                     eprintln!("wbgd error: {err}. Check the selected vault directory.");
                     return ExitCode::from(1);
                 }
-                Err(err @ DaemonError::InvalidMeshAccess) => {
+                Err(err @ (DaemonError::InvalidMeshAccess | DaemonError::ProfileRoleConflict)) => {
                     eprintln!("wbgd error: {err}");
                     return ExitCode::from(1);
                 }
@@ -507,6 +522,19 @@ mod tests {
         };
         assert_eq!(config.media_quota_bytes, 48 * 1024 * 1024);
         assert_eq!(config.relay_local_reserve_bytes, config.media_quota_bytes);
+        assert_eq!(config.data_dir, dir.path());
+        assert!(!config.reconnect_saved_relays);
+        for option in ["--profile=personal", "--publish-public-handles"] {
+            assert!(parse_cli_args(["--relay".into(), option.into()]).is_err());
+        }
+        // An explicit quota keeps this parser check independent of any
+        // existing media preferences in the user's router directory.
+        let parsed = parse_cli_args(["--relay".into(), "--media-quota-mib=64".into()]);
+        if let Some(directory) = wbg_daemon::config::default_router_directory() {
+            assert!(matches!(parsed, Ok(CliAction::Run(cfg)) if cfg.data_dir == directory));
+        } else {
+            assert!(parsed.is_err());
+        }
     }
 
     #[test]

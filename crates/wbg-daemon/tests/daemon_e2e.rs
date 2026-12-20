@@ -2,7 +2,6 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -1892,9 +1891,31 @@ async fn saved_relay_reconnects_after_restart_and_unlock() {
     replacement.shutdown().await;
     seed.shutdown().await;
 
-    // The same endpoint and key are insufficient when the operator turns relay service off.
+    // Neither role can take over the other profile's directory.
+    assert!(matches!(
+        DaemonHandle::spawn(fast_daemon_config(&node_dir, true)).await,
+        Err(DaemonError::ProfileRoleConflict)
+    ));
     replacement_config.relay_enabled = false;
-    let ordinary_peer = DaemonHandle::spawn(replacement_config).await.unwrap();
+    assert!(matches!(
+        DaemonHandle::spawn(replacement_config.clone()).await,
+        Err(DaemonError::ProfileRoleConflict)
+    ));
+    // Simulate the operator turning forwarding off with the same endpoint and key.
+    let secret = zeroize::Zeroizing::new(
+        std::fs::read(replacement_config.data_dir.join(HOP_KEY_FILENAME))
+            .unwrap()
+            .try_into()
+            .unwrap(),
+    );
+    let ordinary_peer = wbg_overlay::OverlayNode::bind(wbg_overlay::OverlayConfig {
+        listen_addr: replacement_config.listen_addr,
+        hop_keypair: Some(HopKeyPair::from_secret_bytes(*secret)),
+        loopback_only: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
     assert_eq!(ordinary_peer.peer_spec(), replacement_pin);
     let client = DaemonHandle::spawn(fast_daemon_config(&node_dir, false))
         .await
@@ -1908,7 +1929,7 @@ async fn saved_relay_reconnects_after_restart_and_unlock() {
     assert_eq!(api.get("/api/v1/status").await.1["peer_count"], 0);
     assert_eq!(wbg_daemon::load_saved_relays(&node_dir)[0], replacement_pin);
     client.shutdown().await;
-    ordinary_peer.shutdown().await;
+    ordinary_peer.shutdown();
 }
 
 #[tokio::test]
@@ -5006,7 +5027,8 @@ async fn attachment_upload_honors_relay_copy_limit() {
         .await
         .unwrap();
     let mut full_config = fast_daemon_config(&tmp.path().join("full"), true);
-    full_config.media_quota_bytes = 51;
+    // Two 17-byte copies fit without dipping into the 18-byte reserve.
+    full_config.media_quota_bytes = 52;
     full_config.relay_local_reserve_bytes = 18;
     let full = DaemonHandle::spawn(full_config).await.unwrap();
     let mut sender_config = fast_daemon_config(&tmp.path().join("sender"), false);
@@ -5053,17 +5075,19 @@ async fn attachment_upload_honors_relay_copy_limit() {
     assert_eq!(code, 200);
     assert_eq!(first_copy["replicas_stored"], 1);
     let (_, full_status) = full_api.get(status).await;
-    assert_eq!(full_status["media_storage"]["available_bytes"], 34);
+    assert_eq!(full_status["media_storage"]["available_bytes"], 35);
     assert_eq!(
         full_status["media_storage"]["relay_local_reserve_bytes"],
         18
     );
-    assert_eq!(full_status["media_storage"]["relay_available_bytes"], 16);
+    assert_eq!(full_status["media_storage"]["relay_available_bytes"], 17);
     assert_eq!(
         full_status["media_storage"]["relay_new_copy_limit_bytes"],
-        16
+        17
     );
-    let (code, rejected) = sender_api.post(upload, payload.clone()).await;
+    let mut oversized = payload.clone();
+    oversized["data_b64"] = json!("AAE=");
+    let (code, rejected) = sender_api.post(upload, oversized).await;
     assert_eq!(code, 200);
     assert_eq!(rejected["relay_copy_limit"], 1);
     assert_eq!(rejected["relays_attempted"], 1);
@@ -5073,20 +5097,12 @@ async fn attachment_upload_honors_relay_copy_limit() {
         full_api.get(status).await.1["media_storage"]["used_bytes"],
         17
     );
-    assert_eq!(
-        full_api
-            .post(
-                "/api/v1/account/create",
-                json!({ "alias": "relay-owner", "passphrase": password }),
-            )
-            .await
-            .0,
-        200
-    );
-    assert_eq!(full_api.post(upload, payload.clone()).await.0, 200);
+    let (code, exact_fit) = sender_api.post(upload, payload.clone()).await;
+    assert_eq!(code, 200);
+    assert_eq!(exact_fit["replicas_stored"], 1);
     let (_, full_status) = full_api.get(status).await;
     assert_eq!(full_status["media_storage"]["used_bytes"], 34);
-    assert_eq!(full_status["media_storage"]["available_bytes"], 17);
+    assert_eq!(full_status["media_storage"]["available_bytes"], 18);
     assert_eq!(full_status["media_storage"]["relay_available_bytes"], 0);
     assert_eq!(
         full_status["media_storage"]["relay_new_copy_limit_bytes"],
@@ -11788,50 +11804,49 @@ async fn wbgd_and_wbg_cli_binaries_end_to_end() {
         .unwrap();
     assert!(!bad_status.success());
 
-    // Spawn two `wbgd` processes using the exact CLI flags from `clients/wobbegong-secure/launch.py`.
+    // Run two personal clients and an independent, accountless router.
     let dir_a = tmp.path().join("cli-alice");
     let dir_b = tmp.path().join("cli-bob");
+    let dir_router = tmp.path().join("cli-router");
 
-    let mut proc_a = Command::new(daemon_exe)
-        .args([
-            "--data-dir",
-            dir_a.to_str().unwrap(),
-            "--listen-addr",
-            "127.0.0.1:0",
+    let start = |dir: &Path, options: &[&str]| {
+        RunningDaemon(
+            Command::new(daemon_exe)
+                .arg("--data-dir")
+                .arg(dir)
+                .args(["--listen-addr", "127.0.0.1:0"])
+                .args(options)
+                .env("TOKIO_WORKER_THREADS", "2")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        )
+    };
+    let mut proc_a = start(&dir_a, &[]);
+    let mut proc_b = start(&dir_b, &[]);
+    let mut router = start(
+        &dir_router,
+        &[
             "--relay",
             "--relay-retention-hours=24",
             "--media-quota-mib=3",
             "--relay-local-reserve-mib=1",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-
-    let mut proc_b = Command::new(daemon_exe)
-        .args([
-            "--data-dir",
-            dir_b.to_str().unwrap(),
-            "--listen-addr",
-            "127.0.0.1:0",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+        ],
+    );
 
     wait_until(Duration::from_secs(10), || async {
-        read_daemon_ipc_file(&dir_a).is_ok() && read_daemon_ipc_file(&dir_b).is_ok()
+        [&dir_a, &dir_b, &dir_router]
+            .into_iter()
+            .all(|dir| read_daemon_ipc_file(dir).is_ok())
     })
     .await;
 
-    // Drive both daemons exclusively via `wbg` CLI subcommands!
-    let st_a = run_wbg_cli(cli_exe, &dir_a, &["status"]);
-    assert_eq!(st_a["unlocked"], false);
+    let router_status = run_wbg_cli(cli_exe, &dir_router, &["status"]);
+    assert_eq!(router_status["unlocked"], false);
     assert_eq!(
-        st_a["media_storage"],
+        router_status["media_storage"],
         json!({
             "used_bytes": 0,
             "quota_bytes": 3145728,
@@ -11849,7 +11864,21 @@ async fn wbgd_and_wbg_cli_binaries_end_to_end() {
             "relay_retention_hours": 24
         })
     );
-    let relay_api = IpcTestClient::from_data_dir(&dir_a);
+    let relay_api = IpcTestClient::from_data_dir(&dir_router);
+    assert_eq!(
+        relay_api
+            .post(
+                "/api/v1/account/create",
+                json!({"alias": "Router", "passphrase": "router-must-refuse"}),
+            )
+            .await
+            .0,
+        403
+    );
+    assert_eq!(
+        VaultDb::inspect_files(&dir_router),
+        wbg_vault::VaultFiles::Missing
+    );
     assert_eq!(
         relay_api
             .post("/api/v1/media/reclaim-expired-relay", json!({}))
@@ -11860,7 +11889,7 @@ async fn wbgd_and_wbg_cli_binaries_end_to_end() {
     assert_eq!(
         run_wbg_cli(
             cli_exe,
-            &dir_a,
+            &dir_router,
             &["media", "reclaim-expired-relay", "--consent"]
         ),
         json!({"replicas_removed": 0, "ciphertext_bytes_freed": 0})
@@ -11876,7 +11905,7 @@ async fn wbgd_and_wbg_cli_binaries_end_to_end() {
             .0,
         403
     );
-    let listen_a = st_a["listen_addr"].as_str().unwrap().to_string();
+    let router_addr = router_status["listen_addr"].as_str().unwrap();
 
     let create_a = run_wbg_cli_with_stdin(
         cli_exe,
@@ -11921,31 +11950,29 @@ async fn wbgd_and_wbg_cli_binaries_end_to_end() {
     let alice_id = acct_a["account_id"].as_str().unwrap().to_string();
     let bob_id = acct_b["account_id"].as_str().unwrap().to_string();
 
-    let invitation = st_a["relay_peer_spec"].as_str().unwrap();
+    let invitation = router_status["relay_peer_spec"].as_str().unwrap();
     for group in ["router", "relay"] {
-        let exported = run_wbg_cli_with_stdin(cli_exe, &dir_a, &[group, "invite"], b"");
+        let exported = run_wbg_cli_with_stdin(cli_exe, &dir_router, &[group, "invite"], b"");
         assert!(exported.status.success());
         assert_eq!(exported.stdout, format!("{invitation}\n").as_bytes());
     }
     let connect = |spec: &str| {
         run_wbg_cli_with_stdin(cli_exe, &dir_b, &["peers", "connect", spec, "--relay"], b"")
     };
-    let unknown = connect(&listen_a);
+    let unknown = connect(router_addr);
     assert!(!unknown.status.success());
     assert!(String::from_utf8_lossy(&unknown.stderr).contains("HOST:PORT#KEY"));
     assert!(wbg_daemon::load_saved_relays(&dir_b).is_empty());
-    let conn_b = run_wbg_cli(
-        cli_exe,
-        &dir_b,
-        &["peers", "connect", invitation, "--relay"],
-    );
-    assert_eq!(conn_b["connected"], true);
-    let wrong = wbg_overlay::RouteHop::new(&listen_a, [42; 32]).to_peer_spec();
+    for dir in [&dir_a, &dir_b] {
+        let connection = run_wbg_cli(cli_exe, dir, &["peers", "connect", invitation, "--relay"]);
+        assert_eq!(connection["connected"], true);
+    }
+    let wrong = wbg_overlay::RouteHop::new(router_addr, [42; 32]).to_peer_spec();
     let mismatch = connect(&wrong);
     assert!(!mismatch.status.success());
     assert!(String::from_utf8_lossy(&mismatch.stderr).contains("Keep any saved key"));
     assert_eq!(wbg_daemon::load_saved_relays(&dir_b), [invitation]);
-    assert!(connect(&listen_a).status.success());
+    assert!(connect(router_addr).status.success());
 
     let inv = run_wbg_cli(cli_exe, &dir_a, &["invites", "create"]);
     let code = inv["invite_code"].as_str().unwrap().to_string();
@@ -11979,37 +12006,29 @@ async fn wbgd_and_wbg_cli_binaries_end_to_end() {
     })
     .await;
 
-    // Verify `HashMap` sanity.
-    let mut map_check = HashMap::new();
-    map_check.insert("alice", alice_id);
-    assert_eq!(map_check.len(), 1);
-    let ipc_a_file = read_daemon_ipc_file(&dir_a).unwrap();
-    let _ = ipc_a_file.api_url;
-
     // Cleanly terminate subprocesses (`SIGTERM` on Unix) and verify `daemon-ipc.json` cleanup.
-    #[cfg(unix)]
-    {
-        for child in [&mut proc_a, &mut proc_b] {
-            let _ = Command::new("kill")
-                .args(["-TERM", &child.id().to_string()])
-                .status();
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = proc_a.kill();
-        let _ = proc_b.kill();
-    }
-
-    let _ = proc_a.wait().unwrap();
-    let _ = proc_b.wait().unwrap();
-
-    #[cfg(unix)]
-    {
+    for (process, dir) in [
+        (&mut proc_a, &dir_a),
+        (&mut proc_b, &dir_b),
+        (&mut router, &dir_router),
+    ] {
+        #[cfg(unix)]
         assert!(
-            !dir_a.join("daemon-ipc.json").exists(),
-            "SIGTERM clean shutdown must remove daemon-ipc.json"
+            Command::new("kill")
+                .args(["-TERM", &process.0.id().to_string()])
+                .status()
+                .unwrap()
+                .success()
         );
+        #[cfg(not(unix))]
+        process.0.kill().unwrap();
+        process.0.wait().unwrap();
+        if cfg!(unix) {
+            assert!(
+                !dir.join("daemon-ipc.json").exists(),
+                "SIGTERM clean shutdown must remove daemon-ipc.json"
+            );
+        }
     }
 }
 

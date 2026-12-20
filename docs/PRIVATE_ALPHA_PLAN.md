@@ -503,17 +503,16 @@ Upload results count relays that acknowledged a complete copy.
 They also count attempted relays and quota refusals. Updated relays report
 the refusal inside the sealed reply. The result includes no relay storage
 figures. Relay operators can see pending reserved bytes alongside committed
-block usage and available bytes in local status. Local attachment writes
-honor reservations on combined endpoint and relay nodes. Committing a copy
+block usage and available bytes in local status. Committing a copy
 converts its reservation into stored bytes under the same quota. Stale
 uploads release their reservations. Full relays refuse new uploads.
 Local status also reports how many staging slots are free and the current
 byte ceiling for one new ciphertext copy after applying staging limits, disk
 quota, the local reserve, and the upload pause setting.
-For a combined endpoint and relay, `wbgd --relay-local-reserve-mib N`
-keeps a free-space floor for new relay admissions against the same quota.
-Local attachment writes may use that space. The owner can see the reserve and
-remaining relay quota in local status.
+On development builds, [routers and chat clients use separate folders](ROUTER_LINKS.md#keep-router-storage-separate-from-chat).
+`wbgd --relay --relay-local-reserve-mib N` leaves a margin of N MiB
+inside the router's media quota. The operator can see this margin and
+remaining relay capacity in `wbg router status`.
 
 On the host, `wbg media limit apply` changes the running cap to the saved
 value. The daemon preserves stored ciphertext and checks active reservations

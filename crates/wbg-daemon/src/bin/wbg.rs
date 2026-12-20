@@ -20,6 +20,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
+use wbg_daemon::config::default_router_directory;
 use wbg_daemon::{
     CAPABILITY_HEADER, DISCORD_ARCHIVE_MAX_MESSAGES, DISCORD_ARCHIVE_MAX_SOURCE_BYTES,
     DISCORD_ARCHIVE_MAX_SOURCE_PARTS, DISCORD_ARCHIVE_SNAPSHOT_FORMAT, DaemonConfig, DaemonError,
@@ -946,7 +947,7 @@ fn router_links_command(data_dir: &Path, args: &[String]) -> Result<ExitCode, St
         }
         _ => {
             return Err(
-                "Use wbg router key, invite, fingerprint, links, approve [FINGERPRINT] or revoke [FINGERPRINT].".into(),
+                "Use wbg router key, invite, fingerprint, links, status, storage usage, media relay-uploads, approve [FINGERPRINT] or revoke [FINGERPRINT].".into(),
             );
         }
     };
@@ -2303,6 +2304,9 @@ fn usage_text() -> &'static str {
         "  relay fingerprint          Show this router's address and public fingerprint\n",
         "  router fingerprint         Show the installed router's fingerprint\n",
         "  router links               Show uptime, peer activity, retries, links and return paths\n",
+        "  router status              Inspect the router without selecting a chat vault\n",
+        "  router storage usage       Measure the router's disk use by category\n",
+        "  router media relay-uploads [pause|resume]  Manage new router media copies\n",
         "  router approve [FINGERPRINT]  Allow a verified router to receive return traffic\n",
         "  router revoke [FINGERPRINT]   Withdraw return forwarding, including while offline\n",
         "  peers save <HOST:PORT#KEY>  Save a connected relay for reconnect\n",
@@ -2369,14 +2373,6 @@ fn usage_text() -> &'static str {
     )
 }
 
-fn default_router_directory() -> Option<PathBuf> {
-    env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
-        .map(|state| state.join("wobbegong-router"))
-}
-
 fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
     if let [group, action, host] = args.as_slice()
         && group == "relay"
@@ -2403,6 +2399,15 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
             );
         }
         match args.as_slice() {
+            [_, cmd] if cmd == "status" => {
+                args.remove(0);
+            }
+            [_, cmd, action] if cmd == "storage" && action == "usage" => {
+                args.remove(0);
+            }
+            [_, cmd, action, ..] if cmd == "media" && action == "relay-uploads" => {
+                args.remove(0);
+            }
             [_, cmd] if cmd == "key" => args[0] = "mesh".into(),
             [_, cmd] if matches!(cmd.as_str(), "fingerprint" | "invite") => {
                 args[0] = "relay".into();

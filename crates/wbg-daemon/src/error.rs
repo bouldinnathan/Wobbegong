@@ -58,6 +58,12 @@ pub enum DaemonError {
     #[error("invalid or unreadable vault lock file")]
     InvalidVaultLock,
 
+    /// The requested role would reuse another service's identity or storage.
+    #[error(
+        "Chat and router services need separate folders. Keep the existing files and choose a different --data-dir."
+    )]
+    ProfileRoleConflict,
+
     /// A contact invitation is outside its allowed time window.
     #[error("contact invite expired; request a new code")]
     InviteExpired,
@@ -279,6 +285,7 @@ impl DaemonError {
             Self::NotFound(_) | Self::VaultNotInitialized => (404, "Not Found", "not_found"),
             Self::VaultAlreadyExists | Self::Conflict(_) => (409, "Conflict", "conflict"),
             Self::DataDirInUse => (409, "Conflict", "data_dir_in_use"),
+            Self::ProfileRoleConflict => (409, "Conflict", "profile_role_conflict"),
             Self::InvalidVaultLock => (422, "Unprocessable Content", "invalid_vault_lock"),
             Self::RequestTimeout => (408, "Request Timeout", "request_timeout"),
             Self::InviteExpired => (410, "Gone", "invite_expired"),

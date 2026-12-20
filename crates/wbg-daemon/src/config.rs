@@ -33,6 +33,7 @@ pub const DAEMON_IPC_FILENAME: &str = "daemon-ipc.json";
 const MAX_DAEMON_IPC_BYTES: usize = 4096;
 
 const DAEMON_LOCK_FILENAME: &str = "daemon.lock";
+const PROFILE_ROLE_FILENAME: &str = "profile-role";
 #[cfg(windows)]
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const MEDIA_LIMIT_FILENAME: &str = "media-limit-mib";
@@ -1239,6 +1240,56 @@ pub fn ensure_private_dir(dir: &Path) -> Result<()> {
 pub(crate) fn acquire_data_dir_lock(dir: &Path) -> Result<File> {
     ensure_private_dir(dir)?;
     lock_data_dir(dir, true)
+}
+
+/// Router state is independent of the last chat vault, even before signup.
+/// Keep this path in sync with the packaged router's systemd StateDirectory.
+#[must_use]
+pub fn default_router_directory() -> Option<PathBuf> {
+    env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
+        .filter(|p| p.is_absolute())
+        .map(|state| state.join("wobbegong-router"))
+}
+
+/// Called with the directory lease held, before opening a hop key, listener,
+/// block store or network settings. Preserve older mixed profiles as clients
+/// so their chat history remains accessible. Never serve their router stores.
+pub(crate) fn bind_profile_role(config: &DaemonConfig, vault: VaultStatus) -> Result<()> {
+    let dir = &config.data_dir;
+    let marker = dir.join(PROFILE_ROLE_FILENAME);
+    let role = if config.relay_enabled {
+        "router\n"
+    } else {
+        "client\n"
+    };
+    if config.relay_enabled && vault != VaultStatus::Missing {
+        return Err(DaemonError::ProfileRoleConflict);
+    }
+    match open_local_setting_for_read(&marker, 16) {
+        Ok(file) => {
+            let mut stored = String::new();
+            file.take(17).read_to_string(&mut stored)?;
+            if stored != role {
+                return Err(DaemonError::ProfileRoleConflict);
+            }
+            return Ok(());
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    if !config.relay_enabled && vault != VaultStatus::Found {
+        for name in ["relay-dht", "mailboxes"] {
+            match fs::symlink_metadata(dir.join(name)) {
+                Ok(_) => return Err(DaemonError::ProfileRoleConflict),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+    write_atomic_0600(&marker, role.as_bytes())
 }
 
 /// Compacts the encrypted media blockstore for an initialized node with its daemon stopped.

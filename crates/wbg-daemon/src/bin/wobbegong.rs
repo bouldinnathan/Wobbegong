@@ -566,6 +566,10 @@ async fn main() -> ExitCode {
                     );
                     return ExitCode::from(1);
                 }
+                Err(err @ DaemonError::ProfileRoleConflict) => {
+                    eprintln!("wobbegong error: {err}");
+                    return ExitCode::from(1);
+                }
                 Err(err @ DaemonError::InvalidVaultLock) => {
                     eprintln!("wobbegong error: {err}. Check the selected vault directory.");
                     return ExitCode::from(1);

@@ -332,17 +332,18 @@ can free additional space under the existing retention policy.
 
 #### Pause new relay uploads
 
-On the host, run these commands with the same vault selection as the running
-`wbgd --relay`. Pause takes effect immediately and survives restart.
+On development builds after v0.1.4, these commands use the
+[separate router profile](ROUTER_LINKS.md#keep-router-storage-separate-from-chat).
+Pause takes effect immediately and survives restart.
 
 ```sh
-wbg media relay-uploads pause
-wbg media relay-uploads
+wbg router media relay-uploads pause
+wbg router media relay-uploads
 ```
 
 Uploads that already reserved space can finish. The relay keeps serving stored
 copies through their existing retention and continues forwarding messages.
-`wbg status` includes `relay_uploads_paused`. The reported free capacity can be
+`wbg router status` includes `relay_uploads_paused`. The reported free capacity can be
 used again after you resume.
 
 Updated senders report paused uploads separately from out-of-space failures.
@@ -351,12 +352,12 @@ attempt. The sender can keep trying other connected relays within its
 configured limit.
 
 ```sh
-wbg media relay-uploads resume
+wbg router media relay-uploads resume
 ```
 
 #### Reserve local space on a relay
 
-On a node used for both local attachments and relay hosting, add
+To leave space unused within the router's media quota, add
 `--relay-local-reserve-mib 64` to the `wbgd --relay` startup command.
 For example, with the daemon stopped, this starts a loopback relay with
 a 256 MiB encrypted block quota and a 64 MiB reserve.
@@ -366,10 +367,10 @@ wbgd --relay --media-quota-mib 256 --relay-local-reserve-mib 64
 ```
 
 New incoming copies must leave 64 MiB free after accounting for saved blocks
-and pending uploads. Local attachments may use that space. Existing relay
+and pending uploads. Chat attachments use a separate profile. Existing relay
 copies remain available under their original retention. Omit the reserve flag
 on the next start to allow incoming copies to use all remaining space.
-`wbg status` and **Account and Vault** show the reserve and the quota
+`wbg router status` shows the reserve and the quota
 remaining for new relay uploads.
 
 #### Limit automatic relay copies

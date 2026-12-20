@@ -42,9 +42,8 @@ struct Profile {
 }
 
 impl Profile {
-    async fn create(dir: PathBuf, name: &str, relay: bool) -> (Self, DaemonHandle) {
+    async fn create(dir: PathBuf, name: &str) -> (Self, DaemonHandle) {
         let mut cfg = DaemonConfig::new(&dir);
-        cfg.relay_enabled = relay;
         cfg.automatic_relay_discovery = false;
         let node = DaemonHandle::spawn(cfg).await.unwrap();
         let account = node
@@ -106,8 +105,15 @@ async fn connected(node: &DaemonHandle, hub: &DaemonHandle) -> bool {
     node.overlay().relay_peers().await == [hub.overlay().local_route_hop()]
 }
 
-async fn pair(a: &DaemonHandle, alice: &str, b: &DaemonHandle, bob: &str, outside: &DaemonHandle) {
-    let personal = outside.core.create_invite().await.unwrap();
+async fn pair(
+    a: &DaemonHandle,
+    alice: &str,
+    b: &DaemonHandle,
+    bob: &str,
+    outsider: &DaemonHandle,
+    outside_router: &DaemonHandle,
+) {
+    let personal = outsider.core.create_invite().await.unwrap();
     let office = a.core.create_invite().await.unwrap();
     assert!(
         a.core
@@ -116,7 +122,7 @@ async fn pair(a: &DaemonHandle, alice: &str, b: &DaemonHandle, bob: &str, outsid
             .is_err()
     );
     assert!(
-        outside
+        outsider
             .core
             .accept_invite(invitation(&office.invite_code))
             .await
@@ -128,18 +134,18 @@ async fn pair(a: &DaemonHandle, alice: &str, b: &DaemonHandle, bob: &str, outsid
     wire.managed_mesh = false;
     let stripped = encode_wbg0_cbor_string(&wire).unwrap();
     assert!(
-        outside
+        outsider
             .core
             .accept_invite(invitation(&stripped))
             .await
             .is_err()
     );
-    for node in [a, outside] {
+    for node in [a, outsider] {
         assert!(node.core.list_contacts().await.unwrap().contacts.is_empty());
     }
     // The signed offer is valid. An extra untrusted member hint must be ignored.
     wire.managed_mesh = true;
-    wire.relay_hints.insert(0, outside.peer_spec());
+    wire.relay_hints.insert(0, outside_router.peer_spec());
     let code = encode_wbg0_cbor_string(&wire).unwrap();
     let contact = b.core.accept_invite(invitation(&code)).await.unwrap();
     assert_eq!(contact.contact_id, alice);
@@ -197,11 +203,15 @@ async fn managed_mesh_enrollment_isolation_and_live_revocation_survive_restart()
 async fn pilot() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path();
-    let (alice, a) = Profile::create(dir.join("alice"), "Alice", false).await;
-    let (bob, b) = Profile::create(dir.join("bob"), "Bob", false).await;
+    let (alice, a) = Profile::create(dir.join("alice"), "Alice").await;
+    let (bob, b) = Profile::create(dir.join("bob"), "Bob").await;
     a.shutdown().await;
     b.shutdown().await;
-    let (personal, outside) = Profile::create(dir.join("personal"), "Personal", true).await;
+    let (personal, outsider) = Profile::create(dir.join("personal"), "Personal").await;
+    let mut outside_config = DaemonConfig::new(dir.join("outside-router"));
+    outside_config.relay_enabled = true;
+    outside_config.automatic_relay_discovery = false;
+    let outside = DaemonHandle::spawn(outside_config).await.unwrap();
     let router_dir = dir.join("router");
     let router_key = load_or_create_hop_key(&router_dir).unwrap().public_key();
     let router_id = URL_SAFE_NO_PAD.encode(router_key);
@@ -234,7 +244,9 @@ async fn pilot() {
         connected(&a, &hub).await && connected(&b, &hub).await
     })
     .await;
-    assert!(outside.overlay().connect_relay(&pin).await.is_err());
+    for node in [&outsider, &outside] {
+        assert!(node.overlay().connect_relay(&pin).await.is_err());
+    }
     assert!(
         a.core
             .select_server(SelectServerRequest {
@@ -243,7 +255,7 @@ async fn pilot() {
             .await
             .is_err()
     );
-    pair(&a, &alice.id, &b, &bob.id, &outside).await;
+    pair(&a, &alice.id, &b, &bob.id, &outsider, &outside).await;
     let before = hub.overlay().relayed_envelopes();
     exchange(&a, &bob.id, "office message").await;
     exchange(&b, &alice.id, "office reply").await;
@@ -317,10 +329,12 @@ async fn pilot() {
             std::slice::from_ref(&pin)
         );
     }
-    assert_eq!(outside.overlay().bootstrap_handshakes(), 0);
-    assert!(!outside.overlay().mesh_restricted());
+    for node in [&outsider, &outside] {
+        assert_eq!(node.overlay().bootstrap_handshakes(), 0);
+        assert!(!node.overlay().mesh_restricted());
+    }
     assert!(
-        outside
+        outsider
             .core
             .list_contacts()
             .await
@@ -329,7 +343,7 @@ async fn pilot() {
             .is_empty()
     );
     assert!(!personal.dir.join("mesh-access.required").exists());
-    for node in [a, b, hub, outside] {
+    for node in [a, b, hub, outsider, outside] {
         node.shutdown().await;
     }
 }

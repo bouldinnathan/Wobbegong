@@ -33,6 +33,43 @@ doesn't need a port forward, a second upstream or another account.
    A delivery receipt confirms that the recipient received it. If Bob’s
    router goes offline, queued messages can retry when it reconnects.
 
+## Keep router storage separate from chat
+
+The installed Linux service uses its own state folder, normally
+`~/.local/state/wobbegong-router`. Development builds after v0.1.4 also
+use this folder for `wbgd --relay` unless you specify `--data-dir`.
+They ignore personal vault selection and `WBG_DATA_DIR` in router mode.
+Use the installer for boot startup and automatic upstream reconnection.
+Running the manual command alone starts a local listener.
+
+A router needs no chat account. It forwards encrypted messages, holds
+bounded mailboxes for offline recipients and stores expiring directory
+records. Encrypted media replicas use a separate quota. The [resource
+limits](#resource-limits-and-remaining-risks) apply independently.
+Chat clients no longer serve their vault's directory cache to other
+nodes, even when unlocked.
+
+On a development build, inspect the installed router and pause acceptance
+of new media copies without interrupting DM forwarding.
+
+```sh
+wbg router status
+wbg router storage usage
+wbg router media relay-uploads pause
+```
+
+Run `wbg router media relay-uploads resume` to accept new copies again.
+This setting survives restart. For a custom location, put
+`--data-dir /path/to/router-state` before `router` in each command.
+
+**Previously used a single folder for both?** Leave the files in place.
+Open that folder as a client to access the existing chat vault. Set up
+your router in a separate folder. It will have a new fingerprint, so
+verify it with peers before reconnecting. No keys, queued mail, directory
+records or replicas move automatically. Keep the old folder until you
+have accounted for that data. The `profile-role` file prevents later
+launches from switching the purpose of a folder.
+
 ## Check whether the router is doing work
 
 The development build adds a summary to `wbg router links`. It includes
