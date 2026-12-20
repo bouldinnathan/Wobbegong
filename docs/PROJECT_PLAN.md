@@ -444,6 +444,9 @@ keeps the same account through restarts, network changes and updates.
 - [x] MEDIA-11 Let users select a screen, application, audio and quality. Offer simultaneous shares, a visible stop button and privacy protection for presentations.
 - [x] MEDIA-12 Search authorized shared collections before contacting a provider. Strip known tracking from links without breaking signatures, offer the original and fetch previews only with permission.
 - [ ] MEDIA-13 Preserve originals by default for downloads and seeding. Allow separately authorized lower-quality streams, cellular limits and temporary extra replicas for popular items.
+  [Original video downloads](MEDIA.md#download-an-original-video) preserve
+  the uploaded bytes in the desktop and paired browser. Native export,
+  alternative renditions and temporary demand-based copies remain open.
 - [ ] MEDIA-14 Add temporary guest meetings, host controls, listen-only broadcasts and device handoff. Distinguish public streams and gate recording and transcripts on consent.
 - [x] MEDIA-15 Support gaming channels, per-channel transmit controls and accessibility shortcuts. Expose conflicting hotkeys and degrade video before voice.
 

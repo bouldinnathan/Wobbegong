@@ -135,7 +135,7 @@
   const MAX_DISCORD_BUNDLE_BYTES = 64 * 1024 * 1024;
   const MAX_DISCORD_SNAPSHOT_FILE_BYTES = 64 * 1024 * 1024;
   const DISCORD_SNAPSHOT_FORMAT = "wobbegong.discord-channel";
-  const androidArchiveExport = /\bWobbegongAndroidTest\b/.test(window.navigator?.userAgent || "");
+  const androidWebView = /\bWobbegongAndroidTest\b/.test(window.navigator?.userAgent || "");
   const MAX_DISCORD_MESSAGES = 20_000;
   const MAX_DISCORD_MESSAGE_VERSIONS = 16;
   const MAX_DISCORD_EXPORT_PARTS = 64;
@@ -474,6 +474,7 @@
     activeObjectUrls: new Set(),
     decryptedMediaCache: new Map(), // cidKey -> { url, mime, filename, totalBytes }
     mediaFetchInFlight: new Set(),
+    videoExport: null,
     localMediaPreviewAttempts: new WeakSet(),
     relayRestoreInFlight: new Set(),
     relayRecoveryNotes: new Map(),
@@ -2587,6 +2588,7 @@
   }
 
   function purgeUnlockedClientState() {
+    cancelVideoExport();
     showPhonePane("list");
     state.mediaSession += 1;
     clearOfflineSaveSubmissions();
@@ -4496,6 +4498,7 @@
     keepOffline = false,
     localOnly = false,
     isCurrent = () => true,
+    signal,
   } = {}) {
     const key = attachmentKey(att);
     if (!key || !isCurrent()) {
@@ -4517,7 +4520,7 @@
       const res = await apiRequest("POST", path, {
         attachment: att,
         cache_on_disk: !localOnly && keepOffline,
-      });
+      }, signal);
       if (state.mediaSession !== mediaSession || !isCurrent() || (localOnly && !res.available_offline)) {
         return null;
       }
@@ -7143,6 +7146,90 @@
     return "/media/video/" + encodeURIComponent(messageId) + "/" + attachmentIndex;
   }
 
+  function cancelVideoExport() {
+    if (!state.videoExport) return;
+    state.videoExport?.controller.abort();
+    state.videoExport = null;
+    for (const button of document.querySelectorAll(".video-export-pending")) {
+      button.classList.remove("video-export-pending");
+      button.textContent = "Download original";
+    }
+  }
+
+  function videoExportName(att) {
+    const suffix = { "video/mp4": "mp4", "video/webm": "webm", "video/ogg": "ogv" }[att.mime];
+    const name = String(att.filename || "");
+    // Keep ordinary names. Never let a sender choose a path, a disguised
+    // executable extension or a bidirectional override in the suggested name.
+    if (!suffix) return "video.bin";
+    if (!/^[\p{L}\p{M}\p{N} _()-]{1,80}\.[a-zA-Z0-9]+$/u.test(name) ||
+        /^(con|prn|aux|nul|com\d|lpt\d)\./i.test(name)) return "video." + suffix;
+    const ext = name.slice(name.lastIndexOf(".") + 1).toLowerCase();
+    return ext === suffix || (suffix === "ogv" && ext === "ogg") ? name : "video." + suffix;
+  }
+
+  function renderVideoExport(att, message, index, isCurrent) {
+    const wrap = makeEl("div", "attachment-actions");
+    const exportKey = JSON.stringify([message.scope_kind, message.scope_id, message.message_id, index]);
+    const button = makeEl("button", "btn btn-xs btn-secondary", "Download original");
+    button.type = "button";
+    const session = state.mediaSession;
+    const key = attachmentKey(att);
+    const allowed = () => {
+      const scope = currentScope();
+      if (!state.unlocked || session !== state.mediaSession || !isCurrent() ||
+          scope?.kind !== message.scope_kind || scope.id !== message.scope_id ||
+          (scope.kind === "dm" && dmRemoved(scope.id))) return false;
+      const messages = state.messagesByScope.get(scopeKey(scope.kind, scope.id));
+      return messages?.some(item => item.message_id === message.message_id && !item.deleted &&
+        attachmentKey(item.attachments?.[index]) === key);
+    };
+    function markPending() {
+      button.classList.add("video-export-pending");
+      button.textContent = "Cancel download";
+    }
+    if (state.videoExport?.key === exportKey) markPending();
+    button.addEventListener("click", async () => {
+      if (state.videoExport?.key === exportKey) {
+        cancelVideoExport();
+        button.textContent = "Download original";
+        return;
+      }
+      if (!allowed()) {
+        showToast("Reopen the original message to download this video.", "info");
+        return;
+      }
+      if (state.videoExport || state.mediaFetchInFlight.has(key)) {
+        showToast("A download is in progress. Wait for it to finish or cancel it first.", "info");
+        return;
+      }
+      const controller = new AbortController();
+      const current = () => !controller.signal.aborted && allowed();
+      const request = { controller, current, key: exportKey };
+      state.videoExport = request;
+      markPending();
+      try {
+        const original = await fetchDecryptedAttachment(att, {
+          keepOffline: false, isCurrent: current, signal: controller.signal,
+        });
+        if (!original || !current()) return;
+        const link = makeEl("a", "hidden");
+        link.href = original.url;
+        link.download = videoExportName(att);
+        document.body.appendChild(link);
+        try { link.click(); } finally { link.remove(); }
+      } finally {
+        if (state.videoExport === request) {
+          cancelVideoExport();
+        }
+      }
+    });
+    wrap.appendChild(button);
+    wrap.appendChild(makeEl("span", "muted-note",
+      "May fetch the full video from routers. Saves an unencrypted file outside Wobbegong."));
+    return wrap;
+  }
+
   function renderVideoOpenControls(att, message, attachmentIndex, isCurrent) {
     const supportsRanges = supportsVideoRanges(att);
     const canSaveWhilePlaying = supportsRanges && message.scope_kind === "dm";
@@ -8813,11 +8900,13 @@
         });
         card.appendChild(keep);
       }
-      const dlLink = makeEl("a", "btn btn-xs btn-secondary", "Save Decrypted File");
-      dlLink.href = decrypted.url;
-      dlLink.download = filename;
-      dlLink.style.marginTop = "6px";
-      card.appendChild(dlLink);
+      if (!mime.startsWith("video/")) {
+        const dlLink = makeEl("a", "btn btn-xs btn-secondary", "Save Decrypted File");
+        dlLink.href = decrypted.url;
+        dlLink.download = filename;
+        dlLink.style.marginTop = "6px";
+        card.appendChild(dlLink);
+      }
       if (decrypted.availableOffline) {
         card.appendChild(renderLocalCopyRemoval(message.message_id, attachmentIndex, decrypted.blobCid));
       }
@@ -8831,6 +8920,9 @@
         fetchDecryptedAttachment(att, { localOnly: true, isCurrent });
       }
       card.appendChild(renderAttachmentOpenControls(att, null, isCurrent));
+    }
+    if (!androidWebView && state.unlocked && message.message_id && mime.startsWith("video/")) {
+      card.appendChild(renderVideoExport(att, message, attachmentIndex, isCurrent));
     }
     if (state.unlocked && message.scope_kind === "dm" && message.message_id &&
         att.blob_cid && att.media_key && !decrypted?.availableOffline) {
@@ -9717,6 +9809,7 @@
   }
 
   function renderTimeline(prepending = false) {
+    if (state.videoExport && !state.videoExport.current()) cancelVideoExport();
     if (dmReport && !currentReportMessage(dmReport)) closeModals();
     const timeline = el("message-timeline");
     const height = timeline.scrollHeight;
@@ -9727,6 +9820,7 @@
     const view = scope ? JSON.stringify([scope.kind, scope.id, history?.anchor ?? null]) : "";
     const sameView = scope?.kind === "dm" && timeline.dataset.view === view;
     if (timeline.dataset.view !== view) {
+      cancelVideoExport();
       // Invalidate pending results too, even if the user later returns to this chat.
       state.relayRecoveryNotes = new Map();
     }
@@ -12579,7 +12673,7 @@
       });
       details.appendChild(button);
     };
-    if (!androidArchiveExport) {
+    if (!androidWebView) {
       addAction("Open in Discord to reply", () => window.open(url, "_blank", "noopener,noreferrer"));
     }
     addAction("Copy Discord link", (button, current) => copyCompactCode(button, url, "Discord link", current));
@@ -12730,7 +12824,7 @@
     const parent = el("btn-open-discord-parent");
     parent.classList.add("hidden");
     el("discord-archive-export").classList.toggle("hidden", !showSavedChannelActions);
-    if (androidArchiveExport && showSavedChannelActions) {
+    if (androidWebView && showSavedChannelActions) {
       el("btn-export-discord-archive").textContent = "Save channel JSON in Android";
     }
     el("discord-archive-remove").classList.toggle("hidden", !showSavedChannelActions);
@@ -13402,7 +13496,7 @@
       return;
     }
     const key = channel.guild_id + "/" + channel.channel_id;
-    if (androidArchiveExport) {
+    if (androidWebView) {
       window.location.assign("/android/archive-export/" + key);
       return;
     }

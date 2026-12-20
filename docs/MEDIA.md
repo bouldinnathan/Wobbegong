@@ -36,6 +36,24 @@ or timed access to attachments. Opening a file for the session controls this
 device’s cache. A read receipt or an expired relay copy cannot erase a file
 someone already saved.
 
+### Download an original video
+
+In the desktop or paired browser, choose **Download original** on an uploaded
+video. Check the size on the card first. This may fetch the entire file from
+connected routers. The browser saves the verified, unmodified bytes as an
+**unencrypted file outside Wobbegong**. A misleading or unsafe filename is
+replaced with a safe name. If the browser blocks a download, use the same
+button again to reuse the verified copy for this session.
+
+Choose **Cancel download** before the transfer finishes, change conversations
+or lock the vault to stop the pending export. Once the browser has the file,
+manage it in your downloads folder. Locking Wobbegong cannot remove it.
+Downloading does not turn on offline saving. An existing **Save as you watch**
+choice can still finish when all parts arrive. The native Android trial
+supports encrypted offline copies only for this workflow.
+
+### Open and reuse attachments
+
 Images, GIFs, and audio preview automatically only when a verified copy is
 already on the device. Choose **Open for this session** or **Open and keep
 offline** to fetch from an available relay when needed. The offline option
