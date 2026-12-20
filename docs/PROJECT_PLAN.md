@@ -421,8 +421,12 @@ desktop enrollment and background delivery remain open.
 The Android trial offers a [single Wi-Fi search](../clients/wobbegong-android/README.md#find-your-first-router-on-wi-fi)
 for the first router. The phone asks before broadcasting on its default
 Wi-Fi interface. Replies only suggest an address for fingerprint review.
-MOB-05 still needs a real phone check of consent, network changes and
-discovery, plus offline exchange between devices.
+The development [offline code exchange](TRANSPORTS.md#offline-message-codes)
+connected a Linux CLI to a private Android session. Two Linux-hosted mobile
+engines also exchanged one offline DM and a delivery receipt using separate
+390-pixel Chromium views. Ordinary paired browsers had no access. A physical
+phone still needs checks for consent, interface changes, discovery, clipboard
+behavior and offline exchange.
 
 The Android trial has [per-device limits](../clients/wobbegong-android/README.md#limit-storage-and-transfers)
 and pauses optional media transfers. The host engine, phone-sized browser

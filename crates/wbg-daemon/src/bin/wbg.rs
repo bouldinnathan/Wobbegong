@@ -1982,10 +1982,11 @@ fn execute_subcommand(
             "dm" => {
                 let sub = pop_positional(
                     &mut rest,
-                    "send|send-once|new-send-id|list|read|pending|retry|export-file|export-receipt|import-file",
+                    "send|send-once|new-send-id|list|read|pending|retry|export-file|export-receipt|import-file|export-code|receipt-code|import-code",
                 )?;
                 match sub.as_str() {
-                    "export-file" | "export-receipt" | "import-file" => {
+                    "export-file" | "export-receipt" | "import-file"
+                    | "export-code" | "receipt-code" | "import-code" => {
                         return dm_files::run(data_dir, &sub, &rest);
                     }
                     "send" => {
@@ -2067,7 +2068,7 @@ fn execute_subcommand(
                             None,
                         )
                     }
-                    _ => return Err("unknown dm subcommand (expected send|send-once|new-send-id|list|read|pending|retry|export-file|export-receipt|import-file)".into()),
+                    _ => return Err("unknown dm subcommand (expected send|send-once|new-send-id|list|read|pending|retry|export-file|export-receipt|import-file|export-code|receipt-code|import-code)".into()),
                 }
             }
 
@@ -2820,8 +2821,12 @@ fn usage_text() -> &'static str {
         "  dm export-file <MESSAGE_ID> <NEW_DIRECTORY> --consent\n",
         "  dm export-receipt <MESSAGE_ID> <NEW_DIRECTORY> --consent\n",
         "  dm import-file <CONTACT_ID> <DIRECTORY> --consent\n",
+        "  dm export-code <MESSAGE_ID> --consent > DM_CODE_FILE\n",
+        "  dm receipt-code <MESSAGE_ID> --consent > RECEIPT_CODE_FILE\n",
+        "  dm import-code <CONTACT_ID> --consent < CODE_FILE\n",
         "    On Linux, verify the contact first. Select Mesh > Offline with strict mode off and restart both clients.\n",
-        "    Transfer the whole directory. Exporting a queued text DM does not confirm delivery.\n",
+        "    Transfer the whole directory or one encrypted line. Import a code only through redirected input.\n",
+        "    Exporting a queued text DM does not confirm delivery. Import the returned receipt to confirm it.\n",
         "  spaces <create|list|channel|invite|join|revoke|lift-revocation>\n",
         "  spaces lift-revocation <SPACE_ID> <MEMBER_ID> --epoch <EPOCH>\n",
         "    Use the current epoch from 'wbg spaces list'. Lifting a revocation grants no access.\n",

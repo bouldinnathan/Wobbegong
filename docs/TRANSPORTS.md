@@ -102,6 +102,58 @@ normal read receipt for the next network connection.
 Restore your usual Mesh settings and restart to resume network delivery
 and retries.
 
+### Offline message codes
+
+Development builds also let the [Android trial](../clients/wobbegong-android/README.md#exchange-a-message-offline)
+and Linux exchange one sealed line. The same verification, active Offline
+mode, seven-day window and plain-text limits apply. Use one code per message
+or receipt. A code starts with `WBG-DM1:` and contains a single sealed
+envelope. Treat the entire line as private. Avoid shared clipboards, shell
+history and automatic cloud sync.
+
+On Linux, run `wbg dm pending` and choose the pending message. These
+commands prompt for IDs and create private files without overwriting an
+existing one. Give only the resulting code file to the intended contact.
+
+```sh
+(
+  umask 077
+  set -C
+  printf 'Pending message ID: ' && read -r message_id &&
+  wbg dm export-code "$message_id" --consent >message.wbgdm
+)
+```
+
+For an incoming message or delivery receipt, save the line as a plain-text
+file. Enter the other person's verified account ID from `wbg contacts list`.
+The CLI takes the code from redirected input, never from a command argument.
+
+```sh
+(
+  printf 'Verified contact ID: ' && read -r contact_id &&
+  printf 'File containing one encrypted code: ' && read -r code_file &&
+  wbg dm import-code "$contact_id" --consent <"$code_file"
+)
+```
+
+After importing a **message**, use the message ID printed by the import
+command to create a delivery receipt. Return the receipt to the sender,
+who imports it with the preceding command or the Android import dialog.
+
+```sh
+(
+  umask 077
+  set -C
+  printf 'Received message ID: ' && read -r message_id &&
+  wbg dm receipt-code "$message_id" --consent >receipt.wbgdm
+)
+```
+
+Check that each export succeeded before sharing. A failed command can
+leave an empty or incomplete file. Keep prior files separate for each
+message. The Android trial uses its private app session. An ordinary
+paired browser has no access to these transfer commands.
+
 ### File format and permissions
 
 The [carrier API](../crates/carrier-api/README.md) defines the versioned

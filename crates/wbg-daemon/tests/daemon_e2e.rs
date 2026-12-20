@@ -7948,10 +7948,10 @@ async fn offline_dm_files_reassemble_once_and_require_a_separate_receipt() {
     const PASSPHRASE: &str = "file-transfer-fixture";
     const NETWORK: &str = "/api/v1/network";
     const WAIT: Duration = Duration::from_secs(5);
-    async fn reopen(dir: &Path) -> (DaemonHandle, IpcTestClient) {
-        let daemon = DaemonHandle::spawn(fast_daemon_config(dir, false))
-            .await
-            .unwrap();
+    async fn reopen(dir: &Path, mobile: bool) -> (DaemonHandle, IpcTestClient) {
+        let mut config = fast_daemon_config(dir, false);
+        config.mobile_media_controls = mobile;
+        let daemon = DaemonHandle::spawn(config).await.unwrap();
         let api = IpcTestClient::from_handle(&daemon);
         let unlock = json!({"passphrase": PASSPHRASE});
         assert_eq!(api.post("/api/v1/account/unlock", unlock).await.0, 200);
@@ -8001,8 +8001,8 @@ async fn offline_dm_files_reassemble_once_and_require_a_separate_receipt() {
     sender.shutdown().await;
     receiver.shutdown().await;
 
-    let (sender, a) = reopen(&owner).await;
-    let (receiver, b) = reopen(&peer).await;
+    let (sender, a) = reopen(&owner, false).await;
+    let (receiver, b) = reopen(&peer, false).await;
     let body = "Private offline message. ".repeat(100);
     let (status, sent) = a.post(&send, json!({"body": body})).await;
     assert_eq!(status, 200);
@@ -8060,7 +8060,7 @@ async fn offline_dm_files_reassemble_once_and_require_a_separate_receipt() {
     assert_eq!(b.post(blocks, block(false)).await.0, 200);
     assert!(import());
     receiver.shutdown().await;
-    let (receiver, b) = reopen(&peer).await;
+    let (mut receiver, b) = reopen(&peer, true).await;
     assert!(!import());
     let history = b.get(&incoming).await.1;
     assert_eq!(history["messages"].as_array().unwrap().len(), 2);
@@ -8078,6 +8078,95 @@ async fn offline_dm_files_reassemble_once_and_require_a_separate_receipt() {
         "DeliveredToRecipient"
     );
     assert_ne!(confirmed["messages"][1]["retry_pending"], true);
+
+    // The same conversation can continue between a Linux terminal and a private WebView.
+    let bootstrap = "a3".repeat(32);
+    let header = format!("X-Wbg-Ui-Bootstrap: {bootstrap}\r\n");
+    let ui = receiver
+        .spawn_private_ui_gateway(
+            "127.0.0.1:0".parse().unwrap(),
+            zeroize::Zeroizing::new(bootstrap),
+        )
+        .await
+        .unwrap();
+    let (status, headers, _) =
+        tokio::time::timeout(WAIT, ui_gateway_with_headers(ui, "GET", "/", &header, None))
+            .await
+            .unwrap();
+    assert_eq!(status, 200);
+    let cookie = headers
+        .lines()
+        .find_map(|line| line.strip_prefix("Set-Cookie: "))
+        .and_then(|line| line.split(';').next())
+        .unwrap();
+    let mobile = async |path: &str, body: Option<Value>| {
+        let method = if body.is_some() { "POST" } else { "GET" };
+        let request = ui_gateway_request(ui, method, path, Some(cookie), body.as_ref());
+        let (status, _, bytes) = tokio::time::timeout(WAIT, request).await.unwrap();
+        (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+    };
+    assert_eq!(
+        mobile("/api/v1/status", None).await.1["offline_dm_codes"],
+        true
+    );
+    let (status, sent) = a
+        .post(&send, json!({"body":"Second offline message"}))
+        .await;
+    assert_eq!(status, 200);
+    let id = sent["message"]["message_id"].as_str().unwrap();
+    let cli = env!("CARGO_BIN_EXE_wbg");
+    let exported =
+        run_wbg_cli_with_stdin(cli, &owner, &["dm", "export-code", id, "--consent"], b"");
+    assert!(exported.status.success());
+    let line = std::str::from_utf8(&exported.stdout).unwrap();
+    assert_eq!(line.lines().count(), 1);
+    let sealed = line
+        .lines()
+        .next()
+        .unwrap()
+        .strip_prefix("WBG-DM1:")
+        .unwrap();
+    assert!(STANDARD.decode(sealed).is_ok());
+    let import = "/api/v1/android/dm-file/import";
+    let request =
+        |consent: bool| Some(json!({"consent":consent, "contact_id":alice, "sealed":sealed}));
+    assert_eq!(mobile(import, request(false)).await.0, 403);
+    let (status, applied) = mobile(import, request(true)).await;
+    assert_eq!(status, 200);
+    assert!(applied == json!({"kind":"message", "message_id":id}));
+    assert_eq!(mobile(import, request(true)).await.0, 409);
+    let history = b.get(&incoming).await.1;
+    assert_eq!(history["messages"].as_array().unwrap().len(), 3);
+    assert!(history["messages"][2]["body"] == "Second offline message");
+
+    let export = "/api/v1/android/dm-file/export";
+    let request = |consent: bool| {
+        Some(json!({"consent":consent, "contact_id":alice, "message_id":id, "receipt":true}))
+    };
+    assert_eq!(mobile(export, request(false)).await.0, 403);
+    let (status, receipt) = mobile(export, request(true)).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        a.get(&outgoing).await.1["messages"][2]["receipt_state"],
+        "QueuedLocal"
+    );
+    let code = format!("WBG-DM1:{}\n", receipt["sealed"].as_str().unwrap());
+    let confirm = || {
+        run_wbg_cli_with_stdin(
+            cli,
+            &owner,
+            &["dm", "import-code", &bob, "--consent"],
+            code.as_bytes(),
+        )
+        .status
+        .success()
+    };
+    assert!(confirm());
+    assert!(!confirm());
+    assert_eq!(
+        a.get(&outgoing).await.1["messages"][2]["receipt_state"],
+        "DeliveredToRecipient"
+    );
     receiver.shutdown().await;
     sender.shutdown().await;
 }
@@ -13802,13 +13891,24 @@ async fn ui_gateway_request(
     cookie_opt: Option<&str>,
     body_opt: Option<&Value>,
 ) -> (u16, String, Vec<u8>) {
+    let headers = cookie_opt.map_or_else(String::new, |cookie| {
+        format!("Cookie: {cookie}\r\nX-Wbg-Ui-Request: 1\r\n")
+    });
+    ui_gateway_with_headers(ui_addr, method, path, &headers, body_opt).await
+}
+
+async fn ui_gateway_with_headers(
+    ui_addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &str,
+    body_opt: Option<&Value>,
+) -> (u16, String, Vec<u8>) {
     let mut stream = TcpStream::connect(ui_addr).await.unwrap();
     let body_bytes = body_opt.map(|v| serde_json::to_vec(v).unwrap());
     let mut raw_req =
         format!("{method} {path} HTTP/1.1\r\nHost: {ui_addr}\r\nConnection: close\r\n");
-    if let Some(cookie_val) = cookie_opt {
-        let _ = write!(raw_req, "Cookie: {cookie_val}\r\nX-Wbg-Ui-Request: 1\r\n");
-    }
+    raw_req.push_str(headers);
     if let Some(b) = &body_bytes {
         let _ = write!(
             raw_req,

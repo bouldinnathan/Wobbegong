@@ -1049,6 +1049,8 @@ mod tests {
             ("POST", "/api/v1/ui/lockdown"),
             ("POST", "/api/v1/host/dm-file/export"),
             ("POST", "/api/v1/host/dm-file/import"),
+            ("POST", "/api/v1/android/dm-file/export"),
+            ("POST", "/api/v1/android/dm-file/import"),
         ] {
             assert!(
                 raw_http(ui, &request(path, cookie, method))

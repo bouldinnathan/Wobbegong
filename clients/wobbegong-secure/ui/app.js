@@ -409,6 +409,7 @@
     relayConnections: null,
     relayPreviewEnabled: false,
     offlineLaunch: false,
+    offlineDmCodes: false,
     network: null,
     networkUnavailable: false,
     networkTimer: null,
@@ -1124,7 +1125,7 @@
     const draftChanged = updateReplyDrafts(id, change);
     invalidateMessageSearch(id);
     if (state.sharedVideoActivity?.messageId === id) hideSharedVideo();
-    if (youtubeReview?.watch?.messageId === id || dmReport?.id === id) closeModals();
+    if (youtubeReview?.watch?.messageId === id || dmReport?.id === id || offlineDm?.id === id) closeModals();
     if (deleted) {
       state.consentedMessageEmbeds.delete(id);
       if (lightboxMessageId === id) closeModals();
@@ -1844,6 +1845,7 @@
     "modal-invites",
     "modal-verify",
     "modal-dm-report",
+    "modal-offline-dm",
     "modal-spaces",
     "modal-capability",
     "modal-search",
@@ -1997,6 +1999,7 @@
       clearContactVerification();
     }
     if (modalId !== "modal-dm-report") clearDmReport();
+    if (modalId !== "modal-offline-dm") clearOfflineDm();
     if (modalId !== "modal-watch") {
       clearWatchSession();
     }
@@ -2847,6 +2850,7 @@
     const pendingDmsOpener = pendingDmsView?.opener;
     const reportOpener = dmReport?.opener;
     clearDmReport();
+    clearOfflineDm();
     clearTimelineSearch();
     clearPendingDms();
     clearComposerMediaPicker();
@@ -2979,6 +2983,8 @@
     cancelVideoExport();
     showPhonePane("list");
     state.mediaSession += 1;
+    state.offlineDmCodes = false;
+    if (offlineDm) closeModals();
     clearOfflineSaveSubmissions();
     state.networkRequest += 1;
     window.clearTimeout(state.networkTimer);
@@ -3089,6 +3095,7 @@
       state.browserSessionId = state.pairedBrowser && typeof id === "string" && /^[0-9a-f]{16}$/.test(id) ? id : "";
     }
     state.unlocked = Boolean(status.unlocked) && !state.vaultViewRequiresUnlock;
+    state.offlineDmCodes = state.unlocked && !state.pairedBrowser && status.offline_dm_codes === true;
     const version = typeof status.build_version === "string" ? status.build_version : "";
     const commit = typeof status.build_source_commit === "string" &&
       /^[0-9a-f]{40}$/.test(status.build_source_commit) ? status.build_source_commit : "";
@@ -3151,7 +3158,7 @@
     }
     if (status.account !== undefined) {
       if (state.account?.account_id !== status.account?.account_id) {
-        if (relayRepairView) closeModals();
+        if (relayRepairView || offlineDm) closeModals();
         clearDmSeedHints();
         dmSeedNotes.clear();
         clearOfflineSaveSubmissions();
@@ -3168,6 +3175,7 @@
     } else if (status.unlocked) {
       state.typingEndpointUnsupported = true;
     }
+    renderOfflineDmControls();
     return true;
   }
 
@@ -3355,6 +3363,7 @@
 
   function renderDmBlockControls() {
     const contact = dmBlockContact();
+    renderOfflineDmControls();
     const id = contact?.contact_id;
     const blocked = dmBlocked(id);
     const panel = el("dm-block-panel");
@@ -10216,6 +10225,190 @@
 
   // Bind disclosure to one reviewed revision in this unlocked conversation.
   // Avoid serializing the message object, which includes attachment capabilities.
+  const OFFLINE_DM_PREFIX = "WBG-DM1:";
+  let offlineDm = null;
+  let offlineDmContactId = null;
+
+  function offlineDmContact() {
+    const contact = state.offlineDmCodes && state.account?.account_id && dmBlockContact();
+    return contact?.verified && !dmBlocked(contact.contact_id) ? contact : null;
+  }
+
+  function offlineDmKind(msg) {
+    if (!msg || msg.scope_kind !== "dm" || msg.deleted || msg.edited_at_ms != null ||
+        msg.reply_to_id || msg.embed || msg.attachments.length || !msg.body.trim() ||
+        Date.now() - msg.created_at_ms >= 7 * 86400000 || new TextEncoder().encode(msg.body).length > 32768) return null;
+    const delivered = RECEIPT_RANK[msg.receipt_state] >= RECEIPT_RANK.DeliveredToRecipient;
+    if (msg.sender_id === msg.scope_id && delivered) return "receipt";
+    return msg.sender_id === state.account?.account_id && !delivered && msg.retry_pending && !msg.retry_held
+      ? "message" : null;
+  }
+
+  function appendOfflineDmAction(actions, msg) {
+    if (!offlineDmContactId || msg?.scope_id !== offlineDmContactId) return;
+    const kind = offlineDmKind(msg);
+    if (!kind) return;
+    const receipt = kind === "receipt";
+    const button = makeEl("button", "msg-action-btn", receipt ? "Receipt code" : "DM code");
+    button.type = "button";
+    button.dataset.offlineDm = kind;
+    button.title = receipt ? "Export delivery receipt" : "Export offline DM";
+    button.setAttribute("aria-label", button.title);
+    button.setAttribute("aria-haspopup", "dialog");
+    button.addEventListener("click", () => openOfflineDm(msg, kind));
+    actions.appendChild(button);
+  }
+
+  function renderOfflineDmControls() {
+    const id = offlineDmContact()?.contact_id ?? null;
+    if (offlineDm && !currentOfflineDm(offlineDm)) closeModals();
+    if (id === offlineDmContactId) return;
+    offlineDmContactId = id;
+    el("btn-import-offline-dm").classList.toggle("hidden", !id);
+    // A trust change should not restart media players or discard an edit.
+    const timeline = el("message-timeline");
+    for (const button of timeline.querySelectorAll("[data-offline-dm]")) button.remove();
+    if (!id || state.dmHistory?.contactId !== id) return;
+    const messages = state.messagesByScope.get(scopeKey("dm", id)) || [];
+    const byId = new Map(messages.map(msg => [msg.message_id, msg]));
+    for (const card of timeline.children) {
+      const actions = card.querySelector(".msg-actions");
+      if (actions) appendOfflineDmAction(actions, byId.get(card.dataset.messageId));
+    }
+  }
+
+  function currentOfflineDm(view) {
+    if (!view || view.session !== state.mediaSession || view.accountId !== state.account?.account_id ||
+        view.contactId !== offlineDmContact()?.contact_id) return false;
+    if (!view.id) return true;
+    const msg = state.messagesByScope.get(scopeKey("dm", view.contactId))?.find(m => m.message_id === view.id);
+    return offlineDmKind(msg) === view.kind;
+  }
+
+  function clearOfflineDm() {
+    offlineDm = null;
+    el("offline-dm-code").value = "";
+    el("offline-dm-contact").textContent = "";
+    el("offline-dm-help").textContent = "";
+    el("offline-dm-status").textContent = "";
+  }
+
+  function openOfflineDm(msg, kind) {
+    const contact = offlineDmContact();
+    if (!contact || (msg && msg.scope_id !== contact.contact_id)) return;
+    const view = { session: state.mediaSession, accountId: state.account.account_id,
+      contactId: contact.contact_id, id: msg?.message_id, kind };
+    if (!currentOfflineDm(view)) return;
+    clearOfflineDm();
+    offlineDm = view;
+    el("offline-dm-contact").textContent = contact.alias + " (" + shortId(contact.contact_id) + ")";
+    el("offline-dm-title").textContent = !msg ? "Import offline DM or receipt" :
+      kind === "receipt" ? "Export delivery receipt" : "Export offline DM";
+    el("offline-dm-help").textContent = !msg
+      ? "Paste one complete code from this contact. Importing saves the message or updates delivery in this chat."
+      : kind === "receipt" ? "Create a code to return to the sender. It won’t reveal whether you read the message."
+      : "Create a code for this queued text. It stays queued until delivery is confirmed. Deleting it cannot recall a shared code.";
+    const field = el("offline-dm-code");
+    field.classList.toggle("hidden", Boolean(msg));
+    field.readOnly = Boolean(msg);
+    el("offline-dm-copy").classList.add("hidden");
+    el("offline-dm-import").classList.toggle("hidden", Boolean(msg));
+    el("offline-dm-export").classList.toggle("hidden", !msg);
+    const action = el(msg ? "offline-dm-export" : "offline-dm-import");
+    action.disabled = false;
+    openModal("modal-offline-dm");
+    (msg ? action : field).focus();
+  }
+
+  function validOfflineDmSealed(value) {
+    // Allow one extra character in the field so an overlong paste cannot silently become valid.
+    if (typeof value !== "string" || !value.length || value.length > 180 * 1024) return false;
+    try {
+      return btoa(atob(value)) === value;
+    } catch {
+      return false;
+    }
+  }
+
+  async function exchangeOfflineDm(importing) {
+    const view = offlineDm;
+    if (!view || view.busy || view.done || importing === Boolean(view.id)) return;
+    if (!currentOfflineDm(view)) return closeModals();
+    const status = el("offline-dm-status");
+    const field = el("offline-dm-code");
+    const action = el(importing ? "offline-dm-import" : "offline-dm-export");
+    const body = { consent: true, contact_id: view.contactId };
+    if (importing) {
+      // A terminal may include its one final line break. Textarea values normalize CRLF to LF.
+      const code = field.value.replace(/\n$/, "");
+      body.sealed = code.slice(OFFLINE_DM_PREFIX.length);
+      if (!code.startsWith(OFFLINE_DM_PREFIX) || !validOfflineDmSealed(body.sealed)) {
+        status.textContent = "Paste one complete WBG-DM1: code on a single line, without spaces.";
+        field.focus();
+        return;
+      }
+    } else {
+      body.message_id = view.id;
+      body.receipt = view.kind === "receipt";
+    }
+    view.busy = true;
+    action.disabled = true;
+    field.readOnly = true;
+    status.textContent = importing ? "Checking code…" : "Creating code…";
+    const current = () => offlineDm === view && currentOfflineDm(view);
+    try {
+      const result = await apiRequest("POST", "/api/v1/android/dm-file/" + (importing ? "import" : "export"), body);
+      if (!current()) return;
+      if (importing) {
+        if (!["message", "receipt"].includes(result.kind) || !result.message_id) throw new Error();
+        field.value = "";
+        field.classList.add("hidden");
+        status.textContent = result.kind === "message"
+          ? "Message imported. Choose Receipt code on the message to confirm delivery to the sender."
+          : "Delivery confirmed. Read status is unchanged.";
+      } else {
+        if (!validOfflineDmSealed(result.sealed)) throw new Error();
+        field.value = OFFLINE_DM_PREFIX + result.sealed;
+        field.classList.remove("hidden");
+        el("offline-dm-copy").classList.remove("hidden");
+        el("offline-dm-copy").focus();
+        status.textContent = "Code ready. Nothing has been copied or sent.";
+      }
+      view.done = true;
+      action.classList.add("hidden");
+      if (importing) el("modal-offline-dm").focus();
+    } catch (err) {
+      if (!current()) return;
+      status.textContent = err.code === "router_only_hold" ? err.message :
+        err.status === 403 ? "Use Offline mode with strict routing off. Check that you both verified each other and already have a DM session." :
+        err.status === 409 ? "Already imported or no longer awaiting delivery. Check this chat." :
+        err.status === 400 ? "Check the contact, code and both clocks. Only recent, unedited plain text is eligible." :
+        "Could not confirm the exchange. Check this chat before trying again.";
+      action.disabled = false;
+      field.readOnly = !importing;
+    } finally {
+      view.busy = false;
+      if (offlineDm === view && !currentOfflineDm(view)) closeModals();
+    }
+  }
+
+  async function copyOfflineDm() {
+    const view = offlineDm;
+    if (!view?.id || !view.done) return;
+    if (!currentOfflineDm(view)) return closeModals();
+    const field = el("offline-dm-code");
+    const current = () => offlineDm === view && currentOfflineDm(view);
+    try {
+      await navigator.clipboard.writeText(field.value);
+      if (current()) el("offline-dm-status").textContent = "Code copied. Share it only with this contact.";
+    } catch {
+      if (!current()) return;
+      el("offline-dm-status").textContent = "Clipboard unavailable. Copy the selected code manually.";
+      field.focus();
+      field.select();
+    }
+  }
+
   let dmReport = null;
 
   function canReportDm(msg) {
@@ -10376,6 +10569,7 @@
         el("compose-input").focus();
       });
       actions.appendChild(replyBtn);
+      appendOfflineDmAction(actions, msg);
 
       if (canReportDm(msg)) {
         const report = makeEl("button", "msg-action-btn", "Report");
@@ -10607,6 +10801,7 @@
   function renderTimeline(prepending = false) {
     if (state.videoExport && !state.videoExport.current()) cancelVideoExport();
     if (dmReport && !currentReportMessage(dmReport)) closeModals();
+    if (offlineDm && !currentOfflineDm(offlineDm)) closeModals();
     const timeline = el("message-timeline");
     const height = timeline.scrollHeight;
     const top = timeline.scrollTop;
@@ -16193,6 +16388,8 @@
     }
     // Ignore status responses requested before this browser opened the vault.
     state.mediaSession += 1;
+    state.offlineDmCodes = false;
+    if (offlineDm) closeModals();
     clearOfflineSaveSubmissions();
     clearVaultPanel();
     state.vaultViewRequiresUnlock = false;
@@ -17414,6 +17611,10 @@
     });
     el("dm-report-include-text").addEventListener("change", renderDmReport);
     el("dm-report-copy").addEventListener("click", copyDmReport);
+    el("btn-import-offline-dm").addEventListener("click", () => openOfflineDm());
+    el("offline-dm-export").addEventListener("click", () => exchangeOfflineDm(false));
+    el("offline-dm-import").addEventListener("click", () => exchangeOfflineDm(true));
+    el("offline-dm-copy").addEventListener("click", copyOfflineDm);
     el("dm-relay-copy-form").addEventListener("submit", saveRelayCopyGoal);
     el("dm-placement-mode").addEventListener("change", event => {
       if (!state.placementDraft || state.placementUpdate) return;

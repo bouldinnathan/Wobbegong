@@ -52,6 +52,33 @@ use the operator's address instead. The interface choice applies to the search.
 Subsequent TCP connections use Android's usual routing. No Bluetooth,
 location access, background scan or push service is required.
 
+## Exchange a message offline
+
+Development builds can transfer a queued text DM or delivery receipt as
+one encrypted line. Both people need a verified contact and an established
+DM conversation. Exchange a message while connected first. On each device,
+choose **Offline** in Mesh with strict routing off, save, restart and
+unlock. This feature is unavailable in restricted or managed networks.
+
+1. Send plain text while offline. On the queued message, choose **DM code**
+   and **Create encrypted code**. Choose **Copy code** and transfer the
+   entire line privately. A [Linux contact can use the CLI](../../docs/TRANSPORTS.md#offline-message-codes).
+2. In the sender’s DM, the recipient opens **Inspector → Security →
+   Import offline DM or receipt**, pastes the code and chooses **Import
+   code into this DM**.
+3. On the received message, choose **Receipt code**, create the code
+   and return it to the sender. The sender imports it in the same way.
+   The receipt confirms delivery only. A normal read receipt may go out
+   when you reconnect.
+
+Use unedited text up to 32 KiB without replies, previews or attachments.
+Both transfers must finish within seven days of sending. A message already
+queued for a router tunnel must take that route. Copying the line cannot
+confirm delivery. Closing the dialog clears the field. Clipboard history,
+other apps and synced devices may keep the code. Disable sync if necessary
+and clear your clipboard after the handoff. Anyone with the code can see
+its size. You cannot recall a copy someone already has.
+
 ## Limit storage and transfers
 
 Unlock, open **Account and Vault** and expand **Storage and transfers on

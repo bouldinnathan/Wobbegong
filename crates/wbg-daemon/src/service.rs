@@ -95,7 +95,7 @@ use crate::video::{MediaChunkCache, playable_video_type};
 mod media_placement;
 use media_placement::UploadPlacement;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "dm_files.rs"]
 pub(crate) mod dm_files;
 #[path = "handle_lookup.rs"]

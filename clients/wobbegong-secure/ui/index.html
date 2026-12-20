@@ -621,6 +621,9 @@
           </div>
         </div>
 
+        <button type="button" id="btn-import-offline-dm" class="btn btn-sm btn-secondary hidden"
+                aria-haspopup="dialog">Import offline DM or receipt</button>
+
         <form id="dm-relay-copy-form" class="inspector-card hidden" autocomplete="off">
           <label class="field-label" for="dm-relay-copy-goal">Relay copy goal for this DM</label>
           <div class="inline-row">
@@ -1266,6 +1269,28 @@
           <button type="button" id="btn-search-dms-newest" class="btn btn-secondary btn-sm hidden">Newest saved matches</button>
           <button type="button" id="btn-search-dms-older" class="btn btn-secondary btn-sm hidden">Older saved matches</button>
         </div>
+      </div>
+    </div>
+
+    <div id="modal-offline-dm" class="modal-card hidden" role="dialog" aria-modal="true" tabindex="-1"
+         aria-labelledby="offline-dm-title" aria-describedby="offline-dm-contact offline-dm-help offline-dm-privacy">
+      <div class="modal-header">
+        <h3 id="offline-dm-title">Offline DM code</h3>
+        <button type="button" class="modal-close" data-close-modal aria-label="Close and clear offline code">×</button>
+      </div>
+      <div class="modal-body">
+        <strong id="offline-dm-contact" dir="auto"></strong>
+        <p id="offline-dm-help" class="muted-note"></p>
+        <p class="muted-note">Both people need an established DM and must verify each other. Exchange both codes within 7 days of the original message. A receipt confirms delivery only.</p>
+        <p id="offline-dm-privacy" class="muted-note">Your clipboard may sync to other devices. Share the encrypted code privately with this contact only. Anyone carrying it can see its size.</p>
+        <textarea id="offline-dm-code" class="field-textarea hidden" rows="1" wrap="off" maxlength="184330"
+                  dir="ltr" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"
+                  aria-label="Encrypted DM or receipt code" aria-describedby="offline-dm-privacy"
+                  placeholder="Paste WBG-DM1:…"></textarea>
+        <button type="button" id="offline-dm-export" class="btn btn-primary hidden">Create encrypted code</button>
+        <button type="button" id="offline-dm-import" class="btn btn-primary hidden">Import code into this DM</button>
+        <button type="button" id="offline-dm-copy" class="btn btn-primary hidden" aria-describedby="offline-dm-privacy">Copy code</button>
+        <p id="offline-dm-status" class="muted-note" role="status" aria-atomic="true"></p>
       </div>
     </div>
 

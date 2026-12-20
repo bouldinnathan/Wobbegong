@@ -7,7 +7,86 @@ pub(super) const IMPORT: &str = "/api/v1/host/dm-file/import";
 
 #[cfg(not(target_os = "linux"))]
 pub(super) fn run(_: &Path, _: &str, _: &[String]) -> Result<ExitCode, String> {
-    Err("Private DM file transfer is currently available on Linux.".into())
+    Err("The private DM file and code commands are currently available on Linux.".into())
+}
+
+#[cfg(target_os = "linux")]
+const PREFIX: &str = "WBG-DM1:";
+#[cfg(target_os = "linux")]
+const MAX_ENCODED: usize = 180 * 1024;
+
+#[cfg(target_os = "linux")]
+fn decode_envelope(encoded: &[u8]) -> Option<wbg_overlay::SealedEnvelope> {
+    use base64::Engine as _;
+    if encoded.len() > MAX_ENCODED {
+        return None;
+    }
+    let wire = super::STANDARD.decode(encoded).ok()?;
+    wbg_overlay::SealedEnvelope::from_wire_bytes(wire).ok()
+}
+
+#[cfg(target_os = "linux")]
+fn read_code() -> Result<wbg_overlay::SealedEnvelope, &'static str> {
+    use std::io::{self, IsTerminal, Read};
+    const INVALID: &str = "Use exactly one complete WBG-DM1: line with no extra text or spaces.";
+    let stdin = io::stdin();
+    if stdin.is_terminal() {
+        return Err("Pipe or redirect a DM or receipt code into wbg dm import-code.");
+    }
+    let mut input = Vec::new();
+    // Allow CRLF and read one extra byte so an oversized suffix cannot be ignored.
+    stdin
+        .take((PREFIX.len() + MAX_ENCODED + 3) as u64)
+        .read_to_end(&mut input)
+        .map_err(|_| "Could not read the encrypted transfer code.")?;
+    let line = input
+        .strip_suffix(b"\r\n")
+        .or_else(|| input.strip_suffix(b"\n"))
+        .unwrap_or(&input);
+    let encoded = line.strip_prefix(PREFIX.as_bytes()).ok_or(INVALID)?;
+    decode_envelope(encoded).ok_or(INVALID)
+}
+
+#[cfg(target_os = "linux")]
+fn transfer_args<'a>(
+    command: &str,
+    args: &'a [String],
+) -> Result<(&'a str, Option<&'a Path>), &'static str> {
+    let code = command.ends_with("-code");
+    let usage = match command {
+        "import-file" => {
+            "Use wbg dm import-file CONTACT_ID DIRECTORY --consent with a verified contact."
+        }
+        "export-receipt" => {
+            "Use wbg dm export-receipt MESSAGE_ID NEW_DIRECTORY --consent to return a delivery receipt."
+        }
+        "export-file" => {
+            "Use wbg dm export-file MESSAGE_ID NEW_DIRECTORY --consent for a queued text DM."
+        }
+        "import-code" => {
+            "Use wbg dm import-code CONTACT_ID --consent < CODE_FILE with a verified contact."
+        }
+        "receipt-code" => {
+            "Use wbg dm receipt-code MESSAGE_ID --consent > RECEIPT_CODE_FILE for a received text DM."
+        }
+        "export-code" => {
+            "Use wbg dm export-code MESSAGE_ID --consent > DM_CODE_FILE for a queued text DM."
+        }
+        _ => return Err("Unknown DM transfer command."),
+    };
+    let (id, directory) = match args {
+        [id, consent] if code && consent == "--consent" => (id, None),
+        [id, path, consent]
+            if !code && consent == "--consent" && !path.is_empty() && !path.starts_with("--") =>
+        {
+            (id, Some(Path::new(path)))
+        }
+        _ => return Err(usage),
+    };
+    if !command.starts_with("import-") && !wbg_daemon::valid_offline_dm_id(id) {
+        return Err(usage);
+    }
+    Ok((id, directory))
 }
 
 #[cfg(target_os = "linux")]
@@ -17,30 +96,20 @@ pub(super) fn run(dir: &Path, command: &str, args: &[String]) -> Result<ExitCode
     use serde_json::json;
     use wbg_crypto::AccountId;
     use wbg_daemon::valid_offline_dm_id as message_id;
-    use wbg_overlay::SealedEnvelope;
     const INVALID: &str = "The daemon did not confirm a valid DM file transfer.";
 
-    let importing = command == "import-file";
-    let receipt = command == "export-receipt";
-    let usage = if importing {
-        "Use wbg dm import-file CONTACT_ID DIRECTORY --consent with a verified contact."
-    } else if receipt {
-        "Use wbg dm export-receipt MESSAGE_ID NEW_DIRECTORY --consent to return a delivery receipt."
-    } else {
-        "Use wbg dm export-file MESSAGE_ID NEW_DIRECTORY --consent for a queued text DM."
-    };
-    let [id, directory, consent] = args else {
-        return Err(usage.into());
-    };
-    if consent != "--consent" || directory.is_empty() || directory.starts_with("--") {
-        return Err(usage.into());
-    }
-    let directory = Path::new(directory);
+    let (id, directory) = transfer_args(command, args)?;
+    let importing = matches!(command, "import-file" | "import-code");
+    let receipt = matches!(command, "export-receipt" | "receipt-code");
+    let code = directory.is_none();
     let (path, body) = if importing {
         if id.len() > 64 || AccountId::from_wbg0_string(id).is_err() {
             return Err("Use the verified contact's full WBG0 account ID.".into());
         }
-        let envelope = files::read(directory)?;
+        let envelope = match directory {
+            Some(path) => files::read(path)?,
+            None => read_code()?,
+        };
         (
             IMPORT,
             json!({
@@ -48,9 +117,6 @@ pub(super) fn run(dir: &Path, command: &str, args: &[String]) -> Result<ExitCode
             }),
         )
     } else {
-        if !message_id(id) {
-            return Err(usage.into());
-        }
         (
             EXPORT,
             json!({ "message_id": id, "receipt": receipt, "consent": true }),
@@ -65,6 +131,7 @@ pub(super) fn run(dir: &Path, command: &str, args: &[String]) -> Result<ExitCode
             (403, _) => "Verify the contact first. Outside a restricted mesh, choose Mesh > Offline with strict mode off, restart and unlock. The --offline launch flag alone is insufficient.",
             (409, _) if importing => "This handoff was already processed or conflicts with the saved conversation. Check the DM before retrying.",
             (404, _) => "Check that the running daemon supports DM files and that the message or contact still exists.",
+            _ if importing && code => "Could not verify this code. Check the sender, both clocks and the seven-day limit. Copy the entire line.",
             _ if importing => "Could not verify this handoff. Check the sender, both clocks and the seven-day limit. Copy the entire folder.",
             _ if receipt => "Choose a received text DM that supports a delivery receipt.",
             _ => "Choose a pending plain text DM under seven days old and up to 32 KiB. Edits, replies, attachments and embeds are excluded.",
@@ -77,6 +144,9 @@ pub(super) fn run(dir: &Path, command: &str, args: &[String]) -> Result<ExitCode
             .filter(|id| message_id(id))
             .ok_or(INVALID)?;
         match reply["kind"].as_str() {
+            Some("message") if code => println!(
+                "Message imported. Using the same vault, return a delivery receipt with wbg dm receipt-code {id} --consent > RECEIPT_CODE_FILE"
+            ),
             Some("message") => println!(
                 "Message imported. Using the same vault, return a delivery receipt with wbg dm export-receipt {id} NEW_DIRECTORY --consent"
             ),
@@ -85,8 +155,17 @@ pub(super) fn run(dir: &Path, command: &str, args: &[String]) -> Result<ExitCode
         }
     } else {
         let sealed = reply["sealed"].as_str().ok_or(INVALID)?;
-        let wire = STANDARD.decode(sealed).map_err(|_| INVALID)?;
-        let envelope = SealedEnvelope::from_wire_bytes(wire).map_err(|_| INVALID)?;
+        let envelope = decode_envelope(sealed.as_bytes()).ok_or(INVALID)?;
+        let Some(directory) = directory else {
+            use std::io::{self, Write};
+            let mut output = io::stdout().lock();
+            writeln!(output, "{PREFIX}{sealed}")
+                .and_then(|()| output.flush())
+                .map_err(
+                    |_| "Could not write the complete encrypted code. Discard any partial output.",
+                )?;
+            return Ok(ExitCode::SUCCESS);
+        };
         files::write(directory, &envelope)?;
         if receipt {
             println!("Delivery receipt exported. Return the whole directory to the sender.");

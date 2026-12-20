@@ -2581,6 +2581,7 @@ body.pairing {
 }
 
 #modal-verify .muted-note,
+#modal-offline-dm .muted-note,
 #modal-dm-report .muted-note {
   color: var(--text-secondary);
   font-size: 13px;
@@ -2616,8 +2617,22 @@ body.pairing {
   resize: vertical;
 }
 
+#modal-offline-dm .modal-body,
 #modal-dm-report .modal-body {
   gap: 10px;
+}
+
+#offline-dm-contact {
+  overflow-wrap: anywhere;
+}
+
+#offline-dm-code {
+  flex: none;
+  min-width: 0;
+  font: 16px/1.5 var(--font-mono);
+  white-space: pre;
+  overflow: auto hidden;
+  resize: none;
 }
 
 #dm-report-preview {

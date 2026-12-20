@@ -29,6 +29,8 @@ struct Export {
     consent: bool,
     message_id: String,
     receipt: bool,
+    #[serde(default)]
+    contact_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -140,23 +142,44 @@ fn pending_text(
 }
 
 impl DaemonCore {
-    pub(crate) async fn dm_file_request(&self, action: &str, body: &[u8]) -> Result<Value> {
+    fn permits_offline_handoff(&self, rt: &UnlockedRuntime) -> bool {
+        self.network.offline()
+            && !self.network.strict()
+            && !self.overlay.mesh_restricted()
+            && !rt.roster().managed()
+    }
+
+    pub(crate) async fn mobile_dm_codes_enabled(&self) -> bool {
+        let guard = self.unlocked.lock().await;
+        guard
+            .as_ref()
+            .is_some_and(|rt| self.permits_offline_handoff(rt))
+    }
+
+    pub(crate) async fn dm_file_request(
+        &self,
+        action: &str,
+        body: &[u8],
+        require_contact: bool,
+    ) -> Result<Value> {
         if body.len() > 192 * 1024 {
             return Err(DaemonError::PayloadTooLarge);
         }
         let mut guard = self.unlocked.lock().await;
         let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
-        if !self.network.offline()
-            || self.network.strict()
-            || self.overlay.mesh_restricted()
-            || rt.roster().managed()
-        {
+        if !self.permits_offline_handoff(rt) {
             return Err(DaemonError::Forbidden(
                 "offline DM handoff is disabled".into(),
             ));
         }
         match action {
-            "export" => Self::export_dm_file(rt, serde_json::from_slice(body)?),
+            "export" => {
+                let request: Export = serde_json::from_slice(body)?;
+                if require_contact && request.contact_id.is_none() {
+                    return Err(invalid());
+                }
+                Self::export_dm_file(rt, request)
+            }
             "import" => self.import_dm_file(rt, serde_json::from_slice(body)?),
             _ => Err(invalid()),
         }
@@ -167,6 +190,9 @@ impl DaemonCore {
             return Err(DaemonError::ConsentRequired);
         }
         let record = stored_text(rt, &request.message_id)?;
+        if request.contact_id.is_some_and(|id| id != record.scope_id) {
+            return Err(invalid());
+        }
         let (_, peer) = verified_peer(rt, &record.scope_id)?;
         let frame = if request.receipt {
             // Confirm delivery only. A handoff never discloses read state.

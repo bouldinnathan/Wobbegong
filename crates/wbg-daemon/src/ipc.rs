@@ -1323,31 +1323,43 @@ async fn serve_ui_gateway_request(
         None
     };
     // Only a native, privately bootstrapped phone session may change device
-    // preferences. Keep this outside the shared browser/host route table.
+    // preferences or exchange offline codes. Keep both out of shared routes.
     let mobile = core.config.mobile_media_controls
         && matches!(state.access, UiAccess::PrivateHeader(_))
         && state.has_session_cookie(&parsed.headers)
         && find_header(&parsed.headers, "x-wbg-ui-request") == Some("1");
-    let mut response = if mobile
-        && parsed.method == "POST"
-        && seg_refs.as_slice() == ["api", "v1", "android", "media-limit"]
-    {
-        match parse_json_body(&body.bytes) {
-            Ok(change) => core
-                .save_mobile_limit(change)
-                .await
-                .map(|()| json!({"ok": true})),
-            Err(error) => Err(error),
+    let mut response = match (mobile, parsed.method.as_str(), seg_refs.as_slice()) {
+        (true, "POST", ["api", "v1", "android", "media-limit"]) => {
+            match parse_json_body(&body.bytes) {
+                Ok(change) => core
+                    .save_mobile_limit(change)
+                    .await
+                    .map(|()| json!({"ok": true})),
+                Err(error) => Err(error),
+            }
         }
-    } else {
-        dispatch_json_route(
-            core,
-            &parsed.method,
-            segments,
-            &body.bytes,
-            paired_generation,
-        )
-        .await
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        (
+            true,
+            "POST",
+            [
+                "api",
+                "v1",
+                "android",
+                "dm-file",
+                action @ ("export" | "import"),
+            ],
+        ) => core.dm_file_request(action, &body.bytes, true).await,
+        _ => {
+            dispatch_json_route(
+                core,
+                &parsed.method,
+                segments,
+                &body.bytes,
+                paired_generation,
+            )
+            .await
+        }
     };
     drop(activation);
     drop(body);
@@ -1368,6 +1380,10 @@ async fn serve_ui_gateway_request(
                 "paused"
             }),
         );
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if core.mobile_dm_codes_enabled().await {
+            status["offline_dm_codes"] = json!(true);
+        }
     }
     if let UiAccess::Pairing(pairing) = &state.access
         && let Ok(serde_json::Value::Object(fields)) = &mut response
@@ -2036,7 +2052,7 @@ async fn handle_ipc_connection(
     {
         // Only the host capability can move files. The browser API and
         // development gateway both deny the entire host namespace.
-        let result = core.dm_file_request(action, &body.bytes).await;
+        let result = core.dm_file_request(action, &body.bytes, false).await;
         drop(body);
         return match result {
             Ok(value) => write_json_response(&mut stream, 200, "OK", &value).await,
