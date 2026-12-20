@@ -150,6 +150,7 @@
   let discordBundle = null;
   let discrubZip = null;
   let discordArchive = null;
+  let discordHistory = null;
   let discordArchiveSource = null;
   let discordArchiveLoad = 0;
   let discordArchiveRead = null;
@@ -12132,6 +12133,7 @@
       setDiscrubZip(null);
     }
     discordArchive = archive;
+    discordHistory = archive && discordHistoryCoverage(archive);
     discordArchiveSource = source;
     discordSavedSearch = null;
     discordArchiveMessageId = messageId;
@@ -12148,6 +12150,85 @@
   function discordArchiveIsOpen(archive) {
     return state.unlocked && discordArchive === archive &&
       !el("modal-discord-archive").classList.contains("hidden");
+  }
+
+  // Keep sub-millisecond precision and normalize offsets. Date.parse alone
+  // would merge distinct edits and assign a local zone to ambiguous times.
+  function discordEditInstant(raw) {
+    const match = /^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/.exec(raw);
+    if (!match) return null;
+    const [, day, hour, minute, second, fraction, zone] = match;
+    const instant = Date.parse(day + "T" + hour + ":" + minute + ":" + second + zone);
+    if (!Number.isFinite(instant) || new Date(day).toISOString().slice(0, 10) !== day) return null;
+    return instant + "/" + (fraction || "").padEnd(9, "0");
+  }
+
+  function discordHistoryCoverage(archive) {
+    // Compute against the entire selection once, before search, paging or
+    // the 50-row display limit. Focused views contain only partial history.
+    const ids = new Set(archive.entries.map(({ id }) => id));
+    const conflicts = new Set();
+    const missing = new Set();
+    let edited = 0;
+    for (const message of archive.entries) {
+      const byTime = new Map();
+      let invalidTime = false;
+      let reportedEdit = false;
+      let differentText = false;
+      for (const version of [message, ...(message.previous_versions || [])]) {
+        const ref = version.reference;
+        const target = discordSourceId(ref?.messageId);
+        if (!archive.focused_message && target && !ids.has(target) &&
+            (ref.guildId ?? archive.guild_id) === archive.guild_id &&
+            (ref.channelId ?? archive.channel_id) === archive.channel_id) {
+          missing.add(target);
+        }
+        // A reported edit can explain a change from the original text.
+        // Author labels, URL changes and duplicate imports are not votes.
+        const time = version.edited_at ? discordEditInstant(version.edited_at) : "original";
+        if (time === null) invalidTime = true;
+        else if (time !== "original") reportedEdit = true;
+        if (version.text !== message.text) differentText = true;
+        if (byTime.has(time) && byTime.get(time) !== version.text) conflicts.add(message.id);
+        byTime.set(time, version.text);
+      }
+      if (invalidTime && differentText) conflicts.add(message.id);
+      if (reportedEdit) edited += 1;
+    }
+    const notes = [archive.focused_message ? "Partial view · reply gaps unknown" : "Unconfirmed history"];
+    if (edited) notes.push(edited + " with reported edits");
+    if (conflicts.size) notes.push(conflicts.size + " with conflicting text");
+    if (missing.size) notes.push(missing.size + (missing.size === 1 ? " reply target missing here" : " reply targets missing here") +
+      " (deletion unknown)");
+    if (archive.entries.some((entry) => entry.previous_versions?.length)) {
+      notes.push("Import order cannot prove edit order. Copies add no independent witnesses.");
+    }
+    return { ids, conflicts, summary: notes.join(" · ") };
+  }
+
+  function discordReplyControl(archive, message) {
+    const ids = [archive.guild_id, archive.channel_id, message.id].map(discordSourceId);
+    if (message.source_removed || ids.includes(null)) return null;
+    const url = "https://discord.com/channels/" + ids.join("/");
+    const details = makeEl("details");
+    details.appendChild(makeEl("summary", "", "Reply in Discord"));
+    details.appendChild(makeEl("p", "muted-note",
+      "Discord will receive the server, channel and message IDs and see your connection. Use your own account with permission to post. No message text is sent."));
+    const addAction = (label, action) => {
+      const button = makeEl("button", "btn btn-xs btn-secondary", label);
+      button.type = "button";
+      const current = () => button.isConnected && discordArchiveIsOpen(archive) &&
+        discordArchiveSource === null && !discordSavedSearch;
+      button.addEventListener("click", () => {
+        if (current()) return action(button, current);
+      });
+      details.appendChild(button);
+    };
+    if (!androidArchiveExport) {
+      addAction("Open in Discord to reply", () => window.open(url, "_blank", "noopener,noreferrer"));
+    }
+    addAction("Copy Discord link", (button, current) => copyCompactCode(button, url, "Discord link", current));
+    return details;
   }
 
   function discordReferenceControl(reference, navigation) {
@@ -12207,6 +12288,9 @@
       row.appendChild(makeEl("p", "muted-note", versionLabel));
     }
     row.appendChild(makeEl("strong", "", message.author + " · " + message.timestamp));
+    if (message.id && discordHistory?.conflicts.has(message.id)) {
+      row.appendChild(makeEl("p", "muted-note", "Conflicting text · edit times cannot explain these differences. Compare the versions below."));
+    }
     appendDiscordRemovalNote(row, removed);
     if (message.source_format === "discord_data_package") {
       row.appendChild(makeEl("p", "muted-note", "Discord Data Package"));
@@ -12215,7 +12299,8 @@
     }
     row.appendChild(makeEl("div", "", message.text || "(No message text)"));
     if (message.edited_at) {
-      row.appendChild(makeEl("p", "muted-note", "Source edit time " + message.edited_at));
+      row.appendChild(makeEl("p", "muted-note", (discordEditInstant(message.edited_at) === null ?
+        "Unclear edit time in file · " : "Reported source edit · ") + message.edited_at));
     }
     if (message.reference?.messageId) {
       row.appendChild(discordReferenceControl(message.reference, navigation));
@@ -12311,7 +12396,7 @@
     let navigation = null;
     if (showSavedChannelActions) {
       const savedKeys = new Set(Array.from(el("discord-saved-channel").children, (option) => option.value));
-      navigation = { archive: discordArchive, messageIds: new Set(entries.map(({ id }) => id)), savedKeys };
+      navigation = { archive: discordArchive, messageIds: discordHistory.ids, savedKeys };
       const parentId = discordSourceId(discordArchive.parent_id);
       const parentKey = discordArchive.guild_id + "/" + parentId;
       if (parentId && parentId !== discordArchive.channel_id && savedKeys.has(parentKey) &&
@@ -12352,7 +12437,8 @@
         discordArchiveMessageId && !matches.length ? "Message is no longer in this saved channel." :
         matches.length + " of " + (focused?.channel_message_count ?? entries.length) +
         " messages" + (matches.length > 50 ? " · showing 50" : "")) +
-      (discordArchiveSource ? discordPreviewSummary(discordArchive, matches.length < entries.length) : importNote);
+      (discordArchiveSource ? discordPreviewSummary(discordArchive, matches.length < entries.length) : importNote) +
+      " · " + discordHistory.summary;
     for (const message of matches.slice(-50).reverse()) {
       const anchor = message.id === discordArchiveMessageId;
       const index = anchor ? focused?.matched_previous_index : null;
@@ -12372,6 +12458,8 @@
         row.dataset.discordFocus = "true";
       }
       if (showSavedChannelActions) {
+        const reply = discordReplyControl(discordArchive, message);
+        if (reply) row.appendChild(reply);
         row.appendChild(discordMessageErasureControl(discordArchive, message.id));
       }
       results.appendChild(row);
@@ -12576,6 +12664,11 @@
       if (guildId !== part.guild_id || channelId !== part.channel_id || type !== part.channel_type) {
         throw new Error("JSON parts must belong to the selected Discord server channel.");
       }
+      if (preview.parent_id && part.parent_id && preview.parent_id !== part.parent_id) {
+        throw new Error("These files disagree about the parent channel or category. Review the exports separately.");
+      }
+      preview.parent_id ??= part.parent_id;
+      preview.parent ||= part.parent;
       messageCount += part.sourceMessageCount;
       if (messageCount > MAX_DISCORD_MESSAGES) {
         throw new Error("Choose JSON parts with at most 20,000 total messages.");
@@ -12894,8 +12987,7 @@
         button.disabled = !consent.checked;
         showToast(err.code === "archive_storage_full" ? "Archive storage is full. Remove a saved channel and retry." :
           err.status === 413 ? "This channel archive is too large to save." :
-          err.status === 409 && source.source_parts ? "The parts contain conflicting message versions or differ from the saved channel." :
-          err.status === 409 && source.snapshot ? "The export differs from the saved channel type." :
+          err.status === 409 ? "Check the saved channel type, thread parent and message version limit before retrying." :
           "Could not save this archive.", "error");
       }
     }
@@ -12934,7 +13026,7 @@
         if (err.code === "local_request_busy") {
           showToast(err.message, "info");
         } else if (messageId && err.status === 404) {
-          showToast(fromArchive ? "The referenced message was not captured in that saved channel." :
+          showToast(fromArchive ? "The referenced message is unavailable in that saved channel." :
             "This search match is no longer saved. Search again.", "info");
         } else {
           showToast("Could not open this saved archive.", "error");

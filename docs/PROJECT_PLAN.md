@@ -515,8 +515,15 @@ lost-device revocation across independent installations remain open.
 - [ ] COM-08 Select export, Markdown, wiki, gaming and Git tools from user feedback. Check recording consent, extension isolation, API, bot and federation permissions.
 - [ ] COM-09 Support personal, work and temporary identities with optional recovery. Restrict management of company accounts to their disclosed scope and prevent cross-profile leaks.
 - [ ] COM-10 Offer owner, shared and delegated governance, succession and approval for destructive actions. Resolve disconnected policy conflicts without restoring revoked access.
-- [ ] COM-11 Preserve permitted server structure, threads and history across authorized imports. Distinguish conflicting observations, source edits and gaps without counting replicas as witnesses.
+- [x] COM-11 Preserve permitted server structure, threads and history across authorized imports. Distinguish conflicting observations, source edits and gaps without counting replicas as witnesses.
 - [ ] COM-12 Show private archive, shared migration and ongoing sync separately. Require the actual author’s permission to publish outward and offer a source-app fallback.
+
+Development builds [compare private exports](IMPORTS.md#current-implementation-boundary).
+They preserve a thread's parent across sparse imports, flag text conflicts
+and count missing reply targets in the full local channel. Copies add no
+witnesses. **Reply in Discord** opens the saved message only on request.
+Shared migration, live sync and posting from Wobbegong remain unavailable.
+Any future posting connector needs the actual author's current authorization.
 
 **Exit** — A membership change affects new and historical access consistently.
 Honor the [community and Discord decisions](DISCORD_COMMUNITY_BETA_PLAN.md)

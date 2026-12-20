@@ -4870,10 +4870,38 @@ const overlap = {
   ],
 };
 const removalReport = { ...archive, messages: [{ ...archive.messages[0], wobbegongSourceRemoved: true }] };
+const archiveOpens = [];
+window.open = (...args) => archiveOpens.push(args);
+const editRow = overlap.messages[0];
+await chooseArchive({ ...archive, messages: [
+  editRow, { ...editRow, timestampEdited: "2026-11-27T07:00:00.000-05:00", content: "Different text" },
+  { ...archive.messages[1], id: "105" },
+] });
+const historyStatus = () => byId.get("discord-archive-status").textContent;
+if (!historyStatus().includes("1 with conflicting text") || !historyStatus().includes("1 reply target missing here") ||
+    !collectText(byId.get("discord-archive-results")).includes("Conflicting text") ||
+    collectText(byId.get("discord-archive-results")).includes("Reply in Discord")) {
+  throw new Error("A preview must flag disagreement at one instant and count only distinct local reply gaps");
+}
+await chooseArchive({ ...archive, messages: [
+  editRow, { ...editRow, author: { name: "Later nickname" } },
+  { ...editRow, timestampEdited: "2026-11-27T12:00:00.000001Z", content: "Another edit" },
+] });
+if (!historyStatus().includes("1 with reported edits") || historyStatus().includes("conflicting text")) {
+  throw new Error("Neither metadata changes nor distinct sub-millisecond edit times establish a text conflict");
+}
+await chooseArchive({ ...archive, messages: [
+  editRow, { ...editRow, timestampEdited: "2026-02-30T00:00:00Z", content: "Unknown edit" },
+] });
+if (!historyStatus().includes("1 with conflicting text") ||
+    !collectText(byId.get("discord-archive-results")).includes("Unclear edit time")) {
+  throw new Error("Invalid edit dates cannot explain differing text");
+}
 await chooseArchive(removalReport, overlap, firstArchivePart);
 const overlapPreview = collectText(byId.get("discord-archive-results"));
 const previewStatus = byId.get("discord-archive-status");
 if (!overlapPreview.includes("Updated coral forecast") || !overlapPreview.includes("Coral forecast") ||
+    !previewStatus.textContent.includes("1 with reported edits") || previewStatus.textContent.includes("conflicting text") ||
     !overlapPreview.includes("Earlier observed versions") || !overlapPreview.includes("updated-map.png") ||
     !previewStatus.textContent.includes("2 of 2 messages · 4 input rows · 1 additional version · 1 repeated row") ||
     !previewStatus.textContent.includes("Private chats and media files are excluded") ||
@@ -4894,6 +4922,7 @@ const editedPage = new Blob([JSON.stringify([{
 discrubPages.files = [repeatedPage, repeatedPage, editedPage];
 await discrubPages.dispatch("change");
 if (!previewStatus.textContent.includes("3 input rows · 1 additional version · 1 repeated row") ||
+    !previewStatus.textContent.includes("1 with conflicting text") ||
     !collectText(byId.get("discord-archive-results")).includes("Revised page") ||
     (collectText(byId.get("discord-archive-results")).match(/Repeated Discrub row/g) || []).length !== 1 ||
     collectText(byId.get("discord-archive-results")).includes("Source removal reported") ||
@@ -4916,6 +4945,7 @@ byId.get("discord-archive-query").value = "Harbor coral";
 await byId.get("discord-archive-query").dispatch("input");
 const archiveText = collectText(byId.get("discord-archive-results"));
 if (!archiveText.includes("Coral forecast") || archiveText.includes("Unrelated text") ||
+    previewStatus.textContent.includes("missing here") ||
     !previewStatus.textContent.includes("2 input rows · 0 additional versions · 0 repeated rows") ||
     !previewStatus.textContent.includes("Saving includes messages hidden by this filter")) {
   throw new Error("Discord archive search must filter the view and keep the scope of saving clear");
@@ -4963,7 +4993,17 @@ const savedArchiveText = collectText(byId.get("discord-archive-results"));
 if (!savedArchiveText.includes("Coral forecast") || savedArchiveText.includes("Unrelated text")) {
   throw new Error("Saved server text must remain searchable after clearing and reopening the view");
 }
+const savedDiscordReply = findNodes(byId.get("discord-archive-results"), (node) =>
+  node.tagName === "BUTTON" && node.textContent === "Open in Discord to reply")[0];
+if (archiveOpens.length || !savedDiscordReply) throw new Error("Opening a saved channel must remain local");
+await savedDiscordReply.click();
+if (JSON.stringify(archiveOpens) !== JSON.stringify([["https://discord.com/channels/100/101/102", "_blank", "noopener,noreferrer"]])) {
+  throw new Error("Only validated IDs may enter a Discord link, without attachment URLs, text, opener or referrer");
+}
 await byId.get("btn-search-saved-discord").click();
+await savedDiscordReply.click();
+if (archiveOpens.length !== 1) throw new Error("A stale archive row must not open Discord");
+delete window.open;
 if (!byId.get("discord-archive-status").textContent.includes("1 match across 1 saved channel") ||
     !collectText(byId.get("discord-archive-results")).includes("Coral forecast")) {
   throw new Error("Search across saved archives must show the matching channel and message");
@@ -5100,7 +5140,7 @@ if (parentChannel.classList.contains("hidden")) {
 const threadRow = (text) => findNodes(archiveResults, (node) =>
   node.tagName === "ARTICLE" && collectText(node).includes(text))[0];
 await referenceButtons(threadRow("Uncaptured parent message"))[0].click();
-if (!collectText(byId.get("toast-container")).includes("referenced message was not captured") ||
+if (!collectText(byId.get("toast-container")).includes("referenced message is unavailable") ||
     !collectText(archiveResults).includes("Thread reply")) {
   throw new Error("A missing target in a saved channel must keep the source view and explain the gap");
 }

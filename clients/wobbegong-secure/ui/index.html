@@ -1172,7 +1172,12 @@
       <div class="modal-body stack-form">
         <label for="discord-archive-file">Choose Discord channel JSON files, a Discord ZIP, or a Wobbegong channel export</label>
         <input type="file" id="discord-archive-file" accept=".zip,application/zip,.json,application/json" multiple>
-        <p class="muted-note">Personal archive. Author names and dates come from the file. Source coverage and security are unknown.</p>
+        <p class="muted-note"><strong>Private archive</strong> · Saved exports stay in this vault. Author names, dates and coverage are unverified.</p>
+        <details>
+          <summary>Sharing and sync</summary>
+          <p class="muted-note">Shared migration is unavailable. Imports stay in your vault.</p>
+          <p class="muted-note">Ongoing sync is unavailable. Import a new export to update your history. Wobbegong cannot post to Discord.</p>
+        </details>
         <div id="discord-package-picker" class="stack-form hidden">
           <label id="discord-package-label" for="discord-package-channel">Server channel</label>
           <select id="discord-package-channel" class="field-input" aria-describedby="discord-package-help"></select>

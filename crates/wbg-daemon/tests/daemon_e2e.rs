@@ -8997,12 +8997,29 @@ async fn saved_discord_channel_is_private_versioned_and_reopens_after_restart() 
     assert_eq!(merged["entries"][1]["id"], "103");
     let extra = json!({
         "guild": {"id": "100", "name": "Archive server"},
-        "channel": {"id": "105", "type": "GuildTextChat", "name": "maps"},
+        "channel": {"id": "105", "type": "GuildPublicThread", "name": "maps",
+            "categoryId": "101", "category": "reef"},
         "messages": [{"id": "106", "timestamp": "2026-11-27T15:00:00+00:00",
             "content": format!("{} {text}", "İ".repeat(250)),
             "author": {"name": "Harbor"}}]
     });
-    assert_eq!(api.post(route, save(&extra, true)).await.0, 200);
+    let sparse = json!({
+        "guild": {"id": "100"}, "channel": {"id": "105", "type": "GuildPublicThread"},
+        "messages": extra["messages"]
+    });
+    let thread_parts = |first: &Value| {
+        json!({
+            "source_parts": [first.to_string(), extra.to_string()],
+            "authorized_to_retain": true,
+        })
+    };
+    let mut moved = extra.clone();
+    moved["channel"]["categoryId"] = json!("999");
+    assert_eq!(api.post(route, thread_parts(&moved)).await.0, 400);
+    // Only the second part names the parent. A sparse re-import must preserve that link.
+    assert_eq!(api.post(route, thread_parts(&sparse)).await.0, 200);
+    assert_eq!(api.post(route, save(&sparse, true)).await.0, 200);
+    assert_eq!(api.post(route, save(&moved, true)).await.0, 409);
 
     // A repeated partial import preserves the previously saved version order and history.
     let (status, repeated_parts) = api.post(route, save_parts(&conflicting_part, true)).await;
@@ -9080,6 +9097,18 @@ async fn saved_discord_channel_is_private_versioned_and_reopens_after_restart() 
         api.get(route).await.1["channels"].as_array().unwrap().len(),
         2
     );
+    let (opened, mut thread) = api.get("/api/v1/archives/discord/100/105").await;
+    assert_eq!(opened, 200);
+    assert_eq!(thread["server"], "Archive server");
+    assert_eq!(thread["channel"], "maps");
+    assert_eq!(thread["parent_id"], "101");
+    assert_eq!(thread["parent"], "reef");
+    thread["parent_id"] = json!("999");
+    let moved_snapshot = json!({
+        "snapshot": {"format": "wobbegong.discord-channel", "version": 1, "archive": thread},
+        "authorized_to_retain": true
+    });
+    assert_eq!(api.post(route, moved_snapshot).await.0, 409);
     let (opened, view) = api.get(channel).await;
     assert_eq!(opened, 200);
     let entries = view["entries"].as_array().unwrap();

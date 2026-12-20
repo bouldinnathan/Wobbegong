@@ -465,6 +465,59 @@ fn bounded_label(raw: Option<String>, fallback: &str) -> String {
         .collect()
 }
 
+fn check_thread_parent(saved: &SavedChannel, incoming: Option<&str>) -> Result<()> {
+    if matches!(saved.kind.as_str(), "GuildNewsThread" | "GuildPublicThread")
+        && let (Some(old), Some(new)) = (saved.parent_id.as_deref(), incoming)
+        && old != new
+    {
+        return Err(DaemonError::Conflict(
+            "saved Discord thread has a different parent channel".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn merge_channel_metadata(
+    saved: &mut SavedChannel,
+    sources: &[(SourceExport, blake3::Hash)],
+) -> Result<()> {
+    let mut ids = sources
+        .iter()
+        .filter_map(|(part, _)| part.channel.category_id.as_deref())
+        .filter(|id| source_id(id).is_some());
+    if let Some(id) = ids.next() {
+        if ids.any(|other| other != id) {
+            return Err(DaemonError::InvalidInput(
+                "Discord JSON parts have different parent IDs".into(),
+            ));
+        }
+        check_thread_parent(saved, Some(id))?;
+        // A channel can move categories. Do not carry the previous category's name across.
+        if saved.parent_id.as_deref().is_some_and(|old| old != id) {
+            saved.parent = None;
+        }
+        saved.parent_id = Some(id.to_owned());
+    }
+    let first_label = |field: fn(&SourceExport) -> &Option<String>| {
+        sources.iter().find_map(|(part, _)| {
+            field(part)
+                .as_ref()
+                .filter(|label| !label.trim().is_empty())
+                .cloned()
+        })
+    };
+    if saved.kind.is_empty() {
+        saved.server = "Discord server".into();
+        saved.channel = "Imported channel".into();
+    }
+    saved.server = bounded_label(first_label(|part| &part.guild.name), &saved.server);
+    saved.channel = bounded_label(first_label(|part| &part.channel.name), &saved.channel);
+    if let Some(label) = first_label(|part| &part.channel.category) {
+        saved.parent = Some(bounded_label(Some(label), ""));
+    }
+    Ok(())
+}
+
 impl SourceMessage {
     fn belongs_to(&self, guild_id: &str, channel_id: &str, requires_channel: bool) -> bool {
         self.channel_id
@@ -927,6 +980,7 @@ fn save_discord_snapshot(rt: &UnlockedRuntime, snapshot: DiscordArchiveSnapshot)
         entries,
     } = snapshot.archive;
     let mut saved = load_channel(&rt.vault, &guild_id, &channel_id)?.unwrap_or_default();
+    check_thread_parent(&saved, parent_id.as_deref())?;
     if saved.kind.is_empty() {
         saved.server = server;
         saved.channel = channel;
@@ -1471,18 +1525,7 @@ impl DaemonCore {
             ));
         }
         if saved.kind.is_empty() || source.source_format.is_channel_json() {
-            saved.server = bounded_label(source.guild.name.clone(), "Discord server");
-            saved.channel = bounded_label(source.channel.name.clone(), "Imported channel");
-            saved.parent_id = source
-                .channel
-                .category_id
-                .clone()
-                .filter(|id| source_id(id).is_some());
-            saved.parent = source
-                .channel
-                .category
-                .clone()
-                .map(|label| bounded_label(Some(label), ""));
+            merge_channel_metadata(&mut saved, &sources)?;
         }
         saved.kind.clone_from(&source.channel.kind);
         let parts = sources

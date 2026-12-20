@@ -3036,7 +3036,15 @@ body.pairing {
   border-radius: 0.25rem;
 }
 
+/* Scroll the dialog instead of squeezing the results and their controls
+   to zero height when the archive forms fill the available space. */
+#modal-discord-archive .modal-body > * {
+  flex-shrink: 0;
+  min-width: 0;
+}
+
 #discord-archive-results article {
+  flex-shrink: 0;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }

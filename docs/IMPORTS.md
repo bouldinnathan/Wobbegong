@@ -46,6 +46,10 @@ encryption and admission rules.
 
 ## Current implementation boundary
 
+Saved Discord channels form a private archive in your local vault. Shared migration and
+ongoing synchronization with Discord are unavailable. To update your local
+history, select and save another authorized export.
+
 The secure client can open a user-supplied DiscordChatExporter-compatible
 server channel JSON file from **Search → Open Discord export**. It requires a
 nonzero server ID and an allowed channel type (text, announcement, or public
@@ -93,6 +97,14 @@ SQLCipher. The client displays attachment references as text. Each newly
 observed version records the file digest, observation time and a signature
 from the local vault identity. The signature represents the local observation.
 Source authorship, dates, completeness and original security remain unverified.
+
+**Comparing versions in development builds.** A source edit time is a claim
+in the export. It can explain a change from an undated original or another
+edit. Different texts at the same edit time, two texts with no edit time,
+or conflicting texts with an invalid date remain unresolved. A change of
+nickname alone produces no text conflict. Import order cannot establish
+when Discord edits happened or which text is correct. Repeated imports
+and storage replicas add no independent witnesses.
 
 Re-imports merge by server, channel and message ID. Distinct observed versions
 stay under the same message. After each save, the viewer shows the number of
@@ -165,6 +177,24 @@ its saved parent with **Open saved parent channel**. **Show full channel**
 returns from a focused message to that channel's message list. Missing
 destinations stay unavailable. Following a reference makes no request to
 Discord.
+
+Development builds keep saved names and parent links when a later channel
+export omits them. If parts give different parent IDs, inspect each export
+separately. An import that changes a saved thread's parent is refused.
+An ordinary channel can move to a new category.
+
+Development builds flag missing reply targets only when they can check
+the full local channel. Search results and nearby messages cover a subset
+and cannot establish a gap. A missing target never establishes deletion.
+
+In development builds, expand **Reply in Discord** on a saved message.
+Previews and messages with reported removals have no reply action.
+**Open in Discord to reply** opens
+`https://discord.com/channels/<server>/<channel>/<message>` in a new tab.
+Discord sees those IDs and your connection. **Copy Discord link** also
+works in the Android test client, where external navigation is disabled.
+Use your own Discord account with current permission to read and post
+there. Wobbegong sends no message text.
 
 In a desktop browser, open a saved channel and choose **Export saved channel**
 → **Download channel JSON**. The download includes the entire saved channel
