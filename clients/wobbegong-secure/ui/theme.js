@@ -29,16 +29,24 @@
   apply();
   light.addEventListener?.("change", apply);
 
+  function select(id) {
+    const theme = themes.find(item => item.id === id);
+    if (!theme) return false;
+    selected = theme;
+    apply();
+    try {
+      window.localStorage.setItem(key, id);
+      return window.localStorage.getItem(key) === id;
+    } catch {
+      // Still apply the selection for this page.
+      return false;
+    }
+  }
+
   window.wbgTheme = {
     get current() { return selected; },
-    cycle() {
-      selected = themes[(themes.indexOf(selected) + 1) % themes.length];
-      apply();
-      try {
-        window.localStorage.setItem(key, selected.id);
-      } catch {
-        // Still apply the selection for this page.
-      }
-    },
+    labelFor(id) { return themes.find(item => item.id === id)?.label; },
+    select,
+    cycle() { select(themes[(themes.indexOf(selected) + 1) % themes.length].id); },
   };
 })();

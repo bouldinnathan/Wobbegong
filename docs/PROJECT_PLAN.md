@@ -598,6 +598,12 @@ and the [existing import formats](ROADMAP.md#discord-style-dataset-imports).
 - [x] EXT-01 Extend signed Linux installs to more distributions through one bootstrap. Add portable and unattended profiles. Development builds include [read-only diagnostics](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-local-status-in-a-development-build) and [package repair](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#repair-an-installed-linux-package). Isolated pacman and APT transactions restored a missing CLI.
 - [x] EXT-02 Provide signed release channels, restart scheduling and verified peer or offline updates. Require separate consent for whole-system upgrades and preserve compatible recovery state.
 - [ ] EXT-03 Transfer selected settings and encrypted backups across devices without reviving deleted content, cloning node identities or exposing recovery secrets.
+
+  [Browser settings transfer](../clients/wobbegong-secure/README.md#transfer-browser-settings)
+  copies only selected theme and quiet-hours preferences. The receiving
+  browser previews each change. Encrypted backups, recovery and linked
+  device history remain separate work.
+
 - [x] EXT-04 Expose a versioned carrier API and manual encrypted import and export. Support fragments, one-way delivery, delayed acknowledgments and duplicate rejection.
 
 The [offline file commands](TRANSPORTS.md#offline-dm-files) in Linux

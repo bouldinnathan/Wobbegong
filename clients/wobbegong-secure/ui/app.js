@@ -1217,13 +1217,122 @@
       status.textContent = "Choose different start and end times.";
       return;
     }
+    const saved = applyQuietHours({ enabled, start, end });
+    const message = enabled ? "Quiet hours saved." : "Quiet hours off.";
+    status.textContent = saved ? message : "Applied in this tab only. This browser could not save the setting.";
+  }
+
+  function applyQuietHours({ enabled, start, end }) {
     state.quietHours = enabled ? { enabled, start, end } : { ...state.quietHours, enabled };
     const value = JSON.stringify(state.quietHours);
     writeUiPref(PREF_KEY_QUIET_HOURS, value);
     syncQuietHours();
-    const message = enabled ? "Quiet hours saved." : "Quiet hours off.";
-    status.textContent = readUiPref(PREF_KEY_QUIET_HOURS, "") === value
-      ? message : "Applied in this tab only. This browser could not save the setting.";
+    return readUiPref(PREF_KEY_QUIET_HOURS, "") === value;
+  }
+
+  // This is a readable preference code. Never serialize the app state, a
+  // storage enumeration, or an object supplied by the other browser.
+  let settingsPreview = null;
+
+  function resetSettingsPreview(message = "") {
+    settingsPreview = null;
+    el("transfer-changes").classList.add("hidden");
+    for (const key of ["theme", "quiet"]) {
+      el("apply-" + key).checked = false;
+      el("transfer-" + key + "-label").textContent = "";
+    }
+    el("transfer-status").textContent = message;
+  }
+
+  function clearSettingsTransfer(message = "") {
+    resetSettingsPreview(message);
+    el("transfer-code").value = "";
+    el("transfer-theme").checked = true;
+    el("transfer-quiet").checked = false;
+  }
+
+  async function copySettings() {
+    if (!state.unlocked) return;
+    const prefs = { format: "wobbegong.settings", version: 1 };
+    if (el("transfer-theme").checked) prefs.theme = window.wbgTheme.current.id;
+    if (el("transfer-quiet").checked) {
+      const { enabled, start, end } = state.quietHours;
+      prefs.quiet_hours = enabled ? { enabled, start, end } : { enabled };
+    }
+    const field = el("transfer-code");
+    if (!prefs.theme && !prefs.quiet_hours) {
+      field.value = "";
+      return resetSettingsPreview("Choose a setting to copy.");
+    }
+    resetSettingsPreview();
+    const code = JSON.stringify(prefs);
+    field.value = code;
+    const session = state.mediaSession;
+    await copyToClipboard(code, "settings", () => {
+      if (!state.unlocked || session !== state.mediaSession || field.value !== code) return;
+      field.focus();
+      field.select();
+      el("transfer-status").textContent = "Copy the selected code manually.";
+    });
+  }
+
+  function parseSettings(raw) {
+    if (!raw || raw.length > 512) return null;
+    let prefs;
+    try { prefs = JSON.parse(raw); } catch (_) { return null; }
+    // A round trip also rejects ambiguous duplicate keys in the compact code.
+    if (prefs?.format !== "wobbegong.settings" || prefs.version !== 1 || JSON.stringify(prefs) !== raw ||
+        Object.keys(prefs).some(key => !["format", "version", "theme", "quiet_hours"].includes(key))) return null;
+    if (Object.hasOwn(prefs, "theme") && !window.wbgTheme.labelFor(prefs.theme)) return null;
+    if (Object.hasOwn(prefs, "quiet_hours")) {
+      const q = prefs.quiet_hours;
+      if (typeof q?.enabled !== "boolean" || Object.keys(q).length !== (q.enabled ? 3 : 1) ||
+          (q.enabled && !validQuietTimes(q.start, q.end))) return null;
+    }
+    return prefs.theme || prefs.quiet_hours ? prefs : null;
+  }
+
+  function previewSettings() {
+    if (!state.unlocked) return;
+    const code = el("transfer-code").value.trim();
+    const prefs = parseSettings(code);
+    if (!prefs) return resetSettingsPreview("Use an unedited Wobbegong settings code. Nothing changed.");
+    const quietLabel = q => q.enabled ? q.start + "–" + q.end + " local time" : "Off";
+    const change = (key, label) => {
+      el("transfer-" + key + "-row").classList.toggle("hidden", !label);
+      el("apply-" + key).checked = Boolean(label);
+      el("transfer-" + key + "-label").textContent = label || "";
+    };
+    change("theme", prefs.theme && "Theme · " + window.wbgTheme.current.label + " → " + window.wbgTheme.labelFor(prefs.theme));
+    change("quiet", prefs.quiet_hours && "Quiet hours · " + quietLabel(state.quietHours) + " → " + quietLabel(prefs.quiet_hours));
+    settingsPreview = { code, prefs };
+    el("transfer-status").textContent = "Choose which changes to apply in this browser.";
+    el("transfer-changes").classList.remove("hidden");
+  }
+
+  function applySettings() {
+    if (!state.unlocked || !settingsPreview || settingsPreview.code !== el("transfer-code").value.trim()) {
+      return resetSettingsPreview("Preview the settings before applying changes.");
+    }
+    const { theme, quiet_hours: hours } = settingsPreview.prefs;
+    const useTheme = theme && el("apply-theme").checked;
+    const useHours = hours && el("apply-quiet").checked;
+    if (!useTheme && !useHours) {
+      el("transfer-status").textContent = "Select a change to apply.";
+      return;
+    }
+    const unsaved = [];
+    if (useTheme) {
+      if (!window.wbgTheme.select(theme)) unsaved.push("theme");
+      renderThemeButton();
+    }
+    if (useHours) {
+      if (!applyQuietHours(hours)) unsaved.push("quiet hours");
+      el("quiet-hours-status").textContent = "";
+    }
+    clearSettingsTransfer(unsaved.length
+      ? "Applied changes. This browser could not save " + unsaved.join(" or ") + " for later."
+      : "Selected settings saved in this browser.");
   }
 
   function renderNotifyToggleButton() {
@@ -1960,6 +2069,8 @@
   }
 
   function clearVaultPanel() {
+    clearSettingsTransfer();
+    el("settings-transfer").open = false;
     mediaStorageRequest?.abort();
     mediaStorageRequest = null;
     el("media-storage-usage").textContent = el("media-storage-configuration").textContent = "";
@@ -16471,6 +16582,14 @@
       el("quiet-hours-status").textContent = "";
     });
     el("quiet-hours-form").addEventListener("submit", saveQuietHours);
+    el("transfer-copy").addEventListener("click", copySettings);
+    el("transfer-preview").addEventListener("click", previewSettings);
+    el("transfer-apply").addEventListener("click", applySettings);
+    el("transfer-clear").addEventListener("click", () => clearSettingsTransfer());
+    el("transfer-code").addEventListener("input", () => resetSettingsPreview());
+    el("settings-transfer").addEventListener("toggle", event => {
+      if (!event.currentTarget.open) clearSettingsTransfer();
+    });
     window.addEventListener("focus", refreshQuietHours);
     window.addEventListener("storage", event => {
       if (event.key === PREF_KEY_QUIET_HOURS || event.key === null) loadQuietHours();

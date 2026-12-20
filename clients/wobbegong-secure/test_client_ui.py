@@ -2248,6 +2248,7 @@ class WobbegongSecureClientTests(unittest.TestCase):
         harness_js.write_text(
             r"""
 import fs from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import { runInNewContext } from "node:vm";
 
 const [htmlPath, appJsPath, baseUrl, cookieHeader, youtubeJsPath, themeJsPath] = process.argv.slice(2);
@@ -2416,7 +2417,8 @@ while ((m = tagRe.exec(html)) !== null) {
   const elem = new FakeElement(tag, idMatch ? idMatch[1] : "");
   if (clsMatch) { elem.className = clsMatch[1]; }
   if (valMatch) { elem.value = valMatch[1]; }
-  if (elem.id === "call-screen-audio" || elem.id === "dm-report-include-text") elem.checked = /\bchecked\b/.test(attrs);
+  if (["call-screen-audio", "dm-report-include-text", "transfer-theme", "transfer-quiet",
+       "apply-theme", "apply-quiet"].includes(elem.id)) elem.checked = /\bchecked\b/.test(attrs);
   if (elem.tagName === "TEXTAREA") elem.readOnly = /\breadonly\b/.test(attrs);
   if (idMatch) { byId.set(idMatch[1], elem); }
   if (/\bdata-close-modal\b/.test(attrs)) { closeModalBtns.push(elem); }
@@ -4802,6 +4804,25 @@ await alertsFixturePost("/api/v1/contacts/dm-alerts", { contact_id: bobAlertsCon
     { message_id: quietDm.message_id });
   await waitForUi(() => byId.get("btn-phone-chats").textContent === "Chats (1)",
     "Reading the quiet DM must preserve the previous unread count");
+  const transfer = byId.get("settings-transfer");
+  transfer.open = true;
+  await transfer.dispatch("toggle", { currentTarget: transfer });
+  const code = byId.get("transfer-code");
+  const quiet = byId.get("transfer-quiet");
+  const base = { format: "wobbegong.settings", version: 1, theme: "system" };
+  const copySettings = async (expected) => {
+    const before = clipboardWrites.length;
+    await byId.get("transfer-copy").click();
+    if (clipboardWrites.length !== before + 1 || clipboardWrites.at(-1) !== code.value ||
+        !isDeepStrictEqual(JSON.parse(code.value), expected)) {
+      throw new Error("Settings must copy exactly the selected preferences, with no account or permission data");
+    }
+  };
+  if (!byId.get("transfer-theme").checked || quiet.checked) throw new Error("Sharing a schedule must be opt-in");
+  await copySettings(base);
+  quiet.checked = true;
+  await quiet.dispatch("change");
+  await copySettings({ ...base, quiet_hours: { enabled: true, start: from, end: to } });
   enabled.checked = false;
   await enabled.dispatch("change");
   await submitHours(from, to);
@@ -4809,6 +4830,49 @@ await alertsFixturePost("/api/v1/contacts/dm-alerts", { contact_id: bobAlertsCon
       desktopAlerts.length !== displayedNotifications || alertChimes !== chimesBeforeDm) {
     throw new Error("Disabling quiet hours must resume alerts without replaying suppressed ones");
   }
+  await copySettings({ ...base, quiet_hours: { enabled: false } });
+  const changes = byId.get("transfer-changes");
+  const apply = byId.get("transfer-apply");
+  const preview = async (text) => {
+    code.value = text;
+    await code.dispatch("input");
+    await byId.get("transfer-preview").click();
+  };
+  const original = new Map(localStore);
+  const incoming = { ...base, theme: "daylight", quiet_hours: { enabled: true, start: "22:00", end: "07:00" } };
+  for (const invalid of ["{", JSON.stringify({ ...incoming, relay_pins: [] }), JSON.stringify({ ...incoming, notify: true })]) {
+    await preview(invalid);
+    await apply.click();
+    if (!changes.classList.contains("hidden") || !isDeepStrictEqual(localStore, original)) {
+      throw new Error("An invalid settings code or additional privileges must reject the entire transfer");
+    }
+  }
+  await preview(JSON.stringify(incoming));
+  code.value = JSON.stringify({ ...incoming, theme: "midnight-oled" });
+  await code.dispatch("input");
+  await apply.click();
+  if (!changes.classList.contains("hidden") || !isDeepStrictEqual(localStore, original)) {
+    throw new Error("Editing a settings code must invalidate the preview");
+  }
+  await preview(JSON.stringify(incoming));
+  const applyQuiet = byId.get("apply-quiet");
+  if (changes.classList.contains("hidden") || !byId.get("apply-theme").checked || !applyQuiet.checked ||
+      !isDeepStrictEqual(localStore, original)) throw new Error("Preview must show both choices without applying them");
+  applyQuiet.checked = false;
+  await applyQuiet.dispatch("change");
+  await apply.click();
+  const expected = new Map(original).set("wbg_ui_pref_theme", "daylight");
+  if (code.value || fakeDocEl.dataset.theme !== "daylight" || !isDeepStrictEqual(localStore, expected)) {
+    throw new Error("Applying only the theme must leave quiet hours and unrelated settings untouched");
+  }
+  await preview(JSON.stringify(base));
+  await apply.click();
+  if (window.wbgTheme.current.id !== "system") throw new Error("The system theme must follow the receiving device");
+  await preview(JSON.stringify(incoming));
+  await byId.get("transfer-clear").click();
+  if (code.value || !changes.classList.contains("hidden")) throw new Error("Clear must discard the code and preview");
+  transfer.open = false;
+  await transfer.dispatch("toggle", { currentTarget: transfer });
 }
 await alertsFixturePost("/api/v1/fixture/incoming-dm", { contact_id: bobAlertsContact });
 await waitForUi(() => desktopAlerts.length === displayedNotifications + 1,

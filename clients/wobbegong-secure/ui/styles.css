@@ -2409,6 +2409,35 @@ body.pairing {
 #quiet-hours-form input:disabled {
   opacity: 0.6;
 }
+#settings-transfer summary {
+  cursor: pointer;
+}
+#settings-transfer > .stack-form {
+  margin-top: 10px;
+  overflow-wrap: anywhere;
+}
+#settings-transfer .muted-note {
+  color: var(--text-secondary);
+}
+#settings-transfer .inline-row {
+  flex-wrap: wrap;
+}
+#settings-transfer .btn,
+#settings-transfer .checkbox-row {
+  min-height: 36px;
+  white-space: normal;
+}
+#transfer-code {
+  min-width: 0;
+  resize: vertical;
+  font: 13px/1.45 var(--font-mono);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+#transfer-changes {
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
 #modal-unlock-passphrase {
   flex: 1 1 11rem;
   min-width: 0;

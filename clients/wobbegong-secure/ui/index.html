@@ -706,6 +706,36 @@
               <p id="quiet-hours-status" class="muted-note" role="status"></p>
             </form>
           </details>
+          <details id="settings-transfer">
+            <summary>Transfer browser settings</summary>
+            <div class="stack-form">
+              <p id="transfer-help" class="muted-note">Paste this code in another browser. Anyone with it can read your selected settings. Copying quiet hours while they’re on reveals your schedule. This won’t copy account data, back up your vault or link devices.</p>
+              <div class="inline-row" role="group" aria-label="Settings to copy">
+                <label class="checkbox-row"><input type="checkbox" id="transfer-theme" checked> Theme</label>
+                <label class="checkbox-row"><input type="checkbox" id="transfer-quiet"> Quiet hours</label>
+                <button id="transfer-copy" type="button" class="btn btn-secondary btn-sm">Copy selected settings</button>
+              </div>
+              <label for="transfer-code" class="field-label">Copied or pasted settings code</label>
+              <textarea id="transfer-code" class="field-textarea" rows="3" maxlength="512" aria-describedby="transfer-help"
+                        autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
+              <div class="inline-row">
+                <button id="transfer-preview" type="button" class="btn btn-secondary btn-sm">Preview changes</button>
+                <button id="transfer-clear" type="button" class="btn btn-secondary btn-sm">Clear</button>
+              </div>
+              <div id="transfer-changes" class="stack-form hidden" role="group" aria-label="Changes to apply in this browser">
+                <label id="transfer-theme-row" class="checkbox-row">
+                  <input type="checkbox" id="apply-theme">
+                  <span id="transfer-theme-label"></span>
+                </label>
+                <label id="transfer-quiet-row" class="checkbox-row">
+                  <input type="checkbox" id="apply-quiet">
+                  <span id="transfer-quiet-label"></span>
+                </label>
+                <button id="transfer-apply" type="button" class="btn btn-primary btn-sm">Apply selected settings</button>
+              </div>
+              <p id="transfer-status" class="muted-note" role="status"></p>
+            </div>
+          </details>
           <details id="removed-contacts" class="hidden">
             <summary>Removed contacts</summary>
             <p class="muted-note">Restore a contact to see your saved chat again. DMs and direct calls stay blocked until you choose Unblock DMs in Inspector → Security.</p>
