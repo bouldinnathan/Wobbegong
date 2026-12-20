@@ -5,9 +5,9 @@ installed Linux client, invite one friend, talk in both directions, close
 the app and resume the same conversation. Send one message while the other
 person is offline. It should arrive once and stay visible after restart.
 
-[Linux v0.1.2](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.2)
-includes signed APT and pacman updates, suggested names, browser pairing, pinned
-relay connections and a first router. Start with those on a trusted LAN
+[Linux v0.1.3](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.3)
+includes signed APT and pacman updates, nearby router suggestions,
+approved two-router delivery and network diagnostics. Start on a trusted LAN
 or VPN. Keep the browser interface on loopback. Use a known relay and
 non-sensitive messages during the experimental trial. No public port,
 paid service, shared storage or automatic discovery is needed for this path.
@@ -20,7 +20,7 @@ and `./watch_coverage --plan` for this file. Mark a verified
 result with `./watch_coverage --check DAY-01`. See the
 [tracker guide](PROJECT_TRACKER.md) for implementation, publication and blockers.
 
-### Linux v0.1.3 candidate
+### Linux v0.1.3 release check
 
 The signed packages built from `0d8c678fa27c` passed the NET-28 trial on
 an isolated Manjaro installation. Four network namespaces separated
@@ -37,8 +37,8 @@ reboot and the separate Debian, Ubuntu and Arch checks remain open.
 
 ### Linux v0.1.2 release check
 
-The signed tag and Linux packages identify source `41a3b2c85d45`. The live
-APT and pacman indexes select `0.1.2-1`. In an isolated Manjaro installation,
+The signed tag and Linux packages identify source `41a3b2c85d45`. The
+original indexes selected `0.1.2-1`. In an isolated Manjaro installation,
 the router kept its identity through upgrade, removal and reinstall. Timer
 enable and disable checks ran with systemd offline.
 
@@ -118,7 +118,7 @@ records the recovery and publication history.
 - [ ] DAY-06 [blocked] Restart locked and reopen the same history. Recover a disposable account from a trusted device and show what cannot be recovered without one.
 - [x] DAY-07 [released] Send a picture, GIF and small file. Preview, reopen and download the original bytes. Show a clear error if a copy is unavailable.
 - [x] DAY-08 [released] Collapse long encoded values to one line. Copy the full value deliberately and keep private codes out of logs and notifications.
-- [x] DAY-09 Match browser pairing to Wobbegong’s saved theme from the first frame. Fall back to the system light or dark setting. Use the app’s typography, spacing and controls. Check automatic and manual pairing in both modes, including the transition into the app, for any bright flash.
+- [x] DAY-09 [released] Match browser pairing to Wobbegong’s saved theme from the first frame. Fall back to the system light or dark setting. Use the app’s typography, spacing and controls. Check automatic and manual pairing in both modes, including the transition into the app, for any bright flash.
 
 **Exit** — The DAILY view covers a working two-person text conversation,
 an outage, safe restart and recovery. Share feedback from real use before
@@ -139,12 +139,12 @@ browser access behind SSH. Review protocol changes independently.
 - [ ] REL-04 [implemented] Replace fixed-epoch call keys in spaces.rs with fresh authenticated session keys. Retire old keys and obtain independent review.
 - [x] REL-05 [released] Apply the selected contact verification policy to text, attachments and calls. Show the effective policy before sending.
 - [x] REL-06 [released] Surface mailbox eviction, expiry and pending retries. Only a recipient receipt indicates delivery. Redeliver once after an outage.
-- [x] REL-07 Replace private template substitutions with explicit public package profiles. Match installed help and launcher defaults to each role.
-- [x] REL-08 Correct the v0.1.0 headless notes, move private build instructions out of the quick start and give OS-specific prerequisite fixes.
+- [x] REL-07 [released] Replace private template substitutions with explicit public package profiles. Match installed help and launcher defaults to each role.
+- [x] REL-08 [released] Correct the v0.1.0 headless notes, move private build instructions out of the quick start and give OS-specific prerequisite fixes.
 - [x] REL-09 [released] Check privileges, session readiness, locked or ambiguous vaults and shadowed launchers before setup. Give a usable pairing fallback.
-- [x] REL-10 Preserve role, keys and settings on feed migration. Simulate cancellation, invalid signatures and failed refresh without breaking unrelated updates.
-- [x] REL-11 Show effective update settings, last result and running versus installed versions. Offer safe restart choices and warn about vault locking.
-- [x] REL-12 Remove only project services, timers and feed entries on request. Preserve data by default and document separate permanent deletion.
+- [x] REL-10 [released] Preserve role, keys and settings on feed migration. Simulate cancellation, invalid signatures and failed refresh without breaking unrelated updates.
+- [x] REL-11 [released] Show effective update settings, last result and running versus installed versions. Offer safe restart choices and warn about vault locking.
+- [x] REL-12 [released] Remove only project services, timers and feed entries on request. Preserve data by default and document separate permanent deletion.
 - [ ] REL-13 Verify fresh install and upgrade on Ubuntu 24.04, including APT migration and update preferences.
 - [ ] REL-14 Verify fresh install and upgrade on Debian 13, including removal, reinstall and same-account unlock.
 - [ ] REL-15 Verify fresh install and upgrade on Arch Linux, including pacman migration and full-system upgrade consent.
@@ -205,12 +205,12 @@ does not establish whether the message or its receipt was delayed.
 Track the two directions separately. Version numbers below are planning
 targets. Publishing a signed update still requires owner approval.
 
-- [x] NET-19 Let two approved routers use one authenticated connection for encrypted forwarding in both directions, whichever router opened it. Support a router behind NAT without a new inbound port. Bind permission to the verified router and live session. Reject client-only connections, wrong keys and revoked permissions.
-- [x] NET-20 Exchange only the verified route information needed for DMs and receipts between approved routers. Refresh stale contact routes after a reconnect, address change or primary switch. Reject expired or replayed updates and keep private routes inside their mesh.
-- [x] NET-21 Wake queued messages and receipts as soon as an approved route returns. Preserve order across outages and restarts, suppress duplicates and back off when no path works. Keep strict, offline and private routing choices intact.
-- [x] NET-22 Negotiate forwarding support with older routers. Preserve compatible routes and queued messages. If a required feature is missing, identify which router needs an update without silently changing trust or privacy settings.
-- [x] NET-23 Pass the six-step, two-router check in `./watch_coverage --plan`. Confirm encrypted DMs and receipts both ways, one copy after an outage and automatic recovery after both routers restart. Each client must use only its own router.
-- [x] NET-28 Repeat the two-router DM check on installed packages across separate networks. Router B dials a verified hostname and forwarded port for router A while A's client uses its LAN address and TCP 19410. Require messages and receipts both ways with no inbound port on B. Keep messages queued on a key mismatch.
+- [x] NET-19 [released] Let two approved routers use one authenticated connection for encrypted forwarding in both directions, whichever router opened it. Support a router behind NAT without a new inbound port. Bind permission to the verified router and live session. Reject client-only connections, wrong keys and revoked permissions.
+- [x] NET-20 [released] Exchange only the verified route information needed for DMs and receipts between approved routers. Refresh stale contact routes after a reconnect, address change or primary switch. Reject expired or replayed updates and keep private routes inside their mesh.
+- [x] NET-21 [released] Wake queued messages and receipts as soon as an approved route returns. Preserve order across outages and restarts, suppress duplicates and back off when no path works. Keep strict, offline and private routing choices intact.
+- [x] NET-22 [released] Negotiate forwarding support with older routers. Preserve compatible routes and queued messages. If a required feature is missing, identify which router needs an update without silently changing trust or privacy settings.
+- [x] NET-23 [released] Pass the six-step, two-router check in `./watch_coverage --plan`. Confirm encrypted DMs and receipts both ways, one copy after an outage and automatic recovery after both routers restart. Each client must use only its own router.
+- [x] NET-28 [released] Repeat the two-router DM check on installed packages across separate networks. Router B dials a verified hostname and forwarded port for router A while A's client uses its LAN address and TCP 19410. Require messages and receipts both ways with no inbound port on B. Keep messages queued on a key mismatch.
 
 **NET-23 acceptance check** — Use one bounded run with disposable accounts.
 The existing single-router result in NET-11 remains valid for that setup.
@@ -240,7 +240,7 @@ verifies the replacement. Leave real firewalls and user conversations alone.
 ### Round 2 — Delivery status and recovery (target v0.1.4)
 
 - [ ] NET-24 Show queued locally, forwarded, stored remotely, delivered and read as distinct DM states. Require a storage acknowledgment for remote storage and authenticated recipient receipts for delivery and read. Explain when no route exists or a router is incompatible and suggest the next action.
-- [x] NET-25 Add Network Diagnostics showing connected routers, who initiated each link, which directions can forward, pending DM counts, retries, last success and failure reasons. Distinguish waiting for a path from waiting for a receipt. Exclude message contents, keys, tokens and private contact details.
+- [x] NET-25 [released] Add Network Diagnostics showing connected routers, who initiated each link, which directions can forward, pending DM counts, retries, last success and failure reasons. Distinguish waiting for a path from waiting for a receipt. Exclude message contents, keys, tokens and private contact details.
 
 Reuse the receipt rules in REL-06 and the router counters in NODE-03 and
 NODE-07. A successful socket write alone cannot confirm storage or delivery.
@@ -271,12 +271,12 @@ In an isolated Linux network the client found a router over UDP 19410,
 connected over TCP 19410 after approval and reconnected after a process
 restart with discovery disabled. A full host reboot remains unverified.
 
-- [x] NET-01 Persist offline mode and routing privacy choices. Block silent single-relay fallback in strict mode and label degraded routes otherwise.
+- [x] NET-01 [released] Persist offline mode and routing privacy choices. Block silent single-relay fallback in strict mode and label degraded routes otherwise.
 - [x] NET-02 [released] Add retry, change port, invitation and offline choices. Show lock, approval, direct or relayed connections, pending messages and recovery.
 - [ ] NET-03 Separate disconnect, forget, block and verified key replacement. Keep old trust and queued data if replacement fails.
 - [ ] NET-04 Include a pinned address in router invitations. Refuse mismatches and unknown unattended hosts until approved.
 - [ ] NET-05 Enforce connection-bound permissions. Expire and withdraw public handles and explain residual metadata visible to operators.
-- [x] NET-06 Separate discovery, key verification and admission. Bound peer selection and let optional LAN discovery fail without blocking other routes.
+- [x] NET-06 [released] Separate discovery, key verification and admission. Bound peer selection and let optional LAN discovery fail without blocking other routes.
 - [ ] NET-07 Publish a signed, expiring list of ready-to-use routers from independent operators. Include verified identities and addresses. Check availability, rotate keys and remove revoked or expired entries. Keep the first-router path usable without the list.
 - [x] NET-08 [released] Schedule retries per peer with jitter. Suspend discovery offline, cancel it on shutdown and resume when connectivity returns.
 - [ ] NET-09 Respect IP disclosure preferences in direct connections and NAT traversal. Evaluate authenticated UDP alongside TCP. Preserve ordering on relay fallback and handoff.

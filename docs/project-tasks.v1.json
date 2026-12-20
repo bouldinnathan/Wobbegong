@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-20T11:12:42Z",
+  "updated_at": "2026-12-20T11:25:38Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Linux 0.1.3 candidate 0d8c678. Signed pacman upgrade and six ordered DMs passed on two isolated networks. Kept both router keys, identified the older router, recovered after outage and wrong key, verified delivery and read receipts. Running versus installed versions reported correctly. Still open: host reboot, Debian, Ubuntu, Arch, storage acknowledgments, recovery and mobile."
+      "note": "Linux 0.1.3 released from 0d8c678 with owner approval after the signed two-network upgrade trial passed. Verified live APT and pacman signatures and package downloads. Both routers kept their keys. Six ordered DMs and receipts survived an outage and a wrong key. Host reboot, Debian, Ubuntu, Arch, storage acknowledgments, recovery and mobile remain open."
     },
     {
       "id": "B-02",

@@ -11,12 +11,12 @@ There is no supported production release or security-maintenance branch.
 | Version | Security support |
 | --- | --- |
 | Current source snapshot | Development fixes only |
-| [Linux v0.1.2](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.2) | Current experimental packages for trusted networks. No production support commitment. |
-| Linux v0.1.0 and v0.1.1 | Superseded. Update and restart before pairing another browser. |
+| [Linux v0.1.3](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.3) | Current experimental packages for trusted networks. No production support commitment. |
+| Linux v0.1.0 through v0.1.2 | Superseded. Update and restart before pairing another browser. |
 
-### Linux v0.1.2 boundaries
+### Linux v0.1.3 boundaries
 
-Use the [signed APT or pacman feed](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.2/README.md#updates).
+Use the [signed APT or pacman feed](README.md#updates).
 Restart the app or service after updating. Pair the browser again if prompted.
 The local gateway now requires a separate origin credential alongside its
 cookie. A different loopback port cannot authorize a request with the cookie
@@ -31,7 +31,7 @@ session handling awaits independent review. Keep the original vault files
 and passphrase safe. The release does not offer browser account recovery
 from another device.
 
-See [v0.1.2 privacy and storage limits](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.2/docs/PRIVACY.md#what-linux-v012-ships)
+See [v0.1.3 privacy and storage limits](docs/PRIVACY.md#what-linux-v013-ships)
 for discovery, receipt semantics, storage limits, media repair and streaming.
 
 The repository may change formats and APIs without migration compatibility

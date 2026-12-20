@@ -6,16 +6,16 @@ and make every deliberate disclosure visible and scoped. Encryption is not
 anonymity: IP addresses, account identifiers, timing, traffic volume, packet
 size, service relationships, and endpoint behavior can still be identifying.
 
-## What Linux v0.1.2 ships
+## What Linux v0.1.3 ships
 
-The [experimental Linux packages](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.2)
+The [experimental Linux packages](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.3)
 support encrypted DMs on a trusted LAN or VPN. Independent review is still
 open. Use disposable conversations while evaluating the software.
 
 | Area | Behavior and limits |
 | --- | --- |
 | Browser access | Pairing uses a one-use ticket or code, an HTTP-only cookie and a second credential scoped to the tab's origin. Session storage must be available. A fresh tab may require pairing again. Keep the UI on loopback. |
-| Routing | The packaged desktop and headless launchers reconnect to approved relays after unlock. Extra relay discovery is off. A host without a port uses TCP 19410. Check the first fingerprint independently. A router sees peer addresses, timing and traffic sizes. Opening the listener to the internet is outside this trial. |
+| Routing | Desktop and headless clients reconnect to approved routers after unlock. Automatic mode can look for nearby routers on UDP 19410. A host without a port uses TCP 19410. Check the first fingerprint independently. Routers see peer addresses, timing and traffic sizes. Keep listeners on trusted networks. |
 | Contact verification | Compare safety codes separately. The default lets you send to unverified contacts with a warning. Requiring verified contacts blocks new outgoing DMs and attachments to unverified contacts. Changing this setting does not recall a message already submitted. Direct calls are disabled in the packages. |
 | Delivery | A relay can queue encrypted frames. A recipient receipt confirms delivery. The relay can evict old frames at 512 per destination, 1,024 destinations or 64 MiB overall. After 30 days without an enqueue to a destination, the entire idle queue expires. A busy queue has no individual 30-day deadline. |
 | Directory | A relay limits descriptors and signed values to 16,384 rows and 64 MiB of encoded payload, with 1,024 rows and 4 MiB per owner or writer key. Empty registrations last one hour. New signed writes renew a 30-day lease. Identical retries do not renew it. Existing entries get 30 days on migration. Database overhead is separate. |
@@ -23,11 +23,11 @@ open. Use disposable conversations while evaluating the software.
 | Playback and repair | Supported uploaded videos can fetch authenticated ranges through a browser service worker. Playback still transfers data and may buffer it locally. Saving a full offline copy is optional. Repair uses an available source and a chosen connected relay. A scheduled repair cannot recreate the last lost copy. |
 | Recovery | Restart locks the vault. A browser account needs its original vault files and passphrase. The separate native device recovery tools cannot restore a browser account. There is no operator password reset. |
 
-See the [v0.1.2 media guide](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.2/docs/MEDIA.md)
-and [Linux instructions](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.2/packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md).
+See the [v0.1.3 media guide](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.3/docs/MEDIA.md)
+and [Linux instructions](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.3/packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md).
 The remaining sections describe design goals, experiments and policy limits.
 
-## Development changes after v0.1.2
+## Discovery and router links in v0.1.3
 
 With automatic discovery enabled, an unlocked client with no configured
 routers can ask the local network for nearby routers. Other devices may see
