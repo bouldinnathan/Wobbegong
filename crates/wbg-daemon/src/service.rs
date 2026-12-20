@@ -66,7 +66,8 @@ use crate::config::{
 use crate::error::{DaemonError, Result};
 use crate::media_repair::{ReplicaRepairAccess, dm_attachment, validate_replica_extent};
 use crate::replicas::{
-    HostSpace, ReplicaChunk, ReplicaStaging, StageRefusal, replica_chunk, replica_probe,
+    HostSpace, ReplicaChunk, ReplicaStaging, StageRefusal, replica_chunk, replica_part_hashes,
+    replica_probe,
 };
 use crate::spaces::CallReceiveState;
 use crate::types::{
@@ -6720,10 +6721,16 @@ impl DaemonCore {
     ) -> Result<MediaReplicationReport> {
         let mut report = MediaReplicationReport::default();
         let ciphertext_bytes = chunks.iter().map(|chunk| chunk.len() as u64).sum();
+        if chunks.is_empty() || relays.is_empty() {
+            return Ok(report);
+        }
+        let part_hashes = replica_part_hashes(chunks);
         'relay: for hop in relays {
             report.relays_attempted += 1;
             let mut relay_expiry = None;
-            for (index, chunk) in chunks.iter().enumerate() {
+            let mut verified_staging = false;
+            let mut remaining: VecDeque<_> = (0..chunks.len()).collect();
+            while let Some(index) = remaining.pop_front() {
                 if let Some(access) = repair {
                     if !self.client_routers().await.contains(hop)
                         || !self.overlay.has_live_relay_tunnel(hop).await
@@ -6742,8 +6749,13 @@ impl DaemonCore {
                                 DaemonError::InvalidInput("too many replica chunks".into())
                             })?,
                             ciphertext_bytes,
-                            data: chunk.clone(),
+                            data: chunks[index].clone(),
                             accept_expiring: true,
+                            part_hashes: if index == 0 {
+                                part_hashes.clone()
+                            } else {
+                                Vec::new()
+                            },
                         },
                     )
                     .await;
@@ -6753,7 +6765,30 @@ impl DaemonCore {
                         refusal: None,
                         uploads_paused: false,
                         expires_at_ms,
-                    }) => relay_expiry = expires_at_ms,
+                        verified_complete,
+                    }) => {
+                        relay_expiry = expires_at_ms;
+                        match verified_complete {
+                            // A retry can fill the last hole before we resend every part.
+                            Some(true) if verified_staging || chunks.len() == 1 => break,
+                            Some(false)
+                                if (index == 0 || verified_staging)
+                                    && !remaining.is_empty()
+                                    && expires_at_ms.is_none() =>
+                            {
+                                // Only after the router pins the manifest, send the
+                                // short tail early and fill the interior in order.
+                                if index == 0 {
+                                    remaining.rotate_right(1);
+                                }
+                                verified_staging = true;
+                            }
+                            // Older routers and exact retries of an existing stored copy
+                            // require a positive reply for every part, in sequence.
+                            None if !verified_staging => {}
+                            _ => continue 'relay,
+                        }
+                    }
                     Ok(AppReply::ReplicaStageChunkAck {
                         accepted: false,
                         refusal: Some(ReplicaStageRefusal::StorageQuota),
@@ -7097,6 +7132,7 @@ fn handle_overlay_rpc_call(call: AppCall, core: &DaemonCore) -> AppReply {
             ciphertext_bytes,
             data,
             accept_expiring,
+            part_hashes,
         } => {
             let result = if relay_capable {
                 let space = HostSpace::measure(&core.config);
@@ -7112,6 +7148,7 @@ fn handle_overlay_rpc_call(call: AppCall, core: &DaemonCore) -> AppReply {
                                 ciphertext_bytes,
                                 data,
                                 accept_expiring,
+                                part_hashes,
                             },
                             Instant::now(),
                             unix_ms(),
@@ -7121,14 +7158,16 @@ fn handle_overlay_rpc_call(call: AppCall, core: &DaemonCore) -> AppReply {
             } else {
                 Err(StageRefusal::Rejected)
             };
-            let (expires_at_ms, refusal, uploads_paused) = match result {
-                Ok(expiry) => (expiry, None, false),
+            let (expires_at_ms, verified_complete, refusal, uploads_paused) = match result {
+                Ok((expiry, complete)) => (expiry, complete, None, false),
                 Err(StageRefusal::StorageQuota) => {
-                    (None, Some(ReplicaStageRefusal::StorageQuota), false)
+                    (None, None, Some(ReplicaStageRefusal::StorageQuota), false)
                 }
-                Err(StageRefusal::Rejected) => (None, Some(ReplicaStageRefusal::Rejected), false),
+                Err(StageRefusal::Rejected) => {
+                    (None, None, Some(ReplicaStageRefusal::Rejected), false)
+                }
                 Err(StageRefusal::UploadsPaused) => {
-                    (None, Some(ReplicaStageRefusal::Rejected), true)
+                    (None, None, Some(ReplicaStageRefusal::Rejected), true)
                 }
             };
             AppReply::ReplicaStageChunkAck {
@@ -7136,6 +7175,7 @@ fn handle_overlay_rpc_call(call: AppCall, core: &DaemonCore) -> AppReply {
                 refusal,
                 uploads_paused,
                 expires_at_ms,
+                verified_complete,
             }
         }
         AppCall::ReplicaGetChunk {

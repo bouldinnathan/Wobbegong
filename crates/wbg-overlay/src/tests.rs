@@ -236,21 +236,30 @@ fn replica_staging_remains_compatible_with_older_relays_and_senders() {
     let mut call: AppCall = ciborium::from_reader(wire.as_slice()).unwrap();
     let AppCall::ReplicaStageChunk {
         ref mut accept_expiring,
+        ref mut part_hashes,
+        ref data,
         ..
     } = call
     else {
         panic!("expected a staging call");
     };
     assert!(!*accept_expiring);
+    assert!(part_hashes.is_empty());
     *accept_expiring = true;
+    part_hashes.extend_from_slice(blake3::hash(data).as_bytes());
     wire.clear();
     ciborium::into_writer(&call, &mut wire).unwrap();
+    assert_eq!(
+        ciborium::from_reader::<AppCall, _>(wire.as_slice()).unwrap(),
+        call
+    );
     assert!(matches!(
         ciborium::from_reader::<LegacyCall, _>(wire.as_slice()).unwrap(),
         LegacyCall::ReplicaStageChunk {
             ciphertext_bytes: 17,
+            data,
             ..
-        }
+        } if data == [1; 17]
     ));
     wire.clear();
     ciborium::into_writer(
@@ -265,6 +274,7 @@ fn replica_staging_remains_compatible_with_older_relays_and_senders() {
             refusal: None,
             uploads_paused: false,
             expires_at_ms: None,
+            verified_complete: None,
         }
     );
     wire.clear();
@@ -274,6 +284,7 @@ fn replica_staging_remains_compatible_with_older_relays_and_senders() {
             refusal: Some(crate::ReplicaStageRefusal::StorageQuota),
             uploads_paused: false,
             expires_at_ms: None,
+            verified_complete: None,
         },
         &mut wire,
     )
@@ -295,6 +306,7 @@ fn replica_staging_remains_compatible_with_older_relays_and_senders() {
         refusal: Some(crate::ReplicaStageRefusal::Rejected),
         uploads_paused: true,
         expires_at_ms: None,
+        verified_complete: None,
     };
     ciborium::into_writer(&paused, &mut wire).unwrap();
     assert_eq!(
@@ -312,21 +324,25 @@ fn replica_staging_remains_compatible_with_older_relays_and_senders() {
         ciborium::from_reader::<LegacyReply, _>(wire.as_slice()).unwrap(),
         LegacyReply::ReplicaStageChunkAck { accepted: false }
     ));
-    wire.clear();
-    ciborium::into_writer(
-        &AppReply::ReplicaStageChunkAck {
+    for complete in [false, true] {
+        let ack = AppReply::ReplicaStageChunkAck {
             accepted: true,
             refusal: None,
             uploads_paused: false,
-            expires_at_ms: Some(2_000),
-        },
-        &mut wire,
-    )
-    .unwrap();
-    assert!(matches!(
-        ciborium::from_reader::<LegacyReply, _>(wire.as_slice()).unwrap(),
-        LegacyReply::ReplicaStageChunkAck { accepted: true }
-    ));
+            expires_at_ms: complete.then_some(2_000),
+            verified_complete: Some(complete),
+        };
+        wire.clear();
+        ciborium::into_writer(&ack, &mut wire).unwrap();
+        assert_eq!(
+            ciborium::from_reader::<AppReply, _>(wire.as_slice()).unwrap(),
+            ack
+        );
+        assert!(matches!(
+            ciborium::from_reader::<LegacyReply, _>(wire.as_slice()).unwrap(),
+            LegacyReply::ReplicaStageChunkAck { accepted: true }
+        ));
+    }
 }
 
 #[tokio::test]

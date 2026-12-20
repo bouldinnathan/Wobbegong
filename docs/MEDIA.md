@@ -227,8 +227,22 @@ damaged ones. The final check always uses the original file order.
 
 The maps expire after 30 seconds and are cleared on lock. A queued save
 does not issue extra availability probes or advertise your partial download.
-Routers still accept uploads in order and expose only committed copies.
-Unordered uploads would require separate verification at the receiving router.
+
+New senders include the ordered BLAKE3 digests of the encrypted parts with
+part zero. A compatible router checks the first part, reserves space for
+the whole copy and keeps that list fixed for the transfer. Its reply lets
+the sender send the tail early and fill the middle in order. A router
+rejects a changed list, a wrong part or a changed length. Repeating an
+identical part uses no extra quota and does not extend the 30-second idle
+deadline. Older peers keep sending and receiving in sequence.
+
+Until the last gap is filled, other clients cannot probe or fetch any
+staged bytes. The router checks disk space again and commits the complete
+copy in order. For a negotiated transfer the sender counts a copy only
+after a commit acknowledgment. The digest list checks consistency with
+the sender's offer. It does not identify the original author or prove
+future availability. Recipients still authenticate each part and verify
+the complete attachment.
 
 The last check lists each relay by address and shortened pinned key. The
 same report labels the source and destination choices under **Relay copy**.

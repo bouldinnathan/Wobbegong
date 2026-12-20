@@ -399,7 +399,8 @@ pub enum AppCall {
     ReplicaStageChunk {
         /// Attachment-scoped bearer handle derived by its endpoints.
         handle: [u8; 32],
-        /// Zero-based index. The relay admits one sequential upload per handle.
+        /// Zero-based index. Start at zero and send sequentially unless the
+        /// relay acknowledges verified staging for this upload.
         chunk_index: u32,
         /// Total encrypted byte count, including all AEAD tags.
         ciphertext_bytes: u64,
@@ -409,6 +410,15 @@ pub enum AppCall {
         /// Opaque encrypted chunk bytes.
         #[serde(with = "crate::byte_serde")]
         data: Vec<u8>,
+        /// Chunk zero may supply one packed 32-byte BLAKE3 digest per encrypted
+        /// chunk, in index order. Leave empty for sequential uploads and all
+        /// subsequent chunks.
+        #[serde(
+            default,
+            with = "crate::byte_serde",
+            skip_serializing_if = "Vec::is_empty"
+        )]
+        part_hashes: Vec<u8>,
     },
     /// Check an opaque replica's extent without retrieving ciphertext.
     ReplicaProbe {
@@ -575,6 +585,10 @@ pub enum AppReply {
         /// The stated expiry of a committed copy. Pending uploads have no deadline yet.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expires_at_ms: Option<u64>,
+        /// For a verified upload, false means staged and true means committed.
+        /// Legacy replies and retries of an already stored copy omit this field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        verified_complete: Option<bool>,
     },
     /// Response to [`AppCall::ReplicaProbe`].
     ReplicaProbeResult {

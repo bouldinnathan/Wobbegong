@@ -70,8 +70,21 @@ pub(crate) enum StageRefusal {
 struct PendingReplica {
     last_progress: Instant,
     ciphertext_bytes: usize,
+    // Every valid part includes an authentication tag. Empty slots are gaps.
     chunks: Vec<Vec<u8>>,
+    received: usize,
+    part_hashes: Vec<u8>,
     reservation: BlockReservation,
+}
+
+/// Commit to the ordered ciphertext parts without disclosing the media key.
+/// Endpoint authentication still belongs to the recipient.
+pub(crate) fn replica_part_hashes(chunks: &[Vec<u8>]) -> Vec<u8> {
+    let mut hashes = Vec::with_capacity(chunks.len() * blake3::OUT_LEN);
+    for chunk in chunks {
+        hashes.extend_from_slice(blake3::hash(chunk).as_bytes());
+    }
+    hashes
 }
 
 pub(crate) struct ReplicaChunk {
@@ -80,6 +93,7 @@ pub(crate) struct ReplicaChunk {
     pub(crate) ciphertext_bytes: u64,
     pub(crate) data: Vec<u8>,
     pub(crate) accept_expiring: bool,
+    pub(crate) part_hashes: Vec<u8>,
 }
 
 #[derive(Default)]
@@ -160,8 +174,11 @@ impl ReplicaStaging {
         now_ms: u64,
     ) -> Result<Option<u64>, StageRefusal> {
         self.stage_with_space(store, chunk, now, now_ms, HostSpace::Unmanaged)
+            .map(|(expiry, _)| expiry)
     }
 
+    /// The second result is present only for an upload whose manifest is
+    /// pinned in memory. It becomes true only after the complete write commits.
     pub(crate) fn stage_with_space(
         &mut self,
         store: &BlockStore,
@@ -169,7 +186,7 @@ impl ReplicaStaging {
         now: Instant,
         now_ms: u64,
         space: HostSpace,
-    ) -> Result<Option<u64>, StageRefusal> {
+    ) -> Result<(Option<u64>, Option<bool>), StageRefusal> {
         use StageRefusal::{Rejected, StorageQuota, UploadsPaused};
 
         self.expire(now);
@@ -179,18 +196,42 @@ impl ReplicaStaging {
             ciphertext_bytes,
             data,
             accept_expiring,
+            part_hashes,
         } = chunk;
         let total = usize::try_from(ciphertext_bytes).map_err(|_| Rejected)?;
         let index = chunk_index as usize;
-        if !(TAG_BYTES..=MAX_STAGED_BYTES).contains(&total)
-            || index >= total.div_ceil(FULL_CHUNK_BYTES)
+        let count = total.div_ceil(FULL_CHUNK_BYTES);
+        if !(TAG_BYTES..=MAX_STAGED_BYTES).contains(&total) || index >= count {
+            return Err(Rejected);
+        }
+        let tail = total - (count - 1) * FULL_CHUNK_BYTES;
+        let expected = (total - index * FULL_CHUNK_BYTES).min(FULL_CHUNK_BYTES);
+        if data.len() != expected || (count > 1 && tail <= TAG_BYTES) {
+            return Err(Rejected);
+        }
+        if !part_hashes.is_empty()
+            && (index != 0
+                || part_hashes.len() != count * blake3::OUT_LEN
+                || !part_hashes.starts_with(blake3::hash(&data).as_bytes()))
         {
             return Err(Rejected);
         }
-        let remaining = total - index * FULL_CHUNK_BYTES;
-        let expected = remaining.min(FULL_CHUNK_BYTES);
-        if data.len() != expected || expected < TAG_BYTES || (index > 0 && expected == TAG_BYTES) {
-            return Err(Rejected);
+        if let Some(replica) = self.pending.get(&handle) {
+            if replica.ciphertext_bytes != total
+                || (index == 0 && replica.part_hashes != part_hashes)
+            {
+                return Err(Rejected);
+            }
+            if replica.part_hashes.is_empty() {
+                if index > replica.received {
+                    return Err(Rejected);
+                }
+            } else if index != 0 {
+                let offset = index * blake3::OUT_LEN;
+                if !replica.part_hashes[offset..].starts_with(blake3::hash(&data).as_bytes()) {
+                    return Err(Rejected);
+                }
+            }
         }
 
         let undated_key = replica_storage_key(&handle);
@@ -198,7 +239,7 @@ impl ReplicaStaging {
             .get_chunk(&undated_key, chunk_index)
             .map_err(|_| Rejected)?
         {
-            return (existing == data).then_some(None).ok_or(Rejected);
+            return (existing == data).then_some((None, None)).ok_or(Rejected);
         }
 
         let expiring_key = expiring_replica_storage_key(&handle);
@@ -213,7 +254,7 @@ impl ReplicaStaging {
                     .map_err(|_| Rejected)?;
             } else {
                 return (existing == data && accept_expiring)
-                    .then_some(Some(deadline))
+                    .then_some((Some(deadline), None))
                     .ok_or(Rejected);
             }
         }
@@ -259,22 +300,26 @@ impl ReplicaStaging {
                 PendingReplica {
                     last_progress: now,
                     ciphertext_bytes: total,
-                    chunks: Vec::with_capacity(total.div_ceil(FULL_CHUNK_BYTES)),
+                    chunks: vec![Vec::new(); count],
+                    received: 0,
+                    part_hashes,
                     reservation,
                 },
             );
         }
         let replica = self.pending.get_mut(&handle).ok_or(Rejected)?;
-        if replica.ciphertext_bytes != total || index > replica.chunks.len() {
-            return Err(Rejected);
+        let verified = !replica.part_hashes.is_empty();
+        let slot = &mut replica.chunks[index];
+        if !slot.is_empty() {
+            return (*slot == data)
+                .then_some((None, verified.then_some(false)))
+                .ok_or(Rejected);
         }
-        if let Some(existing) = replica.chunks.get(index) {
-            return (*existing == data).then_some(None).ok_or(Rejected);
-        }
-        replica.chunks.push(data);
+        *slot = data;
+        replica.received += 1;
         replica.last_progress = now;
-        if remaining > FULL_CHUNK_BYTES {
-            return Ok(None);
+        if replica.received != count {
+            return Ok((None, verified.then_some(false)));
         }
         let replica = self.pending.remove(&handle).ok_or(Rejected)?;
         // Other programs may have consumed the free space since admission.
@@ -296,6 +341,7 @@ impl ReplicaStaging {
                 deadline,
                 replica.reservation,
             )
+            .map(|expiry| (expiry, verified.then_some(true)))
             .map_err(replica_storage_refusal)
     }
 }
@@ -422,10 +468,96 @@ mod tests {
                 ciphertext_bytes,
                 data,
                 accept_expiring: true,
+                part_hashes: Vec::new(),
             },
             now,
             100,
         )
+    }
+
+    #[test]
+    fn manifest_pins_parts_and_commits_only_after_the_last_gap() {
+        let chunks = vec![
+            vec![1; FULL_CHUNK_BYTES],
+            vec![2; FULL_CHUNK_BYTES],
+            vec![3; TAG_BYTES + 1],
+        ];
+        let total = chunks.iter().map(|chunk| chunk.len() as u64).sum();
+        let hashes = replica_part_hashes(&chunks);
+        let handle = [9; 32];
+        let store = BlockStore::open_in_memory(total, FULL_CHUNK_BYTES).unwrap();
+        let mut staging = ReplicaStaging::new(Some(100), 0);
+        let now = Instant::now();
+        let send = |staging: &mut ReplicaStaging, index: usize, data: &[u8], manifest: &[u8]| {
+            staging.stage_with_space(
+                &store,
+                ReplicaChunk {
+                    handle,
+                    chunk_index: index as u32,
+                    ciphertext_bytes: total,
+                    data: data.to_vec(),
+                    accept_expiring: true,
+                    part_hashes: manifest.to_vec(),
+                },
+                now,
+                100,
+                HostSpace::Unmanaged,
+            )
+        };
+        let pending = Ok((None, Some(false)));
+        assert_eq!(
+            send(&mut staging, 0, &chunks[0], &hashes[1..]),
+            Err(Rejected)
+        );
+        assert_eq!(send(&mut staging, 0, &chunks[1], &hashes), Err(Rejected));
+        assert_eq!(send(&mut staging, 2, &chunks[2], &[]), Err(Rejected));
+        assert_eq!(staging.reserved_bytes(), 0);
+
+        // A legacy upload cannot be upgraded midstream or skip its next part.
+        assert_eq!(send(&mut staging, 0, &chunks[0], &[]), Ok((None, None)));
+        assert_eq!(send(&mut staging, 0, &chunks[0], &hashes), Err(Rejected));
+        assert_eq!(send(&mut staging, 2, &chunks[2], &[]), Err(Rejected));
+        staging.expire(now + STAGE_IDLE);
+        assert_eq!(staging.reserved_bytes(), 0);
+
+        assert_eq!(send(&mut staging, 0, &chunks[0], &hashes), pending);
+        assert_eq!(send(&mut staging, 0, &chunks[0], &hashes), pending);
+        let mut replacement = hashes.clone();
+        replacement[blake3::OUT_LEN] ^= 1;
+        assert_eq!(
+            send(&mut staging, 0, &chunks[0], &replacement),
+            Err(Rejected)
+        );
+        assert_eq!(send(&mut staging, 0, &chunks[0], &[]), Err(Rejected));
+        assert_eq!(send(&mut staging, 1, &chunks[0], &[]), Err(Rejected));
+        assert_eq!(send(&mut staging, 2, &chunks[2], &hashes), Err(Rejected));
+        assert_eq!(send(&mut staging, 2, &chunks[2], &[]), pending);
+        assert_eq!(send(&mut staging, 2, &chunks[2], &[]), pending);
+        assert_eq!(staging.reserved_bytes() as u64, total);
+        assert_eq!(store.quota_usage().unwrap(), (total, 0, total));
+        assert_eq!(replica_chunk(&store, &handle, 2, 100), None);
+        assert_eq!(
+            replica_probe(&store, &handle, total, 100),
+            Some((ReplicaAvailability::Missing, vec![]))
+        );
+
+        assert_eq!(
+            send(&mut staging, 1, &chunks[1], &[]),
+            Ok((Some(200), Some(true)))
+        );
+        assert_eq!(store.quota_usage().unwrap(), (total, total, 0));
+        for (index, part) in chunks.iter().enumerate() {
+            assert_eq!(
+                replica_chunk(&store, &handle, index as u32, 100).as_ref(),
+                Some(part)
+            );
+        }
+        // A retry against disk alone cannot claim a fresh manifest verification.
+        assert_eq!(
+            send(&mut staging, 0, &chunks[0], &hashes),
+            Ok((Some(200), None))
+        );
+        assert_eq!(replica_chunk(&store, &handle, 2, 200), None);
     }
 
     #[test]
@@ -451,6 +583,7 @@ mod tests {
                         }
                     ],
                     accept_expiring: true,
+                    part_hashes: Vec::new(),
                 },
                 Instant::now(),
                 100,
@@ -463,7 +596,7 @@ mod tests {
             assert_eq!(send(&mut staging, first, 0, space), Err(StorageQuota));
             assert_eq!(staging.reserved_bytes(), 0);
         }
-        assert_eq!(send(&mut staging, first, 0, room), Ok(None));
+        assert_eq!(send(&mut staging, first, 0, room), Ok((None, None)));
         assert_eq!(send(&mut staging, second, 0, room), Err(StorageQuota));
         assert_eq!(send(&mut staging, first, 1, low), Err(StorageQuota));
         assert_eq!(staging.reserved_bytes(), 0);
@@ -472,9 +605,12 @@ mod tests {
 
         // A new attempt can complete when space returns. Reads and
         // idempotent retries remain available during another shortage.
-        assert_eq!(send(&mut staging, second, 0, room), Ok(None));
-        assert_eq!(send(&mut staging, second, 1, room), Ok(None));
-        assert_eq!(send(&mut staging, second, 0, HostSpace::Unknown), Ok(None));
+        assert_eq!(send(&mut staging, second, 0, room), Ok((None, None)));
+        assert_eq!(send(&mut staging, second, 1, room), Ok((None, None)));
+        assert_eq!(
+            send(&mut staging, second, 0, HostSpace::Unknown),
+            Ok((None, None))
+        );
         assert_eq!(
             replica_chunk(&store, &second, 1, 100),
             Some(vec![8; TAG_BYTES + 1])
@@ -705,6 +841,7 @@ mod tests {
             ciphertext_bytes: total,
             data: bytes.clone(),
             accept_expiring,
+            part_hashes: Vec::new(),
         };
         let mut staging = ReplicaStaging::new(Some(100), 0);
         assert_eq!(

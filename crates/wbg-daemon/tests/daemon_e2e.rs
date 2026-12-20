@@ -5569,25 +5569,37 @@ async fn owner_can_pause_new_relay_uploads_without_interrupting_existing_copies(
         );
     }
     let head = vec![5; wbg_crypto::MEDIA_CHUNK_BYTES + 16];
+    let middle = vec![8; head.len()];
     let tail = vec![6; 17];
-    let total = (head.len() + tail.len()) as u64;
-    let staging_call = |handle, chunk_index, ciphertext_bytes, data| AppCall::ReplicaStageChunk {
-        handle,
+    let total = (head.len() + middle.len() + tail.len()) as u64;
+    let hashes: Vec<u8> = [&head, &middle, &tail]
+        .into_iter()
+        .flat_map(|part| *blake3::hash(part).as_bytes())
+        .collect();
+    let staging_call = |chunk_index, data| AppCall::ReplicaStageChunk {
+        handle: [1; 32],
         chunk_index,
-        ciphertext_bytes,
+        ciphertext_bytes: total,
         data,
+        part_hashes: if chunk_index == 0 {
+            hashes.clone()
+        } else {
+            Vec::new()
+        },
         accept_expiring: true,
     };
-    let accepted = AppReply::ReplicaStageChunkAck {
+    let accepted = |verified_complete| AppReply::ReplicaStageChunkAck {
         accepted: true,
+        verified_complete,
         refusal: None,
         uploads_paused: false,
         expires_at_ms: None,
     };
-    let rejected = AppReply::ReplicaStageChunkAck {
+    let rejected = |uploads_paused| AppReply::ReplicaStageChunkAck {
         accepted: false,
+        verified_complete: None,
         refusal: Some(wbg_overlay::ReplicaStageRefusal::Rejected),
-        uploads_paused: true,
+        uploads_paused,
         expires_at_ms: None,
     };
     let hop = sender
@@ -5596,13 +5608,36 @@ async fn owner_can_pause_new_relay_uploads_without_interrupting_existing_copies(
         .await
         .unwrap()
         .to_route_hop();
+    let call = async |request| sender.overlay().call_direct(&hop, request).await.unwrap();
+    assert_eq!(call(staging_call(0, head)).await, accepted(Some(false)));
+    // A bad tail has the correct length. Its valid retry can precede the middle,
+    // but neither a probe nor a direct read may see staged parts.
+    assert_eq!(call(staging_call(2, vec![9; 17])).await, rejected(false));
     assert_eq!(
-        sender
-            .overlay()
-            .call_direct(&hop, staging_call([1; 32], 0, total, head.clone()))
-            .await
-            .unwrap(),
-        accepted
+        call(staging_call(2, tail.clone())).await,
+        accepted(Some(false))
+    );
+    let probe = || AppCall::ReplicaProbe {
+        handle: [1; 32],
+        ciphertext_bytes: total,
+    };
+    assert_eq!(
+        call(probe()).await,
+        AppReply::ReplicaProbeResult {
+            availability: wbg_overlay::ReplicaAvailability::Missing,
+            present: Vec::new(),
+        }
+    );
+    assert_eq!(
+        call(AppCall::ReplicaGetChunk {
+            handle: [1; 32],
+            chunk_index: 2,
+        })
+        .await,
+        AppReply::ReplicaGetChunkResult {
+            chunk_index: 2,
+            data: None,
+        }
     );
     let pending = owner.get("/api/v1/status").await.1;
     assert_eq!(pending["media_storage"]["relay_free_upload_slots"], 31);
@@ -5624,35 +5659,28 @@ async fn owner_can_pause_new_relay_uploads_without_interrupting_existing_copies(
     assert_eq!(status["media_storage"]["relay_free_upload_slots"], 31);
     assert_eq!(status["media_storage"]["relay_new_copy_limit_bytes"], 0);
 
-    let new_replica = || staging_call([2; 32], 0, 17, vec![7; 17]);
+    let new_replica = || AppCall::ReplicaStageChunk {
+        handle: [2; 32],
+        chunk_index: 0,
+        ciphertext_bytes: 17,
+        data: vec![7; 17],
+        part_hashes: Vec::new(),
+        accept_expiring: true,
+    };
     let progress = cli(&["router", "drain", "start"]);
     assert_eq!(progress["pending_uploads"], 1);
     assert_eq!(progress["drained"], false);
     assert_eq!(owner.post(withdraw, consent.clone()).await.0, 409);
     assert_eq!(owner.post(route, json!({"paused":false})).await.0, 409);
+    assert_eq!(call(new_replica()).await, rejected(true));
+    assert_eq!(call(staging_call(1, middle)).await, accepted(Some(true)));
+    assert_eq!(call(staging_call(2, tail.clone())).await, accepted(None));
     assert_eq!(
-        sender
-            .overlay()
-            .call_direct(&hop, new_replica())
-            .await
-            .unwrap(),
-        rejected
-    );
-    assert_eq!(
-        sender
-            .overlay()
-            .call_direct(&hop, staging_call([1; 32], 1, total, tail.clone()))
-            .await
-            .unwrap(),
-        accepted
-    );
-    assert_eq!(
-        sender
-            .overlay()
-            .call_direct(&hop, staging_call([1; 32], 1, total, tail.clone()))
-            .await
-            .unwrap(),
-        accepted
+        call(probe()).await,
+        AppReply::ReplicaProbeResult {
+            availability: wbg_overlay::ReplicaAvailability::Complete,
+            present: Vec::new(),
+        }
     );
     assert_eq!(
         owner.get("/api/v1/status").await.1["media_storage"]["relay_active_copies"],
@@ -5688,13 +5716,13 @@ async fn owner_can_pause_new_relay_uploads_without_interrupting_existing_copies(
                 &hop,
                 AppCall::ReplicaGetChunk {
                     handle: [1; 32],
-                    chunk_index: 1,
+                    chunk_index: 2,
                 }
             )
             .await
             .unwrap(),
         AppReply::ReplicaGetChunkResult {
-            chunk_index: 1,
+            chunk_index: 2,
             data: Some(tail)
         }
     );
@@ -5704,7 +5732,7 @@ async fn owner_can_pause_new_relay_uploads_without_interrupting_existing_copies(
             .call_direct(&hop, new_replica())
             .await
             .unwrap(),
-        rejected
+        rejected(true)
     );
     let removed = cli(&["router", "media", "withdraw", "--consent"]);
     assert_eq!(removed["replicas_removed"], 1);
@@ -5729,7 +5757,7 @@ async fn owner_can_pause_new_relay_uploads_without_interrupting_existing_copies(
             .call_direct(&hop, new_replica())
             .await
             .unwrap(),
-        accepted
+        accepted(None)
     );
     relay.shutdown().await;
     assert!(
@@ -6970,6 +6998,7 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
                     chunk_index: 0,
                     ciphertext_bytes: reservation,
                     data: first_chunk,
+                    part_hashes: Vec::new(),
                     accept_expiring: false,
                 }
             )
@@ -6977,6 +7006,7 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
             .unwrap(),
         AppReply::ReplicaStageChunkAck {
             accepted: true,
+            verified_complete: None,
             refusal: None,
             uploads_paused: false,
             expires_at_ms: None,
@@ -7599,11 +7629,16 @@ async fn scheduled_repair_combines_partial_sources_and_honors_in_flight_deletion
                 present: Vec::new(),
             },
             AppCall::ReplicaStageChunk {
-                chunk_index, data, ..
+                chunk_index,
+                data,
+                part_hashes,
+                ..
             } => {
-                writes.send((chunk_index, data)).unwrap();
+                writes.send((chunk_index, data, part_hashes)).unwrap();
+                // A legacy destination accepts the part without negotiating unordered staging.
                 AppReply::ReplicaStageChunkAck {
                     accepted: true,
+                    verified_complete: None,
                     refusal: None,
                     uploads_paused: false,
                     expires_at_ms: None,
@@ -7639,10 +7674,16 @@ async fn scheduled_repair_combines_partial_sources_and_honors_in_flight_deletion
         jobs["jobs"][0]["id"] == job["id"] && jobs["jobs"][0]["last_result"] == "confirmed"
     })
     .await;
+    let mut offered: Vec<u8> = chunks
+        .iter()
+        .flat_map(|part| *blake3::hash(&part.ciphertext).as_bytes())
+        .collect();
     for expected in &chunks {
-        let (index, bytes) = received.try_recv().unwrap();
+        let (index, bytes, hashes) = received.try_recv().unwrap();
         assert_eq!(index, expected.chunk_index);
         assert!(bytes == expected.ciphertext);
+        assert!(hashes == offered);
+        offered.clear();
     }
     assert!(received.is_empty(), "deleted message also caused an upload");
     let repair = format!("/api/v1/messages/{bad_digest}/attachments/0/repair-relay-copy");
