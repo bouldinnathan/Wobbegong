@@ -65,9 +65,7 @@ use crate::config::{
 };
 use crate::error::{DaemonError, Result};
 use crate::media_repair::{ReplicaRepairAccess, dm_attachment, validate_replica_extent};
-use crate::replicas::{
-    ReplicaChunk, ReplicaStaging, StageRefusal, replica_availability, replica_chunk,
-};
+use crate::replicas::{ReplicaChunk, ReplicaStaging, StageRefusal, replica_chunk, replica_probe};
 use crate::spaces::CallReceiveState;
 use crate::types::{
     AcceptInviteRequest, AccountActivationResponse, AccountSummary, ActiveContactInvite,
@@ -180,7 +178,7 @@ pub(crate) struct UnlockedRuntime {
     /// Last synced Space history snapshot `BlobCid` per `(space_id, epoch)`.
     pub(crate) last_synced_history_cid: HashMap<(String, u64), [u8; 32]>,
     pub(crate) media_chunks: MediaChunkCache,
-    media_sources: media_fetch::SourceHealth,
+    pub(crate) media_sources: media_fetch::SourceHealth,
     pub(crate) media_draft_session: [u8; 16],
     pub(crate) recent_commons_copies: VecDeque<AttachmentRef>,
 }
@@ -7136,13 +7134,16 @@ fn handle_overlay_rpc_call(call: AppCall, core: &DaemonCore) -> AppReply {
             handle,
             ciphertext_bytes,
         } => relay_capable
-            .then(|| replica_availability(blockstore, &handle, ciphertext_bytes, unix_ms()))
+            .then(|| replica_probe(blockstore, &handle, ciphertext_bytes, unix_ms()))
             .flatten()
             .map_or_else(
                 || AppReply::Error {
                     message: "replica status unavailable".into(),
                 },
-                |availability| AppReply::ReplicaProbeResult { availability },
+                |(availability, present)| AppReply::ReplicaProbeResult {
+                    availability,
+                    present,
+                },
             ),
         AppCall::RouteDescriptorFetch { target_id } => AppReply::RouteDescriptorResult {
             target_id,

@@ -1,45 +1,153 @@
 //! Attachment reads use only the caller's permitted sources. Health is local to
 //! this unlocked session and object. A slow or missing copy remains a fallback.
 use super::*;
+use crate::replicas::{MAX_STAGED_BYTES, TAG_BYTES};
+use wbg_overlay::ReplicaAvailability;
 
 const SECOND_SOURCE_AFTER: Duration = Duration::from_millis(650);
 const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(6);
 const CHUNK_TIMEOUT: Duration = Duration::from_secs(12);
 const OBSERVATION_TTL: Duration = Duration::from_secs(30);
 const MAX_OBSERVATIONS: usize = 128;
+const MAX_CHUNKS: usize = MAX_STAGED_BYTES.div_ceil(wbg_crypto::MEDIA_CHUNK_BYTES + TAG_BYTES);
 
 type Source = ([u8; 32], [u8; 32]);
 
+struct AvailabilityHint {
+    count: u32,
+    availability: ReplicaAvailability,
+    present: Box<[u8]>,
+}
+
+impl AvailabilityHint {
+    fn has_chunk(&self, count: u32, index: u32) -> Option<bool> {
+        if self.count != count || index >= count {
+            return None;
+        }
+        Some(match self.availability {
+            ReplicaAvailability::Complete => true,
+            ReplicaAvailability::Missing | ReplicaAvailability::Expired => false,
+            ReplicaAvailability::Partial => {
+                self.present[index as usize / 8] & (1 << (index % 8)) != 0
+            }
+        })
+    }
+}
+
 #[derive(Default)]
-pub(super) struct SourceHealth {
+pub(crate) struct SourceHealth {
     recent: HashMap<Source, (Instant, bool)>,
+    hints: HashMap<Source, (Instant, AvailabilityHint)>,
+}
+
+fn remember<T>(observations: &mut HashMap<Source, (Instant, T)>, source: Source, value: T) {
+    observations.insert(source, (Instant::now(), value));
+    if observations.len() > MAX_OBSERVATIONS
+        && let Some(oldest) = observations
+            .iter()
+            .min_by_key(|(_, (time, _))| *time)
+            .map(|(key, _)| *key)
+    {
+        observations.remove(&oldest);
+    }
 }
 
 impl SourceHealth {
     fn record(&mut self, source: Source, verified: bool) {
-        self.recent.insert(source, (Instant::now(), verified));
-        if self.recent.len() > MAX_OBSERVATIONS
-            && let Some(oldest) = self
-                .recent
-                .iter()
-                .min_by_key(|(_, (time, _))| *time)
-                .map(|(key, _)| *key)
-        {
-            self.recent.remove(&oldest);
-        }
+        remember(&mut self.recent, source, verified);
     }
 
-    fn order(&mut self, relays: &mut [&RouteHop], handle: [u8; 32], index: u32) {
+    // Only consume replies to existing authorized probes. A malformed or
+    // legacy partial report supersedes any earlier hint with unknown state.
+    pub(crate) fn observe(
+        &mut self,
+        handle: [u8; 32],
+        key: [u8; 32],
+        count: u32,
+        availability: ReplicaAvailability,
+        present: Vec<u8>,
+    ) {
+        let source = (handle, key);
+        let valid = match availability {
+            ReplicaAvailability::Partial => {
+                present.len() == (count as usize).div_ceil(8)
+                    && (count.is_multiple_of(8)
+                        || present.last().is_some_and(|byte| byte >> (count % 8) == 0))
+            }
+            _ => present.is_empty(),
+        };
+        if count == 0 || count as usize > MAX_CHUNKS || !valid {
+            self.hints.remove(&source);
+            return;
+        }
+        remember(
+            &mut self.hints,
+            source,
+            AvailabilityHint {
+                count,
+                availability,
+                present: present.into_boxed_slice(),
+            },
+        );
+    }
+
+    fn expire_hints(&mut self) {
+        self.hints
+            .retain(|_, (time, _)| time.elapsed() < OBSERVATION_TTL);
+    }
+
+    pub(crate) fn rarest_first(
+        &mut self,
+        handle: [u8; 32],
+        peers: &[RouteHop],
+        count: u32,
+        missing: &mut [u32],
+    ) {
+        self.expire_hints();
+        // Iterate the reports so multiple endpoints for one key count once.
+        let hints: Vec<_> = self
+            .hints
+            .iter()
+            .filter_map(|((object, key), (_, hint))| {
+                (*object == handle
+                    && hint.count == count
+                    && peers.iter().any(|hop| hop.hop_pk == *key))
+                .then_some(hint)
+            })
+            .collect();
+        missing.sort_by_cached_key(|&index| {
+            let holders = hints
+                .iter()
+                .filter(|hint| hint.has_chunk(count, index) == Some(true))
+                .count();
+            // Keep the worker's rotated retry order within each tier.
+            (holders == 0, holders)
+        });
+    }
+
+    fn order(&mut self, relays: &mut [&RouteHop], handle: [u8; 32], count: u32, index: u32) {
         self.recent
             .retain(|_, (time, _)| time.elapsed() < OBSERVATION_TTL);
+        self.expire_hints();
         // Distribute adjacent parts across equally ranked sources.
         if !relays.is_empty() {
             relays.rotate_left(index as usize % relays.len());
         }
-        relays.sort_by_key(|hop| match self.recent.get(&(handle, hop.hop_pk)) {
-            Some((_, true)) => 0,
-            None => 1,
-            Some((_, false)) => 2,
+        relays.sort_by_key(|hop| {
+            let source = (handle, hop.hop_pk);
+            let verified = self.recent.get(&source).map(|(_, ok)| *ok);
+            let holder = self
+                .hints
+                .get(&source)
+                .and_then(|(_, hint)| hint.has_chunk(count, index));
+            // A failed read demotes even a self-reported holder. A reported
+            // absence never disqualifies a permitted source as a fallback.
+            (
+                holder == Some(false),
+                verified == Some(false),
+                holder.is_none(),
+                verified != Some(true),
+            )
         });
     }
 }
@@ -63,7 +171,8 @@ impl DaemonCore {
             {
                 let mut guard = self.unlocked.lock().await;
                 let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
-                rt.media_sources.order(&mut candidates, handle, index);
+                rt.media_sources
+                    .order(&mut candidates, handle, cap.chunk_count, index);
             }
             let mut candidates = candidates.into_iter().peekable();
             let mut tried = BTreeSet::new();
@@ -136,6 +245,34 @@ impl DaemonCore {
             .await
             .unwrap_or(Err(DaemonError::RelayReadBusy))
     }
+}
+
+#[test]
+fn availability_hints_prioritize_rare_parts_and_distinct_current_holders() {
+    use ReplicaAvailability::{Complete, Partial};
+    let mut health = SourceHealth::default();
+    let handle = [7; 32];
+    let a = RouteHop::new("a", [1; 32]);
+    let b = RouteHop::new("b", [2; 32]);
+    let c = RouteHop::new("c", [3; 32]);
+    let peers = [a.clone(), b.clone(), b.router_session(), c.clone()];
+    health.observe(handle, a.hop_pk, 10, Partial, vec![2, 1]);
+    health.observe(handle, b.hop_pk, 10, Partial, vec![3, 0]);
+    health.observe(handle, [4; 32], 10, Complete, vec![]); // no longer a peer
+    health.observe(handle, c.hop_pk, 9, Complete, vec![]);
+    let mut missing = [9, 8, 1, 0];
+    health.rarest_first(handle, &peers, 10, &mut missing);
+    assert_eq!(missing, [8, 0, 1, 9]);
+    for invalid in [vec![], vec![1], vec![1, 4]] {
+        health.observe(handle, c.hop_pk, 10, Complete, vec![]);
+        health.observe(handle, c.hop_pk, 10, Partial, invalid);
+        let mut sources = [&b, &c, &a];
+        health.order(&mut sources, handle, 10, 8);
+        assert_eq!(sources, [&a, &c, &b]);
+    }
+    health.hints.get_mut(&(handle, a.hop_pk)).unwrap().0 = Instant::now() - OBSERVATION_TTL;
+    health.rarest_first(handle, &peers, 10, &mut missing);
+    assert_eq!(missing, [0, 1, 8, 9]);
 }
 
 #[cfg(test)]

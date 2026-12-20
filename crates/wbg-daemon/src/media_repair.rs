@@ -301,8 +301,8 @@ impl DaemonCore {
                         .probe_relay_availability(candidates.clone(), handle, ciphertext_bytes)
                         .await
                         .into_iter()
-                        .filter(|(_, status)| *status == ReplicaAvailability::Complete)
-                        .map(|(index, _)| candidates[index].clone())
+                        .filter(|(_, status, _)| *status == ReplicaAvailability::Complete)
+                        .map(|(index, _, _)| candidates[index].clone())
                         .collect();
                     self.check_replica_repair(access).await?;
                     if sources.is_empty() {
@@ -467,7 +467,7 @@ impl DaemonCore {
             .probe_relay_availability(vec![destination.clone()], handle, ciphertext_bytes)
             .await;
         match reports.first() {
-            Some((_, ReplicaAvailability::Complete)) => return "reported_complete",
+            Some((_, ReplicaAvailability::Complete, _)) => return "reported_complete",
             None => return "destination_unchecked",
             _ => {}
         }

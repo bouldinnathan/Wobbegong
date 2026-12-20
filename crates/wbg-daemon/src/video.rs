@@ -749,10 +749,21 @@ impl DaemonCore {
             }),
             ..Default::default()
         };
-        for (index, availability) in self
+        let keys: Vec<_> = relays.iter().map(|hop| hop.hop_pk).collect();
+        let reports = self
             .probe_relay_availability(relays, handle, ciphertext_bytes)
-            .await
-        {
+            .await;
+        let mut guard = self.unlocked.lock().await;
+        let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
+        check_message_access(rt, vault, message_id)?;
+        let count =
+            u32::try_from(ciphertext_bytes.div_ceil((MEDIA_CHUNK_BYTES + TAG_BYTES) as u64))
+                .map_err(|_| DaemonError::InvalidInput("invalid attachment size".into()))?;
+        for (index, availability, present) in reports {
+            // Only an existing user-requested probe can supply range hints.
+            // They never enter the browser response or durable storage.
+            rt.media_sources
+                .observe(handle, keys[index], count, availability, present);
             status.unchecked -= 1;
             let (count, label) = match availability {
                 ReplicaAvailability::Complete => (&mut status.complete, "complete"),
@@ -768,9 +779,6 @@ impl DaemonCore {
         if let Some(relays) = status.relays.as_mut() {
             relays.sort_unstable_by(|left, right| left.relay_spec.cmp(&right.relay_spec));
         }
-        let guard = self.unlocked.lock().await;
-        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
-        check_message_access(rt, vault, message_id)?;
         Ok(status)
     }
 
@@ -779,7 +787,7 @@ impl DaemonCore {
         relays: Vec<RouteHop>,
         handle: [u8; 32],
         ciphertext_bytes: u64,
-    ) -> Vec<(usize, ReplicaAvailability)> {
+    ) -> Vec<(usize, ReplicaAvailability, Vec<u8>)> {
         let mut reports = Vec::with_capacity(relays.len());
         let probes = stream::iter(
             relays
@@ -802,8 +810,12 @@ impl DaemonCore {
         let mut replies = probes.buffer_unordered(RELAY_PROBE_CONCURRENCY);
         let deadline = Instant::now() + RELAY_PROBE_TIMEOUT;
         while let Ok(Some((index, reply))) = timeout_at(deadline, replies.next()).await {
-            if let Ok(AppReply::ReplicaProbeResult { availability }) = reply {
-                reports.push((index, availability));
+            if let Ok(AppReply::ReplicaProbeResult {
+                availability,
+                present,
+            }) = reply
+            {
+                reports.push((index, availability, present));
             }
         }
         reports

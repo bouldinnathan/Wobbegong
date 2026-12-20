@@ -580,6 +580,14 @@ pub enum AppReply {
     ReplicaProbeResult {
         /// State reported by this relay for the requested extent.
         availability: ReplicaAvailability,
+        /// Optional scheduling hint for a partial copy. Bit `i % 8` in byte
+        /// `i / 8` indicates an indexed part. An empty map provides no hint.
+        #[serde(
+            default,
+            with = "crate::byte_serde",
+            skip_serializing_if = "Vec::is_empty"
+        )]
+        present: Vec<u8>,
     },
     /// Result of checking a relay forwarding link.
     RelayForwardStatus {

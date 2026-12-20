@@ -217,6 +217,19 @@ incomplete, expired, or missing copies. Older or unresponsive relays may show
 as unchecked. The action sends the opaque replica handle and expected
 encrypted length. It downloads no file and makes no provider request.
 A relay reports availability. Opening the file verifies the downloaded data.
+When a router reports a partial copy, it can include a compact map of the
+encrypted parts it still has. Queued saves use recent reports to request
+the scarcest missing parts first. These reports are hints. The client still
+tries other permitted sources and verifies each part before keeping it.
+When one part is missing, the queue can save later parts and revisit gaps.
+After a restart it rechecks the saved parts and fetches only missing or
+damaged ones. The final check always uses the original file order.
+
+The maps expire after 30 seconds and are cleared on lock. A queued save
+does not issue extra availability probes or advertise your partial download.
+Routers still accept uploads in order and expose only committed copies.
+Unordered uploads would require separate verification at the receiving router.
+
 The last check lists each relay by address and shortened pinned key. The
 same report labels the source and destination choices under **Relay copy**.
 On the CLI, add `--details` to list the full connected relay specs alongside

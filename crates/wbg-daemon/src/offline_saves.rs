@@ -161,6 +161,7 @@ impl DaemonCore {
     async fn process_offline_queue(&self) -> Result<()> {
         let mut binds = self.overlay.subscribe_tunnel_binds();
         let mut last_bind = *binds.borrow_and_update();
+        let mut resume = BTreeMap::<i64, u32>::new();
         {
             let guard = self.unlocked.lock().await;
             let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
@@ -183,7 +184,9 @@ impl DaemonCore {
             {
                 let guard = self.unlocked.lock().await;
                 let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
-                for job in rt.vault.list_offline_saves()? {
+                let jobs = rt.vault.list_offline_saves()?;
+                resume.retain(|id, _| jobs.iter().any(|job| job.id == *id));
+                for job in jobs {
                     let attachment = match source(rt, &job) {
                         Ok(att) => att,
                         Err(DaemonError::NotFound(_) | DaemonError::Forbidden(_)) => {
@@ -222,7 +225,8 @@ impl DaemonCore {
                 }
                 continue;
             };
-            let work = self.save_offline_parts(&job, &attachment);
+            let work =
+                self.save_offline_parts(&job, &attachment, resume.entry(job.id).or_default());
             tokio::pin!(work);
             let result = loop {
                 tokio::select! {
@@ -271,6 +275,7 @@ impl DaemonCore {
         &self,
         job: &OfflineSaveJob,
         attachment: &AttachmentRef,
+        resume_at: &mut u32,
     ) -> Result<()> {
         let _slot = self
             .attachment_transfer_slot
@@ -285,77 +290,115 @@ impl DaemonCore {
             .filter(|s| !s.trim().is_empty())
             .map(parse_wbg0_or_hex_32)
             .transpose()?;
-        let mut digest = blake3::Hasher::new();
         let mut saved = 0u64;
-        {
-            let guard = self.unlocked.lock().await;
-            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
-            current(rt, job, attachment)?;
-            rt.vault
-                .update_offline_save(job.id, job.saved_bytes, "saving", 0)?;
-        }
-        let mut chunks = Vec::with_capacity(cap.chunk_count as usize);
+        let mut chunks = vec![None; cap.chunk_count as usize];
+        let mut missing = Vec::new();
+        // An interrupted transfer may have holes anywhere. Authenticate the
+        // bytes again on resume instead of trusting a saved progress counter.
         for index in 0..cap.chunk_count {
             let verify = |bytes: Vec<u8>| {
                 decrypt_media_chunk(&cap, index, &bytes)
                     .ok()
-                    .map(|plain| (bytes, Zeroizing::new(plain)))
+                    .map(|part| (bytes, Zeroizing::new(part)))
             };
-            let (local, cached) = {
-                let mut guard = self.unlocked.lock().await;
-                let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
-                current(rt, job, attachment)?;
-                let mut local = self.blockstore.get_chunk(cid, index)?.and_then(verify);
-                if local.is_none() {
-                    local = self
-                        .blockstore
-                        .offline_stage_chunk(&job.stage_key, index)?
-                        .and_then(verify);
-                }
-                let cached = if local.is_none() {
-                    rt.media_chunks
-                        .get(job.attachment_handle, index)
-                        .and_then(verify)
-                } else {
-                    None
-                };
-                (local, cached)
-            };
-            let stage = local.is_none();
-            let (bytes, plain) = match local.or(cached) {
-                Some(part) => part,
-                None => {
-                    let peers = self.client_routers().await;
-                    self.fetch_authenticated_media_chunk(
-                        &peers,
-                        job.attachment_handle,
-                        index,
-                        &cap,
-                        || self.check_offline_save(job, attachment),
-                    )
-                    .await?
-                }
-            };
-            digest.update(&plain);
-            saved += plain.len() as u64;
             let mut guard = self.unlocked.lock().await;
             let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
             current(rt, job, attachment)?;
-            if stage {
+            let mut local = self.blockstore.get_chunk(cid, index)?.and_then(verify);
+            if local.is_none() {
+                local = self
+                    .blockstore
+                    .offline_stage_chunk(&job.stage_key, index)?
+                    .and_then(verify);
+            }
+            if local.is_none()
+                && let Some((bytes, part)) = rt
+                    .media_chunks
+                    .get(job.attachment_handle, index)
+                    .and_then(verify)
+            {
                 self.blockstore
                     .put_offline_stage_chunk(&job.stage_key, index, &bytes)?;
+                local = Some((bytes, part));
             }
-            if saved > job.saved_bytes {
-                rt.vault.update_offline_save(job.id, saved, "saving", 0)?;
+            if let Some((bytes, part)) = local {
+                saved += part.len() as u64;
+                chunks[index as usize] = Some(bytes);
+            } else {
+                missing.push(index);
             }
-            chunks.push(bytes);
         }
-        if saved != attachment.total_bytes
-            || expected.is_some_and(|value| digest.finalize().as_bytes() != &value)
+
+        let peers = self.client_routers().await;
         {
-            return Err(DaemonError::InvalidInput(
-                "offline save digest mismatch".into(),
-            ));
+            let mut guard = self.unlocked.lock().await;
+            let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
+            current(rt, job, attachment)?;
+            rt.vault.update_offline_save(job.id, saved, "saving", 0)?;
+            // Rotate equally scarce gaps after a failed pass. One long
+            // unavailable span must not starve all later parts indefinitely.
+            let offset = missing.partition_point(|index| *index < *resume_at);
+            missing.rotate_left(offset);
+            rt.media_sources.rarest_first(
+                job.attachment_handle,
+                &peers,
+                cap.chunk_count,
+                &mut missing,
+            );
+        }
+
+        let mut gaps = 0;
+        for index in missing {
+            if peers.is_empty() {
+                break;
+            }
+            let reply = self
+                .fetch_authenticated_media_chunk(&peers, job.attachment_handle, index, &cap, || {
+                    self.check_offline_save(job, attachment)
+                })
+                .await;
+            let (bytes, part) = match reply {
+                Ok(part) => part,
+                Err(DaemonError::NotFound(_)) => {
+                    self.check_offline_save(job, attachment).await?;
+                    *resume_at = (index + 1) % cap.chunk_count;
+                    gaps += 1;
+                    if gaps == 4 {
+                        break;
+                    }
+                    continue;
+                }
+                Err(DaemonError::RelayReadBusy) => {
+                    *resume_at = (index + 1) % cap.chunk_count;
+                    return Err(DaemonError::RelayReadBusy);
+                }
+                Err(err) => return Err(err),
+            };
+            let guard = self.unlocked.lock().await;
+            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            current(rt, job, attachment)?;
+            self.blockstore
+                .put_offline_stage_chunk(&job.stage_key, index, &bytes)?;
+            saved += part.len() as u64;
+            rt.vault.update_offline_save(job.id, saved, "saving", 0)?;
+            chunks[index as usize] = Some(bytes);
+        }
+        let chunks: Vec<Vec<u8>> = chunks
+            .into_iter()
+            .collect::<Option<_>>()
+            .ok_or_else(|| DaemonError::NotFound("offline attachment parts".into()))?;
+        if let Some(expected) = expected {
+            // Completion order is independent of the sender's digest order.
+            let mut digest = blake3::Hasher::new();
+            for (index, bytes) in chunks.iter().enumerate() {
+                let part = Zeroizing::new(decrypt_media_chunk(&cap, index as u32, bytes)?);
+                digest.update(&part);
+            }
+            if digest.finalize().as_bytes() != &expected {
+                return Err(DaemonError::InvalidInput(
+                    "offline save digest mismatch".into(),
+                ));
+            }
         }
         let guard = self.unlocked.lock().await;
         let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;

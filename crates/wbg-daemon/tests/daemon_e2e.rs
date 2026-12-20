@@ -6072,6 +6072,7 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
                 probe,
                 AppReply::ReplicaProbeResult {
                     availability: wbg_overlay::ReplicaAvailability::Missing,
+                    ..
                 }
             ));
         } else {
@@ -7474,6 +7475,7 @@ struct StalledVideoRelay {
     message_id: String,
     relay: wbg_overlay::OverlayNode,
     requested: mpsc::UnboundedReceiver<u32>,
+    probes: Arc<AtomicUsize>,
     release: Arc<Semaphore>,
 }
 
@@ -7485,7 +7487,9 @@ async fn stalled_video_relay(
 ) -> StalledVideoRelay {
     // The encrypted parts exist only on this loopback relay.
     let mut video = vec![7; wbg_crypto::MEDIA_CHUNK_BYTES];
-    video.extend_from_slice(&[8; 24]);
+    video.resize(2 * wbg_crypto::MEDIA_CHUNK_BYTES, 8);
+    video.resize(3 * wbg_crypto::MEDIA_CHUNK_BYTES, 9);
+    video.extend_from_slice(&[10; 24]);
     let (chunks, cap) = wbg_crypto::encrypt_media(&video, "video/webm").unwrap();
     let (code, sent) = api
         .post(
@@ -7495,6 +7499,7 @@ async fn stalled_video_relay(
                 "media_key": wbg_crypto::encode_wbg0_string(cap.media_key.as_bytes()),
                 "filename": "range.webm", "mime": cap.mime,
                 "total_bytes": cap.total_bytes, "chunk_count": cap.chunk_count,
+                "sha256_or_b3": wbg_crypto::encode_wbg0_string(&cap.sha256_or_b3),
             }]}),
         )
         .await;
@@ -7502,20 +7507,35 @@ async fn stalled_video_relay(
     let message_id = pct_seg(sent["message"]["message_id"].as_str().unwrap());
     let relay = wbg_overlay::OverlayNode::bind_loopback(true).await.unwrap();
     let (requests, requested) = mpsc::unbounded_channel();
+    let probes = Arc::new(AtomicUsize::new(0));
     let release = Arc::new(Semaphore::new(0));
     relay
         .set_call_handler({
             let chunks = Arc::new(chunks);
+            let probes = Arc::clone(&probes);
             let release = Arc::clone(&release);
             Arc::new(move |call| {
                 let chunks = Arc::clone(&chunks);
+                let probes = Arc::clone(&probes);
                 let release = Arc::clone(&release);
                 let requests = requests.clone();
                 Box::pin(async move {
+                    if matches!(call, AppCall::ReplicaProbe { .. }) {
+                        probes.fetch_add(1, Ordering::SeqCst);
+                        return AppReply::ReplicaProbeResult {
+                            availability: wbg_overlay::ReplicaAvailability::Partial,
+                            present: vec![1 << 2],
+                        };
+                    }
                     if let AppCall::ReplicaGetChunk { chunk_index, .. } = call {
                         requests.send(chunk_index).unwrap();
-                        if chunk_index == stalled_part {
-                            let _ = release.acquire().await;
+                        // A permit releases the stalled read as a miss. Closing
+                        // the semaphore makes the actual part available again.
+                        if chunk_index == stalled_part && release.acquire().await.is_ok() {
+                            return AppReply::ReplicaGetChunkResult {
+                                chunk_index,
+                                data: None,
+                            };
                         }
                         return AppReply::ReplicaGetChunkResult {
                             chunk_index,
@@ -7541,6 +7561,7 @@ async fn stalled_video_relay(
         message_id,
         relay,
         requested,
+        probes,
         release,
     }
 }
@@ -7555,6 +7576,7 @@ async fn assert_video_ranges_share_relay_fetch(
         message_id,
         relay,
         mut requested,
+        probes,
         release,
     } = stalled_video_relay(client, api, contact_id, 0).await;
     let video_path = format!("/media/video/{message_id}/0");
@@ -7590,6 +7612,7 @@ async fn assert_video_ranges_share_relay_fetch(
         assert_eq!(crossing.1, video[65512..=65559]);
         assert_eq!(api.get(&local).await.0, 404);
         assert!(requested.is_empty(), "unexpected duplicate or local-only read");
+        assert_eq!(probes.load(Ordering::SeqCst), 0, "playback must not probe");
     })
     .await
     .expect("a disconnected seek must release its read gate before the relay answers");
@@ -7677,7 +7700,39 @@ async fn queued_offline_save_cancels_and_resumes_missing_parts_after_restart() {
     assert_eq!(api.get(SAVES).await.1["jobs"], json!([]));
     assert_eq!(api.get(STATUS).await.1["media_storage"]["used_bytes"], 0);
 
-    let id = queue_partial(&api, &queue, &mut source.requested).await;
+    // A queue request alone must never probe. Explicitly check once and
+    // keep the relay's sparse map out of the response sent to the browser.
+    assert_eq!(source.probes.load(Ordering::SeqCst), 0);
+    let check = format!(
+        "/api/v1/messages/{}/attachments/0/check-relays",
+        source.message_id
+    );
+    assert_eq!(
+        api.post(&check, json!({})).await,
+        (
+            200,
+            json!({"complete": 0, "partial": 1, "expired": 0, "missing": 0, "unchecked": 0})
+        )
+    );
+    assert_eq!(source.probes.load(Ordering::SeqCst), 1);
+    assert!(source.requested.is_empty());
+    source.release.add_permits(1);
+    let (code, job) = api.post(&queue, json!({"user_consented": true})).await;
+    assert_eq!(code, 200);
+    let id = job["id"].as_i64().unwrap();
+    wait_until(WAIT, || async {
+        api.get(SAVES).await.1["jobs"][0]["status"] == "waiting"
+    })
+    .await;
+    // Part two is advertised. Zero and three also exist despite the stale
+    // map. The miss at one must not prevent saving the short final part.
+    for expected in [2, 0, 1, 3] {
+        assert_eq!(source.requested.try_recv().unwrap(), expected);
+    }
+    assert!(source.requested.is_empty());
+    let saved = source.video.len() - wbg_crypto::MEDIA_CHUNK_BYTES;
+    assert_eq!(api.get(SAVES).await.1["jobs"][0]["saved_bytes"], saved);
+    assert_eq!(api.get(&local).await.0, 404);
     client.shutdown().await;
     source.release.close();
     let restarted = DaemonHandle::spawn(fast_daemon_config(&dir, false))
@@ -7691,6 +7746,7 @@ async fn queued_offline_save_cancels_and_resumes_missing_parts_after_restart() {
         api.get(SAVES).await.1["jobs"][0]["status"] == "waiting"
     })
     .await;
+    assert_eq!(api.get(SAVES).await.1["jobs"][0]["saved_bytes"], saved);
     restarted
         .overlay()
         .connect_relay(&source.relay.peer_spec())
@@ -7704,14 +7760,18 @@ async fn queued_offline_save_cancels_and_resumes_missing_parts_after_restart() {
     assert_eq!(source.requested.try_recv().unwrap(), 1);
     assert!(
         source.requested.is_empty(),
-        "resume must reuse the first part"
+        "resume must reuse all three verified parts"
     );
+    assert_eq!(source.probes.load(Ordering::SeqCst), 1, "unexpected probe");
     source.relay.shutdown();
     control(&api, id, "cancel").await;
     assert_eq!(api.get(SAVES).await.1["jobs"], json!([]));
     let (headers, bytes) = api.video_range(&local, "bytes=65530-65541").await;
     assert!(headers.starts_with("HTTP/1.1 206 Partial Content"));
     assert_eq!(bytes, source.video[65530..=65541]);
+    let (headers, bytes) = api.video_range(&local, "bytes=0-").await;
+    assert!(headers.starts_with("HTTP/1.1 206 Partial Content"));
+    assert_eq!(bytes, source.video);
     restarted.shutdown().await;
     peer.shutdown().await;
 }

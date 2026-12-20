@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-20T16:11:16Z",
+  "updated_at": "2026-12-20T16:22:28Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Linux v0.1.3 installed. Signed v0.1.4 candidate 5ead7d1 passed upgrade and mailbox checks, awaiting publication approval. Dev adds router management, verified range playback, resumable DM saves, keyboard and touch media controls, and local searches before external requests. Physical enrollment, operator verification and DAY-06 remain open. Trusted LAN or VPN only."
+      "note": "Linux v0.1.3 installed. Signed v0.1.4 candidate 5ead7d1 passed upgrade and mailbox checks, awaiting approval. Dev includes muted reconnect, local-first media and resumable saves. STORE-07 verified rare-part priority and sparse recovery. Unordered router uploads remain gated on independent part verification. Physical enrollment, NET-07 and DAY-06 remain open."
     },
     {
       "id": "B-02",

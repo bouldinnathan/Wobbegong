@@ -252,12 +252,12 @@ fn expiring_replica_storage_key(handle: &[u8; 32]) -> [u8; 32] {
     blake3::derive_key("wbg.v2.media.expiring-replica-storage-key", handle)
 }
 
-pub(crate) fn replica_availability(
+pub(crate) fn replica_probe(
     store: &BlockStore,
     handle: &[u8; 32],
     ciphertext_bytes: u64,
     now_ms: u64,
-) -> Option<ReplicaAvailability> {
+) -> Option<(ReplicaAvailability, Vec<u8>)> {
     if !(TAG_BYTES as u64..=MAX_STAGED_BYTES as u64).contains(&ciphertext_bytes) {
         return None;
     }
@@ -283,19 +283,26 @@ pub(crate) fn replica_availability(
                 continue;
             }
         }
+        if chunks == expected_chunks && bytes == ciphertext_bytes {
+            return Some((ReplicaAvailability::Complete, Vec::new()));
+        }
         if chunks > 0 {
-            return Some(if chunks == expected_chunks && bytes == ciphertext_bytes {
-                ReplicaAvailability::Complete
-            } else {
-                ReplicaAvailability::Partial
-            });
+            // The extent limit bounds this hint to 1,024 bits. Only the
+            // committed replica namespace contributes to the map.
+            let count = u32::try_from(expected_chunks).ok()?;
+            let mut present = vec![0; (count as usize).div_ceil(8)];
+            for index in store.blob_chunk_indexes(&key, count).ok()? {
+                present[index as usize / 8] |= 1 << (index % 8);
+            }
+            return Some((ReplicaAvailability::Partial, present));
         }
     }
-    Some(if expired {
+    let availability = if expired {
         ReplicaAvailability::Expired
     } else {
         ReplicaAvailability::Missing
-    })
+    };
+    Some((availability, Vec::new()))
 }
 
 pub(crate) fn replica_chunk(
@@ -386,6 +393,10 @@ mod tests {
             Err(Rejected)
         );
         assert!(replica_chunk(&store, &handle, 0, 100).is_none());
+        assert_eq!(
+            replica_probe(&store, &handle, total, 100),
+            Some((ReplicaAvailability::Missing, vec![]))
+        );
         let usage = store.relay_storage_usage(100).unwrap();
         assert_eq!(
             (usage.used_bytes, usage.active_copies, usage.active_bytes),
@@ -469,13 +480,22 @@ mod tests {
         let bytes = vec![1; TAG_BYTES + 1];
         store.put_chunk(&legacy, 0, &bytes).unwrap();
         assert_eq!(
-            replica_availability(&store, &handle, bytes.len() as u64 + 1, 100),
-            Some(ReplicaAvailability::Partial)
+            replica_probe(&store, &handle, bytes.len() as u64 + 1, 100),
+            Some((ReplicaAvailability::Partial, vec![1]))
         );
         assert_eq!(replica_chunk(&store, &handle, 0, 100), Some(bytes));
         let usage = store.relay_storage_usage(100).unwrap();
         assert_eq!(usage.used_bytes, (TAG_BYTES + 1) as u64);
         assert_eq!((usage.active_copies, usage.active_bytes), (0, 0));
+        store.put_chunk(&legacy, 9, &[1; TAG_BYTES + 1]).unwrap();
+        store
+            .put_offline_stage_chunk(&legacy, 1, &[2; TAG_BYTES + 1])
+            .unwrap();
+        let total = (9 * FULL_CHUNK_BYTES + TAG_BYTES + 1) as u64;
+        assert_eq!(
+            replica_probe(&store, &handle, total, 100),
+            Some((ReplicaAvailability::Partial, vec![1, 2]))
+        );
     }
 
     #[test]
@@ -611,8 +631,8 @@ mod tests {
             Some(bytes.clone())
         );
         assert_eq!(
-            replica_availability(&store, &expiring, total, 1_099),
-            Some(ReplicaAvailability::Complete)
+            replica_probe(&store, &expiring, total, 1_099),
+            Some((ReplicaAvailability::Complete, vec![]))
         );
         assert_eq!(
             staging.stage(&store, upload(replacement, true), now, 1_099),
@@ -621,8 +641,8 @@ mod tests {
         assert_eq!(store.used_bytes().unwrap(), quota);
         assert!(replica_chunk(&store, &expiring, 0, 1_100).is_none());
         assert_eq!(
-            replica_availability(&store, &expiring, total, 1_100),
-            Some(ReplicaAvailability::Expired)
+            replica_probe(&store, &expiring, total, 1_100),
+            Some((ReplicaAvailability::Expired, vec![]))
         );
         assert_eq!(
             staging.stage(&store, upload(replacement, true), now, 1_100),
@@ -632,21 +652,21 @@ mod tests {
         drop(store);
         let store = BlockStore::open(dir.path(), quota, FULL_CHUNK_BYTES).unwrap();
         assert_eq!(
-            replica_availability(&store, &expiring, total, 1_101),
-            Some(ReplicaAvailability::Expired)
+            replica_probe(&store, &expiring, total, 1_101),
+            Some((ReplicaAvailability::Expired, vec![]))
         );
         assert_eq!(
-            replica_availability(&store, &replacement, total, 1_101),
-            Some(ReplicaAvailability::Complete)
+            replica_probe(&store, &replacement, total, 1_101),
+            Some((ReplicaAvailability::Complete, vec![]))
         );
         assert_eq!(
-            replica_availability(&store, &[9; 32], total, 1_101),
-            Some(ReplicaAvailability::Missing)
+            replica_probe(&store, &[9; 32], total, 1_101),
+            Some((ReplicaAvailability::Missing, vec![]))
         );
         let beyond_notice = 1_100 + 24 * 60 * 60 * 1_000;
         assert_eq!(
-            replica_availability(&store, &expiring, total, beyond_notice),
-            Some(ReplicaAvailability::Missing)
+            replica_probe(&store, &expiring, total, beyond_notice),
+            Some((ReplicaAvailability::Missing, vec![]))
         );
         assert_eq!(replica_chunk(&store, &older, 0, 1_100), Some(bytes.clone()));
         assert_eq!(
@@ -655,12 +675,12 @@ mod tests {
         );
         assert_eq!(store.used_bytes().unwrap(), quota);
         assert_eq!(
-            replica_availability(&store, &expiring, total, 1_200),
-            Some(ReplicaAvailability::Complete)
+            replica_probe(&store, &expiring, total, 1_200),
+            Some((ReplicaAvailability::Complete, vec![]))
         );
         assert_eq!(
-            replica_availability(&store, &replacement, total, 1_200),
-            Some(ReplicaAvailability::Expired)
+            replica_probe(&store, &replacement, total, 1_200),
+            Some((ReplicaAvailability::Expired, vec![]))
         );
     }
 }
