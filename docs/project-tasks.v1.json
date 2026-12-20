@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-20T18:10:04Z",
+  "updated_at": "2026-12-20T18:18:00Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Dev verified private router-list renewal with the pinned key, including rollback rejection after expiry. Independent public operators and device recovery remain open."
+      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Dev verified a rootless router upgrade with CPU and memory caps checked separately. NAS and Home Assistant remain open."
     },
     {
       "id": "B-02",

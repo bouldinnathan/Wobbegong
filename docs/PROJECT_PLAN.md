@@ -463,6 +463,13 @@ startup defaults. Free disk space limits each new media copy. A desktop
 chat install alone does not enable a router. Mobile power and metered-link
 controls remain under MOB-08.
 
+NODE-10 has [Linux hosting instructions](LINUX_HOSTING.md) and a rootless
+router container. A signed v0.1.3 to staged v0.1.4 Manjaro upgrade preserved
+identity, non-default limits and a three-chunk replica with its original
+expiry. A fresh client recovered it with the sender offline. A transient
+service enforced CPU and memory limits. NAS hardware and Home Assistant
+deployment and upgrade checks remain open.
+
 **Exit** — A router contributes before registration, survives updates, links
 later and loses remote privileges on revocation. Local counters alone earn
 no credit. Keep payouts, markets and outside compute disabled.

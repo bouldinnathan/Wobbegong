@@ -125,7 +125,9 @@ messages, or to stop the router and disable automatic startup. See
 
 Run `systemctl --user status wobbegong-router.service` for service health.
 See the [Linux guide](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md)
-for startup, pairing and upgrade details.
+for startup, pairing and upgrade details. The [Linux hosting guide](docs/LINUX_HOSTING.md)
+covers separate service limits, backups, NAS-hosted VMs and an experimental
+rootless router container.
 
 ## Updates
 

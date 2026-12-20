@@ -1,0 +1,146 @@
+# Host a headless client or router on Linux
+
+Use a trusted x86-64 host running Ubuntu 24.04, Debian 13, Arch Linux or
+Manjaro. This development guide uses the signed Linux packages. Wobbegong
+is experimental. Avoid sensitive conversations.
+
+On a NAS that supports virtual machines, create a Linux guest with its own
+private network address and persistent virtual disk. For independent CPU,
+memory and disk ceilings, give each role its own VM and set those limits
+in the hypervisor. Keep live databases on a guest-local filesystem with
+file locking. Avoid SMB or NFS mounts for live profiles. This VM setup
+has yet to be verified on a NAS. There is no native NAS package.
+
+## Choose a role
+
+Sign in as a regular user with `sudo` and a working `systemctl --user`
+session. Follow the [Linux package guide](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md).
+Use separate logins if both roles share a host.
+
+- **[Headless install command](../README.md#headless-client)** runs your
+  chat account. Close any desktop using the same vault. On your workstation,
+  open the SSH tunnel in that section. Keep both ends on loopback. As the
+  service user, [get the URL and five-minute pairing code](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#pair-a-headless-client).
+  Open `http://127.0.0.1:28421/` locally, pair, then create or unlock the
+  vault. Never expose the browser port.
+- **[Router install command](../README.md#router)** needs no account.
+  Use the guest's LAN or VPN address. Restrict inbound **TCP 19410** to
+  trusted peers at the guest and host firewalls. Leave the upstream blank
+  for the first router. [Verify fingerprints](ROUTER_LINKS.md) before
+  approving links. Keep router state separate from all client vaults.
+
+## Set and check limits
+
+The packaged router sets 25% of one CPU and 256 MiB of memory. To give
+the headless service its own limits, run
+`systemctl --user edit wobbegong-headless.service` as its owner. These
+are example ceilings. Allow room for calls, media and imports.
+
+```ini
+[Service]
+CPUQuota=50%
+MemoryMax=1G
+```
+
+Apply changes at the next service restart. In the same terminal, set
+`unit=wobbegong-headless.service` or `unit=wobbegong-router.service`.
+Check the running unit's effective settings on a cgroup v2 host.
+
+```sh
+group=$(systemctl --user show "${unit:?Select a service first}" -p ControlGroup --value) &&
+  test -n "$group" &&
+  cat "/sys/fs/cgroup$group/cpu.max" "/sys/fs/cgroup$group/memory.max"
+```
+
+The first line shows CPU time and period. Half a CPU might read
+`50000 100000`. The second shows bytes. Missing files or `max` mean
+you should verify controller delegation or enforce limits in the VM.
+
+Set a disk quota per login or cap each virtual disk. Leave room for
+database writes, mailboxes and updates. The [client media limit](MEDIA.md#change-the-media-limit)
+defaults to 256 MiB. The router defaults to 64 MiB of media and 24-hour
+retention for new copies. Neither caps total disk use.
+
+## Run a separate router in a rootless container
+
+This experimental option uses the **installed** `/usr/bin/wbgd` with a new
+profile. It does not install packages or change the packaged router unit.
+Use a different port if that unit already listens on this address. You
+need the signed Linux package, Python 3, a systemd user session, a recent
+Bubblewrap with `--bind-fd` and `--disable-userns`, and permission to create
+user namespaces. Leave system security settings intact if preflight fails.
+
+Run from a trusted development checkout as a regular user. For a local
+trial use the command as written. To accept trusted LAN connections,
+replace `127.0.0.1` with **this host's private IPv4 address** before the
+first run. Restrict inbound TCP at the firewall. Discovery is off and
+there is no upstream. Other devices need the address and fingerprint.
+
+```sh
+run_isolated_router() {
+  systemd-run --user --collect --unit=wobbegong-isolated \
+    -p KillMode=mixed -p NoNewPrivileges=yes -p CPUQuota=25% -p MemoryMax=256M \
+    /usr/bin/python3 -I "$PWD/scripts/isolated_router.py" "$@"
+}
+run_isolated_router init 127.0.0.1 --port 19410 --media-mib 64 --hours 24
+```
+
+The transient unit starts asynchronously. Verify readiness and record the
+fingerprint privately. Use the limits check above with
+`unit=wobbegong-isolated.service`.
+
+```sh
+wbg --data-dir "$HOME/.local/state/wobbegong-isolated/router" relay fingerprint
+```
+
+Bubblewrap hides the home directory, other profiles and host processes.
+The daemon sees its executable and system libraries read-only, private
+temporary files and its own writable router directory. **Networking is
+shared with the host**, including loopback. Protect local services. Keep
+the control port private. Do not expose this deployment to the Internet.
+Use a disk quota for the entire profile.
+
+Stop the unit before backup or upgrade. Back up the whole
+`~/.local/state/wobbegong-isolated/` directory, including `settings.json`
+and `router/`, using the precautions below. After the package update,
+use `start` with the same account and home directory. Define the shell
+function again in a new terminal. This unit does not start at boot.
+
+```sh
+systemctl --user stop wobbegong-isolated.service
+# After the backup and package update
+run_isolated_router start
+```
+
+Compare the fingerprint again before allowing peers to reconnect.
+`start` refuses a missing key and `init` refuses an existing profile. If
+startup fails, check the disk mount, ownership, private file permissions
+and backup. Never initialize a replacement over lost or unmounted state.
+On Manjaro x86-64, upgrading signed packages from v0.1.3 to the staged
+v0.1.4 candidate preserved the fingerprint, media limit, expiry and an
+encrypted attachment retrieved by a fresh client with the uploader offline.
+
+## Back up and upgrade
+
+1. Confirm you have the vault passphrase before stopping your last open
+   client. Privately record the account ID and `media_storage.quota_bytes`
+   from `wbg status`. Locate the vault with `wbg vault list --selected`.
+   For an explicitly selected service vault, add `--service-vault` after
+   `wbg` in both commands. For the router, record `wbg router fingerprint`
+   and the quota from `wbg --data-dir "${XDG_STATE_HOME:-$HOME/.local/state}/wobbegong-router" status`.
+2. Run `systemctl --user stop "$unit"` for the selected service. Check
+   that `systemctl --user is-active "$unit"` prints `inactive`.
+   Make an encrypted cold backup of the entire vault or router state
+   directory, including `hop.key` and `blocks/`, plus the user's
+   `${XDG_CONFIG_HOME:-$HOME/.config}/wobbegong/` settings and systemd
+   overrides. Preserve ownership and permissions. Exclude IPC credentials such as
+   `daemon-ipc.json`. Keep one writer per profile. Never start a live clone.
+3. Run the [update command for the guest OS](../README.md#updates).
+   Arch and Manjaro upgrade the whole system. Confirm the original data
+   disk is mounted and the profile and `hop.key` are present before
+   starting. An empty router directory generates a different identity.
+4. Run `systemctl --user daemon-reload && systemctl --user start "$unit"`.
+   Check `wbg updates`, unlock the headless vault and compare the recorded
+   identity, quota and service limits. Reopen a saved message and an
+   offline attachment, or check `wbg router links` on the router. Stop
+   on any identity mismatch and check the selected directory and disk.
