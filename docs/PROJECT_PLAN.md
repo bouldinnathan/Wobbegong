@@ -452,9 +452,16 @@ can see whether content is temporary, saved or provider-hosted.
 - [x] NODE-06 List linked nodes with limited controls. Revoke lost devices or unlink without sharing messaging keys or replacing node identity.
 - [x] NODE-07 Track accepted, forwarded, delivered and expired traffic separately. Bound the history of eligible work before a claim.
 - [ ] NODE-08 Verify independent receipts and credit eligible history once. Reject duplicates and self-generated work. Label unverifiable or expired activity.
-- [ ] NODE-09 Enable bounded assistance on eligible devices. Scale defaults to free space, bandwidth and power. Explain each role and let users adjust limits or opt out. Keep paid work, computing and firewall changes off.
+- [x] NODE-09 Enable bounded assistance on eligible devices. Scale defaults to free space, bandwidth and power. Explain each role and let users adjust limits or opt out. Keep paid work, computing and firewall changes off.
 - [ ] NODE-10 Provide separately limited headless, container, NAS and Home Assistant deployment. Verify upgrades preserve node identity, configured limits and user storage.
 - [ ] NODE-11 Show private per-device contributions by service and time. Separate verified capacity, assigned work and sponsorship. Avoid double credit and allow disputes.
+
+NODE-09 covers Linux computers explicitly set up as managed routers.
+[Router Settings](ROUTER_LINKS.md#change-router-limits) shows the running
+rates, storage limits and pause controls. Power and local link speed inform
+startup defaults. Free disk space limits each new media copy. A desktop
+chat install alone does not enable a router. Mobile power and metered-link
+controls remain under MOB-08.
 
 **Exit** — A router contributes before registration, survives updates, links
 later and loses remote privileges on revocation. Local counters alone earn

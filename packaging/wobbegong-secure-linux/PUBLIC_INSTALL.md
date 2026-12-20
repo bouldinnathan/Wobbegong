@@ -220,6 +220,11 @@ Keep access to the chosen TCP port limited to trusted LAN or VPN peers.
 The installer leaves firewall rules alone. It preserves the existing router
 configuration and identity on reinstall.
 
+The router can forward encrypted messages and hold temporary mail, directory
+records and encrypted media before anyone signs in. To stop accepting new
+media copies, choose `pause` in [Router Settings](#choose-how-this-computer-helps).
+Choose `off` to stop the router and disable automatic startup.
+
 Run this on the router as its service user to display the public fingerprint.
 
 ```sh
@@ -273,8 +278,28 @@ doesn't identify an owner or earn account credit. To manage your own
 router from an unlocked account, follow [Link your own router](https://github.com/bouldinnathan/Wobbegong/blob/dev/docs/ROUTER_LINKS.md#link-your-own-router).
 The optional link requires approval on both computers.
 
-Run `wbg router limits` to see the saved values. For example, to give a
-running router 128 MiB for media and keep all other settings, run
+### Automatic limits in development builds after v0.1.4
+
+Without saved router limits, Linux checks local link speed and power at
+startup. Forwarding messages and serving stored data each get a separate
+allowance of **128–1024 KiB/s**. Both can be used at once. Each defaults to
+128 KiB/s on battery or a link of 10 Mbps or slower, and 256 KiB/s when
+the speed is unknown. The router doesn't test your internet connection
+or check your data plan. Choose lower limits or turn it off if needed.
+
+The default media quota is **64 MiB** with **24 hours** of retention for
+new copies. Even with a larger saved quota, the router checks the disk
+holding the encrypted blocks before accepting a new copy. It leaves
+**256 MiB** free plus room for database journal writes. Low or unknown
+free space pauses new copies. Existing copies keep their expiry dates and
+message forwarding continues. Other programs can still use that free space.
+
+Run `wbg router limits` to see saved values or the current suggestions.
+Use `wbg router limits suggested` to see what Linux would choose now
+without changing any saved settings.
+Saving even one setting fixes all five values, including both rates, for
+future starts. For example, to give a running router 128 MiB for media
+and save the other displayed values, run
 
 ```sh
 wbg router limits --media-mib 128 && systemctl --user restart wobbegong-router.service

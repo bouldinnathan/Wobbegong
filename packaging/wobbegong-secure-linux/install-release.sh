@@ -313,6 +313,8 @@ check_vault before
 router_unit_state=
 if [ "$mode" = router ]; then
     if [ ! -e "$config/router.env" ]; then
+        printf '%s\n' 'This router starts at boot without an account. It forwards encrypted traffic and holds temporary mail, directory records and media.' \
+            'Use a trusted LAN or VPN. Setup leaves firewall rules unchanged.'
         choose_listener
         ask_upstream
     elif [ -f /usr/lib/systemd/user/wobbegong-router.service ]; then
@@ -480,8 +482,13 @@ case "$mode" in
         else
             printf '%s\n' 'Keeping the existing router settings, upstream and identity.'
         fi
-        printf '%s\n' 'To manage this router, open Wobbegong Router Settings or run wbg router settings.'
-        printf '%s\n' 'Choose limits to edit storage and forwarding allowances, or run wbg router limits to review them.'
+        printf '%s\n' 'Media defaults to 64 MiB and 24 hours per copy. Saved limits take priority.' \
+            'Development builds after v0.1.4 use local link speed and power at startup unless you saved limits.' \
+            'Forwarding and serving stored data each get 128–1024 KiB/s (128 on battery, 256 when unknown).' \
+            'New copies must leave 256 MiB free plus room for database writes.' \
+            'Low or unknown free space pauses new copies without deleting existing ones.' \
+            'Open Wobbegong Router Settings or run wbg router settings. Review limits with wbg router limits.' \
+            'Choose limits to adjust usage, pause to stop new media copies, or off to stop the router and disable startup.'
         if [ "$router_unit_state" = disabled ]; then
             systemctl --user daemon-reload
             printf '%s\n' 'Your Wobbegong router remains disabled. Setup did not start it.'

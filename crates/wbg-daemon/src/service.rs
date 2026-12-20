@@ -65,7 +65,9 @@ use crate::config::{
 };
 use crate::error::{DaemonError, Result};
 use crate::media_repair::{ReplicaRepairAccess, dm_attachment, validate_replica_extent};
-use crate::replicas::{ReplicaChunk, ReplicaStaging, StageRefusal, replica_chunk, replica_probe};
+use crate::replicas::{
+    HostSpace, ReplicaChunk, ReplicaStaging, StageRefusal, replica_chunk, replica_probe,
+};
 use crate::spaces::CallReceiveState;
 use crate::types::{
     AcceptInviteRequest, AccountActivationResponse, AccountSummary, ActiveContactInvite,
@@ -1116,6 +1118,7 @@ impl DaemonCore {
     }
 
     fn media_storage_status(&self) -> Option<MediaStorageStatus> {
+        let space = HostSpace::measure(&self.config);
         // Observe reservations and committed bytes under the same lock order as staging.
         let mut staging = self
             .config
@@ -1145,7 +1148,11 @@ impl DaemonCore {
             .saturating_sub(used_bytes)
             .saturating_sub(reserved_bytes);
         let local_reserve = self.config.relay_local_reserve_bytes;
-        let relay_available_bytes = available_bytes.saturating_sub(local_reserve);
+        let available_quota = available_bytes.saturating_sub(local_reserve);
+        let host_budget = space.capacity(reserved_bytes);
+        let relay_available_bytes = available_quota.min(host_budget);
+        let relay_disk_space_limited =
+            matches!(space, HostSpace::Available(_)) && host_budget < available_quota;
         let relay_free_upload_slots = staging.as_ref().map(|staging| staging.free_upload_slots());
         let relay_new_copy_limit_bytes = staging.as_ref().map(|staging| {
             relay_available_bytes
@@ -1162,7 +1169,10 @@ impl DaemonCore {
             available_bytes: Some(available_bytes),
             over_quota_bytes: (over_quota_bytes > 0).then_some(over_quota_bytes),
             relay_local_reserve_bytes: (local_reserve > 0).then_some(local_reserve),
-            relay_available_bytes: (local_reserve > 0).then_some(relay_available_bytes),
+            relay_available_bytes: (local_reserve > 0 || space != HostSpace::Unmanaged)
+                .then_some(relay_available_bytes),
+            relay_disk_space_limited,
+            relay_disk_space_unknown: space == HostSpace::Unknown,
             relay_reserved_bytes: relay_reserved_bytes.map(|bytes| bytes as u64),
             relay_free_upload_slots,
             relay_new_copy_limit_bytes,
@@ -1181,9 +1191,9 @@ impl DaemonCore {
 
     fn configured_media_limit(&self) -> Result<u64> {
         if self.config.managed_router {
-            return Ok(u64::from(
-                crate::config::RouterLimits::load(&self.config.data_dir)?.media_mib,
-            ) * BYTES_PER_MIB);
+            return Ok(u64::from(crate::config::RouterLimits::configured_media_mib(
+                &self.config.data_dir,
+            )?) * BYTES_PER_MIB);
         }
         Ok(read_saved_media_limit(&self.config.data_dir)?
             .map_or(DEFAULT_BLOCKSTORE_QUOTA_BYTES, |mib| {
@@ -7089,11 +7099,12 @@ fn handle_overlay_rpc_call(call: AppCall, core: &DaemonCore) -> AppReply {
             accept_expiring,
         } => {
             let result = if relay_capable {
+                let space = HostSpace::measure(&core.config);
                 core.replica_staging
                     .lock()
                     .map_err(|_| StageRefusal::Rejected)
                     .and_then(|mut staging| {
-                        staging.stage(
+                        staging.stage_with_space(
                             blockstore,
                             ReplicaChunk {
                                 handle,
@@ -7104,6 +7115,7 @@ fn handle_overlay_rpc_call(call: AppCall, core: &DaemonCore) -> AppReply {
                             },
                             Instant::now(),
                             unix_ms(),
+                            space,
                         )
                     })
             } else {

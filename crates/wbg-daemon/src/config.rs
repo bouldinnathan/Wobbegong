@@ -92,7 +92,172 @@ impl Default for RouterLimits {
     }
 }
 
+#[cfg(target_os = "linux")]
+mod router_rates {
+    use std::fs::{self, File};
+    use std::io::Read;
+    use std::path::Path;
+
+    #[derive(Clone, Copy)]
+    enum Power {
+        Battery,
+        ExternalOrDesktop,
+        Unknown,
+    }
+
+    fn read(path: &Path, limit: u64) -> Option<String> {
+        let mut text = String::new();
+        File::open(path)
+            .ok()?
+            .take(limit + 1)
+            .read_to_string(&mut text)
+            .ok()?;
+        (text.len() as u64 <= limit).then_some(text)
+    }
+
+    fn power() -> Power {
+        let Ok(supplies) = fs::read_dir("/sys/class/power_supply") else {
+            return Power::Unknown;
+        };
+        let mut battery = false;
+        let mut external = false;
+        for (index, entry) in supplies.take(33).enumerate() {
+            let Ok(entry) = entry else {
+                return Power::Unknown;
+            };
+            if index >= 32 {
+                return Power::Unknown;
+            }
+            let attr = |name: &str| read(&entry.path().join(name), 64);
+            // Ignore peripheral batteries, such as a wireless mouse.
+            if attr("scope").as_deref().map(str::trim) == Some("Device") {
+                continue;
+            }
+            match attr("type").as_deref().map(str::trim) {
+                Some("Battery" | "UPS") => {
+                    if attr("present").as_deref().map(str::trim) == Some("0") {
+                        continue;
+                    }
+                    battery = true;
+                    match attr("status").as_deref().map(str::trim) {
+                        Some("Discharging") => return Power::Battery,
+                        Some("Charging") => external = true,
+                        _ => {}
+                    }
+                }
+                Some("Mains" | "USB" | "USB_C" | "USB_PD") => {
+                    external |= attr("online").as_deref().map(str::trim) == Some("1");
+                }
+                Some(_) => {}
+                None => return Power::Unknown,
+            }
+        }
+        if external || !battery {
+            Power::ExternalOrDesktop
+        } else {
+            Power::Unknown
+        }
+    }
+
+    fn default_interface(routes: &str) -> Option<&str> {
+        let mut selected = None;
+        for row in routes.lines().skip(1) {
+            let mut fields = row.split_ascii_whitespace();
+            let name = fields.next()?;
+            let destination = fields.next()?;
+            let flags = u32::from_str_radix(fields.nth(1)?, 16).ok()?;
+            let mask = u32::from_str_radix(fields.nth(3)?, 16).ok()?;
+            if flags & 1 == 0 {
+                continue;
+            }
+            // Split defaults (common with VPNs) or multiple default routes
+            // leave the relevant interface ambiguous.
+            if mask.count_ones() == 1 {
+                return None;
+            }
+            if destination != "00000000" || mask != 0 {
+                continue;
+            }
+            if selected.is_some()
+                || flags & 0x200 != 0
+                || matches!(name, "." | ".." | "lo")
+                || name.len() > 15
+                || name.contains('/')
+            {
+                return None;
+            }
+            selected = Some(name);
+        }
+        selected
+    }
+
+    fn link_mbps() -> Option<u32> {
+        let routes = read(Path::new("/proc/net/route"), 32 * 1024)?;
+        let interface = Path::new("/sys/class/net").join(default_interface(&routes)?);
+        if !interface.join("device").is_dir()
+            || read(&interface.join("operstate"), 32)?.trim() != "up"
+        {
+            return None;
+        }
+        let speed = read(&interface.join("speed"), 32)?
+            .trim()
+            .parse::<u32>()
+            .ok()?;
+        (speed != 0 && speed != u32::MAX).then_some(speed)
+    }
+
+    // Local link speed is only a ceiling. Never probe Internet throughput.
+    // Both independent allowances may be in use at once, so keep the full
+    // rate for gigabit-class links on external power or a desktop.
+    fn rate(power: Power, mbps: Option<u32>) -> u32 {
+        match (power, mbps) {
+            (Power::Battery, _) | (_, Some(1..=10)) => 128,
+            (Power::ExternalOrDesktop, Some(1000..)) => 1024,
+            (Power::ExternalOrDesktop, Some(100..)) => 512,
+            _ => 256,
+        }
+    }
+
+    pub(super) fn suggested_kib_s() -> u32 {
+        rate(power(), link_mbps())
+    }
+
+    #[test]
+    fn router_rate_needs_both_power_and_a_clear_link() {
+        use Power::{Battery, ExternalOrDesktop, Unknown};
+        assert_eq!(rate(Battery, Some(1000)), 128);
+        assert_eq!(rate(Unknown, Some(10)), 128);
+        assert_eq!(rate(Unknown, Some(1000)), 256);
+        assert_eq!(rate(ExternalOrDesktop, None), 256);
+        assert_eq!(rate(ExternalOrDesktop, Some(100)), 512);
+        assert_eq!(rate(ExternalOrDesktop, Some(1000)), 1024);
+        let route = "eth0 00000000 00000001 0003 0 0 0 00000000";
+        assert_eq!(
+            default_interface(&format!("Iface\n{route}\n")),
+            Some("eth0")
+        );
+        assert_eq!(default_interface(&format!("Iface\n{route}\n{route}")), None);
+    }
+}
+
 impl RouterLimits {
+    /// Suggested managed-router limits for the current host. Linux checks
+    /// local power and link information once per call without storing it.
+    #[must_use]
+    pub fn suggested() -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            let rate = router_rates::suggested_kib_s();
+            Self {
+                forward_kib_s: rate,
+                serve_kib_s: rate,
+                ..Self::default()
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        Self::default()
+    }
+
     fn validate(&self) -> Result<()> {
         if self.media_mib == 0 || self.local_reserve_mib > self.media_mib {
             return Err(DaemonError::InvalidInput(
@@ -114,6 +279,15 @@ impl RouterLimits {
     /// # Errors
     /// An unreadable, incomplete or invalid policy never restores a larger allowance.
     pub fn load(dir: &Path) -> Result<Self> {
+        Self::load_with(dir, Self::suggested)
+    }
+
+    // A routine storage status read must not repeat startup hardware checks.
+    pub(crate) fn configured_media_mib(dir: &Path) -> Result<u32> {
+        Ok(Self::load_with(dir, Self::default)?.media_mib)
+    }
+
+    fn load_with(dir: &Path, fallback: impl FnOnce() -> Self) -> Result<Self> {
         let invalid = || {
             DaemonError::InvalidInput(
             "Cannot read the saved router limits. Check file permissions or use wbg router limits default.".into(),
@@ -129,7 +303,7 @@ impl RouterLimits {
                 serde_json::from_slice(&data).map_err(|_| invalid())?
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let mut limits = Self::default();
+                let mut limits = fallback();
                 if let Some(mib) = read_saved_media_limit(dir)? {
                     limits.media_mib = mib.get();
                 }
@@ -164,6 +338,39 @@ impl RouterLimits {
             &serde_json::to_vec(self)?,
         )
     }
+}
+
+#[test]
+fn saved_router_limits_override_suggestions_and_keep_legacy_media_caps() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    write_atomic_0600(&dir.join(PROFILE_ROLE_FILENAME), b"router\n").unwrap();
+    write_atomic_0600(&dir.join(MEDIA_LIMIT_FILENAME), b"17").unwrap();
+    let suggestion = RouterLimits {
+        forward_kib_s: 128,
+        serve_kib_s: 128,
+        ..RouterLimits::default()
+    };
+    let inherited = RouterLimits::load_with(dir, || suggestion).unwrap();
+    assert_eq!(
+        inherited,
+        RouterLimits {
+            media_mib: 17,
+            ..suggestion
+        }
+    );
+    let explicit = RouterLimits {
+        media_mib: 29,
+        forward_kib_s: 640,
+        serve_kib_s: 384,
+        ..RouterLimits::default()
+    };
+    explicit.save(dir).unwrap();
+    assert_eq!(
+        RouterLimits::load_with(dir, || panic!("unexpected hardware read")).unwrap(),
+        explicit
+    );
+    assert_eq!(RouterLimits::configured_media_mib(dir).unwrap(), 29);
 }
 
 /// Filename inside `<data-dir>` persisting the node's 32-byte `X25519` onion hop key.

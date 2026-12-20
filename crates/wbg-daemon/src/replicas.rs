@@ -14,6 +14,52 @@ pub(crate) const MAX_STAGED_BYTES: usize = 64 * 1024 * 1024;
 const MAX_STAGED_REPLICAS: usize = 32;
 const STAGE_IDLE: Duration = Duration::from_secs(30);
 
+// Leave working room for the host even if its configured Wobbegong quota
+// is generous. The additional factor covers a second copy during journaling.
+const HOST_RESERVE: u64 = 256 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HostSpace {
+    Unmanaged,
+    Unknown,
+    Available(u64),
+}
+
+impl HostSpace {
+    pub(crate) fn measure(config: &crate::DaemonConfig) -> Self {
+        if !config.managed_router {
+            return Self::Unmanaged;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let Ok(stat) = rustix::fs::statvfs(config.data_dir.join("blocks")) else {
+                return Self::Unknown;
+            };
+            let size = if stat.f_frsize == 0 {
+                stat.f_bsize
+            } else {
+                stat.f_frsize
+            };
+            if size == 0 {
+                return Self::Unknown;
+            }
+            Self::Available(stat.f_bavail.saturating_mul(size))
+        }
+        #[cfg(not(target_os = "linux"))]
+        Self::Unmanaged
+    }
+
+    pub(crate) fn capacity(self, pending: u64) -> u64 {
+        match self {
+            Self::Unmanaged => u64::MAX,
+            Self::Unknown => 0,
+            Self::Available(bytes) => {
+                (bytes.saturating_sub(HOST_RESERVE) / 2).saturating_sub(pending)
+            }
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum StageRefusal {
     Rejected,
@@ -105,12 +151,24 @@ impl ReplicaStaging {
         MAX_STAGED_BYTES.saturating_sub(reserved_bytes)
     }
 
-    pub(crate) fn stage(
+    #[cfg(test)]
+    fn stage(
         &mut self,
         store: &BlockStore,
         chunk: ReplicaChunk,
         now: Instant,
         now_ms: u64,
+    ) -> Result<Option<u64>, StageRefusal> {
+        self.stage_with_space(store, chunk, now, now_ms, HostSpace::Unmanaged)
+    }
+
+    pub(crate) fn stage_with_space(
+        &mut self,
+        store: &BlockStore,
+        chunk: ReplicaChunk,
+        now: Instant,
+        now_ms: u64,
+        space: HostSpace,
     ) -> Result<Option<u64>, StageRefusal> {
         use StageRefusal::{Rejected, StorageQuota, UploadsPaused};
 
@@ -171,6 +229,9 @@ impl ReplicaStaging {
                 return Err(UploadsPaused);
             }
             let reserved = self.reserved_bytes();
+            if ciphertext_bytes > space.capacity(reserved as u64) {
+                return Err(StorageQuota);
+            }
             if total > self.new_copy_limit_bytes(reserved) {
                 return Err(Rejected);
             }
@@ -216,6 +277,11 @@ impl ReplicaStaging {
             return Ok(None);
         }
         let replica = self.pending.remove(&handle).ok_or(Rejected)?;
+        // Other programs may have consumed the free space since admission.
+        // Dropping the uncommitted reservation leaves previous copies intact.
+        if ciphertext_bytes > space.capacity(self.reserved_bytes() as u64) {
+            return Err(StorageQuota);
+        }
         let deadline = self
             .retention_ms
             .map(|duration| now_ms.saturating_add(duration));
@@ -360,6 +426,59 @@ mod tests {
             now,
             100,
         )
+    }
+
+    #[test]
+    fn managed_router_host_space_guards_admission_and_final_commit() {
+        let total = (FULL_CHUNK_BYTES + TAG_BYTES + 1) as u64;
+        let store = BlockStore::open_in_memory(total * 4, FULL_CHUNK_BYTES).unwrap();
+        let mut staging = ReplicaStaging::default();
+        let room = HostSpace::Available(HOST_RESERVE + total * 2);
+        let low = HostSpace::Available(HOST_RESERVE + total * 2 - 1);
+        let send = |staging: &mut ReplicaStaging, handle, index, space| {
+            staging.stage_with_space(
+                &store,
+                ReplicaChunk {
+                    handle,
+                    chunk_index: index,
+                    ciphertext_bytes: total,
+                    data: vec![
+                        8;
+                        if index == 0 {
+                            FULL_CHUNK_BYTES
+                        } else {
+                            TAG_BYTES + 1
+                        }
+                    ],
+                    accept_expiring: true,
+                },
+                Instant::now(),
+                100,
+                space,
+            )
+        };
+        let first = [1; 32];
+        let second = [2; 32];
+        for space in [HostSpace::Unknown, low, HostSpace::Available(0)] {
+            assert_eq!(send(&mut staging, first, 0, space), Err(StorageQuota));
+            assert_eq!(staging.reserved_bytes(), 0);
+        }
+        assert_eq!(send(&mut staging, first, 0, room), Ok(None));
+        assert_eq!(send(&mut staging, second, 0, room), Err(StorageQuota));
+        assert_eq!(send(&mut staging, first, 1, low), Err(StorageQuota));
+        assert_eq!(staging.reserved_bytes(), 0);
+        assert_eq!(store.quota_usage().unwrap(), (total * 4, 0, 0));
+        assert!(replica_chunk(&store, &first, 0, 100).is_none());
+
+        // A new attempt can complete when space returns. Reads and
+        // idempotent retries remain available during another shortage.
+        assert_eq!(send(&mut staging, second, 0, room), Ok(None));
+        assert_eq!(send(&mut staging, second, 1, room), Ok(None));
+        assert_eq!(send(&mut staging, second, 0, HostSpace::Unknown), Ok(None));
+        assert_eq!(
+            replica_chunk(&store, &second, 1, 100),
+            Some(vec![8; TAG_BYTES + 1])
+        );
     }
 
     #[test]

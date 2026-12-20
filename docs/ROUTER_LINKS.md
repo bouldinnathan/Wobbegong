@@ -151,18 +151,38 @@ In development builds after v0.1.4, run `wbg router settings` as the user
 who installed the router and type `limits`. Press Enter to keep a value.
 After saving, the menu offers to restart a running router.
 
-For scripts, `wbg router limits` prints the saved values as JSON. The
-managed router reads them at startup from the owner-only file
-`router-limits.json` in its state folder. If you haven't saved limits yet,
-an earlier saved media quota still applies.
+For scripts, `wbg router limits` prints the settings for the next start.
+The managed router uses the owner-only file `router-limits.json` in its
+state folder. With no saved settings it keeps an earlier media quota and
+chooses each bandwidth allowance at startup. Run `wbg router limits suggested`
+to preview today's recommendation without saving. Use `wbg router status`
+to see the running rates under `router` and current capacity under
+`media_storage`.
+
+On Linux, a discharging system battery or a local link of 10 Mbps or less
+sets each rate to 128 KiB/s. Uncertain power, ambiguous routes, unknown
+link speed or a link below 100 Mbps normally gives 256 KiB/s. On external
+power or a desktop, a link of 100 Mbps or more gets 512 KiB/s and a
+gigabit link gets 1024 KiB/s. A local link can be much faster than your
+internet service. No speed test runs and the router cannot see your data
+plan. The rates stay fixed until restart. Use a lower manual limit or
+turn off the router on a metered connection.
 
 | Option | Default | What it controls |
 | --- | --- | --- |
 | `--media-mib` | 64 MiB | Encrypted media quota, at least 1 MiB. Mailboxes and directory records have separate limits. |
 | `--local-reserve-mib` | 0 MiB | Part of that quota kept free from incoming copies. Choose any whole number from zero to the media quota. |
 | `--retention-hours` | 24 hours | Lifetime of each new copy, at least one hour. Existing copies keep their expiry dates. |
-| `--forward-kib-s` | 1024 KiB/s | This router's allowance for forwarding envelopes, from 128 to 1024 KiB/s. Each link may use up to 75% of it. |
-| `--serve-kib-s` | 1024 KiB/s | Shared by all clients reading hosted media, directory entries and queued mail. Choose 128 to 1024 KiB/s. |
+| `--forward-kib-s` | 128–1024 KiB/s | Allowance for forwarding envelopes. Each link may use up to 75% of it. |
+| `--serve-kib-s` | 128–1024 KiB/s | Shared by all clients reading hosted media, directory entries and queued mail. |
+
+The Linux managed router checks the disk holding encrypted blocks before
+accepting a new replica and before writing the complete copy. It leaves
+256 MiB for the host and budgets twice the pending encrypted payload for
+database writes. Other programs can still use that space. When free space
+is insufficient or unknown, the router refuses new copies that cannot fit
+and releases any failed reservation. It keeps existing copies readable.
+Router Settings shows the reason locally. The sender sees a quota refusal.
 
 The two rates are independent. A router can use both allowances at once.
 Stored reads count the encrypted frame and its length prefix. One frame
@@ -171,15 +191,17 @@ If the wait is too long, the router reports that it is busy. Unacknowledged
 mail stays queued for a later connection. Discovery, connection setup,
 keepalives and acknowledgments can still use the network.
 
-Supply any subset of the options. Omitted settings keep their saved values.
+Supply any subset of the options. Saving fixes all five values. Omitted
+settings keep their saved values or the current suggestions.
 This example reserves 16 MiB within a 128 MiB quota, keeps new copies for
-two days and halves both default bandwidth allowances.
+two days and sets each allowance to 512 KiB/s.
 
 ```sh
 wbg router limits --media-mib 128 --local-reserve-mib 16 --retention-hours 48 --forward-kib-s 512 --serve-kib-s 512
 ```
 
-To restore all five defaults, run `wbg router limits default`. Neither
+To save the fixed defaults, including 1024 KiB/s for each rate, run
+`wbg router limits default`. Neither
 saving nor resetting deletes data or restarts the service. To apply the
 saved settings now, run the following command. It briefly interrupts
 forwarding and starts the router if stopped. Skip it to keep the router off.
@@ -407,7 +429,7 @@ recommendation list by itself controls selection only.
 | Resource | Configured limit | What remains |
 | --- | --- | --- |
 | [Inbound transport](../crates/wbg-overlay/src/node.rs) | 256 connections, 64 per non-loopback IP, 500 frames per second per inbound stream, 64 forwarding jobs | Many users behind one NAT can share an IP limit. These limits cannot ensure fairness. |
-| [Forwarding](../crates/wbg-daemon/src/service.rs) | Development builds default to 1 MiB/s per daemon and 768 KiB/s per link for forwarded envelopes. Hosted data reads share a separate 1 MiB/s allowance. Both apply in `--relay` and `--managed-router` modes. | Control traffic is separate. Older plain `--relay` builds may have no default byte budget. |
+| [Forwarding](../crates/wbg-daemon/src/service.rs) | Linux managed routers choose [startup rates](#change-router-limits). Plain relays default to 1 MiB/s per daemon and 768 KiB/s per link for forwarding, plus 1 MiB/s for hosted reads. | Control traffic is separate. Older plain `--relay` builds may have no default byte budget. |
 | [Mailbox](../crates/wbg-overlay/src/mailbox.rs) | 64 MiB, 1,024 destinations, 512 frames each, expiration after 30 idle days | Busy mailboxes can retain older frames. Eviction can precede delivery. |
 | [Directory](../crates/wbg-vault/src/relay_dht.rs) | 64 MiB and 16,384 rows total, 4 MiB and 1,024 rows per writer | A new writer key is a new identity. Database and filesystem overhead are extra. |
 | [Packaged service](../packaging/wobbegong-secure-linux/public-router.service.in) | 256 MiB memory and 25% of one CPU. [Media defaults](#change-router-limits) are 64 MiB and 24-hour retention for new replicas. | Separate [upload staging](../crates/wbg-daemon/src/replicas.rs) allows 32 uploads or 64 MiB. These limits do not cap total disk use. |

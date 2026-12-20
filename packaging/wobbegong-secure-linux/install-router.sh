@@ -84,6 +84,12 @@ if [ -L "$router_config" ] || { [ -e "$router_config" ] && ! cmp -s -- "$stage/r
     exit 1
 fi
 
+printf '%s\n' 'This router starts at boot without an account. It forwards encrypted traffic and holds temporary mail, directory records and media.' \
+    'Media defaults to 64 MiB and 24 hours per copy. Saved limits take priority.' \
+    'Without saved limits, local link speed and power set separate rates for forwarding and serving stored data at startup.' \
+    'Each rate is 128–1024 KiB/s (128 on battery, 256 when unknown).' \
+    'New copies must leave 256 MiB free plus room for database writes.' \
+    'Low or unknown free space pauses new copies without deleting existing ones.'
 WBG_INSTALL_PREFIX="$program_dir" /bin/sh ./install.sh
 "$program_dir/bin/wbgd" --managed-router --relay --allow-pinned-remote-relays \
     --check-router-config --data-dir "$state_dir" --listen-addr "$listen" \
@@ -116,4 +122,6 @@ if [ "$(loginctl show-user "$uid" --property=Linger --value)" != yes ]; then
 fi
 installed=yes
 printf '%s\n' 'Wobbegong Router is running and will start on boot. Inspect it with systemctl --user status wobbegong-router.service.'
-printf '%s\n' 'Review saved limits with "$HOME/.local/wobbegong-router/bin/wbg" router limits.'
+printf '%s\n' 'Review limits with "$HOME/.local/wobbegong-router/bin/wbg" router limits.' \
+    'Run "$HOME/.local/wobbegong-router/bin/wbg" router settings to manage this router.' \
+    'Choose limits to adjust usage, pause to stop new media copies, or off to stop the router and disable startup.'

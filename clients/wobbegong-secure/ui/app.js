@@ -1643,6 +1643,11 @@
         if (usage.relay_uploads_paused === true) {
           label.textContent += " · new relay uploads paused";
         }
+        if (usage.relay_disk_space_unknown === true) {
+          label.textContent += " · cannot check free disk space, new copies unavailable";
+        } else if (usage.relay_disk_space_limited === true) {
+          label.textContent += " · storage disk needs 256 MiB free plus room for database writes";
+        }
         if (Number.isSafeInteger(usage.relay_free_upload_slots)) {
           const slots = usage.relay_free_upload_slots;
           label.textContent += slots ? " · " + slots + (slots === 1 ? " relay upload slot free" : " relay upload slots free") :

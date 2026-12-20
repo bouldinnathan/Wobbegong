@@ -1039,12 +1039,22 @@ fn print_router_activity(result: &serde_json::Value) {
 }
 
 fn router_limits_command(data_dir: &Path, args: &[String]) -> Result<ExitCode, String> {
-    const USAGE: &str = "wbg router limits [--media-mib N] [--local-reserve-mib N] [--retention-hours N] [--forward-kib-s N] [--serve-kib-s N]\n       wbg router limits default";
+    const USAGE: &str = "wbg router limits [--media-mib N] [--local-reserve-mib N] [--retention-hours N] [--forward-kib-s N] [--serve-kib-s N]\n       wbg router limits suggested\n       wbg router limits default";
     if args == ["--help"] || args == ["-h"] {
         println!("Usage: {USAGE}");
         println!(
             "Forwarding and serving each allow 128 to 1024 KiB/s. Hosted media, directory reads and queued mail share the serving rate."
         );
+        println!(
+            "With no saved limits, Linux chooses rates at startup from local power and link speed. Use suggested to preview that choice without saving."
+        );
+        println!(
+            "Saving any option fixes all five values. Use default to save 64 MiB, 24 hours, no local reserve and both rates at 1024 KiB/s."
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    if args == ["suggested"] {
+        println!("{}", json!(RouterLimits::suggested()));
         return Ok(ExitCode::SUCCESS);
     }
     let limits = if args == ["default"] {
@@ -2559,7 +2569,7 @@ fn usage_text() -> &'static str {
         "  router status              Inspect the router without selecting a chat vault\n",
         "  router traffic [--json]    Show local forwarding and mailbox totals for seven days\n",
         "  router settings            Manage the installed Linux router and new media copies\n",
-        "  router limits [default]    Show saved managed router limits or restore defaults\n",
+        "  router limits [suggested|default]  Show configured limits, preview suggestions or save fixed defaults\n",
         "  router limits [--media-mib N] [--local-reserve-mib N] [--retention-hours N] [--forward-kib-s N] [--serve-kib-s N]\n",
         "    Save any subset for the next restart. Forwarding and serving each allow 128 to 1024 KiB/s.\n",
         "    Hosted media, directory reads and queued mail share the serving rate.\n",

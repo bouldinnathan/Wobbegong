@@ -86,6 +86,12 @@ pub struct MediaStorageStatus {
     /// Ciphertext ceiling for one new relay copy under current quota and staging usage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_new_copy_limit_bytes: Option<u64>,
+    /// The filesystem guard is more restrictive than the media allowance.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub relay_disk_space_limited: bool,
+    /// Cannot safely calculate free space on the router's block filesystem.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub relay_disk_space_unknown: bool,
     /// Disk quota reserved while verifying and re-encrypting a local attachment copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachment_reserved_bytes: Option<u64>,

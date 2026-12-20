@@ -76,10 +76,33 @@ fn display_router(dir: &Path, drain: Option<&RouterDrainStatus>) -> Option<bool>
             .map(|state| state.mailbox_pending)
             .or_else(|| router["mailbox_pending"].as_u64())?
     );
-    println!(
-        "New encrypted media copies are {}. Media quota {quota} MiB.",
-        if paused { "paused" } else { "allowed" }
-    );
+    let limit = media["relay_new_copy_limit_bytes"].as_u64();
+    let admission = if paused {
+        "paused"
+    } else if limit.is_some_and(|bytes| bytes < 16) {
+        "unavailable"
+    } else {
+        "allowed"
+    };
+    println!("New encrypted media copies are {admission}. Media quota {quota} MiB.");
+    if media["relay_disk_space_unknown"] == true {
+        println!(
+            "Cannot check the storage disk. Check the mount and permissions. New copies wait until space can be checked."
+        );
+    } else if media["relay_disk_space_limited"] == true {
+        println!(
+            "Disk space limits new copies. Keep 256 MiB free plus room for database writes. Existing copies remain available."
+        );
+    }
+    if let Some(bytes) = limit {
+        println!("Current limit for a new copy {bytes} encrypted bytes.");
+    }
+    if let (Some(forward), Some(serve)) = (
+        router["forward_kib_s"].as_u64(),
+        router["serve_kib_s"].as_u64(),
+    ) {
+        println!("Running limits    Forward {forward} KiB/s    Serve stored data {serve} KiB/s");
+    }
     if let Some(state) = drain {
         println!(
             "Hosted media copies {} ({} encrypted bytes)    Active forwards {}    Uploads in progress {}",
@@ -146,7 +169,10 @@ fn change_service(enable: bool) {
 fn change_limits(dir: &Path) -> Result<(), String> {
     let saved = RouterLimits::load(dir).map_err(|err| err.to_string())?;
     let mut limits = saved;
-    println!("Press Enter to keep each saved value in brackets. Type cancel to discard changes.");
+    println!("Press Enter to keep each value in brackets. Type cancel to discard changes.");
+    println!(
+        "Saving fixes all five values, including both rates. Without saved limits, the router chooses rates at startup."
+    );
     println!("New media copies cannot use the reserve. Existing copies keep their deadlines.");
     println!("Forwarding limits new traffic passing through this router.");
     println!("Hosted media, directory reads and queued mail share a separate serving rate.");

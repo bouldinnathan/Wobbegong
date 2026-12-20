@@ -3664,15 +3664,18 @@ for (const [storage, label, guidance] of [
     throw new Error("Media status must distinguish excess stored bytes, a full quota, and transfer reservations");
   }
 }
-for (const [slots, limit, label] of [
+for (const [slots, limit, label, disk] of [
   [1, oneMiB / 2, "1 relay upload slot free · up to 512.0 KiB per new relay copy"],
   [0, 0, "all relay upload slots busy"],
   [12, 0, "12 relay upload slots free · no room for new relay copies"],
+  [12, 0, "cannot check free disk space", { relay_disk_space_unknown: true }],
+  [12, 1024, "storage disk needs 256 MiB free", { relay_disk_space_limited: true }],
 ]) {
   await globalThis.document.dispatch("keydown", { key: "Escape" });
   mediaStorageOverride = {
     used_bytes: oneMiB, quota_bytes: 4 * oneMiB, available_bytes: 3 * oneMiB,
     relay_free_upload_slots: slots, relay_new_copy_limit_bytes: limit,
+    ...disk,
   };
   await byId.get("vault-status-pill").click();
   if (!byId.get("media-storage-usage").textContent.includes(label)) {
