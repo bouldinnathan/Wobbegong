@@ -1,4 +1,4 @@
-"""Local trial packaging, updater and Wi-Fi checks. No device, keystore or network involved."""
+"""Local trial packaging, updater, export and Wi-Fi checks. No device, keystore or network involved."""
 
 from argparse import Namespace
 import json
@@ -126,7 +126,7 @@ class TrialTests(unittest.TestCase):
                             "org.wobbegong.android.test.Check"], check=True)
 
 
-JVM_CHECK = """
+JVM_CHECK = r"""
 package org.wobbegong.android.test;
 import java.io.*;
 import java.net.InetAddress;
@@ -134,8 +134,50 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import org.wobbegong.android.test.AppUpdates.Policy;
+import org.wobbegong.android.test.DocumentExport.Source;
 import org.wobbegong.android.test.MainActivity.TransferPolicy;
 public class Check {
+    private static void documentExports() throws IOException {
+        String base = "/android/video-export/";
+        String dm = base + "dm-12-123456ab/";
+        Source video = Source.parse(dm + "0/mp4/4");
+        assert video.endpoint.equals("/media/video/dm-12-123456ab/0");
+        assert video.mime.equals("video/mp4") && video.filename.equals("video.mp4");
+        assert video.accepts("video/mp4", 4);
+        assert !video.accepts("video/webm", 4) && !video.accepts("video/mp4", 3);
+        Source channel = Source.parse(base + "chmsg-12-123456ab/9999/webm/67108864");
+        assert channel.endpoint.equals("/media/video/chmsg-12-123456ab/9999");
+        assert channel.accepts("video/webm", 67108864);
+        Source ogg = Source.parse(dm + "1/ogg/1");
+        assert ogg.accepts("video/ogg", 1) && ogg.filename.equals("video.ogv");
+        for (String bad : new String[] {"../0/mp4/4", "01/mp4/4", "10000/mp4/4", "0/avi/4",
+                                       "0/mp4/0", "0/mp4/04", "0/mp4/67108865"}) {
+            assert Source.parse(dm + bad) == null;
+        }
+        byte[] bytes = {0, -1, 42, 10};
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        video.copy(new ByteArrayInputStream(bytes), out, 4, () -> false);
+        assert Arrays.equals(out.toByteArray(), bytes);
+        try {
+            video.copy(new ByteArrayInputStream(bytes, 0, 3), out, 4, () -> false);
+            throw new AssertionError("Accepted a truncated video");
+        } catch (IOException refused) {}
+        out.reset();
+        ByteArrayInputStream input = new ByteArrayInputStream(bytes);
+        try {
+            video.copy(input, out, 4, () -> input.available() == 0);
+            throw new AssertionError("Ignored cancellation during a read");
+        } catch (IOException refused) {}
+        assert out.size() == 0;
+
+        Source archive = Source.parse("/android/archive-export/12/34");
+        assert archive.endpoint.equals("/api/v1/archives/discord/12/34");
+        assert archive.accepts("application/json", 2);
+        archive.copy(new ByteArrayInputStream("{}".getBytes(StandardCharsets.UTF_8)), out, 2, () -> false);
+        String wrapped = "{\"format\":\"wobbegong.discord-channel\",\"version\":1,\"archive\":{}}\n";
+        assert Arrays.equals(out.toByteArray(), wrapped.getBytes(StandardCharsets.UTF_8));
+    }
+
     private static void wifiReplies() throws Exception {
         assert WifiRouterScan.eligible(true, false, false, true);
         assert !WifiRouterScan.eligible(false, false, false, true);
@@ -175,6 +217,7 @@ public class Check {
     }
 
     public static void main(String[] args) throws Exception {
+        documentExports();
         wifiReplies();
         assert TransferPolicy.power(true, 60, false, 1);
         assert TransferPolicy.power(true, 100, false, 0);

@@ -49,8 +49,17 @@ Choose **Cancel download** before the transfer finishes, change conversations
 or lock the vault to stop the pending export. Once the browser has the file,
 manage it in your downloads folder. Locking Wobbegong cannot remove it.
 Downloading does not turn on offline saving. An existing **Save as you watch**
-choice can still finish when all parts arrive. The native Android trial
-supports encrypted offline copies only for this workflow.
+choice can still finish when all parts arrive.
+
+In the **Android development build**, tap **Download original** on an uploaded
+MP4, WebM or Ogg video up to 64 MiB. Choose a destination in the Android file
+picker. Wobbegong locks while you are away. Unlock it, return to that same
+video, tap **Download original** again and confirm **Save video**. Keep the
+app open until it finishes. The app verifies video parts as it writes the
+original bytes. **Cancel download** or leaving the app stops the write.
+Some providers may sync a readable copy or leave an empty or partial file
+after cancellation. Use **Keep offline** instead to keep a private copy
+in Wobbegong where available. This flow does not download external embeds.
 
 ### Open and reuse attachments
 

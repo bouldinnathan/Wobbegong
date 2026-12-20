@@ -278,6 +278,14 @@ Android 15 emulator. Returning from DocumentsUI reopened the same vault locked.
 After unlock, the app previewed a 52-message export, saved it after retention
 consent, and opened both pages of the saved archive search.
 
+To [save an original video](../../docs/MEDIA.md#download-an-original-video),
+tap **Download original** and choose a file location. Unlock again, return
+to the same attachment and tap **Download original → Save video**. Keep the
+app open. The file is unencrypted and the provider may sync it. Cancelling
+can leave an empty or partial file. Local JVM and Linux-hosted Android
+engine checks cover the stream and file handling. The system picker still
+needs a physical phone check for videos.
+
 To export a saved Discord archive, open it and choose **Export saved
 channel → Save channel JSON in Android**. Choose a destination in Android.
 After returning to Wobbegong, unlock the vault, reopen the same saved

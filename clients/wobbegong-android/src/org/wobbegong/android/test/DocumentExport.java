@@ -26,13 +26,17 @@ import java.util.function.BooleanSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Saves a personal archive after a new unlock, with only a destination kept across the picker. */
-final class ArchiveExport {
+/** A fresh unlock and a second gesture on the same item are required after picking a file. */
+final class DocumentExport {
     static final int REQUEST_CODE = 411;
-    private static final String ROUTE = "/android/archive-export/";
-    private static final Pattern CHANNEL = Pattern.compile(ROUTE + "([1-9][0-9]{0,19}/[1-9][0-9]{0,19})");
+    private static final String ARCHIVE = "/android/archive-export/";
+    private static final String VIDEO = "/android/video-export/";
+    private static final Pattern CHANNEL = Pattern.compile(ARCHIVE + "([1-9][0-9]{0,19}/[1-9][0-9]{0,19})");
+    private static final Pattern CLIP = Pattern.compile(VIDEO
+        + "((?:dm|chmsg)-[0-9]{1,20}-[0-9a-f]{8}/(?:0|[1-9][0-9]{0,3}))/(mp4|webm|ogg)/([1-9][0-9]{0,7})");
     private static final Pattern SESSION_TOKEN = Pattern.compile("[0-9a-f]{64}");
     private static final int MAX_ARCHIVE_BYTES = 32 * 1024 * 1024;
+    private static final int MAX_VIDEO_BYTES = 64 * 1024 * 1024;
     private static final byte[] HEADER = "{\"format\":\"wobbegong.discord-channel\",\"version\":1,\"archive\":"
         .getBytes(StandardCharsets.US_ASCII);
     private static final byte[] FOOTER = "}\n".getBytes(StandardCharsets.US_ASCII);
@@ -40,12 +44,12 @@ final class ArchiveExport {
     private final Activity activity;
     private final Runnable lockClient;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private String choosing;
+    private Source choosing;
     private Destination selected;
     private AlertDialog confirmation;
     private WriteJob writing;
 
-    ArchiveExport(Activity activity, Runnable lockClient) {
+    DocumentExport(Activity activity, Runnable lockClient) {
         this.activity = activity;
         this.lockClient = lockClient;
     }
@@ -54,17 +58,16 @@ final class ArchiveExport {
     boolean intercept(WebView view, WebResourceRequest request, int port, BooleanSupplier isCurrent) {
         Uri uri = request.getUrl();
         String path = uri.getEncodedPath();
-        if (path == null || !path.startsWith(ROUTE)) {
+        if (path == null || !(path.startsWith(ARCHIVE) || path.startsWith(VIDEO))) {
             return false;
         }
-        Matcher match = CHANNEL.matcher(path);
+        Source source = Source.parse(path);
         if (request.isForMainFrame() && request.hasGesture() && !request.isRedirect()
                 && "GET".equals(request.getMethod()) && uri.getEncodedQuery() == null
-                && uri.getEncodedFragment() == null && match.matches()) {
-            String channel = match.group(1);
+                && uri.getEncodedFragment() == null && source != null) {
             view.post(() -> {
                 if (isCurrent.getAsBoolean()) {
-                    offerExport(channel, port, isCurrent);
+                    offerExport(source, port, isCurrent);
                 }
             });
         }
@@ -76,9 +79,9 @@ final class ArchiveExport {
     }
 
     void onResult(int resultCode, Intent result) {
-        String channel = choosing;
+        Source source = choosing;
         choosing = null;
-        if (channel == null || resultCode != Activity.RESULT_OK || result == null) {
+        if (source == null || resultCode != Activity.RESULT_OK || result == null) {
             return;
         }
         Uri uri = result.getData();
@@ -87,23 +90,31 @@ final class ArchiveExport {
             notifyUser("Android did not grant write access to the selected file.");
             return;
         }
-        selected = new Destination(channel, uri);
-        notifyUser("Unlock Wobbegong, reopen the same saved channel, then choose export again.");
+        selected = new Destination(source, uri);
+        notifyUser(source.video()
+            ? "Unlock Wobbegong and tap Download original again on the same video."
+            : "Unlock Wobbegong, reopen the same saved channel, then choose export again.");
     }
 
-    private void offerExport(String channel, int port, BooleanSupplier isCurrent) {
-        if (isOpen() || confirmation != null || writing != null) {
+    private void offerExport(Source source, int port, BooleanSupplier isCurrent) {
+        if (writing != null) {
+            notifyUser("Wait for the previous export to finish.");
+            return;
+        }
+        if (isOpen() || confirmation != null) {
             return;
         }
         Destination target = selected;
-        if (target == null || !target.channel.equals(channel)) {
-            chooseDestination(channel);
+        if (target == null || !target.source.path.equals(source.path)) {
+            chooseDestination(source);
             return;
         }
         confirmation = new AlertDialog.Builder(activity)
-            .setTitle("Save this channel to the selected file?")
-            .setMessage("The file will contain readable messages and earlier versions outside your encrypted vault.")
-            .setPositiveButton("Save JSON", (dialog, which) -> {
+            .setTitle(source.video() ? "Save this video to the selected file?" : "Save this channel to the selected file?")
+            .setMessage(source.video()
+                ? "The full video may be fetched from routers. The saved file is unencrypted and your file provider may sync it."
+                : "The file will contain readable messages and earlier versions outside your encrypted vault.")
+            .setPositiveButton(source.video() ? "Save video" : "Save JSON", (dialog, which) -> {
                 selected = null;
                 if (isCurrent.getAsBoolean()) {
                     startWrite(target, port, isCurrent);
@@ -111,7 +122,7 @@ final class ArchiveExport {
             })
             .setNeutralButton("Choose another file", (dialog, which) -> {
                 if (isCurrent.getAsBoolean()) {
-                    chooseDestination(channel);
+                    chooseDestination(source);
                 }
             })
             .setNegativeButton("Discard", (dialog, which) -> selected = null)
@@ -125,12 +136,12 @@ final class ArchiveExport {
     }
 
     @SuppressWarnings("deprecation")
-    private void chooseDestination(String channel) {
+    private void chooseDestination(Source source) {
         selected = null;
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE)
-            .setType("application/json")
-            .putExtra(Intent.EXTRA_TITLE, "wobbegong-discord-" + channel.replace('/', '-') + ".json")
+            .setType(source.mime)
+            .putExtra(Intent.EXTRA_TITLE, source.filename)
             .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
         ResolveInfo picker = activity.getPackageManager().resolveActivity(intent,
             PackageManager.MATCH_SYSTEM_ONLY | PackageManager.MATCH_DEFAULT_ONLY);
@@ -139,7 +150,7 @@ final class ArchiveExport {
             return;
         }
         intent.setPackage(picker.activityInfo.packageName);
-        choosing = channel;
+        choosing = source;
         try {
             activity.startActivityForResult(intent, REQUEST_CODE);
         } catch (ActivityNotFoundException | SecurityException error) {
@@ -165,6 +176,7 @@ final class ArchiveExport {
     void cancelWrite() {
         if (writing != null) {
             writing.cancelled = true;
+            writing.dismiss();
         }
     }
 
@@ -184,12 +196,26 @@ final class ArchiveExport {
         }
         WriteJob job = new WriteJob();
         writing = job;
+        if (target.source.video()) {
+            job.progress = new AlertDialog.Builder(activity)
+                .setTitle("Saving original video…")
+                .setMessage("Keep Wobbegong open until the download finishes.")
+                .setNegativeButton("Cancel download", (dialog, which) -> job.cancelled = true)
+                .setOnCancelListener(dialog -> job.cancelled = true)
+                .show();
+        }
         worker.execute(() -> {
-            boolean saved = writeArchive(target, origin, cookie, job);
+            boolean saved = writeDocument(target, origin, cookie, job);
             activity.runOnUiThread(() -> {
                 writing = null;
+                job.dismiss();
                 if (isCurrent.getAsBoolean()) {
-                    notifyUser(saved ? "Saved channel JSON." : "Could not save channel JSON.");
+                    if (target.source.video()) {
+                        notifyUser(saved ? "Saved original video."
+                            : "Video not saved. Check the destination for a partial file.");
+                    } else {
+                        notifyUser(saved ? "Saved channel JSON." : "Could not save channel JSON.");
+                    }
                 }
             });
         });
@@ -210,29 +236,33 @@ final class ArchiveExport {
         return null;
     }
 
-    private boolean writeArchive(Destination target, String origin, String cookie, WriteJob job) {
+    private boolean writeDocument(Destination target, String origin, String cookie, WriteJob job) {
         HttpURLConnection connection = null;
         boolean outputOpened = false;
         boolean finished = false;
-        byte[] buffer = new byte[16 * 1024];
+        Source source = target.source;
         try {
             job.check();
             // Only the current local gateway can receive this browser session cookie.
-            URL endpoint = new URL(origin + "/api/v1/archives/discord/" + target.channel);
+            URL endpoint = new URL(origin + source.endpoint);
             connection = (HttpURLConnection) endpoint.openConnection(Proxy.NO_PROXY);
             connection.setInstanceFollowRedirects(false);
+            connection.setUseCaches(false);
             connection.setConnectTimeout(3000);
-            connection.setReadTimeout(10000);
-            connection.setRequestProperty("Accept", "application/json");
+            connection.setReadTimeout(source.video() ? 30000 : 10000);
+            connection.setRequestProperty("Accept", source.mime);
             connection.setRequestProperty("Accept-Encoding", "identity");
             connection.setRequestProperty("X-Wbg-Ui-Request", "1");
+            if (source.video()) {
+                connection.setRequestProperty("Sec-Fetch-Site", "same-origin");
+                connection.setRequestProperty("Sec-Fetch-Dest", "video");
+            }
             connection.setRequestProperty("Cookie", cookie);
             if (connection.getResponseCode() != HttpURLConnection.HTTP_OK) {
                 return false;
             }
-            long remaining = connection.getContentLengthLong();
-            if (remaining <= 0 || remaining > MAX_ARCHIVE_BYTES
-                    || !String.valueOf(connection.getContentType()).startsWith("application/json")) {
+            long length = connection.getContentLengthLong();
+            if (!source.accepts(connection.getContentType(), length)) {
                 return false;
             }
             try (InputStream body = connection.getInputStream()) {
@@ -242,28 +272,15 @@ final class ArchiveExport {
                         return false;
                     }
                     outputOpened = true;
-                    job.check();
-                    output.write(HEADER);
-                    while (remaining > 0) {
-                        job.check();
-                        int count = body.read(buffer, 0, (int) Math.min(remaining, buffer.length));
-                        if (count <= 0) {
-                            throw new IOException("Incomplete archive");
-                        }
-                        job.check();
-                        output.write(buffer, 0, count);
-                        remaining -= count;
-                    }
-                    job.check();
-                    output.write(FOOTER);
+                    source.copy(body, output, length, () -> job.cancelled);
                 }
             }
+            job.check();
             finished = true;
             return true;
         } catch (IOException | SecurityException error) {
             return false;
         } finally {
-            Arrays.fill(buffer, (byte) 0);
             if (connection != null) {
                 connection.disconnect();
             }
@@ -282,18 +299,105 @@ final class ArchiveExport {
         Toast.makeText(activity, text, Toast.LENGTH_LONG).show();
     }
 
+    /** Only fixed local endpoints and app-chosen filenames can reach the system picker. */
+    static final class Source {
+        final String path;
+        final String endpoint;
+        final String mime;
+        final String filename;
+        private final int videoBytes;
+
+        private Source(String path, String endpoint, String mime, String filename, int videoBytes) {
+            this.path = path;
+            this.endpoint = endpoint;
+            this.mime = mime;
+            this.filename = filename;
+            this.videoBytes = videoBytes;
+        }
+
+        static Source parse(String path) {
+            Matcher archive = CHANNEL.matcher(path);
+            if (archive.matches()) {
+                String key = archive.group(1);
+                return new Source(path, "/api/v1/archives/discord/" + key, "application/json",
+                    "wobbegong-discord-" + key.replace('/', '-') + ".json", 0);
+            }
+            Matcher video = CLIP.matcher(path);
+            if (!video.matches()) {
+                return null;
+            }
+            int bytes = Integer.parseInt(video.group(3));
+            if (bytes > MAX_VIDEO_BYTES) {
+                return null;
+            }
+            String type = video.group(2);
+            return new Source(path, "/media/video/" + video.group(1), "video/" + type,
+                "video." + (type.equals("ogg") ? "ogv" : type), bytes);
+        }
+
+        boolean video() {
+            return videoBytes > 0;
+        }
+
+        boolean accepts(String contentType, long length) {
+            if (contentType == null || !mime.equalsIgnoreCase(contentType.split(";", 2)[0].trim())) {
+                return false;
+            }
+            return video() ? length == videoBytes : length > 0 && length <= MAX_ARCHIVE_BYTES;
+        }
+
+        void copy(InputStream input, OutputStream output, long length, BooleanSupplier cancelled) throws IOException {
+            if (!accepts(mime, length) || cancelled.getAsBoolean()) {
+                throw new IOException("Export unavailable");
+            }
+            byte[] buffer = new byte[16 * 1024];
+            try {
+                if (!video()) {
+                    output.write(HEADER);
+                }
+                while (length > 0) {
+                    if (cancelled.getAsBoolean()) {
+                        throw new IOException("Export cancelled");
+                    }
+                    int count = input.read(buffer, 0, (int) Math.min(length, buffer.length));
+                    if (count <= 0 || cancelled.getAsBoolean()) {
+                        throw new IOException("Incomplete export");
+                    }
+                    output.write(buffer, 0, count);
+                    length -= count;
+                }
+                if (cancelled.getAsBoolean()) {
+                    throw new IOException("Export cancelled");
+                }
+                if (!video()) {
+                    output.write(FOOTER);
+                }
+            } finally {
+                Arrays.fill(buffer, (byte) 0);
+            }
+        }
+    }
+
     private static final class Destination {
-        final String channel;
+        final Source source;
         final Uri uri;
 
-        Destination(String channel, Uri uri) {
-            this.channel = channel;
+        Destination(Source source, Uri uri) {
+            this.source = source;
             this.uri = uri;
         }
     }
 
     private static final class WriteJob {
         volatile boolean cancelled;
+        AlertDialog progress;
+
+        void dismiss() {
+            if (progress != null) {
+                progress.dismiss();
+                progress = null;
+            }
+        }
 
         void check() throws IOException {
             if (cancelled) {

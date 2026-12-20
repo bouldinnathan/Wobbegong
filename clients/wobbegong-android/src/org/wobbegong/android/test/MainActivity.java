@@ -47,7 +47,7 @@ public final class MainActivity extends Activity {
     private final ExecutorService nativeWorker = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final DocumentPicker documentPicker = new DocumentPicker(this, this::stopClient);
-    private final ArchiveExport archiveExport = new ArchiveExport(this, this::stopClient);
+    private final DocumentExport documentExport = new DocumentExport(this, this::stopClient);
     private final WifiRouterScan wifiScan = new WifiRouterScan(this);
     private static final Pattern WIFI_SCAN = Pattern.compile("/android/nearby-routers/([0-9a-f]{32})");
     private boolean resumed;
@@ -74,7 +74,7 @@ public final class MainActivity extends Activity {
     }
 
     private void startClient() {
-        if (active != null || documentPicker.isOpen() || archiveExport.isOpen()) {
+        if (active != null || documentPicker.isOpen() || documentExport.isOpen()) {
             return;
         }
         showMessage("Starting Wobbegong…");
@@ -94,13 +94,13 @@ public final class MainActivity extends Activity {
     protected void onPause() {
         resumed = false;
         documentPicker.onPause();
-        archiveExport.onPause();
+        documentExport.onPause();
         stopClient();
         super.onPause();
     }
 
     private void stopClient() {
-        archiveExport.cancelWrite();
+        documentExport.cancelWrite();
         cancelStartupTimeout();
         Session previous = active;
         active = null;
@@ -122,8 +122,8 @@ public final class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, result);
         if (requestCode == DocumentPicker.REQUEST_CODE) {
             documentPicker.onResult(resultCode, result);
-        } else if (requestCode == ArchiveExport.REQUEST_CODE) {
-            archiveExport.onResult(resultCode, result);
+        } else if (requestCode == DocumentExport.REQUEST_CODE) {
+            documentExport.onResult(resultCode, result);
         } else {
             return;
         }
@@ -138,7 +138,7 @@ public final class MainActivity extends Activity {
             unregisterSystemBack.run();
         }
         documentPicker.onDestroy();
-        archiveExport.onDestroy();
+        documentExport.onDestroy();
         wifiScan.onDestroy();
         nativeWorker.shutdown();
         super.onDestroy();
@@ -273,7 +273,7 @@ public final class MainActivity extends Activity {
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) {
                 return !isEngineOrigin(request.getUrl(), port)
                     || interceptWifiScan(v, session, request)
-                    || archiveExport.intercept(v, request, port, () ->
+                    || documentExport.intercept(v, request, port, () ->
                         resumed && webView == v && active == session && !session.stopped);
             }
 

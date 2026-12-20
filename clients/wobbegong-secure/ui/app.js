@@ -7709,7 +7709,16 @@
     return ext === suffix || (suffix === "ogv" && ext === "ogg") ? name : "video." + suffix;
   }
 
+  function androidVideoExportPath(att, messageId, index) {
+    if (!/^(dm|chmsg)-[0-9]{1,20}-[a-f0-9]{8}$/.test(messageId) ||
+        !Number.isInteger(index) || index < 0 || index > 9999 || !supportsVideoRanges(att) ||
+        !Number.isInteger(att.total_bytes) || att.total_bytes < 1 || att.total_bytes > 64 * 1024 * 1024) return null;
+    return "/android/video-export/" + messageId + "/" + index + "/" + att.mime.slice(6) + "/" + att.total_bytes;
+  }
+
   function renderVideoExport(att, message, index, isCurrent) {
+    const androidPath = androidWebView && androidVideoExportPath(att, message.message_id, index);
+    if (androidWebView && !androidPath) return null;
     const wrap = makeEl("div", "attachment-actions");
     const exportKey = JSON.stringify([message.scope_kind, message.scope_id, message.message_id, index]);
     const button = makeEl("button", "btn btn-xs btn-secondary", "Download original");
@@ -7723,14 +7732,16 @@
           (scope.kind === "dm" && dmRemoved(scope.id))) return false;
       const messages = state.messagesByScope.get(scopeKey(scope.kind, scope.id));
       return messages?.some(item => item.message_id === message.message_id && !item.deleted &&
-        attachmentKey(item.attachments?.[index]) === key);
+        attachmentKey(item.attachments?.[index]) === key &&
+        (!androidWebView || androidVideoExportPath(item.attachments[index], item.message_id, index) === androidPath));
     };
     function markPending() {
       button.classList.add("video-export-pending");
       button.textContent = "Cancel download";
     }
     if (state.videoExport?.key === exportKey) markPending();
-    button.addEventListener("click", async () => {
+    button.addEventListener("click", async event => {
+      if (androidWebView && (!event.isTrusted || !button.isConnected)) return;
       if (state.videoExport?.key === exportKey) {
         cancelVideoExport();
         button.textContent = "Download original";
@@ -7742,6 +7753,11 @@
       }
       if (state.videoExport || state.mediaFetchInFlight.has(key)) {
         showToast("A download is in progress. Wait for it to finish or cancel it first.", "info");
+        return;
+      }
+      if (androidWebView) {
+        // Keep the gesture on this navigation. Only the native picker flow writes the file.
+        window.location.assign(androidPath);
         return;
       }
       const controller = new AbortController();
@@ -7766,8 +7782,9 @@
       }
     });
     wrap.appendChild(button);
-    wrap.appendChild(makeEl("span", "muted-note",
-      "May fetch the full video from routers. Saves an unencrypted file outside Wobbegong."));
+    wrap.appendChild(makeEl("span", "muted-note", androidWebView
+      ? "Unencrypted file. May use mobile data. Choose a location in Android’s picker, unlock again, then tap Download original on this same video and confirm."
+      : "May fetch the full video from routers. Saves an unencrypted file outside Wobbegong."));
     return wrap;
   }
 
@@ -9718,8 +9735,9 @@
       }
       card.appendChild(renderAttachmentOpenControls(att, null, isCurrent));
     }
-    if (!androidWebView && state.unlocked && message.message_id && mime.startsWith("video/")) {
-      card.appendChild(renderVideoExport(att, message, attachmentIndex, isCurrent));
+    if (state.unlocked && message.message_id && mime.startsWith("video/")) {
+      const download = renderVideoExport(att, message, attachmentIndex, isCurrent);
+      if (download) card.appendChild(download);
     }
     if (state.unlocked && message.scope_kind === "dm" && message.message_id &&
         att.blob_cid && att.media_key && !decrypted?.availableOffline) {
