@@ -20,6 +20,14 @@ pub enum DaemonError {
     #[error("remote overlay transport is disabled in this build")]
     RemoteTransportDisabled,
 
+    /// Router-only mode cannot disclose this client's address to a contact.
+    #[error("Router only requires an approved router tunnel. Connect in Mesh, then retry.")]
+    RelayTunnelRequired,
+
+    /// A previously sealed envelope may contain the old direct address.
+    #[error("Router only paused this retry to protect your previous address.")]
+    RouterOnlyHold,
+
     /// A pinned relay did not confirm its expected identity.
     #[error("relay identity verification failed")]
     RelayKeyMismatch,
@@ -238,6 +246,8 @@ impl DaemonError {
             Self::VaultLocked => (403, "Forbidden", "vault_locked"),
             Self::Forbidden(_) => (403, "Forbidden", "forbidden"),
             Self::RemoteTransportDisabled => (403, "Forbidden", "remote_transport_disabled"),
+            Self::RelayTunnelRequired => (409, "Conflict", "relay_tunnel_required"),
+            Self::RouterOnlyHold => (409, "Conflict", "router_only_hold"),
             Self::RelayKeyMismatch => (409, "Conflict", "relay_key_mismatch"),
             Self::RelaySetup(
                 OverlayError::TransportTimeout

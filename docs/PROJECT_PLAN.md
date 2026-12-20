@@ -382,7 +382,7 @@ the router identity and the client reconnected on TCP 19410.
 - [x] NET-06 [released] Separate discovery, key verification and admission. Bound peer selection and let optional LAN discovery fail without blocking other routes.
 - [ ] NET-07 Publish a signed, expiring list of ready-to-use routers from independent operators. Include verified identities and addresses. Check availability, rotate keys and remove revoked or expired entries. Keep the first-router path usable without the list.
 - [x] NET-08 [released] Schedule retries per peer with jitter. Suspend discovery offline, cancel it on shutdown and resume when connectivity returns.
-- [ ] NET-09 Respect IP disclosure preferences in direct connections and NAT traversal. Evaluate authenticated UDP alongside TCP. Preserve ordering on relay fallback and handoff.
+- [x] NET-09 Respect IP disclosure preferences in direct connections and NAT traversal. [Evaluate authenticated UDP alongside TCP](TRANSPORTS.md#development-daemon-transport-decision-net-09). Preserve ordering on relay fallback and handoff.
 - [x] NET-10 Review public exposure, metadata, abuse limits and operator shutdown before enabling internet routing. Leave firewall changes to operators.
 - [x] NET-11 [released] Exercise two clients and one router on default and custom ports. Cancel, approve, restart, reject a changed key and deliver queued text once.
 - [x] NET-12 [released] In automatic mode, connect two fresh installs through a healthy recommended router by pressing Enter. Verify its identity before use. Try another approved operator on failure. If none qualify, keep local routing available, show the reason and retry later.
@@ -403,6 +403,11 @@ Start with the physical GrapheneOS handset and a known Linux router. Deliver
 a signed messaging build before broad Android work. This can proceed while
 NET is active. Neither automatic public discovery nor a storage market is
 needed for the phone trial.
+
+The development [Android foreground trial](../clients/wobbegong-android/README.md#connect-a-phone-to-a-known-linux-router)
+can opt into a pinned router after a restart. The daemon test used a second
+loopback address and two separate accounts. Signing, physical device testing,
+desktop enrollment and background delivery remain open.
 
 - [ ] MOB-01 Ship a signed Google-independent APK with version detection, an authenticated update path and failed-update recovery.
 - [ ] MOB-02 Enroll a real GrapheneOS device by QR code. Confirm both devices, recover selected history and revoke a lost device.

@@ -4,8 +4,33 @@ This internal build uses the same Rust engine, SQLCipher vault, and local
 client as Wobbegong Secure. It requires Android 8.0 or newer and bundles
 native code for ARM64 and x86-64. The app keeps the vault in its private
 storage and locks when it leaves the foreground. Its WebView and IPC stay on
-loopback. Device recovery, public relays, external link previews, and
-production distribution are outside this build.
+loopback. Device recovery, public router discovery, external link previews
+and production distribution are outside this build.
+
+## Connect a phone to a known Linux router
+
+This foreground trial uses a separate phone account. It does not link your
+desktop account or copy its history. Android keeps mesh connections on the
+phone by default. To try encrypted chat over a trusted LAN or VPN, use a
+build with **Router only** and a running [Linux router](../../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#set-up-a-router).
+
+1. On the Linux router, run `wbg router fingerprint` as the service user.
+   Keep the address and fingerprint handy. The router can see the phone’s IP.
+2. On the phone, unlock the vault or create a test account with **Relay host**
+   blank. Open **Chats → NET**. Choose **Router only** and tap **Save for next
+   launch**. Leave the two-router requirement off for a single-router trial.
+3. Return to the Android home screen, reopen Wobbegong and unlock. Under
+   **Chats → NET → Home relay**, enter the Linux computer’s LAN or VPN address,
+   such as `192.168.1.50`. The default is TCP 19410. For a different port,
+   enter an address such as `192.168.1.50:20000`. Tap **Connect to relay**.
+4. Compare the fingerprint with the one shown on Linux. Tap **Trust and
+   connect** only if they match. Once connected, use **INV** to exchange a
+   contact invitation with a second account using the same router.
+
+Wobbegong stops the engine when you leave the app. Reopen and unlock to
+reconnect to the saved router. To stop mesh connections, select **Offline**,
+save and reopen. The phone needs no inbound port forwarding. Physical
+GrapheneOS testing is still pending.
 
 ## Update a signed trial
 

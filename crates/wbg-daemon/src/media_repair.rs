@@ -238,7 +238,7 @@ impl DaemonCore {
                 job_id: None,
             }
         };
-        let relays = self.overlay.relay_peers().await;
+        let relays = self.client_routers().await;
         let (source, destinations) = match route {
             RelayCopyRoute::Local(None) => (RepairSource::Local, relays),
             RelayCopyRoute::Local(Some(spec)) => {
@@ -326,7 +326,7 @@ impl DaemonCore {
         if !request.user_consented {
             return Err(DaemonError::ConsentRequired);
         }
-        let relays = self.overlay.relay_peers().await;
+        let relays = self.client_routers().await;
         let guard = self.unlocked.lock().await;
         let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
         let destination = connected_relay(&relays, &request.relay_spec)?;
@@ -450,7 +450,7 @@ impl DaemonCore {
         cap: &AttachmentCapability,
         handle: [u8; 32],
     ) -> &'static str {
-        let relays = self.overlay.relay_peers().await;
+        let relays = self.client_routers().await;
         let Ok(destination) = connected_relay(&relays, spec) else {
             return "destination_unavailable";
         };

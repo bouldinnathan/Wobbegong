@@ -168,7 +168,7 @@ impl DaemonCore {
     }
 
     async fn write_current_handles(&self, session: &watch::Receiver<()>) -> Result<()> {
-        let peers = self.overlay.relay_peers().await;
+        let peers = self.client_routers().await;
         if peers.is_empty() {
             return Ok(());
         }
@@ -193,6 +193,7 @@ impl DaemonCore {
                 {
                     return Ok(());
                 }
+                self.require_private_tunnel(&rt.private_route)?;
                 (
                     false,
                     vec![(
@@ -263,7 +264,7 @@ impl DaemonCore {
         Ok(
             self.is_explicitly_pinned_remote_relay(&peer.to_peer_spec(), &saved)
                 && self.overlay.mesh_router_allowed(&peer.hop_pk)
-                && self.overlay.relay_peers().await.contains(peer),
+                && self.overlay.has_live_relay_tunnel(peer).await,
         )
     }
 }

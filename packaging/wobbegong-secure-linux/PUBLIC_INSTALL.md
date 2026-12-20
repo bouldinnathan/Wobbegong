@@ -165,7 +165,28 @@ forwarding router is unavailable. Otherwise the app warns about reduced
 privacy on a single router. These settings cover the mesh. Opening external
 content or fetching media has separate privacy implications.
 
-A client with no configured routers can send a short IPv4 broadcast
+**Router only** is available in development builds after v0.1.4. Use it
+to avoid connecting directly to contacts. Open **Mesh**, select **Router
+only**, save and restart the client. Approve your router by checking its
+fingerprint. It can still see your IP address. The client disables LAN
+discovery and accepts mesh traffic through its approved router tunnels.
+No inbound port forwarding is needed on the client.
+
+You can open an existing vault or create an account without a router.
+Connect to a router before making an invitation. If an old invitation
+uses a direct address, ask the sender for a fresh one after they connect
+to a router. A previously approved tunnel can provide a return address
+for queued messages while offline. **Retry paused** means a saved copy
+may contain your previous address. It stays on this device. Restoring
+your previous mode and restarting allows retries and may disclose that
+address. Copies already sent cannot be recalled. **Strict**
+remains a separate choice and can require a second router.
+
+After reconnecting, the client can retry withdrawals recorded by this
+build until the invitation expires. Earlier withdrawals do not have the
+local marker needed to retry them safely in Router only mode.
+
+In automatic mode, a client with no configured routers can send a short IPv4 broadcast
 on UDP 19410 after unlock. A managed router on a private IPv4 address can
 answer with its TCP port. Nearby devices can tell that Wobbegong is in use
 and see local IP addresses. The packets contain no account name, key or

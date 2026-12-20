@@ -39,7 +39,10 @@ impl DaemonCore {
         }
         let local = is_loopback_peer_spec(dial_addr);
         if approved.is_none()
-            && (!local || self.network.saved_only() || self.overlay.mesh_restricted())
+            && (!local
+                || self.network.saved_only()
+                || self.network.relay_only()
+                || self.overlay.mesh_restricted())
         {
             return Err(DaemonError::RemoteTransportDisabled);
         }
@@ -53,8 +56,7 @@ impl DaemonCore {
         }
         crate::mesh_access::check(&self.overlay, key.as_ref())?;
         if let Some(hop) = self
-            .overlay
-            .relay_peers()
+            .client_routers()
             .await
             .into_iter()
             .find(|hop| relay_pin_address(&hop.addr) == endpoint)
@@ -66,7 +68,7 @@ impl DaemonCore {
         }
         // A user-typed numeric loopback directory is also used for local
         // development. Do not run general peer discovery to resolve a name.
-        if local && connect_local {
+        if local && connect_local && !self.network.relay_only() {
             let peer = self
                 .connect_with_saved_relay_key(&spec, Some(true), false)
                 .await?;

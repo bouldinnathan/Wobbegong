@@ -229,8 +229,14 @@
     return { receipt, changed };
   }
 
-  function receiptDetails(receipt, retryUnavailable) {
+  function receiptDetails(receipt, retryUnavailable, held = false) {
     const stage = RECEIPT_STAGES[receipt] || RECEIPT_STAGES.QueuedLocal;
+    if (held) {
+      return {
+        label: stage.label + " · Retry paused",
+        hint: "This encrypted copy may contain an earlier IP address. Router only keeps it here. Switching back to your previous mode and restarting allows retries and may share that address.",
+      };
+    }
     if (!retryUnavailable) return stage;
     if (receipt === "QueuedLocal") {
       return { label: "Delivery unconfirmed", hint: "No saved retry copy on this device." };
@@ -616,6 +622,10 @@
       let message = detail;
       if (detail === "relay_key_mismatch") {
         message = RELAY_KEY_MISMATCH;
+      } else if (detail === "router_only_hold") {
+        message = "Router only paused this retry to protect your previous IP address.";
+      } else if (detail === "relay_tunnel_required") {
+        message = "Router only requires a connected router. Open Mesh and routers, connect to a trusted router under Home relay, then try again.";
       } else if (detail === "request_sender_blocked") {
         message = "You blocked new requests from this account. To accept, unblock it in Account and Vault → New requests, then try again.";
       } else if (detail === "request_limit_reached") {
@@ -851,6 +861,7 @@
       embed: choose(deleted, null, embed),
       receipt_state: normalizeReceiptState(raw.receipt_state),
       retry_pending: typeof raw.retry_pending === "boolean" ? raw.retry_pending : null,
+      retry_held: raw.retry_held === true,
       reactions: raw.reactions || {},
       deleted,
       edited_at_ms: choose(deleted, null, editedAtMs),
@@ -5552,6 +5563,7 @@
       state.relayAddr ? "Blind Relay · " + (state.network?.active_strict ? "Strict routing" :
         state.network?.single_relay ? "Single-router path possible" : peers) +
         " · " + state.relayAddr.split("#")[0] :
+      state.network?.active_mode === "relay_only" ? "Router only · Waiting for a connected router" :
       state.peerCount ? "Direct connection · " + peers :
       state.network?.active_mode === "offline" ? "Offline · Mesh connections off" :
       state.offlineLaunch ? "Offline launch · Automatic connections off" :
@@ -7990,10 +8002,10 @@
     const label = resolveAuthorLabel(message.contact_id);
     const sent = new Date(message.created_at_ms).toLocaleString();
     row.appendChild(makeEl("div", "", label + " · " + sent));
-    const stage = receiptDetails(receipt, !message.retry);
+    const stage = receiptDetails(receipt, !message.retry, message.retry_held);
     row.appendChild(makeEl("span", "receipt-badge receipt-" + receipt, stage.label));
     row.appendChild(makeEl("p", "muted-note", stage.hint +
-      (message.retry ? " This device will retry automatically." : "")));
+      (message.retry && !message.retry_held ? " This device will retry automatically." : "")));
 
     const actions = makeEl("div", "inline-row");
     const open = makeEl("button", "btn btn-xs btn-secondary", "Open message");
@@ -8002,7 +8014,7 @@
       kind: "message", scopeKind: "dm", scopeId: message.contact_id, messageId: message.message_id,
     }));
     actions.appendChild(open);
-    if (message.retry) {
+    if (message.retry && !message.retry_held) {
       const retry = makeEl("button", "btn btn-xs btn-secondary", "Retry delivery");
       retry.type = "button";
       retry.addEventListener("click", () => requestDmRetry(message.message_id, retry, () => {
@@ -8038,7 +8050,8 @@
       }
     } catch (err) {
       if (isCurrent()) {
-        showToast(err.status === 409 ? "A delivery retry was just requested." : "Could not request a delivery retry.", "info");
+        if (err.code === "relay_tunnel_required" || err.code === "router_only_hold") showToast(err.message, "error");
+        else showToast(err.status === 409 ? "A delivery retry was just requested." : "Could not request a delivery retry.", "info");
       }
     } finally {
       button.disabled = false;
@@ -8097,12 +8110,12 @@
     if (msg.scope_kind === "dm" && !msg.deleted) {
       const unconfirmed = isMine && RECEIPT_RANK[msg.receipt_state] < RECEIPT_RANK.DeliveredToRecipient;
       const retryUnavailable = unconfirmed && msg.retry_pending === false;
-      const stage = receiptDetails(msg.receipt_state, retryUnavailable);
+      const stage = receiptDetails(msg.receipt_state, retryUnavailable, unconfirmed && msg.retry_held);
       const badge = makeEl("span", "receipt-badge receipt-" + msg.receipt_state, stage.label);
       badge.title = stage.hint;
       badge.setAttribute("aria-label", stage.label + ". " + stage.hint);
       authorRow.appendChild(badge);
-      if (unconfirmed && msg.retry_pending === true) {
+      if (unconfirmed && msg.retry_pending === true && !msg.retry_held) {
         const retry = makeEl("button", "btn btn-xs btn-secondary", "Retry delivery");
         retry.type = "button";
         retry.addEventListener("click", () => requestDmRetry(msg.message_id, retry, (scheduled) => {
@@ -8397,7 +8410,8 @@
     // A single local connection can carry an approved two-router route.
     // A network-wide failure is not proof of a problem with this contact.
     const issue = direct && state.relayAddr && currentRoutingIssue(state.network?.diagnostics);
-    const message = noPeers ? "No peers connected. Encrypted DMs queue here and retry when a route is available."
+    const message = noPeers && state.network?.active_mode === "relay_only" ? "Router only is active. Connect to a trusted router in Mesh. Queued messages will retry when a route is available."
+      : noPeers ? "No peers connected. Encrypted DMs queue here and retry when a route is available."
       : reconnecting ? "Live updates are reconnecting. Delivery status may be delayed."
       : issue ? "Pending DMs · " + issue : "";
     el("compose-connection").classList.toggle("hidden", !message);
@@ -12347,6 +12361,14 @@
       el("network-strict").checked !== state.network.strict);
   }
 
+  function renderNetworkModeHelp() {
+    const mode = el("network-mode");
+    const show = state.network && mode.value === "relay_only";
+    el("network-router-only-help").classList.toggle("hidden", !show);
+    if (show) mode.setAttribute("aria-describedby", "network-router-only-help");
+    else mode.removeAttribute("aria-describedby");
+  }
+
   async function refreshNetwork(action = "read") {
     if (!state.unlocked || state.networkUnavailable || state.networkSaving ||
         (action === "read" && document.hidden)) return;
@@ -12495,8 +12517,14 @@
   function renderNetwork() {
     const data = state.network;
     renderNetworkDiagnostics(data?.diagnostics);
+    renderNetworkModeHelp();
     el("mesh-network").classList.toggle("hidden", !data);
     const offline = data?.active_mode === "offline";
+    const routerOnly = data?.active_mode === "relay_only";
+    el("invite-router-only").classList.toggle("hidden", !routerOnly);
+    el("mesh-peer-option").classList.toggle("hidden", routerOnly);
+    el("mesh-peer-relay").disabled = routerOnly;
+    if (routerOnly) el("mesh-peer-relay").checked = true;
     el("mesh-home-connect").classList.toggle("hidden", offline);
     el("mesh-peer-connect").classList.toggle("hidden", offline);
     const nearby = nearbyRouters();
@@ -12520,10 +12548,11 @@
       return;
     }
     el("network-restart").classList.toggle("hidden", !data.restart_required);
-    el("scan-routers").classList.toggle("hidden", !data.lan_enabled || !state.relayPreviewEnabled);
+    el("scan-routers").classList.toggle("hidden", routerOnly || !data.lan_enabled || !state.relayPreviewEnabled);
     const notes = [];
     if (data.settings_unavailable) notes.push("Network settings could not be read. Save your choices again before restarting.");
     if (offline) notes.push("Offline mode is active. Choose another mode and restart to connect.");
+    else if (routerOnly) notes.push("Router only is active. Direct peer connections and LAN discovery are off.");
     else if (data.active_mode === "saved_only") notes.push("Only routers you choose are allowed. Discovery is off.");
     else if (!data.discovery_enabled) notes.push("Discovery is off for this launch.");
     else if (!state.relayAddr) {
@@ -13429,6 +13458,8 @@
           const canRetry = scope.kind === "dm" && draft.dmSendAttempt;
           showToast(canRetry ? "The send result is unknown. Send this draft unchanged to retry the same DM." :
             "The send result is unknown. Check the conversation before sending again.", "error");
+        } else if (err.code === "relay_tunnel_required") {
+          showToast(err.message, "error");
         } else if (err.status === 403 && scope.kind === "dm") {
           showToast("Check this contact’s safety code and your verification settings before sending.", "error");
           void refreshDaemonStatus();
@@ -13680,7 +13711,7 @@
       }
     } catch (err) {
       if (isCurrent()) {
-        feedback.textContent = err.code === "request_sender_blocked" ? err.message :
+        feedback.textContent = err.code === "request_sender_blocked" || err.code === "relay_tunnel_required" ? err.message :
           err.message === "invite_revoked" ? "This invite was revoked. Ask for a new code." :
           err.status === 410 ? "This invite expired. Ask for a new code." :
           err.status === 409 ? "This invite is already in use or conflicts with a saved contact. Ask for a new code." :
@@ -14280,6 +14311,7 @@
 
     // Server Domain & Mesh Modal
     el("network-form").addEventListener("change", () => {
+      renderNetworkModeHelp();
       el("save-network").disabled = state.networkSaving || !networkChanged();
     });
     el("network-form").addEventListener("submit", event => {
@@ -14296,7 +14328,7 @@
     el("mesh-connect-form").addEventListener("submit", async (ev) => {
       ev.preventDefault();
       const addr = el("mesh-peer-addr").value.trim();
-      const relay = el("mesh-peer-relay").checked;
+      const relay = state.network?.active_mode === "relay_only" || el("mesh-peer-relay").checked;
       try {
         const target = relay ? await approvedRelay(addr) : addr;
         if (!target) return;

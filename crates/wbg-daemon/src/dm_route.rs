@@ -265,7 +265,7 @@ impl PublishedRoute {
 
 impl DaemonCore {
     pub(crate) async fn publish_verified_dm_routes(&self, peer_id: Option<&str>) -> Result<()> {
-        let mut relays = self.overlay.relay_peers().await;
+        let mut relays = self.client_routers().await;
         if relays.is_empty() {
             return Ok(());
         }
@@ -312,7 +312,7 @@ impl DaemonCore {
                     && let Some(route) =
                         update_destination(rt, &contact, self.config.allows_remote_overlay())
                 {
-                    let pending = Self::route_push_outbox_entry(
+                    let pending = self.route_push_outbox_entry(
                         format!("route:{}", contact.contact_id),
                         Some(contact.contact_id.clone()),
                         &route,
@@ -507,7 +507,7 @@ impl DaemonCore {
         if !self.mesh_route_allowed(peer_id, stored) {
             return Err(wbg_overlay::OverlayError::MeshAccessDenied.into());
         }
-        let relays = self.overlay.relay_peers().await;
+        let relays = self.client_routers().await;
         let allow_remote = self.config.allows_remote_overlay();
         let (session, cached) = {
             let guard = self.unlocked.lock().await;
@@ -522,6 +522,11 @@ impl DaemonCore {
         };
         let replacement = match cached {
             Some(route) if self.reachable_dm_entry(&relays, &route).await => Some(route),
+            // Only query the configured routers for a newer verified route.
+            // Never probe an old direct address while Router only is active.
+            None if self.require_private_tunnel(stored).is_err() => {
+                self.refresh_verified_dm_route(peer_id).await
+            }
             None if !is_relay_tunnel_route(stored, allow_remote)
                 || self.reachable_dm_entry(&relays, stored).await =>
             {
@@ -549,7 +554,7 @@ impl DaemonCore {
             record_id: cap.record_id.to_bytes(),
             subkey: ROUTE_SLOT,
         };
-        let relays = self.overlay.relay_peers().await;
+        let relays = self.client_routers().await;
         let mut queries = FuturesUnordered::new();
         for relay in relays.iter().take(ROUTE_RELAY_LIMIT) {
             queries.push(tokio::time::timeout(
@@ -605,7 +610,7 @@ impl DaemonCore {
             route
         };
         let relay = &route.hops[0];
-        let connected = self.overlay.relay_peers().await;
+        let connected = self.client_routers().await;
         if !self.reachable_dm_entry(&connected, &route).await
             && !self.connect_verified_route_relay(relay).await
         {

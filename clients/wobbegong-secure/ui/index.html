@@ -747,8 +747,10 @@
             <select id="network-mode" class="field-input">
               <option value="automatic">Automatic — find routers and use trusted ones</option>
               <option value="saved_only">Only routers I choose — no discovery</option>
+              <option value="relay_only">Router only — no direct peer connections</option>
               <option value="offline">Offline — no mesh connections</option>
             </select>
+            <p id="network-router-only-help" class="muted-note hidden">After you save and restart, your client connects only to approved routers. Direct peer connections and LAN discovery turn off. Connect to a router before inviting someone. The router can see your IP address. Retries that could expose a previous address pause. Earlier disclosures and external web media are outside this setting. Strict mode is a separate choice.</p>
             <label class="checkbox-row">
               <input type="checkbox" id="network-strict">
               Require two different routers for outgoing routed messages
@@ -789,15 +791,15 @@
         </div>
 
         <div class="modal-section" id="mesh-peer-connect">
-          <h4>Connect Additional Peer or Blind Onion Relay</h4>
+          <h4>Connect another router<span id="mesh-peer-option"> or peer</span></h4>
           <form id="mesh-connect-form" class="stack-form" autocomplete="off">
-            <label class="field-label" for="mesh-peer-addr">Peer / Relay Socket Address</label>
+            <label class="field-label" for="mesh-peer-addr">Host or IP address</label>
             <input type="text" id="mesh-peer-addr" class="field-input" placeholder="Host or host:port" required>
             <label class="checkbox-row">
               <input type="checkbox" id="mesh-peer-relay" checked>
-              <span>Use as Blind Onion Relay Hop (carries only opaque SealedEnvelopes)</span>
+              <span>Connect as a relay for encrypted traffic</span>
             </label>
-            <button type="submit" class="btn btn-primary btn-sm">Connect Overlay Hop</button>
+            <button type="submit" class="btn btn-primary btn-sm">Connect</button>
           </form>
         </div>
 
@@ -818,6 +820,7 @@
         <button type="button" class="modal-close" data-close-modal aria-label="Close contact dialog">×</button>
       </div>
       <div class="modal-body">
+        <p id="invite-router-only" class="muted-note hidden">Router only requires a connected router for invitations. To connect, open Mesh and routers and enter a trusted router under Home relay.</p>
         <div id="invite-section-handle" class="modal-section">
           <form id="resolve-handle-form" class="stack-form" autocomplete="off">
             <label class="field-label" for="resolve-handle-input">Peer Handle Address</label>

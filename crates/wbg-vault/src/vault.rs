@@ -394,6 +394,13 @@ CREATE TABLE IF NOT EXISTS dht_subkeys (
     FOREIGN KEY (record_id_hex) REFERENCES dht_records(record_id_hex) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS contact_invite_revocations (
+    record_id_hex TEXT PRIMARY KEY NOT NULL REFERENCES dht_records(record_id_hex) ON DELETE CASCADE,
+    seq INTEGER NOT NULL CHECK (seq >= 0),
+    expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms >= 0)
+);
+DELETE FROM contact_invite_revocations WHERE expires_at_ms <= unixepoch() * 1000;
+
 CREATE TABLE IF NOT EXISTS discord_archives (
     guild_id TEXT NOT NULL,
     channel_id TEXT NOT NULL,
@@ -4015,7 +4022,13 @@ impl VaultDb {
         owner_pk: &[u8; 32],
         schema_cbor: &[u8],
         notice: &DhtSubkeyEntry,
+        expires_at_ms: u64,
     ) -> Result<bool> {
+        if notice.subkey != 0 {
+            return Err(VaultError::InvalidInput(
+                "expected invitation slot zero".into(),
+            ));
+        }
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if !Self::clear_one_time_prekey(&tx, prekey_id)? {
@@ -4029,8 +4042,57 @@ impl VaultDb {
             notice.seq,
             &notice.signed_subkey_cbor,
         )?;
+        // Only the issuer's prekey retirement can authorize reconnect retries.
+        // Equal-sequence replacements are forbidden by put_dht_subkey_on.
+        tx.execute(
+            "INSERT INTO contact_invite_revocations (record_id_hex, seq, expires_at_ms)
+             VALUES (?1, ?2, ?3)",
+            params![
+                notice.record_id_hex,
+                u64_to_sql(notice.seq, "seq")?,
+                u64_to_sql(expires_at_ms, "expires_at_ms")?,
+            ],
+        )?;
         tx.commit()?;
         Ok(true)
+    }
+
+    /// Returns only local withdrawal notices for invitations that could still be accepted.
+    ///
+    /// # Errors
+    ///
+    /// Returns a vault error if reading the signed notices fails.
+    pub fn contact_invite_revocations(
+        &self,
+        now_ms: u64,
+    ) -> Result<Vec<(DhtRecordHeader, DhtSubkeyEntry)>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT s.record_id_hex, s.subkey, s.seq, s.signed_subkey_cbor, d.owner_pk, d.schema_cbor
+             FROM contact_invite_revocations r
+             JOIN dht_subkeys s ON s.record_id_hex = r.record_id_hex AND s.subkey = 0 AND s.seq = r.seq
+             JOIN dht_records d ON d.record_id_hex = r.record_id_hex
+             WHERE r.expires_at_ms > ?1 ORDER BY r.expires_at_ms",
+        )?;
+        let rows = stmt.query_map(params![u64_to_sql(now_ms, "now_ms")?], |row| {
+            Ok((
+                read_dht_subkey_tuple(row)?,
+                row.get::<_, [u8; 32]>(4)?,
+                row.get::<_, Vec<u8>>(5)?,
+            ))
+        })?;
+        let mut entries = Vec::new();
+        for row in rows {
+            let (raw, owner_pk, schema_cbor) = row?;
+            let notice = tuple_to_dht_subkey(raw)?;
+            let header = DhtRecordHeader {
+                record_id_hex: notice.record_id_hex.clone(),
+                owner_pk,
+                schema_cbor,
+            };
+            entries.push((header, notice));
+        }
+        Ok(entries)
     }
 
     /// Fetches a single cached DHT subkey entry `(record_id_hex, subkey)`.

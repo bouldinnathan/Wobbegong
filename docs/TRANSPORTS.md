@@ -11,7 +11,48 @@ Passing a Rust test in the current workspace is not evidence that a packet has
 crossed a network, that an endpoint encrypted real content, or that a platform
 is supported.
 
+## Development daemon transport decision (NET-09)
+
+**Keep messaging on TCP.** The [daemon](../crates/wbg-daemon/src/service.rs)
+disables QUIC. An outbound TCP tunnel to an approved router lets a client
+behind NAT receive messages without a port forward. A bound route uses
+`tunnel://` in place of the client's listening address. The adjacent router
+still sees the client's IP. [Nearby discovery](../crates/wbg-daemon/src/lan_discovery.rs)
+uses UDP 19410 for local TCP address hints only. Keep that port local.
+
+**Check consent before probing.** In [relay-only mode](../crates/wbg-daemon/src/network.rs),
+require a [router tunnel route](../crates/wbg-daemon/src/dm_route.rs) before
+sharing a route or sending a DM. Queue pending messages if the permitted path
+disappears. A router pin grants no permission to expose a client's address to
+a contact. Direct candidate exchange, NAT probing and hole punching would
+require both peers' prior consent. Preserve offline, saved-router, strict
+forwarding and mesh restrictions on every retry. The encrypted outbox
+records whether a sealed DM used a tunnel return address. Hold unmarked
+or direct-address copies while Router only is active. The same rule
+applies to queued control frames except address-free receipts and route
+updates that already require tunnels.
+
+**QUIC remains experimental.** [Overlay TLS](../crates/wbg-overlay/src/quic.rs)
+uses self-signed certificates. [Bootstrap](../crates/wbg-overlay/src/node.rs)
+checks a hop challenge and an optional pin, but raw sends open a separate
+connection. A peer entry has no transport field and can exist without a
+bound tunnel. The [loopback tests](../crates/wbg-overlay/src/tests.rs) cover
+QUIC bootstrap, sealed delivery and malformed frames, plus a separate TCP
+tunnel and mailbox scenario. The [pinned private carrier](../crates/carrier-quic/README.md)
+is a separate implementation.
+
+**Handoff remains TCP-only.** The [transit test](../crates/wbg-daemon/src/transit_tests.rs)
+checks a change of intermediary and two queued DMs arriving in order after
+reconnection. Before enabling QUIC, bind each transport session to the
+approved peer, keep TCP and UDP endpoints distinct, and verify both handoff
+directions with delayed and duplicate packets. Preserve message IDs and
+per-contact order across retries. Only recipient acknowledgement confirms
+delivery.
+
 ## Current implementation boundary
+
+The following table covers the portable transport crates separately from
+the development daemon above.
 
 | Area | Current repository status | Not established |
 | --- | --- | --- |

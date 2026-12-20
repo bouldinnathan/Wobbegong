@@ -36,6 +36,9 @@ async fn start() -> Result<(), ()> {
 
     let mut config = DaemonConfig::new(path);
     config.reconnect_saved_relays = true;
+    // The daemon applies the opt-in only when loading Router only for this vault.
+    // Other modes keep the Android engine's loopback transport restriction.
+    config.allow_pinned_relays_in_router_only = true;
     let mut daemon = DaemonHandle::spawn(config).await.map_err(|_| ())?;
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let ui = match daemon.spawn_private_ui_gateway(address, token).await {

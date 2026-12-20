@@ -288,6 +288,9 @@ pub struct DaemonConfig {
     /// Explicitly allow non-loopback WBG0 overlay listeners and `#KEY`-pinned remote relays.
     /// Default builds stay numeric IPv4 loopback-only unless this opt-in is enabled.
     pub allow_pinned_remote_relays: bool,
+    /// Permit pinned outbound routers only after the client selects Router only.
+    /// This does not authorize a remote listener or a bootstrap address at startup.
+    pub allow_pinned_relays_in_router_only: bool,
 }
 
 impl DaemonConfig {
@@ -316,6 +319,7 @@ impl DaemonConfig {
             automatic_relay_discovery: true,
             publish_public_handles: false,
             allow_pinned_remote_relays: false,
+            allow_pinned_relays_in_router_only: false,
         }
     }
 

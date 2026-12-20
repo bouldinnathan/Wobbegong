@@ -9185,6 +9185,11 @@ async fn withdrawn_invite_stays_revoked_after_issuer_restart() {
         json!([])
     );
 
+    wbg_daemon::config::write_atomic_0600(
+        &issuer_dir.join("network-preferences.json"),
+        br#"{"mode":"relay_only","strict":false}"#,
+    )
+    .unwrap();
     let issuer = DaemonHandle::spawn(fast_daemon_config(&issuer_dir, false))
         .await
         .unwrap();
@@ -9216,6 +9221,60 @@ async fn withdrawn_invite_stays_revoked_after_issuer_restart() {
             .0,
         200
     );
+    // A new router never received the old offers. Reconnect must send it
+    // the exact withdrawal and no descriptor or payload for the active offer.
+    let fresh = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join("fresh"), true))
+        .await
+        .unwrap();
+    let (status, _) = issuer_api
+        .post(
+            "/api/v1/peers/connect",
+            json!({"addr":fresh.peer_spec(),"relay":true}),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let fetch = |invite: &Value| AppCall::DhtGet {
+        record_id: hex::decode(invite["invite_id"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap(),
+        subkey: wbg_dht::INVITE_OFFER_SUBKEY,
+    };
+    let original = issuer
+        .overlay()
+        .call_direct(&relay.overlay().local_route_hop(), fetch(&withdrawn))
+        .await
+        .unwrap();
+    assert!(matches!(
+        original,
+        AppReply::DhtGetResult {
+            signed_subkey_cbor: Some(_),
+            ..
+        }
+    ));
+    let hop = fresh.overlay().local_route_hop();
+    assert_eq!(
+        issuer
+            .overlay()
+            .call_direct(&hop, fetch(&withdrawn))
+            .await
+            .unwrap(),
+        original
+    );
+    assert!(matches!(
+        issuer
+            .overlay()
+            .call_direct(&hop, fetch(&retained))
+            .await
+            .unwrap(),
+        AppReply::DhtGetResult {
+            signed_subkey_cbor: None,
+            descriptor_cbor: None,
+            ..
+        }
+    ));
+    fresh.shutdown().await;
+
     // Explicit blocks take precedence. Rejecting a blocked offer must
     // not burn its one-use response or consume the recipient's prekey.
     let issuer_id = issuer_api.get("/api/v1/status").await.1["account"]["account_id"].clone();

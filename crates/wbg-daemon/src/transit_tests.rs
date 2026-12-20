@@ -37,11 +37,12 @@ async fn client(
     name: &str,
     primary: &DaemonHandle,
     transit: &[String],
+    mode: &str,
 ) -> (DaemonHandle, String) {
     install_test_directory(&dir.join("transit"), transit);
     write_atomic_0600(
         &dir.join("network-preferences.json"),
-        br#"{"mode":"automatic","strict":true}"#,
+        &serde_json::to_vec(&json!({"mode":mode,"strict":true})).unwrap(),
     )
     .unwrap();
     let mut config = DaemonConfig::new(dir);
@@ -145,8 +146,10 @@ async fn transit_trial() {
         link(middle, &c).await;
     }
     let transit = [b.peer_spec(), d.peer_spec()];
-    let (alice, alice_id) = client(&dir.join("alice"), "Alice", &a, &transit).await;
-    let (bob, bob_id) = client(&dir.join("bob"), "Bob", &c, &transit).await;
+    // A privacy change on one side must not disrupt the other endpoint
+    // or allow a retry to dial the recipient or an intermediate router.
+    let (alice, alice_id) = client(&dir.join("alice"), "Alice", &a, &transit, "relay_only").await;
+    let (bob, bob_id) = client(&dir.join("bob"), "Bob", &c, &transit, "automatic").await;
     verify_pair(&alice, &alice_id, &bob, &bob_id).await;
 
     let before = b.overlay().relayed_envelopes();

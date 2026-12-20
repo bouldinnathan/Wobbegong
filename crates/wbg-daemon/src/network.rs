@@ -50,6 +50,7 @@ enum Mode {
     #[default]
     Automatic,
     SavedOnly,
+    RelayOnly,
     Offline,
 }
 
@@ -98,12 +99,23 @@ impl NetworkState {
         if active.mode != Mode::Automatic {
             config.automatic_relay_discovery = false;
         }
+        if matches!(active.mode, Mode::Offline | Mode::RelayOnly) {
+            config.listen_addr = ([127, 0, 0, 1], 0).into();
+            config.advertise_on_lan = false;
+        }
+        if active.mode == Mode::RelayOnly {
+            // Preserve a configured egress interface, even with a local listener.
+            config.allow_pinned_remote_relays |= config.allow_pinned_relays_in_router_only;
+            // Even local routers need explicit keys. Saved pins reconnect as usual.
+            config
+                .bootstrap_relays
+                .retain(|spec| crate::config::is_pinned_remote_peer_spec(spec));
+        }
         if active.mode == Mode::Offline {
+            config.overlay_interface = None;
             config.bootstrap_relays.clear();
             config.reconnect_saved_relays = false;
             config.allow_pinned_remote_relays = false;
-            config.listen_addr = ([127, 0, 0, 1], 0).into();
-            config.overlay_interface = None;
             config.publish_public_handles = false;
         }
         Self {
@@ -123,6 +135,10 @@ impl NetworkState {
 
     pub(super) fn saved_only(&self) -> bool {
         self.active.mode == Mode::SavedOnly
+    }
+
+    pub(super) fn relay_only(&self) -> bool {
+        self.active.mode == Mode::RelayOnly
     }
 
     pub(super) fn strict(&self) -> bool {
@@ -229,7 +245,7 @@ impl DaemonCore {
                 continue;
             };
             // A list can expire or be replaced while a probe is in flight.
-            if self.overlay.relay_peers().await.contains(first)
+            if self.client_routers().await.contains(first)
                 && self.transit_first_allowed(first)
                 && self
                     .permitted_directory(&dir)
@@ -315,8 +331,7 @@ impl DaemonCore {
             let route = &job.route;
             let remote = &route.hops[0];
             for local in self
-                .overlay
-                .relay_peers()
+                .client_routers()
                 .await
                 .into_iter()
                 .filter(|hop| hop.hop_pk != remote.hop_pk)
@@ -362,7 +377,7 @@ impl DaemonCore {
                             started + Duration::from_millis(super::OUTBOX_PUSH_RETRY_MS),
                         )
                         .await;
-                        if !self.overlay.relay_peers().await.contains(&local) {
+                        if !self.client_routers().await.contains(&local) {
                             break (local, ForwardingStatus::NoRoute);
                         }
                     }
@@ -456,7 +471,7 @@ impl DaemonCore {
         let session = self.vault_session().await?;
         let saved = read_preferences(&self.config.data_dir);
         let prefs = saved.as_ref().unwrap_or(&self.network.active);
-        let relays = self.overlay.relay_peers().await;
+        let relays = self.client_routers().await;
         let directory = self.recommendations();
         let lan_enabled = !self.overlay.mesh_restricted()
             && self.discovery_allowed()
@@ -727,7 +742,7 @@ mod tests {
     async fn wait_for_relay(node: &DaemonHandle, expected: &str) {
         tokio::time::timeout(Duration::from_secs(4), async {
             loop {
-                let peers = node.overlay().relay_peers().await;
+                let peers = node.core.client_routers().await;
                 if peers.len() == 1 && peers[0].to_peer_spec() == expected {
                     return;
                 }
@@ -840,6 +855,18 @@ mod tests {
         let status = alice.core.network_status().await.unwrap();
         assert_eq!(status["single_relay"], true);
         assert_eq!(status["directory_status"], "ready");
+        exchange_text(&alice, &alice_id, &bob, &bob_id).await;
+        assert!(read_saved_relays(&alice_dir).unwrap().is_empty());
+        install_test_directory(&alice_dir, &[second.peer_spec()]);
+        alice.core.network.wake.notify_one();
+        wait_for_relay(&alice, &second.peer_spec()).await;
+        alice.shutdown().await;
+        bob.shutdown().await;
+        second.shutdown().await;
+        relay.shutdown().await;
+    }
+
+    async fn exchange_text(alice: &DaemonHandle, alice_id: &str, bob: &DaemonHandle, bob_id: &str) {
         let invite = alice.core.create_invite().await.unwrap();
         bob.core
             .accept_invite(AcceptInviteRequest {
@@ -860,8 +887,8 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(30)).await;
             }
             for (from, to, author, recipient, body) in [
-                (&alice, &bob, &alice_id, &bob_id, "hello"),
-                (&bob, &alice, &bob_id, &alice_id, "received"),
+                (alice, bob, alice_id, bob_id, "hello"),
+                (bob, alice, bob_id, alice_id, "received"),
             ] {
                 let message = serde_json::from_value(json!({"body": body})).unwrap();
                 from.core.send_dm(recipient, message).await.unwrap();
@@ -869,7 +896,7 @@ mod tests {
                     let messages = to.core.list_dm_messages(author).await.unwrap().messages;
                     if messages
                         .iter()
-                        .any(|m| m.sender_id == *author && m.body == body)
+                        .any(|m| m.sender_id == author && m.body == body)
                     {
                         break;
                     }
@@ -879,13 +906,177 @@ mod tests {
         })
         .await
         .expect("two-way encrypted text");
-        assert!(read_saved_relays(&alice_dir).unwrap().is_empty());
-        install_test_directory(&alice_dir, &[second.peer_spec()]);
-        alice.core.network.wake.notify_one();
-        wait_for_relay(&alice, &second.peer_spec()).await;
+    }
+
+    #[tokio::test]
+    async fn relay_only_requires_live_pinned_tunnels_after_restart() {
+        let root = tempfile::tempdir().unwrap();
+        // Exercise the remote pin boundary without leaving this machine.
+        let mut router_cfg = client(&root.path().join("relay"));
+        router_cfg.relay_enabled = true;
+        router_cfg.listen_addr = ([127, 0, 0, 2], 0).into();
+        let relay = DaemonHandle::spawn(router_cfg).await.unwrap();
+        let pin = relay.peer_spec();
+        let alice_dir = root.path().join("alice");
+        let bob_dir = root.path().join("bob");
+        // Android startup permits pinned routers only in the selected mode.
+        let mut cfg = DaemonConfig::new(&alice_dir);
+        cfg.reconnect_saved_relays = true;
+        cfg.allow_pinned_relays_in_router_only = true;
+        let mut defaults = cfg.clone();
+        NetworkState::load(&mut defaults);
+        assert!(!defaults.allow_pinned_remote_relays);
+        #[cfg(not(feature = "experimental-remote"))]
+        assert!(!defaults.peer_spec_allowed(&pin));
+        for dir in [&alice_dir, &bob_dir] {
+            install_test_directory(dir, std::slice::from_ref(&pin));
+            write_atomic_0600(
+                &dir.join(SETTINGS),
+                br#"{"mode":"relay_only","strict":false}"#,
+            )
+            .unwrap();
+        }
+        let mut bound = cfg.clone();
+        bound.overlay_interface = Some("lo".into());
+        NetworkState::load(&mut bound);
+        assert_eq!(bound.overlay_interface.as_deref(), Some("lo"));
+        cfg.bootstrap_relays.push("127.0.0.1:19410".into());
+        let first = DaemonHandle::spawn(cfg.clone()).await.unwrap();
+        assert!(first.core.config.peer_spec_allowed(&pin));
+        #[cfg(not(feature = "experimental-remote"))]
+        assert!(
+            !first
+                .core
+                .config
+                .peer_spec_allowed(&relay.listen_addr_string())
+        );
+        let alice_id = create(&first, "Alice").await;
+        let status = first.core.request_network_scan().await.unwrap();
+        assert_eq!(status["active_mode"], "relay_only");
+        assert_eq!(status["lan_enabled"], false);
+        assert_eq!(status["directory_status"], "disabled");
+        assert!(first.core.candidate_bootstrap_relays().is_empty());
+        assert!(matches!(
+            first.core.create_invite().await,
+            Err(DaemonError::RelayTunnelRequired)
+        ));
+        assert_eq!(relay.overlay().bootstrap_handshakes(), 0);
+        first
+            .core
+            .select_server(SelectServerRequest {
+                domain: pin.clone(),
+            })
+            .await
+            .unwrap();
+        first.shutdown().await;
+
+        let alice = DaemonHandle::spawn(cfg).await.unwrap();
+        assert_eq!(
+            alice.core.config.listen_addr,
+            std::net::SocketAddr::from(([127, 0, 0, 1], 0))
+        );
+        assert!(!alice.core.discovery_allowed());
+        assert!(alice.core.relay_forwarding_allowed());
+        alice
+            .core
+            .unlock_account(crate::PassphraseRequest {
+                passphrase: "local fixture only".into(),
+            })
+            .await
+            .unwrap();
+        wait_for_relay(&alice, &pin).await;
+        let route = alice.core.allocate_active_private_route().await.unwrap();
+        assert!(crate::dm_route::is_relay_tunnel_route(&route, true));
+
+        let mut cfg = client(&bob_dir);
+        cfg.bootstrap_relays.push(pin.clone());
+        let bob = DaemonHandle::spawn(cfg).await.unwrap();
+        let bob_id = create(&bob, "Bob").await;
+        wait_for_relay(&bob, &pin).await;
+        assert!(matches!(
+            alice
+                .core
+                .connect_peer(crate::ConnectPeerRequest {
+                    addr: bob.peer_spec(),
+                    relay: Some(false)
+                })
+                .await,
+            Err(DaemonError::RemoteTransportDisabled)
+        ));
+        // Reject a numeric destination even behind an approved router, and
+        // never probe a stale first hop on behalf of a non-tunnel route.
+        let target = RouteHop::from_peer_spec(&bob.peer_spec()).unwrap();
+        let stale = RouteHop::new(alice.listen_addr_string(), [6; 32]);
+        for cached in [
+            PrivateRoute::direct(target.addr.clone(), target.hop_pk).unwrap(),
+            PrivateRoute::with_relays(vec![stale], target.clone()).unwrap(),
+            PrivateRoute::with_relays(vec![RouteHop::from_peer_spec(&pin).unwrap()], target)
+                .unwrap(),
+        ] {
+            let message = AppMessage::InviteHandshake {
+                record_id: [8; 32],
+                payload: vec![1],
+            };
+            assert!(matches!(
+                alice.core.send_route_message(&cached, message).await,
+                Err(DaemonError::RemoteTransportDisabled)
+            ));
+        }
+        assert!(!alice.core.network.degraded.load(Ordering::Relaxed));
+        assert!(alice.core.network.diagnostics.lock().await.paths.is_empty());
+        exchange_text(&alice, &alice_id, &bob, &bob_id).await;
+
+        // A valid new route to Bob cannot make the direct address sealed
+        // inside an old DM safe. Simulate the original queued envelope.
+        let (msg_id, _, _, vault) = {
+            let mut guard = alice.core.unlocked.lock().await;
+            let rt = guard.as_mut().unwrap();
+            let direct =
+                PrivateRoute::direct(alice.listen_addr_string(), rt.private_route.target_pk)
+                    .unwrap();
+            let prior = std::mem::replace(&mut rt.private_route, direct);
+            let request = serde_json::from_value(json!({"body": "held"})).unwrap();
+            let queued =
+                DaemonCore::prepare_outbound_dm_locked(rt, &bob_id, request, None).unwrap();
+            rt.private_route = prior;
+            queued
+        };
+        assert!(matches!(
+            alice.core.request_dm_retry(&msg_id).await,
+            Err(DaemonError::RouterOnlyHold)
+        ));
+        alice
+            .core
+            .flush_outbox_with_horizon(i64::MAX as u64, true)
+            .await
+            .unwrap();
+        let entry = vault
+            .get_outbox_entry(&format!("dm:{msg_id}"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(entry.attempts, 0);
+        assert!(
+            alice
+                .core
+                .list_dm_messages(&bob_id)
+                .await
+                .unwrap()
+                .messages
+                .iter()
+                .any(|message| message.message_id == msg_id && message.retry_held)
+        );
+        assert!(
+            alice.core.list_pending_dms(None).await.unwrap()["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|message| message["message_id"] == msg_id && message["retry_held"] == true)
+        );
+        drop(vault);
+        assert_eq!(bob.overlay().bootstrap_handshakes(), 0);
+        assert_eq!(alice.overlay().bootstrap_handshakes(), 0);
         alice.shutdown().await;
         bob.shutdown().await;
-        second.shutdown().await;
         relay.shutdown().await;
     }
 

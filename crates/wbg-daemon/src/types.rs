@@ -609,6 +609,9 @@ pub struct MessageView {
     /// Whether an unconfirmed DM still has an encrypted retry queued locally.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_pending: Option<bool>,
+    /// Router only cannot safely retry this already sealed envelope.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retry_held: bool,
     /// Map of `emoji -> [sender_id, ...]`.
     pub reactions: BTreeMap<String, Vec<String>>,
     /// `true` if redacted by a verified delete tombstone.
@@ -1664,6 +1667,9 @@ pub enum OutboxJournalTask {
         contact_id: String,
         /// Outbound `AppMessage::DmRatchetFrame`.
         message: AppMessage,
+        /// The return address inside this sealed frame was a router tunnel.
+        #[serde(default)]
+        tunnel_only: bool,
     },
     /// Fire-and-acknowledge push (`InviteHandshake`, `DmReceiptAck`, `SpaceInviteFrame`, `ChannelSenderKeyFrame`, etc.).
     RoutePush {
@@ -1673,5 +1679,29 @@ pub enum OutboxJournalTask {
         peer_id: Option<String>,
         /// Outbound `AppMessage`.
         message: AppMessage,
+        /// Created under a policy that cannot publish a direct listener.
+        #[serde(default)]
+        tunnel_only: bool,
     },
+}
+
+impl OutboxJournalTask {
+    /// Old ciphertext cannot be inspected or rewritten without re-sending.
+    /// Receipts carry no return address and route updates always use tunnels.
+    pub(crate) fn permits_router_only(&self) -> bool {
+        match self {
+            Self::DmDelivery { tunnel_only, .. } => *tunnel_only,
+            Self::RoutePush {
+                tunnel_only,
+                message,
+                ..
+            } => {
+                *tunnel_only
+                    || matches!(
+                        message,
+                        AppMessage::DmReceiptAck { .. } | AppMessage::DmRouteUpdate { .. }
+                    )
+            }
+        }
+    }
 }

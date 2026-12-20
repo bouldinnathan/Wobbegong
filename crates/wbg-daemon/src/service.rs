@@ -1363,7 +1363,7 @@ impl DaemonCore {
         }
 
         // Finish async preparation before exposing the new vault files.
-        let private_route = self.allocate_active_private_route().await?;
+        let private_route = self.initial_account_route(None).await?;
         if let Some((_, ref display_domain)) = requested_home {
             let mut home_domain = self.home_domain.lock().await;
             save_home_domain(&self.config.data_dir, display_domain)?;
@@ -1676,10 +1676,13 @@ impl DaemonCore {
             }
         }
 
-        let mut private_route = self.allocate_active_private_route().await?;
+        let mut private_route = self
+            .initial_account_route(Some(&local.route_secret_blob))
+            .await?;
         // An offline restart must not advertise the direct listener to a
         // private group. Keep the last approved return route for queued DMs.
         if self.managed_mesh()
+            && !self.network.relay_only()
             && !self.mesh_route_allowed(&account_id_str, &private_route)
             && let Ok(saved) = PrivateRoute::from_bytes(&local.route_secret_blob)
             && saved.target_pk == self.overlay.hop_public_key()
@@ -2005,6 +2008,9 @@ impl DaemonCore {
             return Err(DaemonError::RelayKeyMismatch);
         }
         let spec = relay_spec_with_saved_key(spec, saved)?;
+        if self.network.relay_only() && !self.is_explicitly_pinned_remote_relay(&spec, saved) {
+            return Err(DaemonError::RemoteTransportDisabled);
+        }
         crate::mesh_access::check(&self.overlay, parse_peer_spec(&spec)?.1.as_ref())?;
         if pinned {
             let session = session.ok_or(DaemonError::VaultLocked)?;
@@ -2042,26 +2048,11 @@ impl DaemonCore {
 
     pub(crate) async fn active_relay_hints(&self) -> Vec<String> {
         let preferred_addr = self.primary_relay_addr.lock().await.clone();
-        let mut peers: Vec<_> = self
-            .overlay
-            .available_peers()
-            .await
-            .into_iter()
-            .filter(|p| p.relay_capable)
-            .collect();
+        let mut peers = self.client_routers().await;
         if let Some(ref pref) = preferred_addr {
             peers.sort_by_key(|p| usize::from(p.addr != *pref));
         }
-        peers
-            .into_iter()
-            .map(|p| {
-                NodePublicDescriptor {
-                    hop_x25519_pk: p.hop_x25519_pk,
-                    relay_capable: true,
-                }
-                .format_peer_spec(&p.addr)
-            })
-            .collect()
+        peers.iter().map(RouteHop::to_peer_spec).collect()
     }
 
     pub(crate) async fn connect_relay_hints(&self, hints: &[String]) {
@@ -2256,7 +2247,7 @@ impl DaemonCore {
 
     async fn reconcile_primary_relay(&self, preferred: Option<&str>, rebind: bool) -> Result<bool> {
         let mut primary = self.primary_relay_addr.lock().await;
-        let available = self.overlay.relay_peers().await;
+        let available = self.client_routers().await;
         let next = preferred
             .and_then(|addr| available.iter().find(|hop| hop.addr == addr))
             .or_else(|| {
@@ -2282,6 +2273,7 @@ impl DaemonCore {
                     .overlay
                     .allocate_private_route(vec![hop.clone()])
                     .await?;
+                self.require_private_tunnel(&route)?;
                 let mut runtime = self.unlocked.lock().await;
                 if let Some(rt) = runtime.as_mut() {
                     rt.private_route = route;
@@ -2318,14 +2310,14 @@ impl DaemonCore {
         dest: &PrivateRoute,
         message: AppMessage,
     ) -> Result<bool> {
-        if self.network.offline() {
+        if self.network.offline() || self.require_private_tunnel(dest).is_err() {
             return Err(DaemonError::RemoteTransportDisabled);
         }
         self.check_managed_send(dest, &message).await?;
         for hop in &dest.hops {
             crate::mesh_access::check(&self.overlay, Some(&hop.hop_pk))?;
         }
-        let relay_hops = self.overlay.relay_peers().await;
+        let relay_hops = self.client_routers().await;
         let preferred_addr = self.primary_relay_addr.lock().await.clone();
         let self_pk = self.overlay.hop_public_key();
         let first_hop = dest.hops.first();
@@ -2416,6 +2408,7 @@ impl DaemonCore {
         // A cached route may outlive its router's authorization. Do not dial
         // a withdrawn recommendation as the direct fallback for a message.
         if (self.managed_mesh()
+            || self.network.relay_only()
             || self.discovery_allowed()
             || self.config.allow_pinned_remote_relays)
             && !connected_entry
@@ -2429,16 +2422,76 @@ impl DaemonCore {
             .await?)
     }
 
+    pub(crate) fn require_private_tunnel(&self, route: &PrivateRoute) -> Result<()> {
+        if self.network.relay_only()
+            && !crate::dm_route::is_relay_tunnel_route(route, self.config.allows_remote_overlay())
+        {
+            return Err(DaemonError::RelayTunnelRequired);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn client_routers(&self) -> Vec<RouteHop> {
+        let peers = self.overlay.relay_peers().await;
+        if !self.network.relay_only() {
+            return peers;
+        }
+        let Ok(saved) = read_saved_relays(&self.config.data_dir) else {
+            return Vec::new();
+        };
+        let mut permitted = Vec::new();
+        for peer in peers {
+            if self.is_explicitly_pinned_remote_relay(&peer.to_peer_spec(), &saved)
+                && self.overlay.has_live_relay_tunnel(&peer).await
+            {
+                permitted.push(peer);
+            }
+        }
+        permitted
+    }
+
+    // Opening a vault must work before the first network connection. Keep
+    // a previously approved tunnel for offline queues. Otherwise use a
+    // non-dialable local placeholder that cannot pass require_private_tunnel.
+    async fn initial_account_route(&self, prior: Option<&[u8]>) -> Result<PrivateRoute> {
+        match self.allocate_active_private_route().await {
+            Err(DaemonError::RelayTunnelRequired) => {}
+            result => return result,
+        }
+        let key = self.overlay.hop_public_key();
+        if let Some(bytes) = prior
+            && let Ok(saved) = PrivateRoute::from_bytes(bytes)
+            && saved.target_pk == key
+            && self.require_private_tunnel(&saved).is_ok()
+            && self.overlay.mesh_router_allowed(&saved.hops[0].hop_pk)
+            && let Ok(pins) = read_saved_relays(&self.config.data_dir)
+            && self.is_explicitly_pinned_remote_relay(&saved.hops[0].to_peer_spec(), &pins)
+        {
+            return Ok(saved);
+        }
+        Ok(PrivateRoute::direct(
+            wbg_overlay::format_tunnel_addr(&key),
+            key,
+        )?)
+    }
+
     pub(crate) async fn allocate_active_private_route(&self) -> Result<PrivateRoute> {
-        let relay_hops = self.overlay.relay_peers().await;
+        let relay_hops = self.client_routers().await;
         let preferred_addr = self.primary_relay_addr.lock().await.clone();
         let chosen = preferred_addr
             .as_deref()
             .and_then(|pref| relay_hops.iter().find(|h| h.addr == pref))
             .or_else(|| relay_hops.first())
             .cloned();
-        let inbound_relays = chosen.into_iter().collect();
-        Ok(self.overlay.allocate_private_route(inbound_relays).await?)
+        if self.network.relay_only() && chosen.is_none() {
+            return Err(DaemonError::RelayTunnelRequired);
+        }
+        let route = self
+            .overlay
+            .allocate_private_route(chosen.into_iter().collect())
+            .await?;
+        self.require_private_tunnel(&route)?;
+        Ok(route)
     }
 
     pub(crate) async fn connect_peer(
@@ -2713,6 +2766,9 @@ impl DaemonCore {
         // different key since the user opened the first-use prompt.
         let spec = relay_spec_with_saved_key(dial_addr, &saved)?;
         let (addr, expected_key) = parse_peer_spec(&spec)?;
+        if self.network.relay_only() && (relay_override != Some(true) || expected_key.is_none()) {
+            return Err(DaemonError::RemoteTransportDisabled);
+        }
         crate::mesh_access::check(&self.overlay, expected_key.as_ref())?;
         if select_relay && relay_override == Some(true) {
             require_saved_relay_slot(&saved, &addr)?;
@@ -2774,6 +2830,7 @@ impl DaemonCore {
             let Some(rt) = guard.as_ref() else {
                 return Ok(());
             };
+            self.require_private_tunnel(&rt.private_route)?;
             let seq = rt.vault.next_local_seq()?;
             let payload = ContactDirectoryPayload {
                 alias: rt.alias.clone(),
@@ -2816,7 +2873,7 @@ impl DaemonCore {
         let record_id = self.store_dht_record(entry.record_id, owner_pk, schema.clone())?;
         self.store_dht_subkey(entry.clone())?;
 
-        let peers = self.overlay.relay_peers().await;
+        let peers = self.client_routers().await;
         let mut accepted_peers = 0usize;
         for hop in peers {
             let registration = self
@@ -2862,7 +2919,7 @@ impl DaemonCore {
         if self.relay_dht.is_some() {
             return Ok(());
         }
-        let peers = self.overlay.relay_peers().await;
+        let peers = self.client_routers().await;
         if peers.is_empty() {
             return Ok(());
         }
@@ -2871,8 +2928,20 @@ impl DaemonCore {
             let Some(rt) = guard.as_ref() else {
                 return Ok(());
             };
-            let mut hdrs = rt.vault.list_dht_records()?;
-            let mut subs = rt.vault.list_all_dht_subkeys()?;
+            let (mut hdrs, mut subs) = if self.network.relay_only() {
+                // Old offers and cards can contain a direct address. Only retry
+                // exact, locally issued withdrawals while the offer is valid.
+                rt.vault
+                    .contact_invite_revocations(unix_ms())?
+                    .into_iter()
+                    .filter(|(header, _)| header.owner_pk == rt.descriptor.ed25519_pk)
+                    .unzip()
+            } else {
+                (
+                    rt.vault.list_dht_records()?,
+                    rt.vault.list_all_dht_subkeys()?,
+                )
+            };
             // Never fan out public cards or lookup checkpoints. A separate
             // publisher checks consent, the vault session and the live pin.
             hdrs.retain(|rec| {
@@ -2924,7 +2993,7 @@ impl DaemonCore {
         subkey: u16,
     ) -> Result<Option<SignedSubkey>> {
         self.expire_relay_directory()?;
-        for hop in self.overlay.relay_peers().await {
+        for hop in self.client_routers().await {
             if let Ok(AppReply::DhtGetResult {
                 signed_subkey_cbor: Some(cbor),
                 descriptor_cbor,
@@ -3130,6 +3199,7 @@ impl DaemonCore {
                 &cap.owner_pk,
                 &cap.schema.to_canonical_cbor()?,
                 &stored,
+                pending.expires_at_ms,
             )?;
             rt.pending_invites.remove(&record_id);
             // If this save fails, unlock still excludes the retired prekey.
@@ -3169,7 +3239,7 @@ impl DaemonCore {
             return Err(DaemonError::InviteRevoked);
         }
         // Continue across stale or invalid replies until a signed owner notice is found.
-        let peers = self.overlay.relay_peers().await;
+        let peers = self.client_routers().await;
         tokio::time::timeout(INVITE_REVOCATION_RELAY_TIMEOUT, async {
             let mut replies = stream::iter(peers)
                 .map(|peer| async move {
@@ -3390,6 +3460,7 @@ impl DaemonCore {
             ));
         }
         let inviter_route = PrivateRoute::from_bytes(&offer.inviter_route_bytes)?;
+        self.require_private_tunnel(&inviter_route)?;
         let inviter_id_str = prekey_bundle.identity.account_id().to_wbg0_string();
         self.check_new_contact(&inviter_id_str, &session).await?;
         if offer.mesh.as_deref() != self.roster().mesh()
@@ -3458,6 +3529,7 @@ impl DaemonCore {
         let (card, peer_desc, prekey_bundle, peer_route) = self
             .lookup_handle_card(&canonical_address, &dial_addr, &mut session)
             .await?;
+        self.require_private_tunnel(&peer_route)?;
         self.check_new_contact(&peer_desc.account_id().to_wbg0_string(), &session)
             .await?;
         let (my_fresh_route, my_relay_hints) = during_vault_session(&mut session, async {
@@ -3969,7 +4041,7 @@ impl DaemonCore {
             .map(|m| format!("{}:{}", m.created_at_ms, m.message_id));
         let messages = page
             .iter()
-            .map(|message| Self::build_message_view(&rt.vault, message))
+            .map(|message| self.dm_view(&rt.vault, message))
             .collect::<Result<Vec<_>>>()?;
         Ok(json!({
             "start_message_id": first.map(|m| &m.message_id),
@@ -3984,7 +4056,7 @@ impl DaemonCore {
         let rows = rt.vault.list_dm_messages(contact_id)?;
         let mut messages = Vec::with_capacity(rows.len());
         for row in &rows {
-            messages.push(Self::build_message_view(&rt.vault, row)?);
+            messages.push(self.dm_view(&rt.vault, row)?);
         }
         Ok(MessagesListResponse { messages })
     }
@@ -4033,7 +4105,7 @@ impl DaemonCore {
         let messages = page
             .iter()
             .rev()
-            .map(|message| Self::build_message_view(&rt.vault, message))
+            .map(|message| self.dm_view(&rt.vault, message))
             .collect::<Result<Vec<_>>>()?;
         Ok(json!({ "messages": messages, "next_before": next_before }))
     }
@@ -4055,6 +4127,9 @@ impl DaemonCore {
         }
         let mut response = json!({ "messages": messages, "next_before": next_before });
         for (index, pending) in messages.iter().enumerate() {
+            if self.retry_held(&rt.vault, &format!("dm:{}", pending.message_id))? {
+                response["messages"][index]["retry_held"] = json!(true);
+            }
             if pending.receipt_state == ReceiptState::AcceptedByCarrier
                 && rt.vault.dm_storage_acknowledged(&pending.message_id)?
             {
@@ -4234,6 +4309,7 @@ impl DaemonCore {
             msg_id: msg_id.clone(),
             contact_id: contact_id.to_string(),
             message: frame.clone(),
+            tunnel_only: crate::dm_route::is_relay_tunnel_route(&rt.private_route, true),
         })?;
         let entry = OutboxEntry {
             entry_id: format!("dm:{msg_id}"),
@@ -4300,9 +4376,10 @@ impl DaemonCore {
         let (msg_id, dest_route, frame, vault_arc) = {
             let guard = self.unlocked.lock().await;
             let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
-            if let Some(message) = Self::replay_dm_send(rt, contact_id, operation)? {
+            if let Some(message) = self.replay_dm_send(rt, contact_id, operation)? {
                 return Ok(MessageEnvelopeResponse { message });
             }
+            self.require_private_tunnel(&rt.private_route)?;
             let references =
                 req.reused_gifs
                     .iter()
@@ -4349,6 +4426,7 @@ impl DaemonCore {
     }
 
     fn replay_dm_send(
+        &self,
         rt: &UnlockedRuntime,
         contact_id: &str,
         operation: Option<(&[u8; 16], &[u8; 32])>,
@@ -4376,7 +4454,15 @@ impl DaemonCore {
             .ok_or_else(|| {
                 DaemonError::Conflict("the previous direct send is unavailable".into())
             })?;
-        Ok(Some(Self::build_message_view(&rt.vault, &record)?))
+        Ok(Some(self.dm_view(&rt.vault, &record)?))
+    }
+
+    fn retry_held(&self, vault: &VaultDb, entry_id: &str) -> Result<bool> {
+        Ok(self.network.relay_only()
+            && vault.get_outbox_entry(entry_id)?.is_some_and(|entry| {
+                !decode_cbor_slice::<OutboxJournalTask>(&entry.packet_bytes)
+                    .is_ok_and(|task| task.permits_router_only())
+            }))
     }
 
     pub(crate) async fn request_dm_retry(&self, message_id: &str) -> Result<bool> {
@@ -4397,6 +4483,9 @@ impl DaemonCore {
             return Ok(false);
         }
 
+        if self.retry_held(&rt.vault, &entry_id)? {
+            return Err(DaemonError::RouterOnlyHold);
+        }
         let mut last_retry = self.last_manual_dm_retry.lock().await;
         if last_retry.is_some_and(|last| last.elapsed() < MANUAL_DM_RETRY_INTERVAL) {
             return Err(DaemonError::Conflict(
@@ -4471,7 +4560,7 @@ impl DaemonCore {
         let stored = vault_arc
             .get_message(&msg_id)?
             .ok_or_else(|| DaemonError::NotFound(msg_id.clone()))?;
-        let view = Self::build_message_view(&vault_arc, &stored)?;
+        let view = self.dm_view(&vault_arc, &stored)?;
         self.emit_event(
             "dm_message",
             json!({
@@ -4516,7 +4605,7 @@ impl DaemonCore {
             )?;
             let receipt = ack
                 .map(|message| {
-                    Self::route_push_outbox_entry(
+                    self.route_push_outbox_entry(
                         format!("ack-3:{}", req.message_id),
                         Some(contact_id.to_owned()),
                         &PrivateRoute::from_bytes(&contact.route_blob)?,
@@ -5268,6 +5357,7 @@ impl DaemonCore {
     }
 
     pub(crate) fn route_push_outbox_entry(
+        &self,
         entry_id: String,
         peer_id: Option<String>,
         route: &PrivateRoute,
@@ -5279,6 +5369,7 @@ impl DaemonCore {
             route_bytes: route.to_bytes()?,
             peer_id,
             message,
+            tunnel_only: self.network.relay_only(),
         })?;
         let now = unix_ms();
         let delay = if attempts == 0 {
@@ -5309,7 +5400,7 @@ impl DaemonCore {
             return;
         }
         let receipt = matches!(&msg, AppMessage::DmReceiptAck { .. });
-        if let Ok(entry) = Self::route_push_outbox_entry(entry_id, peer_id, route, msg, 1)
+        if let Ok(entry) = self.route_push_outbox_entry(entry_id, peer_id, route, msg, 1)
             && vault.enqueue_outbox(&entry).is_ok()
             && receipt
         {
@@ -5393,11 +5484,16 @@ impl DaemonCore {
                 let _ = vault_arc.ack_outbox_entry(entry_id);
                 continue;
             };
+            if self.network.relay_only() && !task.permits_router_only() {
+                // Keep the original ciphertext and its retry budget intact.
+                continue;
+            }
             match task {
                 OutboxJournalTask::DmDelivery {
                     msg_id,
                     contact_id,
                     message,
+                    ..
                 } => {
                     let Some(msg_rec) = vault_arc.get_message(&msg_id)? else {
                         vault_arc.ack_outbox_entry(entry_id)?;
@@ -5440,6 +5536,7 @@ impl DaemonCore {
                     route_bytes,
                     peer_id,
                     message,
+                    ..
                 } => {
                     if matches!(&message, AppMessage::DmRouteUpdate { .. }) {
                         self.flush_dm_route_update(vault_arc, &entry, message)
@@ -5808,13 +5905,14 @@ impl DaemonCore {
         let (session, source, _permit) = {
             let guard = self.unlocked.lock().await;
             let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
-            if let Some(message) = Self::replay_dm_send(rt, &req.contact_id, operation)? {
+            if let Some(message) = self.replay_dm_send(rt, &req.contact_id, operation)? {
                 return Ok(ShareDmAttachmentResponse {
                     message,
                     replication: None,
                     replayed: Some(true),
                 });
             }
+            self.require_private_tunnel(&rt.private_route)?;
             rt.authorized_dm_contact(&req.contact_id)?;
             let source = dm_attachment(rt, message_id, index)?;
             if source.0 == req.contact_id {
@@ -6285,7 +6383,7 @@ impl DaemonCore {
         ) {
             Vec::new()
         } else {
-            self.overlay.relay_peers().await
+            self.client_routers().await
         };
 
         for chunk_index in 0..att.chunk_count {
@@ -6385,7 +6483,7 @@ impl DaemonCore {
                 ..MediaReplicationReport::default()
             });
         }
-        let mut relays = self.overlay.relay_peers().await;
+        let mut relays = self.client_routers().await;
         if let Some(limit) = relay_limit {
             if let Some(primary) = self.primary_relay_addr.lock().await.as_deref() {
                 relays.sort_by_key(|hop| hop.addr != primary);
@@ -6554,6 +6652,14 @@ impl DaemonCore {
     // Shared View & Lookup Helpers
     // -------------------------------------------------------------------------
 
+    fn dm_view(&self, vault: &VaultDb, rec: &MessageRecord) -> Result<MessageView> {
+        let mut view = Self::build_message_view(vault, rec)?;
+        if view.retry_pending == Some(true) {
+            view.retry_held = self.retry_held(vault, &format!("dm:{}", rec.message_id))?;
+        }
+        Ok(view)
+    }
+
     pub(crate) fn build_message_view(vault: &VaultDb, rec: &MessageRecord) -> Result<MessageView> {
         let attachments: Vec<AttachmentRef> =
             if rec.deleted || rec.attachments_json.trim().is_empty() {
@@ -6601,6 +6707,7 @@ impl DaemonCore {
             receipt_state: Self::dm_receipt_label(vault, &rec.message_id, rec.receipt_state)?
                 .to_string(),
             retry_pending,
+            retry_held: false,
             reactions,
             deleted: rec.deleted,
             created_at_ms: rec.created_at_ms,

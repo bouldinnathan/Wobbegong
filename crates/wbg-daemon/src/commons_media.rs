@@ -972,7 +972,7 @@ impl DaemonCore {
             {
                 return Ok(data);
             }
-            if !self.overlay.relay_peers().await.is_empty() {
+            if !self.client_routers().await.is_empty() {
                 let replica =
                     self.saved_commons_bytes(vault, kind, &choice, MediaReadSource::Relay);
                 if let Ok(result) = tokio::time::timeout(DEFAULT_IO_TIMEOUT, replica).await

@@ -1843,6 +1843,21 @@ impl OverlayNode {
             .collect()
     }
 
+    /// A peer can advertise relay support without a live TCP tunnel. Only
+    /// a bound writer at the exact endpoint can carry a private return path.
+    pub async fn has_live_relay_tunnel(&self, hop: &RouteHop) -> bool {
+        self.mesh_router_allowed(&hop.hop_pk)
+            && self
+                .state
+                .outbound_tunnels
+                .lock()
+                .await
+                .get(&hop.hop_pk)
+                .is_some_and(|t| {
+                    t.endpoint == canonical_relay_endpoint(&hop.addr) && t.live_writer().is_some()
+                })
+    }
+
     /// Returns up to [`MAX_GOSSIPED_RELAYS`] validated `"host:port#<hop_pk_b64url>"` relay specs
     /// known to this node (from connected `relay_capable` peers and bootstrap/directory gossip,
     /// excluding loopback unless this node's listener is loopback).

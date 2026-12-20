@@ -2294,7 +2294,7 @@ impl DaemonCore {
             (raw_ciphertexts, replica_handle, history_cap, entry)
         };
 
-        let relays = self.overlay.relay_peers().await;
+        let relays = self.client_routers().await;
         self.replicate_media_chunks(replica_handle, &raw_ciphertexts, &relays, None)
             .await?;
 
@@ -2348,7 +2348,7 @@ impl DaemonCore {
         let media_key = MediaKey::from_bytes(ptr.media_key);
         let replica_handle = media_replica_handle(&ptr.blob_cid, &media_key);
         let mut raw_chunks = Vec::with_capacity(usize::try_from(ptr.chunk_count).unwrap_or(0));
-        let peers = self.overlay.relay_peers().await;
+        let peers = self.client_routers().await;
         for chunk_index in 0..ptr.chunk_count {
             if let Some(local_bytes) = self.blockstore.get_chunk(&ptr.blob_cid, chunk_index)? {
                 raw_chunks.push(local_bytes);

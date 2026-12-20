@@ -349,7 +349,7 @@ impl DaemonCore {
         let (ciphertext, plaintext) = match local {
             Some(part) => part,
             None => {
-                let relays = self.overlay.relay_peers().await;
+                let relays = self.client_routers().await;
                 self.fetch_authenticated_media_chunk(
                     &relays,
                     video.handle,
@@ -638,7 +638,7 @@ impl DaemonCore {
         ciphertext_bytes: u64,
         include_details: bool,
     ) -> Result<MediaRelayStatus> {
-        let relays = self.overlay.relay_peers().await;
+        let relays = self.client_routers().await;
         let mut status = MediaRelayStatus {
             unchecked: relays.len(),
             relays: include_details.then(|| {
