@@ -49,6 +49,77 @@ directions with delayed and duplicate packets. Preserve message IDs and
 per-contact order across retries. Only recipient acknowledgement confirms
 delivery.
 
+## Offline DM files
+
+In development builds on Linux, the local CLI uses owner-only IPC to
+transfer a pending DM. Choose plain text up to 32 KiB without edits, replies,
+attachments or automatic link previews. Both people must already have
+verified each other and established a messaging session. Restricted
+meshes, **Router only** and strict routing are excluded. This WBG0 handoff
+is separate from the native secure v1 file carrier.
+
+On both computers, open **Mesh**, choose **Offline** with strict mode off
+and select **Save for next launch**. Restart, unlock your usual vault and
+confirm Offline is active. The `--offline` launch flag alone is insufficient.
+Run the commands as the same Linux user who started the app. For each import,
+replace `CONTACT_ID` with the **other person's** verified ID from your own
+`wbg contacts list`.
+
+1. **Sender** — Send the text while offline. Find the pending message ID
+   and export it to a new folder. A message queued for a router tunnel
+   before going offline must still travel through the router.
+   Transfer the entire `message` folder to the recipient.
+
+   ```sh
+   wbg dm pending
+   wbg dm export-file MESSAGE_ID ./message --consent
+   ```
+
+2. **Recipient** — Import using the sender's contact ID. For the receipt,
+   replace `MESSAGE_ID` with the ID printed by the import. Transfer the
+   entire new `receipt` folder back to the sender.
+
+   ```sh
+   wbg dm import-file CONTACT_ID ./message --consent
+   wbg dm export-receipt MESSAGE_ID ./receipt --consent
+   ```
+
+3. **Sender** — Import the receipt using the recipient's contact ID.
+
+   ```sh
+   wbg dm import-file CONTACT_ID ./receipt --consent
+   ```
+
+The WBG0 envelope seals identity and text. Anyone carrying the folder can
+see the padded size and number of parts. Keep all parts together without
+extra files or links. Import leaves the files in place and rejects replays.
+The seven-day window for both transfers starts when the sender created the
+original DM. Check both clocks. Deleting the original cannot recall copies
+already carried away. Export leaves the sender's journal unchanged. While offline,
+delivery stays unconfirmed until the sender imports a verified receipt.
+The manual receipt confirms delivery only. Viewing the DM can queue a
+normal read receipt for the next network connection.
+Restore your usual Mesh settings and restart to resume network delivery
+and retries.
+
+### File format and permissions
+
+The [carrier API](../crates/carrier-api/README.md) defines the versioned
+sealed-submission contract. The Linux file commands use the owner-only
+`/api/v1/host/dm-file/export` and `/api/v1/host/dm-file/import` routes.
+Neither API accepts a filesystem path. Only the local CLI opens files.
+The browser cannot invoke the host routes. A contact ID on a command
+line may remain in shell history.
+
+Each `part-NN.wbg` carries `WBGDMF`, version byte 1, a zero-based index
+byte, the whole envelope length as a four-byte big-endian integer, a
+32-byte BLAKE3 checksum of that ciphertext and up to 2,048 bytes of the
+envelope. There are at most 64 parts. The index determines the order.
+The checksum detects copying errors. The recipient opens the sealed
+envelope, checks the verified contact's signature over the recipient and
+frame, then validates the existing DM ratchet or delivery proof. A stale
+return route from a file never replaces the current route.
+
 ## Current implementation boundary
 
 The following table covers the portable transport crates separately from

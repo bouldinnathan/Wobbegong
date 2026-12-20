@@ -90,6 +90,9 @@ use crate::types::{
 };
 use crate::video::{MediaChunkCache, playable_video_type};
 
+#[cfg(target_os = "linux")]
+#[path = "dm_files.rs"]
+pub(crate) mod dm_files;
 #[path = "handle_lookup.rs"]
 mod handle_lookup;
 #[path = "handle_publication.rs"]
@@ -5027,6 +5030,15 @@ impl DaemonCore {
             contact.route_blob.clone_from(sender_route);
             contact.updated_at_ms = session.updated_at_ms;
         }
+        Self::store_authenticated_dm_locked(rt, contact, session, decoded)
+    }
+
+    fn store_authenticated_dm_locked(
+        rt: &mut UnlockedRuntime,
+        contact: &ContactRecord,
+        session: &DmSessionRecord,
+        decoded: DmWirePayload,
+    ) -> Result<InboundDmOutcome> {
         let sender_id_str = contact.contact_id.as_str();
         if !matches!(&decoded, DmWirePayload::Chat { .. }) {
             rt.vault.commit_inbound_dm(session, contact, None)?;
@@ -5260,14 +5272,14 @@ impl DaemonCore {
         Ok((contact_view, outcome))
     }
 
-    fn decrypt_and_store_inbound_dm_locked(
-        rt: &mut UnlockedRuntime,
-        mut contact: ContactRecord,
+    fn authenticate_established_dm(
+        rt: &UnlockedRuntime,
+        contact: &ContactRecord,
         sender_id_bytes: &[u8; 32],
         sender_id_str: &str,
         msg_id: &str,
         payload: &[u8],
-    ) -> Result<InboundDmOutcome> {
+    ) -> Result<(DmSessionRecord, DmWirePayload)> {
         let sess_rec = rt
             .vault
             .get_dm_session(sender_id_str)?
@@ -5292,6 +5304,25 @@ impl DaemonCore {
             updated_at_ms: now_ms,
         };
 
+        Ok((next_session, decoded))
+    }
+
+    fn decrypt_and_store_inbound_dm_locked(
+        rt: &mut UnlockedRuntime,
+        mut contact: ContactRecord,
+        sender_id_bytes: &[u8; 32],
+        sender_id_str: &str,
+        msg_id: &str,
+        payload: &[u8],
+    ) -> Result<InboundDmOutcome> {
+        let (next_session, decoded) = Self::authenticate_established_dm(
+            rt,
+            &contact,
+            sender_id_bytes,
+            sender_id_str,
+            msg_id,
+            payload,
+        )?;
         // Keep the established ratchet in sync without accepting content,
         // publishing receipts or replacing a trusted route while blocked.
         if rt.vault.dm_blocked(sender_id_str)? {
@@ -5305,7 +5336,7 @@ impl DaemonCore {
             .is_some_and(|b| b.starts_with(DIRECT_X3DH_BOOT_MARKER))
         {
             contact.dht_record_cap_opt = None;
-            contact.updated_at_ms = now_ms;
+            contact.updated_at_ms = next_session.updated_at_ms;
         }
 
         Self::apply_decrypted_dm_payload_locked(rt, &mut contact, &next_session, decoded)

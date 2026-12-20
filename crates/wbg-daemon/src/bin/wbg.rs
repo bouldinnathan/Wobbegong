@@ -41,6 +41,8 @@ mod archive_zip;
 mod discord_package;
 #[path = "wbg/discrub.rs"]
 mod discrub;
+#[path = "wbg/dm_files.rs"]
+mod dm_files;
 #[path = "wbg/doctor.rs"]
 mod doctor;
 #[path = "wbg/media_handoff.rs"]
@@ -143,9 +145,19 @@ fn send_ipc_to(
         .map_err(|_| "failed flushing IPC socket".to_string())?;
 
     let mut raw_resp = Zeroizing::new(Vec::new());
+    // One base64-encoded 128 KiB envelope plus JSON and HTTP headers.
+    let limit = if matches!(path, dm_files::EXPORT | dm_files::IMPORT) {
+        192 * 1024
+    } else {
+        u64::MAX
+    };
     stream
+        .take(limit.saturating_add(1))
         .read_to_end(&mut raw_resp)
         .map_err(|_| "failed reading IPC response".to_string())?;
+    if raw_resp.len() as u64 > limit {
+        return Err("The daemon returned an oversized DM file response.".into());
+    }
 
     let Some(hdr_end) = raw_resp.windows(4).position(|w| w == b"\r\n\r\n") else {
         return Err("malformed HTTP response from daemon".to_string());
@@ -1869,9 +1881,12 @@ fn execute_subcommand(
             "dm" => {
                 let sub = pop_positional(
                     &mut rest,
-                    "send|send-once|new-send-id|list|read|pending|retry",
+                    "send|send-once|new-send-id|list|read|pending|retry|export-file|export-receipt|import-file",
                 )?;
                 match sub.as_str() {
+                    "export-file" | "export-receipt" | "import-file" => {
+                        return dm_files::run(data_dir, &sub, &rest);
+                    }
                     "send" => {
                         let reply_to = take_opt(&mut rest, "--reply-to")?;
                         let cid = match take_opt(&mut rest, "--contact-id")? {
@@ -1951,7 +1966,7 @@ fn execute_subcommand(
                             None,
                         )
                     }
-                    _ => return Err("unknown dm subcommand (expected send|send-once|new-send-id|list|read|pending|retry)".into()),
+                    _ => return Err("unknown dm subcommand (expected send|send-once|new-send-id|list|read|pending|retry|export-file|export-receipt|import-file)".into()),
                 }
             }
 
@@ -2671,6 +2686,11 @@ fn usage_text() -> &'static str {
         "    Retry unchanged input with the same ID to avoid a duplicate. Recipients can read it again.\n",
         "  dm retry <MESSAGE_ID>     Request an earlier retry of the saved message\n",
         "  dm pending [--before <CURSOR>]  List unconfirmed outgoing DMs and their retry state\n",
+        "  dm export-file <MESSAGE_ID> <NEW_DIRECTORY> --consent\n",
+        "  dm export-receipt <MESSAGE_ID> <NEW_DIRECTORY> --consent\n",
+        "  dm import-file <CONTACT_ID> <DIRECTORY> --consent\n",
+        "    On Linux, verify the contact first. Select Mesh > Offline with strict mode off and restart both clients.\n",
+        "    Transfer the whole directory. Exporting a queued text DM does not confirm delivery.\n",
         "  spaces <create|list|channel|invite|join|revoke>\n",
         "  channel <send|list>\n",
         "  react <MESSAGE_ID> <EMOJI> [--remove]\n",

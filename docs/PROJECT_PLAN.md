@@ -534,7 +534,14 @@ and the [existing import formats](ROADMAP.md#discord-style-dataset-imports).
 - [ ] EXT-01 [implemented] Extend signed Linux installs to more distributions through one bootstrap. Add portable and unattended profiles. Development builds include [read-only diagnostics](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-local-status-in-a-development-build) and [package repair](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#repair-an-installed-linux-package). Isolated pacman and APT transactions restored a missing CLI. The APT check used Ubuntu 26.04 outside the installer support list.
 - [ ] EXT-02 Provide signed release channels, restart scheduling and verified peer or offline updates. Require separate consent for whole-system upgrades and preserve compatible recovery state.
 - [ ] EXT-03 Transfer selected settings and encrypted backups across devices without reviving deleted content, cloning node identities or exposing recovery secrets.
-- [ ] EXT-04 Expose a versioned carrier API and manual encrypted import and export. Support fragments, one-way delivery, delayed acknowledgments and duplicate rejection.
+- [x] EXT-04 Expose a versioned carrier API and manual encrypted import and export. Support fragments, one-way delivery, delayed acknowledgments and duplicate rejection.
+
+The [offline file commands](TRANSPORTS.md#offline-dm-files) in Linux
+development builds carry a pending plain text DM between two established,
+verified contacts. The sender keeps the encrypted message queued until a
+recipient proof arrives. This is an explicit WBG0 file transfer. The
+separate native v1 carrier still needs production integration and review.
+
 - [ ] EXT-05 Scope transport, storage and publishing permissions separately. Let users choose routes and external services. Test delivery when the normal route disappears.
 - [ ] EXT-06 Provide sandboxed extensions, scoped bots, signed webhooks and revocable automations. Reveal any plaintext recipient and require approval for expanded access.
 - [ ] EXT-07 Add an optional unified inbox, verified links between platform identities, independent clients, accessible exports and provider-specific permissions.

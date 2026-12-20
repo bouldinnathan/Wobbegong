@@ -57,6 +57,8 @@ pub use ipc::{CAPABILITY_HEADER, LOOPBACK_HOST, STRICT_UI_CSP, UI_CSRF_HEADER};
 pub use router_directory::check_router_directory;
 #[cfg(target_os = "linux")]
 pub use router_directory::install_router_directory;
+#[cfg(target_os = "linux")]
+pub use service::dm_files::valid_offline_dm_id;
 pub use types::{
     AcceptInviteRequest, AccountSummary, ActiveCallView, ActiveCallsResponse, AttachmentRef,
     CallRoomRequest, ChannelEnvelopeResponse, ChannelView, CommonsGifSource, CommonsMediaSource,
@@ -1010,6 +1012,8 @@ mod tests {
             ("POST", "/api/v1/ui/revoke-session"),
             ("POST", "/api/v1/ui/cancel-code"),
             ("POST", "/api/v1/ui/lockdown"),
+            ("POST", "/api/v1/host/dm-file/export"),
+            ("POST", "/api/v1/host/dm-file/import"),
         ] {
             assert!(
                 raw_http(ui, &request(path, cookie, method))

@@ -422,6 +422,22 @@ impl SealedEnvelope {
         self.open_with_symmetric_key(&aead_key)
     }
 
+    /// Opens an endpoint-addressed envelope without exporting the identity
+    /// secret. This authenticates the container only. The endpoint must
+    /// separately verify its expected sender and the enclosed application data.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid key agreement, authentication or framing.
+    pub fn open_for_identity(&self, identity: &wbg_crypto::IdentityKeyPair) -> Result<Vec<u8>> {
+        let ephemeral = self.ephemeral_pk();
+        let shared = identity
+            .diffie_hellman(&ephemeral)
+            .map_err(|_| OverlayError::NonContributoryKeyAgreement)?;
+        let key = derive_kdf_from_shared(&shared, &ephemeral, &identity.x25519_public_bytes())?;
+        self.open_with_symmetric_key(&key)
+    }
+
     /// Seals a `BootstrapHello` into a 1024-byte `WBG0` `SealedEnvelope` keyed by
     /// `BLAKE3::derive_key("wbg.v0.bootstrap-hello", b"WBG0")`.
     ///

@@ -7604,6 +7604,147 @@ async fn media_dm_pair(root: &Path, passphrase: &str) -> (DaemonHandle, DaemonHa
     )
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::too_many_lines)]
+async fn offline_dm_files_reassemble_once_and_require_a_separate_receipt() {
+    const PASSPHRASE: &str = "file-transfer-fixture";
+    const NETWORK: &str = "/api/v1/network";
+    const WAIT: Duration = Duration::from_secs(5);
+    async fn reopen(dir: &Path) -> (DaemonHandle, IpcTestClient) {
+        let daemon = DaemonHandle::spawn(fast_daemon_config(dir, false))
+            .await
+            .unwrap();
+        let api = IpcTestClient::from_handle(&daemon);
+        let unlock = json!({"passphrase": PASSPHRASE});
+        assert_eq!(api.post("/api/v1/account/unlock", unlock).await.0, 200);
+        let network = api.get(NETWORK).await.1;
+        assert_eq!(network["active_mode"], "offline");
+        assert_eq!(network["active_strict"], false);
+        (daemon, api)
+    }
+    fn transfer(dir: &Path, action: &str, id: &str, path: &Path, consent: bool) -> bool {
+        let args = ["dm", action, id, path.to_str().unwrap(), "--consent"];
+        let args = if consent { &args[..] } else { &args[..4] };
+        run_wbg_cli_with_stdin(env!("CARGO_BIN_EXE_wbg"), dir, args, b"")
+            .status
+            .success()
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let owner = tmp.path().join("owner");
+    let peer = tmp.path().join("peer");
+    let (sender, receiver, bob) = media_dm_pair(tmp.path(), PASSPHRASE).await;
+    let a = IpcTestClient::from_handle(&sender);
+    let b = IpcTestClient::from_handle(&receiver);
+    let status = a.get("/api/v1/status").await.1;
+    let alice = status["account"]["account_id"].as_str().unwrap();
+    wait_until(WAIT, || async {
+        b.get("/api/v1/contacts").await.1["contacts"][0]["contact_id"] == alice
+    })
+    .await;
+    let contacts = a.get("/api/v1/contacts").await.1;
+    let code = &contacts["contacts"][0]["safety_code"];
+    for (api, id) in [(&a, bob.as_str()), (&b, alice)] {
+        let verify = json!({"contact_id": id, "safety_code": code});
+        assert_eq!(api.post("/api/v1/contacts/verify", verify).await.0, 200);
+    }
+    let send = format!("/api/v1/dms/{}/send", pct_seg(&bob));
+    let outgoing = format!("/api/v1/dms/{}/messages", pct_seg(&bob));
+    let incoming = format!("/api/v1/dms/{}/messages", pct_seg(alice));
+    assert_eq!(a.post(&send, json!({"body": "Connected"})).await.0, 200);
+    wait_until(WAIT, || async {
+        a.get(&outgoing).await.1["messages"][0]["receipt_state"] == "DeliveredToRecipient"
+    })
+    .await;
+    for api in [&a, &b] {
+        let offline = json!({"mode": "offline", "strict": false});
+        assert_eq!(api.post(NETWORK, offline).await.0, 200);
+    }
+    sender.shutdown().await;
+    receiver.shutdown().await;
+
+    let (sender, a) = reopen(&owner).await;
+    let (receiver, b) = reopen(&peer).await;
+    let body = "Private offline message. ".repeat(100);
+    let (status, sent) = a.post(&send, json!({"body": body})).await;
+    assert_eq!(status, 200);
+    assert_eq!(sent["message"]["receipt_state"], "QueuedLocal");
+    let id = sent["message"]["message_id"].as_str().unwrap();
+    let message = tmp.path().join("message");
+    let receipt = tmp.path().join("receipt");
+    assert!(!transfer(&owner, "export-file", id, &message, false));
+    assert!(!message.exists());
+    assert!(transfer(&owner, "export-file", id, &message, true));
+
+    let first = message.join("part-00.wbg");
+    let second = message.join("part-01.wbg");
+    let import = || transfer(&peer, "import-file", alice, &message, true);
+    let missing = tmp.path().join("not-transferred");
+    std::fs::rename(&second, &missing).unwrap();
+    assert!(!import());
+    std::fs::rename(&missing, &second).unwrap();
+    let mut bytes = std::fs::read(&first).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::write(&first, &bytes).unwrap();
+    assert!(!import());
+    // A courier can recompute a transport checksum. The recipient still
+    // authenticates the sealed envelope before touching its live session.
+    let mut parts = std::fs::read_dir(&message)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect::<Vec<_>>();
+    parts.sort();
+    let mut transit = blake3::Hasher::new();
+    for part in &parts {
+        transit.update(&std::fs::read(part).unwrap()[44..]);
+    }
+    let changed = transit.finalize();
+    for checksum in [changed.as_bytes().as_slice(), &bytes[12..44]] {
+        for part in &parts {
+            let mut data = std::fs::read(part).unwrap();
+            data[12..44].copy_from_slice(checksum);
+            std::fs::write(part, data).unwrap();
+        }
+        if checksum == changed.as_bytes() {
+            assert!(!import());
+        }
+    }
+    let before = b.get(&incoming).await.1;
+    assert_eq!(before["messages"].as_array().unwrap().len(), 1);
+    // Restore the sealed bytes in reversed filename order. The embedded indices win.
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::write(&first, std::fs::read(&second).unwrap()).unwrap();
+    std::fs::write(&second, bytes).unwrap();
+    let blocks = "/api/v1/contacts/dm-blocks";
+    let block = |blocked: bool| json!({"contact_id": alice, "blocked": blocked});
+    assert_eq!(b.post(blocks, block(true)).await.0, 200);
+    assert!(!import());
+    assert_eq!(b.post(blocks, block(false)).await.0, 200);
+    assert!(import());
+    receiver.shutdown().await;
+    let (receiver, b) = reopen(&peer).await;
+    assert!(!import());
+    let history = b.get(&incoming).await.1;
+    assert_eq!(history["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(history["messages"][1]["message_id"], id);
+    assert!(history["messages"][1]["body"] == body);
+    assert!(transfer(&peer, "export-receipt", id, &receipt, true));
+    let pending = a.get(&outgoing).await.1;
+    assert_eq!(pending["messages"][1]["receipt_state"], "QueuedLocal");
+    assert_eq!(pending["messages"][1]["retry_pending"], true);
+    assert!(transfer(&owner, "import-file", &bob, &receipt, true));
+    assert!(!transfer(&owner, "import-file", &bob, &receipt, true));
+    let confirmed = a.get(&outgoing).await.1;
+    assert_eq!(
+        confirmed["messages"][1]["receipt_state"],
+        "DeliveredToRecipient"
+    );
+    assert_ne!(confirmed["messages"][1]["retry_pending"], true);
+    receiver.shutdown().await;
+    sender.shutdown().await;
+}
+
 #[tokio::test]
 async fn dm_block_survives_restart_without_losing_history_or_ratchet() {
     const BLOCKS: &str = "/api/v1/contacts/dm-blocks";

@@ -1895,6 +1895,25 @@ async fn handle_ipc_connection(
     }
 
     let path: Vec<_> = segments.iter().map(String::as_str).collect();
+    #[cfg(target_os = "linux")]
+    if parsed.method == "POST"
+        && let [
+            "api",
+            "v1",
+            "host",
+            "dm-file",
+            action @ ("export" | "import"),
+        ] = path.as_slice()
+    {
+        // Only the host capability can move files. The browser API and
+        // development gateway both deny the entire host namespace.
+        let result = core.dm_file_request(action, &body.bytes).await;
+        drop(body);
+        return match result {
+            Ok(value) => write_json_response(&mut stream, 200, "OK", &value).await,
+            Err(err) => write_error_response(&mut stream, &err).await,
+        };
+    }
     if parsed.method == "POST" && path.as_slice() == ["api", "v1", "host", "media-limit"] {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
