@@ -735,9 +735,12 @@ impl DaemonCore {
                     "membership is no longer active".into(),
                 ));
             }
+            // A cached manifest can be returned on every tick. Compare only
+            // after authenticating membership, including a possible revocation.
+            let space_changed = existing.as_ref() != Some(&space_rec);
             if source == SpaceSource::Incoming {
                 rt.vault.put_unsolicited_space(&space_rec)?;
-            } else {
+            } else if space_changed {
                 if !already_joined && rt.vault.request_sender_blocked(&issuer_id)? {
                     return Err(VaultError::RequestSenderBlocked.into());
                 }
@@ -749,6 +752,7 @@ impl DaemonCore {
             for ep in &pkg.members {
                 if ep.account_id != rt.account_id_str
                     && active_member_ids.contains(&ep.account_id)
+                    && rt.known_endpoints.get(&ep.account_id) != Some(ep)
                     && let Ok(desc) = IdentityDescriptor::from_bytes(&ep.descriptor_bytes)
                     && desc.account_id().to_wbg0_string() == ep.account_id
                     && PrivateRoute::from_bytes(&ep.route_bytes).is_ok()
@@ -766,25 +770,47 @@ impl DaemonCore {
                     .prune_sender_keys_before_epoch(&pkg.space_id, epoch_key.epoch())?;
             }
 
-            for ch in &pkg.channels {
-                if ch.space_id != pkg.space_id {
-                    continue;
-                }
-                if let Ok(kind) = ChannelKind::from_str(&ch.kind) {
-                    let _ = rt.vault.put_channel(&ChannelRecord {
-                        channel_id: ch.channel_id.clone(),
-                        space_id: pkg.space_id.clone(),
-                        name: ch.name.clone(),
-                        kind,
-                        created_at_ms: pkg.created_at_ms,
-                    });
-                }
+            let mut view = Self::build_space_view(&rt.vault, &space_rec)?;
+            // Channels can change within an epoch. A peer may also list the
+            // same channels in a different order from our local creation order.
+            let channels_changed =
+                view.channels != pkg.channels && Self::merge_space_channels(&rt.vault, &pkg)?;
+            if channels_changed {
+                view = Self::build_space_view(&rt.vault, &space_rec)?;
             }
-
-            let view = Self::build_space_view(&rt.vault, &space_rec)?;
-            self.emit_event("space_updated", json!({ "space": view }));
+            if source != SpaceSource::Sync || space_changed || channels_changed || dirty_endpoints {
+                self.emit_event("space_updated", json!({ "space": view }));
+            }
             Ok(view)
         }
+    }
+
+    fn merge_space_channels(vault: &VaultDb, pkg: &SpaceSyncPackage) -> Result<bool> {
+        let mut changed = false;
+        for ch in &pkg.channels {
+            if ch.space_id != pkg.space_id {
+                continue;
+            }
+            let Ok(kind) = ChannelKind::from_str(&ch.kind) else {
+                continue;
+            };
+            let current = vault.get_channel(&ch.channel_id)?;
+            if let Some(old) = &current
+                && (old.space_id != pkg.space_id || (old.name == ch.name && old.kind == kind))
+            {
+                continue;
+            }
+            // The wire view has no channel timestamp. Keep the local one.
+            vault.put_channel(&ChannelRecord {
+                channel_id: ch.channel_id.clone(),
+                space_id: pkg.space_id.clone(),
+                name: ch.name.clone(),
+                kind,
+                created_at_ms: current.map_or(pkg.created_at_ms, |old| old.created_at_ms),
+            })?;
+            changed = true;
+        }
+        Ok(changed)
     }
 
     /// Polls known Space DHT manifest records (`slot 0` metadata/epoch & `slot 2` channel frames).

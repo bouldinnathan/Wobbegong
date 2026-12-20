@@ -607,6 +607,12 @@ separate native v1 carrier still needs production integration and review.
   per browser address. The native desktop and additional layouts remain open.
 
 - [ ] EXT-09 Measure idle CPU, memory and battery use. Reduce background work under load. Verify keyboard, screen-reader, touch, contrast, motion and localization support.
+
+  An [idle Linux check](LIMITATIONS.md#operations-governance-and-evidence-limits)
+  found repeated notifications for unchanged Spaces. Development builds
+  suppress those duplicates while still accepting channel changes and
+  enforcing membership revocations.
+
 - [ ] EXT-10 Separate view-only sharing from remote assistance. Require explicit grants, visible controls, an immediate stop and separately enrolled unattended administration.
 - [ ] EXT-11 Review source licensing, contributor rights, branding, interoperability and independent distribution. Document maintainer delegation, succession and release-key recovery.
 

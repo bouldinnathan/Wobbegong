@@ -1321,7 +1321,7 @@ impl fmt::Debug for DaemonEvent {
 // -----------------------------------------------------------------------------
 
 /// Known endpoint public identity and latest `PrivateRoute` for Space co-members.
-#[derive(Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub struct KnownPeerEndpoint {
     /// Peer `AccountId` string.
     #[zeroize(skip)]

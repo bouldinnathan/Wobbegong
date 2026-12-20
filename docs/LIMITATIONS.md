@@ -140,9 +140,14 @@ cannot authorize the other.
   distribution policy, key rotation and incident ownership need review.
   Experimental schemas and vectors cannot guarantee stable APIs or
   interoperability.
-- Sustained performance, idle CPU, memory, battery use, keyboard and
-  screen-reader access, touch, contrast, motion and localization still
-  need measurements or verification on the intended devices.
+- In an eight-second Linux development check with one idle offline Space
+  and one event subscriber, duplicate Space updates fell from 23 to zero.
+  The daemon used about 0.5% of one core in both samples and ended at
+  19.0 and 18.5 MiB resident memory respectively. Neither sample recorded
+  disk writes. This short check measures redundant events. Battery use,
+  sustained online load and resource use on target devices remain unmeasured.
+- Keyboard and screen-reader access, touch, contrast, motion and localization
+  still need verification on the intended devices.
 
 ## Release rule
 

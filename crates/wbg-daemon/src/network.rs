@@ -913,6 +913,102 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn idle_space_sync_reports_same_epoch_channel_changes_once() {
+        use crate::{
+            CreateChannelRequest, CreateSpaceRequest, InviteSpaceMemberRequest, JoinSpaceRequest,
+            PassphraseRequest, types::SpaceSyncPackage,
+        };
+        use wbg_dht::{RecordCapability, SPACE_METADATA_SUBKEY};
+
+        let root = tempfile::tempdir().unwrap();
+        let mut config = DaemonConfig::new(root.path().join("guest"));
+        config.sync_interval = Duration::from_secs(3600);
+        let guest = DaemonHandle::spawn(config.clone()).await.unwrap();
+        let owner = DaemonHandle::spawn(DaemonConfig::new(root.path().join("owner")))
+            .await
+            .unwrap();
+        let contact_id = create(&guest, "Guest").await;
+        create(&owner, "Owner").await;
+        let invite = guest.core.create_invite().await.unwrap();
+        owner
+            .core
+            .accept_invite(AcceptInviteRequest {
+                invite_code: invite.invite_code.clone(),
+                alias: None,
+            })
+            .await
+            .unwrap();
+        // Keep direct pushes out of the fixture. The guest will join from
+        // the original invitation, then learn of the channel only by sync.
+        guest.shutdown().await;
+        let space = owner
+            .core
+            .create_space(CreateSpaceRequest {
+                name: "Workshop".into(),
+            })
+            .await
+            .unwrap()
+            .space;
+        let invitation = owner
+            .core
+            .invite_space_member(&space.space_id, InviteSpaceMemberRequest { contact_id })
+            .await
+            .unwrap();
+        let channel = owner
+            .core
+            .create_channel(
+                &space.space_id,
+                CreateChannelRequest {
+                    name: "Plans".into(),
+                    kind: None,
+                },
+            )
+            .await
+            .unwrap()
+            .channel;
+        let package: SpaceSyncPackage =
+            wbg_crypto::decode_wbg0_cbor_string(&invitation.space_invite_code).unwrap();
+        let cap = RecordCapability::decode_token(&package.dht_member_cap_token).unwrap();
+        let signed = owner
+            .core
+            .dht
+            .get_subkey(cap.record_id, SPACE_METADATA_SUBKEY)
+            .unwrap();
+        owner.shutdown().await;
+
+        let guest = DaemonHandle::spawn(config).await.unwrap();
+        let core = &guest.core;
+        core.unlock_account(PassphraseRequest {
+            passphrase: "local fixture only".into(),
+        })
+        .await
+        .unwrap();
+        let joined = core
+            .join_space(JoinSpaceRequest {
+                space_invite_code: invitation.space_invite_code.clone(),
+            })
+            .await
+            .unwrap()
+            .space;
+        assert!(joined.channels.is_empty());
+        let mut events = core.subscribe_events();
+        core.publish_dht_subkey(cap.owner_pk, &cap.schema, &signed)
+            .await
+            .unwrap();
+        core.sync_spaces_from_dht().await.unwrap();
+        core.sync_spaces_from_dht().await.unwrap();
+        let updates: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+            .filter(|event| event.event == "space_updated")
+            .collect();
+        assert_eq!(updates.len(), 1);
+        let updated = &updates[0].data["space"];
+        assert_eq!(updated["space_id"], joined.space_id);
+        assert_eq!(updated["epoch"], joined.epoch);
+        assert_eq!(updated["channels"], json!([channel]));
+        guest.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn queued_space_invitation_expires_on_removal_even_without_a_route() {
         use crate::{CreateSpaceRequest, InviteSpaceMemberRequest, RevokeSpaceMemberRequest};
 
