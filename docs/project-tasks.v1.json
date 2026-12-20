@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-20T20:15:10Z",
+  "updated_at": "2026-12-20T20:21:17Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Dev adds offline Linux vault passphrase changes, Space audience labels and owner controls. Verified hidden prompts, interrupted write safety, shared UI and Chromium owner flow. Broader roles and account key rotation remain open."
+      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Dev checks Space delivery on retry and at handoff. The offline queue and blind relay revocation checks passed. Raw cached media and linked device permissions remain open."
     },
     {
       "id": "B-02",

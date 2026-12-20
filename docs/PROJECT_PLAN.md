@@ -541,6 +541,13 @@ independent installations remain open.
   roles and enforceable forwarding controls remain open.
 
 - [ ] COM-04 Rotate membership keys and enforce current access across history, media, caches and linked devices. Block backfill after a ban.
+
+  Development builds recheck the signed invitation roster and epoch, and
+  validate Space membership for channel messages, edits, reactions, deletion
+  notices and typing. A queued invitation for a removed member expired while
+  an independent Space invitation to the same contact remained retryable.
+  A router may already have accepted earlier traffic.
+
 - [ ] COM-05 Record affirmative agreement to versioned rules. Enforce export, retention, erasure, moderation, appeals and audit permissions.
 - [x] COM-06 Preview selected Discord channels, omissions and duplicate counts. Resume interrupted imports and preserve observed versions and deletions.
 - [ ] COM-07 Verify a permitted ongoing source and each viewer’s eligibility. Pause on uncertainty and revoke stale access. Exclude Discord DMs and private groups.

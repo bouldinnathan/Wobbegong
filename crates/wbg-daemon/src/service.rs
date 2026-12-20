@@ -24,11 +24,11 @@ use subtle::ConstantTimeEq;
 use tokio::sync::{Mutex, MutexGuard, Notify, RwLock, Semaphore, broadcast, watch};
 use tokio::task::JoinHandle;
 use wbg_crypto::{
-    AccountId, AttachmentCapability, BlobCid, DoubleRatchetSession, IdentityDescriptor,
-    IdentityKeyPair, MediaKey, OneTimePreKeyPair, PreKeyBundle, RatchetMessage, SUITE_TAG,
-    SignedPreKeyPair, SpaceEpochKey, X3dhRecipientKeys, decode_wbg0_cbor_string, decode_wbg0_fixed,
-    decrypt_media_chunk, encode_wbg0_cbor_string, encode_wbg0_string, encrypt_media, safety_code,
-    x3dh_initiate, x3dh_respond,
+    AccountId, AttachmentCapability, BlobCid, CryptoError, DoubleRatchetSession,
+    IdentityDescriptor, IdentityKeyPair, MediaKey, OneTimePreKeyPair, PreKeyBundle, RatchetMessage,
+    SUITE_TAG, SignedPreKeyPair, SpaceEpochKey, X3dhRecipientKeys, decode_wbg0_cbor_string,
+    decode_wbg0_fixed, decrypt_media_chunk, encode_wbg0_cbor_string, encode_wbg0_string,
+    encrypt_media, safety_code, x3dh_initiate, x3dh_respond,
 };
 use wbg_dht::{
     DEFAULT_DIRECTORY_SUBKEY_COUNT, DIRECTORY_DESCRIPTOR_SUBKEY, DhtEngine, DhtSchema,
@@ -2526,23 +2526,47 @@ impl DaemonCore {
             .await
     }
 
+    fn space_push(message: &AppMessage) -> bool {
+        matches!(
+            message,
+            AppMessage::SpaceInviteFrame { .. } | AppMessage::ChannelSenderKeyFrame { .. }
+        ) || matches!(message,
+                AppMessage::ReactionFrame { scope_kind, .. }
+                | AppMessage::DeleteTombstoneFrame { scope_kind, .. } if scope_kind == "channel")
+    }
+
+    async fn check_route_recipient(
+        &self,
+        recipient: Option<(&VaultDb, &str)>,
+        message: &AppMessage,
+    ) -> Result<()> {
+        if Self::space_push(message) {
+            if let Some((vault, peer)) = recipient
+                && self
+                    .space_push_is_current(vault, Some(peer), message)
+                    .await?
+            {
+                return Ok(());
+            }
+            return Err(DaemonError::Crypto(CryptoError::MemberNotAuthorized));
+        }
+        if let Some((vault, peer)) = recipient
+            && vault.dm_blocked(peer)?
+        {
+            return Err(DaemonError::DmContactBlocked);
+        }
+        Ok(())
+    }
+
     // Route selection may wait for other routers. Recheck the owner's
     // decision immediately before every handoff, including fallbacks.
     pub(crate) async fn send_route_message_report_for(
         &self,
         dest: &PrivateRoute,
         message: AppMessage,
-        dm: Option<(&VaultDb, &str)>,
+        recipient: Option<(&VaultDb, &str)>,
     ) -> Result<bool> {
-        let check_block = || -> Result<()> {
-            if let Some((vault, peer)) = dm
-                && vault.dm_blocked(peer)?
-            {
-                return Err(DaemonError::DmContactBlocked);
-            }
-            Ok(())
-        };
-        check_block()?;
+        self.check_route_recipient(recipient, &message).await?;
         if self.network.offline() || self.require_private_tunnel(dest).is_err() {
             return Err(DaemonError::RemoteTransportDisabled);
         }
@@ -2599,7 +2623,7 @@ impl DaemonCore {
             let mut outbound = dest.clone();
             outbound.hops[0] = next;
             let safety = SafetyRoute::new(vec![safety_hop.clone()]);
-            check_block()?;
+            self.check_route_recipient(recipient, &message).await?;
             if let Ok(stored) = self
                 .overlay
                 .send_message_route_report(Some(&safety), &outbound, message.clone())
@@ -2622,7 +2646,7 @@ impl DaemonCore {
         {
             let mut outbound = dest.clone();
             outbound.hops[0] = dest.hops[0].router_session();
-            check_block()?;
+            self.check_route_recipient(recipient, &message).await?;
             let stored = self
                 .overlay
                 .send_message_route_report(Some(&safety), &outbound, message)
@@ -2651,7 +2675,7 @@ impl DaemonCore {
             return Err(DaemonError::RemoteTransportDisabled);
         }
         let empty_safety = SafetyRoute::empty();
-        check_block()?;
+        self.check_route_recipient(recipient, &message).await?;
         Ok(self
             .overlay
             .send_message_route_report(Some(&empty_safety), dest, message)
@@ -5872,24 +5896,27 @@ impl DaemonCore {
         peer_id: Option<String>,
         route: &PrivateRoute,
         msg: AppMessage,
-    ) {
-        let dm = if Self::direct_push(&msg) {
+    ) -> bool {
+        let recipient = if Self::direct_push(&msg) || Self::space_push(&msg) {
             let Some(peer) = peer_id.as_deref() else {
-                return;
+                return false;
             };
             Some((vault, peer))
         } else {
             None
         };
         match self
-            .send_route_message_report_for(route, msg.clone(), dm)
+            .send_route_message_report_for(route, msg.clone(), recipient)
             .await
         {
             Ok(_) => {
                 let _ = vault.ack_outbox_entry(&entry_id);
-                return;
+                return true;
             }
-            Err(DaemonError::DmContactBlocked) => return,
+            Err(
+                DaemonError::DmContactBlocked
+                | DaemonError::Crypto(CryptoError::MemberNotAuthorized),
+            ) => return false,
             Err(_) => {}
         }
         let receipt = matches!(&msg, AppMessage::DmReceiptAck { .. });
@@ -5899,6 +5926,7 @@ impl DaemonCore {
         {
             self.watch_dm_path(&entry.target_id, route).await;
         }
+        false
     }
 
     async fn flush_due_outbox(&self) -> Result<()> {
@@ -6047,7 +6075,16 @@ impl DaemonCore {
                     message,
                     ..
                 } => {
-                    let dm = if Self::direct_push(&message) {
+                    let recipient = if Self::space_push(&message) {
+                        if !self
+                            .space_push_is_current(vault_arc, peer_id.as_deref(), &message)
+                            .await?
+                        {
+                            vault_arc.ack_outbox_entry(entry_id)?;
+                            continue;
+                        }
+                        peer_id.as_deref().map(|peer| (vault_arc.as_ref(), peer))
+                    } else if Self::direct_push(&message) {
                         let Some(peer) = peer_id.as_deref() else {
                             continue;
                         };
@@ -6083,36 +6120,21 @@ impl DaemonCore {
                     if !self.outbox_attempt_is_current(vault_arc, entry_id).await? {
                         continue;
                     }
-                    let channel_is_current = match &message {
-                        AppMessage::ChannelSenderKeyFrame {
-                            space_id, epoch, ..
-                        } => vault_arc.get_space(space_id)?.is_some_and(|space| {
-                            !space.epoch_key_bytes.is_empty() && space.epoch == *epoch
-                        }),
-                        AppMessage::ReactionFrame {
-                            scope_kind,
-                            scope_id,
-                            ..
-                        }
-                        | AppMessage::DeleteTombstoneFrame {
-                            scope_kind,
-                            scope_id,
-                            ..
-                        } if scope_kind == "channel" => vault_arc.get_channel(scope_id)?.is_some(),
-                        _ => true,
-                    };
-                    if !channel_is_current {
-                        vault_arc.ack_outbox_entry(entry_id)?;
-                        continue;
-                    }
                     let sent_ok = if let Some(r) = route.as_ref()
                         && (!self.managed_mesh()
                             || peer_id
                                 .as_ref()
                                 .is_some_and(|id| self.mesh_route_allowed(id, r)))
                     {
-                        match self.send_route_message_report_for(r, message, dm).await {
+                        match self
+                            .send_route_message_report_for(r, message, recipient)
+                            .await
+                        {
                             Err(DaemonError::DmContactBlocked) => continue,
+                            Err(DaemonError::Crypto(CryptoError::MemberNotAuthorized)) => {
+                                vault_arc.ack_outbox_entry(entry_id)?;
+                                continue;
+                            }
                             result => result.is_ok(),
                         }
                     } else {

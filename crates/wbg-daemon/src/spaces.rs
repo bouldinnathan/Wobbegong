@@ -1054,14 +1054,8 @@ impl DaemonCore {
                 msg_id: msg_id.clone(),
                 payload: frame_bytes.clone(),
             };
-            if self
-                .send_route_message(&route, app_msg.clone())
-                .await
-                .is_ok()
-            {
-                any_carrier_sent = true;
-            } else {
-                self.deliver_or_queue_route_push(
+            any_carrier_sent |= self
+                .deliver_or_queue_route_push(
                     &vault_arc,
                     format!("ch:{msg_id}:{peer_id}"),
                     Some(peer_id),
@@ -1069,7 +1063,6 @@ impl DaemonCore {
                     app_msg,
                 )
                 .await;
-            }
         }
 
         if self
@@ -2068,7 +2061,7 @@ impl DaemonCore {
             ));
         }
 
-        let live_targets: Vec<(PrivateRoute, AppMessage)> = match scope_kind {
+        let (vault, targets, frame) = match scope_kind {
             "dm" => {
                 let (route, frame, vault) = {
                     let guard = self.unlocked.lock().await;
@@ -2157,21 +2150,14 @@ impl DaemonCore {
                 };
                 let frame_bytes = encode_cbor_vec(&bundle)?;
                 let targets = Self::collect_member_routes(rt, &space, true)?;
-                targets
-                    .into_iter()
-                    .map(|(_, route)| {
-                        (
-                            route,
-                            AppMessage::ChannelSenderKeyFrame {
-                                space_id: space.space_id.clone(),
-                                channel_id: scope_id.to_string(),
-                                epoch: space.epoch,
-                                msg_id: frame_msg_id.clone(),
-                                payload: frame_bytes.clone(),
-                            },
-                        )
-                    })
-                    .collect()
+                let frame = AppMessage::ChannelSenderKeyFrame {
+                    space_id: space.space_id.clone(),
+                    channel_id: scope_id.to_string(),
+                    epoch: space.epoch,
+                    msg_id: frame_msg_id,
+                    payload: frame_bytes,
+                };
+                (Arc::clone(&rt.vault), targets, frame)
             }
             _ => {
                 return Err(DaemonError::InvalidInput(
@@ -2180,8 +2166,10 @@ impl DaemonCore {
             }
         };
 
-        for (route, frame) in live_targets {
-            let _ = self.send_route_message(&route, frame).await;
+        for (peer, route) in targets {
+            let _ = self
+                .send_route_message_report_for(&route, frame.clone(), Some((&vault, &peer)))
+                .await;
         }
         Ok(TypingResponse { sent: true })
     }
@@ -2994,6 +2982,101 @@ impl DaemonCore {
             members: space.member_ids()?,
             channels,
         })
+    }
+
+    /// Revalidate the original recipient. A saved route or queued packet
+    /// gives no membership authority. Release the lock before network I/O.
+    pub(crate) async fn space_push_is_current(
+        &self,
+        vault: &VaultDb,
+        peer: Option<&str>,
+        message: &AppMessage,
+    ) -> Result<bool> {
+        let Some(peer) = peer else { return Ok(false) };
+        let guard = self.unlocked.lock().await;
+        let rt = guard
+            .as_ref()
+            .filter(|rt| std::ptr::eq(rt.vault.as_ref(), vault))
+            .ok_or(DaemonError::VaultLocked)?;
+        let space = match message {
+            AppMessage::SpaceInviteFrame { payload } => {
+                let Ok(pkg) = decode_cbor_slice::<SpaceSyncPackage>(payload) else {
+                    return Ok(false);
+                };
+                let Ok(bundle) = SpaceEpochBundle::from_bytes(&pkg.epoch_bundle_bytes) else {
+                    return Ok(false);
+                };
+                let Some(space) = vault.get_space(&pkg.space_id)? else {
+                    return Ok(false);
+                };
+                if pkg.owner_id != rt.account_id_str
+                    || pkg.owner_id != space.owner_id
+                    || bundle.issuer.account_id().to_wbg0_string() != space.owner_id
+                    || bundle.space_id != space.space_id
+                    || bundle.epoch != space.epoch
+                {
+                    return Ok(false);
+                }
+                // Adding someone need not change the epoch. An older signed
+                // roster must not overwrite a newer one on retry.
+                let wrapped: BTreeSet<_> = bundle
+                    .entries
+                    .iter()
+                    .map(|entry| entry.recipient_id.to_wbg0_string())
+                    .collect();
+                if wrapped != space.member_ids()?.into_iter().collect() {
+                    return Ok(false);
+                }
+                space
+            }
+            AppMessage::ChannelSenderKeyFrame {
+                space_id,
+                channel_id,
+                epoch,
+                ..
+            } => {
+                if !vault
+                    .get_channel(channel_id)?
+                    .is_some_and(|channel| channel.space_id == *space_id)
+                {
+                    return Ok(false);
+                }
+                let Some(space) = vault.get_space(space_id)? else {
+                    return Ok(false);
+                };
+                if space.epoch != *epoch {
+                    return Ok(false);
+                }
+                space
+            }
+            AppMessage::ReactionFrame {
+                scope_kind,
+                scope_id,
+                ..
+            }
+            | AppMessage::DeleteTombstoneFrame {
+                scope_kind,
+                scope_id,
+                ..
+            } if scope_kind == "channel" => {
+                let Some(channel) = vault.get_channel(scope_id)? else {
+                    return Ok(false);
+                };
+                let Some(space) = vault.get_space(&channel.space_id)? else {
+                    return Ok(false);
+                };
+                space
+            }
+            _ => return Ok(false),
+        };
+        let members = space.member_ids()?;
+        let revoked = space.revoked_ids()?;
+        Ok(!space.epoch_key_bytes.is_empty()
+            && peer != rt.account_id_str
+            && [rt.account_id_str.as_str(), peer].into_iter().all(|id| {
+                members.iter().any(|member| member == id)
+                    && !revoked.iter().any(|member| member == id)
+            }))
     }
 
     pub(crate) fn ensure_active_space_member(space: &SpaceRecord, account_id: &str) -> Result<()> {

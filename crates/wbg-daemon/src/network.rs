@@ -913,6 +913,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn queued_space_invitation_expires_on_removal_even_without_a_route() {
+        use crate::{CreateSpaceRequest, InviteSpaceMemberRequest, RevokeSpaceMemberRequest};
+
+        let root = tempfile::tempdir().unwrap();
+        let owner = DaemonHandle::spawn(DaemonConfig::new(root.path().join("owner")))
+            .await
+            .unwrap();
+        let guest = DaemonHandle::spawn(DaemonConfig::new(root.path().join("guest")))
+            .await
+            .unwrap();
+        create(&owner, "Owner").await;
+        create(&guest, "Guest").await;
+        let invitation = guest.core.create_invite().await.unwrap();
+        let contact = owner
+            .core
+            .accept_invite(AcceptInviteRequest {
+                invite_code: invitation.invite_code.clone(),
+                alias: None,
+            })
+            .await
+            .unwrap();
+        guest.shutdown().await;
+
+        // Both pushes must queue against the same unreachable contact. Removing
+        // access to one Space must not discard the other Space's invitation.
+        let core = &owner.core;
+        let vault = Arc::clone(&core.unlocked.lock().await.as_ref().unwrap().vault);
+        let mut queued = Vec::new();
+        for name in ["Removed", "Retained"] {
+            let space = core
+                .create_space(CreateSpaceRequest { name: name.into() })
+                .await
+                .unwrap()
+                .space;
+            let invite = InviteSpaceMemberRequest {
+                contact_id: contact.contact_id.clone(),
+            };
+            core.invite_space_member(&space.space_id, invite)
+                .await
+                .unwrap();
+            let prefix = format!("space-inv:{}:", space.space_id);
+            let entry = vault
+                .list_outbox_entries()
+                .unwrap()
+                .into_iter()
+                .find(|e| e.entry_id.starts_with(&prefix) && e.target_id == contact.contact_id)
+                .expect("the offline invitation should be queued");
+            queued.push((space.space_id, entry));
+        }
+        let revoke = RevokeSpaceMemberRequest {
+            member_id: contact.contact_id,
+        };
+        let (removed_space, stale) = &queued[0];
+        core.revoke_space_member(removed_space, revoke)
+            .await
+            .unwrap();
+        core.flush_outbox_with_horizon(i64::MAX as u64, true)
+            .await
+            .unwrap();
+        assert!(!vault.has_outbox_entry(&stale.entry_id).unwrap());
+        let current = &queued[1].1;
+        let retry = vault.get_outbox_entry(&current.entry_id).unwrap().unwrap();
+        assert!(retry.attempts > current.attempts);
+        drop(vault);
+        owner.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn relay_only_requires_live_pinned_tunnels_after_restart() {
         let root = tempfile::tempdir().unwrap();
         // Exercise the remote pin boundary without leaving this machine.
