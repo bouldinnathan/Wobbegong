@@ -2754,11 +2754,14 @@ globalThis.URL.revokeObjectURL = (url) => revokedObjectUrls.push(url);
 let browserAccessRevoked = false;
 const browserDisconnects = [];
 let exerciseNavigatorHistory = false;
+let holdNavigatorHistory = false;
+let releaseNavigatorHistory = null;
 const navigatorHistoryRequests = [];
 let navigatorReply = null;
 const savedDmSearches = [];
 const savedAttachmentSearches = [];
 let finishAttachmentSearch = null;
+let peerChannelMessage = null;
 const searchableFile = { filename: "ferry-route.pdf", mime: "application/pdf", total_bytes: 1024 };
 const documentShareAttempts = [];
 let releaseInitialStatus;
@@ -3066,6 +3069,12 @@ globalThis.window = {
         created_at_ms: 234, receipt_state: "read_by_recipient", reply_to_id: olderMessage.message_id,
       }];
       if (navigatorReply) latest.push(navigatorReply);
+      if (holdNavigatorHistory) {
+        holdNavigatorHistory = false;
+        latest.push({ message_id: "newer-attachment-message", sender_id: "WBG0:handle_navigator",
+          body: "Outdated ferry details", created_at_ms: 236, receipt_state: "read_by_recipient" });
+        await new Promise(resolve => { releaseNavigatorHistory = resolve; });
+      }
       return Response.json({ messages: latest, next_before: "234:nav-latest" });
     }
     if (exerciseNavigatorHistory && path === "/api/v1/dms/WBG0%3Ahandle_navigator/send-once") {
@@ -3679,6 +3688,13 @@ globalThis.window = {
     }
     const headers = Object.assign({}, init.headers || {}, { Cookie: cookieHeader });
     const response = await globalThis.fetch(baseUrl + path, Object.assign({}, init, { headers }));
+    if (peerChannelMessage && path.startsWith("/api/v1/channels/") && path.endsWith("/messages") && response.ok) {
+      const history = await response.json();
+      history.messages.push({ message_id: peerChannelMessage, sender_id: "WBG0:other_member",
+        body: "A post by another member", created_at_ms: 123 });
+      peerChannelMessage = null;
+      return Response.json(history);
+    }
     if (path.endsWith("/watch-sync") && holdNextWatchReply) {
       holdNextWatchReply = false;
       // Deliver the peer event but stall the local POST even after cancellation.
@@ -4936,7 +4952,7 @@ await alertsFixturePost("/api/v1/contacts/dm-alerts", { contact_id: bobAlertsCon
   transfer.open = false;
   await transfer.dispatch("toggle", { currentTarget: transfer });
 }
-await alertsFixturePost("/api/v1/fixture/incoming-dm", { contact_id: bobAlertsContact });
+const quoteSource = await (await alertsFixturePost("/api/v1/fixture/incoming-dm", { contact_id: bobAlertsContact })).json();
 await waitForUi(() => desktopAlerts.length === displayedNotifications + 1,
   "Unmuting a DM in another browser session must resume alerts");
 if (desktopAlerts.at(-1).title !== "Wobbegong Secure" || desktopAlerts.at(-1).body !== "New message" ||
@@ -4954,6 +4970,58 @@ if (dmAlerts.textContent !== "Mute alerts") {
 await waitForUi(() => byId.get("btn-phone-chats").textContent === "Chats",
   "Reading the visible history must clear its messages from the saved unread count");
 await globalAlerts.click();
+
+const messageCardById = id => dmTimeline.children.find(card => card.dataset.messageId === id);
+const messageAction = (card, label) => findNodes(card, node => node.tagName === "BUTTON" && node.textContent === label)[0];
+{
+  const message = () => messageCardById(quoteSource.message_id);
+  const path = "/api/v1/messages/" + encodeURIComponent(quoteSource.message_id);
+  const original = "Excerpt before correction";
+  const revised = "Excerpt after correction";
+  const draft = byId.get("compose-input");
+  const quote = byId.get("compose-reply-text");
+  const query = byId.get("search-query-input");
+  const results = byId.get("search-results-list");
+  const invalidated = () => byId.get("timeline-search-status").textContent.includes("Search again");
+  if (messageAction(message(), "Delete") || !messageAction(pendingCard(), "Delete")) {
+    throw new Error("Only the author may delete a DM");
+  }
+  // The mock emits the sender's update while the recipient is drafting a reply.
+  await alertsFixturePost(path + "/edit", { body: original });
+  await waitForUi(() => collectText(message()).includes(original), "Missing original reply source");
+  await messageAction(message(), "Reply").click();
+  draft.value = "Keep this unsent draft";
+  await draft.dispatch("input");
+  await byId.get("btn-open-search").click();
+  query.value = original;
+  await query.dispatch("input");
+  if (!quote.textContent.includes(original) || !collectText(results).includes(original)) {
+    throw new Error("Search and the draft must both show the original message before the edit");
+  }
+  await alertsFixturePost(path + "/edit", { body: revised });
+  await waitForUi(() => invalidated() && quote.textContent.includes(revised), "An edit must update quotes and retire old excerpts");
+  if (query.value !== original || collectText(results).includes(original) || draft.value !== "Keep this unsent draft") {
+    throw new Error("Updating a source must preserve the query and unsent reply text");
+  }
+  query.value = revised;
+  await query.dispatch("input");
+  if (!collectText(results).includes(revised)) throw new Error("The edited message must be searchable");
+  const staleReply = messageAction(message(), "Reply");
+  await alertsFixturePost(path + "/delete", {});
+  await waitForUi(() => invalidated() && collectText(message()).includes("Message deleted"),
+    "Deletion must invalidate search and leave an honest tombstone");
+  if (query.value !== revised || collectText(results).includes(revised) || quote.textContent ||
+      !byId.get("compose-reply-banner").classList.contains("hidden") || draft.value !== "Keep this unsent draft") {
+    throw new Error("Deletion must remove the quote and search excerpt without erasing unsent text or the query");
+  }
+  await document.dispatch("keydown", { key: "Escape" });
+  await staleReply.click();
+  if (quote.textContent || !byId.get("compose-reply-banner").classList.contains("hidden")) {
+    throw new Error("A detached Reply button must not restore a deleted quote");
+  }
+  draft.value = "";
+  await draft.dispatch("input");
+}
 
 const reportCard = byId.get("message-timeline").children.find((card) => card.dataset.messageId === missedDm.message_id);
 const reportAction = findNodes(reportCard, (node) => node.tagName === "BUTTON" && node.textContent === "Report")[0];
@@ -5208,12 +5276,34 @@ if (documentShareAttempts.length !== 2 || firstShareAttempt.contact_id !== expec
   throw new Error("Retrying a found attachment must reuse its operation ID and show its receipt state");
 }
 
-await contactButton(originalContact).click();
+exerciseNavigatorHistory = holdNavigatorHistory = true;
+const lateHistoryPage = latestHistory.click();
+await waitForUi(() => releaseNavigatorHistory, "The latest DM history should be awaiting a response");
 await globalThis.document.dispatch("keydown", { key: "k", ctrlKey: true });
 dmFilter.value = "WBG0:handle_navigator";
 await dmFilter.dispatch("change");
 timelineSearch.value = "held search";
 await timelineSearch.dispatch("input");
+const obsoleteAttachmentSearch = findSavedAttachments.click();
+await waitForUi(() => finishAttachmentSearch, "The older attachment response should be pending");
+// This synthetic hit has no message object in any loaded history page.
+await alertsFixturePost("/api/v1/messages/newer-attachment-message/delete", {});
+await waitForUi(() => byId.get("timeline-search-status").textContent.includes("Search again"),
+  "Deleting an unloaded message must invalidate an outstanding attachment search");
+releaseNavigatorHistory();
+await lateHistoryPage;
+exerciseNavigatorHistory = false;
+if (!collectText(dmTimeline).includes("Recent navigator message") || collectText(dmTimeline).includes("Outdated ferry details") ||
+    !collectText(messageCardById("newer-attachment-message")).includes("Message deleted")) {
+  throw new Error("A delayed DM page must retain its other messages without reviving a deleted body");
+}
+finishAttachmentSearch();
+await obsoleteAttachmentSearch;
+finishAttachmentSearch = null;
+if (timelineSearch.value !== "held search" || dmFilter.value !== "WBG0:handle_navigator" ||
+    collectText(fileList).includes("ferry-photo.png") || findSavedAttachments.disabled || !olderDmMatches.classList.contains("hidden")) {
+  throw new Error("A late result for a deleted file must not restore its name or paging cursor");
+}
 const pendingAttachmentSearch = findSavedAttachments.click();
 await waitForUi(() => finishAttachmentSearch, "Attachment search did not start");
 await globalThis.document.dispatch("keydown", { key: "Escape" });
@@ -5222,6 +5312,7 @@ await pendingAttachmentSearch;
 if (byId.get("search-results-list").children.length || !olderDmMatches.classList.contains("hidden")) {
   throw new Error("A late attachment page must not repopulate a closed search");
 }
+await contactButton(originalContact).click();
 await globalThis.document.dispatch("keydown", { key: "k", ctrlKey: true });
 await byId.get("btn-open-discord-archive").click();
 const archivePicker = byId.get("discord-archive-file");
@@ -8847,10 +8938,14 @@ if (byId.get("space-header-title").textContent !== "Reef Lab") {
 }
 byId.get("create-channel-name").value = "general";
 byId.get("create-channel-kind").value = "text";
+peerChannelMessage = "owner-moderation-sample";
 await byId.get("create-channel-form").dispatch("submit");
 await new Promise((r) => setTimeout(r, 60));
 if (byId.get("conv-title").textContent !== "general") {
   throw new Error("Expected channel title 'general', got: " + byId.get("conv-title").textContent);
+}
+if (!messageAction(messageCardById("owner-moderation-sample"), "Delete")) {
+  throw new Error("A Space owner can delete another member's channel post");
 }
 await byId.get("compose-dock").dispatch("drop", { dataTransfer: { files: [pickerFile] } });
 if (!byId.get("dm-placement").classList.contains("hidden") || byId.get("dm-placement-routers").children.length ||
@@ -8925,6 +9020,7 @@ if (!manualSpaceInvite.classList.contains("manual-code-copy") || !fullSpaceInvit
   throw new Error("Clipboard denial should select the full Space invite");
 }
 byId.get("join-space-code").value = "WBG0:space_inv_test";
+peerChannelMessage = "member-moderation-sample";
 await byId.get("join-space-form").dispatch("submit");
 await new Promise((r) => setTimeout(r, 60));
 if (spaceInvite.textContent || manualSpaceInvite.value) {
@@ -8932,6 +9028,9 @@ if (spaceInvite.textContent || manualSpaceInvite.value) {
 }
 if (byId.get("space-header-title").textContent !== "Joined Mesh Guild") {
   throw new Error("Expected joined Space title 'Joined Mesh Guild', got: " + byId.get("space-header-title").textContent);
+}
+if (!messageCardById("member-moderation-sample") || messageAction(messageCardById("member-moderation-sample"), "Delete")) {
+  throw new Error("Ordinary Space members cannot delete other members' posts");
 }
 await spaceAudience.click();
 if (!spaceRole.textContent.includes("You are a member") || !collectText(spaceRoster).includes("Owner · Not in your contacts") ||
@@ -9539,6 +9638,17 @@ process.exit(0);
             page.get_by_role("button", name="Discard voice note").press("Enter")
             expect(record).to_be_focused()
             self.assertEqual(len(daemon.media_blobs), before + 1)
+            image_open.click()
+            expect(lightbox).to_be_visible()
+            message.update(deleted=True, body="", attachments=[])
+            daemon.publish_event("message_deleted", {"message_id": message["message_id"]})
+            expect(shared).to_contain_text("Message deleted")
+            expect(lightbox).to_be_hidden()
+            self.assertIsNone(lightbox.get_attribute("src"))
+            self.assertIsNone(page.locator("#lightbox-download").get_attribute("href"))
+            self.assertIsNone(page.locator("#lightbox-download").get_attribute("download"))
+            expect(page.locator("#lightbox-title")).to_be_empty()
+            expect(page.get_by_role("img", name=draft_description)).to_be_visible()
             self.assertEqual(unexpected, [])
             page.close()
             browser.close()

@@ -1894,10 +1894,10 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                     "#message-timeline .msg-action-danger", has_text="Delete"
                 ).first.click()
                 expect(page_alice.locator("#message-timeline")).to_contain_text(
-                    "[Cryptographic Tombstone — Message Purged]", timeout=15000
+                    "Message deleted", timeout=15000
                 )
                 expect(page_bob.locator("#message-timeline")).to_contain_text(
-                    "[Cryptographic Tombstone — Message Purged]", timeout=15000
+                    "Message deleted", timeout=15000
                 )
 
                 #    (c) Space Member Revocation & Epoch #1 -> Epoch #2 key rotation

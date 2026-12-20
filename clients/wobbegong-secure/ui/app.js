@@ -457,6 +457,7 @@
     spaceRemovalRevision: 0,
     channelRemovalRevisions: new Map(),
     messagesByScope: new Map(), // key: "dm:<id>" | "channel:<id>" -> Array<MessageView>
+    pendingHistoryReads: new Set(),
     dmHistory: null,
     pendingReceipts: new Map(), // message_id -> monotonic ReceiptState
     unreadScopes: new Set(),
@@ -1066,6 +1067,92 @@
     }
   }
 
+  // A snapshot may have been read before a live edit or deletion, even when
+  // the affected row has never been on screen. Keep changes only while a
+  // request is in flight and discard them on lock.
+  async function readHistoryPage(...args) {
+    const changes = new Map();
+    state.pendingHistoryReads.add(changes);
+    try {
+      const page = await apiRequest(...args);
+      for (const row of Array.isArray(page.messages) ? page.messages : []) {
+        const change = changes.get(row.message_id || row.id);
+        if (change) mergeMessageChange(row, change);
+      }
+      return page;
+    } finally {
+      state.pendingHistoryReads.delete(changes);
+    }
+  }
+
+  function mergeMessageChange(row, change) {
+    if (row.deleted || row.tombstoned) return;
+    if (change.deleted) {
+      Object.assign(row, { deleted: true, body: "", attachments: [], embed: null, edited_at_ms: null });
+    } else if (change.edited_at_ms >= (Number(row.edited_at_ms) || 0)) {
+      row.body = change.body;
+      row.edited_at_ms = change.edited_at_ms;
+    }
+  }
+
+  function updateReplyDrafts(id, change) {
+    let changed = false;
+    for (const draft of state.composeDrafts.values()) {
+      if (draft.reply?.message_id !== id) continue;
+      if (change.deleted) draft.reply = null;
+      else mergeMessageChange(draft.reply, change);
+      changed = true;
+    }
+    return changed;
+  }
+
+  function applyMessageChange(data, deleted) {
+    const id = String(data.message_id || "");
+    if (!state.unlocked || !id) return;
+    const target = findMessageById(id);
+    const change = deleted ? { deleted: true } :
+      { body: String(data.body ?? ""), edited_at_ms: Number(data.edited_at_ms || Date.now()) };
+    if (!deleted && (target?.deleted || target?.edited_at_ms > change.edited_at_ms)) return;
+    for (const changes of state.pendingHistoryReads) {
+      const previous = changes.get(id);
+      if (!previous) changes.set(id, { ...change });
+      else mergeMessageChange(previous, change);
+    }
+    const removedKeys = deleted && target?.attachments.length
+      ? new Set(target.attachments.map(attachmentKey)) : null;
+    if (target) mergeMessageChange(target, change);
+    const draftChanged = updateReplyDrafts(id, change);
+    invalidateMessageSearch(id);
+    if (state.sharedVideoActivity?.messageId === id) hideSharedVideo();
+    if (youtubeReview?.watch?.messageId === id || dmReport?.id === id) closeModals();
+    if (deleted) {
+      state.consentedMessageEmbeds.delete(id);
+      if (lightboxMessageId === id) closeModals();
+      if (removedKeys) evictUnreferencedMedia(removedKeys);
+      refreshPendingDms(id);
+      if (data.scope_kind === "dm" || target?.scope_kind === "dm") void refreshDmUnreadCounts();
+      if (state.editingMessageId === id) {
+        state.editingMessageId = null;
+        state.editingDraftText = "";
+      }
+      if (relayRepairView?.target?.messageId === id || attachmentShare?.messageId === id ||
+          state.watchSession?.messageId === id) closeModals();
+      if (savedImagePreview?.entry.message_id === id) clearSavedImagePreview();
+      if (savedVideoPreview?.messageId === id) clearSavedVideoPreview();
+      if (savedMediaSearch && (savedMediaSearch.busy ||
+          savedMediaSearch.entries.some(entry => entry.message_id === id))) {
+        searchSavedMedia();
+      }
+      state.stagedAttachments = state.stagedAttachments.filter(entry =>
+        entry.source?.messageId !== id && entry.reusedAttachment?.message_id !== id);
+    }
+    if (draftChanged || deleted) renderComposeStaging();
+    if (target) {
+      renderTimeline();
+      renderThreadDrawer();
+    }
+  }
+
   function upsertMessageInState(msg, fromHistory = false) {
     if (!msg || !msg.scope_id ||
         (msg.scope_kind === "dm" && dmRemoved(msg.scope_id)) ||
@@ -1107,6 +1194,10 @@
         (a.message_id < b.message_id ? -1 : Number(a.message_id > b.message_id)));
     }
     state.messagesByScope.set(key, list);
+    const current = idx >= 0 ? list[idx] : msg;
+    if ((current.deleted || current.edited_at_ms) && updateReplyDrafts(current.message_id, current)) {
+      renderComposeStaging();
+    }
     if (msg.scope_kind === "dm" && savedImagePreview?.entry.message_id === msg.message_id) {
       const source = idx >= 0 ? list[idx] : msg;
       const { attachment_index, blob_cid } = savedImagePreview.entry;
@@ -2794,17 +2885,21 @@
   }
 
   let lightboxOpener = null;
+  let lightboxMessageId = null;
 
   function clearImageLightbox() {
     lightboxOpener = null;
+    lightboxMessageId = null;
+    el("lightbox-title").textContent = "";
     const image = el("lightbox-img");
     image.removeAttribute("src");
     image.alt = "Decrypted full-size preview";
     el("lightbox-download").removeAttribute("href");
+    el("lightbox-download").removeAttribute("download");
     state.call.screenLightbox = null;
   }
 
-  function openImageLightbox(imgUrl, titleText, screenCanvas = null, description = titleText, opener = null) {
+  function openImageLightbox(imgUrl, titleText, screenCanvas = null, description = titleText, opener = null, messageId = null) {
     if (!imgUrl) {
       return;
     }
@@ -2815,6 +2910,7 @@
     el("lightbox-download").download = String(titleText || "decrypted-image.png");
     openModal("modal-lightbox");
     lightboxOpener = opener;
+    lightboxMessageId = messageId;
     el("btn-close-lightbox").focus();
     state.call.screenLightbox = screenCanvas;
   }
@@ -2949,6 +3045,8 @@
     clearDmSeedHints();
     dmSeedNotes.clear();
     state.messagesByScope.clear();
+    for (const changes of state.pendingHistoryReads) changes.clear();
+    state.pendingHistoryReads.clear();
     state.dmHistory = null;
     state.pendingReceipts.clear();
     state.unreadScopes.clear();
@@ -3682,26 +3780,7 @@
     }
     state.stagedAttachments = state.stagedAttachments.filter(({ draftScope }) =>
       draftScope?.kind !== "channel" || !removedChannelIds.has(draftScope.id));
-    if (evictedAttachmentKeys.size) {
-      for (const messages of state.messagesByScope.values()) {
-        for (const { attachments } of messages) {
-          for (const attachment of attachments) {
-            evictedAttachmentKeys.delete(attachmentKey(attachment));
-          }
-        }
-      }
-      for (const key of evictedAttachmentKeys) {
-        const entry = state.decryptedMediaCache.get(key);
-        if (entry) {
-          if (el("lightbox-img").src === entry.url) {
-            closeModals();
-          }
-          URL.revokeObjectURL(entry.url);
-          state.activeObjectUrls.delete(entry.url);
-          state.decryptedMediaCache.delete(key);
-        }
-      }
-    }
+    evictUnreferencedMedia(evictedAttachmentKeys);
     const isRemovedRoom = (room) => room === spaceId || removedChannelIds.has(room) ||
       (typeof room === "string" && room.startsWith("channel-") && removedChannelIds.has(room.slice(8)));
     state.call.activeRooms = state.call.activeRooms.filter((room) => !isRemovedRoom(room.room_id));
@@ -3792,7 +3871,7 @@
     history.firstUnreadLoading = true;
     renderDmHistoryControls(history);
     try {
-      const page = await apiRequest("GET", "/api/v1/dms/" + encodeURIComponent(history.contactId) + "/first-unread");
+      const page = await readHistoryPage("GET", "/api/v1/dms/" + encodeURIComponent(history.contactId) + "/first-unread");
       if (!isCurrent()) {
         return;
       }
@@ -3849,7 +3928,7 @@
       renderDmHistoryControls(history);
     }
     try {
-      const res = page ?? await apiRequest(
+      const res = page ?? await readHistoryPage(
         "POST",
         "/api/v1/dms/" + encodeURIComponent(contactId) + "/messages",
         before === null && startAt ? { start_at: anchor } : { before, message_id: before === null ? anchor : null }
@@ -4027,7 +4106,7 @@
     let res;
     try {
       const path = "/api/v1/channels/" + encodeURIComponent(channelId) + "/messages";
-      res = await apiRequest("GET", path, null, signal);
+      res = await readHistoryPage("GET", path, null, signal);
     } catch (err) {
       if (isCurrent()) {
         throw err;
@@ -4303,21 +4382,7 @@
     } else if (eventName === "dm_seed_notice") {
       receiveDmSeedNotice(data);
     } else if (eventName === "message_edited") {
-      if (state.sharedVideoActivity?.videoId && state.sharedVideoActivity.messageId === data.message_id) {
-        hideSharedVideo();
-      }
-      if (youtubeReview?.watch?.messageId === data.message_id) {
-        closeModals();
-      }
-      const target = findMessageById(String(data.message_id || ""));
-      if (target && !target.deleted) {
-        if (data.body !== undefined) {
-          target.body = String(data.body);
-        }
-        target.edited_at_ms = Number(data.edited_at_ms || Date.now());
-        renderTimeline();
-        renderThreadDrawer();
-      }
+      applyMessageChange(data, false);
     } else if (eventName === "watch_sync") {
       recordSharedVideoActivity(data);
       handleWatchSignal(data);
@@ -4331,36 +4396,7 @@
         renderThreadDrawer();
       }
     } else if (eventName === "message_deleted") {
-      if (relayRepairView?.target?.messageId === data.message_id && data.message_id) closeModals();
-      if (data.message_id) {
-        refreshPendingDms(String(data.message_id));
-      }
-      if (savedImagePreview?.entry.message_id === data.message_id) {
-        clearSavedImagePreview();
-      }
-      if (savedVideoPreview?.messageId === data.message_id) {
-        clearSavedVideoPreview();
-      }
-      if (state.sharedVideoActivity?.messageId === data.message_id) {
-        hideSharedVideo();
-      }
-      if (state.watchSession?.messageId === data.message_id || youtubeReview?.watch?.messageId === data.message_id) {
-        closeModals();
-      }
-      const target = findMessageById(data.message_id);
-      if (data.scope_kind === "dm" || target?.scope_kind === "dm") {
-        void refreshDmUnreadCounts();
-      }
-      if (target) {
-        target.deleted = true;
-        target.body = "";
-        target.attachments = [];
-        target.embed = null;
-        target.edited_at_ms = null;
-        renderComposeStaging();
-        renderTimeline();
-        renderThreadDrawer();
-      }
+      applyMessageChange(data, true);
     } else if (eventName === "verification_policy" && state.unlocked &&
         typeof data.require_verified_contacts === "boolean") {
       state.requireVerifiedContacts = data.require_verified_contacts;
@@ -4466,6 +4502,28 @@
   }
 
   /* Media Upload & Blob Decryption */
+  function evictUnreferencedMedia(keys) {
+    if (!keys.size) return;
+    for (const messages of state.messagesByScope.values()) {
+      for (const { attachments } of messages) {
+        for (const attachment of attachments) {
+          keys.delete(attachmentKey(attachment));
+        }
+      }
+    }
+    for (const key of keys) {
+      const entry = state.decryptedMediaCache.get(key);
+      if (entry) {
+        if (el("lightbox-img").src === entry.url) {
+          closeModals();
+        }
+        URL.revokeObjectURL(entry.url);
+        state.activeObjectUrls.delete(entry.url);
+        state.decryptedMediaCache.delete(key);
+      }
+    }
+  }
+
   function attachmentKey(att) {
     if (!att || typeof att !== "object") {
       return "";
@@ -9520,9 +9578,14 @@
   function renderAttachmentElement(att, message, attachmentIndex) {
     const card = makeEl("div", "attachment-card");
     const revision = state.channelRemovalRevisions.get(message.scope_id);
-    const isCurrent = () => message.scope_kind !== "channel" ||
-      (state.channelRemovalRevisions.get(message.scope_id) === revision && hasSpaceChannel(message.scope_id));
     const key = attachmentKey(att);
+    const isCurrent = () => {
+      if (message.scope_kind === "channel" &&
+          (state.channelRemovalRevisions.get(message.scope_id) !== revision || !hasSpaceChannel(message.scope_id))) return false;
+      const row = findMessageById(message.message_id);
+      return state.unlocked && row && !row.deleted && row.scope_id === message.scope_id &&
+        row.scope_kind === message.scope_kind && attachmentKey(row.attachments[attachmentIndex]) === key;
+    };
     const decrypted = state.decryptedMediaCache.get(key);
     const filename = String(att.filename || (decrypted && decrypted.filename) || "encrypted-blob");
     const mime = String(att.mime || (decrypted && decrypted.mime) || "application/octet-stream");
@@ -9580,7 +9643,7 @@
         zoom.setAttribute("aria-label", "Open image " + filename);
         zoom.appendChild(img);
         zoom.addEventListener("click", () => {
-          if (isCurrent()) openImageLightbox(decrypted.url, filename, null, img.alt, zoom);
+          if (isCurrent()) openImageLightbox(decrypted.url, filename, null, img.alt, zoom, message.message_id);
         });
         if (mime === "image/gif") {
           card.appendChild(gifPreview(decrypted.url, {
@@ -10237,17 +10300,19 @@
     );
     card.dataset.messageId = msg.message_id;
 
-    if (msg.reply_to_id) {
+    if (!msg.deleted && msg.reply_to_id) {
       const parent = allMessages.find((m) => m.message_id === msg.reply_to_id);
       let snippet = "Reply to " + shortId(msg.reply_to_id);
-      if (parent) {
+      if (parent?.deleted) {
+        snippet = "Message deleted";
+      } else if (parent) {
         snippet =
           resolveAuthorLabel(parent.sender_id, parent.sender_alias) +
           ": " +
           (parent.body || "[attachment]").slice(0, 60);
       }
       const reference = makeEl("div", "msg-reply-ref", "↳ " + snippet);
-      if (msg.scope_kind === "dm") {
+      if (msg.scope_kind === "dm" && !parent?.deleted) {
         const open = makeEl("button", "btn btn-xs btn-secondary", "Open reply target");
         open.type = "button";
         open.addEventListener("click", () => jumpToSearchResult({
@@ -10304,7 +10369,9 @@
         if (!draft || msg.scope_kind !== scope?.kind || msg.scope_id !== scope.id) {
           return;
         }
-        draft.reply = msg;
+        const current = findMessageById(msg.message_id);
+        if (!current || current.deleted || current.scope_id !== scope.id || current.scope_kind !== scope.kind) return;
+        draft.reply = current;
         renderComposeStaging();
         el("compose-input").focus();
       });
@@ -10339,13 +10406,17 @@
         actions.appendChild(editBtn);
       }
 
-      const delBtn = makeEl("button", "msg-action-btn msg-action-danger", "Delete");
-      delBtn.type = "button";
-      delBtn.title = "Issue cryptographic delete tombstone";
-      delBtn.addEventListener("click", () => {
-        deleteMessage(msg.message_id);
-      });
-      actions.appendChild(delBtn);
+      const isSpaceOwner = myId && msg.scope_kind === "channel" && state.spaces.some(space =>
+        space.owner_id === myId && space.channels.some(channel => channel.channel_id === msg.scope_id));
+      if (isMine || isSpaceOwner) {
+        const delBtn = makeEl("button", "msg-action-btn msg-action-danger", "Delete");
+        delBtn.type = "button";
+        delBtn.title = "Delete this message. Others may have saved copies.";
+        delBtn.addEventListener("click", () => {
+          if (findMessageById(msg.message_id) === msg && !msg.deleted) return deleteMessage(msg.message_id);
+        });
+        actions.appendChild(delBtn);
+      }
 
       header.appendChild(actions);
     }
@@ -10353,7 +10424,7 @@
 
     if (msg.deleted) {
       card.appendChild(
-        makeEl("div", "msg-tombstone-text", "[Cryptographic Tombstone — Message Purged]")
+        makeEl("div", "msg-tombstone-text", "Message deleted")
       );
       return card;
     }
@@ -14437,10 +14508,20 @@
   }
 
   let timelineSearchRevision = 0;
+  let pendingTimelineSearch = null;
   let timelineSearchMatches = [];
   let timelineSearchNext = null;
   let timelineSearchOnOlderPage = false;
   let timelineSearchKind = null;
+
+  function invalidateMessageSearch(id) {
+    const matches = timelineSearchMatches.filter(item => item.messageId !== id);
+    if (matches.length === timelineSearchMatches.length && pendingTimelineSearch !== timelineSearchRevision) return;
+    timelineSearchRevision += 1;
+    resetTimelineSearchPager();
+    renderSearchResults(matches, "");
+    el("timeline-search-status").textContent = "A message changed. Search again for current results.";
+  }
 
   function clearTimelineSearch() {
     timelineSearchRevision += 1;
@@ -14502,7 +14583,9 @@
       top.appendChild(makeEl("span", "search-result-title", item.title));
       btn.appendChild(top);
       btn.appendChild(makeEl("div", "search-result-snippet", item.snippet));
-      btn.addEventListener("click", () => jumpToSearchResult(item));
+      btn.addEventListener("click", () => {
+        if (timelineSearchMatches.includes(item)) return jumpToSearchResult(item);
+      });
       container.appendChild(btn);
     }
   }
@@ -14607,6 +14690,7 @@
     }
     timelineSearchKind = kind;
     const revision = ++timelineSearchRevision;
+    pendingTimelineSearch = revision;
     const isLatest = () => state.unlocked && revision === timelineSearchRevision;
     const isCurrent = () => isLatest() &&
       (!channel || (hasSpaceChannel(channelId) && state.channelRemovalRevisions.get(channelId) === channelRevision)) &&
@@ -14634,6 +14718,7 @@
             channel ? "Could not search this channel." : space ? "Could not search this Space." : "Could not search saved DMs.";
       }
     } finally {
+      if (pendingTimelineSearch === revision) pendingTimelineSearch = null;
       if (isLatest()) {
         renderTimelineSearchControls();
       }
@@ -16014,9 +16099,10 @@
   }
 
   async function submitMessageEdit(messageId, rawBody) {
+    const session = state.mediaSession;
     const body = String(rawBody || "").trim();
     if (!body) {
-      showToast("Edited message cannot be empty; use Delete for tombstones.", "error");
+      showToast("Enter a message or choose Delete.", "error");
       return;
     }
     try {
@@ -16025,26 +16111,18 @@
         "/api/v1/messages/" + encodeURIComponent(messageId) + "/edit",
         { body }
       );
+      if (session !== state.mediaSession || findMessageById(messageId)?.deleted) return;
       const updated = res.message || res;
-      const target = findMessageById(messageId);
-      if (target) {
-        if (updated && updated.body !== undefined) {
-          target.body = String(updated.body);
-        } else {
-          target.body = body;
-        }
-        if (updated && updated.edited_at_ms !== undefined && updated.edited_at_ms !== null) {
-          target.edited_at_ms = Number(updated.edited_at_ms);
-        } else {
-          target.edited_at_ms = Date.now();
-        }
+      if (state.editingMessageId === messageId) {
+        state.editingMessageId = null;
+        state.editingDraftText = "";
       }
-      state.editingMessageId = null;
-      state.editingDraftText = "";
-      renderTimeline();
-      renderThreadDrawer();
+      applyMessageChange({
+        message_id: messageId, body: updated.body ?? body, edited_at_ms: updated.edited_at_ms,
+      }, false);
       showToast("Updated encrypted message.", "success");
     } catch (err) {
+      if (session !== state.mediaSession) return;
       showToast("Message edit failed: " + err.message, "error");
     }
   }
@@ -16351,25 +16429,19 @@
   }
 
   async function deleteMessage(messageId) {
+    const session = state.mediaSession;
     try {
       await apiRequest(
         "POST",
         "/api/v1/messages/" + encodeURIComponent(messageId) + "/delete",
         {}
       );
-      const target = findMessageById(messageId);
-      if (target) {
-        target.deleted = true;
-        target.body = "";
-        target.attachments = [];
-        target.embed = null;
-        target.edited_at_ms = null;
-      }
-      renderTimeline();
-      renderThreadDrawer();
-      showToast("Published cryptographic delete tombstone.", "info");
+      if (session !== state.mediaSession) return;
+      if (!findMessageById(messageId)?.deleted) applyMessageChange({ message_id: messageId }, true);
+      showToast("Message deleted. Others may have saved copies.", "info");
     } catch (err) {
-      showToast("Tombstone delete failed: " + err.message, "error");
+      if (session !== state.mediaSession) return;
+      showToast("Could not delete message: " + err.message, "error");
     }
   }
 

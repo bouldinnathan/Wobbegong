@@ -544,6 +544,11 @@ no credit. Keep payouts, markets and outside compute disabled.
 - [ ] STORE-15 Support separate quotas on disks, NAS and authorized cloud stores. Check actual retrieval, owner withdrawal and correlated failures, including a whole operator going offline.
 - [ ] STORE-16 Enforce conversation retention, edit and retraction windows across managed quotes, indexes and restores. Keep independent grants separate from revocable references.
 
+  Development builds [refresh draft quotes and clear obsolete search results](PRIVACY.md#edited-and-deleted-messages).
+  Delayed history and attachment searches did not restore the deleted item.
+  Chromium closed its open image and cleared the download link while leaving
+  a separate message available. Retention windows and restore checks remain open.
+
 **Exit** — Authorized reuse and recovery work under bounded storage, including
 when a peer leaves. Follow the [shared storage decisions](DISCORD_COMMUNITY_BETA_PLAN.md).
 

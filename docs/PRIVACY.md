@@ -193,6 +193,21 @@ temporary files. An interrupted change can leave a private
 like a backup. Existing copies may still open with the old passphrase.
 Changing the passphrase does not revoke a compromised identity.
 
+## Edited and deleted messages
+
+In development builds after v0.1.4, a live edit updates the quoted text
+in a reply draft. Deleting the original removes the quote and leaves your
+unsent text intact. When a search result changes or a change arrives during
+a search, the browser keeps your query and prompts you to search again.
+A history page already on its way cannot put the old version back.
+
+The author can delete their message. A Space owner can also remove someone
+else’s channel post. When the browser receives the deletion, it closes the
+message’s image preview and removes draft attachments that reference that
+message. An independent message can still authorize the same file. Saved
+downloads, copied text and screenshots can survive deletion. A disconnected
+browser needs to learn of the change before it can apply it.
+
 ## Development build after v0.1.4 — Space removal
 
 Removing someone rotates the Space keys and blocks invitations to that
