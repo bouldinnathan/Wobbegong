@@ -20,26 +20,9 @@ package_version() {
         die 'Choose an exact package version such as 0.1.3-1.'
 }
 
-# Install only the desktop payload of an approved, signed release. This path
-# never adds a system trust anchor, registers services or runs package hooks.
-portable_install() {
-    PATH=/usr/sbin:/usr/bin:/sbin:/bin
-    export PATH
-    umask 077
-    [ "$(id -u)" -ne 0 ] || die 'Run portable setup as your regular desktop user.'
-    [ "$(uname -sm)" = "Linux x86_64" ] || die 'Portable setup requires Linux x86-64.'
-    for tool in curl flock gpg python3 zstd; do
-        command -v "$tool" >/dev/null || die "Install $tool first, then retry portable setup."
-    done
-    [ "$#" -ge 2 ] && [ "$#" -le 3 ] || die 'Use --portable VERSION [ABSOLUTE_DIRECTORY].'
-    version=$2
-    destination=${3-"$HOME/Wobbegong-portable"}
-    case "$destination" in /*) ;; *) die 'Use an absolute path for the portable desktop.' ;; esac
-    package_version "$version"
-    work=$(mktemp -d /tmp/wobbegong-portable.XXXXXXXX)
-    trap 'rm -r -- "$work"' EXIT
-    trap 'exit 1' HUP INT TERM
-    artifact="$feed/arch/x86_64/wobbegong-$version-x86_64.pkg.tar.zst"
+download_portable() {
+    command -v curl >/dev/null || die 'Install curl to download a portable release.'
+    artifact="$feed/arch/x86_64/$package"
     for file in publisher.gpg payload.sig payload; do
         case "$file" in
             publisher.gpg) url=$feed/wobbegong.gpg; limit=262144 ;;
@@ -50,6 +33,85 @@ portable_install() {
             --max-filesize "$limit" -fsSL "$url" -o "$work/$file" ||
             die 'Portable download failed. Check the approved package version and connection.'
     done
+}
+
+stage_portable_transfer() {
+    # Nothing on the transfer is executed. Copy through descriptors before
+    # verification so replacing a file cannot change the verified payload.
+    python3 -I - "$work" "$package" "$1" <<'TRANSFER'
+import os, stat, sys
+from pathlib import Path
+
+work, package, source = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+try:
+    folder = os.open(Path(source), os.O_DIRECTORY | os.O_NOFOLLOW)
+    for name, output, limit in (
+        ("wobbegong.gpg", "publisher.gpg", 262144),
+        (package + ".sig", "payload.sig", 65536),
+        (package, "payload", 134217728),
+    ):
+        fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=folder)
+        with os.fdopen(fd, "rb") as src, (work / output).open("xb") as dst:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
+                sys.exit("Invalid portable transfer file type or size.")
+            remaining = info.st_size
+            while remaining:
+                chunk = src.read(min(remaining, 1024 * 1024))
+                if not chunk:
+                    sys.exit("The portable transfer is incomplete.")
+                dst.write(chunk)
+                remaining -= len(chunk)
+            if src.read(1):
+                sys.exit("The portable transfer changed while being copied.")
+except OSError:
+    sys.exit("Cannot stage the portable transfer. Check the version, three regular files, permissions and free space.")
+TRANSFER
+}
+
+# Install only the desktop payload of an approved, signed release. This path
+# never adds a system trust anchor, registers services or runs package hooks.
+portable_install() {
+    PATH=/usr/sbin:/usr/bin:/sbin:/bin
+    export PATH
+    umask 077
+    [ "$(id -u)" -ne 0 ] || die 'Run portable setup as your regular desktop user.'
+    case "$1" in
+        --prepare-portable)
+            [ "$#" -eq 3 ] && [ -n "$3" ] || die 'Use --prepare-portable VERSION NEW_DIRECTORY.' ;;
+        --portable-offline)
+            [ "$#" -ge 3 ] && [ "$#" -le 4 ] && [ -n "$3" ] ||
+                die 'Use --portable-offline VERSION TRANSFER [ABSOLUTE_DIRECTORY].'
+            destination=${4-"$HOME/Wobbegong-portable"} ;;
+        --portable)
+            [ "$#" -ge 2 ] && [ "$#" -le 3 ] || die 'Use --portable VERSION [ABSOLUTE_DIRECTORY].'
+            destination=${3-"$HOME/Wobbegong-portable"} ;;
+    esac
+    version=$2
+    package_version "$version"
+    package="wobbegong-$version-x86_64.pkg.tar.zst"
+    work=$(mktemp -d /tmp/wobbegong-portable.XXXXXXXX)
+    trap 'rm -r -- "$work"' EXIT
+    trap 'exit 1' HUP INT TERM
+    if [ "$1" = --prepare-portable ]; then
+        mkdir -m 0700 -- "$3" || die 'Choose a new directory for this transfer.'
+        download_portable
+        cp -- "$work/publisher.gpg" "$3/wobbegong.gpg"
+        cp -- "$work/payload.sig" "$3/$package.sig"
+        cp -- "$work/payload" "$3/$package"
+        echo 'Downloaded three files. Verify them on the receiving desktop with its trusted installer and the approved version.'
+        return
+    fi
+    case "$destination" in /*) ;; *) die 'Use an absolute path for the portable desktop.' ;; esac
+    [ "$(uname -sm)" = "Linux x86_64" ] || die 'Portable setup requires Linux x86-64.'
+    for tool in flock gpg python3 zstd; do
+        command -v "$tool" >/dev/null || die "Install $tool first, then retry portable setup."
+    done
+    if [ "$1" = --portable-offline ]; then
+        stage_portable_transfer "$3"
+    else
+        download_portable
+    fi
     mkdir -m 0700 "$work/gnupg"
     gpg --no-options --homedir "$work/gnupg" --batch --no-auto-key-retrieve \
         --no-default-keyring --keyring "$work/publisher.gpg" --status-fd 1 \
@@ -60,7 +122,7 @@ portable_install() {
             END { exit !(count == 1 && trusted && !bad) }
         ' "$work/signature" || die 'Portable package failed publisher verification. Nothing was installed.'
 
-    python3 -I - "$work" "$version" "$destination" <<'PORTABLE'
+    python3 -I - "$work" "$version" "$destination" "$1" <<'PORTABLE'
 import fcntl, json, os, re, resource, shutil, stat, subprocess, sys, tarfile, tempfile
 from pathlib import Path
 
@@ -157,7 +219,11 @@ def install():
         sys.exit("Choose a portable release from 0.1.3-1 onward.")
     current = root / "current"
     data = root / "data"
-    root.mkdir(mode=0o700, exist_ok=True)
+    offline = sys.argv[4] == "--portable-offline"
+    if not offline:
+        root.mkdir(mode=0o700, exist_ok=True)
+    elif not root.is_dir():
+        sys.exit("Offline updates require an existing portable installation.")
     require_private(root)
     lock = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -175,21 +241,39 @@ def install():
             sys.exit("Already installed. Reopen with current/start in your portable folder.")
         if requested < installed:
             sys.exit("Portable downgrades are disabled.")
+    elif offline:
+        sys.exit("Offline updates require an existing portable installation.")
     elif any(root.iterdir()):
         sys.exit("Choose a new folder or an existing portable installation.")
     release = root / ("release-" + version)
-    if os.path.lexists(release):
-        sys.exit("This version directory already exists. Check for an interrupted installation.")
     with tempfile.TemporaryDirectory(dir=root) as directory:
         pending = Path(directory)
         stage = pending / "release"
         stage.mkdir(0o700)
         unpack(stage)
+        # Persist the files before making any version visible through current.
+        for item in stage.iterdir():
+            with item.open("rb") as stored:
+                os.fsync(stored.fileno())
+        staged = os.open(stage, os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(staged)
+        finally:
+            os.close(staged)
         (pending / "current").symlink_to(release.name)
         if not current.is_symlink():
             data.mkdir(0o700)
+        elif os.path.lexists(release):
+            # A previous switch may have stopped between the two renames.
+            # Preserve the inactive tree and never run anything from it.
+            require_private(release)
+            saved = Path(tempfile.mkdtemp(prefix="interrupted-", dir=root))
+            release.rename(saved / release.name)
+            print("An inactive version was kept in " + saved.name + "/ for inspection.")
         stage.rename(release)
+        os.fsync(lock)
         (pending / "current").replace(current)
+        os.fsync(lock)
     print("Portable desktop installed. Start it with current/start in your chosen folder.")
     print("Keep data/ private and in place. Updates are manual. No system package or service changed.")
 
@@ -216,7 +300,7 @@ download_offline_file() {
 }
 
 case "${1:-}" in
-    --portable)
+    --portable|--prepare-portable|--portable-offline)
         portable_install "$@"
         exit 0 ;;
     --prepare-offline|--offline-update)

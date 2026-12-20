@@ -91,6 +91,37 @@ It refuses downgrades and a switch while the launcher is running. The
 previous program directory stays on disk. Launch only through
 `current/start`. System services and package update settings stay unchanged.
 
+### Offline portable update
+
+Use the same development installer on both computers. The destination
+needs an existing portable installation and the tools above except curl.
+Choose a **newer** package version from a trusted release announcement.
+Enter the full package version, including its final revision number. The
+current public version is `0.1.3-1`. If you already have that version,
+wait for a newer approved release.
+
+On a connected Linux machine, use a new folder.
+
+```sh
+printf 'Approved package version? ' && read -r version && sh packaging/wobbegong-secure-linux/install-release.sh --prepare-portable "$version" "$HOME/wbg-portable-transfer"
+```
+
+Copy the folder to the other computer's home directory. It contains the
+package, its detached signature and the public key. Quit the portable app.
+On the offline machine, run its own trusted installer with the same version.
+For a custom location append your installation's absolute path.
+
+```sh
+printf 'Approved package version? ' && read -r version && sh packaging/wobbegong-secure-linux/install-release.sh --portable-offline "$version" "$HOME/wbg-portable-transfer"
+```
+
+The installer checks the signer against its built-in fingerprint, verifies
+the exact version and compatibility, then switches `current`. A disconnected
+computer cannot check for later fixes or key revocations. If an update
+stops before the switch, repeat it. The installer preserves any inactive
+directory for that version under `interrupted-…/` and uses freshly verified
+files. Reopen with `"$HOME/Wobbegong-portable/current/start"`.
+
 ## Open the desktop app
 
 Open Wobbegong from the application menu. Accept the suggested name or enter

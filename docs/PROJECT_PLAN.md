@@ -594,8 +594,11 @@ lock consent. An [offline APT transfer](../packaging/wobbegong-secure-linux/PUBL
 updated an isolated package root from the signed v0.1.2 to v0.1.3,
 refused altered bytes and a downgrade, and kept unrelated lists. The
 Ubuntu 26.04 guest used a user-owned APT root outside the supported OS
-list. Offline Arch upgrades, separate channel trust and upgrade recovery
-on supported systems remain open.
+list. A network-isolated [portable update](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#offline-portable-update)
+from signed v0.1.3 to staged v0.1.4 recovered an interrupted switch and
+reopened the same account. Altered files, links, pipes, replay and downgrade
+were rejected. Offline Arch system upgrades, separate channel trust and
+upgrade recovery on supported systems remain open.
 
 **Exit** — Ship useful slices independently. The v0.8 integration target
 keeps native messaging usable without a specific third party or plugin.

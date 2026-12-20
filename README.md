@@ -153,7 +153,9 @@ with `systemctl --user restart wobbegong-headless.service` or
 `systemctl --user restart wobbegong-router.service`. Unlock the headless
 vault again. Verify the installed client with `/usr/bin/wobbegong --version`.
 Development builds after v0.1.4 can [schedule or cancel one service restart](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#schedule-one-restart).
-The development installer can also [prepare and verify an offline APT update](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#offline-apt-update).
+The development installer can prepare and verify offline updates for
+[APT](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#offline-apt-update)
+and the [portable desktop](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#offline-portable-update).
 
 | OS or install type | Download | Install | Update |
 | --- | --- | --- | --- |
