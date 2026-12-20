@@ -539,8 +539,14 @@ and the [existing import formats](ROADMAP.md#discord-style-dataset-imports).
 EXT-01 also includes [unattended setup](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#unattended-setup)
 in the same development installer. Isolated fixtures exercised all three
 roles, private listener defaults, saved settings, failed setup and separate
-Arch upgrade consent. Portable installs, more distributions and real
-unattended package transactions remain open.
+Arch upgrade consent. A signed pacman desktop install passed with a local
+mirror and simulated login and sudo in a Manjaro namespace. Live service
+provisioning, portable installs and more distributions remain open.
+
+EXT-02 adds [one-time service restarts](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#schedule-one-restart).
+A disposable systemd user timer restarted a running test service, left
+a stopped one alone and supported cancellation. The CLI checks headless
+lock consent. Offline package updates remain open.
 
 **Exit** — Ship useful slices independently. The v0.8 integration target
 keeps native messaging usable without a specific third party or plugin.

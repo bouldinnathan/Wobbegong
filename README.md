@@ -152,6 +152,7 @@ run `systemctl --user daemon-reload` and then restart the service you use
 with `systemctl --user restart wobbegong-headless.service` or
 `systemctl --user restart wobbegong-router.service`. Unlock the headless
 vault again. Verify the installed client with `/usr/bin/wobbegong --version`.
+Development builds after v0.1.4 can [schedule or cancel one service restart](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#schedule-one-restart).
 
 | OS or install type | Download | Install | Update |
 | --- | --- | --- | --- |

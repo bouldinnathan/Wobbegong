@@ -1,8 +1,8 @@
-//! Read-only Linux package scheduling and local daemon status.
+//! Read-only package status and explicit one-shot Linux user service restarts.
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use serde_json::Value;
 use wbg_daemon::{
@@ -221,8 +221,135 @@ fn report(name: &str, directory: Option<&Path>) {
     println!("{name:<28}{version}");
 }
 
+const SYSTEMCTL: &str = "/usr/bin/systemctl";
+const RESTART_HELP: &str = "Use wbg updates restart router MINUTES, wbg updates restart headless MINUTES --lock-vault, or wbg updates cancel router|headless.";
+
+fn user_manager(program: &str, args: &[&str]) -> Option<String> {
+    let uid = rustix::process::getuid().as_raw();
+    let output = Command::new(program)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("LC_ALL", "C")
+        .env("XDG_RUNTIME_DIR", format!("/run/user/{uid}"))
+        .stdin(Stdio::null())
+        .args(["--user", "--no-ask-password", "--no-pager"])
+        .args(args)
+        .output()
+        .ok()?;
+    output.status.success().then_some(())?;
+    String::from_utf8(output.stdout).ok()
+}
+
+fn restart_pending(role: &str) -> Option<bool> {
+    let timer = format!("wobbegong-restart-{role}.timer");
+    let info = user_manager(
+        SYSTEMCTL,
+        &["show", "--property=LoadState,ActiveState,SubState", &timer],
+    )?;
+    match (field(&info, "LoadState="), field(&info, "SubState=")) {
+        (Some("not-found"), _) | (Some("loaded"), Some("dead" | "elapsed" | "failed")) => {
+            Some(false)
+        }
+        (Some("loaded"), Some("waiting")) => Some(true),
+        _ => None,
+    }
+}
+
+fn restart_request<'a>(
+    action: &str,
+    args: &'a [String],
+) -> Result<(&'a str, Option<u16>), &'static str> {
+    match (action, args) {
+        ("cancel", [role]) if matches!(role.as_str(), "headless" | "router") => Ok((role, None)),
+        ("restart", [role, delay, flags @ ..]) => {
+            match (role.as_str(), flags) {
+                ("router", []) => {}
+                ("headless", [flag]) if flag == "--lock-vault" => {}
+                ("headless", []) => {
+                    return Err(
+                        "Restarting headless locks this vault and ends browser sessions. Add --lock-vault to accept.",
+                    );
+                }
+                _ => return Err(RESTART_HELP),
+            }
+            let minutes = delay
+                .parse::<u16>()
+                .ok()
+                .filter(|n| (1..=1440).contains(n))
+                .ok_or("Choose a delay from 1 to 1440 whole minutes.")?;
+            Ok((role, Some(minutes)))
+        }
+        _ => Err(RESTART_HELP),
+    }
+}
+
+pub(super) fn manage_restart(action: &str, args: &[String]) -> Result<(), &'static str> {
+    let (role, delay) = restart_request(action, args)?;
+    let pending = restart_pending(role)
+        .ok_or("Cannot read restart status. Check your systemd user session.")?;
+    let timer = format!("wobbegong-restart-{role}");
+    let Some(minutes) = delay else {
+        if !pending {
+            return Err(
+                "No restart timer is waiting. A restart already in progress cannot be cancelled.",
+            );
+        }
+        user_manager(SYSTEMCTL, &["stop", &format!("{timer}.timer")])
+            .ok_or("Could not cancel the restart. Check wbg updates.")?;
+        println!("Stopped the {role} restart timer. A restart already in progress will finish.");
+        return Ok(());
+    };
+    if pending {
+        return Err(
+            "A restart is already scheduled. Cancel the pending timer before rescheduling.",
+        );
+    }
+    let service = format!("wobbegong-{role}.service");
+    user_manager(SYSTEMCTL, &["is-active", "--quiet", &service])
+        .ok_or("The selected user service must already be running.")?;
+    user_manager(SYSTEMCTL, &["daemon-reload"])
+        .ok_or("Could not reload user service definitions.")?;
+    // Fixed unit names prevent duplicates. A deliberate stop before the
+    // deadline must not be undone, even if it happens after scheduling.
+    user_manager(
+        "/usr/bin/systemd-run",
+        &[
+            "--collect",
+            "--quiet",
+            "--unit",
+            &timer,
+            &format!("--on-active={minutes}min"),
+            "--timer-property=AccuracySec=1s",
+            "--timer-property=RemainAfterElapse=no",
+            SYSTEMCTL,
+            "--user",
+            "--no-ask-password",
+            "try-restart",
+            &service,
+        ],
+    )
+    .ok_or("Could not schedule a restart. Check your systemd user session and wbg updates.")?;
+    println!(
+        "One {role} restart scheduled in {minutes} min. Cancel with wbg updates cancel {role}."
+    );
+    if role == "headless" {
+        println!("The vault will lock. Pair the browser again and unlock it after restart.");
+    } else {
+        println!("Routing and transfers will pause briefly.");
+    }
+    Ok(())
+}
+
 pub(super) fn show(config: &DaemonConfig) {
     schedule();
+    for role in ["router", "headless"] {
+        let status = match restart_pending(role) {
+            Some(true) => "pending",
+            Some(false) => "none",
+            None => "unknown",
+        };
+        println!("One-time {role} restart: {status}");
+    }
     println!("\n{:<28}{BUILD_VERSION}", "Installed CLI build");
     let client = config
         .vault_selection_error()
@@ -252,6 +379,27 @@ pub(super) fn show(config: &DaemonConfig) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scheduled_restarts_are_scoped_and_require_headless_lock_consent() {
+        let parse = |action: &str, args: &[&str]| {
+            let values = args.iter().map(|v| v.to_string()).collect::<Vec<_>>();
+            restart_request(action, &values).map(|(role, delay)| (role.to_owned(), delay))
+        };
+        assert!(parse("restart", &["headless", "10"]).is_err());
+        assert!(parse("restart", &["router", "0"]).is_err());
+        assert!(parse("restart", &["router", "1441"]).is_err());
+        assert!(parse("restart", &["desktop", "10"]).is_err());
+        assert!(parse("cancel", &["other.service"]).is_err());
+        assert_eq!(
+            parse("restart", &["headless", "10", "--lock-vault"])
+                .unwrap()
+                .1,
+            Some(10)
+        );
+        assert_eq!(parse("restart", &["router", "1440"]).unwrap().1, Some(1440));
+        assert_eq!(parse("cancel", &["headless"]).unwrap().1, None);
+    }
 
     #[test]
     fn update_evidence_requires_an_active_schedule_and_a_completed_run() {

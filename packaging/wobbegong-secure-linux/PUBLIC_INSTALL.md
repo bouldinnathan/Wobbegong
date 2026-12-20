@@ -472,7 +472,29 @@ Arch and Manjaro use `sudo pacman -Syu`, which upgrades the entire system.
 Restart a running service after upgrading with
 `systemctl --user restart wobbegong-headless.service` or
 `systemctl --user restart wobbegong-router.service`. The headless vault
-starts locked. Open the paired browser to unlock it again.
+starts locked. [Pair the browser again](#pair-a-headless-client) and
+enter your vault passphrase.
+
+### Schedule one restart
+
+Development builds after v0.1.4 can schedule a restart **after you update
+the package**. Scheduling installs nothing. Run the command on the host as
+the Linux user running the service. The systemd user service must be running.
+Omit `--profile`, `--data-dir` and `--service-vault`.
+
+Pick a quiet time. A restart interrupts active transfers and router
+forwarding. For headless, `--lock-vault` confirms that the restart will
+lock the vault. You will need a fresh browser pairing and the passphrase.
+
+| Service | Restart in 15 minutes | Cancel a pending restart |
+| --- | --- | --- |
+| Router | `wbg updates restart router 15` | `wbg updates cancel router` |
+| Headless | `wbg updates restart headless 15 --lock-vault` | `wbg updates cancel headless` |
+
+Choose a whole number of minutes from `1` to `1440`. Run `wbg updates` to
+see pending restarts. Each role can have one pending timer. The timer disappears
+if the systemd user manager stops or the host reboots. If you stop the
+service before the timer runs, systemd leaves it stopped.
 
 ## Remove Wobbegong
 

@@ -2569,6 +2569,9 @@ fn usage_text() -> &'static str {
         "  directory install <PROFILE> <ISSUE_DIR>  Install a private list against a pinned key on Linux\n",
         "  storage usage            Measure local profile disk use by category in bytes\n",
         "  updates                  Show Linux update settings, versions and restart instructions\n",
+        "  updates restart router MINUTES                 Schedule one router restart\n",
+        "  updates restart headless MINUTES --lock-vault  Restart once and lock the vault\n",
+        "  updates cancel router|headless                 Cancel a pending service restart\n",
         "  ui url [--port]          Print the headless browser URL or its port\n",
         "  ui access-code           Generate a one-time headless browser code\n",
         "  ui cancel-code           Cancel the unused code and keep paired browsers connected\n",
@@ -2763,6 +2766,15 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
     #[cfg(target_os = "linux")]
     if args == ["router", "settings"] {
         return router_settings::run();
+    }
+    #[cfg(target_os = "linux")]
+    if let [group, action, rest @ ..] = args.as_slice()
+        && group == "updates"
+    {
+        // Parse before global vault options. A scheduled restart always
+        // addresses a user service, never the caller's selected vault.
+        update_status::manage_restart(action, rest)?;
+        return Ok(ExitCode::SUCCESS);
     }
     if let [group, action, host] = args.as_slice()
         && group == "relay"
