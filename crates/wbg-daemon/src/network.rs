@@ -971,7 +971,13 @@ mod tests {
             .space;
         let invitation = owner
             .core
-            .invite_space_member(&space.space_id, InviteSpaceMemberRequest { contact_id })
+            .invite_space_member(
+                &space.space_id,
+                InviteSpaceMemberRequest {
+                    contact_id,
+                    review: None,
+                },
+            )
             .await
             .unwrap();
         let channel = owner
@@ -1062,6 +1068,7 @@ mod tests {
         let mut queued = Vec::new();
         let invite = || InviteSpaceMemberRequest {
             contact_id: contact.contact_id.clone(),
+            review: None,
         };
         for name in ["Removed", "Retained"] {
             let space = core
@@ -1164,11 +1171,32 @@ mod tests {
         let before = vault.get_space(removed_space).unwrap().unwrap();
         assert!(before.revoked_ids().unwrap().is_empty());
         assert!(!before.member_ids().unwrap().contains(member));
-        core.invite_space_member(removed_space, invite())
+        let reviewed = |verified| InviteSpaceMemberRequest {
+            review: Some(crate::types::SpaceInviteReview {
+                owner_id: lifted.owner_id.clone(),
+                epoch: lifted.epoch,
+                members: lifted.members.clone(),
+                alias: contact.alias.clone(),
+                verified,
+            }),
+            ..invite()
+        };
+        assert!(matches!(
+            core.invite_space_member(removed_space, reviewed(!contact.verified))
+                .await,
+            Err(DaemonError::Conflict(_))
+        ));
+        core.invite_space_member(removed_space, reviewed(contact.verified))
             .await
             .unwrap();
         let after = vault.get_space(removed_space).unwrap().unwrap();
         assert!(after.member_ids().unwrap().contains(member));
+        assert_eq!(after.epoch, lifted.epoch);
+        assert!(matches!(
+            core.invite_space_member(removed_space, reviewed(contact.verified))
+                .await,
+            Err(DaemonError::Conflict(_))
+        ));
         drop(vault);
         restarted.shutdown().await;
     }

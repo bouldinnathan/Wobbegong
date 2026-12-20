@@ -371,7 +371,6 @@ impl DaemonCore {
         let (invite_code, epoch, space_view, dht_items, pkg_bytes, push_targets, vault_arc) = {
             let mut guard = self.unlocked.lock().await;
             let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
-            rt.private_route = fresh_route;
 
             let mut space = rt
                 .vault
@@ -383,6 +382,27 @@ impl DaemonCore {
                 ));
             }
             Self::ensure_active_space_member(&space, &rt.account_id_str)?;
+            let mut members = space.member_ids()?;
+            let contact = rt.vault.get_contact(&contact_id)?;
+            if let Some(mut review) = req.review {
+                // Another session can invite someone without advancing the epoch.
+                // Compare the entire audience while holding the grant's lock.
+                let mut current = members.clone();
+                current.sort_unstable();
+                review.members.sort_unstable();
+                if review.owner_id != space.owner_id
+                    || review.epoch != space.epoch
+                    || review.members != current
+                    || contact
+                        .as_ref()
+                        .is_none_or(|c| c.alias != review.alias || c.verified != review.verified)
+                    || rt.vault.dm_removed(&contact_id)?
+                {
+                    return Err(DaemonError::Conflict(
+                        "refresh the Space and review the recipient and members again".into(),
+                    ));
+                }
+            }
             if space.revoked_ids()?.contains(&contact_id) {
                 return Err(DaemonError::Forbidden(
                     "allow invitations again for this removed member before sending an invite"
@@ -390,12 +410,11 @@ impl DaemonCore {
                 ));
             }
 
-            let contact = rt
-                .vault
-                .get_contact(&contact_id)?
-                .ok_or_else(|| DaemonError::NotFound(format!("contact {contact_id}")))?;
+            let contact =
+                contact.ok_or_else(|| DaemonError::NotFound(format!("contact {contact_id}")))?;
             let contact_desc = IdentityDescriptor::from_bytes(&contact.descriptor_cbor)?;
 
+            rt.private_route = fresh_route;
             rt.known_endpoints.insert(
                 contact.contact_id.clone(),
                 KnownPeerEndpoint {
@@ -406,7 +425,6 @@ impl DaemonCore {
                 },
             );
 
-            let mut members = space.member_ids()?;
             if !members.contains(&contact_id) {
                 members.push(contact_id.clone());
             }

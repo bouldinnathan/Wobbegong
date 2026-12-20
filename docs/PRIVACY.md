@@ -230,6 +230,21 @@ closes access, even if encrypted parts are cached on disk. This does not
 erase those parts, affect copies already exported, or reconstruct identifiers
 that older versions discarded before recording the deletion.
 
+## Review a Space invitation
+
+In the development browser after v0.1.4, open **Inspector → Members**.
+Select a contact or paste a saved contact’s account ID. Choose **Review
+invite** to check the Space, verification status and recipient. Expand
+**Full account ID** if names look alike. Cancel leaves access unchanged.
+
+**Add member** immediately grants access to all channels and threads.
+The recipient may see earlier messages even if you never copy the invite
+code. **Reissue invite** resends access to an existing member. If someone
+else changes the roster during review, refresh and review again. The
+daemon also checks the contact’s name and verification status before
+accepting the reviewed invitation. The terminal command `wbg spaces invite`
+and older clients can still issue invitations directly.
+
 ## Development build after v0.1.4 — Space removal
 
 Removing someone rotates the Space keys and blocks invitations to that

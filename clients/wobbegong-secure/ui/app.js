@@ -15122,6 +15122,7 @@
   }
 
   function syncInspectorButton() {
+    if (!inspectorVisible() && state.spaceInviteScope?.review) clearSpaceInviteReview();
     el("btn-toggle-inspector").setAttribute("aria-expanded", String(inspectorVisible()));
   }
 
@@ -15135,6 +15136,7 @@
   }
 
   function setInspectorTab(tabName) {
+    if (tabName !== "members" && state.spaceInviteScope?.review) clearSpaceInviteReview();
     if (tabName !== "security" && state.dmBlockPrompt) cancelDmBlockPrompt();
     state.inspectorTab = tabName;
     setInspectorOpen(true);
@@ -15387,16 +15389,59 @@
     select.replaceChildren(placeholder);
     const eligible = state.contacts.filter(contact => !owner.revoked_members.includes(contact.contact_id));
     for (const c of eligible) {
-      const opt = makeEl("option", "", c.alias + " (" + choose(c.verified, "Verified", "Unverified") + ")");
+      const opt = makeEl("option", "", spaceInviteRecipient(c));
       opt.value = c.contact_id;
       select.appendChild(opt);
     }
     select.value = eligible.some((contact) => contact.contact_id === selectedContact)
       ? selectedContact : "";
     if (selectedContact !== select.value) clearSpaceInviteCode();
+    if (state.spaceInviteScope?.review && !spaceInviteReviewCurrent(owner)) clearSpaceInviteReview();
+  }
+
+  function spaceInviteRecipient(contact) {
+    return (contact.verified ? "Verified" : "Unverified") + " · " + shortId(contact.contact_id) + " · " + contact.alias;
+  }
+
+  function spaceInviteTarget() {
+    return el("space-invite-contact-manual").value.trim() || el("space-invite-contact-select").value;
+  }
+
+  function spaceInviteReview(owner) {
+    const id = spaceInviteTarget();
+    const contact = state.contacts.find(c => c.contact_id === id);
+    if (!owner || !contact || owner.revoked_members.includes(id)) return null;
+    return {
+      spaceName: owner.name,
+      contact_id: id,
+      review: {
+        owner_id: owner.owner_id,
+        epoch: owner.epoch,
+        members: [...owner.members].sort(),
+        alias: contact.alias,
+        verified: contact.verified,
+      },
+    };
+  }
+
+  function spaceInviteReviewCurrent(owner) {
+    // A second owner session can add someone without changing the epoch.
+    const saved = state.spaceInviteScope?.review;
+    return saved && JSON.stringify(saved) === JSON.stringify(spaceInviteReview(owner));
+  }
+
+  function clearSpaceInviteReview() {
+    if (state.spaceInviteScope) state.spaceInviteScope.review = null;
+    el("space-invite-review").classList.add("hidden");
+    el("space-invite-details").open = false;
+    el("space-invite-recipient").textContent = "";
+    el("space-invite-account").textContent = "";
+    el("space-invite-audience").textContent = "";
+    el("space-invite-submit").classList.remove("hidden");
   }
 
   function clearSpaceInviteCode() {
+    clearSpaceInviteReview();
     if (state.spaceInviteScope) state.spaceInviteScope.code = "";
     clearManualCodeCopy(el("btn-copy-space-invite"));
     el("space-invite-code-out").textContent = "";
@@ -18013,15 +18058,14 @@
       el("space-invite-contact-select").value = "";
       clearSpaceInviteCode();
     });
-    el("space-invite-form").addEventListener("submit", async (ev) => {
+    el("space-invite-form").addEventListener("submit", (ev) => {
       ev.preventDefault();
       const scope = state.spaceInviteScope;
       const owner = scope && currentOwnedSpace(scope.spaceId);
       if (!owner || scope.epoch !== owner.epoch || el("space-invite-submit").disabled) {
         return;
       }
-      const target = () => el("space-invite-contact-manual").value.trim() || el("space-invite-contact-select").value;
-      const contactId = target();
+      const contactId = spaceInviteTarget();
       if (!contactId) {
         showToast("Choose a contact or paste their account ID.", "error");
         return;
@@ -18035,22 +18079,58 @@
         return;
       }
       if (!scope.lifting) el("space-lift-status").textContent = "";
+      const saved = spaceInviteReview(owner);
+      if (!saved) {
+        showToast("Choose a saved contact or paste their full account ID.", "error");
+        return;
+      }
+      scope.review = saved;
+      const existing = saved.review.members.includes(contactId);
+      el("space-invite-recipient").textContent = spaceInviteRecipient({ ...saved.review, contact_id: contactId });
+      el("space-invite-account").textContent = contactId;
+      el("space-invite-audience").textContent = existing
+        ? "This contact already belongs to “" + owner.name + "”. A new invite resends access to the Space, including earlier messages."
+        : "This contact will immediately join “" + owner.name + "” and may see earlier messages in all channels and threads.";
+      el("space-invite-confirm").textContent = existing ? "Reissue invite" : "Add member";
+      el("space-invite-submit").classList.add("hidden");
+      el("space-invite-review").classList.remove("hidden");
+      el("space-invite-cancel").focus();
+    });
+    el("space-invite-cancel").addEventListener("click", () => {
+      clearSpaceInviteReview();
+      el("space-invite-submit").focus();
+    });
+    el("space-invite-confirm").addEventListener("click", async () => {
+      const scope = state.spaceInviteScope;
+      if (!scope?.review || el("space-invite-submit").disabled) return;
+      if (!spaceInviteReviewCurrent(currentOwnedSpace(scope.spaceId))) {
+        clearSpaceInviteReview();
+        showToast("Contact or Space changed. Review the invite again.", "error");
+        return;
+      }
+      const { contact_id: contactId, review } = scope.review;
+      clearSpaceInviteReview();
       setSpaceInviteBusy(true);
       try {
         const res = await apiRequest(
           "POST",
           "/api/v1/spaces/" + encodeURIComponent(scope.spaceId) + "/invite",
-          { contact_id: contactId }
+          { contact_id: contactId, review }
         );
-        if (scope !== state.spaceInviteScope || target() !== contactId) {
+        if (scope !== state.spaceInviteScope || spaceInviteTarget() !== contactId) {
           return;
         }
         clearManualCodeCopy(el("btn-copy-space-invite"));
         scope.code = String(res.space_invite_code || "");
         el("space-invite-code-out").textContent = scope.code ? shortId(scope.code) : "";
         el("space-invite-output-wrap").classList.remove("hidden");
-        showToast("Membership granted. The invite code is ready.", "success");
+        showToast(review.members.includes(contactId) ? "Invite reissued." : "Member added. The invite code is ready.", "success");
       } catch (err) {
+        if (scope === state.spaceInviteScope && err.status === 409) {
+          await Promise.allSettled([refreshSpaces(), refreshContacts(false)]);
+          if (scope === state.spaceInviteScope) showToast("Contact or Space changed. Review the invite again.", "error");
+          return;
+        }
         if (scope === state.spaceInviteScope) {
           showToast("Invite not confirmed. Check membership before trying again. " + err.message, "error");
         }

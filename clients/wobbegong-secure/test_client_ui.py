@@ -8970,6 +8970,11 @@ byId.get("call-custom-room-input").value = previousCustomRoom;
 await byId.get("btn-call-join").click();
 
 // 5. Create Space, create channel, and join Space (regression guard for normalizeSpace)
+const sameNameContacts = [];
+for (const handle of ["casey_101001", "casey_101002"]) {
+  const result = await alertsFixturePost("/api/v1/contacts/resolve", { address: handle + "@example.org", alias: "Casey" });
+  sameNameContacts.push((await result.json()).contact_id);
+}
 byId.get("create-space-name").value = "Reef Lab";
 await byId.get("create-space-form").dispatch("submit");
 await new Promise((r) => setTimeout(r, 60));
@@ -9015,9 +9020,56 @@ const excludedList = byId.get("space-excluded-list");
 const excludedAction = text => findNodes(excludedList, n => n.tagName === "BUTTON" && n.textContent === text)[0];
 const invitePicker = byId.get("space-invite-contact-select");
 const offersContact = () => invitePicker.children.some(option => option.value === bobAlertsContact);
+const inviteManual = byId.get("space-invite-contact-manual");
+const inviteCancel = byId.get("space-invite-cancel");
+const inviteConfirm = byId.get("space-invite-confirm");
+const reviewSpaceInvite = () => byId.get("space-invite-form").dispatch("submit");
+const reviewedAccount = byId.get("space-invite-account");
+const reviewedRecipient = byId.get("space-invite-recipient");
+const reviewedAudience = byId.get("space-invite-audience");
+const inviteShortId = id => id.slice(0, 13) + "…" + id.slice(-6);
+for (const id of sameNameContacts) {
+  const label = invitePicker.children.find(option => option.value === id)?.textContent;
+  if (!label?.includes("Casey") || !label.includes(inviteShortId(id))) {
+    throw new Error("The Space picker must distinguish contacts with identical names by account ID");
+  }
+}
+invitePicker.value = sameNameContacts[0];
+await invitePicker.dispatch("change");
+await reviewSpaceInvite();
+if (spaceControlHidden("space-invite-review") || document.activeElement !== inviteCancel ||
+    !reviewedRecipient.textContent.includes("Casey") || !reviewedRecipient.textContent.includes("Unverified") ||
+    !reviewedRecipient.textContent.includes(inviteShortId(sameNameContacts[0])) ||
+    reviewedAccount.textContent !== sameNameContacts[0] || byId.get("space-invite-details").open ||
+    !reviewedAudience.textContent.includes("Reef Lab") || !reviewedAudience.textContent.includes("earlier messages") ||
+    reviewedAudience.textContent.includes("already") || spaceMembershipCalls.length) {
+  throw new Error("Review must identify the recipient and earlier history risk before granting access");
+}
+byId.get("space-invite-details").open = true;
+await inviteCancel.click();
+await inviteConfirm.click();
+if (!spaceControlHidden("space-invite-review") || reviewedAccount.textContent ||
+    byId.get("space-invite-details").open || spaceMembershipCalls.length) {
+  throw new Error("Cancel must clear the recipient and invalidate confirmation");
+}
+await reviewSpaceInvite();
+inviteManual.value = sameNameContacts[1];
+await inviteManual.dispatch("input");
+await inviteConfirm.click();
+if (!spaceControlHidden("space-invite-review") || spaceMembershipCalls.length) {
+  throw new Error("Editing the reviewed target must require a fresh review even for the same display name");
+}
 invitePicker.value = bobAlertsContact;
 await invitePicker.dispatch("change");
-await byId.get("space-invite-form").dispatch("submit");
+await reviewSpaceInvite();
+if (!reviewedRecipient.textContent.includes("Verified") || reviewedAccount.textContent !== bobAlertsContact ||
+    spaceMembershipCalls.length) throw new Error("Check the verified account before confirming the invitation");
+await inviteConfirm.click();
+const spaceOwnerId = "WBG0:local_acct_01";
+const expectedReview = { owner_id: spaceOwnerId, epoch: 1, members: [spaceOwnerId], alias: "cara", verified: true };
+if (!isDeepStrictEqual(spaceMembershipCalls[0]?.body, { contact_id: bobAlertsContact, review: expectedReview })) {
+  throw new Error("Confirm must send the reviewed identity and exact Space membership snapshot");
+}
 await waitForUi(() => spaceAudience.textContent.includes("All 2 Space members"), "Missing test Space member");
 await findNodes(spaceRoster, n => n.tagName === "BUTTON")[0].click();
 await waitForUi(() => excludedAction("Allow invitations again"), "Owner must see the excluded member");
@@ -9044,15 +9096,27 @@ if (spaceMembershipCalls.length !== 3 || !lift.path.endsWith("/lift-revocation")
     !spaceAudience.textContent.includes("Only you") || byId.get("space-invite-code-out").textContent) {
   throw new Error("Explicitly allowing invitations must not issue an invite or restore membership");
 }
-byId.get("space-invite-contact-manual").value = "WBG0:contact_fixture";
-await byId.get("space-invite-form").dispatch("submit");
+inviteManual.value = bobAlertsContact;
+await inviteManual.dispatch("input");
+await reviewSpaceInvite();
+if (reviewedAccount.textContent !== bobAlertsContact || reviewedAudience.textContent.includes("already") ||
+    spaceMembershipCalls.length !== 3) throw new Error("A lifted exclusion still requires a new membership review");
+await inviteConfirm.click();
 await waitForUi(() => spaceAudience.textContent.includes("All 2 Space members, including you"),
   "Inviting a contact must update the channel audience before copying a code");
 const staleRevoke = findNodes(spaceRoster, node => node.tagName === "BUTTON")[0];
 if (!staleRevoke || !byId.get("thread-audience").textContent.includes(spaceAudience.textContent) ||
-    spaceMembershipCalls.length !== 4 || spaceMembershipCalls.at(-1).body.contact_id !== "WBG0:contact_fixture") {
+    spaceMembershipCalls.length !== 4 || spaceMembershipCalls.at(-1).body.contact_id !== bobAlertsContact) {
   throw new Error("The owner can remove the new member and threads share the channel's updated audience");
 }
+await reviewSpaceInvite();
+if (!reviewedAudience.textContent.includes("already") || spaceMembershipCalls.length !== 4) {
+  throw new Error("Reissuing an invitation must explain existing access and wait for confirmation");
+}
+await inviteConfirm.click();
+if (spaceMembershipCalls.length !== 5 || !isDeepStrictEqual(spaceMembershipCalls.at(-1).body, {
+    contact_id: bobAlertsContact, review: { ...expectedReview, epoch: 2, members: [spaceOwnerId, bobAlertsContact] },
+})) throw new Error("Reissue must use the updated roster and epoch");
 const spaceInvite = byId.get("space-invite-code-out");
 navigator.clipboard.writeText = async () => { throw new Error("Clipboard access denied"); };
 await byId.get("btn-copy-space-invite").click();
@@ -9085,11 +9149,12 @@ if (!spaceRole.textContent.includes("You are a member") || !collectText(spaceRos
 }
 await staleRevoke.click();
 await staleAllow.click();
-byId.get("space-invite-contact-manual").value = "WBG0:contact_fixture";
+inviteManual.value = bobAlertsContact;
 byId.get("space-revoke-member-input").value = "WBG0:host_01";
-await byId.get("space-invite-form").dispatch("submit");
+await reviewSpaceInvite();
+await inviteConfirm.click();
 await byId.get("space-revoke-form").dispatch("submit");
-if (spaceMembershipCalls.length !== 4 || !spaceControlHidden("space-exclusions") || excludedList.children.length ||
+if (spaceMembershipCalls.length !== 5 || !spaceControlHidden("space-exclusions") || excludedList.children.length ||
     byId.get("space-lift-status").textContent) {
   throw new Error("Stale and hidden owner controls must not change membership");
 }

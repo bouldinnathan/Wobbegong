@@ -2176,21 +2176,48 @@ body.pairing {
   margin-bottom: 10px;
 }
 
+#space-invite-review {
+  padding: 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+#space-invite-details summary {
+  cursor: pointer;
+  padding: 6px 0;
+}
+#space-invite-account {
+  display: block;
+  user-select: all;
+}
+#space-invite-review .inline-row {
+  flex-wrap: wrap;
+}
+#space-invite-review .btn {
+  flex-grow: 1;
+  min-width: 0;
+}
+
 #space-exclusions {
   margin-top: 8px;
 }
 #space-exclusions-title {
   margin-top: 0;
 }
+#space-invite-form .btn,
 #space-exclusions .btn {
   min-height: 36px;
   white-space: normal;
 }
+#space-invite-form .muted-note,
 #space-exclusions .muted-note,
 #space-lift-status {
   color: var(--text-secondary);
   overflow-wrap: anywhere;
 }
+#space-invite-form :focus-visible,
 #space-exclusions :focus-visible,
 #space-lift-status:focus-visible {
   outline: 2px solid var(--text-info);

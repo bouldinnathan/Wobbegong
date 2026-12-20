@@ -901,6 +901,25 @@ pub struct ChannelEnvelopeResponse {
 pub struct InviteSpaceMemberRequest {
     /// Existing verified/known `contact_id` to invite.
     pub contact_id: String,
+    /// Snapshot confirmed by the owner. Older clients omit this field.
+    #[serde(default)]
+    pub review: Option<SpaceInviteReview>,
+}
+
+/// Space audience and recipient details displayed before an invitation.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpaceInviteReview {
+    /// Owner's account ID.
+    pub owner_id: String,
+    /// Active Space key epoch.
+    pub epoch: u64,
+    /// Full active roster before inviting this contact, including the owner.
+    pub members: Vec<String>,
+    /// Local contact alias at review time.
+    pub alias: String,
+    /// Whether the owner had verified this contact's safety code.
+    pub verified: bool,
 }
 
 /// Response returned by `POST /api/v1/spaces/{space_id}/invite`.
