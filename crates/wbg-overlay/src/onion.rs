@@ -590,7 +590,8 @@ pub fn seal_relay_directory_reply(
 /// # Errors
 ///
 /// Returns [`OverlayError::InvalidRouteLength`] if the combined route is empty
-/// or exceeds [`MAX_ROUTE_HOPS`].
+/// or exceeds [`MAX_ROUTE_HOPS`], or [`OverlayError::InvalidPeerAddress`] if
+/// a hop key repeats after joining the routes.
 pub fn compose_route_hops(
     safety: Option<&SafetyRoute>,
     private_route: &PrivateRoute,
@@ -599,33 +600,27 @@ pub fn compose_route_hops(
         return Err(OverlayError::InvalidRouteLength(0));
     }
 
-    let mut combined =
-        Vec::with_capacity(safety.map_or(0, |s| s.hops.len()) + private_route.hops.len());
-
-    if let Some(s) = safety {
-        for hop in &s.hops {
-            push_dedup_hop(&mut combined, hop);
-        }
-    }
-    for hop in &private_route.hops {
-        push_dedup_hop(&mut combined, hop);
+    let outbound = safety.map_or(&[][..], |route| route.hops.as_slice());
+    let overlap = usize::from(outbound.last() == private_route.hops.first());
+    let inbound = &private_route.hops[overlap..];
+    let count = outbound.len() + inbound.len();
+    if count > MAX_ROUTE_HOPS {
+        return Err(OverlayError::InvalidRouteLength(count));
     }
 
-    if combined.is_empty() || combined.len() > MAX_ROUTE_HOPS {
-        return Err(OverlayError::InvalidRouteLength(combined.len()));
-    }
-
+    let combined = [outbound, inbound].concat();
+    reject_repeated_hops(&combined)?;
     Ok(combined)
 }
 
-fn push_dedup_hop(hops: &mut Vec<RouteHop>, candidate: &RouteHop) {
-    if let Some(prev) = hops.last()
-        && prev.addr == candidate.addr
-        && bool::from(prev.hop_pk.ct_eq(&candidate.hop_pk))
-    {
-        return;
+fn reject_repeated_hops(hops: &[RouteHop]) -> Result<()> {
+    // The same router can appear under several addresses or a session selector.
+    for (index, hop) in hops.iter().enumerate() {
+        if hops[..index].iter().any(|prev| prev.hop_pk == hop.hop_pk) {
+            return Err(OverlayError::InvalidPeerAddress);
+        }
     }
-    hops.push(candidate.clone());
+    Ok(())
 }
 
 /// Wraps `terminal_payload` in concentric `X25519` + `BLAKE3` + `XChaCha20-Poly1305`
@@ -643,7 +638,7 @@ pub fn build_onion_envelope(hops: &[RouteHop], terminal_payload: &[u8]) -> Resul
 ///
 /// # Errors
 ///
-/// Returns an error if `hops` is empty, exceeds [`MAX_ROUTE_HOPS`], contains an empty
+/// Returns an error if `hops` is empty, exceeds [`MAX_ROUTE_HOPS`], repeats a key, contains an empty
 /// address on a forwarding target, or exceeds [`crate::ENVELOPE_BUCKETS`].
 pub fn build_onion_envelope_with_route_id(
     hops: &[RouteHop],
@@ -662,6 +657,7 @@ pub(crate) fn build_with_storage(
     if hops.is_empty() || hops.len() > MAX_ROUTE_HOPS {
         return Err(OverlayError::InvalidRouteLength(hops.len()));
     }
+    reject_repeated_hops(hops)?;
     for hop in hops {
         if hop.addr.trim().is_empty() {
             return Err(OverlayError::InvalidPeerAddress);
@@ -741,6 +737,11 @@ pub fn peel_onion_layer(node_hop_sk: &[u8; 32], envelope: &SealedEnvelope) -> Re
         } => {
             if next_addr.trim().is_empty() {
                 return Err(OverlayError::InvalidPeerAddress);
+            }
+            // Each peel consumes at least one wire bucket, bounding transit
+            // depth even for a route constructed outside this implementation.
+            if inner_wire_bytes.len() >= envelope.bucket_size() {
+                return Err(OverlayError::MalformedInnerFraming);
             }
             let inner_env = SealedEnvelope::from_wire_bytes(inner_wire_bytes)?;
             Ok(PeelOutcome::Forward {

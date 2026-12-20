@@ -298,7 +298,15 @@ path. Withdrawing one list disconnected that helper while the other group
 kept its route. User and device membership controls are tracked separately.
 
 - [ ] NET-26 Route encrypted DMs and receipts across at least three approved routers. Choose a healthy path automatically and fail over when a middle router disappears. Preserve ordering, avoid duplicates and queue when no permitted route remains.
-- [ ] NET-27 Prevent routing loops and excessive forwarding. Limit hops, repeated traffic, queue size and forwarding rate. Check a cyclic mesh and confirm ordinary traffic can still pass without exposing message contents.
+- [x] NET-27 Prevent routing loops and excessive forwarding. Limit hops, repeated traffic, queue size and forwarding rate. Check a cyclic mesh and confirm ordinary traffic can still pass without exposing message contents.
+
+The development build rejects repeated router identities, including aliases,
+and immediate reversals on a live link. Each forwarded frame must be
+smaller than its enclosing frame. A relay remembers up to 8,192 fingerprints
+of sealed frames for at most ten seconds in memory. It drops exact replays
+and applies per-link and shared forwarding limits. In a three-router cycle
+an exact replay was dropped at the first router and a fresh DM frame
+reached the recipient. Automatic route choice and failover remain NET-26.
 
 Enforce private membership, allowlists, blocklists and isolation in
 NET-16 through NET-18. Complete the public exposure review in NET-10
@@ -315,7 +323,8 @@ list from independent operators and testing first use on separate machines
 are still open. A standalone router never chooses an upstream from LAN replies.
 In an isolated Linux network the client found a router over UDP 19410,
 connected over TCP 19410 after approval and reconnected after a process
-restart with discovery disabled. A full host reboot remains unverified.
+restart with discovery disabled. A separate Arch host reboot preserved
+the router identity and the client reconnected on TCP 19410.
 
 - [x] NET-01 [released] Persist offline mode and routing privacy choices. Block silent single-relay fallback in strict mode and label degraded routes otherwise.
 - [x] NET-02 [released] Add retry, change port, invitation and offline choices. Show lock, approval, direct or relayed connections, pending messages and recovery.

@@ -2446,6 +2446,82 @@ async fn incoming_router_link_carries_a_dm_back_to_its_initiator() {
 }
 
 #[tokio::test]
+async fn cyclic_mesh_rejects_repeated_routers_and_replays_but_forwards_fresh_traffic() {
+    let a = OverlayNode::bind_loopback(true).await.unwrap();
+    let b = OverlayNode::bind_loopback(true).await.unwrap();
+    let c = OverlayNode::bind_loopback(true).await.unwrap();
+    let sender = OverlayNode::bind_loopback(false).await.unwrap();
+    let recipient = OverlayNode::bind_loopback(false).await.unwrap();
+    for (from, to) in [(&a, &b), (&b, &c), (&c, &a)] {
+        to.set_inbound_router_pins(vec![from.local_route_hop()])
+            .await;
+        from.connect_relay(&to.peer_spec()).await.unwrap();
+    }
+    recipient.connect_relay(&c.peer_spec()).await.unwrap();
+    let target = recipient.hop_public_key();
+    let path = [
+        a.local_route_hop(),
+        b.local_route_hop().router_session(),
+        c.local_route_hop().router_session(),
+        RouteHop::new(format_tunnel_addr(&target), target),
+    ];
+    // A cycle in the physical links is fine. An onion must never revisit A,
+    // even if the second reference names a session instead of its IP address.
+    for repeated in [path[0].clone(), path[0].router_session()] {
+        let mut cycle = path.to_vec();
+        cycle.insert(3, repeated);
+        assert!(matches!(
+            build_onion_envelope(&cycle, &[]),
+            Err(OverlayError::InvalidPeerAddress)
+        ));
+    }
+
+    for (id, copies) in [("first", 2), ("fresh", 1)] {
+        let packet = OverlayPacket::Message {
+            return_route: None,
+            message: AppMessage::DmRatchetFrame {
+                sender_id: sender.hop_public_key(),
+                recipient_id: target,
+                msg_id: id.into(),
+                payload: vec![7; 32],
+            },
+        };
+        let sealed = build_onion_envelope(&path, &packet.to_bytes().unwrap()).unwrap();
+        for _ in 0..copies {
+            sender
+                .send_raw_envelope(&path[0].addr, &sealed)
+                .await
+                .unwrap();
+        }
+        let received = recipient
+            .recv_message_timeout(Duration::from_secs(2))
+            .await
+            .unwrap();
+        assert!(
+            matches!(received.message, AppMessage::DmRatchetFrame { msg_id, .. } if msg_id == id)
+        );
+        if copies > 1 {
+            // Wait for the second TCP submission before testing fresh traffic.
+            timeout(Duration::from_secs(1), async {
+                while a.dropped_rate_limited() == 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the entry router must count the replay");
+        }
+    }
+    assert_eq!(a.dropped_rate_limited(), 1);
+    for router in [&a, &b, &c] {
+        assert_eq!(router.relayed_envelopes(), 2);
+        assert_eq!(router.delivered_local_envelopes(), 0);
+    }
+    for node in [a, b, c, sender, recipient] {
+        node.shutdown();
+    }
+}
+
+#[tokio::test]
 async fn private_router_directory_keeps_links_out_of_bootstrap_and_queries() {
     let upstream = OverlayNode::bind_loopback(true).await.unwrap();
     let private = OverlayNode::bind(OverlayConfig {

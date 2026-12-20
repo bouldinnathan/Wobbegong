@@ -80,6 +80,14 @@ can share those details. A connection can outlive removal from the list
 until the next local refresh. Keep group listeners on a trusted network.
 Account and device membership checks remain separate work.
 
+## Development build after v0.1.4 — forwarding limits
+
+Relays keep a short in-memory record of sealed frame fingerprints to
+discard duplicate traffic. A relay can recognize identical ciphertext
+during that window. The record holds at most 8,192 entries for up to ten
+seconds. It contains no destination, account name or message text. It
+is never written to the mailbox or logs. Fresh retries use new envelopes.
+
 ## Private-alpha identity, storage and cleanup — 2026-10-18
 
 The [current plan](PRIVATE_ALPHA_PLAN.md) uses pseudonymous accounts. Identity

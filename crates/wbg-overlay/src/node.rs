@@ -3,7 +3,7 @@
 //! and `AppMessage` / `AppCall` RPC engine.
 
 use core::fmt;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr, SocketAddrV4};
 use std::path::PathBuf;
@@ -509,6 +509,14 @@ struct ForwardBudget {
 }
 
 impl ForwardBudget {
+    fn new(allowance: usize) -> Self {
+        Self {
+            allowance,
+            used: 0,
+            since: Instant::now(),
+        }
+    }
+
     fn take(&mut self, bytes: usize) -> bool {
         let now = Instant::now();
         if now.duration_since(self.since) >= Duration::from_secs(1) {
@@ -519,6 +527,44 @@ impl ForwardBudget {
             return false;
         }
         self.used += bytes;
+        true
+    }
+}
+
+// This is an in-memory filter for repeated ciphertext, not a history of
+// contacts, messages or delivery. A genuine retry seals a new onion.
+const FORWARD_REPLAY_SLOTS: usize = 8192;
+const FORWARD_REPLAY_TTL: Duration = Duration::from_secs(10);
+
+#[derive(Default)]
+struct ForwardWindow {
+    active: HashSet<blake3::Hash>,
+    fifo: VecDeque<(Instant, blake3::Hash)>,
+    budget: Option<ForwardBudget>,
+}
+
+impl ForwardWindow {
+    fn admit(&mut self, key: blake3::Hash, bytes: usize) -> bool {
+        let now = Instant::now();
+        while self
+            .fifo
+            .front()
+            .is_some_and(|(seen, _)| now.duration_since(*seen) >= FORWARD_REPLAY_TTL)
+        {
+            if let Some((_, old)) = self.fifo.pop_front() {
+                self.active.remove(&old);
+            }
+        }
+        if self.active.contains(&key) || self.budget.as_mut().is_some_and(|b| !b.take(bytes)) {
+            return false;
+        }
+        if self.fifo.len() >= FORWARD_REPLAY_SLOTS
+            && let Some((_, old)) = self.fifo.pop_front()
+        {
+            self.active.remove(&old);
+        }
+        self.active.insert(key);
+        self.fifo.push_back((now, key));
         true
     }
 }
@@ -537,7 +583,8 @@ struct NodeState {
     max_frames_per_sec_per_conn: u32,
     ip_limiter: Arc<IpConnLimiter>,
     forward_slots: Arc<Semaphore>,
-    forward_budget: Option<StdMutex<ForwardBudget>>,
+    forward_window: StdMutex<ForwardWindow>,
+    link_forward_limit: Option<usize>,
     io_timeout: Duration,
     rpc_timeout: Duration,
     dropped_invalid_frames: AtomicU64,
@@ -653,7 +700,8 @@ impl NodeState {
             .filter(|tunnel| match destination {
                 RelayDestination::Tcp(addr) => tunnel.numeric_addr == Some(addr),
                 RelayDestination::RouterSession => {
-                    tunnel.pinned_session && tunnel.slot.discovery.is_none()
+                    tunnel.pinned_session
+                        && (tunnel.slot.discovery.is_none() || self.private_router_directory)
                 }
                 RelayDestination::Tunnel(_) => false,
             })
@@ -859,13 +907,15 @@ impl OverlayNode {
             max_frames_per_sec_per_conn: config.max_frames_per_sec_per_conn,
             ip_limiter: IpConnLimiter::new(config.max_inbound_connections, config.max_conns_per_ip),
             forward_slots: Arc::new(Semaphore::new(MAX_RELAY_FORWARD_JOBS)),
-            forward_budget: config.relay_forward_bytes_per_sec.map(|allowance| {
-                StdMutex::new(ForwardBudget {
-                    allowance,
-                    used: 0,
-                    since: Instant::now(),
-                })
+            forward_window: StdMutex::new(ForwardWindow {
+                budget: config.relay_forward_bytes_per_sec.map(ForwardBudget::new),
+                ..ForwardWindow::default()
             }),
+            // Leave capacity for concurrent links without making an otherwise
+            // valid single forward larger than its per-link allowance.
+            link_forward_limit: config
+                .relay_forward_bytes_per_sec
+                .map(|limit| (limit - limit / 4).max(64 * 1024).min(limit)),
             io_timeout: config.io_timeout,
             rpc_timeout: config.rpc_timeout,
             dropped_invalid_frames: AtomicU64::new(0),
@@ -2542,6 +2592,7 @@ where
     let mut pending_bind = None;
     let mut announced_router: Option<(RouteHop, bool)> = None;
     let mut rate_window = RateWindow::new(state.max_frames_per_sec_per_conn);
+    let mut link_budget = state.link_forward_limit.map(ForwardBudget::new);
 
     let result = async {
         loop {
@@ -2681,12 +2732,32 @@ where
                             .fetch_add(1, Ordering::SeqCst);
                         continue;
                     };
-                    if state.forward_budget.as_ref().is_some_and(|budget| {
-                        !budget
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .take(envelope.bucket_size())
-                    }) {
+                    let submitting_peer = bound_tunnel
+                        .as_ref()
+                        .map(|t| t.hop_pk)
+                        .or_else(|| outbound_mailbox.map(|(pk, _)| *pk));
+                    let target = match destination {
+                        RelayDestination::Tunnel(key) => Some(key),
+                        RelayDestination::Tcp(_) | RelayDestination::RouterSession => next_hop_pk,
+                    };
+                    if target.is_none()
+                        || target == Some(state.hop_keypair.public_key())
+                        || target == submitting_peer
+                    {
+                        state
+                            .dropped_disallowed_relays
+                            .fetch_add(1, Ordering::SeqCst);
+                        continue;
+                    }
+                    // Incoming streams have already paid the per-frame cost.
+                    // Apply it to transit on outgoing links too, without
+                    // charging local delivery, mailbox acknowledgments or replies.
+                    let bytes = envelope.bucket_size();
+                    if (peer_ip.is_none() && !rate_window.try_take())
+                        || link_budget
+                            .as_mut()
+                            .is_some_and(|budget| !budget.take(bytes))
+                    {
                         state.dropped_rate_limited.fetch_add(1, Ordering::SeqCst);
                         continue;
                     }
@@ -2694,6 +2765,16 @@ where
                         state.dropped_rate_limited.fetch_add(1, Ordering::SeqCst);
                         continue;
                     };
+                    let digest = blake3::hash(envelope.as_wire_bytes());
+                    if !state
+                        .forward_window
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .admit(digest, bytes)
+                    {
+                        state.dropped_rate_limited.fetch_add(1, Ordering::SeqCst);
+                        continue;
+                    }
                     let pending = PendingRelayForward {
                         envelope,
                         _permit: permit,
@@ -2701,10 +2782,6 @@ where
                     // Replies never open a connection. On a persistent link
                     // they must be sealed for the actual bound peer. A bad
                     // reply key must not tear down an unrelated router link.
-                    let submitting_peer = bound_tunnel
-                        .as_ref()
-                        .map(|t| t.hop_pk)
-                        .or_else(|| outbound_mailbox.map(|(pk, _)| *pk));
                     let anonymous =
                         peer_ip.is_some() && bound_tunnel.is_none() && pending_bind.is_none();
                     let request =
