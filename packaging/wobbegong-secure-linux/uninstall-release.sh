@@ -123,7 +123,8 @@ printf '%s\n' 'Close Wobbegong on all accounts before continuing.' \
 [ "${1:-}" != --check ] || exit 0
 printf 'Type remove to continue: '
 IFS= read -r answer && [ "$answer" = remove ] || die 'Cancelled. No changes made.'
-sudo -v
+# Use the same authorization check as the installer on sudo-rs.
+sudo /usr/bin/true
 for unit in $units; do
     systemctl --user disable --now "$unit"
 done

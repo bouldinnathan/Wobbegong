@@ -20,6 +20,8 @@ echo "${0##*/} $*" >> "$HOME/calls"
 # Record the original invocation before emulating noninteractive sudo.
 if [ "${0##*/}" = sudo ] && [ "${1:-}" = -n ]; then
     shift
+    # Ubuntu 26.04 sudo-rs may deny ticket validation on a passwordless login.
+    if [ "${1:-}" = -v ]; then exit 1; fi
     if [ "${1:-}" = DEBIAN_FRONTEND=noninteractive ]; then shift; fi
 fi
 if [ -f "$HOME/migration" ]; then
@@ -68,6 +70,7 @@ case "${0##*/} $*" in
     'wbg vault list --selected')
         printf '%s\n' '[{' '  "data_dir": "/home/tester/desktop",' '  "vault_status": "missing"' '}]' ;;
     'wbg status') exit 1 ;;
+    'wbg ui url') echo http://127.0.0.1:28421/ ;;
     'wbg relay trust '*) exit 1 ;;
     'wbg '*' status') echo '  "relay_addr": "10.1.0.3:19410",' ;;
     'wbg '*' relay fingerprint'|'wbgd '*|'systemctl '*|'sudo '*|'curl '*) ;;
@@ -188,8 +191,11 @@ class RouterInstallerTests(unittest.TestCase):
         self.assertNotIn("sudo ", calls)
         self.assertFalse(self.config.exists())
 
-    def unattended(self, *options, arch=False, answers="", expected=0):
-        (self.home / "os-release").write_text("ID=arch\n" if arch else "ID=debian\nVERSION_ID=13\n")
+    def unattended(self, *options, arch=False, answers="", expected=0, ubuntu=None):
+        system = "ID=arch\n" if arch else "ID=debian\nVERSION_ID=13\n"
+        if ubuntu:
+            system = f"ID=ubuntu\nVERSION_ID={ubuntu}\n"
+        (self.home / "os-release").write_text(system)
         log = self.home / "calls"
         log.write_text("")
         self.sandbox("/installer", "--unattended", *options, answers=answers, expected=expected)
@@ -215,6 +221,13 @@ class RouterInstallerTests(unittest.TestCase):
                         ("--repair",)):
             with self.subTest(options=options):
                 self.unattended(*options, expected=1)
+
+    def test_ubuntu_unattended_checks_command_access_without_a_sudo_ticket(self):
+        self.unattended("--headless", ubuntu="25.10", expected=1)
+        calls = self.unattended("--headless", ubuntu="26.04")
+        self.assertIn("sudo -n /usr/bin/true", calls)
+        self.assertIn("sudo -n chmod 0644 /etc/apt/sources.list.d/wobbegong.sources", calls)
+        self.assertIn("enable --now wobbegong-headless.service", calls)
 
     def test_unattended_router_ignores_stdin_and_waits_without_a_private_address(self):
         calls = self.unattended("--router", answers="10.1.0.2:20000\n\ny\n")

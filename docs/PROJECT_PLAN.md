@@ -60,8 +60,8 @@ timer, feed and package.
 Headless pairing passed on Arch and with the signed Debian package on an
 Ubuntu 26.04 VM. Both the default and a moved, explicitly selected vault
 rejected reuse of a pairing code, restarted locked, reopened the same
-account over SSH and released the vault lock on stop. Ubuntu 26.04 is
-outside the installer support list.
+account over SSH and released the vault lock on stop. The v0.1.3 installer
+does not list Ubuntu 26.04.
 
 Isolated Ubuntu 24.04 and Debian 13 systems both passed the v0.1.2 to
 v0.1.3 APT upgrade. The installer migrated the old repository, enabled automatic
@@ -84,7 +84,7 @@ Four checks remain open in the release view.
   paired automatically on Manjaro. Ubuntu's Firefox Snap could not see
   the temporary file. The development build uses a private Snap handoff
   directory. Live confirmation of that fix and two physical devices remain
-  open. Ubuntu 26.04 is outside the supported installer list.
+  open. Ubuntu 26.04 requires the newer development installer.
 - **DAY-06** — Restart, unlock and saved history passed. The
   [open-vault passphrase check](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-before-locking-your-last-open-vault)
   helps protect a user's last working session. This account still needs
@@ -581,7 +581,7 @@ and the [existing import formats](ROADMAP.md#discord-style-dataset-imports).
 
 ## EXT | 8. Platforms, interface and integrations
 
-- [ ] EXT-01 [implemented] Extend signed Linux installs to more distributions through one bootstrap. Add portable and unattended profiles. Development builds include [read-only diagnostics](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-local-status-in-a-development-build) and [package repair](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#repair-an-installed-linux-package). Isolated pacman and APT transactions restored a missing CLI. The APT check used Ubuntu 26.04 outside the installer support list.
+- [x] EXT-01 Extend signed Linux installs to more distributions through one bootstrap. Add portable and unattended profiles. Development builds include [read-only diagnostics](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-local-status-in-a-development-build) and [package repair](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#repair-an-installed-linux-package). Isolated pacman and APT transactions restored a missing CLI.
 - [ ] EXT-02 Provide signed release channels, restart scheduling and verified peer or offline updates. Require separate consent for whole-system upgrades and preserve compatible recovery state.
 - [ ] EXT-03 Transfer selected settings and encrypted backups across devices without reviving deleted content, cloning node identities or exposing recovery secrets.
 - [x] EXT-04 Expose a versioned carrier API and manual encrypted import and export. Support fragments, one-way delivery, delayed acknowledgments and duplicate rejection.
@@ -632,8 +632,15 @@ install on Ubuntu 26.04 restarted locked and reopened the same account.
 An isolated Manjaro trial upgraded v0.1.3 to the staged v0.1.4 package
 and preserved the account identity. It rejected tampering, a swapped
 version, a linked target, an update while running and a downgrade. Both trials
-used the browser launcher without opening a window. Qualification on
-another distribution and live unattended service setup remain open.
+used the browser launcher without opening a window.
+
+On a clean Ubuntu 26.04 x86-64 guest, the development installer used
+APT to install the signed v0.1.3 package with no prompts. Under a
+restrictive umask it recognized the original private feed file and made
+the official source readable. The headless UI used loopback TCP 28421.
+The router listened on private TCP 19410 without an upstream. Neither
+role enabled automatic upgrades. Restart preserved the router identity
+and locked the client. Removal kept the router state and configuration.
 
 EXT-02 adds [one-time service restarts](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#schedule-one-restart).
 A disposable systemd user timer restarted a running test service, left
@@ -641,8 +648,8 @@ a stopped one alone and supported cancellation. The CLI checks headless
 lock consent. An [offline APT transfer](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#offline-apt-update)
 updated an isolated package root from the signed v0.1.2 to v0.1.3,
 refused altered bytes and a downgrade, and kept unrelated lists. The
-Ubuntu 26.04 guest used a user-owned APT root outside the supported OS
-list. A network-isolated [portable update](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#offline-portable-update)
+Ubuntu 26.04 guest used a user-owned APT root before installer support
+was added. A network-isolated [portable update](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#offline-portable-update)
 from signed v0.1.3 to staged v0.1.4 recovered an interrupted switch and
 reopened the same account. Altered files, links, pipes, replay and downgrade
 were rejected. Offline Arch system upgrades, separate channel trust and

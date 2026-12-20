@@ -1,7 +1,7 @@
 # Linux release packages
 
-The release package installs the existing Linux build as `wobbegong` on Ubuntu
-24.04, Debian 13, Arch Linux, and Manjaro on x86-64. The package contains the desktop
+The next release installs the Linux build as `wobbegong` on Ubuntu
+24.04 and 26.04, Debian 13, Arch Linux and Manjaro on x86-64. The package contains the desktop
 launcher and the two systemd user services. The `--headless` and `--router`
 bootstrap options select which service to start at boot. A fresh router can
 use the suggested private address or a fixed local IP. It accepts a verified

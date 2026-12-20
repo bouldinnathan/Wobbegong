@@ -19,7 +19,7 @@ case "$name $*" in
         for unit do :; done
         echo "/usr/lib/systemd/user/$unit" ;;
     'systemctl is-active '*) exit 3 ;;
-    'sudo -v') echo validated >> /home/user/calls ;;
+    'sudo /usr/bin/true') echo validated >> /home/user/calls ;;
     'sudo '*) exec "$@" ;;
     'dpkg '*|'pacman '*)
         echo "$name $*" >> /home/user/calls

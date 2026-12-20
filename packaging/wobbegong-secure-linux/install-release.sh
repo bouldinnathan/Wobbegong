@@ -355,7 +355,7 @@ elif [ "$system_upgrade" = yes ]; then
 fi
 
 # Keep authorization noninteractive even on error and rollback. Do not
-# disconnect stdin from tee, which receives the signed repository settings.
+# disconnect stdin from tee or cmp, which receive repository settings.
 run_privileged() {
     if [ "$unattended" = no ]; then
         sudo "$@"
@@ -365,7 +365,7 @@ run_privileged() {
             set -- --no-remove -o Dpkg::Options::=--force-confold "$@"
         fi
         sudo -n DEBIAN_FRONTEND=noninteractive apt-get "$@" </dev/null
-    elif [ "$1" = tee ]; then
+    elif [ "$1" = tee ] || [ "$1" = cmp ]; then
         sudo -n "$@"
     else
         sudo -n "$@" </dev/null
@@ -377,9 +377,9 @@ run_privileged() {
 command -v sudo >/dev/null || die 'The installer requires sudo for package setup.'
 . /etc/os-release
 case "$ID:${VERSION_ID:-}" in
-    ubuntu:24.04|debian:13) manager=apt ;;
+    ubuntu:24.04|ubuntu:26.04|debian:13) manager=apt ;;
     arch:*|manjaro:*) manager=pacman ;;
-    *) die "Unsupported distribution: ${PRETTY_NAME:-$ID}. Use Ubuntu 24.04, Debian 13, Arch Linux, or Manjaro." ;;
+    *) die "Unsupported distribution: ${PRETTY_NAME:-$ID}. Use Ubuntu 24.04 or 26.04, Debian 13, Arch Linux, or Manjaro." ;;
 esac
 if [ "$manager" = pacman ] && [ "$unattended" = yes ] && [ "$system_upgrade" != yes ]; then
     die 'Arch and Manjaro require --accept-system-upgrade to trust the publisher system-wide and upgrade the entire host without prompting.'
@@ -399,7 +399,7 @@ stage_offline_file() {
 }
 
 offline_update() {
-    [ "$manager" = apt ] || die 'Offline snapshots require Ubuntu 24.04 or Debian 13. Use a full system upgrade on Arch or Manjaro.'
+    [ "$manager" = apt ] || die 'Offline snapshots require Ubuntu 24.04, Ubuntu 26.04 or Debian 13. Use a full system upgrade on Arch or Manjaro.'
     [ -d "$transfer" ] && [ ! -L "$transfer" ] || die 'Choose the directory containing the offline update.'
     key=/etc/apt/keyrings/wobbegong.gpg
     [ -f "$key" ] && [ ! -L "$key" ] ||
@@ -412,7 +412,7 @@ offline_update() {
     esac
     dpkg --compare-versions "$version" gt "$installed" ||
         die 'Choose a newer approved version. Offline reinstall and downgrade are disabled.'
-    run_privileged -v || die 'Administrator access is required for the offline update.'
+    run_privileged /usr/bin/true || die 'Administrator access is required for the offline update.'
     mirror=$(run_privileged mktemp -d /var/tmp/wobbegong-offline.XXXXXXXX)
     trap 'run_privileged rm -r -- "$mirror"' EXIT
     trap 'exit 1' HUP INT TERM
@@ -745,6 +745,21 @@ write_source() {
     fi
 }
 
+matches_source() {
+    # Older installs under umask 077 can leave a root-only feed. Compare
+    # against known public content without displaying an unfamiliar file.
+    if [ -r "$source_file" ]; then
+        cmp -s - "$source_file"
+    else
+        run_privileged cmp -s - "$source_file"
+    fi
+}
+
+install_source() {
+    write_source "$feed" | run_privileged tee "$source_file" >/dev/null
+    run_privileged chmod 0644 "$source_file"
+}
+
 work=$(mktemp -d)
 trap finish_setup EXIT
 trap 'exit 1' HUP INT TERM
@@ -816,7 +831,9 @@ if [ "$automatic" = yes ] && [ "$manager" = pacman ]; then
     printf '%s\n' 'Automatic updates run pacman -Syu for the entire host.'
 fi
 
-run_privileged -v || die 'Administrator access is required. No package settings were changed.'
+# sudo-rs can require interaction for -v even when the user may run
+# commands without a password. Check an actual harmless command instead.
+run_privileged /usr/bin/true || die 'Administrator access is required. No package settings were changed.'
 case "$manager" in
     apt) source_file=/etc/apt/sources.list.d/wobbegong.sources ;;
     pacman) source_file=/etc/pacman.d/wobbegong.conf ;;
@@ -825,9 +842,9 @@ previous_feed=https://raw.githubusercontent.com/bouldinnathan/wobbegong-releases
 if [ -e "$source_file" ]; then
     [ -f "$source_file" ] && [ ! -L "$source_file" ] ||
         die "Review $source_file before retrying."
-    write_source "$feed" | cmp -s - "$source_file" ||
-        write_source "$previous_feed" | cmp -s - "$source_file" ||
-        printf '%s\n' '# Wobbegong setup interrupted. Rerun its installer to enable.' | cmp -s - "$source_file" ||
+    write_source "$feed" | matches_source ||
+        write_source "$previous_feed" | matches_source ||
+        printf '%s\n' '# Wobbegong setup interrupted. Rerun its installer to enable.' | matches_source ||
         die "Review $source_file. Setup will not replace a customized repository file."
 fi
 remember_file "$source_file"
@@ -846,7 +863,7 @@ fingerprint=$(awk -F: '$1 == "pub" { primary = 1 } $1 == "fpr" && primary { prin
 if [ "$manager" = apt ]; then
     remember_file /etc/apt/keyrings/wobbegong.gpg
     run_privileged install -D -m 0644 "$work/publisher.gpg" /etc/apt/keyrings/wobbegong.gpg
-    write_source "$feed" | run_privileged tee "$source_file" >/dev/null
+    install_source
     if [ "$mode" = repair ]; then
         # Refresh only the signed feed without removing unrelated package lists.
         set -- -o "Dir::Etc::sourcelist=$source_file" -o Dir::Etc::sourceparts=-
@@ -869,6 +886,7 @@ if [ "$manager" = apt ]; then
         run_privileged tee /etc/apt/apt.conf.d/52wobbegong-updates >/dev/null <<'EOF'
 Unattended-Upgrade::Origins-Pattern { "o=Wobbegong,l=Wobbegong,a=stable"; };
 EOF
+        run_privileged chmod 0644 /etc/apt/apt.conf.d/52wobbegong-updates
         if ! apt-config dump | grep -Eq '^APT::Periodic::Update-Package-Lists "[1-9][0-9]*";'; then
             printf '%s\n' 'APT::Periodic::Update-Package-Lists "1";' |
                 run_privileged tee -a /etc/apt/apt.conf.d/52wobbegong-updates >/dev/null
@@ -886,7 +904,7 @@ else
         run_privileged pacman-key --add "$work/publisher.gpg"
     fi
     run_privileged pacman-key --lsign-key "$publisher"
-    write_source "$feed" | run_privileged tee "$source_file" >/dev/null
+    install_source
     if ! grep -Fxq 'Include = /etc/pacman.d/wobbegong.conf' /etc/pacman.conf; then
         remember_file /etc/pacman.conf
         printf '\nInclude = /etc/pacman.d/wobbegong.conf\n' | run_privileged tee -a /etc/pacman.conf >/dev/null

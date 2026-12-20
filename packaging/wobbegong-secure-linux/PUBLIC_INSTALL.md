@@ -7,6 +7,21 @@ page. Each command downloads the installer and checks its digest before
 running it. Run only the command for your role. If it stops, see
 [Fix missing tools](#fix-missing-tools).
 
+**Ubuntu 26.04 x86-64** needs the development installer after v0.1.4.
+The v0.1.3 download still stops at its distribution check. From a trusted
+development checkout, run one command for your role.
+
+| Role | Command |
+| --- | --- |
+| Desktop | `sh packaging/wobbegong-secure-linux/install-release.sh --desktop` |
+| Headless | `sh packaging/wobbegong-secure-linux/install-release.sh --headless` |
+| Router | `sh packaging/wobbegong-secure-linux/install-release.sh --router` |
+
+These commands install the signed stable package. If the desktop opens
+Firefox Snap without pairing, keep Wobbegong running. In another terminal,
+run `/usr/bin/wbg ui url` and then `/usr/bin/wbg ui access-code`. Enter
+the code only at the local address the first command printed.
+
 ## What starts for each role
 
 The APT and pacman packages include the same three launchers. Installing
@@ -295,7 +310,7 @@ If `curl`, `sha256sum`, `mktemp`, `ip`, `flock` or `gpg` is missing,
 run the command for your distribution and retry the original installer.
 The router uses `ip` to choose its address before installing packages.
 
-**Ubuntu 24.04 and Debian 13**
+**Ubuntu 24.04, Ubuntu 26.04 and Debian 13**
 
 ```sh
 sudo apt-get update && sudo apt-get install curl ca-certificates coreutils iproute2 util-linux gpg
@@ -571,8 +586,8 @@ enter your vault passphrase.
 
 ### Offline APT update
 
-The development installer after v0.1.4 can update an offline Ubuntu 24.04
-or Debian 13 machine. It must already have an older Wobbegong package from
+The development installer after v0.1.4 can update an offline Ubuntu 24.04,
+Ubuntu 26.04 or Debian 13 machine. It must already have an older Wobbegong package from
 the official feed, the installed publisher key and all required dependencies.
 Arch and Manjaro need a full system update with `sudo pacman -Syu`.
 

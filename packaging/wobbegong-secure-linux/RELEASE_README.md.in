@@ -1,6 +1,6 @@
 # Wobbegong
 
-Encrypted chat for Ubuntu 24.04, Debian 13, Arch Linux, and Manjaro on x86-64.
+Encrypted chat for Ubuntu 24.04 and 26.04, Debian 13, Arch Linux and Manjaro on x86-64.
 This experimental release has not had an independent security review.
 Avoid sensitive conversations. [Security policy](https://github.com/bouldinnathan/Wobbegong/blob/main/SECURITY.md)
 

@@ -1,7 +1,8 @@
 # Host a headless client or router on Linux
 
 Use a trusted x86-64 host running Ubuntu 24.04, Debian 13, Arch Linux or
-Manjaro. This development guide uses the signed Linux packages. Wobbegong
+Manjaro. Ubuntu 26.04 needs the [development installer](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md).
+This guide uses the signed Linux packages. Wobbegong
 is experimental. Avoid sensitive conversations.
 
 On a NAS that supports virtual machines, create a Linux guest with its own

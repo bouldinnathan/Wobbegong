@@ -5,6 +5,12 @@ for Ubuntu 24.04, Debian 13, Arch Linux and Manjaro. The [current matrix](#curre
 distinguishes those packages from private builds and deferred platforms.
 Independent production security review remains open.
 
+The [development installer](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md)
+also accepts Ubuntu 26.04 on x86-64. A disposable guest installed the
+signed v0.1.3 APT package and started both user services without prompts.
+After restart the headless client was locked and the router kept its
+identity. Desktop pairing with Firefox Snap still needs confirmation.
+
 ## Private-alpha test scope — 2026-10-18
 
 [ADR 0018](adrs/0018-private-alpha-milestones-and-test-scope.md) targets Debian,
