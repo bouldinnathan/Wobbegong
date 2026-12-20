@@ -1058,8 +1058,16 @@ own capture clears your preview immediately, even if the network stalls.
 While the picker is open or capture is active, this tab pauses message
 chimes and desktop alerts. Unread counts still update. Cancel or stop to
 restore your previous alert setting. Silence other apps and tabs yourself
-and share a single window when possible. Screen audio is off and your
-microphone has its own control.
+and share a single window when possible.
+
+For tab sound, mute the microphone, select **Include tab audio**, then
+choose a browser tab and enable sound in the browser picker. Each new
+share starts with sound off. Wobbegong uses the call's mono voice channel
+for one source at a time. Microphone and hold-to-talk controls are
+unavailable while sending tab sound. Stop the share to switch back.
+Window, desktop and unidentified sources remain video-only, as do tabs
+without a single live audio track. A lost or muted audio track stops
+tab sound. No microphone is opened as a fallback.
 
 Camera and screen sources are separately authorized tracks. Starting or
 changing a screen share requires current user action and the platform's native

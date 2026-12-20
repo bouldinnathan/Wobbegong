@@ -355,7 +355,11 @@ and pending image decodes are discarded. Frames that precede a stop or leave
 cannot reopen the preview.
 Switching away from the viewer tab clears its preview. A visible tab can
 show the next incoming picture from an active share.
-Switching sharers clears the previous image before decoding the new one.
+The main picture and up to two additional shares clear independently.
+Presenters can choose Standard or Economy picture quality. Each share
+requires fresh consent for optional browser tab sound. The microphone
+and tab sound share one voice channel. This tab pauses message alerts
+and chimes during selection and capture, then restores the previous setting.
 Screen frames use a two-second dispatch window with up to four routes sending
 at once. The sender stops capture immediately and gets a notice if the daemon
 could not submit the stop to every intended recipient. Viewers still clear

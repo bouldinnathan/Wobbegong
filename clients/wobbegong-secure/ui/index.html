@@ -270,11 +270,14 @@
               <option value="standard" selected>Standard · 640 × 320 · up to 3 fps</option>
               <option value="economy">Economy · 384 × 192 · up to 1 fps</option>
             </select>
+            <label><input type="checkbox" id="call-screen-audio" autocomplete="off"
+                          aria-describedby="call-screen-guidance"> Include tab audio</label>
             <button type="button" id="btn-call-screen-toggle" class="btn btn-xs btn-secondary"
                     aria-describedby="call-screen-guidance" disabled>Share Screen</button>
             <p id="call-screen-guidance">Share one window or tab and silence system alerts.
               Wobbegong message alerts pause in this tab while you choose or share a screen.
-              Screen audio is off. Your microphone is separate.</p>
+              For sound, mute your microphone and choose a browser tab with audio enabled.
+              Windows and full screens share video only.</p>
           </div>
           <div id="call-deck-body" class="call-deck-body">
             <div class="call-sidebar-col">

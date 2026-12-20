@@ -484,12 +484,8 @@
       screenActive: false,
       audioTimer: null,
       screenTimer: null,
-      audioCtx: null,
       micCapture: null,
       pushToTalk: null,
-      micSource: null,
-      micProcessor: null,
-      micZeroGain: null,
       playbackCtx: null,
       playbackGain: null,
       participantAudio: new Map(),
@@ -1207,7 +1203,7 @@
       }
       showToast("Enabled sound and private desktop alerts.", "info");
     } else {
-      closeDmNotifications();
+      closeMessageNotifications();
       showToast("Muted background notification alerts.", "info");
     }
   }
@@ -1295,7 +1291,7 @@
     }
   }
 
-  function closeDmNotifications() {
+  function closeMessageNotifications() {
     state.channelNotification?.close?.();
     state.channelNotification = null;
     for (const id of state.dmNotifications.keys()) {
@@ -2429,7 +2425,7 @@
     state.network = null;
     state.networkSaving = false;
     renderNetwork();
-    closeDmNotifications();
+    closeMessageNotifications();
     state.requireVerifiedContacts = null;
     state.verificationSaving = false;
     document.getElementById("relay-trust-dialog")?.close();
@@ -4866,6 +4862,7 @@
 
   function stopMicCaptureNodes() {
     const call = state.call;
+    releaseVoiceSource(call.micCapture);
     call.micCapture = null;
     call.pushToTalk = null;
     call.audioActive = false;
@@ -4880,39 +4877,17 @@
     if (meter) {
       meter.style.width = "0%";
     }
-    if (call.micProcessor) {
-      try {
-        call.micProcessor.onaudioprocess = null;
-        call.micProcessor.disconnect();
-      } catch (_err) {
-        // Ignore disconnect error
-      }
-      call.micProcessor = null;
+  }
+
+  function releaseVoiceSource(capture) {
+    const source = capture?.voice;
+    if (!source) return;
+    capture.voice = null;
+    if (source.processor) source.processor.onaudioprocess = null;
+    for (const node of [source.processor, source.input, source.silence]) {
+      try { node?.disconnect(); } catch (_err) { /* Already disconnected. */ }
     }
-    if (call.micSource) {
-      try {
-        call.micSource.disconnect();
-      } catch (_err) {
-        // Ignore disconnect error
-      }
-      call.micSource = null;
-    }
-    if (call.micZeroGain) {
-      try {
-        call.micZeroGain.disconnect();
-      } catch (_err) {
-        // Ignore disconnect error
-      }
-      call.micZeroGain = null;
-    }
-    if (call.audioCtx) {
-      try {
-        void call.audioCtx.close().catch(() => {});
-      } catch (_err) {
-        // Ignore close error
-      }
-      call.audioCtx = null;
-    }
+    try { void source.ctx.close().catch(() => {}); } catch (_err) { /* Already closed. */ }
   }
 
   function stopAllCallMedia() {
@@ -4981,8 +4956,12 @@
     return encodeWbgPcmPacket(samples, sampleRate, WBG_CODEC_MULAW);
   }
 
-  async function transmitAudioPacket(encodedPacket) {
-    if (!state.unlocked || !state.streamConnected || !state.call.joinedRoomId || !state.call.audioActive) {
+  async function transmitAudioPacket(encodedPacket, capture = null) {
+    const call = state.call;
+    const allowed = capture && capture === call.screenCapture
+      ? call.screenActive && capture.tabAudio
+      : call.audioActive && capture === call.micCapture;
+    if (!state.unlocked || !state.streamConnected || !call.joinedRoomId || !allowed) {
       return;
     }
     el("call-audio-meter").style.width = encodedPacket.levelPct + "%";
@@ -5001,7 +4980,7 @@
 
   async function toggleCallAudio() {
     const call = state.call;
-    if (!state.unlocked || !call.joinedRoomId) {
+    if (!state.unlocked || !call.joinedRoomId || call.screenCapture?.tabAudio) {
       return;
     }
     if (call.audioActive || call.micCapture) {
@@ -5028,6 +5007,7 @@
     const call = state.call;
     if (!state.unlocked || !state.streamConnected || !call.joinedRoomId || !call.deckOpen || document.hidden ||
         !el("modal-backdrop").classList.contains("hidden") || call.audioActive || call.micCapture ||
+        call.screenCapture?.tabAudio ||
         typeof navigator.mediaDevices?.getUserMedia !== "function") {
       return;
     }
@@ -5042,9 +5022,67 @@
     }
   }
 
+  async function startVoiceSource(capture, stream, current) {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    let ctx;
+    try {
+      ctx = new AudioCtx({ sampleRate: CALL_TARGET_SAMPLE_RATE });
+    } catch (_rateErr) {
+      ctx = new AudioCtx();
+    }
+    const voice = { ctx };
+    capture.voice = voice;
+    if (ctx.state === "suspended") {
+      await ctx.resume();
+    }
+    if (capture.voice !== voice || !current()) {
+      return;
+    }
+
+    const src = ctx.createMediaStreamSource(stream);
+    const processor = ctx.createScriptProcessor(CALL_PACKET_SAMPLES, 1, 1);
+    const zeroGain = ctx.createGain();
+    voice.input = src;
+    voice.processor = processor;
+    voice.silence = zeroGain;
+    zeroGain.gain.value = 0;
+
+    let sampleQueue = [];
+    let inFlightCount = 0;
+    processor.onaudioprocess = (ev) => {
+      if (capture.voice !== voice || !current()) {
+        return;
+      }
+      const inputData = ev.inputBuffer.getChannelData(0);
+      const resampled = resampleFloat32Mono(
+        inputData,
+        ctx.sampleRate || CALL_TARGET_SAMPLE_RATE,
+        CALL_TARGET_SAMPLE_RATE
+      );
+      for (let i = 0; i < resampled.length; i += 1) {
+        sampleQueue.push(resampled[i]);
+      }
+      while (sampleQueue.length >= CALL_PACKET_SAMPLES) {
+        const chunk = Float32Array.from(sampleQueue.slice(0, CALL_PACKET_SAMPLES));
+        sampleQueue = sampleQueue.slice(CALL_PACKET_SAMPLES);
+        if (inFlightCount < 2) {
+          inFlightCount += 1;
+          const pkt = encodeWbgPcmPacket(chunk, CALL_TARGET_SAMPLE_RATE, WBG_CODEC_MULAW);
+          transmitAudioPacket(pkt, capture).finally(() => {
+            inFlightCount = Math.max(0, inFlightCount - 1);
+          });
+        }
+      }
+    };
+
+    src.connect(processor);
+    processor.connect(zeroGain);
+    zeroGain.connect(ctx.destination);
+  }
+
   async function startCallMicrophone() {
     const call = state.call;
-    if (!state.unlocked || !state.streamConnected || !call.joinedRoomId) return;
+    if (!state.unlocked || !state.streamConnected || !call.joinedRoomId || call.screenCapture?.tabAudio) return;
     const capture = {};
     call.micCapture = capture;
     renderCallDeck();
@@ -5077,60 +5115,8 @@
         }, { once: true });
       }
 
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      let ctx;
-      try {
-        ctx = new AudioCtx({ sampleRate: CALL_TARGET_SAMPLE_RATE });
-      } catch (_rateErr) {
-        ctx = new AudioCtx();
-      }
-      call.audioCtx = ctx;
-      if (ctx.state === "suspended") {
-        await ctx.resume();
-      }
-      if (call.micCapture !== capture) {
-        return;
-      }
-
-      const src = ctx.createMediaStreamSource(stream);
-      const processor = ctx.createScriptProcessor(CALL_PACKET_SAMPLES, 1, 1);
-      const zeroGain = ctx.createGain();
-      call.micSource = src;
-      call.micProcessor = processor;
-      call.micZeroGain = zeroGain;
-      zeroGain.gain.value = 0;
-
-      let sampleQueue = [];
-      let inFlightCount = 0;
-      processor.onaudioprocess = (ev) => {
-        if (call.micCapture !== capture || !call.audioActive) {
-          return;
-        }
-        const inputData = ev.inputBuffer.getChannelData(0);
-        const resampled = resampleFloat32Mono(
-          inputData,
-          ctx.sampleRate || CALL_TARGET_SAMPLE_RATE,
-          CALL_TARGET_SAMPLE_RATE
-        );
-        for (let i = 0; i < resampled.length; i += 1) {
-          sampleQueue.push(resampled[i]);
-        }
-        while (sampleQueue.length >= CALL_PACKET_SAMPLES) {
-          const chunk = Float32Array.from(sampleQueue.slice(0, CALL_PACKET_SAMPLES));
-          sampleQueue = sampleQueue.slice(CALL_PACKET_SAMPLES);
-          if (inFlightCount < 2) {
-            inFlightCount += 1;
-            const pkt = encodeWbgPcmPacket(chunk, CALL_TARGET_SAMPLE_RATE, WBG_CODEC_MULAW);
-            transmitAudioPacket(pkt).finally(() => {
-              inFlightCount = Math.max(0, inFlightCount - 1);
-            });
-          }
-        }
-      };
-
-      src.connect(processor);
-      processor.connect(zeroGain);
-      zeroGain.connect(ctx.destination);
+      await startVoiceSource(capture, stream, () => call.micCapture === capture);
+      if (call.micCapture !== capture) return;
       call.audioActive = true;
       void refreshCallDevices();
     } catch (_err) {
@@ -5351,7 +5337,7 @@
     const status = el("screen-sharing-status");
     let label = pending ? "Choosing a screen" : "";
     if (active) {
-      label = "Sharing " + capture.surface + " · Screen audio off";
+      label = "Sharing " + capture.surface + (capture.tabAudio ? " · Tab audio on" : " · Screen audio off");
       if (capture.picture) {
         label += " · " + capture.picture[2] + " × " + capture.picture[3] +
           " · Up to " + Math.ceil(1000 / capture.frameMs) + " fps";
@@ -5376,6 +5362,8 @@
 
   function stopScreenCapture() {
     const call = state.call;
+    releaseVoiceSource(call.screenCapture);
+    el("call-screen-audio").checked = false;
     call.screenCapture = null;
     call.screenActive = false;
     window.clearInterval(call.screenTimer);
@@ -5466,6 +5454,38 @@
     }
   }
 
+  async function configureTabAudio(capture, stream, videoTrack) {
+    const audio = stream.getAudioTracks?.() || [];
+    const track = audio[0];
+    const current = () => state.call.screenCapture === capture && capture.tabAudio &&
+      videoTrack.getSettings?.().displaySurface === "browser" &&
+      videoTrack.readyState !== "ended" && !videoTrack.muted &&
+      audio.length === 1 && track.readyState === "live" && !track.muted && track.enabled !== false;
+    const dropAudio = () => {
+      for (const item of audio) item.stop();
+      if (!capture.tabAudio || state.call.screenCapture !== capture) return;
+      capture.tabAudio = false;
+      releaseVoiceSource(capture);
+      renderScreenSharingControl();
+      renderCallDeck();
+      showToast("Tab sound is unavailable. Sharing video only.", "info");
+    };
+    // Picker options are hints. Never pass a system or unidentified audio
+    // stream to Web Audio, even when the browser ignores those hints.
+    if (!current()) {
+      dropAudio();
+      return;
+    }
+    track.addEventListener("ended", dropAudio, { once: true });
+    track.addEventListener("mute", dropAudio, { once: true });
+    try {
+      await startVoiceSource(capture, stream, current);
+      if (!current()) dropAudio();
+    } catch (_err) {
+      dropAudio();
+    }
+  }
+
   async function toggleScreenShare() {
     const call = state.call;
     const roomId = call.joinedRoomId;
@@ -5484,14 +5504,20 @@
       return;
     }
     const economy = el("call-screen-quality").value === "economy";
-    const capture = { frameMs: economy ? 1000 : SCREEN_FRAME_MS };
+    const audioChoice = el("call-screen-audio");
+    const tabAudio = Boolean(audioChoice.checked && !call.audioActive && !call.micCapture);
+    audioChoice.checked = false;
+    const capture = { frameMs: economy ? 1000 : SCREEN_FRAME_MS, tabAudio };
     call.screenCapture = capture;
-    closeDmNotifications();
+    closeMessageNotifications();
     renderNotifyToggleButton();
     renderScreenSharingControl();
     renderCallDeck();
     try {
-      const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      const stream = await navigator.mediaDevices.getDisplayMedia(tabAudio ? {
+        video: { displaySurface: "browser" }, audio: true, systemAudio: "exclude",
+        selfBrowserSurface: "exclude", surfaceSwitching: "exclude",
+      } : { video: true, audio: false });
       if (call.screenCapture !== capture) {
         stream.getTracks().forEach((track) => track.stop());
         return;
@@ -5511,6 +5537,8 @@
         endCapture();
         return;
       }
+      await configureTabAudio(capture, stream, track);
+      if (call.screenCapture !== capture) return;
       const video = document.createElement("video");
       video.muted = true;
       video.srcObject = stream;
@@ -6343,13 +6371,17 @@
     const leaveBtn = el("btn-call-leave");
     const audioBtn = el("btn-call-audio-toggle");
     const talkBtn = el("btn-call-push-to-talk");
+    const tabSound = Boolean(state.call.screenCapture?.tabAudio);
+    const audioChoice = el("call-screen-audio");
+    audioChoice.disabled = !joined || Boolean(state.call.screenCapture || state.call.micCapture || state.call.audioActive);
+    if (audioChoice.disabled) audioChoice.checked = false;
     const deafenBtn = el("btn-call-deafen-toggle");
     updateTestFrameControl();
 
     if (joined) {
       joinBtn.classList.add("hidden");
       leaveBtn.classList.remove("hidden");
-      audioBtn.disabled = !state.streamConnected;
+      audioBtn.disabled = !state.streamConnected || tabSound;
       deafenBtn.disabled = false;
     } else {
       joinBtn.classList.remove("hidden");
@@ -6365,7 +6397,7 @@
         microphone ? "Unmute microphone" : "Send test tone";
     audioBtn.className = "btn btn-xs " + choose(state.call.audioActive, "btn-emerald", "btn-secondary");
     const holdingTalk = state.call.pushToTalk !== null;
-    talkBtn.disabled = !joined || !state.streamConnected || !microphone ||
+    talkBtn.disabled = !joined || !state.streamConnected || !microphone || tabSound ||
       (!holdingTalk && Boolean(state.call.micCapture || state.call.audioActive));
     talkBtn.className = "btn btn-xs " + choose(holdingTalk && state.call.audioActive, "btn-emerald", "btn-secondary");
     el("call-devices").classList.toggle("hidden", !joined ||
@@ -15397,7 +15429,7 @@
     });
     window.addEventListener("pagehide", () => {
       clearOfflineSaves();
-      closeDmNotifications();
+      closeMessageNotifications();
       stopScreenSharingOnDisconnect();
       stopCallCamera(false);
       clearCallCameraView();

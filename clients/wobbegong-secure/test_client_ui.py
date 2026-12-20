@@ -2337,6 +2337,7 @@ while ((m = tagRe.exec(html)) !== null) {
   const elem = new FakeElement(tag, idMatch ? idMatch[1] : "");
   if (clsMatch) { elem.className = clsMatch[1]; }
   if (valMatch) { elem.value = valMatch[1]; }
+  if (elem.id === "call-screen-audio") elem.checked = /\bchecked\b/.test(attrs);
   if (idMatch) { byId.set(idMatch[1], elem); }
   if (/\bdata-close-modal\b/.test(attrs)) { closeModalBtns.push(elem); }
   const gateMatch = /\bdata-gate-tab="([^"]+)"/.exec(attrs);
@@ -7047,7 +7048,7 @@ const screenTrack = {
   stop() { stoppedTracks += 1; },
 };
 const shareStream = {
-  frameSize: [1920, 1080], getVideoTracks: () => [screenTrack], getTracks: () => [screenTrack],
+  frameSize: [1920, 1080], getVideoTracks: () => [screenTrack], getAudioTracks: () => [], getTracks: () => [screenTrack],
 };
 navigator.mediaDevices = {};
 let finishScreenPicker;
@@ -7056,6 +7057,8 @@ const stopSharingControl = byId.get("screen-sharing-control");
 const stopScreenButton = byId.get("btn-stop-screen-sharing");
 const screenStatus = byId.get("screen-sharing-status");
 const screenQuality = byId.get("call-screen-quality");
+const screenAudio = byId.get("call-screen-audio");
+if (screenAudio.checked) throw new Error("Sharing tab sound must require a fresh opt-in");
 await globalAlerts.click();
 const alertsBeforeShare = desktopAlerts.length;
 const chimesBeforeShare = alertChimes;
@@ -7326,21 +7329,78 @@ if (!talkButton.disabled) {
   throw new Error("Hold to talk must be unavailable when there is no microphone API");
 }
 let talkProcessor;
+let talkSource;
 class TalkAudioContext extends FakeAudioContext {
-  createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+  createMediaStreamSource(stream) { talkSource = stream; return { connect() {}, disconnect() {} }; }
   createScriptProcessor() {
     talkProcessor = { connect() {}, disconnect() {} };
     return talkProcessor;
   }
 }
 window.AudioContext = TalkAudioContext;
+const microphoneSamples = { inputBuffer: { getChannelData: () => new Float32Array(2048).fill(0.25) } };
+let unexpectedMicRequests = 0;
+for (const [surface, grant] of [
+  ["browser", "live"], ["browser", "no consent"], ["window", "live"], ["monitor", "live"],
+  ["browser", "none"], ["browser", "muted"], ["browser", "multiple"],
+]) {
+  const video = { ...fixtureMicrophone().track, kind: "video", getSettings: () => ({ displaySurface: surface }) };
+  const sound = { ...fixtureMicrophone().track, kind: "audio", muted: grant === "muted" };
+  const tracks = grant === "none" ? [] : grant === "multiple" ? [sound, { ...sound }] : [sound];
+  const display = {
+    frameSize: [1920, 1080], getVideoTracks: () => [video], getAudioTracks: () => tracks,
+    getTracks: () => [video, ...tracks],
+  };
+  navigator.mediaDevices = {
+    async getUserMedia() { unexpectedMicRequests += 1; throw new Error("Unexpected microphone request"); },
+    async getDisplayMedia(options) { screenCaptureOptions = options; return display; },
+  };
+  const consent = grant !== "no consent";
+  if (consent) screenAudio.checked = true;
+  const beforeTab = audioFramesSent.length;
+  talkSource = talkProcessor = null;
+  await screenToggle.click();
+  if (screenAudio.checked || Boolean(screenCaptureOptions.audio) !== consent ||
+      (consent && screenCaptureOptions.systemAudio !== "exclude") || video.readyState !== "live" ||
+      shareCanvas.classList.contains("hidden")) {
+    throw new Error("Tab sound consent must apply to one picker request and exclude system audio");
+  }
+  const audible = surface === "browser" && grant === "live";
+  const processTab = talkProcessor?.onaudioprocess;
+  if (audible) {
+    if (!screenStatus.textContent.includes("Tab audio on") || !audioToggle.disabled || !talkButton.disabled ||
+        talkSource !== display || !processTab || sound.readyState !== "live") {
+      throw new Error("Tab sound must use the selected display stream and exclude microphone capture");
+    }
+    processTab(microphoneSamples);
+    if (audioFramesSent.length !== beforeTab + 1 ||
+        Buffer.from(audioFramesSent.at(-1).data_b64, "base64").subarray(0, 7).toString("ascii") !== "WBGPCM1") {
+      throw new Error("Opted-in tab sound must use the voice packet format");
+    }
+  } else if (!screenStatus.textContent.includes("Screen audio off") || talkSource ||
+             tracks.some((track) => track.readyState !== "ended")) {
+    throw new Error("Window, monitor, missing, ambiguous or unapproved sound must fall back to video only");
+  }
+  releaseScreenStop = null;
+  const stoppingTab = stopScreenButton.click();
+  await waitForUi(() => releaseScreenStop, "The tab share must send a stop signal");
+  processTab?.(microphoneSamples);
+  if (unexpectedMicRequests || display.getTracks().some((track) => track.readyState !== "ended") ||
+      audioFramesSent.length !== beforeTab + Number(audible) || screenAudio.checked || talkProcessor?.onaudioprocess) {
+    throw new Error("Stop must release both tracks and discard late sound before the route responds");
+  }
+  releaseScreenStop();
+  await stoppingTab;
+  if (audioToggle.disabled || talkButton.disabled || screenAudio.disabled) {
+    throw new Error("Stopping the share must restore microphone and tab sound choices");
+  }
+}
 const talkMic = fixtureMicrophone();
 navigator.mediaDevices = { async getUserMedia() { return talkMic.stream; } };
 talkButton.focus();
 await talkButton.dispatch("keydown", { key: " " });
 const processHeldAudio = talkProcessor.onaudioprocess;
 const beforeTalk = audioFramesSent.length;
-const microphoneSamples = { inputBuffer: { getChannelData: () => new Float32Array(2048).fill(0.25) } };
 processHeldAudio(microphoneSamples);
 if (audioFramesSent.length !== beforeTalk + 1 || !talkButton.classList.contains("btn-emerald")) {
   throw new Error("Holding Space on the talk button must send microphone audio and indicate capture");
