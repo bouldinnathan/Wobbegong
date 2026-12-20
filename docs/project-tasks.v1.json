@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-20T19:51:12Z",
+  "updated_at": "2026-12-20T20:04:39Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Browser original video export preserved multi-chunk WebM bytes, reused the session copy and canceled on navigation. Android export, alternate renditions and physical playback checks remain open."
+      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Dev temporary DM sharing passed consent, expiry, lock, withdrawal, block, deletion and private notice checks. Accepted router copies follow router retention. Pooled caching and credit remain separate."
     },
     {
       "id": "B-02",

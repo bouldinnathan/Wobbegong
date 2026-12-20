@@ -114,6 +114,8 @@
   let youtubeReview = null;
   let attachmentShare = null;
   let relayRepairView = null;
+  const dmSeedNotes = new Map();
+  const dmSeedHints = new Map();
   let profileDiskRequest = null;
   let mediaStorageRequest = null;
   let mobileLimitRequest = null;
@@ -2649,6 +2651,8 @@
     state.spaces = [];
     state.channelKindsCache.clear();
     state.channelRemovalRevisions.clear();
+    clearDmSeedHints();
+    dmSeedNotes.clear();
     state.messagesByScope.clear();
     state.dmHistory = null;
     state.pendingReceipts.clear();
@@ -2751,6 +2755,9 @@
     }
     if (status.account !== undefined) {
       if (state.account?.account_id !== status.account?.account_id) {
+        if (relayRepairView) closeModals();
+        clearDmSeedHints();
+        dmSeedNotes.clear();
         clearOfflineSaveSubmissions();
         clearVaultPanel();
       }
@@ -3738,8 +3745,8 @@
                 if (event.event !== "vault_locked") {
                   if (state.streamConnected) {
                     handleNdjsonEvent(event);
-                  } else if (event.event !== "call_frame" && event.event !== "watch_sync") {
-                    // Call media and playback snapshots are applied only to the live view.
+                  } else if (!["call_frame", "watch_sync", "dm_seed_notice"].includes(event.event)) {
+                    // Call media, playback and availability hints apply only to the live view.
                     if (pendingEvents.length >= 128) {
                       throw new Error("Too many events while loading the conversation");
                     }
@@ -3760,6 +3767,7 @@
           state.streamConnected = false;
           clearStaleSavedDiscordView();
           clearSharedVideoActivity();
+          clearDmSeedHints();
           for (const watch of [state.watchSession, youtubeReview?.watch]) {
             if (watch?.mode === "share") cancelWatchSignals(watch);
             if (holdWatchFollower(watch)) {
@@ -3866,6 +3874,8 @@
           maybeNotifyIncomingMessage(msg, isActiveScope);
         }
       }
+    } else if (eventName === "dm_seed_notice") {
+      receiveDmSeedNotice(data);
     } else if (eventName === "message_edited") {
       if (state.sharedVideoActivity?.videoId && state.sharedVideoActivity.messageId === data.message_id) {
         hideSharedVideo();
@@ -3895,6 +3905,7 @@
         renderThreadDrawer();
       }
     } else if (eventName === "message_deleted") {
+      if (relayRepairView?.target?.messageId === data.message_id && data.message_id) closeModals();
       if (data.message_id) {
         refreshPendingDms(String(data.message_id));
       }
@@ -6855,6 +6866,8 @@
   }
 
   function renderVerificationPolicy() {
+    if (dmSeedHints.size && !verifiedSeedContact(state.activeContactId)) clearDmSeedHints();
+    if (relayRepairView?.target) renderSeedControls(relayRepairView);
     if (state.unlocked) endRestrictedCall();
     const available = state.unlocked && state.requireVerifiedContacts !== null;
     const toggle = el("require-verified-contacts");
@@ -8410,6 +8423,46 @@
   }
 
   const RELAY_REPAIR_PATH = "/api/v1/media/relay-repairs";
+  const SEED_HINT_TEXT = "Your contact reports a copy may be available. This has not been verified.";
+
+  function verifiedSeedContact(contactId) {
+    return state.unlocked && state.navMode === "dm" && state.activeContactId === contactId &&
+      !dmBlocked(contactId) && state.contacts.some(c => c.contact_id === contactId && c.verified);
+  }
+
+  function forgetDmSeedHint(key) {
+    window.clearTimeout(dmSeedHints.get(key)?.timer);
+    dmSeedHints.delete(key);
+    const note = dmSeedNotes.get(key);
+    if (note) {
+      note.classList.add("hidden");
+      note.textContent = "";
+    }
+  }
+
+  function clearDmSeedHints() {
+    for (const key of dmSeedHints.keys()) forgetDmSeedHint(key);
+  }
+
+  // Update only an existing card. A peer's hint must never initiate a probe,
+  // fetch, history lookup or timeline refresh (which can start a preview).
+  function receiveDmSeedNotice(data) {
+    if (!Number.isSafeInteger(data.sent_at_ms)) return;
+    const age = Date.now() - data.sent_at_ms;
+    if (age < 0 || age >= 120000 ||
+        !verifiedSeedContact(data.contact_id) || viewedScope()?.id !== data.contact_id ||
+        typeof data.message_id !== "string" || !Number.isSafeInteger(data.attachment_index)) return;
+    const key = JSON.stringify([data.contact_id, data.message_id, data.attachment_index]);
+    const note = dmSeedNotes.get(key);
+    if (!note?.isConnected || dmSeedHints.get(key)?.sentAt >= data.sent_at_ms) return;
+    if (!dmSeedHints.has(key) && dmSeedHints.size >= 32) forgetDmSeedHint(dmSeedHints.keys().next().value);
+    window.clearTimeout(dmSeedHints.get(key)?.timer);
+    const timer = window.setTimeout(() => forgetDmSeedHint(key), 120000 - age);
+    dmSeedHints.set(key, { sentAt: data.sent_at_ms, timer });
+    note.textContent = SEED_HINT_TEXT;
+    note.classList.remove("hidden");
+  }
+
   const RELAY_REPAIR_OUTCOMES = {
     scheduled: "Scheduled",
     checking: "Checking",
@@ -8430,12 +8483,20 @@
       return;
     }
     relayRepairView.controller.abort();
+    window.clearTimeout(relayRepairView.seedExpiry);
     relayRepairView = null;
     el("relay-repair-list").replaceChildren();
     el("relay-repair-destination").replaceChildren();
     el("relay-repair-filename").textContent = "";
     el("relay-repair-status").textContent = "";
     el("relay-repair-form").classList.add("hidden");
+    el("relay-seed-list").replaceChildren();
+    el("relay-seed-destination").replaceChildren();
+    el("relay-seed-minutes").value = "15";
+    el("relay-seed-status").textContent = "";
+    el("relay-seed-consent").checked = false;
+    el("relay-seed-controls").disabled = el("btn-start-relay-seed").disabled = true;
+    el("relay-seed-form").classList.add("hidden");
   }
 
   function currentRelayRepairView(view) {
@@ -8452,8 +8513,7 @@
     }
   }
 
-  function renderRelayRepairTargets() {
-    const destination = el("relay-repair-destination");
+  function renderRelayRepairTargets(destination = el("relay-repair-destination")) {
     const selected = destination.value;
     const relays = state.relayConnections?.restore_targets || [];
     const placeholder = makeEl("option", "", relays.length ? "Choose a connected relay" : "No relay connected");
@@ -8467,13 +8527,153 @@
     destination.value = relays.includes(selected) ? selected : "";
   }
 
+  function refreshSeedTargets(view) {
+    const destination = el("relay-seed-destination");
+    const previous = destination.value;
+    renderRelayRepairTargets(destination);
+    if (destination.value !== previous) el("relay-seed-consent").checked = false;
+    renderSeedControls(view);
+  }
+
+  function relayJobFilename(job) {
+    const message = findMessageById(job.message_id);
+    return message?.attachments[job.attachment_index]?.filename?.split(/[\\/]/).pop() ||
+      "Attachment " + (job.attachment_index + 1) + " · " + shortId(job.message_id);
+  }
+
+  function renderSeedControls(view) {
+    const target = view.target;
+    const jobs = view.seedJobs;
+    const current = target && verifiedSeedContact(target.contactId);
+    const selected = el("relay-seed-destination").value;
+    const connected = Boolean(selected) && (state.relayConnections?.restore_targets || []).includes(selected);
+    const reason = !target ? "" : !current ? "Temporary sharing requires a verified, unblocked contact in this DM." :
+      !view.seedEnabled ? "" :
+      jobs.some(job => job.message_id === target.messageId && job.attachment_index === target.attachmentIndex) ?
+        "Already sharing this file. Stop sharing before choosing a new router or duration." :
+      jobs.length >= 4 ? "Four files are already shared. Stop one under Manage relay repairs first." :
+      !state.relayConnections?.restore_targets?.length ? "Connect to a router before sharing." : "";
+    const note = el("relay-seed-eligibility");
+    note.textContent = reason;
+    note.classList.toggle("hidden", !reason);
+    const disabled = !current || !view.seedEnabled || view.seedBusy || Boolean(reason);
+    const consent = el("relay-seed-consent");
+    if (disabled || !connected) consent.checked = false;
+    consent.disabled = !connected;
+    el("relay-seed-controls").disabled = disabled;
+    el("btn-start-relay-seed").disabled = disabled || !connected || !consent.checked;
+    for (const button of el("relay-seed-list").querySelectorAll("button")) button.disabled = view.seedBusy;
+  }
+
+  function renderSeedJobs(view) {
+    window.clearTimeout(view.seedExpiry);
+    const now = Date.now();
+    view.seedJobs = view.seedJobs.filter(job => job.expires_at_ms > now);
+    const list = el("relay-seed-list");
+    list.replaceChildren();
+    for (const job of view.seedJobs) {
+      if (view.target && (job.message_id !== view.target.messageId ||
+          job.attachment_index !== view.target.attachmentIndex)) continue;
+      const name = relayJobFilename(job);
+      const relay = relayDisplayName(job.relay_spec);
+      const result = job.last_result === "confirmed" ? "Router acknowledged the complete upload" :
+        job.last_result === "reported_complete" ? "Router reported an existing complete copy" :
+        job.last_result === "limit_reached" ? "Attempt limit reached" :
+        RELAY_REPAIR_OUTCOMES[job.last_result] ?? "Unknown status";
+      const row = makeEl("div", "inspector-card stack-form");
+      row.appendChild(makeEl("strong", "", name));
+      row.appendChild(makeEl("p", "muted-note", relay + " · Until " + formatTimestamp(job.expires_at_ms)));
+      row.appendChild(makeEl("p", "muted-note", result + " · " + job.attempts + " of 3 attempts"));
+      const stop = makeEl("button", "btn btn-secondary btn-sm", "Stop sharing");
+      stop.type = "button";
+      stop.setAttribute("aria-label", "Stop sharing " + name + " on " + relay);
+      stop.addEventListener("click", () => updateSeeds(view, "/api/v1/media/withdraw-seed", { id: job.id }));
+      row.appendChild(stop);
+      list.appendChild(row);
+    }
+    if (view.seedJobs.length) {
+      const hadVisibleJob = Boolean(list.children.length);
+      const next = Math.min(...view.seedJobs.map(job => job.expires_at_ms));
+      view.seedExpiry = window.setTimeout(() => {
+        if (!currentRelayRepairView(view)) return;
+        renderSeedJobs(view);
+        renderSeedControls(view);
+        if (hadVisibleJob && !view.seedBusy && !list.children.length) {
+          el("relay-seed-status").textContent = "Temporary sharing ended.";
+        }
+      }, Math.min(next - now, 3600000));
+    }
+  }
+
+  // Keep the temporary endpoint independent. An older daemon can still manage
+  // its repair schedules, and a failed seed request never creates a schedule.
+  async function updateSeeds(view, path, request) {
+    if (!currentRelayRepairView(view) || view.seedBusy) return;
+    view.seedBusy = true;
+    renderSeedControls(view);
+    const status = el("relay-seed-status");
+    status.textContent = path ? "Updating temporary sharing…" : "Checking temporary sharing…";
+    let feedback = "";
+    try {
+      if (path) {
+        const result = await apiRequest("POST", path, request, view.controller.signal);
+        if (!currentRelayRepairView(view)) return;
+        if (request.id ? result?.ok !== true : !result?.id) throw new Error("unconfirmed_change");
+        feedback = request.id ? "Temporary sharing stopped. Existing router copies may remain." : "Temporary sharing started.";
+      }
+      const result = await apiRequest("GET", "/api/v1/media/seeds", null, view.controller.signal);
+      if (!currentRelayRepairView(view)) return;
+      if (!Array.isArray(result?.jobs) || result.jobs.length > 4 || result.jobs.some(job =>
+          typeof job?.id !== "string" || !job.id || typeof job.message_id !== "string" ||
+          !Number.isSafeInteger(job.attachment_index) || job.attachment_index < 0 ||
+          typeof job.relay_spec !== "string" || !Number.isSafeInteger(job.expires_at_ms) ||
+          !Number.isInteger(job.attempts) || job.attempts < 0 || job.attempts > 3)) {
+        throw new Error("invalid_seeds");
+      }
+      view.seedEnabled = result.enabled === true;
+      view.seedJobs = result.jobs;
+      renderSeedJobs(view);
+      status.textContent = !view.seedEnabled ? "Temporary sharing is unavailable on this device." :
+        feedback || (el("relay-seed-list").children.length ? "" : "No files shared temporarily.");
+    } catch (error) {
+      if (!currentRelayRepairView(view)) return;
+      if (error.code === "vault_locked") return clearBrowserVault();
+      if (!path || feedback) {
+        view.seedEnabled = false;
+        status.textContent = error.status === 404 ? "Temporary sharing is unavailable in this version." :
+          (feedback ? feedback + " " : "") + "Couldn’t load temporary sharing. Refresh status to try again.";
+      } else {
+        status.textContent = error.code === "relay_key_mismatch" ? "That router disconnected or its key changed. Choose a connected router." :
+          error.status === 404 ? "A complete local copy is required. Keep the attachment offline first." :
+          error.status === 403 ? "Verify this DM contact and check whether this device allows temporary sharing." :
+          error.status === 409 ? "This file is already shared or four files are active. Refresh status to check." :
+          "Couldn’t confirm the change. Refresh status before trying again.";
+      }
+    } finally {
+      if (currentRelayRepairView(view)) {
+        view.seedBusy = false;
+        renderSeedControls(view);
+      }
+    }
+  }
+
+  function startRelaySeed(event) {
+    event.preventDefault();
+    const view = relayRepairView;
+    if (!view?.target || !currentRelayRepairView(view)) return;
+    renderSeedControls(view);
+    const minutes = Number(el("relay-seed-minutes").value);
+    if (el("btn-start-relay-seed").disabled || ![15, 60].includes(minutes)) return;
+    const { messageId, attachmentIndex } = view.target;
+    return updateSeeds(view, relayAttachmentPath(messageId, attachmentIndex) + "/seed",
+      { relay_spec: el("relay-seed-destination").value, minutes, user_consented: true });
+  }
+
   function renderRelayRepairs(view, jobs) {
     const list = el("relay-repair-list");
     list.replaceChildren();
     for (const job of jobs) {
-      const message = findMessageById(job.message_id);
-      const name = message?.attachments[job.attachment_index]?.filename ||
-        "Attachment " + (job.attachment_index + 1) + " · " + shortId(job.message_id);
+      const name = relayJobFilename(job);
       const relay = relayDisplayName(job.relay_spec);
       const row = makeEl("div", "inspector-card");
       row.appendChild(makeEl("strong", "", name));
@@ -8552,15 +8752,20 @@
     }
     clearRelayRepairView();
     openModal("modal-relay-repairs");
-    const view = { target, session: state.mediaSession, controller: new AbortController(), busy: false };
+    const view = { target, session: state.mediaSession, controller: new AbortController(), busy: false,
+      seedEnabled: false, seedBusy: false, seedJobs: [] };
     relayRepairView = view;
     if (target) {
       el("relay-repair-form").classList.remove("hidden");
-      el("relay-repair-filename").textContent = target.filename;
+      el("relay-repair-filename").textContent = target.filename.split(/[\\/]/).pop();
       renderRelayRepairTargets();
+      el("relay-seed-form").classList.remove("hidden");
+      el("relay-seed-minutes").value = "15";
+      el("relay-seed-consent").checked = false;
+      refreshSeedTargets(view);
     }
     el("btn-close-relay-repairs").focus();
-    return loadRelayRepairs(view);
+    return Promise.all([loadRelayRepairs(view), updateSeeds(view)]);
   }
 
   function scheduleRelayRepair(ev) {
@@ -8588,7 +8793,7 @@
       "of payload acknowledged. This does not prove new storage or earn credit.";
   }
 
-  function renderRelayCopyRestore(messageId, attachmentIndex, hasDeviceCopy, filename) {
+  function renderRelayCopyRestore(messageId, attachmentIndex, hasDeviceCopy, filename, contactId) {
     const attachment = relayAttachmentPath(messageId, attachmentIndex);
     const path = attachment + "/";
     const notes = state.relayRecoveryNotes;
@@ -8741,7 +8946,9 @@
     details.appendChild(button);
     const schedule = makeEl("button", "btn btn-xs btn-secondary", "Schedule repair…");
     schedule.type = "button";
-    schedule.addEventListener("click", () => openRelayRepairView({ messageId, attachmentIndex, filename }));
+    schedule.title = "Schedule a repair or share temporarily from this device";
+    schedule.setAttribute("aria-description", schedule.title);
+    schedule.addEventListener("click", () => openRelayRepairView({ messageId, attachmentIndex, filename, contactId }));
     details.appendChild(schedule);
     panel.appendChild(details);
     panel.appendChild(note);
@@ -8828,6 +9035,15 @@
       }
     }
     if (message.scope_kind === "dm" && att.blob_cid && att.media_key) {
+      const hintKey = JSON.stringify([message.scope_id, message.message_id, attachmentIndex]);
+      const hint = makeEl("p", "muted-note dm-seed-notice hidden");
+      hint.setAttribute("role", "status");
+      dmSeedNotes.set(hintKey, hint);
+      if (verifiedSeedContact(message.scope_id) && dmSeedHints.get(hintKey)?.sentAt > Date.now() - 120000) {
+        hint.textContent = SEED_HINT_TEXT;
+        hint.classList.remove("hidden");
+      }
+      card.appendChild(hint);
       const reuse = makeEl("button", "btn btn-xs btn-secondary", "Reuse in this DM");
       reuse.type = "button";
       reuse.addEventListener("click", () => {
@@ -8841,7 +9057,7 @@
         card.appendChild(share);
       }
       const hasDeviceCopy = message.sender_id === state.account?.account_id || decrypted?.availableOffline;
-      card.appendChild(renderRelayCopyRestore(message.message_id, attachmentIndex, hasDeviceCopy, filename));
+      card.appendChild(renderRelayCopyRestore(message.message_id, attachmentIndex, hasDeviceCopy, filename, message.scope_id));
     }
 
     if (decrypted) {
@@ -9819,6 +10035,8 @@
     const history = scope?.kind === "dm" ? state.dmHistory : null;
     const view = scope ? JSON.stringify([scope.kind, scope.id, history?.anchor ?? null]) : "";
     const sameView = scope?.kind === "dm" && timeline.dataset.view === view;
+    if (!sameView) clearDmSeedHints();
+    dmSeedNotes.clear();
     if (timeline.dataset.view !== view) {
       cancelVideoExport();
       // Invalidate pending results too, even if the user later returns to this chat.
@@ -14367,6 +14585,7 @@
   }
 
   function renderMeshModalList() {
+    if (relayRepairView?.target) refreshSeedTargets(relayRepairView);
     renderNetwork();
     const ul = el("mesh-peers-list");
     ul.replaceChildren();
@@ -16114,6 +16333,13 @@
     el("btn-refresh-offline-saves").addEventListener("click", () => updateOfflineSaves(offlineSaveView));
     el("btn-manage-relay-repairs").addEventListener("click", () => openRelayRepairView());
     el("relay-repair-form").addEventListener("submit", scheduleRelayRepair);
+    el("relay-seed-form").addEventListener("submit", startRelaySeed);
+    for (const id of ["relay-seed-destination", "relay-seed-minutes", "relay-seed-consent"]) {
+      el(id).addEventListener("change", () => {
+        if (id !== "relay-seed-consent") el("relay-seed-consent").checked = false;
+        if (relayRepairView) renderSeedControls(relayRepairView);
+      });
+    }
     el("relay-repair-destination").addEventListener("change", () => {
       if (relayRepairView) {
         renderRelayRepairControls(relayRepairView);
@@ -16125,8 +16351,9 @@
       }
       if (relayRepairView.target) {
         renderRelayRepairTargets();
+        refreshSeedTargets(relayRepairView);
       }
-      return loadRelayRepairs(relayRepairView);
+      return Promise.all([loadRelayRepairs(relayRepairView), updateSeeds(relayRepairView)]);
     });
     el("btn-quota-manage").addEventListener("click", manageLocalCopiesFromNotice);
     el("btn-quota-dismiss").addEventListener("click", dismissMediaQuotaNotice);

@@ -775,7 +775,8 @@
                   aria-expanded="false" aria-controls="local-media-inventory">Manage local copies</button>
           <button type="button" id="btn-offline-saves" class="btn btn-secondary btn-sm hidden"
                   aria-expanded="false" aria-controls="offline-save-queue">Offline saves</button>
-          <button type="button" id="btn-manage-relay-repairs" class="btn btn-secondary btn-sm">Manage relay repairs</button>
+          <button type="button" id="btn-manage-relay-repairs" class="btn btn-secondary btn-sm"
+                  title="Review scheduled repairs and stop temporary sharing" aria-description="Also lets you stop temporary sharing">Manage relay repairs</button>
           <section id="offline-save-queue" class="stack-form hidden" aria-labelledby="btn-offline-saves">
             <p class="muted-note">Encrypted parts count toward your media limit. Saves can resume after you unlock. Cancel removes unfinished parts. Dismiss keeps the saved file.</p>
             <p id="offline-mobile-paused" class="muted-note hidden" role="status">Queued saves paused. Check Storage and transfers on this device for power and network requirements.</p>
@@ -1356,15 +1357,16 @@
 
     <div id="modal-relay-repairs" class="modal-card hidden" role="dialog" aria-modal="true" aria-labelledby="relay-repairs-title" tabindex="-1">
       <div class="modal-header">
-        <h3 id="relay-repairs-title">Scheduled relay repairs</h3>
-        <button type="button" id="btn-close-relay-repairs" class="modal-close" data-close-modal aria-label="Close scheduled relay repairs">×</button>
+        <h3 id="relay-repairs-title">Relay repairs and temporary sharing</h3>
+        <button type="button" id="btn-close-relay-repairs" class="modal-close" data-close-modal aria-label="Close relay repairs and temporary sharing">×</button>
       </div>
       <div class="modal-body stack-form">
+        <strong id="relay-repair-filename"></strong>
         <form id="relay-repair-form" class="stack-form hidden">
-          <strong id="relay-repair-filename"></strong>
+          <h4>Scheduled repair</h4>
           <label for="relay-repair-destination">Destination relay</label>
           <select id="relay-repair-destination" class="field-input" required></select>
-          <p class="muted-note">While the vault is unlocked, Wobbegong can check this relay every ten minutes and upload a verified copy when one is missing, incomplete, or expired.</p>
+          <p class="muted-note">Until you cancel, Wobbegong can check this relay every ten minutes while unlocked and upload a verified copy when one is missing, incomplete or expired.</p>
           <button type="submit" id="btn-schedule-relay-repair" class="btn btn-primary" disabled>Schedule repair</button>
         </form>
         <div class="inline-row">
@@ -1372,6 +1374,31 @@
           <p id="relay-repair-status" class="muted-note" role="status"></p>
         </div>
         <div id="relay-repair-list" class="stack-form"></div>
+        <section class="stack-form" id="relay-seeds" aria-labelledby="relay-seeds-title">
+          <h4 id="relay-seeds-title">Temporary sharing</h4>
+          <p class="muted-note">Sharing stops when time runs out, you lock the vault, block the contact or delete the message. Stopping prevents future uploads. Existing copies follow the router’s retention rules.</p>
+          <form id="relay-seed-form" class="stack-form hidden" autocomplete="off">
+            <p id="relay-seed-eligibility" class="muted-note hidden"></p>
+            <fieldset id="relay-seed-controls" class="stack-form" disabled>
+              <legend>Share a local copy</legend>
+              <label for="relay-seed-destination">One connected router</label>
+              <select id="relay-seed-destination" class="field-input" required></select>
+              <label for="relay-seed-minutes">Share for</label>
+              <select id="relay-seed-minutes" class="field-input">
+                <option value="15" selected>15 minutes</option>
+                <option value="60">1 hour</option>
+              </select>
+              <p id="relay-seed-help" class="muted-note">Up to three checks or uploads. Only your verified DM contact may receive a private live hint that a copy is available. This grants no new access.</p>
+              <label class="checkbox-row">
+                <input type="checkbox" id="relay-seed-consent" required aria-describedby="relay-seed-help">
+                Share this encrypted file from this device with the selected router for this period.
+              </label>
+              <button type="submit" class="btn btn-secondary" id="btn-start-relay-seed" disabled>Start temporary sharing</button>
+            </fieldset>
+          </form>
+          <p class="muted-note" id="relay-seed-status" role="status"></p>
+          <div id="relay-seed-list" class="stack-form"></div>
+        </section>
       </div>
     </div>
 

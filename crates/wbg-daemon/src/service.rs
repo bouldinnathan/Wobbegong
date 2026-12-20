@@ -65,6 +65,7 @@ use crate::config::{
 };
 use crate::error::{DaemonError, Result};
 use crate::media_repair::{ReplicaRepairAccess, dm_attachment, validate_replica_extent};
+use crate::media_seeds::MediaSeeds;
 use crate::replicas::{
     HostSpace, ReplicaChunk, ReplicaStaging, StageRefusal, replica_chunk, replica_part_hashes,
     replica_probe,
@@ -136,6 +137,7 @@ const MANUAL_DM_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_ACTIVE_OUTBOX_TARGETS: usize = 4;
 const WATCH_SYNC_LIFETIME_MS: u64 = 15_000;
 const WATCH_SYNC_CLOCK_SKEW_MS: u64 = 5_000;
+const SEED_NOTICE_LIFETIME_MS: u64 = 120_000;
 const MAX_WATCH_POSITION_MS: u64 = 24 * 60 * 60 * 1_000;
 pub(crate) const OUTBOX_PUSH_RETRY_MS: u64 = 800;
 const MAX_DM_RETRY_MS: u64 = 30_000;
@@ -190,6 +192,7 @@ pub(crate) struct UnlockedRuntime {
     pub(crate) last_synced_history_cid: HashMap<(String, u64), [u8; 32]>,
     pub(crate) media_chunks: MediaChunkCache,
     pub(crate) media_sources: media_fetch::SourceHealth,
+    pub(crate) media_seeds: MediaSeeds,
     pub(crate) media_draft_session: [u8; 16],
     pub(crate) recent_commons_copies: VecDeque<AttachmentRef>,
 }
@@ -1633,6 +1636,7 @@ impl DaemonCore {
             last_synced_history_cid: HashMap::new(),
             media_chunks: MediaChunkCache::default(),
             media_sources: media_fetch::SourceHealth::default(),
+            media_seeds: MediaSeeds::default(),
             media_draft_session,
             recent_commons_copies: VecDeque::new(),
         };
@@ -1903,6 +1907,7 @@ impl DaemonCore {
             last_synced_history_cid: HashMap::new(),
             media_chunks: MediaChunkCache::default(),
             media_sources: media_fetch::SourceHealth::default(),
+            media_seeds: MediaSeeds::default(),
             media_draft_session,
             recent_commons_copies: VecDeque::new(),
         };
@@ -4174,6 +4179,7 @@ impl DaemonCore {
             removed_contacts,
         };
         if req.blocked {
+            rt.media_seeds.revoke_contact(&req.contact_id);
             if let Some(room_id) = rt.stop_blocked_dm_call(&req.contact_id) {
                 self.emit_event("call_state", json!({"room_id":room_id, "participants":[]}));
             }
@@ -4277,11 +4283,17 @@ impl DaemonCore {
         let plain = Zeroizing::new(encode_cbor_vec(wire)?);
         let ratchet_msg = session.encrypt(&plain)?;
         let raw_ratchet = ratchet_msg.to_bytes()?;
-        let payload = wrap_dm_ratchet_payload_for_contact(
-            &contact,
-            &rt.private_route.to_bytes()?,
-            &raw_ratchet,
-        )?;
+        let payload = if matches!(wire, DmWirePayload::SeedNotice { .. }) {
+            // A hint can only use an established session. Never attach a
+            // direct bootstrap, return address or suggested relays.
+            raw_ratchet
+        } else {
+            wrap_dm_ratchet_payload_for_contact(
+                &contact,
+                &rt.private_route.to_bytes()?,
+                &raw_ratchet,
+            )?
+        };
         rt.vault.put_dm_session(&DmSessionRecord {
             contact_id: contact_id.to_string(),
             ratchet_state_bytes: session.to_bytes()?,
@@ -4296,6 +4308,36 @@ impl DaemonCore {
                 payload,
             },
         ))
+    }
+
+    pub(crate) async fn send_seed_notice(
+        &self,
+        seed_id: &str,
+        message_id: &str,
+        index: usize,
+    ) -> Result<()> {
+        let (contact_id, route, frame, vault) = {
+            let guard = self.unlocked.lock().await;
+            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            let (contact_id, attachment) = dm_attachment(rt, message_id, index)?;
+            rt.media_seeds
+                .require(seed_id, message_id, index, &contact_id, &attachment)?;
+            if !rt.authorized_dm_contact(&contact_id)?.verified {
+                return Err(DaemonError::Forbidden(
+                    "Verify this DM contact first.".into(),
+                ));
+            }
+            let wire = DmWirePayload::SeedNotice {
+                message_id: message_id.to_owned(),
+                attachment_index: index,
+                sent_at_ms: unix_ms(),
+                sender_route_bytes: Vec::new(),
+            };
+            let frame_id = format!("dm-{}-{}", rt.vault.next_local_seq()?, random_hex_8()?);
+            let (route, frame) = Self::prepare_live_dm_locked(rt, &contact_id, frame_id, &wire)?;
+            (contact_id, route, frame, Arc::clone(&rt.vault))
+        };
+        self.send_dm_frame(&contact_id, &route, frame, &vault).await
     }
 
     pub(crate) async fn send_watch_sync(
@@ -4971,6 +5013,7 @@ impl DaemonCore {
             DmWirePayload::SessionPrime { .. }
             | DmWirePayload::Typing { .. }
             | DmWirePayload::DirectCall { .. }
+            | DmWirePayload::SeedNotice { .. }
             | DmWirePayload::WatchSync { .. } => Ok(()),
             DmWirePayload::Chat { message_id, .. } => {
                 if message_id != outer_msg_id {
@@ -5011,6 +5054,9 @@ impl DaemonCore {
         decoded: DmWirePayload,
     ) -> Result<InboundDmOutcome> {
         let sender_route = match &decoded {
+            DmWirePayload::SeedNotice { .. } => {
+                return Self::store_authenticated_dm_locked(rt, contact, session, decoded);
+            }
             DmWirePayload::SessionPrime {
                 sender_route_bytes, ..
             }
@@ -5050,11 +5096,41 @@ impl DaemonCore {
         decoded: DmWirePayload,
     ) -> Result<InboundDmOutcome> {
         let sender_id_str = contact.contact_id.as_str();
-        if !matches!(&decoded, DmWirePayload::Chat { .. }) {
+        if !matches!(
+            &decoded,
+            DmWirePayload::Chat { .. } | DmWirePayload::SeedNotice { .. }
+        ) {
             rt.vault.commit_inbound_dm(session, contact, None)?;
         }
         match decoded {
             DmWirePayload::SessionPrime { .. } => Ok(InboundDmOutcome::Prime),
+            DmWirePayload::SeedNotice {
+                message_id,
+                attachment_index,
+                sent_at_ms,
+                sender_route_bytes,
+            } => {
+                // Even an expired or inapplicable hint consumes its ratchet
+                // step. It cannot create a message, receipt or contact update.
+                rt.vault.put_dm_session(session)?;
+                let now_ms = unix_ms();
+                if !sender_route_bytes.is_empty()
+                    || sent_at_ms > now_ms.saturating_add(WATCH_SYNC_CLOCK_SKEW_MS)
+                    || now_ms.saturating_sub(sent_at_ms) > SEED_NOTICE_LIFETIME_MS
+                    || !rt
+                        .authorized_dm_contact(sender_id_str)
+                        .is_ok_and(|peer| peer.verified)
+                    || !dm_attachment(rt, &message_id, attachment_index)
+                        .is_ok_and(|(peer, _)| peer == sender_id_str)
+                {
+                    return Ok(InboundDmOutcome::Prime);
+                }
+                Ok(InboundDmOutcome::SeedNotice {
+                    message_id,
+                    attachment_index,
+                    sent_at_ms,
+                })
+            }
             DmWirePayload::DirectCall {
                 attempt,
                 offer,
@@ -5238,6 +5314,11 @@ impl DaemonCore {
         let ratchet_msg = RatchetMessage::from_bytes(&env.ratchet_bytes)?;
         let plain = Zeroizing::new(session.decrypt(&ratchet_msg)?);
         let decoded: DmWirePayload = decode_cbor_slice(&plain)?;
+        if matches!(decoded, DmWirePayload::SeedNotice { .. }) {
+            return Err(DaemonError::Forbidden(
+                "An established DM session is required.".into(),
+            ));
+        }
         Self::validate_decrypted_dm_payload(
             &rt.account_id_str,
             &initiator_desc,
@@ -5564,6 +5645,22 @@ impl DaemonCore {
                                 "scope_id": sender_id,
                                 "sender_id": sender_id,
                                 "sender_alias": sender_alias,
+                            }),
+                        );
+                        Ok(())
+                    }
+                    InboundDmOutcome::SeedNotice {
+                        message_id,
+                        attachment_index,
+                        sent_at_ms,
+                    } => {
+                        self.emit_event(
+                            "dm_seed_notice",
+                            json!({
+                                "contact_id": sender_id_str,
+                                "message_id": message_id,
+                                "attachment_index": attachment_index,
+                                "sent_at_ms": sent_at_ms,
                             }),
                         );
                         Ok(())
@@ -7099,6 +7196,7 @@ impl DaemonCore {
         let cid = parse_wbg0_or_hex_32(&attachment.blob_cid)?;
         self.stop_offline_saves_for_copy(rt, &cid)?;
         let removed = self.blockstore.delete_attachment_copy(&cid)?;
+        rt.media_seeds.revoke_copy(&cid);
         rt.media_chunks.cancel_video_retention(&cid);
         Ok(removed)
     }
@@ -8239,6 +8337,11 @@ enum InboundDmOutcome {
     Typing {
         sender_id: String,
         sender_alias: String,
+    },
+    SeedNotice {
+        message_id: String,
+        attachment_index: usize,
+        sent_at_ms: u64,
     },
     WatchSync {
         contact_id: String,

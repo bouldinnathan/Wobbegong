@@ -495,7 +495,13 @@ no credit. Keep payouts, markets and outside compute disabled.
 - [x] STORE-01 Show total disk use by media, vault overhead, mailboxes, directory and other files. The 256 MiB default covers encrypted media blocks only.
 - [x] STORE-02 Enforce reservations during concurrent transfers, full disks and quota changes. Clean up after restart without losing pinned copies or messages.
 - [x] STORE-03 Grant authorized recipients access to reusable encrypted objects. Preserve separate encryption when audiences cannot share access.
-- [ ] STORE-04 Require seeding consent and private availability announcements. Enforce operator limits, withdrawal, expiration and deletion scope.
+- [x] STORE-04 Require seeding consent and private availability announcements. Enforce operator limits, withdrawal, expiration and deletion scope.
+
+  Development builds support [temporary DM sharing](MEDIA.md#share-a-local-original-temporarily)
+  of a local original with one router. Consent expires on lock or after 15 or
+  60 minutes. A private hint does not grant access or promise retention.
+  Third-party pooled caching and service credit remain separate work.
+
 - [x] STORE-05 Acquire permitted images and GIFs once with consent. Reuse saved copies, explain source loss and avoid public viewing identifiers.
 - [x] STORE-06 Prioritize local copies, then fetch verified ranges concurrently from healthy sources. Cancel duplicates, stale seeks and slow requests.
 - [x] STORE-07 Prioritize rare blocks and resume missing ranges using a sparse block map. Stage and verify individual chunks before enabling unordered uploads.

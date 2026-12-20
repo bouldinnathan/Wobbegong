@@ -628,6 +628,31 @@ On the command line, add `--details` to `restore-relay-copy`,
   fresh disk allocation, independent custody or earned storage credit.
   **Check relay copies** still reports availability without fetching bytes.
 
+#### Share a local original temporarily
+
+In development builds after v0.1.4, open a verified DM attachment's
+**Relay copy → Schedule repair…** menu. Under **Temporary sharing**, choose
+one connected router and **15 minutes** or **1 hour**. Check the consent box
+and click **Start temporary sharing**. Changing the router or duration clears
+the checkbox. This requires a complete encrypted original on this desktop.
+It never downloads missing parts from another device to fulfill the request.
+
+The first attempt verifies and offers the original. Later attempts check the
+router first and replace a missing, partial or expired copy. Each file gets
+at most three attempts, at least ten minutes apart. Four files can be active
+at once, each on one router. Router limits, pauses and retention still apply.
+After a complete upload is acknowledged, the app can send the verified DM
+contact a short-lived encrypted hint. The recipient still needs access to
+the original and a route to a copy. The hint starts no download.
+
+Use **Account and Vault → Manage relay repairs → Stop sharing** to end the
+grant early. Locking the vault, closing the daemon, blocking the contact or
+deleting the message or local copy also ends it. Unlocking never restarts
+the grant. A part already sent may still arrive. Accepted copies stay subject
+to the router's retention policy. Cancel any separate repair schedule below
+if you also want to stop that work. Android and router processes cannot
+start these temporary grants.
+
 #### Maintain a relay copy in the background
 
 In a DM attachment's **Relay copy** menu, choose **Schedule repair…**.

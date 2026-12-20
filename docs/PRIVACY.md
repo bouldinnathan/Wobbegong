@@ -143,6 +143,24 @@ locked when unattended. Revoke a lost controller on the router with
 `wbg router unclaim`. Removing the account's saved key alone leaves the
 router's approval in place. A backup may contain a copy of the key.
 
+## Development build after v0.1.4 — temporary DM sharing
+
+[Temporary sharing](MEDIA.md#share-a-local-original-temporarily) gives one
+desktop permission to offer an existing encrypted DM file to one connected
+router for a limited time. The router sees the usual opaque file handle,
+size and timing and can recognize repeat requests for that copy. Stopping
+the grant prevents future uploads under that grant. It cannot recall bytes
+already transferred, cancel independent repairs or erase another person's copy.
+
+Only a complete upload acknowledgment can trigger a private hint over the
+existing encrypted conversation. The contact can infer when you were
+sharing. The hint names the original message, attachment position and time.
+It includes no filename, key, router address or file handle. The sender
+keeps no retry entry for it. Normal routes can delay delivery. Recipients
+ignore hints older than two minutes and require a matching DM with a
+verified, unblocked contact. The hint grants no access and triggers no
+network lookup, storage credit or automatic download.
+
 ## Development build after v0.1.4 — blocking a contact
 
 In a direct chat, open **Inspector → Security → Block DMs** and confirm.

@@ -2306,6 +2306,41 @@ body.pairing {
   gap: 16px;
 }
 
+#modal-relay-repairs .modal-body {
+  overflow-wrap: anywhere;
+}
+#modal-relay-repairs h4,
+#relay-seed-controls {
+  margin: 0;
+}
+#relay-repair-filename:empty,
+#relay-repair-list:empty {
+  display: none;
+}
+#relay-seeds {
+  border-top: 1px solid var(--border-strong);
+  padding-top: 12px;
+}
+#relay-seed-controls {
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+#relay-seed-controls .checkbox-row {
+  align-items: flex-start;
+  color: var(--text-primary);
+}
+#modal-relay-repairs .muted-note,
+.dm-seed-notice {
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+#relay-seeds .btn,
+#relay-seeds select {
+  min-height: 40px;
+}
+
 #youtube-player-view iframe {
   width: 100%;
   height: clamp(200px, 45vw, 280px);

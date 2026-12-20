@@ -2558,6 +2558,9 @@ const removeLocalCalls = [];
 const relayRestoreCalls = [];
 let nextRelayReport = null;
 const relayScheduleCalls = [];
+const seedCalls = [];
+const seedId = "a".repeat(32);
+let seedJobs = null;
 let holdRelaySchedules = false;
 let releaseRelaySchedules = null;
 const videoCopyStatusCalls = [];
@@ -3383,6 +3386,22 @@ globalThis.window = {
     }
     if (path.endsWith("/schedule-relay-repair") || path.endsWith("/cancel-relay-repair")) {
       relayScheduleCalls.push({ path, body: JSON.parse(init.body || "{}") });
+    }
+    if (path === "/api/v1/media/seeds" && init.method === "GET") {
+      return seedJobs === null ? Response.json({ error: "not_found" }, { status: 404 }) :
+        Response.json({ enabled: true, jobs: seedJobs });
+    }
+    if (path.endsWith("/seed") || path === "/api/v1/media/withdraw-seed") {
+      const body = JSON.parse(init.body || "{}");
+      seedCalls.push({ path, method: init.method, body });
+      if (path.endsWith("/withdraw-seed")) {
+        seedJobs = seedJobs.filter(job => job.id !== body.id);
+        return Response.json({ ok: true });
+      }
+      seedJobs = [{ id: seedId, message_id: "seed-read-msg-1", attachment_index: 2,
+        relay_spec: body.relay_spec, expires_at_ms: Date.now() + body.minutes * 60000,
+        attempts: 0, last_result: "scheduled" }];
+      return Response.json({ id: seedId });
     }
     if (path === "/api/v1/media/relay-repairs" && holdRelaySchedules) {
       holdRelaySchedules = false;
@@ -6825,6 +6844,9 @@ if (repair.path !== "/api/v1/messages/seed-read-msg-1/attachments/1/repair-relay
 const scheduleRepair = findNodes(handoffDetails, (node) => node.tagName === "BUTTON" &&
   node.textContent === "Schedule repair…")[0];
 await scheduleRepair.click();
+if (!byId.get("relay-seed-controls").disabled) {
+  throw new Error("A missing temporary sharing endpoint must disable sharing and leave scheduled repair available");
+}
 const scheduleForm = byId.get("relay-repair-form");
 const scheduleDestination = byId.get("relay-repair-destination");
 const scheduleButton = byId.get("btn-schedule-relay-repair");
@@ -6871,6 +6893,60 @@ await lateScheduleList;
 if (relaySchedules.children.length || !byId.get("modal-relay-repairs").classList.contains("hidden")) {
   throw new Error("Closing the panel must keep a late response from restoring its contents");
 }
+// Exercise temporary sharing from a complete local copy, independent of scheduled repairs.
+seedJobs = [];
+const seedPanel = findNodes(attachmentCard("offline.webm"), node =>
+  node.tagName === "BUTTON" && node.textContent === "Schedule repair…")[0];
+await seedPanel.click();
+const seedForm = byId.get("relay-seed-form");
+const seedDestination = byId.get("relay-seed-destination");
+const seedMinutes = byId.get("relay-seed-minutes");
+const seedConsent = byId.get("relay-seed-consent");
+const startSeed = byId.get("btn-start-relay-seed");
+if (seedForm.classList.contains("hidden") || byId.get("relay-seed-controls").disabled ||
+    seedConsent.checked || seedDestination.value || seedMinutes.value !== "15" || !startSeed.disabled) {
+  throw new Error("A verified DM must start with no temporary sharing consent or router selected");
+}
+seedDestination.value = chosenSpec;
+await seedDestination.dispatch("change");
+for (const [control, replacement] of [[seedDestination, handoffDestinationSpec], [seedMinutes, "60"]]) {
+  seedConsent.checked = true;
+  await seedConsent.dispatch("change");
+  if (startSeed.disabled) throw new Error("A connected destination and fresh consent must enable sharing");
+  control.value = replacement;
+  await control.dispatch("change");
+  await seedForm.dispatch("submit");
+  if (seedConsent.checked || !startSeed.disabled || seedCalls.length || relayScheduleCalls.length !== 2) {
+    throw new Error("Changing the router or duration must invalidate consent without creating a repair or a share");
+  }
+}
+seedConsent.checked = true;
+await seedConsent.dispatch("change");
+await seedForm.dispatch("submit");
+const startedSeed = seedCalls[0];
+if (seedCalls.length !== 1 || startedSeed.method !== "POST" ||
+    startedSeed.path !== "/api/v1/messages/seed-read-msg-1/attachments/2/seed" ||
+    Object.keys(startedSeed.body).length !== 3 || startedSeed.body.relay_spec !== handoffDestinationSpec ||
+    startedSeed.body.minutes !== 60 || startedSeed.body.user_consented !== true ||
+    seedConsent.checked || !startSeed.disabled || relayScheduleCalls.length !== 2) {
+  throw new Error("Temporary sharing must use the selected file, pinned router, duration and fresh consent exactly once");
+}
+await document.dispatch("keydown", { key: "Escape" });
+await byId.get("vault-status-pill").click();
+await byId.get("btn-manage-relay-repairs").click();
+const seedList = byId.get("relay-seed-list");
+const stopSeed = findNodes(seedList, node => node.tagName === "BUTTON" && node.textContent === "Stop sharing")[0];
+if (!seedForm.classList.contains("hidden") || !stopSeed || !collectText(seedList).includes("offline.webm") ||
+    collectText(seedList).includes(handoffDestinationSpec.split("#")[1])) {
+  throw new Error("Manage relay repairs must list temporary shares separately with a compact router label");
+}
+await stopSeed.click();
+if (seedCalls.length !== 2 || seedCalls[1].method !== "POST" ||
+    seedCalls[1].path !== "/api/v1/media/withdraw-seed" || seedCalls[1].body.id !== seedId ||
+    Object.keys(seedCalls[1].body).length !== 1 || seedList.children.length || relayScheduleCalls.length !== 2) {
+  throw new Error("Stopping a share must withdraw its ID without creating or changing a repair schedule");
+}
+await document.dispatch("keydown", { key: "Escape" });
 const shareToDm = findNodes(attachmentCard("offline.webm"), (node) =>
   node.tagName === "BUTTON" && node.textContent === "Share to another DM")[0];
 await shareToDm.click();

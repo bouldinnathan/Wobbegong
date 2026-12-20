@@ -7604,6 +7604,137 @@ async fn media_dm_pair(root: &Path, passphrase: &str) -> (DaemonHandle, DaemonHa
     )
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::too_many_lines)]
+async fn temporary_dm_seed_requires_consent_and_stops_on_withdrawal_or_block() {
+    const WAIT: Duration = Duration::from_secs(4);
+    const PASSPHRASE: &str = "seed-fixture";
+    const SEEDS: &str = "/api/v1/media/seeds";
+    const BLOCKS: &str = "/api/v1/contacts/dm-blocks";
+    const STATUS: &str = "/api/v1/status";
+    let tmp = TempDir::new().unwrap();
+    let (sender, receiver, bob) = media_dm_pair(tmp.path(), PASSPHRASE).await;
+    let a = IpcTestClient::from_handle(&sender);
+    let b = IpcTestClient::from_handle(&receiver);
+    let status = a.get(STATUS).await.1;
+    let alice = status["account"]["account_id"].as_str().unwrap();
+    let mut events = b.subscribe_ndjson().await;
+    recv_matching_event(&mut events, WAIT, |ev| ev["event"] == "peer_status").await;
+    wait_until(WAIT, || async {
+        b.get("/api/v1/contacts").await.1["contacts"][0]["contact_id"] == alice
+    })
+    .await;
+
+    // Send before connecting any router. Only the sender has the encrypted original.
+    let data = json!({"filename":"seed.bin", "mime":"application/octet-stream", "data_b64":"AQ=="});
+    let (code, upload) = a.post("/api/v1/media/upload", data).await;
+    assert_eq!(code, 200);
+    assert_eq!(upload["replicas_stored"], 0);
+    let send = format!("/api/v1/dms/{}/send", pct_seg(&bob));
+    let message = json!({"body":"One copy", "attachments":[upload["attachment"]]});
+    let (code, sent) = a.post(&send, message).await;
+    assert_eq!(code, 200);
+    let id = sent["message"]["message_id"].as_str().unwrap();
+    recv_matching_event(&mut events, WAIT, |ev| {
+        ev["event"] == "dm_message" && ev["data"]["message"]["message_id"] == id
+    })
+    .await;
+
+    let relay = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join("relay"), true))
+        .await
+        .unwrap();
+    let router = IpcTestClient::from_handle(&relay);
+    let pin = relay.peer_spec();
+    let connect = json!({"addr":pin, "relay":true});
+    assert_eq!(a.post("/api/v1/peers/connect", connect).await.0, 200);
+    let path = format!("/api/v1/messages/{}/attachments/0/seed", pct_seg(id));
+    let seed = |minutes: u32, consent: bool| {
+        json!({
+            "relay_spec": pin, "minutes": minutes, "user_consented": consent,
+        })
+    };
+    assert_eq!(a.post(&path, seed(15, true)).await.0, 403);
+    let contacts = a.get("/api/v1/contacts").await.1;
+    let safety = &contacts["contacts"][0]["safety_code"];
+    for (api, contact) in [(&a, bob.as_str()), (&b, alice)] {
+        let verify = json!({"contact_id":contact, "safety_code":safety});
+        assert_eq!(api.post("/api/v1/contacts/verify", verify).await.0, 200);
+    }
+    assert_eq!(a.post(&path, seed(15, false)).await.0, 403);
+    assert_eq!(a.post(&path, seed(16, true)).await.0, 400);
+    let empty = json!({"enabled":true, "jobs":[]});
+    assert_eq!(a.get(SEEDS).await.1, empty);
+    assert_eq!(router.get(STATUS).await.1["media_storage"]["used_bytes"], 0);
+
+    let (code, grant) = a.post(&path, seed(15, true)).await;
+    assert_eq!(code, 200);
+    let job_id = grant["id"].as_str().unwrap();
+    assert_eq!(a.post(&path, seed(60, true)).await.0, 409);
+    let notice = recv_matching_event(&mut events, WAIT, |ev| ev["event"] == "dm_seed_notice").await;
+    let timestamp = notice["data"]["sent_at_ms"].as_u64().unwrap();
+    assert!(timestamp > 0);
+    // Exact shape excludes the chosen host, key, attachment capability and local job ID.
+    assert_eq!(
+        notice["data"],
+        json!({"contact_id":alice, "message_id":id, "attachment_index":0, "sent_at_ms":timestamp})
+    );
+    wait_until(WAIT, || async {
+        let snapshot = a.get(SEEDS).await.1;
+        let job = &snapshot["jobs"][0];
+        job["id"] == job_id && job["last_result"] == "confirmed"
+    })
+    .await;
+    let active = a.get(SEEDS).await.1;
+    let job = &active["jobs"][0];
+    assert_eq!(job["message_id"], id);
+    assert_eq!(job["attachment_index"], 0);
+    assert_eq!(job["relay_spec"], pin);
+    assert!(job["expires_at_ms"].as_u64().unwrap() > timestamp);
+    assert_eq!(b.get(SEEDS).await.1, empty);
+    let vault = VaultDb::open_existing(&tmp.path().join("owner"), PASSPHRASE.as_bytes()).unwrap();
+    let original = format!("dm:{id}");
+    for entry in vault.list_outbox_entries().unwrap() {
+        if entry.entry_id.starts_with("dm:") {
+            assert_eq!(
+                entry.entry_id, original,
+                "notice must never enter the DM outbox"
+            );
+        }
+    }
+    drop(vault);
+
+    let withdraw = json!({"id":job_id});
+    assert_eq!(
+        a.post("/api/v1/media/withdraw-seed", withdraw).await,
+        (200, json!({"ok":true}))
+    );
+    assert_eq!(a.get(SEEDS).await.1, empty);
+    // Withdrawal stops future work. The router still retains the one ciphertext copy.
+    assert_eq!(
+        router.get(STATUS).await.1["media_storage"]["used_bytes"],
+        17
+    );
+    assert_eq!(a.post(&path, seed(60, true)).await.0, 200);
+    for blocked in [true, false] {
+        let request = json!({"contact_id":bob, "blocked":blocked});
+        assert_eq!(a.post(BLOCKS, request).await.0, 200);
+    }
+    // Unblock before reading the list so filtering blocked contacts cannot fake cancellation.
+    assert_eq!(a.get(SEEDS).await.1, empty);
+    assert_eq!(a.post(&path, seed(15, true)).await.0, 200);
+    assert_eq!(a.post("/api/v1/account/lock", json!({})).await.0, 200);
+    let unlock = json!({"passphrase":PASSPHRASE});
+    assert_eq!(a.post("/api/v1/account/unlock", unlock).await.0, 200);
+    assert_eq!(a.get(SEEDS).await.1, empty);
+    assert_eq!(a.post(&path, seed(15, true)).await.0, 200);
+    let delete = format!("/api/v1/messages/{}/delete", pct_seg(id));
+    assert_eq!(a.post(&delete, json!({})).await.0, 200);
+    assert_eq!(a.get(SEEDS).await.1, empty);
+    sender.shutdown().await;
+    receiver.shutdown().await;
+    relay.shutdown().await;
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[allow(clippy::too_many_lines)]

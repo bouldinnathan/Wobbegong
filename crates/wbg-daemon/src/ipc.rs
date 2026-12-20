@@ -2795,6 +2795,7 @@ async fn dispatch_json_route(
                 "attachments",
                 index,
                 action @ ("restore-relay-copy"
+                | "seed"
                 | "restore-relay-copy-to"
                 | "handoff-relay-copy"
                 | "repair-relay-copy"
@@ -2804,6 +2805,12 @@ async fn dispatch_json_route(
             let index = index
                 .parse::<usize>()
                 .map_err(|_| DaemonError::InvalidInput("invalid attachment index".into()))?;
+            if *action == "seed" {
+                let id = core
+                    .start_media_seed(msg_id, index, parse_json_body(body)?)
+                    .await?;
+                return Ok(json!({ "id": id }));
+            }
             if *action == "schedule-relay-repair" {
                 let id = core
                     .schedule_relay_repair(msg_id, index, parse_json_body(body)?)
@@ -2991,6 +2998,17 @@ async fn dispatch_json_route(
             Ok(json!({ "sent": true }))
         }
 
+        ("GET", ["api", "v1", "media", "seeds"]) => core.list_media_seeds().await,
+        ("POST", ["api", "v1", "media", "withdraw-seed"]) => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Withdrawal {
+                id: String,
+            }
+            let request: Withdrawal = parse_json_body(body)?;
+            core.withdraw_media_seed(&request.id).await?;
+            Ok(json!({ "ok": true }))
+        }
         ("GET", ["api", "v1", "media", "relay-repairs"]) => {
             Ok(json!({ "jobs": core.list_relay_repairs().await? }))
         }

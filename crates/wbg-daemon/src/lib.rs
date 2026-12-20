@@ -15,6 +15,7 @@ pub mod ipc;
 mod lan_discovery;
 mod media_inventory;
 mod media_repair;
+pub(crate) mod media_seeds;
 mod mesh_access;
 pub mod relay_trust;
 mod replicas;

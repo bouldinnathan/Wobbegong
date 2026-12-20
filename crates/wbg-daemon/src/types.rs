@@ -1551,6 +1551,17 @@ pub enum DmWirePayload {
         /// Sender route for reply and catch-up requests.
         sender_route_bytes: Vec<u8>,
     },
+    /// Private, short-lived availability hint for an existing DM attachment.
+    SeedNotice {
+        /// Original message already visible to both parties.
+        message_id: String,
+        /// Zero-based attachment position in the original message.
+        attachment_index: usize,
+        /// Time the sender confirmed the upload.
+        sent_at_ms: u64,
+        /// Reserved and empty. These hints never update a contact route.
+        sender_route_bytes: Vec<u8>,
+    },
 }
 
 /// Per-message secret carried only within the encrypted DM.
