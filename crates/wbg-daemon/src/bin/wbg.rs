@@ -44,6 +44,9 @@ mod discrub;
 #[path = "wbg/media_handoff.rs"]
 mod media_handoff;
 #[cfg(target_os = "linux")]
+#[path = "wbg/router_settings.rs"]
+mod router_settings;
+#[cfg(target_os = "linux")]
 #[path = "wbg/update_status.rs"]
 mod update_status;
 
@@ -2305,6 +2308,7 @@ fn usage_text() -> &'static str {
         "  router fingerprint         Show the installed router's fingerprint\n",
         "  router links               Show uptime, peer activity, retries, links and return paths\n",
         "  router status              Inspect the router without selecting a chat vault\n",
+        "  router settings            Manage the installed Linux router and new media copies\n",
         "  router storage usage       Measure the router's disk use by category\n",
         "  router media relay-uploads [pause|resume]  Manage new router media copies\n",
         "  router approve [FINGERPRINT]  Allow a verified router to receive return traffic\n",
@@ -2374,6 +2378,10 @@ fn usage_text() -> &'static str {
 }
 
 fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
+    #[cfg(target_os = "linux")]
+    if args == ["router", "settings"] {
+        return router_settings::run();
+    }
     if let [group, action, host] = args.as_slice()
         && group == "relay"
         && action == "trust"

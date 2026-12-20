@@ -98,6 +98,7 @@ ALPHA_REVIEW_ASSETS = frozenset({
     "packaging/wobbegong-secure-linux/native-headless.service.in",
     "packaging/wobbegong-secure-linux/native_layout.py",
     "packaging/wobbegong-secure-linux/org.wobbegong.WobbegongSecureTest.desktop",
+    "packaging/wobbegong-secure-linux/public-router-settings.desktop.in",
     "packaging/wobbegong-secure-linux/public-router.service.in",
     "packaging/wobbegong-secure-linux/public.desktop.in",
     "packaging/wobbegong-secure-linux/stage-release.py",

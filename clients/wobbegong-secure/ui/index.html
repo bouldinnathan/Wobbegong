@@ -680,11 +680,11 @@
             <li>If your vault is open, check the passphrase there first. Close this guide, open <strong>Account and Vault</strong>, enter the passphrase and choose <strong>Unlock</strong>. A wrong passphrase leaves the vault open. If the check fails, clear the field and keep the session open.</li>
             <li><strong>A newly paired browser can see an open vault immediately.</strong> Use a trusted, separate browser or browser profile. Another tab can replace your current pairing.</li>
             <li>Keep Wobbegong running. On the original computer, run one pair of commands as the user who runs Wobbegong. For the default vault, use
-              <button class="recovery-command" type="button"><code>wbg ui url</code><span>Copy</span></button>
-              <button class="recovery-command" type="button"><code>wbg ui access-code</code><span>Copy</span></button>
+              <button class="copy-command" type="button"><code>wbg ui url</code><span>Copy</span></button>
+              <button class="copy-command" type="button"><code>wbg ui access-code</code><span>Copy</span></button>
               For a headless service with an explicitly selected vault, use
-              <button class="recovery-command" type="button"><code>wbg --service-vault ui url</code><span>Copy</span></button>
-              <button class="recovery-command" type="button"><code>wbg --service-vault ui access-code</code><span>Copy</span></button>
+              <button class="copy-command" type="button"><code>wbg --service-vault ui url</code><span>Copy</span></button>
+              <button class="copy-command" type="button"><code>wbg --service-vault ui access-code</code><span>Copy</span></button>
               For a custom folder or named profile, use the same vault options you started with.
             </li>
             <li>Open the printed address locally or use the local end of your SSH tunnel. Keep the port private. Paste the one-use code within five minutes. If locked, choose <strong>Existing vault</strong> and enter the original passphrase.</li>
@@ -694,9 +694,9 @@
         <details id="recovery-files">
           <summary>I reinstalled Wobbegong or changed drives</summary>
           <p>Reconnect the original drive. Find the current folder containing both <code>vault.db</code> and its matching <code>vault.salt</code>.</p>
-          <button class="recovery-command" type="button"><code>wbg vault list</code><span>Copy</span></button>
+          <button class="copy-command" type="button"><code>wbg vault list</code><span>Copy</span></button>
           <p>Close Wobbegong before selecting a different folder. On Linux with Zenity or on Windows, open the vault picker offline.</p>
-          <button class="recovery-command" type="button"><code>wobbegong --offline --choose-vault</code><span>Copy</span></button>
+          <button class="copy-command" type="button"><code>wobbegong --offline --choose-vault</code><span>Copy</span></button>
           <p>Open the original vault once and check its contents before changing your default. Never replace an existing vault or run two copies. An old snapshot can reuse message keys or bring back deleted data.</p>
         </details>
         <details id="recovery-lost">
@@ -751,6 +751,12 @@
             <p id="network-restart" class="muted-note hidden" role="status">Quit and reopen Wobbegong to apply your changes. Current connections are unchanged.</p>
           </form>
         </div>
+        <details id="mesh-help-network">
+          <summary>Help the network</summary>
+          <p>Your chat client doesn’t host other people’s data by default. To forward encrypted traffic on a trusted LAN or VPN, install the separate Linux router with <code>--router</code>. It works without signing in. Account credit isn’t available yet.</p>
+          <p>On the computer running the router, open <strong>Wobbegong Router Settings</strong> from Applications or run this command. You can pause new media copies, stop the router and disable startup, or start it now and at boot.</p>
+          <button class="copy-command" type="button"><code>wbg router settings</code><span>Copy</span></button>
+        </details>
         <div class="modal-section" id="mesh-home-connect">
           <h4>Home relay</h4>
           <p class="muted-note relay-setup-hint hidden">Enter a hostname or IP. The recommended router port is TCP 19410. For another port use host:port.</p>

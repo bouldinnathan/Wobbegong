@@ -1,0 +1,195 @@
+//! Local, interactive controls for the packaged Linux user service.
+//! Browser pairing and chat vault access grant no service-management rights.
+use std::env;
+use std::io::{self, IsTerminal, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+
+use serde_json::json;
+
+use super::{default_router_directory, send_ipc_request};
+
+const UNIT: &str = "wobbegong-router.service";
+const UPLOADS: &str = "/api/v1/host/relay-uploads";
+
+fn configured() -> bool {
+    let root = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
+    root.is_some_and(|p| p.join("wobbegong/router.env").is_file())
+}
+
+fn systemctl(args: &[&str]) -> Option<String> {
+    let result = Command::new("/usr/bin/systemctl")
+        .args(["--user", "--no-ask-password", "--no-pager"])
+        .args(args)
+        .arg(UNIT)
+        .stdin(Stdio::null())
+        .env("LC_ALL", "C")
+        .output()
+        .ok()?;
+    result
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&result.stdout).into_owned())
+}
+
+struct Service {
+    active: bool,
+    enabled: bool,
+    stopped: bool,
+    disabled: bool,
+}
+
+fn inspect_service() -> Option<Service> {
+    let fields = systemctl(&["show", "--property=LoadState,ActiveState,UnitFileState"])?;
+    let has = |field: &str| fields.lines().any(|line| line == field);
+    has("LoadState=loaded").then(|| Service {
+        active: has("ActiveState=active"),
+        enabled: has("UnitFileState=enabled"),
+        stopped: has("ActiveState=inactive") || has("ActiveState=failed"),
+        disabled: has("UnitFileState=disabled"),
+    })
+}
+
+fn display_router(dir: &Path) -> Option<bool> {
+    let (200, status) = send_ipc_request(dir, "GET", "/api/v1/status", None).ok()? else {
+        return None;
+    };
+    let router = status.get("router")?;
+    let suffix = router["name"].as_str()?.strip_prefix("router-")?;
+    if suffix.len() != 8 || !suffix.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let media = &status["media_storage"];
+    let paused = media["relay_uploads_paused"].as_bool()?;
+    let quota = media["quota_bytes"].as_u64()? / (1024 * 1024);
+    println!(
+        "router-{suffix}    Connected peers {}    Waiting for delivery {}",
+        status["peer_count"].as_u64()?,
+        router["mailbox_pending"].as_u64()?
+    );
+    println!(
+        "New encrypted media copies are {}. Media quota {quota} MiB.",
+        if paused { "paused" } else { "allowed" }
+    );
+    Some(paused)
+}
+
+fn set_media(dir: &Path, pause: bool) -> bool {
+    matches!(send_ipc_request(dir, "POST", UPLOADS, Some(&json!({"paused":pause}))),
+        Ok((200, reply)) if reply["paused"] == pause)
+}
+
+fn ask(prompt: &str) -> Result<String, String> {
+    print!("{prompt}");
+    let mut input = String::new();
+    io::stdout()
+        .flush()
+        .and_then(|()| io::stdin().read_line(&mut input))
+        .map_err(|_| "Could not read your selection.".to_owned())?;
+    Ok(input.trim().to_ascii_lowercase())
+}
+
+fn change_service(enable: bool) {
+    let verb = if enable { "enable" } else { "disable" };
+    let changed = systemctl(&[verb, "--now"]).is_some();
+    let verified = inspect_service().is_some_and(|state| {
+        if enable {
+            state.enabled && state.active
+        } else {
+            state.disabled && state.stopped
+        }
+    });
+    if !changed || !verified {
+        println!(
+            "The change may be incomplete. Check the network and run systemctl --user status {UNIT}."
+        );
+    } else if enable {
+        println!("Router started. It will start with your user service manager.");
+    } else {
+        println!(
+            "Router stopped and automatic startup disabled. Saved settings and data are intact."
+        );
+    }
+}
+
+pub(super) fn run() -> Result<ExitCode, String> {
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return Err("Open wbg router settings in a local terminal.".into());
+    }
+    println!("Wobbegong Router Settings\n");
+    println!("An installed router can help before sign-in. No account credit is issued yet.");
+    if !configured() {
+        println!("Run the Linux --router installer first on a trusted LAN or VPN.");
+        println!("See https://github.com/bouldinnathan/Wobbegong#router");
+        ask("Press Enter to close. ")?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let dir = default_router_directory().ok_or("Could not find the router state folder.")?;
+    println!("This controls only your installed router. Your chat vault stays separate.");
+    println!(
+        "The router forwards encrypted traffic and holds temporary mail and directory records."
+    );
+    println!("Pausing new media copies leaves messages and existing copies available.");
+    loop {
+        let Some(state) = inspect_service() else {
+            println!(
+                "Cannot inspect the installed user service. Check systemctl --user status {UNIT}."
+            );
+            ask("Press Enter to close. ")?;
+            return Ok(ExitCode::FAILURE);
+        };
+        let live = if state.active {
+            "running"
+        } else if state.stopped {
+            "stopped"
+        } else {
+            "changing state"
+        };
+        let start = if state.enabled {
+            "enabled"
+        } else if state.disabled {
+            "disabled"
+        } else {
+            "unknown"
+        };
+        println!("\nRouter {live}    Automatic startup {start}");
+        let paused = if state.active {
+            display_router(&dir)
+        } else {
+            None
+        };
+        if state.active && paused.is_none() {
+            println!("Router details unavailable. Check wbg router links.");
+        }
+        let can_enable = state.stopped || state.disabled;
+        let can_disable = !state.stopped || state.enabled;
+        if can_enable {
+            println!("  on      Start now and enable automatic startup on the configured network");
+        }
+        if can_disable {
+            println!("  off     Stop forwarding and disable automatic startup. Delivery may pause");
+        }
+        match paused {
+            Some(false) => println!("  pause   Stop accepting new encrypted media copies"),
+            Some(true) => println!("  resume  Allow new encrypted media copies within the quota"),
+            None => {}
+        }
+        match ask("Type a choice, refresh, or press Enter to close. ")?.as_str() {
+            "" | "quit" => return Ok(ExitCode::SUCCESS),
+            "refresh" => {}
+            "on" if can_enable => change_service(true),
+            "off" if can_disable => change_service(false),
+            action @ ("pause" | "resume") if paused == Some(action == "resume") => {
+                if !set_media(&dir, action == "pause") {
+                    println!(
+                        "Could not confirm the media setting. Check wbg router media relay-uploads."
+                    );
+                }
+            }
+            _ => println!("Choose one of the displayed options."),
+        }
+    }
+}

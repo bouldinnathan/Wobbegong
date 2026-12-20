@@ -13856,7 +13856,7 @@
     el("btn-footer-vault").addEventListener("click", () => openModal("modal-vault"));
     el("gate-recover-access").addEventListener("click", openRecoveryGuide);
     el("vault-recover-access").addEventListener("click", openRecoveryGuide);
-    document.querySelectorAll(".recovery-command").forEach((button) => {
+    document.querySelectorAll(".copy-command").forEach((button) => {
       button.addEventListener("click", () => copyToClipboard(button.querySelector("code").textContent, "command"));
     });
     el("vault-build-copy").addEventListener("click", () => {

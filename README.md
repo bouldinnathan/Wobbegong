@@ -116,6 +116,11 @@ Share the single line privately. The other person can choose **Use an
 invitation** and paste it without typing a key. See the
 [invitation guide](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#share-a-router-invitation).
 
+Those builds also add **Wobbegong Router Settings** to the Linux applications
+menu. Run `wbg router settings` to pause new media copies while forwarding
+messages, or to stop the router and disable automatic startup. See
+[router controls](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#choose-how-this-computer-helps).
+
 Run `systemctl --user status wobbegong-router.service` for service health.
 See the [Linux guide](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md)
 for startup, pairing and upgrade details.

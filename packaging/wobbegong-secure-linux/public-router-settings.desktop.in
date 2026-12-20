@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Wobbegong Router Settings
+Comment=Manage how this computer routes encrypted messages
+TryExec=/usr/bin/wbg
+Exec=/usr/bin/wbg router settings
+Icon=network-server
+Terminal=true
+Categories=Network;Settings;

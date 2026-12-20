@@ -438,7 +438,7 @@ can see whether content is temporary, saved or provider-hosted.
 ## NODE | 5. Manage the nodes you run
 
 - [x] NODE-01 Separate temporary forwarding, bounded mailboxes, expiring directory records and optional contributions from personal vaults.
-- [ ] NODE-02 Honor the desktop contribution settings. Give an unclaimed router a suggested name, join a trusted network at boot and forward a real encrypted envelope after reconnect.
+- [x] NODE-02 Honor the desktop contribution settings. Give an unclaimed router a suggested name, join a trusted network at boot and forward a real encrypted envelope after reconnect.
 - [x] NODE-03 Show inbound reachability, active and idle peers, uptime, last success and retry state. Count connections already open at startup.
 - [ ] NODE-04 Enforce operator bandwidth, disk and retention limits. Provide pause, drain, stop and withdrawal controls.
 - [ ] NODE-05 Claim a router or headless service with a short-lived code or QR invitation. Confirm both ends and reject replay or a second owner.

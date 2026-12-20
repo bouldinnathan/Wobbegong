@@ -11,6 +11,9 @@ import native_layout
 from native_layout import PACKAGE_DIR, PRIVATE, PUBLIC, installed_files
 
 
+ROUTER_SETTINGS = "org.wobbegong.WobbegongRouterSettings.desktop"
+
+
 def layout(profile, family):
     payload = {f"bin/{name}": name.encode() for name in ("wobbegong", "wbgd", "wbg")}
     return installed_files(payload, b"{}", b"license", b"notices", profile=profile, family=family)
@@ -33,7 +36,7 @@ class NativeLayoutTests(unittest.TestCase):
     def test_public_does_not_depend_on_private_templates(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for filename in ("native-headless.service.in", "public.desktop.in",
+            for filename in ("native-headless.service.in", "public.desktop.in", "public-router-settings.desktop.in",
                              "public-router.service.in", "uninstall-release.sh", "PUBLIC_INSTALL.md"):
                 (root / filename).write_bytes((PACKAGE_DIR / filename).read_bytes())
             with patch.object(native_layout, "PACKAGE_DIR", root):
@@ -41,6 +44,18 @@ class NativeLayoutTests(unittest.TestCase):
         self.assertEqual(debian.pop("usr/share/doc/wobbegong/copyright"),
                          arch.pop("usr/share/licenses/wobbegong/LICENSE"))
         self.assertEqual(debian, arch)
+        # Local router controls open in their own terminal. No browser, URL
+        # arguments or extra desktop actions can invoke them indirectly.
+        settings = desktop(debian, ROUTER_SETTINGS)
+        self.assertEqual(settings.sections(), ["Desktop Entry"])
+        launcher = settings["Desktop Entry"]
+        self.assertEqual(launcher["Type"], "Application")
+        self.assertEqual(launcher["Name"], "Wobbegong Router Settings")
+        self.assertEqual(launcher["TryExec"], "/usr/bin/wbg")
+        self.assertEqual(launcher["Exec"], "/usr/bin/wbg router settings")
+        self.assertTrue(launcher.getboolean("Terminal"))
+        self.assertEqual(launcher["Categories"], "Network;Settings;")
+        self.assertEqual(debian[f"usr/share/applications/{ROUTER_SETTINGS}"][1], 0o644)
         guide = debian["usr/share/doc/wobbegong/INSTALL.md"][0]
         self.assertEqual(guide, (PACKAGE_DIR / "PUBLIC_INSTALL.md").read_bytes())
         self.assertEqual(debian["usr/bin/wobbegong-uninstall"],
@@ -88,6 +103,7 @@ class NativeLayoutTests(unittest.TestCase):
                 self.assertEqual(entry["Desktop Action ChooseVault"]["Exec"],
                                  "/usr/bin/wobbegong --offline --choose-vault")
                 self.assertNotIn("usr/lib/systemd/user/wobbegong-router.service", files)
+                self.assertNotIn(f"usr/share/applications/{ROUTER_SETTINGS}", files)
                 self.assertNotIn("usr/bin/wobbegong-uninstall", files)
                 _, settings = headless(files)
                 self.assertEqual(settings["WBG_HEADLESS_OFFLINE_FLAG"], "--offline")

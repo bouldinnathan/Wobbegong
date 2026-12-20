@@ -310,9 +310,16 @@ work=$(mktemp -d)
 trap finish_setup EXIT
 trap 'exit 1' HUP INT TERM
 check_vault before
-if [ "$mode" = router ] && [ ! -e "$config/router.env" ]; then
-    choose_listener
-    ask_upstream
+router_unit_state=
+if [ "$mode" = router ]; then
+    if [ ! -e "$config/router.env" ]; then
+        choose_listener
+        ask_upstream
+    elif [ -f /usr/lib/systemd/user/wobbegong-router.service ]; then
+        # A newly installed unit is also disabled. Check the previous installation
+        # before upgrading and keep the state text even when is-enabled exits 1.
+        router_unit_state=$(systemctl --user is-enabled wobbegong-router.service 2>/dev/null || :)
+    fi
 fi
 
 if [ "$manager" = pacman ]; then
@@ -472,6 +479,12 @@ case "$mode" in
             save_router_settings
         else
             printf '%s\n' 'Keeping the existing router settings, upstream and identity.'
+        fi
+        printf '%s\n' 'To manage this router, open Wobbegong Router Settings or run wbg router settings.'
+        if [ "$router_unit_state" = disabled ]; then
+            systemctl --user daemon-reload
+            printf '%s\n' 'Your Wobbegong router remains disabled. Setup did not start it.'
+            exit 0
         fi
         sudo loginctl enable-linger "$(id -un)"
         systemctl --user daemon-reload

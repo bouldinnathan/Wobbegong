@@ -196,6 +196,39 @@ the `WBG_ROUTER_BOOTSTRAP` line in `~/.config/wobbegong/router.env`,
 replacing `none`. If you set `XDG_CONFIG_HOME`, use that directory in place
 of `~/.config`. Run `systemctl --user restart wobbegong-router.service`.
 
+## Choose how this computer helps
+
+Development packages after v0.1.4 include **Wobbegong Router Settings** in
+the applications menu. On the router computer, open it as the user who
+installed the router, or run this in a terminal.
+
+```sh
+wbg router settings
+```
+
+Press Enter to close without changing anything. If you installed only
+the chat client, run the [router installer](https://github.com/bouldinnathan/Wobbegong#router)
+first. It sets up a separate service for a trusted LAN or VPN. You can
+leave it running without creating an account. **Mesh → Help the network**
+also explains how to find these controls. A paired browser cannot start
+or stop the system service.
+
+| Type | Effect |
+| --- | --- |
+| `off` | Stop this router now and disable automatic startup. Delivery may be delayed. Keep the identity, pending mail, settings and stored copies. |
+| `on` | Start the configured router now and enable automatic startup again. It retries the approved upstream if one is configured. |
+| `pause` | Refuse new media copies. In-progress transfers may finish. Keep forwarding messages and serving retained copies. |
+| `resume` | Accept new encrypted media copies within the router's configured quota. |
+| `refresh` | Show the current status again. |
+
+The menu shows only the applicable choices. Media admission survives
+restart. Running the updated installer again preserves a previously
+disabled, configured router. A standalone first router waits for peers.
+An upstream connection is useful only after the other operator has
+[approved the return path](https://github.com/bouldinnathan/Wobbegong/blob/dev/docs/ROUTER_LINKS.md).
+The suggested router name comes from its saved public identity. It
+doesn't identify an owner or earn account credit.
+
 ## Share a router invitation
 
 The following shortcuts require the development build after v0.1.4.

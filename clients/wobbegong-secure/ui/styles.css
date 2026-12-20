@@ -780,7 +780,7 @@ code,
 .recovery-guide li + li {
   margin-top: 8px;
 }
-.recovery-command {
+.copy-command {
   display: flex;
   width: 100%;
   align-items: center;
@@ -794,7 +794,7 @@ code,
   color: var(--text-info);
   cursor: pointer;
 }
-.recovery-command code {
+.copy-command code {
   text-align: left;
   overflow-wrap: anywhere;
   color: var(--text-primary);
@@ -2768,6 +2768,7 @@ body.pairing {
 #network-status, #network-restart { color: var(--text-secondary); line-height: 1.45; }
 #network-form select { min-width: 0; }
 #network-form .checkbox-row { align-items: flex-start; }
+#mesh-help-network,
 .network-diagnostics {
   padding: 12px;
   border: 1px solid var(--border-strong);
@@ -2776,9 +2777,14 @@ body.pairing {
   font-size: 13px;
   overflow-wrap: anywhere;
 }
+#mesh-help-network summary,
 .network-diagnostics summary {
   cursor: pointer;
   font-weight: 600;
+}
+#mesh-help-network p {
+  color: var(--text-secondary);
+  line-height: 1.45;
 }
 .network-diagnostics .kv-list {
   grid-template-columns: auto minmax(0, 1fr);

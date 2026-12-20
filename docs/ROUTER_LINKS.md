@@ -35,6 +35,10 @@ doesn't need a port forward, a second upstream or another account.
 
 ## Keep router storage separate from chat
 
+Open [Wobbegong Router Settings](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#choose-how-this-computer-helps)
+to control automatic startup and new media copies on the router computer.
+This menu is available in development builds after v0.1.4.
+
 The installed Linux service uses its own state folder, normally
 `~/.local/state/wobbegong-router`. Development builds after v0.1.4 also
 use this folder for `wbgd --relay` unless you specify `--data-dir`.
