@@ -583,8 +583,10 @@ revocation across independent installations remain open.
   Development builds show the known Space audience on channels and thread
   replies, label members outside the contact list, and hide membership
   changes when disconnected or missing ownership information. Only the
-  owner can add or remove members. Organization boundaries, delegated
-  roles and enforceable forwarding controls remain open.
+  owner can add or remove members. [Thread drafts](PRIVACY.md#replies-in-space-threads)
+  stay with their original conversation during delayed sends. Replies remain
+  reachable when the original post is deleted or missing. Organization
+  boundaries, delegated roles and enforceable forwarding controls remain open.
 
 - [ ] COM-04 Rotate membership keys and enforce current access across history, media, caches and linked devices. Block backfill after a ban.
 

@@ -8947,6 +8947,11 @@ if (byId.get("conv-title").textContent !== "general") {
 if (!messageAction(messageCardById("owner-moderation-sample"), "Delete")) {
   throw new Error("A Space owner can delete another member's channel post");
 }
+const threadInput = byId.get("thread-compose-input");
+const openFixtureThread = id => messageAction(messageCardById(id), "Thread").click();
+await openFixtureThread("owner-moderation-sample");
+threadInput.value = "An offscreen thread draft before lock";
+await threadInput.dispatch("input");
 await byId.get("compose-dock").dispatch("drop", { dataTransfer: { files: [pickerFile] } });
 if (!byId.get("dm-placement").classList.contains("hidden") || byId.get("dm-placement-routers").children.length ||
     !mediaUploads.at(-1).channel_id?.startsWith("chan-") || "contact_id" in mediaUploads.at(-1)) {
@@ -9055,6 +9060,17 @@ await mainForm.dispatch("submit");
 const channelTimeline = byId.get("message-timeline");
 await waitForUi(() => collectText(channelTimeline).includes("Previously saved fixture channel history"),
   "The joined Space must show locally available history");
+const otherRoot = channelTimeline.children.find(card => collectText(card).includes("Previously saved fixture channel history"));
+await openFixtureThread("member-moderation-sample");
+if (threadInput.value) throw new Error("Thread drafts must stay in their original Space");
+threadInput.value = "Reply only to the other member";
+await threadInput.dispatch("input");
+await openFixtureThread(otherRoot.dataset.messageId);
+if (threadInput.value) throw new Error("A second thread in the same channel must open with a blank draft");
+await openFixtureThread("member-moderation-sample");
+if (threadInput.value !== "Reply only to the other member") {
+  throw new Error("Returning to a thread must restore its unsent reply");
+}
 await byId.get("btn-open-search").click();
 timelineSearch.value = "fixture channel";
 await timelineSearch.dispatch("input");
@@ -9095,6 +9111,10 @@ if (!findNodes(channelTimeline, (node) => node.classList?.contains("msg-highligh
     collectText(node).includes("Notes from fixture channel")).length) {
   throw new Error("A saved Space result must open and highlight its message in the other channel");
 }
+const notesRoot = channelTimeline.children.find(card => collectText(card).includes("Notes from fixture channel"));
+await openFixtureThread(notesRoot.dataset.messageId);
+threadInput.value = "Private draft in the Space about to be removed";
+await threadInput.dispatch("input");
 await byId.get("btn-open-search").click();
 timelineSearch.value = "fixture channel";
 await timelineSearch.dispatch("input");
@@ -9112,7 +9132,7 @@ if (collectText(channelTimeline).includes("Previously saved fixture channel hist
     collectText(byId.get("search-results-list")).includes("Previously saved fixture channel history") ||
     collectText(byId.get("search-results-list")).includes("Notes from fixture channel") ||
     !byId.get("modal-search").classList.contains("hidden") ||
-    mainComposer.value === "End fixture Space access" ||
+    mainComposer.value === "End fixture Space access" || threadInput.value ||
     !visibleSpace("Reef Lab")) {
   throw new Error("Removal must clear history, search results, and drafts while preserving other Spaces");
 }
@@ -9340,6 +9360,12 @@ await contactButton("navigator").click();
 if (mainComposer.value) {
   throw new Error("A vault lock must discard drafts from conversations out of view");
 }
+peerChannelMessage = "owner-moderation-sample";
+await findNodes(byId.get("rail-spaces-list"), node => node.title?.startsWith("Reef Lab ("))[0].click();
+await waitForUi(() => messageCardById("owner-moderation-sample"), "Reopen the original thread after unlock");
+await openFixtureThread("owner-moderation-sample");
+if (threadInput.value) throw new Error("Unlock must not restore an offscreen thread draft");
+await byId.get("rail-dm-home").click();
 await byId.get("vault-status-pill").click();
 const disconnectBrowser = byId.get("btn-vault-disconnect-browser");
 if (disconnectBrowser.classList.contains("hidden") || browserDisconnects.length) {

@@ -193,6 +193,18 @@ temporary files. An interrupted change can leave a private
 like a backup. Existing copies may still open with the old passphrase.
 Changing the passphrase does not revoke a compromised identity.
 
+## Replies in Space threads
+
+In development builds after v0.1.4, choose **Thread** on a channel message.
+Everyone in the Space can read replies. Each thread keeps its own unsent
+text in the current tab. Switching threads or channels leaves the draft
+where you wrote it. A delayed send clears only the text you submitted.
+Locking the vault, reloading the tab or losing Space access clears drafts.
+
+Choose the reply count to read a thread even if its first post was deleted.
+**Original message unavailable** means the first post is missing from the
+loaded history. The app shows any replies you still have permission to read.
+
 ## Edited and deleted messages
 
 In development builds after v0.1.4, a live edit updates the quoted text

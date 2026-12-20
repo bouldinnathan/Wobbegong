@@ -436,6 +436,8 @@
     activeSpaceId: null,
     activeChannelId: null,
     activeThreadRootId: null,
+    threadDrafts: new Map(),
+    visibleThreadDraft: null,
     inspectorOpen: true,
     inspectorTab: "security",
     spaceInviteScope: null,
@@ -3108,6 +3110,9 @@
     state.highlightedMessageId = null;
     state.composeDrafts.clear();
     state.composeDraftKey = null;
+    state.threadDrafts.clear();
+    state.visibleThreadDraft = null;
+    renderThreadDrawer();
     state.stagedAttachments = [];
     el("compose-input").value = "";
     el("thread-compose-input").value = "";
@@ -3820,6 +3825,11 @@
     const evictedAttachmentKeys = new Set();
     state.spaceRemovalRevision += 1;
     state.spaces = state.spaces.filter((item) => item.space_id !== spaceId);
+    for (const [key, draft] of state.threadDrafts) {
+      if (draft.spaceId === spaceId || removedChannelIds.has(draft.channelId)) {
+        state.threadDrafts.delete(key);
+      }
+    }
     for (const channelId of removedChannelIds) {
       const key = scopeKey("channel", channelId);
       state.channelRemovalRevisions.set(channelId, state.spaceRemovalRevision);
@@ -4109,6 +4119,7 @@
       await selectChannel(state.activeChannelId, false);
     } else {
       renderComposeStaging();
+      renderThreadDrawer();
       renderInspectorMembersPane();
       renderConversationHeader();
       renderTimeline();
@@ -10553,6 +10564,14 @@
     }
   }
 
+  function threadLink(channelId, rootId, count) {
+    const button = makeEl("button", "thread-open-pill",
+      count + " thread " + choose(count === 1, "reply", "replies") + " →");
+    button.type = "button";
+    button.addEventListener("click", () => openThread(rootId, channelId));
+    return button;
+  }
+
   function buildMessageCard(msg, allMessages, options) {
     const inThreadDrawer = Boolean(options && options.inThreadDrawer);
     const myId = state.account && state.account.account_id;
@@ -10658,7 +10677,7 @@
         const threadBtn = makeEl("button", "msg-action-btn", "Thread");
         threadBtn.type = "button";
         threadBtn.addEventListener("click", () => {
-          openThread(msg.thread_root_id || msg.message_id);
+          openThread(msg.thread_root_id || msg.message_id, msg.scope_id);
         });
         actions.appendChild(threadBtn);
       }
@@ -10695,6 +10714,7 @@
       card.appendChild(
         makeEl("div", "msg-tombstone-text", "Message deleted")
       );
+      if (options.threadCount) card.appendChild(threadLink(msg.scope_id, msg.message_id, options.threadCount));
       return card;
     }
 
@@ -10837,20 +10857,8 @@
     }
     footer.appendChild(pickerAnchor);
 
-    if (msg.scope_kind === "channel" && !inThreadDrawer) {
-      const threadReplies = allMessages.filter((m) => m.thread_root_id === msg.message_id);
-      if (threadReplies.length > 0) {
-        const pill = makeEl(
-          "button",
-          "thread-open-pill",
-          threadReplies.length + " thread " + choose(threadReplies.length === 1, "reply", "replies") + " →"
-        );
-        pill.type = "button";
-        pill.addEventListener("click", () => {
-          openThread(msg.message_id);
-        });
-        footer.appendChild(pill);
-      }
+    if (options.threadCount) {
+      footer.appendChild(threadLink(msg.scope_id, msg.message_id, options.threadCount));
     }
 
     card.appendChild(footer);
@@ -10908,8 +10916,24 @@
     }
 
     const allMsgs = state.messagesByScope.get(scopeKey(scope.kind, scope.id)) || [];
-    const visibleMsgs = allMsgs.filter((m) => !m.thread_root_id &&
-      (scope.kind !== "dm" || history?.messageIds.has(m.message_id)));
+    const threadCounts = new Map();
+    const roots = new Set();
+    if (scope.kind === "channel") {
+      for (const msg of allMsgs) {
+        const root = msg.thread_root_id;
+        if (root) threadCounts.set(root, (threadCounts.get(root) || 0) + 1);
+        else roots.add(msg.message_id);
+      }
+    }
+    const visibleMsgs = allMsgs.filter(msg => {
+      if (scope.kind === "dm") return !msg.thread_root_id && history?.messageIds.has(msg.message_id);
+      if (!msg.thread_root_id) return true;
+      // The first surviving reply anchors a single placeholder for a missing
+      // root. Never treat a gap in the loaded history as proof of deletion.
+      if (roots.has(msg.thread_root_id)) return false;
+      roots.add(msg.thread_root_id);
+      return true;
+    });
 
     if (visibleMsgs.length === 0) {
       const empty = history?.loading ? "Loading saved messages…" :
@@ -10919,7 +10943,14 @@
     }
 
     for (const msg of visibleMsgs) {
-      timeline.appendChild(buildMessageCard(msg, allMsgs, { inThreadDrawer: false }));
+      if (msg.thread_root_id) {
+        const missing = makeEl("article", "msg-card");
+        missing.appendChild(makeEl("p", "muted-note", "Original message unavailable"));
+        missing.appendChild(threadLink(scope.id, msg.thread_root_id, threadCounts.get(msg.thread_root_id)));
+        timeline.appendChild(missing);
+      } else {
+        timeline.appendChild(buildMessageCard(msg, allMsgs, { threadCount: threadCounts.get(msg.message_id) }));
+      }
     }
     if (prepending && sameView) {
       timeline.scrollTop = top + timeline.scrollHeight - height;
@@ -15055,19 +15086,54 @@
     }
   }
 
-  function openThread(rootMessageId) {
+  function openThread(rootMessageId, channelId = state.activeChannelId) {
+    if (!state.unlocked || state.navMode !== "space" || state.activeChannelId !== channelId ||
+        !hasSpaceChannel(channelId)) return;
     state.activeThreadRootId = rootMessageId;
     setInspectorTab("thread");
     renderThreadDrawer();
   }
 
+  function threadDraft(spaceId, channelId, rootId) {
+    const key = JSON.stringify([spaceId, channelId, rootId]);
+    if (!state.threadDrafts.has(key)) {
+      state.threadDrafts.set(key, { key, spaceId, channelId, rootId, text: "", revision: 0, sending: false });
+    }
+    return state.threadDrafts.get(key);
+  }
+
+  function bindThreadDraft(draft) {
+    const input = el("thread-compose-input");
+    const previous = state.visibleThreadDraft;
+    if (previous !== draft) {
+      // Keep a newer edit even when the user switches threads during a send.
+      if (previous && state.threadDrafts.get(previous.key) === previous) {
+        if (previous.text !== input.value) {
+          previous.text = input.value;
+          previous.revision += 1;
+        }
+        if (!previous.text && !previous.sending) state.threadDrafts.delete(previous.key);
+      }
+      state.visibleThreadDraft = draft;
+      input.value = draft?.text || "";
+    }
+    const button = el("btn-send-thread-reply");
+    button.disabled = !draft || draft.sending;
+    button.textContent = draft?.sending ? "Sending…" : "Send thread reply";
+  }
+
   function renderThreadDrawer() {
     const emptyState = el("thread-empty-state");
     const activeWrap = el("thread-active-wrap");
-    const msgs = state.messagesByScope.get(scopeKey("channel", state.activeChannelId)) || [];
-    const rootMsg = state.activeThreadRootId && state.navMode === "space" && state.activeChannelId &&
-      msgs.find((m) => m.message_id === state.activeThreadRootId);
-    if (!rootMsg) {
+    const { activeSpaceId: spaceId, activeChannelId: channelId, activeThreadRootId: rootId } = state;
+    const current = state.unlocked && state.navMode === "space" && rootId && channelId &&
+      state.spaces.some(space => space.space_id === spaceId &&
+        space.channels.some(channel => channel.channel_id === channelId));
+    const msgs = current ? state.messagesByScope.get(scopeKey("channel", channelId)) || [] : [];
+    const rootMsg = msgs.find(m => m.message_id === rootId && !m.thread_root_id);
+    const replies = msgs.filter(m => m.thread_root_id === rootId);
+    if (!rootMsg && !replies.length) {
+      bindThreadDraft(null);
       el("thread-root-container").replaceChildren();
       el("thread-replies-list").replaceChildren();
       emptyState.classList.remove("hidden");
@@ -15075,15 +15141,16 @@
       return;
     }
 
+    bindThreadDraft(threadDraft(spaceId, channelId, rootId));
     emptyState.classList.add("hidden");
     activeWrap.classList.remove("hidden");
-
     const rootWrap = el("thread-root-container");
-    rootWrap.replaceChildren(buildMessageCard(rootMsg, msgs, { inThreadDrawer: true }));
+    rootWrap.replaceChildren(rootMsg
+      ? buildMessageCard(rootMsg, msgs, { inThreadDrawer: true })
+      : makeEl("p", "muted-note", "Original message unavailable"));
 
     const repliesWrap = el("thread-replies-list");
     repliesWrap.replaceChildren();
-    const replies = msgs.filter((m) => m.thread_root_id === rootMsg.message_id);
     if (replies.length === 0) {
       repliesWrap.appendChild(makeEl("p", "muted-note", "No thread replies yet."));
     } else {
@@ -16657,27 +16724,56 @@
     }
   }
 
-  async function sendThreadReply(bodyText) {
-    if (!state.activeChannelId || !state.activeThreadRootId) {
-      return;
-    }
-    const res = await apiRequest(
-      "POST",
-      "/api/v1/channels/" + encodeURIComponent(state.activeChannelId) + "/send",
-      {
-        body: bodyText,
-        thread_root_id: state.activeThreadRootId,
-        reply_to_id: state.activeThreadRootId,
-        attachments: [],
-        embed: null,
+  async function sendThreadReply() {
+    const draft = state.visibleThreadDraft;
+    const input = el("thread-compose-input");
+    const text = input.value;
+    if (!text.trim() || !draft || draft.sending || state.navMode !== "space" ||
+        state.activeSpaceId !== draft.spaceId || state.activeChannelId !== draft.channelId ||
+        state.activeThreadRootId !== draft.rootId) return;
+    const { channelId, rootId, revision } = draft;
+    const current = () => state.unlocked && state.threadDrafts.get(draft.key) === draft &&
+      state.spaces.some(space => space.space_id === draft.spaceId &&
+        space.channels.some(channel => channel.channel_id === channelId));
+    if (!current()) return;
+    const messages = state.messagesByScope.get(scopeKey("channel", channelId)) || [];
+    const root = messages.find(msg => msg.message_id === rootId && !msg.thread_root_id);
+    if (!root && !messages.some(msg => msg.thread_root_id === rootId)) return;
+    draft.text = text;
+    draft.sending = true;
+    bindThreadDraft(draft);
+    try {
+      const res = await apiRequest(
+        "POST", "/api/v1/channels/" + encodeURIComponent(channelId) + "/send",
+        {
+          body: text.trim(),
+          thread_root_id: rootId,
+          reply_to_id: root && !root.deleted ? rootId : null,
+          attachments: [],
+          embed: null,
+        }
+      );
+      if (!current()) return;
+      const sent = normalizeMessage(res.message || res, "channel", channelId);
+      if (sent && sent.scope_kind === "channel" && sent.scope_id === channelId &&
+          sent.thread_root_id === rootId) upsertMessageInState(sent);
+      if (revision === draft.revision && (state.visibleThreadDraft !== draft || input.value === text)) {
+        draft.text = "";
+        if (state.visibleThreadDraft === draft) input.value = "";
       }
-    );
-    const sent = normalizeMessage(res.message || res, "channel", state.activeChannelId);
-    if (sent) {
-      upsertMessageInState(sent);
+      if (state.navMode === "space" && state.activeChannelId === channelId) {
+        renderTimeline();
+        renderThreadDrawer();
+      }
+    } catch (err) {
+      if (current()) showToast("Thread reply failed. Your draft is still in that thread.", "error");
+    } finally {
+      draft.sending = false;
+      if (current()) {
+        if (state.visibleThreadDraft === draft) bindThreadDraft(draft);
+        else if (!draft.text) state.threadDrafts.delete(draft.key);
+      }
     }
-    renderTimeline();
-    renderThreadDrawer();
   }
 
   async function toggleReaction(messageId, emoji, remove) {
@@ -17310,6 +17406,8 @@
         closeModals();
       }
       state.navMode = "dm";
+      state.activeThreadRootId = null;
+      renderThreadDrawer();
       renderComposeStaging();
       renderSpaceRail();
       renderSidebar();
@@ -18173,19 +18271,15 @@
       });
     });
 
+    el("thread-compose-input").addEventListener("input", () => {
+      const draft = state.visibleThreadDraft;
+      if (!draft) return;
+      draft.text = el("thread-compose-input").value;
+      draft.revision += 1;
+    });
     el("thread-compose-form").addEventListener("submit", async (ev) => {
       ev.preventDefault();
-      const input = el("thread-compose-input");
-      const text = input.value.trim();
-      if (!text) {
-        return;
-      }
-      try {
-        await sendThreadReply(text);
-        input.value = "";
-      } catch (err) {
-        showToast("Thread reply failed: " + err.message, "error");
-      }
+      await sendThreadReply();
     });
 
     el("btn-find-shared-video").addEventListener("click", findSharedVideo);
