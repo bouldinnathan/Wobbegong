@@ -536,6 +536,12 @@ and the [existing import formats](ROADMAP.md#discord-style-dataset-imports).
 - [ ] EXT-10 Separate view-only sharing from remote assistance. Require explicit grants, visible controls, an immediate stop and separately enrolled unattended administration.
 - [ ] EXT-11 Review source licensing, contributor rights, branding, interoperability and independent distribution. Document maintainer delegation, succession and release-key recovery.
 
+EXT-01 also includes [unattended setup](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#unattended-setup)
+in the same development installer. Isolated fixtures exercised all three
+roles, private listener defaults, saved settings, failed setup and separate
+Arch upgrade consent. Portable installs, more distributions and real
+unattended package transactions remain open.
+
 **Exit** — Ship useful slices independently. The v0.8 integration target
 keeps native messaging usable without a specific third party or plugin.
 Check Windows, Linux ARM64, Home Assistant and Apple readiness in PROD-07,

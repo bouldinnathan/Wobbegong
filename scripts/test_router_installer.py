@@ -17,6 +17,11 @@ ADDRESSES = """\
 """
 STUB = r"""#!/bin/sh
 echo "${0##*/} $*" >> "$HOME/calls"
+# Record the original invocation before emulating noninteractive sudo.
+if [ "${0##*/}" = sudo ] && [ "${1:-}" = -n ]; then
+    shift
+    if [ "${1:-}" = DEBIAN_FRONTEND=noninteractive ]; then shift; fi
+fi
 if [ -f "$HOME/migration" ]; then
     failure=$(cat "$HOME/migration")
     case "${0##*/} $*" in
@@ -50,10 +55,19 @@ if [ -f "$HOME/migration" ]; then
     esac
 fi
 case "${0##*/} $*" in
+    'systemctl --user is-enabled '*)
+        if [ -f "$HOME/unit-state" ]; then cat "$HOME/unit-state"; exit 1; fi
+        echo not-found; exit 1 ;;
+    'ss -H -ltn '*)
+        if [ -f "$HOME/busy" ]; then echo 'LISTEN 0 32 0.0.0.0:19410 0.0.0.0:*'; fi ;;
     'ip -o addr show up scope global') cat "$HOME/addresses" ;;
     'ip -4 route show default') echo 'default via 192.168.1.1 dev wlan0 proto dhcp metric 600' ;;
     'gpg '*) awk -F"'" '/^publisher=/ {print "pub:"; print "fpr:::::::::" $2 ":"}' /installer ;;
     'sudo tee '*) cat >/dev/null ;;
+    'apt-config dump') ;;
+    'wbg vault list --selected')
+        printf '%s\n' '[{' '  "data_dir": "/home/tester/desktop",' '  "vault_status": "missing"' '}]' ;;
+    'wbg status') exit 1 ;;
     'wbg relay trust '*) exit 1 ;;
     'wbg '*' status') echo '  "relay_addr": "10.1.0.3:19410",' ;;
     'wbg '*' relay fingerprint'|'wbgd '*|'systemctl '*|'sudo '*|'curl '*) ;;
@@ -109,7 +123,7 @@ class RouterInstallerTests(unittest.TestCase):
             "--ro-bind", self.home / "passwd", "/etc/passwd", "--ro-bind", INSTALLER, "/installer",
         ]
         (self.home / "etc").mkdir(exist_ok=True)
-        for name in "ip sudo systemctl curl gpg wbg wbgd dpkg-query dpkg apt-cache pacman".split():
+        for name in "ip ss sudo systemctl curl gpg wbg wbgd wobbegong dpkg-query dpkg apt-cache apt-config pacman".split():
             command.extend(["--ro-bind", self.home / "stub", f"/usr/bin/{name}"])
         command.extend(["--", "/bin/sh", *args])
         result = subprocess.run(command, input=answers, text=True, capture_output=True, timeout=5)
@@ -173,6 +187,101 @@ class RouterInstallerTests(unittest.TestCase):
         self.assertIn("System upgrade cancelled", self.output)
         self.assertNotIn("sudo ", calls)
         self.assertFalse(self.config.exists())
+
+    def unattended(self, *options, arch=False, answers="", expected=0):
+        (self.home / "os-release").write_text("ID=arch\n" if arch else "ID=debian\nVERSION_ID=13\n")
+        log = self.home / "calls"
+        log.write_text("")
+        self.sandbox("/installer", "--unattended", *options, answers=answers, expected=expected)
+        calls = log.read_text()
+        if expected:
+            self.assertNotIn("sudo ", calls)
+            return
+        privileged = [line.split() for line in calls.splitlines() if line.startswith("sudo ")]
+        self.assertTrue(privileged)
+        for args in privileged:
+            self.assertEqual(args[1], "-n", args)
+            if "apt-get" in args:
+                self.assertEqual(args[2:4], ["DEBIAN_FRONTEND=noninteractive", "apt-get"])
+                if "install" in args:
+                    self.assertIn("--no-remove", args)
+        if not arch:
+            self.assertTrue(any("apt-get" in args and "install" in args and "wobbegong" in args
+                                for args in privileged))
+        return calls
+
+    def test_unattended_requires_one_role_and_consistent_options_before_sudo(self):
+        for options in ((), ("--headless", "--router"), ("--desktop", "--auto-updates", "--manual-updates"),
+                        ("--repair",)):
+            with self.subTest(options=options):
+                self.unattended(*options, expected=1)
+
+    def test_unattended_router_ignores_stdin_and_waits_without_a_private_address(self):
+        calls = self.unattended("--router", answers="10.1.0.2:20000\n\ny\n")
+        self.assertIn("WBG_ROUTER_LISTEN=192.168.1.50:19410\n", self.config.read_text())
+        self.assertIn("WBG_ROUTER_BOOTSTRAP=none\n", self.config.read_text())
+        self.assertNotIn("wbg relay trust", calls)
+        self.assertIn("enable --now wobbegong-router.service", calls)
+        self.assertNotIn("52wobbegong-updates", calls)
+        self.config.unlink()
+        self.addresses.write_text("2: eth0    inet 203.0.113.17/24 scope global eth0\n")
+        calls = self.unattended("--router")
+        self.assertIn("WBG_ROUTER_LISTEN=\n", self.config.read_text())
+        self.assertIn("--no-block wobbegong-router.service", calls)
+        self.assertNotIn("Router listening", self.output)
+
+    def test_unattended_client_roles_preserve_selection_and_only_change_updates_on_request(self):
+        (self.home / "migration").write_text("success")
+        (self.home / "etc/apt/sources.list.d").mkdir(parents=True)
+        setting = self.home / "etc/apt/apt.conf.d/52wobbegong-updates"
+        setting.parent.mkdir()
+        setting.write_text("saved preference")
+        selected = self.config.with_name("headless-vault.path")
+        selected.parent.mkdir(parents=True)
+        selected.write_text("/home/tester/vault")
+        vault = self.home / "vault/vault.db"
+        vault.parent.mkdir()
+        vault.write_text("existing account")
+        calls = self.unattended("--headless")
+        self.assertIn("wbg --service-vault vault list --selected", calls)
+        self.assertIn("enable --now wobbegong-headless.service", calls)
+        self.assertNotIn("ui access-code", calls)
+        self.assertEqual(selected.read_text(), "/home/tester/vault")
+        self.assertEqual(vault.read_text(), "existing account")
+        self.assertEqual(setting.read_text(), "saved preference")
+        calls = self.unattended("--desktop", "--manual-updates")
+        self.assertNotRegex(calls, r"(?m)^wobbegong ")
+        self.assertFalse(setting.exists())
+        calls = self.unattended("--desktop", "--auto-updates")
+        self.assertIn("unattended-upgrades", calls)
+        self.assertIn("Wobbegong", setting.read_text())
+
+    def test_unattended_refuses_a_busy_port_and_respects_stopped_roles(self):
+        (self.home / "busy").touch()
+        self.unattended("--router", expected=1)
+        self.assertIn("already in use", self.output)
+        self.assertFalse(self.config.exists())
+        unit = self.home / "unit-state"
+        unit.write_text("masked")
+        self.unattended("--headless", expected=1)
+        self.assertIn("masked", self.output)
+        self.config.parent.mkdir(parents=True)
+        settings = "WBG_ROUTER_LISTEN=192.168.1.50:20000\nWBG_ROUTER_BOOTSTRAP=none\n"
+        self.config.write_text(settings)
+        unit.write_text("disabled")
+        calls = self.unattended("--router")
+        self.assertEqual(self.config.read_text(), settings)
+        self.assertNotIn("enable --now", calls)
+        self.assertNotIn("enable-linger", calls)
+
+    def test_unattended_arch_upgrade_needs_separate_consent_and_does_not_schedule_updates(self):
+        self.unattended("--desktop", "--auto-updates", arch=True, answers="y\n", expected=1)
+        calls = self.unattended("--desktop", "--accept-system-upgrade", arch=True)
+        transactions = [line.split() for line in calls.splitlines() if " pacman -Syu " in line]
+        self.assertEqual(len(transactions), 1)
+        self.assertIn("--noconfirm", transactions[0])
+        self.assertIn("wobbegong/wobbegong", transactions[0])
+        self.assertNotRegex(calls, r"(?m)^sudo .*wobbegong-arch-updates\.(timer|service)")
 
     def test_feed_migration_is_reversible_until_the_package_installs(self):
         self.exercise_feed_migration(repair=False)

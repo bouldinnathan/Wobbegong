@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-20T18:29:49Z",
+  "updated_at": "2026-12-20T18:34:32Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Dev owner lockdown cut off two browser sessions, cancelled a pending code and locked the test vault. Account key rotation and independent device revocation remain open."
+      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Dev installer supports unattended role setup with separate Arch system-upgrade consent. Real unattended installations and portable profiles remain open."
     },
     {
       "id": "B-02",

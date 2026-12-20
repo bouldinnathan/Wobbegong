@@ -22,6 +22,37 @@ If you set `XDG_CONFIG_HOME`, use that directory in place of `~/.config`.
 The desktop and headless client honor saved mesh preferences. A nearby
 router suggestion still needs your approval.
 
+## Unattended setup
+
+The development installer after staged v0.1.4 supports `--unattended`.
+Run it from the root of a trusted development checkout as your login user.
+Package setup requires existing authorization for `sudo -n`. Router and
+headless services also need a running systemd user session. Never pipe
+answers or supply passwords, passphrases or pairing codes to the installer.
+
+```sh
+sh packaging/wobbegong-secure-linux/install-release.sh --router --unattended
+```
+
+Choose exactly one role. A new `--router` starts independently on the
+recommended private address, or waits in standby if none is available.
+Reruns keep saved settings. Replace `--router` with `--headless` to start
+the service and print its local URL without creating an account or printing
+a secret. [Pair it separately](#pair-a-headless-client). Use `--desktop`
+for a menu launcher without opening the app. Run `--repair` separately.
+
+**Arch and Manjaro stop unless you also pass `--accept-system-upgrade`.**
+This lets pacman trust Wobbegong’s publisher key system-wide and upgrade
+the whole host with `--noconfirm`. It does not enable daily upgrades.
+On all supported systems, update preferences stay unchanged unless you
+add `--manual-updates` or `--auto-updates`.
+
+Setup refuses a masked service. It preserves an enabled service that you
+stopped, or a disabled one with saved router or headless configuration.
+Both units come with the package. Selecting a role without saved settings
+can enable it for the first time. A busy default router port stops setup.
+Use interactive setup to select another port.
+
 ## Open the desktop app
 
 Open Wobbegong from the application menu. Accept the suggested name or enter

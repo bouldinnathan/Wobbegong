@@ -130,6 +130,9 @@ See the [Linux guide](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md)
 for startup, pairing and upgrade details. The [Linux hosting guide](docs/LINUX_HOSTING.md)
 covers separate service limits, backups, NAS-hosted VMs and an experimental
 rootless router container.
+For automated provisioning, the development installer also supports
+[unattended setup](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#unattended-setup)
+with explicit permission for full system upgrades on Arch and Manjaro.
 
 ## Updates
 

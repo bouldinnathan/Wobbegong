@@ -5,6 +5,9 @@ feed='https://raw.githubusercontent.com/bouldinnathan/Wobbegong/refs/heads/packa
 publisher='6FBAD2C7D57EFB7F47EDCC0866CED987EB41D252'
 mode=desktop
 automatic=ask
+unattended=no
+system_upgrade=no
+role_selected=no
 
 die() {
     printf '%s\n' "$*" >&2
@@ -13,18 +16,51 @@ die() {
 
 for option do
     case "$option" in
-        --desktop|--headless|--router) mode=${option#--} ;;
+        --desktop|--headless|--router)
+            [ "$role_selected" = no ] || die 'Choose exactly one install role.'
+            role_selected=yes
+            mode=${option#--} ;;
         --repair)
             [ "$#" -eq 1 ] || die 'Use --repair by itself. It keeps your role and update settings.'
             mode=repair
             automatic=keep
             PATH=/usr/sbin:/usr/bin:/sbin:/bin
             export PATH ;;
-        --auto-updates) automatic=yes ;;
-        --manual-updates) automatic=no ;;
-        *) die "Unknown option $option. Choose --desktop, --headless, --router, or --repair." ;;
+        --auto-updates|--manual-updates)
+            [ "$automatic" = ask ] || die 'Choose only one update preference.'
+            case "$option" in --auto-updates) automatic=yes ;; *) automatic=no ;; esac ;;
+        --unattended) unattended=yes ;;
+        --accept-system-upgrade) system_upgrade=yes ;;
+        *) die 'Unknown option. Choose --desktop, --headless, --router, or --repair.' ;;
     esac
 done
+
+if [ "$unattended" = yes ]; then
+    [ "$role_selected" = yes ] || die 'Use --unattended with exactly one of --desktop, --headless or --router.'
+    [ "$automatic" != ask ] || automatic=keep
+    PATH=/usr/sbin:/usr/bin:/sbin:/bin
+    export PATH
+elif [ "$system_upgrade" = yes ]; then
+    die 'Use --accept-system-upgrade only with --unattended on Arch or Manjaro.'
+fi
+
+# Keep authorization noninteractive even on error and rollback. Do not
+# disconnect stdin from tee, which receives the signed repository settings.
+run_privileged() {
+    if [ "$unattended" = no ]; then
+        sudo "$@"
+    elif [ "$1" = apt-get ]; then
+        shift
+        if [ "$1" = install ]; then
+            set -- --no-remove -o Dpkg::Options::=--force-confold "$@"
+        fi
+        sudo -n DEBIAN_FRONTEND=noninteractive apt-get "$@" </dev/null
+    elif [ "$1" = tee ]; then
+        sudo -n "$@"
+    else
+        sudo -n "$@" </dev/null
+    fi
+}
 
 [ "$(id -u)" -ne 0 ] || die 'Run the installer as your login user. It will request sudo for package setup.'
 [ "$(uname -m)" = x86_64 ] || die 'This release supports x86-64 Linux.'
@@ -35,6 +71,11 @@ case "$ID:${VERSION_ID:-}" in
     arch:*|manjaro:*) manager=pacman ;;
     *) die "Unsupported distribution: ${PRETTY_NAME:-$ID}. Use Ubuntu 24.04, Debian 13, Arch Linux, or Manjaro." ;;
 esac
+if [ "$manager" = pacman ] && [ "$unattended" = yes ] && [ "$system_upgrade" != yes ]; then
+    die 'Arch and Manjaro require --accept-system-upgrade to trust the publisher system-wide and upgrade the entire host without prompting.'
+elif [ "$manager" != pacman ] && [ "$system_upgrade" = yes ]; then
+    die 'Use --accept-system-upgrade only on Arch or Manjaro.'
+fi
 
 for name in wobbegong wbg wbgd; do
     path=$(command -v "$name" || true)
@@ -57,7 +98,7 @@ if [ "$mode" = repair ]; then
     printf '%s\n' 'Repair reinstalls the signed Wobbegong package or upgrades it to a newer version.' \
         'It keeps your vault, router settings and update choices. It does not request a Wobbegong restart.'
 elif [ "$mode" = desktop ]; then
-    [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] ||
+    [ "$unattended" = yes ] || [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] ||
         die 'Start setup in a graphical session or choose --headless for a server.'
 else
     systemctl --user show-environment >/dev/null 2>&1 ||
@@ -144,21 +185,30 @@ RESOLVER
 
 choose_listener() {
     write_address_resolver
+    attempted=no
     while :; do
+        if [ "$unattended" = yes ] && [ "$attempted" = yes ]; then
+            die 'Cannot use the recommended listener. Resolve the conflict or run interactive setup to choose another address.'
+        fi
+        attempted=yes
         choices=$(WBG_ROUTER_INTERFACE= sh "$work/router-address" list) || die 'Could not read this computer’s network addresses.'
         default_ip=$(printf '%s\n' "$choices" | awk '$3=="default" {print $1;exit}')
-        printf '%s\n' '' 'Which address should people use to reach this computer?' \
-            'Choose the local or VPN address of the computer running Wobbegong.' \
-            'Your home Wi-Fi router usually has a different address.'
-        printf '%s\n' "$choices" | awk 'NF==3 {printf "  %s (%s)%s\n", $1, $2, ($3=="default" ? " [recommended]" : "")}'
-        printf '%s\n' 'For example, use 192.168.1.50 or 192.168.1.50:20000 for a different port.'
-        if [ -n "$default_ip" ]; then
-            printf 'Press Enter for %s on TCP 19410, or type an address: ' "$default_ip"
+        if [ "$unattended" = yes ]; then
+            listen=
         else
-            printf '%s\n' 'No private LAN address found. Enter will wait for a network and retry automatically.'
-            printf 'Type an assigned address or press Enter to wait: '
+            printf '%s\n' '' 'Which address should people use to reach this computer?' \
+                'Choose the local or VPN address of the computer running Wobbegong.' \
+                'Your home Wi-Fi router usually has a different address.'
+            printf '%s\n' "$choices" | awk 'NF==3 {printf "  %s (%s)%s\n", $1, $2, ($3=="default" ? " [recommended]" : "")}'
+            printf '%s\n' 'For example, use 192.168.1.50 or 192.168.1.50:20000 for a different port.'
+            if [ -n "$default_ip" ]; then
+                printf 'Press Enter for %s on TCP 19410, or type an address: ' "$default_ip"
+            else
+                printf '%s\n' 'No private LAN address found. Enter will wait for a network and retry automatically.'
+                printf 'Type an assigned address or press Enter to wait: '
+            fi
+            IFS= read -r listen || die 'Router setup cancelled.'
         fi
-        IFS= read -r listen || die 'Router setup cancelled.'
         automatic_address=no
         if [ -z "$listen" ]; then
             automatic_address=yes
@@ -194,6 +244,7 @@ choose_listener() {
             continue
         fi
         if [ "$kind" = manual ]; then
+            [ "$unattended" = no ] || die 'Unattended setup requires a private address.'
             printf 'This address may be reachable from the internet. Use it only on a trusted network. Continue? [y/N] '
             IFS= read -r answer || die 'Router setup cancelled.'
             case "$answer" in y|Y|yes|YES) ;; *) continue ;; esac
@@ -279,9 +330,9 @@ remember_file() {
     if [ -e "$1" ]; then
         [ -f "$1" ] || die "Expected a regular file at $1."
         if [ -z "$backup" ]; then
-            backup=$(sudo mktemp -d /var/tmp/wobbegong-feed.XXXXXXXX)
+            backup=$(run_privileged mktemp -d /var/tmp/wobbegong-feed.XXXXXXXX)
         fi
-        sudo cp -p -- "$1" "$backup/${1##*/}"
+        run_privileged cp -p -- "$1" "$backup/${1##*/}"
         rollback="$1 $rollback"
     else
         rollback="new:$1 $rollback"
@@ -294,15 +345,15 @@ finish_setup() {
     failed=no
     for item in $rollback; do
         case "$item" in
-            new:*) sudo rm -f -- "${item#new:}" || failed=yes ;;
-            *) sudo cp -p -- "$backup/${item##*/}" "$item" || failed=yes ;;
+            new:*) run_privileged rm -f -- "${item#new:}" || failed=yes ;;
+            *) run_privileged cp -p -- "$backup/${item##*/}" "$item" || failed=yes ;;
         esac
     done
     if [ "$failed" = yes ]; then
         printf 'Feed rollback failed. Review the package settings and backup at %s.\n' "$backup" >&2
         result=1
     elif [ -n "$backup" ]; then
-        sudo rm -r -- "$backup"
+        run_privileged rm -r -- "$backup"
     fi
     rm -rf -- "$work"
     exit "$result"
@@ -312,7 +363,7 @@ commit_feed() {
     rollback=
     # Finish privileged cleanup before launching a long-lived desktop window.
     if [ -n "$backup" ]; then
-        sudo rm -r -- "$backup"
+        run_privileged rm -r -- "$backup"
         backup=
     fi
 }
@@ -329,13 +380,33 @@ work=$(mktemp -d)
 trap finish_setup EXIT
 trap 'exit 1' HUP INT TERM
 check_vault before
+keep_service=no
+if [ "$unattended" = yes ] && [ "$mode" != desktop ]; then
+    unit=wobbegong-$mode.service
+    previous=$(systemctl --user is-enabled "$unit" 2>/dev/null || :)
+    case "$previous" in
+        masked|masked-runtime) die 'This service is masked. Review its systemd settings before setup.' ;;
+        disabled)
+            # Both units ship together. A disabled unit can be a new role.
+            if { [ "$mode" = router ] && [ -e "$config/router.env" ]; } ||
+               { [ "$mode" = headless ] && { [ -e "$config/headless.env" ] || [ -n "$vault_flag" ]; }; }; then
+                keep_service=yes
+            fi ;;
+        enabled|enabled-runtime)
+            systemctl --user is-active --quiet "$unit" || keep_service=yes ;;
+    esac
+fi
 router_unit_state=
 if [ "$mode" = router ]; then
     if [ ! -e "$config/router.env" ]; then
         printf '%s\n' 'This router starts at boot without an account. It forwards encrypted traffic and holds temporary mail, directory records and media.' \
             'Use a trusted LAN or VPN. Setup leaves firewall rules unchanged.'
         choose_listener
-        ask_upstream
+        if [ "$unattended" = yes ]; then
+            relay=none
+        else
+            ask_upstream
+        fi
     elif [ -f /usr/lib/systemd/user/wobbegong-router.service ]; then
         # A newly installed unit is also disabled. Check the previous installation
         # before upgrading and keep the state text even when is-enabled exits 1.
@@ -348,9 +419,11 @@ if [ "$manager" = pacman ]; then
         'This is separate from daily automatic updates. No firewall rules will be changed.' \
         'Locally signing the Wobbegong publisher key changes system-wide package trust.' \
         'That trust remains even if the package transaction fails.'
-    printf 'Continue with the system upgrade? [y/N] '
-    IFS= read -r answer || die 'System upgrade cancelled.'
-    case "$answer" in y|Y|yes|YES) ;; *) die 'System upgrade cancelled.' ;; esac
+    if [ "$unattended" = no ]; then
+        printf 'Continue with the system upgrade? [y/N] '
+        IFS= read -r answer || die 'System upgrade cancelled.'
+        case "$answer" in y|Y|yes|YES) ;; *) die 'System upgrade cancelled.' ;; esac
+    fi
 fi
 if [ "$automatic" = ask ]; then
     current=off
@@ -374,7 +447,7 @@ if [ "$automatic" = yes ] && [ "$manager" = pacman ]; then
     printf '%s\n' 'Automatic updates run pacman -Syu for the entire host.'
 fi
 
-sudo -v || die 'Administrator access is required. No package settings were changed.'
+run_privileged -v || die 'Administrator access is required. No package settings were changed.'
 case "$manager" in
     apt) source_file=/etc/apt/sources.list.d/wobbegong.sources ;;
     pacman) source_file=/etc/pacman.d/wobbegong.conf ;;
@@ -391,9 +464,9 @@ fi
 remember_file "$source_file"
 if [ "$manager" = apt ] && ! command -v gpg >/dev/null; then
     # The retired repository must not block installation of GnuPG.
-    if [ -f "$source_file" ]; then sudo rm -- "$source_file"; fi
-    sudo apt-get update
-    sudo apt-get install -y --no-remove gpg
+    if [ -f "$source_file" ]; then run_privileged rm -- "$source_file"; fi
+    run_privileged apt-get update
+    run_privileged apt-get install -y --no-remove gpg
 fi
 curl --proto '=https' --tlsv1.2 -fsSL "$feed/wobbegong.gpg" -o "$work/publisher.gpg"
 mkdir -m 0700 "$work/gnupg"
@@ -403,63 +476,64 @@ fingerprint=$(awk -F: '$1 == "pub" { primary = 1 } $1 == "fpr" && primary { prin
 
 if [ "$manager" = apt ]; then
     remember_file /etc/apt/keyrings/wobbegong.gpg
-    sudo install -D -m 0644 "$work/publisher.gpg" /etc/apt/keyrings/wobbegong.gpg
-    write_source "$feed" | sudo tee "$source_file" >/dev/null
+    run_privileged install -D -m 0644 "$work/publisher.gpg" /etc/apt/keyrings/wobbegong.gpg
+    write_source "$feed" | run_privileged tee "$source_file" >/dev/null
     if [ "$mode" = repair ]; then
         # Refresh only the signed feed without removing unrelated package lists.
         set -- -o "Dir::Etc::sourcelist=$source_file" -o Dir::Etc::sourceparts=-
-        sudo apt-get -o APT::Update::Error-Mode=any -o APT::Get::List-Cleanup=false "$@" update ||
+        run_privileged apt-get -o APT::Update::Error-Mode=any -o APT::Get::List-Cleanup=false "$@" update ||
             die 'Could not refresh the Wobbegong feed. Check connectivity and retry repair.'
         # APT can report success when the installed version is unavailable.
         available=$(apt-cache "$@" madison wobbegong) || die 'Could not read the signed Wobbegong package index.'
         candidate=$(printf '%s\n' "$available" | awk '$1 == "wobbegong" && $2 == "|" { print $3; exit }')
         [ -n "$candidate" ] && dpkg --compare-versions "$candidate" ge "$installed" ||
             die 'The signed feed has no current or newer Wobbegong package. Repair cancelled.'
-        sudo apt-get install -y --no-remove --reinstall "$@" "wobbegong=$candidate"
+        run_privileged apt-get install -y --no-remove --reinstall "$@" "wobbegong=$candidate"
     else
-        sudo apt-get -o APT::Update::Error-Mode=any update ||
+        run_privileged apt-get -o APT::Update::Error-Mode=any update ||
             die 'Could not refresh APT. Check connectivity and rerun setup.'
-        sudo apt-get install -y wobbegong
+        run_privileged apt-get install -y wobbegong
     fi
     commit_feed
     if [ "$automatic" = yes ]; then
-        sudo apt-get install -y unattended-upgrades
-        sudo tee /etc/apt/apt.conf.d/52wobbegong-updates >/dev/null <<'EOF'
+        run_privileged apt-get install -y unattended-upgrades
+        run_privileged tee /etc/apt/apt.conf.d/52wobbegong-updates >/dev/null <<'EOF'
 Unattended-Upgrade::Origins-Pattern { "o=Wobbegong,l=Wobbegong,a=stable"; };
 EOF
         if ! apt-config dump | grep -Eq '^APT::Periodic::Update-Package-Lists "[1-9][0-9]*";'; then
             printf '%s\n' 'APT::Periodic::Update-Package-Lists "1";' |
-                sudo tee -a /etc/apt/apt.conf.d/52wobbegong-updates >/dev/null
+                run_privileged tee -a /etc/apt/apt.conf.d/52wobbegong-updates >/dev/null
         fi
         if ! apt-config dump | grep -Eq '^APT::Periodic::Unattended-Upgrade "[1-9][0-9]*";'; then
             printf '%s\n' 'APT::Periodic::Unattended-Upgrade "1";' |
-                sudo tee -a /etc/apt/apt.conf.d/52wobbegong-updates >/dev/null
+                run_privileged tee -a /etc/apt/apt.conf.d/52wobbegong-updates >/dev/null
         fi
-        sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer
+        run_privileged systemctl enable --now apt-daily.timer apt-daily-upgrade.timer
     elif [ "$automatic" = no ]; then
-        sudo rm -f /etc/apt/apt.conf.d/52wobbegong-updates
+        run_privileged rm -f /etc/apt/apt.conf.d/52wobbegong-updates
     fi
 else
-    if ! sudo pacman-key --list-keys "$publisher" >/dev/null 2>&1; then
-        sudo pacman-key --add "$work/publisher.gpg"
+    if ! run_privileged pacman-key --list-keys "$publisher" >/dev/null 2>&1; then
+        run_privileged pacman-key --add "$work/publisher.gpg"
     fi
-    sudo pacman-key --lsign-key "$publisher"
-    write_source "$feed" | sudo tee "$source_file" >/dev/null
+    run_privileged pacman-key --lsign-key "$publisher"
+    write_source "$feed" | run_privileged tee "$source_file" >/dev/null
     if ! grep -Fxq 'Include = /etc/pacman.d/wobbegong.conf' /etc/pacman.conf; then
         remember_file /etc/pacman.conf
-        printf '\nInclude = /etc/pacman.d/wobbegong.conf\n' | sudo tee -a /etc/pacman.conf >/dev/null
+        printf '\nInclude = /etc/pacman.d/wobbegong.conf\n' | run_privileged tee -a /etc/pacman.conf >/dev/null
     fi
     if [ "$mode" = repair ]; then
         set -- "wobbegong/wobbegong>=$installed"
     else
         set -- --needed wobbegong/wobbegong
     fi
-    if ! sudo pacman -Syu "$@"; then
+    if [ "$unattended" = yes ]; then set -- --noconfirm "$@"; fi
+    if ! run_privileged pacman -Syu "$@"; then
         die 'Upgrade interrupted. Finish a full system upgrade before installing packages.'
     fi
     commit_feed
     if [ "$automatic" = yes ]; then
-        sudo tee /etc/systemd/system/wobbegong-arch-updates.service >/dev/null <<'EOF'
+        run_privileged tee /etc/systemd/system/wobbegong-arch-updates.service >/dev/null <<'EOF'
 [Unit]
 Description=Apply scheduled pacman system updates
 Wants=network-online.target
@@ -469,7 +543,7 @@ After=network-online.target
 Type=oneshot
 ExecStart=/usr/bin/pacman -Syu --noconfirm
 EOF
-        sudo tee /etc/systemd/system/wobbegong-arch-updates.timer >/dev/null <<'EOF'
+        run_privileged tee /etc/systemd/system/wobbegong-arch-updates.timer >/dev/null <<'EOF'
 [Unit]
 Description=Apply pacman system updates at 04:00 local time
 
@@ -480,19 +554,28 @@ RandomizedDelaySec=30m
 [Install]
 WantedBy=timers.target
 EOF
-        sudo systemctl daemon-reload
-        sudo systemctl enable --now wobbegong-arch-updates.timer
+        run_privileged systemctl daemon-reload
+        run_privileged systemctl enable --now wobbegong-arch-updates.timer
     elif [ "$automatic" = no ] && [ -f /etc/systemd/system/wobbegong-arch-updates.timer ]; then
-        sudo systemctl disable --now wobbegong-arch-updates.timer
+        run_privileged systemctl disable --now wobbegong-arch-updates.timer
     fi
 fi
 
+if [ "$keep_service" = yes ]; then
+    systemctl --user daemon-reload
+    printf 'Package installed. Kept the existing stopped or disabled state of %s.\n' "$unit"
+    exit 0
+fi
 check_vault after
 case "$mode" in
     repair)
         printf '%s\n' 'Package repair complete. Restart Wobbegong when ready to use the installed files.' \
             'For a headless or router service, run systemctl --user daemon-reload before restarting the service manually.' ;;
     desktop)
+        if [ "$unattended" = yes ]; then
+            echo 'Desktop installed. Open Wobbegong from the application menu when ready.'
+            exit 0
+        fi
         printf '%s\n' 'If no window opens, keep this terminal open. In another terminal run:' \
             '/usr/bin/wbg ui url' 'Open that URL in a local browser, then run:' '/usr/bin/wbg ui access-code'
         # Match the installed package, including older packages that predate
@@ -505,7 +588,7 @@ case "$mode" in
         fi
         ;;
     headless)
-        sudo loginctl enable-linger "$(id -un)"
+        run_privileged loginctl enable-linger "$(id -un)"
         systemctl --user daemon-reload
         systemctl --user enable --now wobbegong-headless.service
         /usr/bin/wbg $vault_flag ui url ||
@@ -535,7 +618,7 @@ case "$mode" in
             printf '%s\n' 'Your Wobbegong router remains disabled. Setup did not start it.'
             exit 0
         fi
-        sudo loginctl enable-linger "$(id -un)"
+        run_privileged loginctl enable-linger "$(id -un)"
         systemctl --user daemon-reload
         if [ "${automatic_address:-no}" = yes ] && [ -z "${listen:-}" ]; then
             systemctl --user enable --now --no-block wobbegong-router.service
