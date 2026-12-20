@@ -1693,6 +1693,14 @@ body.pairing {
   font-size: 12.5px;
   color: var(--text-primary);
 }
+#profile-disk-use .kv-list {
+  grid-template-columns: minmax(0, 1fr) auto;
+  margin-top: 8px;
+}
+#profile-disk-use dd {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
 
 .invariant-list {
   margin: 0;

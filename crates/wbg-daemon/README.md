@@ -2,6 +2,33 @@
 
 Headless end-to-end encrypted Wobbegong node daemon (`wbgd`), library handle (`DaemonHandle`), and local CLI driver (`wbg`).
 
+## Measure a profile’s disk use
+
+In a development build, open **Account and Vault → Check profile disk use**.
+For the running client or router, use the matching profile with the CLI.
+
+```sh
+wbg storage usage
+```
+
+The command reports bytes in the current data directory. Media includes
+the block database and its overhead. The vault includes message history
+and SQLite sidecars. Mailboxes, router directory data and other files are
+listed separately. Named profiles under `profiles/` are excluded. Select
+one explicitly with `wbg --profile NAME storage usage`.
+
+The desktop default of 256 MiB limits encrypted media blocks only.
+Changing the media limit does not limit the whole profile. Use
+`wbg status` to see the current media allowance and reservations.
+
+On Linux, `allocated` is true. The report uses allocated disk blocks,
+including folders, and counts hard links once. On platforms reporting
+`allocated` as false, the numbers are file lengths. Files may change during
+measurement. If `complete` is false, the result is partial. Unreadable items,
+links, filesystem boundaries or the scan budget can cause this. The scanner
+stops after 100,000 entries, 16 levels or two seconds between checks.
+It never reads file contents. Only one scan runs at a time, on request.
+
 ## Architecture & Security Boundaries
 
 - **Strict Numeric IPv4 Loopback IPC (`127.0.0.1` ONLY)**:

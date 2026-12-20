@@ -571,6 +571,10 @@
           </label>
           <p id="media-storage-usage" class="muted-note" role="status"></p>
           <p id="media-storage-configuration" class="muted-note hidden" role="status"></p>
+          <p class="muted-note">The media limit counts only encrypted blocks. The desktop default is 256 MiB.</p>
+          <button type="button" id="btn-profile-disk-use" class="btn btn-secondary btn-sm hidden"
+                  aria-controls="profile-disk-use">Check profile disk use</button>
+          <div id="profile-disk-use" class="muted-note" role="status" aria-atomic="true"></div>
           <button type="button" id="btn-manage-local-media" class="btn btn-secondary btn-sm"
                   aria-expanded="false" aria-controls="local-media-inventory">Manage local copies</button>
           <button type="button" id="btn-manage-relay-repairs" class="btn btn-secondary btn-sm">Manage relay repairs</button>

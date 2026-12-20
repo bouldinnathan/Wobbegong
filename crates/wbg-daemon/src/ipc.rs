@@ -2110,6 +2110,13 @@ async fn dispatch_json_route(
                 .await
         }
         ("GET", ["api", "v1", "status"]) => to_val(core.status().await),
+        ("GET", ["api", "v1", "storage", "usage"]) => {
+            let usage = crate::disk_usage::usage(core.config.data_dir.clone()).await?;
+            if paired_generation.is_some_and(|g| g != *core.subscribe_vault_locks().borrow()) {
+                return Err(DaemonError::VaultLocked);
+            }
+            to_val(usage)
+        }
         ("GET", ["api", "v1", "network"]) => core.network_status().await,
         ("POST", ["api", "v1", "network"]) => {
             core.save_network_preferences(parse_json_body(body)?).await

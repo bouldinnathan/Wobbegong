@@ -441,7 +441,7 @@ no credit. Keep payouts, markets and outside compute disabled.
 
 ## STORE | 6. Distributed storage and reuse
 
-- [ ] STORE-01 Show total disk use by media, vault overhead, mailboxes, directory and other files. The 256 MiB default covers encrypted media blocks only.
+- [x] STORE-01 Show total disk use by media, vault overhead, mailboxes, directory and other files. The 256 MiB default covers encrypted media blocks only.
 - [ ] STORE-02 Enforce reservations during concurrent transfers, full disks and quota changes. Clean up after restart without losing pinned copies or messages.
 - [ ] STORE-03 Grant authorized recipients access to reusable encrypted objects. Preserve separate encryption when audiences cannot share access.
 - [ ] STORE-04 Require seeding consent and private availability announcements. Enforce operator limits, withdrawal, expiration and deletion scope.

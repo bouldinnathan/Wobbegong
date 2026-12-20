@@ -108,6 +108,7 @@
   let youtubeReview = null;
   let attachmentShare = null;
   let relayRepairView = null;
+  let profileDiskRequest = null;
   let localMediaInventory = null;
   let savedMediaSearch = null;
   let savedMediaSearchTimer = null;
@@ -1471,6 +1472,7 @@
       clearPendingDms();
     }
     if (modalId !== "modal-vault") {
+      clearProfileDiskUse();
       clearLocalMediaInventory();
     }
     if (modalId !== "modal-voice-note") {
@@ -1638,6 +1640,62 @@
     label.textContent = "Encrypted block storage usage unavailable.";
   }
 
+  function clearProfileDiskUse() {
+    profileDiskRequest?.abort();
+    profileDiskRequest = null;
+    el("btn-profile-disk-use").disabled = false;
+    el("profile-disk-use").replaceChildren();
+  }
+
+  async function checkProfileDiskUse() {
+    if (!state.unlocked || profileDiskRequest) {
+      return;
+    }
+    const controller = new AbortController();
+    profileDiskRequest = controller;
+    const button = el("btn-profile-disk-use");
+    const result = el("profile-disk-use");
+    button.disabled = true;
+    result.textContent = "Measuring this profile on the computer running Wobbegong…";
+    try {
+      const usage = await apiRequest("GET", "/api/v1/storage/usage", undefined, controller.signal);
+      if (profileDiskRequest !== controller || !state.unlocked) {
+        return;
+      }
+      const categories = [
+        ["Media files", usage.media_bytes],
+        ["Vault", usage.vault_bytes],
+        ["Mailboxes", usage.mailbox_bytes],
+        ["Router directory", usage.directory_bytes],
+        ["Other files", usage.other_bytes],
+      ];
+      const validSize = (bytes) => Number.isSafeInteger(bytes) && bytes >= 0;
+      if (!validSize(usage.total_bytes) || !categories.every(([, bytes]) => validSize(bytes)) ||
+          typeof usage.allocated !== "boolean" || typeof usage.complete !== "boolean") {
+        throw new Error("invalid_storage_usage");
+      }
+      const breakdown = makeEl("dl", "kv-list");
+      for (const [label, bytes] of categories) {
+        breakdown.appendChild(makeEl("dt", "", label));
+        breakdown.appendChild(makeEl("dd", "", formatByteSize(bytes)));
+      }
+      result.textContent = (usage.complete ? "Profile total · " : "Partial profile total · ") +
+        formatByteSize(usage.total_bytes) + ". " +
+        (usage.allocated ? "Allocated disk space includes folder overhead." : "File sizes only. Disk space used may differ.") +
+        (usage.complete ? "" : " Some items could not be counted.");
+      result.appendChild(breakdown);
+    } catch (_err) {
+      if (profileDiskRequest === controller) {
+        result.textContent = "Couldn’t measure this profile. Try again.";
+      }
+    } finally {
+      if (profileDiskRequest === controller) {
+        profileDiskRequest = null;
+        button.disabled = false;
+      }
+    }
+  }
+
   function clearLocalMediaInventory() {
     if (!localMediaInventory) {
       return;
@@ -1779,6 +1837,7 @@
     clearPendingDms();
     clearComposerMediaPicker();
     clearVoiceNote();
+    clearProfileDiskUse();
     clearLocalMediaInventory();
     clearYouTubeReview();
     clearAttachmentShare();
@@ -1901,6 +1960,7 @@
     clearTimelineSearch();
     clearPendingDms();
     dismissMediaQuotaNotice();
+    clearProfileDiskUse();
     clearLocalMediaInventory();
     if (!el("modal-voice-note").classList.contains("hidden")) {
       closeModals();
@@ -2034,6 +2094,9 @@
       state.relayConnections = status.relay_connections;
     }
     if (status.account !== undefined) {
+      if (state.account?.account_id !== status.account?.account_id) {
+        clearProfileDiskUse();
+      }
       state.account = state.unlocked ? status.account || null : null;
     }
     const hasQolStatus =
@@ -5296,6 +5359,7 @@
     const gate = el("vault-gate-panel");
     const conv = el("conversation-panel");
     document.body.classList.toggle("vault-locked", !state.unlocked);
+    el("btn-profile-disk-use").classList.toggle("hidden", !state.unlocked);
     renderBrowserSessionControls();
     if (state.unlocked) {
       gate.classList.add("hidden");
@@ -12805,6 +12869,7 @@
     }
     // Ignore status responses requested before this browser opened the vault.
     state.mediaSession += 1;
+    clearProfileDiskUse();
     state.vaultViewRequiresUnlock = false;
     state.account = account;
     state.unlocked = true;
@@ -13722,6 +13787,7 @@
     });
     el("btn-modal-lock").addEventListener("click", lockVault);
     el("require-verified-contacts").addEventListener("change", changeVerificationPolicy);
+    el("btn-profile-disk-use").addEventListener("click", checkProfileDiskUse);
     el("btn-manage-local-media").addEventListener("click", toggleLocalMediaInventory);
     el("btn-manage-relay-repairs").addEventListener("click", () => openRelayRepairView());
     el("relay-repair-form").addEventListener("submit", scheduleRelayRepair);

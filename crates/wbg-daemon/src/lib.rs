@@ -8,6 +8,7 @@
 mod commons_media;
 pub mod config;
 mod discord_archive;
+mod disk_usage;
 mod dm_route;
 pub mod error;
 pub mod ipc;

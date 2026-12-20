@@ -1077,6 +1077,8 @@ fn execute_subcommand(
                 return Ok(ExitCode::SUCCESS);
             }
             "status" => ("GET", "/api/v1/status".to_string(), None, None),
+            "storage" if rest == ["usage"] => ("GET", "/api/v1/storage/usage".into(), None, None),
+            "storage" => return Err("Usage: wbg storage usage".into()),
 
             "ui" => {
                 let (method, path, body, refusal) = match rest.as_slice() {
@@ -2147,6 +2149,7 @@ fn usage_text() -> &'static str {
         "  --service-vault          Use the vault explicitly selected for the Linux user service\n\n",
         "Commands:\n",
         "  status\n",
+        "  storage usage            Measure local profile disk use by category in bytes\n",
         "  updates                  Show Linux update settings, versions and restart instructions\n",
         "  ui url [--port]          Print the headless browser URL or its port\n",
         "  ui access-code           Generate a one-time headless browser code\n",
