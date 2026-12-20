@@ -2,7 +2,7 @@
 
 Most people can leave the host blank and review a nearby router once.
 An administrator can preconfigure trusted routers for a group that wants
-automatic connections from first unlock. The development client supports
+automatic connections from first unlock. The Linux v0.1.3 client supports
 a local list. There is no public directory, default signing key or online
 update service.
 
@@ -17,11 +17,14 @@ update service.
 3. Put the signed document in `router-directory.json` in the same directory.
    Both files must be regular files owned by the account running the client.
    On Linux use mode 0600. Replace files atomically when updating them.
-4. Start the development client, leave the host blank and unlock the vault.
+4. Start the client and unlock the vault. For a new account, keep the
+   suggested name, leave the host blank, set a passphrase and press Enter.
    **Mesh** shows the connection state. Automatic mode can try two authorized
    routers at once and rotates through other candidates on failure. A key
    mismatch stops admission. A directory connection never becomes a saved
-   key without an explicit selection.
+   key without an explicit selection. If the list expires, Mesh explains
+   why automatic connections stopped. LAN search stays available when
+   permitted. The client retries when a valid list replaces the expired one.
 
 A saved or explicitly configured router takes precedence, even during an
 outage. **Only routers I choose** and **Offline** disable the list. The

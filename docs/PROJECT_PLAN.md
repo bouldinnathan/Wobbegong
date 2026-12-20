@@ -97,8 +97,8 @@ Four checks remain open in the release view.
 ### What to work on next
 
 1. **Keep public recommendations off.** The [exposure review](ROUTER_LINKS.md#public-exposure-review)
-   limits the trial to trusted networks. Verify automatic first use on
-   separate installations with a private list. Independent operators and
+   limits the trial to trusted networks. Automatic first use passed on
+   two guests with a private list. Independent operators and
    sustained-load evidence are needed before public recommendations.
 2. Follow **Daily usability** in order. Fix the first thing that actually
    stops the conversation. Start using the private text path as soon as it
@@ -341,9 +341,18 @@ Independent and private installations must keep working without a public list.
 The development build shows nearby routers for review and reconnects to
 approved keys. A provisioned [signed private list](PRIVATE_ROUTER_DIRECTORY.md)
 can connect fresh clients automatically. Two local clients exchanged encrypted
-text both ways and rejected a mismatched router key. Publishing a maintained
-list from independent operators and testing first use on separate machines
-are still open. A standalone router never chooses an upstream from LAN replies.
+text both ways. A standalone router never chooses an upstream from LAN replies.
+
+NET-12 passed on separate Arch Linux and Ubuntu 26.04 guests using fresh
+profiles and the unpacked Linux v0.1.3 packages. Each paired browser accepted
+Enter with the suggested name and an empty host after setting a passphrase.
+Both clients rejected the wrong key for the first router, connected to the
+second by its exact key and saved neither pin. An expired list closed the
+connection, showed the reason and left LAN search available. Replacing the
+list with a valid one restored service through the first router without
+another click. The guests used private test operators. This check adds no
+Ubuntu installer support or public recommendations.
+
 In an isolated Linux network the client found a router over UDP 19410,
 connected over TCP 19410 after approval and reconnected after a process
 restart with discovery disabled. A separate Arch host reboot preserved
@@ -360,7 +369,7 @@ the router identity and the client reconnected on TCP 19410.
 - [ ] NET-09 Respect IP disclosure preferences in direct connections and NAT traversal. Evaluate authenticated UDP alongside TCP. Preserve ordering on relay fallback and handoff.
 - [x] NET-10 Review public exposure, metadata, abuse limits and operator shutdown before enabling internet routing. Leave firewall changes to operators.
 - [x] NET-11 [released] Exercise two clients and one router on default and custom ports. Cancel, approve, restart, reject a changed key and deliver queued text once.
-- [ ] NET-12 [implemented] In automatic mode, connect two fresh installs through a healthy recommended router by pressing Enter. Verify its identity before use. Try another approved operator on failure. If none qualify, keep local routing available, show the reason and retry later.
+- [x] NET-12 [released] In automatic mode, connect two fresh installs through a healthy recommended router by pressing Enter. Verify its identity before use. Try another approved operator on failure. If none qualify, keep local routing available, show the reason and retry later.
 - [x] NET-13 Start a router independently, then discover more routers through authenticated introductions. Join a second private mesh without sharing routes between groups. Make first-discovery celebrations optional.
 - [x] NET-14 Support outbound-only helpers and isolated LANs without port forwarding. Mark reachability separately and keep private traffic off unapproved paths.
 - [ ] NET-15 Let recipients set hourly and daily limits on unsolicited requests. Bound relay traffic separately. Preserve valid personal invitations and explicit blocks without public identity tracking.
