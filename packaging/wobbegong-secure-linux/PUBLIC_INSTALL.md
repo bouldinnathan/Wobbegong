@@ -475,6 +475,43 @@ Restart a running service after upgrading with
 starts locked. [Pair the browser again](#pair-a-headless-client) and
 enter your vault passphrase.
 
+### Offline APT update
+
+The development installer after v0.1.4 can update an offline Ubuntu 24.04
+or Debian 13 machine. It must already have an older Wobbegong package from
+the official feed, the installed publisher key and all required dependencies.
+Arch and Manjaro need a full system update with `sudo pacman -Syu`.
+
+Confirm the exact package version independently from the approved release.
+Use the same version in both commands. The public release example below
+uses `0.1.3-1`. Run each command from a trusted checkout on that machine,
+without any role flags.
+
+**On a connected Linux machine**, choose a new folder that does not exist
+yet. This fetches only the current stable APT package and signed feed
+indexes. It needs no `sudo`.
+
+```sh
+sh packaging/wobbegong-secure-linux/install-release.sh --prepare-offline 0.1.3-1 "$HOME/wbg-transfer"
+```
+
+Copy only the `wbg-transfer` folder to the receiving user's home directory.
+Keep vaults, credentials, scripts and keys out of the transfer.
+
+**On the offline machine**, use its own trusted installer and existing
+publisher key. The installer verifies the signed feed and package locally
+and requires a version newer than the installed one.
+
+```sh
+sh packaging/wobbegong-secure-linux/install-release.sh --offline-update 0.1.3-1 "$HOME/wbg-transfer"
+```
+
+The update uses temporary APT lists, keeps service settings and automatic
+update preferences, and leaves restarts to you. A snapshot can be old
+even when correctly signed. An offline machine cannot check for newer fixes
+or publisher revocations. If the version or publisher is in doubt, stop
+and verify on a trusted connected machine.
+
 ### Schedule one restart
 
 Development builds after v0.1.4 can schedule a restart **after you update

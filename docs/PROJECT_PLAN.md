@@ -546,7 +546,12 @@ provisioning, portable installs and more distributions remain open.
 EXT-02 adds [one-time service restarts](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#schedule-one-restart).
 A disposable systemd user timer restarted a running test service, left
 a stopped one alone and supported cancellation. The CLI checks headless
-lock consent. Offline package updates remain open.
+lock consent. An [offline APT transfer](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#offline-apt-update)
+updated an isolated package root from the signed v0.1.2 to v0.1.3,
+refused altered bytes and a downgrade, and kept unrelated lists. The
+Ubuntu 26.04 guest used a user-owned APT root outside the supported OS
+list. Offline Arch upgrades, separate channel trust and upgrade recovery
+on supported systems remain open.
 
 **Exit** — Ship useful slices independently. The v0.8 integration target
 keeps native messaging usable without a specific third party or plugin.

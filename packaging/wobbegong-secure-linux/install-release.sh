@@ -14,6 +14,44 @@ die() {
     exit 1
 }
 
+# A transfer carries data only. Neither the installer nor the receiving
+# machine's trusted keyring is obtained from the removable drive.
+offline_files() {
+    "$1" InRelease dists/stable/InRelease 262144
+    "$1" Packages dists/stable/main/binary-amd64/Packages 1048576
+    "$1" Packages.gz dists/stable/main/binary-amd64/Packages.gz 1048576
+    "$1" "$deb" "pool/main/w/wobbegong/$deb" 134217728
+}
+
+download_offline_file() {
+    curl --disable --proto '=https' --tlsv1.2 --max-filesize "$3" -fsSL \
+        "$feed/apt/$2" -o "$transfer/$1" || die 'Cannot prepare the current stable APT snapshot. Check the approved version and network.'
+}
+
+case "${1:-}" in
+    --prepare-offline|--offline-update)
+        [ "$#" -eq 3 ] || die 'Use --prepare-offline VERSION DIRECTORY or --offline-update VERSION DIRECTORY without other options.'
+        PATH=/usr/sbin:/usr/bin:/sbin:/bin
+        export PATH
+        version=$2
+        transfer=$3
+        case "$version" in ''|*[!0-9.-]*) die 'Choose an exact package version such as 0.1.3-1.' ;; esac
+        printf '%s\n' "$version" | grep -Eq '^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}-[0-9]{1,6}$' ||
+            die 'Choose an exact package version such as 0.1.3-1.'
+        [ -n "$transfer" ] || die 'Choose a transfer directory.'
+        deb=wobbegong_${version}_amd64.deb
+        if [ "$1" = --prepare-offline ]; then
+            mkdir -m 0700 -- "$transfer" || die 'Choose a new directory for this transfer.'
+            offline_files download_offline_file
+            grep -Fxq "Version: $version" "$transfer/Packages" ||
+                die 'This is not the current stable package version. Do not use the incomplete transfer.'
+            echo 'Snapshot downloaded. Use the trusted installer and approved version on the other computer to verify and update.'
+            exit 0
+        fi
+        mode=offline
+        set -- ;;
+esac
+
 for option do
     case "$option" in
         --desktop|--headless|--router)
@@ -75,6 +113,65 @@ if [ "$manager" = pacman ] && [ "$unattended" = yes ] && [ "$system_upgrade" != 
     die 'Arch and Manjaro require --accept-system-upgrade to trust the publisher system-wide and upgrade the entire host without prompting.'
 elif [ "$manager" != pacman ] && [ "$system_upgrade" = yes ]; then
     die 'Use --accept-system-upgrade only on Arch or Manjaro.'
+fi
+
+stage_offline_file() {
+    # Never give a privileged reader a path chosen by the sender. Mirror
+    # only bounded regular files under fixed names in a local root-owned tree.
+    input=$transfer/$1
+    [ -f "$input" ] && [ ! -L "$input" ] || die 'Incomplete transfer. Expected regular files without links.'
+    head -c "$(($3 + 1))" <"$input" | run_privileged tee "$mirror/$2" >/dev/null
+    run_privileged chmod 0644 "$mirror/$2"
+    bytes=$(wc -c <"$mirror/$2")
+    [ "$bytes" -gt 0 ] && [ "$bytes" -le "$3" ] || die 'Invalid offline update file size.'
+}
+
+offline_update() {
+    [ "$manager" = apt ] || die 'Offline snapshots require Ubuntu 24.04 or Debian 13. Use a full system upgrade on Arch or Manjaro.'
+    [ -d "$transfer" ] && [ ! -L "$transfer" ] || die 'Choose the directory containing the offline update.'
+    key=/etc/apt/keyrings/wobbegong.gpg
+    [ -f "$key" ] && [ ! -L "$key" ] ||
+        die 'The installed Wobbegong publisher key is missing. Repair the original installation online.'
+    record=$(dpkg-query -W -f='${db:Status-Status} ${Version}' wobbegong 2>/dev/null) ||
+        die 'Offline updates require an existing Wobbegong installation.'
+    case "$record" in
+        "installed "?*) installed=${record#installed } ;;
+        *) die 'Offline updates require an installed Wobbegong package.' ;;
+    esac
+    dpkg --compare-versions "$version" gt "$installed" ||
+        die 'Choose a newer approved version. Offline reinstall and downgrade are disabled.'
+    run_privileged -v || die 'Administrator access is required for the offline update.'
+    mirror=$(run_privileged mktemp -d /var/tmp/wobbegong-offline.XXXXXXXX)
+    trap 'run_privileged rm -r -- "$mirror"' EXIT
+    trap 'exit 1' HUP INT TERM
+    run_privileged install -d -m 0755 "$mirror/dists/stable/main/binary-amd64" \
+        "$mirror/pool/main/w/wobbegong" "$mirror/lists/partial" "$mirror/archives/partial"
+    run_privileged chmod 0755 "$mirror"
+    offline_files stage_offline_file
+    # APT authenticates InRelease, the index and package in sequence. Never
+    # reuse cached lists or archives, change configured feeds or fetch by URL.
+    printf 'Types: deb\nURIs: file:%s\nSuites: stable\nComponents: main\nArchitectures: amd64\nBy-Hash: no\nSigned-By: %s %s\n' \
+        "$mirror" "$key" "$publisher" | run_privileged tee "$mirror/offline.sources" >/dev/null
+    run_privileged chmod 0644 "$mirror/offline.sources"
+    set -- -o "Dir::Etc::sourcelist=$mirror/offline.sources" -o Dir::Etc::sourceparts=- \
+        -o "Dir::State::lists=$mirror/lists" -o "Dir::Cache::archives=$mirror/archives" \
+        -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= -o Acquire::Languages=none \
+        -o Acquire::AllowInsecureRepositories=false -o APT::Get::AllowUnauthenticated=false
+    run_privileged apt-get "$@" -o APT::Update::Error-Mode=any update ||
+        die 'Offline feed verification failed. Obtain a fresh snapshot from the publisher.'
+    available=$(apt-cache "$@" madison wobbegong) || die 'Could not read the offline package index.'
+    candidate=$(printf '%s\n' "$available" | awk '$1 == "wobbegong" && $2 == "|" { print $3; exit }')
+    [ "$candidate" = "$version" ] || die 'The signed index does not match the approved version.'
+    run_privileged apt-get "$@" --only-upgrade --no-remove --no-install-recommends \
+        install "wobbegong=$version" || die 'Offline update failed. Check the version, package integrity and installed dependencies.'
+    [ "$(dpkg-query -W -f='${db:Status-Status} ${Version}' wobbegong)" = "installed $version" ] ||
+        die 'APT did not install the requested version. Check the installed package before restarting.'
+    echo 'Verified offline update installed. Run wbg updates to check which services need a restart.'
+}
+
+if [ "$mode" = offline ]; then
+    offline_update
+    exit 0
 fi
 
 for name in wobbegong wbg wbgd; do
