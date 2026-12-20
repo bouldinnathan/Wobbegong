@@ -1840,6 +1840,278 @@ async fn relay_tunnel_loss_switches_routes_while_directory_publication_is_stalle
     standby.shutdown().await;
 }
 
+struct RunningDaemon(std::process::Child);
+
+impl Drop for RunningDaemon {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+// The managed upstream worker lives in wbgd. Start the real executable on
+// each boot so the trial cannot accidentally repair the link by hand.
+#[cfg(not(feature = "experimental-remote"))]
+async fn start_leaf_router(
+    dir: &Path,
+    listen: SocketAddr,
+    hub_pin: &str,
+) -> (RunningDaemon, String) {
+    let previous = read_daemon_ipc_file(dir).ok();
+    let mut process = RunningDaemon(
+        Command::new(env!("CARGO_BIN_EXE_wbgd"))
+            .args([
+                "--managed-router",
+                "--relay",
+                "--allow-pinned-remote-relays",
+            ])
+            .args(["--no-relay-discovery", "--listen-addr", &listen.to_string()])
+            .args(["--bootstrap-relay", hub_pin, "--data-dir"])
+            .arg(dir)
+            .env_remove("NOTIFY_SOCKET")
+            .env("TOKIO_WORKER_THREADS", "2")
+            .spawn()
+            .unwrap(),
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            assert!(
+                process.0.try_wait().unwrap().is_none(),
+                "leaf router exited"
+            );
+            if let Ok(ipc) = read_daemon_ipc_file(dir)
+                && previous
+                    .as_ref()
+                    .is_none_or(|old| old.capability != ipc.capability)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("fresh router control socket");
+    let api = IpcTestClient::from_data_dir(dir);
+    let hub = wbg_overlay::RouteHop::from_peer_spec(hub_pin).unwrap();
+    wait_until(Duration::from_secs(5), || async {
+        api.get("/api/v1/status").await.1["peers"] == json!([hub.addr])
+    })
+    .await;
+    let pin = api.get("/api/v1/status").await.1["relay_peer_spec"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    (process, pin)
+}
+
+#[cfg(not(feature = "experimental-remote"))]
+async fn strict_dm_client(dir: &Path, alias: &str, pin: &str) -> (DaemonHandle, IpcTestClient) {
+    let mut cfg = fast_daemon_config(dir, false);
+    cfg.allow_pinned_remote_relays = true;
+    cfg.reconnect_saved_relays = true;
+    std::fs::create_dir_all(dir).unwrap();
+    wbg_daemon::config::write_atomic_0600(
+        &dir.join("network-preferences.json"),
+        br#"{"mode":"automatic","strict":true}"#,
+    )
+    .unwrap();
+    let daemon = DaemonHandle::spawn(cfg).await.unwrap();
+    let api = IpcTestClient::from_handle(&daemon);
+    assert_eq!(
+        api.post("/api/v1/server/select", json!({"domain": pin}))
+            .await
+            .0,
+        200
+    );
+    assert_eq!(
+        api.post(
+            "/api/v1/account/create",
+            json!({"alias": alias, "passphrase": "two-router-fixture"}),
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(api.get("/api/v1/network").await.1["active_strict"], true);
+    assert_eq!(wbg_daemon::load_saved_relays(dir), [pin]);
+    (daemon, api)
+}
+
+#[cfg(not(feature = "experimental-remote"))]
+async fn send_trial_dm(api: &IpcTestClient, scope: &str, body: &str) -> Value {
+    let (code, response) = api
+        .post(&format!("{scope}/send"), json!({"body": body}))
+        .await;
+    assert_eq!(code, 200, "send {body}");
+    response["message"].clone()
+}
+
+#[cfg(not(feature = "experimental-remote"))]
+async fn wait_for_trial_receipt(api: &IpcTestClient, scope: &str, sent: &Value, state: &str) {
+    let path = format!("{scope}/messages");
+    let id = sent["message_id"].as_str().unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let (status, page) = api.get(&path).await;
+            assert_eq!(status, 200);
+            if page["messages"].as_array().unwrap().iter().any(|msg| {
+                msg["message_id"] == id
+                    && msg["receipt_state"] == state
+                    && msg["retry_pending"] != true
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(result.is_ok(), "missing {state} for {}", sent["body"]);
+}
+
+#[cfg(not(feature = "experimental-remote"))]
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn two_router_dms_and_receipts_recover_once_after_outage_and_restart() {
+    let tmp = TempDir::new().unwrap();
+    let hub_dir = tmp.path().join("hub");
+    let leaf_dir = tmp.path().join("leaf");
+    let alice_dir = tmp.path().join("alice");
+    let mut cfg = fast_daemon_config(&hub_dir, true);
+    cfg.allow_pinned_remote_relays = true;
+    cfg.managed_router = true;
+    cfg.automatic_relay_discovery = false;
+    let hub = DaemonHandle::spawn(cfg.clone()).await.unwrap();
+    cfg.listen_addr = hub.listen_addr();
+    let hub_pin = hub.peer_spec();
+    let leaf_addr = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let (leaf, leaf_pin) = start_leaf_router(&leaf_dir, leaf_addr, &hub_pin).await;
+    // Only B dials A. Production pin checks reject hints for the other router,
+    // and strict routing forbids directly sending through the recipient's entry.
+    let (alice, a) = strict_dm_client(&alice_dir, "Alice", &hub_pin).await;
+    let (bob, b) = strict_dm_client(&tmp.path().join("bob"), "Bob", &leaf_pin).await;
+    let a_hop = wbg_overlay::RouteHop::from_peer_spec(&hub_pin).unwrap();
+    let b_hop = wbg_overlay::RouteHop::from_peer_spec(&leaf_pin).unwrap();
+    let hub_api = IpcTestClient::from_handle(&hub);
+    let links = "/api/v1/host/router-links";
+    let fingerprint = wbg_daemon::relay_trust::fingerprint(&b_hop.hop_pk);
+    let (code, pending) = hub_api.get(links).await;
+    assert_eq!(code, 200);
+    assert_eq!(pending["links"].as_array().unwrap().len(), 1);
+    assert_eq!(pending["links"][0]["connected"], true);
+    assert_eq!(pending["links"][0]["approved"], false);
+    assert_eq!(pending["links"][0]["fingerprint"], fingerprint);
+    assert!(!alice.overlay().relay_can_forward(&a_hop, &b_hop).await);
+    assert_eq!(
+        hub_api
+            .post(links, json!({"fingerprint": fingerprint, "approved": true}))
+            .await
+            .0,
+        200
+    );
+    wait_until(Duration::from_secs(5), || async {
+        alice.overlay().relay_can_forward(&a_hop, &b_hop).await
+            && bob.overlay().relay_can_forward(&b_hop, &a_hop).await
+    })
+    .await;
+    assert!(hub.overlay().relay_peers().await.is_empty());
+    let mut events = a.subscribe_ndjson().await;
+    let (code, invite) = a.post("/api/v1/invites/create", json!({})).await;
+    assert_eq!(code, 200);
+    let (code, contact) = b
+        .post(
+            "/api/v1/invites/accept",
+            json!({"invite_code": invite["invite_code"]}),
+        )
+        .await;
+    assert_eq!(code, 200);
+    let accepted = recv_matching_event(&mut events, Duration::from_secs(5), |ev| {
+        ev["event"] == "contact_updated"
+    })
+    .await;
+    let bob_id = accepted["data"]["contact"]["contact_id"].as_str().unwrap();
+    let alice_id = contact["contact_id"].as_str().unwrap();
+    for (api, id) in [(&a, bob_id), (&b, alice_id)] {
+        assert_eq!(
+            api.post(
+                "/api/v1/contacts/verify",
+                json!({"contact_id": id, "safety_code": contact["safety_code"]}),
+            )
+            .await
+            .0,
+            200
+        );
+    }
+    let ab = format!("/api/v1/dms/{}", pct_seg(bob_id));
+    let ba = format!("/api/v1/dms/{}", pct_seg(alice_id));
+    let delivered = "DeliveredToRecipient";
+    let first = send_trial_dm(&a, &ab, "A to B").await;
+    wait_for_trial_receipt(&a, &ab, &first, delivered).await;
+    assert_eq!(
+        b.post(
+            &format!("{ba}/read"),
+            json!({"message_id": first["message_id"]})
+        )
+        .await
+        .0,
+        200
+    );
+    wait_for_trial_receipt(&a, &ab, &first, "ReadByRecipient").await;
+    let reply = send_trial_dm(&b, &ba, "B to A").await;
+    wait_for_trial_receipt(&b, &ba, &reply, delivered).await;
+    assert_eq!(alice.overlay().relay_peers().await, [a_hop.clone()]);
+    assert_eq!(bob.overlay().relay_peers().await, [b_hop.clone()]);
+
+    drop(leaf);
+    wait_until(Duration::from_secs(3), || async {
+        bob.overlay().relay_peers().await.is_empty()
+            && !alice.overlay().relay_can_forward(&a_hop, &b_hop).await
+    })
+    .await;
+    let queued = send_trial_dm(&a, &ab, "while B is down").await;
+    assert_eq!(queued["receipt_state"], "QueuedLocal");
+    assert_eq!(queued["retry_pending"], true);
+    let (leaf, restored) = start_leaf_router(&leaf_dir, leaf_addr, &hub_pin).await;
+    assert_eq!(restored, leaf_pin);
+    wait_for_trial_receipt(&a, &ab, &queued, delivered).await;
+    let entry = format!("dm:{}", queued["message_id"].as_str().unwrap());
+    let vault = VaultDb::open_existing(&alice_dir, b"two-router-fixture").unwrap();
+    assert!(!vault.has_outbox_entry(&entry).unwrap());
+    drop(vault);
+
+    drop(leaf);
+    hub.shutdown().await;
+    let hub = DaemonHandle::spawn(cfg).await.unwrap();
+    assert_eq!(hub.peer_spec(), hub_pin);
+    let (_leaf, restored) = start_leaf_router(&leaf_dir, leaf_addr, &hub_pin).await;
+    assert_eq!(restored, leaf_pin);
+    let after = send_trial_dm(&a, &ab, "A after restart").await;
+    wait_for_trial_receipt(&a, &ab, &after, delivered).await;
+    let answer = send_trial_dm(&b, &ba, "B after restart").await;
+    wait_for_trial_receipt(&b, &ba, &answer, delivered).await;
+    for (api, scope) in [(&a, &ab), (&b, &ba)] {
+        let (_, page) = api.get(&format!("{scope}/messages")).await;
+        let history = page["messages"].as_array().unwrap();
+        assert_eq!(history.len(), 5);
+        for (actual, sent) in history
+            .iter()
+            .zip([&first, &reply, &queued, &after, &answer])
+        {
+            assert_eq!(actual["message_id"], sent["message_id"]);
+            assert_eq!(actual["body"], sent["body"]);
+        }
+    }
+    assert!(hub.overlay().relay_peers().await.is_empty());
+    assert_eq!(alice.overlay().relay_peers().await, [a_hop]);
+    assert_eq!(bob.overlay().relay_peers().await, [b_hop]);
+    alice.shutdown().await;
+    bob.shutdown().await;
+    hub.shutdown().await;
+}
+
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn relay_tunnel_loss_refreshes_both_verified_contact_routes_and_delivers_queued_dm() {
@@ -10892,15 +11164,6 @@ fn run_wbg_cli_with_stdin(
 
 #[tokio::test]
 async fn saved_media_limit_is_used_on_restart_unless_overridden() {
-    struct RunningDaemon(std::process::Child);
-
-    impl Drop for RunningDaemon {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-
     let cli = env!("CARGO_BIN_EXE_wbg");
     let daemon = env!("CARGO_BIN_EXE_wbgd");
     let desktop = env!("CARGO_BIN_EXE_wobbegong");

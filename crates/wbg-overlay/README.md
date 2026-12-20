@@ -42,7 +42,11 @@ blind relay forwarding, and `AppMessage` / `AppCall` RPC:
   seconds by default. Bound ingress tunnels allow 60 seconds for traffic or
   keepalives before releasing the slot. The limiter logs no IP addresses.
 - **Forwarding bounds**: An opaque forward can target a tunnel handle or the
-  numeric address and key of an authenticated outbound relay tunnel. Relay
+  numeric address and key of an authenticated outbound relay tunnel or a
+  [locally approved incoming router link](../../docs/ROUTER_LINKS.md).
+  The latter requires a relay announcement bound to the current stream's
+  single-use challenge and a tunnel bind from the same key. A NAT address
+  mismatch never grants permission to dial or gossip that address. Relay
   forwards reuse that tunnel. Each node admits up to 64 forwarding jobs across
   mailbox work and the live relay writers. These guards count refusals without
   logging destinations.

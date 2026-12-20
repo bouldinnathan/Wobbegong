@@ -2137,6 +2137,89 @@ fn relay_advertisement_uses_the_connected_interface_and_listener_port() {
 }
 
 #[tokio::test]
+async fn incoming_router_link_carries_a_dm_back_to_its_initiator() {
+    let hub = OverlayNode::bind_loopback(true).await.unwrap();
+    // Model a NAT boundary. The approved address is unreachable from the
+    // hub and does not match the TCP source. No socket should dial it.
+    let leaf = OverlayNode::bind(OverlayConfig {
+        listen_addr: "127.0.0.1:0".parse().unwrap(),
+        loopback_only: false,
+        relay_enabled: true,
+        relay_advertise_addr: Some("192.0.2.20:19410".parse().unwrap()),
+        ..OverlayConfig::default()
+    })
+    .await
+    .unwrap();
+    let alice = OverlayNode::bind_loopback(false).await.unwrap();
+    let bob = OverlayNode::bind_loopback(false).await.unwrap();
+    leaf.connect_peer(&hub.peer_spec()).await.unwrap();
+    alice.connect_peer(&hub.peer_spec()).await.unwrap();
+    bob.connect_peer(&leaf.local_route_hop().to_peer_spec())
+        .await
+        .unwrap();
+    let safety = hub.local_route_hop();
+    let entry = RouteHop::from_peer_spec(&leaf.peer_spec()).unwrap();
+    assert!(!hub.known_relay_specs().await.contains(&leaf.peer_spec()));
+    assert!(!alice.relay_can_forward(&safety, &entry).await);
+    hub.set_inbound_router_pins(vec![entry.clone(), alice.local_route_hop()])
+        .await;
+    assert!(alice.relay_can_forward(&safety, &entry).await);
+    assert!(
+        !alice
+            .relay_can_forward(&safety, &alice.local_route_hop())
+            .await
+    );
+    assert!(
+        !alice
+            .relay_can_forward(
+                &safety,
+                &RouteHop::new(entry.addr.clone(), bob.hop_public_key())
+            )
+            .await
+    );
+    assert!(
+        !alice
+            .relay_can_forward(
+                &safety,
+                &RouteHop::new(bob.listen_addr_string(), entry.hop_pk)
+            )
+            .await
+    );
+    let destination = bob
+        .allocate_private_route(vec![entry.clone()])
+        .await
+        .unwrap();
+    let route = SafetyRoute::new(vec![hub.local_route_hop()]);
+    alice
+        .send_message_route(
+            Some(&route),
+            &destination,
+            AppMessage::DmRatchetFrame {
+                sender_id: [1; 32],
+                recipient_id: [2; 32],
+                msg_id: "return-path".into(),
+                payload: b"sealed DM".to_vec(),
+            },
+        )
+        .await
+        .unwrap();
+    let received = bob
+        .recv_message_timeout(Duration::from_millis(750))
+        .await
+        .expect("DM should reach Bob over the existing leaf-to-hub link");
+    assert!(
+        matches!(received.message, AppMessage::DmRatchetFrame { msg_id, .. } if msg_id == "return-path")
+    );
+    assert_eq!(alice.peer_count().await, 1);
+    assert_eq!(bob.peer_count().await, 1);
+    hub.set_inbound_router_pins(Vec::new()).await;
+    assert!(!alice.relay_can_forward(&safety, &entry).await);
+    for node in [hub, leaf, alice, bob] {
+        node.shutdown();
+    }
+}
+
+#[tokio::test]
 async fn known_relays_gossip_across_three_nodes_and_adversarial_sanitization() {
     use crate::MAX_GOSSIPED_RELAYS;
     use crate::node::sanitize_relay_spec;

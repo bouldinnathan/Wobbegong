@@ -841,6 +841,103 @@ fn approve_relay(preview: wbg_daemon::relay_trust::RelayPreview) -> Result<Strin
     Ok(spec)
 }
 
+fn router_links_command(data_dir: &Path, args: &[String]) -> Result<ExitCode, String> {
+    const LINKS: &str = "/api/v1/host/router-links";
+    let (wanted, supplied) = match args {
+        [action] if action == "links" => (None, None),
+        [action, rest @ ..]
+            if matches!(action.as_str(), "approve" | "revoke") && rest.len() <= 1 =>
+        {
+            (Some(action == "approve"), rest.first())
+        }
+        _ => {
+            return Err(
+                "Use wbg router links, approve [FINGERPRINT] or revoke [FINGERPRINT].".into(),
+            );
+        }
+    };
+    let (status, result) = send_ipc_request(data_dir, "GET", LINKS, None)?;
+    if status == 404 {
+        return Err("Update the local router to use return paths.".into());
+    }
+    let links = result["links"].as_array().filter(|_| status == 200).ok_or(
+        "Could not list incoming links. Check the router service and its saved approvals.",
+    )?;
+    let mut matched = false;
+    for link in links {
+        let fingerprint = link["fingerprint"]
+            .as_str()
+            .ok_or("Missing router fingerprint")?;
+        let address = link["address"].as_str().ok_or("Missing router address")?;
+        let approved = link["approved"] == true;
+        let connected = link["connected"] == true;
+        if supplied.is_some_and(|value| value != fingerprint)
+            || wanted.is_some_and(|allow| allow == approved || (allow && !connected))
+        {
+            continue;
+        }
+        matched = true;
+        println!(
+            "{address}  {fingerprint}  {}  {}",
+            if connected { "connected" } else { "offline" },
+            if approved {
+                "approved"
+            } else {
+                "awaiting approval"
+            }
+        );
+        let Some(allow) = wanted else { continue };
+        if supplied.is_none() {
+            if !io::stdin().is_terminal() {
+                return Err("Use a terminal or supply the exact fingerprint verified with the other operator.".into());
+            }
+            if allow {
+                eprint!(
+                    "Compare with 'wbg router fingerprint' on the other router. Allow forwarding back to this router? [y/N] "
+                );
+            } else {
+                eprint!("Revoke this router's return path? [y/N] ");
+            }
+            io::stderr()
+                .flush()
+                .map_err(|_| "Could not show the prompt")?;
+            let mut answer = String::new();
+            io::stdin()
+                .read_line(&mut answer)
+                .map_err(|_| "Could not read confirmation")?;
+            if !matches!(answer.trim().to_ascii_lowercase().as_str(), "yes" | "y") {
+                continue;
+            }
+        }
+        let (status, changed) = send_ipc_request(
+            data_dir,
+            "POST",
+            LINKS,
+            Some(&json!({"fingerprint": fingerprint, "approved": allow})),
+        )?;
+        if status != 200 {
+            return Err(relay_setup_guidance(changed["error"].as_str().unwrap_or_default()).into());
+        }
+        println!(
+            "{}",
+            if allow {
+                "Return path approved."
+            } else {
+                "Return path revoked."
+            }
+        );
+    }
+    if !matched {
+        if supplied.is_some() {
+            return Err("No matching router needs this change. Check 'wbg router links'.".into());
+        }
+        println!(
+            "No matching incoming router links. For a new link, update both routers and configure this router as the other router's upstream."
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 #[allow(clippy::too_many_lines)]
 fn execute_subcommand(
     data_dir: &Path,
@@ -1945,6 +2042,10 @@ fn usage_text() -> &'static str {
         "  peers connect <ADDR> [--relay]\n",
         "  relay trust <HOST[:PORT]>  Inspect and approve an upstream relay for router setup\n",
         "  relay fingerprint          Show this router's address and public fingerprint\n",
+        "  router fingerprint         Show the installed router's fingerprint\n",
+        "  router links               List incoming router links and approvals\n",
+        "  router approve [FINGERPRINT]  Allow a verified router to receive return traffic\n",
+        "  router revoke [FINGERPRINT]   Withdraw return forwarding, including while offline\n",
         "  peers save <HOST:PORT#KEY>  Save a connected relay for reconnect\n",
         "  peers forget <HOST:PORT#KEY>  Remove the matching saved relay pin\n",
         "  peers reconnect <HOST:PORT#KEY>  Retry the saved relay and keep a live primary\n",
@@ -2022,6 +2123,26 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     let mut explicit = take_opt(&mut args, "--data-dir")?.map(PathBuf::from);
+    if args.first().is_some_and(|group| group == "router") {
+        if explicit.is_none() {
+            let state = env::var_os("XDG_STATE_HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .or_else(|| {
+                    env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))
+                })
+                .ok_or("Use --data-dir to select your router's state directory.")?;
+            explicit = Some(state.join("wobbegong-router"));
+        }
+        if args.get(1).is_some_and(|cmd| cmd == "fingerprint") && args.len() == 2 {
+            args[0] = "relay".into();
+        } else {
+            return router_links_command(
+                explicit.as_deref().ok_or("Missing router directory")?,
+                &args[1..],
+            );
+        }
+    }
     let service_vault = args.first().is_some_and(|arg| arg == "--service-vault");
     if service_vault {
         args.remove(0);

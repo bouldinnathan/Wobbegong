@@ -1323,8 +1323,27 @@ pub fn load_saved_relays(data_dir: &Path) -> Vec<String> {
 }
 
 pub(crate) fn read_saved_relays(data_dir: &Path) -> Result<Vec<String>> {
-    let path = data_dir.join(SAVED_RELAYS_FILENAME);
-    let file = match open_local_setting_for_read(&path, MAX_SAVED_RELAY_FILE_BYTES) {
+    read_pin_list(&data_dir.join(SAVED_RELAYS_FILENAME))
+}
+
+// Return-path approvals must never become dial targets, including at startup.
+pub(crate) const INBOUND_ROUTERS: &str = "inbound-routers.json";
+
+pub(crate) fn read_inbound_routers(data_dir: &Path) -> Result<Vec<wbg_overlay::RouteHop>> {
+    read_pin_list(&data_dir.join(INBOUND_ROUTERS))?
+        .iter()
+        .map(|spec| {
+            let hop = wbg_overlay::RouteHop::from_peer_spec(spec)?;
+            if !hop.addr.parse().is_ok_and(is_relay_advertise_addr) {
+                return Err(DaemonError::SavedRelayPinsUnavailable);
+            }
+            Ok(hop)
+        })
+        .collect()
+}
+
+fn read_pin_list(path: &Path) -> Result<Vec<String>> {
+    let file = match open_local_setting_for_read(path, MAX_SAVED_RELAY_FILE_BYTES) {
         Ok(file) => file,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(_) => return Err(DaemonError::SavedRelayPinsUnavailable),

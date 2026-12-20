@@ -1803,6 +1803,29 @@ async fn handle_ipc_connection(
             Err(err) => write_error_response(&mut stream, &err).await,
         };
     }
+    if path.as_slice() == ["api", "v1", "host", "router-links"] {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct RouterLinkChange {
+            fingerprint: String,
+            approved: bool,
+        }
+        let change = match parsed.method.as_str() {
+            "GET" => Ok(None),
+            "POST" => parse_json_body::<RouterLinkChange>(&body.bytes)
+                .map(|change| Some((change.fingerprint, change.approved))),
+            _ => Err(DaemonError::NotFound("router links".into())),
+        };
+        drop(body);
+        let result = match change {
+            Ok(change) => core.router_links(change).await,
+            Err(err) => Err(err),
+        };
+        return match result {
+            Ok(links) => write_json_response(&mut stream, 200, "OK", &links).await,
+            Err(err) => write_error_response(&mut stream, &err).await,
+        };
+    }
     if path.as_slice() == ["api", "v1", "host", "relay-uploads"] {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]

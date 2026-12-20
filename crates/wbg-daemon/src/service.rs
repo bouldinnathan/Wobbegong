@@ -411,6 +411,13 @@ impl DaemonCore {
         });
 
         core.install_overlay_call_handler().await;
+        if core.config.relay_enabled {
+            core.overlay
+                .set_inbound_router_pins(
+                    crate::config::read_inbound_routers(&core.config.data_dir).unwrap_or_default(),
+                )
+                .await;
+        }
 
         let mut tasks = vec![
             Self::spawn_inbound_message_worker(Arc::clone(&core), shutdown_rx.clone()),
@@ -1043,6 +1050,58 @@ impl DaemonCore {
         })
         .await
         .map_err(|_| DaemonError::Io)?
+    }
+
+    pub(crate) async fn router_links(
+        &self,
+        change: Option<(String, bool)>,
+    ) -> Result<serde_json::Value> {
+        use crate::config::{INBOUND_ROUTERS, read_inbound_routers, write_atomic_0600};
+        use crate::relay_trust::fingerprint;
+        if !self.config.relay_enabled {
+            return Err(DaemonError::Forbidden("router mode required".into()));
+        }
+        let _guard = self.relay_pins.write().await;
+        let mut pins = read_inbound_routers(&self.config.data_dir)?;
+        let live = self.overlay.inbound_router_links().await;
+        if let Some((identity, approved)) = change {
+            if approved {
+                let hop = live
+                    .iter()
+                    .find(|h| fingerprint(&h.hop_pk) == identity)
+                    .ok_or_else(|| DaemonError::NotFound("connected router".into()))?;
+                if !pins.contains(hop) {
+                    if pins
+                        .iter()
+                        .any(|h| h.addr == hop.addr || h.hop_pk == hop.hop_pk)
+                    {
+                        return Err(DaemonError::RelayKeyMismatch);
+                    }
+                    let specs: Vec<_> = pins.iter().map(RouteHop::to_peer_spec).collect();
+                    require_saved_relay_slot(&specs, &hop.addr)?;
+                    pins.push(hop.clone());
+                }
+            } else {
+                pins.retain(|h| fingerprint(&h.hop_pk) != identity);
+            }
+            let specs: Vec<_> = pins.iter().map(RouteHop::to_peer_spec).collect();
+            write_atomic_0600(
+                &self.config.data_dir.join(INBOUND_ROUTERS),
+                &serde_json::to_vec(&specs)?,
+            )?;
+            self.overlay.set_inbound_router_pins(pins.clone()).await;
+        }
+        let links: Vec<_> = live
+            .iter()
+            .chain(pins.iter().filter(|h| !live.contains(h)))
+            .map(|hop| {
+                json!({
+                    "address": hop.addr, "fingerprint": fingerprint(&hop.hop_pk),
+                    "connected": live.contains(hop), "approved": pins.contains(hop),
+                })
+            })
+            .collect();
+        Ok(json!({"links": links}))
     }
 
     pub(crate) async fn relay_upload_policy(
