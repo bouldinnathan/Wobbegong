@@ -78,6 +78,14 @@ pub enum VaultError {
     #[error("personal archive vault limit reached")]
     ArchiveStorageFull,
 
+    /// A new unsolicited request would exceed the recipient's rolling allowance.
+    #[error("recipient request limit reached")]
+    RequestLimitReached,
+
+    /// The recipient has explicitly declined new requests from this account.
+    #[error("request sender blocked")]
+    RequestSenderBlocked,
+
     /// Encrypted chunk exceeds the configured per-chunk size ceiling.
     #[error("encrypted chunk exceeds max_chunk_bytes ceiling")]
     ChunkTooLarge,

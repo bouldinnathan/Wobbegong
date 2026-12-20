@@ -338,6 +338,13 @@ Independent and private installations must keep working without a public list.
 
 ### Existing network capabilities and remaining work
 
+The development client includes [new request limits](../crates/wbg-daemon/README.md).
+The initial limits are 10 per rolling hour and 50 per rolling day. In
+**Account and Vault → New requests**, set either to zero for invitations
+only. Blocking a sender overrides personal invitations. Existing chats
+and membership updates continue. The limits and counters stay in this vault.
+Routers enforce separate byte limits without an account ledger.
+
 In development, [Mesh and the CLI](ROUTER_LINKS.md#change-a-clients-trust-in-a-router)
 separate a temporary disconnect from forgetting a saved approval or blocking
 a key across restarts. A changed key requires separate review at the same
@@ -379,7 +386,7 @@ the router identity and the client reconnected on TCP 19410.
 - [x] NET-12 [released] In automatic mode, connect two fresh installs through a healthy recommended router by pressing Enter. Verify its identity before use. Try another approved operator on failure. If none qualify, keep local routing available, show the reason and retry later.
 - [x] NET-13 Start a router independently, then discover more routers through authenticated introductions. Join a second private mesh without sharing routes between groups. Make first-discovery celebrations optional.
 - [x] NET-14 Support outbound-only helpers and isolated LANs without port forwarding. Mark reachability separately and keep private traffic off unapproved paths.
-- [ ] NET-15 Let recipients set hourly and daily limits on unsolicited requests. Bound relay traffic separately. Preserve valid personal invitations and explicit blocks without public identity tracking.
+- [x] NET-15 Let recipients set hourly and daily limits on unsolicited requests. Bound relay traffic separately. Preserve valid personal invitations and explicit blocks without public identity tracking.
 - [x] NET-16 Give each mesh its own router and node allowlists and blocklists based on verified identity. Blocks take precedence. Close blocked sessions and enforce the same rules on incoming and outgoing connections, saved peers, discovery and retries. Check that a change of IP address cannot bypass a block.
 - [x] NET-17 Pilot an optional private mesh for a company or group. Enroll approved routers, devices and users through a trusted invitation or managed profile. Reject outsiders by default. Enforce membership at endpoints and routers for messages, invitations, forwarding and storage in both directions. Support revocation and keep personal profiles separate.
 - [x] NET-18 Verify private isolation with two company members and an outside node. Check internal delivery, outside contact in both directions, a public route suggested by a member, a revoked device and a restart. When all private routers fail, queue messages or show an error. Never contact public discovery, publish private records, bridge meshes or fall back to public routes.

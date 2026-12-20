@@ -100,6 +100,21 @@ traffic or prevent the same operator from creating another key. Use
 [managed membership](PRIVATE_ROUTER_DIRECTORY.md#run-a-managed-group-pilot)
 if only preapproved identities should participate.
 
+## Limit requests to your account
+
+In a development build, run `wbg requests` on the unlocked client to see
+your request limits and blocked senders. By default, the client accepts
+up to 10 unsolicited requests in a rolling hour and 50 in a rolling day.
+The limits cover first contacts and invitations to new spaces. They leave
+existing conversations, membership updates and personal invitations alone.
+
+Use `wbg requests limits 0 0` to stop unsolicited requests or
+`wbg requests limits 10 50` to restore the defaults. A sender block also
+declines new personal invitations from that account. The client keeps
+these decisions in the local vault. Routers apply separate traffic limits
+without keeping a public registry of senders. See the
+[account controls](../crates/wbg-daemon/README.md#limit-incoming-requests).
+
 ## Withdraw approval
 
 The approval is specific to the router address and identity. It survives a
@@ -165,7 +180,7 @@ recommendation list by itself controls selection only.
 | Resource | Configured limit | What remains |
 | --- | --- | --- |
 | [Inbound transport](../crates/wbg-overlay/src/node.rs) | 256 connections, 64 per non-loopback IP, 500 frames per second per inbound stream, 64 forwarding jobs | Many users behind one NAT can share an IP limit. These limits cannot ensure fairness. |
-| [Managed forwarding](../crates/wbg-daemon/src/service.rs) | 1 MiB/s total for forwarded envelopes. Development also limits a link to 768 KiB/s and rejects recent replayed frames. | Plain `--relay` has no default byte budget. Other network traffic is separate. |
+| [Forwarding](../crates/wbg-daemon/src/service.rs) | Development builds enforce 1 MiB/s per daemon and 768 KiB/s per link for forwarded envelopes in both `--relay` and `--managed-router` modes. They reject recent replayed frames. | Other network traffic is separate. Older plain `--relay` builds may have no default byte budget. |
 | [Mailbox](../crates/wbg-overlay/src/mailbox.rs) | 64 MiB, 1,024 destinations, 512 frames each, expiration after 30 idle days | Busy mailboxes can retain older frames. Eviction can precede delivery. |
 | [Directory](../crates/wbg-vault/src/relay_dht.rs) | 64 MiB and 16,384 rows total, 4 MiB and 1,024 rows per writer | A new writer key is a new identity. Database and filesystem overhead are extra. |
 | [Packaged service](../packaging/wobbegong-secure-linux/public-router.service.in) | 256 MiB memory, 25% of one CPU, 64 MiB media quota and 24-hour retention for new replicas | Separate [upload staging](../crates/wbg-daemon/src/replicas.rs) allows 32 uploads or 64 MiB. These limits do not cap total disk use. |

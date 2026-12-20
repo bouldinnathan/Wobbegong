@@ -220,6 +220,12 @@ impl DaemonError {
     pub const fn http_status(&self) -> (u16, &'static str, &'static str) {
         match self {
             Self::Unauthorized => (401, "Unauthorized", "unauthorized"),
+            Self::Vault(VaultError::RequestLimitReached) => {
+                (429, "Too Many Requests", "request_limit_reached")
+            }
+            Self::Vault(VaultError::RequestSenderBlocked) => {
+                (403, "Forbidden", "request_sender_blocked")
+            }
             Self::ConsentRequired => (403, "Forbidden", "explicit_user_consent_required"),
             Self::ProviderUnavailable => (502, "Bad Gateway", "media_provider_unavailable"),
             Self::InvalidPassphrase => (403, "Forbidden", "invalid_passphrase"),

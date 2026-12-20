@@ -97,11 +97,13 @@ mod membership;
 mod network;
 #[path = "relay_replace.rs"]
 mod relay_replace;
+#[path = "request_limits.rs"]
+pub(crate) mod request_limits;
 #[path = "router_controls.rs"]
 mod router_controls;
 
 const INITIAL_ONE_TIME_PREKEYS: u32 = 16;
-const MANAGED_ROUTER_FORWARD_BYTES_PER_SEC: usize = 1024 * 1024;
+const ROUTER_FORWARD_BYTES_PER_SEC: usize = 1024 * 1024;
 const DM_HISTORY_PAGE_SIZE: u16 = 32;
 const MAX_RECENT_COMMONS_COPIES: usize = 24;
 const MAX_STARTUP_RELAY_ATTEMPTS: usize = 4;
@@ -383,8 +385,8 @@ impl DaemonCore {
             private_router_directory: config.private_router_directory,
             mesh_access: policy.access.clone().with_excluded(controls.keys()),
             relay_forward_bytes_per_sec: config
-                .managed_router
-                .then_some(MANAGED_ROUTER_FORWARD_BYTES_PER_SEC),
+                .relay_enabled
+                .then_some(ROUTER_FORWARD_BYTES_PER_SEC),
             allow_routed_rpc_replies: false,
             loopback_only: !config.allows_remote_overlay(),
             hop_keypair: Some(hop_keypair),
@@ -3438,6 +3440,7 @@ impl DaemonCore {
         }
         let inviter_route = PrivateRoute::from_bytes(&offer.inviter_route_bytes)?;
         let inviter_id_str = prekey_bundle.identity.account_id().to_wbg0_string();
+        self.check_new_contact(&inviter_id_str, &session).await?;
         if offer.mesh.as_deref() != self.roster().mesh()
             || !self.mesh_route_allowed(&inviter_id_str, &inviter_route)
         {
@@ -3565,6 +3568,8 @@ impl DaemonCore {
         );
         peer_desc.verify_message(&transcript, &sig_arr)?;
 
+        self.check_new_contact(&peer_desc.account_id().to_wbg0_string(), &session)
+            .await?;
         let (my_fresh_route, my_relay_hints) = during_vault_session(&mut session, async {
             self.connect_relay_hints(&card.relay_hints).await;
             let route = self.allocate_active_private_route().await?;
@@ -3583,6 +3588,7 @@ impl DaemonCore {
                 ));
             }
             let peer_id_str = peer_id.to_wbg0_string();
+            rt.check_request_sender(&peer_id_str)?;
             let now_ms = unix_ms();
 
             let explicit_alias = req
@@ -3743,6 +3749,7 @@ impl DaemonCore {
         }
         let responder_id = responder_desc.account_id();
         let responder_id_str = responder_id.to_wbg0_string();
+        rt.check_request_sender(&responder_id_str)?;
         if responder_id == rt.account_id {
             return Err(DaemonError::InvalidInput(
                 "self handshake rejected".to_string(),
@@ -5058,6 +5065,9 @@ impl DaemonCore {
             }
 
             let existing_contact = rt.vault.get_contact(&sender_id_str)?;
+            if existing_contact.is_none() && rt.vault.request_sender_blocked(&sender_id_str)? {
+                return Ok(());
+            }
             if let Some(contact) = &existing_contact {
                 rt.check_mesh_contact(contact)?;
             }

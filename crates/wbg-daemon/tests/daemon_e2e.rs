@@ -9091,11 +9091,22 @@ async fn withdrawn_invite_stays_revoked_after_issuer_restart() {
     let issuer_api = IpcTestClient::from_handle(&issuer);
     let recipient_api = IpcTestClient::from_handle(&recipient);
     let passphrase = json!({ "passphrase": "test-invite-passphrase" });
+    let limits = "/api/v1/account/request-limits";
+    assert_eq!(issuer_api.get(limits).await.0, 403);
     let relay_connection = json!({ "addr": relay.peer_spec(), "relay": true });
     for (api, alias) in [(&issuer_api, "Issuer"), (&recipient_api, "Recipient")] {
         let mut account = passphrase.clone();
         account["alias"] = json!(alias);
         assert_eq!(api.post("/api/v1/account/create", account).await.0, 200);
+        assert_eq!(
+            api.get(limits).await.1,
+            json!({"hourly":10,"daily":50,"blocked_senders":[]})
+        );
+        assert_eq!(
+            api.post(limits, json!({"hourly":1,"daily":1001})).await.0,
+            400
+        );
+        assert_eq!(api.post(limits, json!({"hourly":0,"daily":0})).await.0, 200);
         assert_eq!(
             api.post("/api/v1/peers/connect", relay_connection.clone())
                 .await
@@ -9156,6 +9167,7 @@ async fn withdrawn_invite_stays_revoked_after_issuer_restart() {
         issuer_api.get("/api/v1/invites").await.1["invites"],
         json!([summary(&retained)])
     );
+    assert_eq!(issuer_api.get(limits).await.1["hourly"], 0);
     assert_eq!(
         issuer_api
             .post("/api/v1/invites/revoke", revoke_request)
@@ -9170,6 +9182,37 @@ async fn withdrawn_invite_stays_revoked_after_issuer_restart() {
             .0,
         200
     );
+    // Explicit blocks take precedence. Rejecting a blocked offer must
+    // not burn its one-use response or consume the recipient's prekey.
+    let issuer_id = issuer_api.get("/api/v1/status").await.1["account"]["account_id"].clone();
+    assert!(issuer_id.is_string());
+    assert_eq!(
+        recipient_api
+            .post(limits, json!({"block_account":issuer_id}))
+            .await
+            .0,
+        200
+    );
+    let (refused, reason) = recipient_api
+        .post(
+            "/api/v1/invites/accept",
+            json!({"invite_code":retained["invite_code"]}),
+        )
+        .await;
+    assert_eq!(refused, 403);
+    assert_eq!(reason["error"], "request_sender_blocked");
+    assert_eq!(
+        recipient_api.get("/api/v1/contacts").await.1["contacts"],
+        json!([])
+    );
+    assert_eq!(
+        recipient_api
+            .post(limits, json!({"unblock_account":issuer_id}))
+            .await
+            .0,
+        200
+    );
+    // Both accounts are invitation-only. The personal offer is still valid.
     let (status, outcome) = recipient_api
         .post(
             "/api/v1/invites/accept",

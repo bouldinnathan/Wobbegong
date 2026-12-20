@@ -2131,6 +2131,13 @@ async fn dispatch_json_route(
             let req: PassphraseRequest = parse_json_body(body)?;
             to_val(core.unlock_account(req).await?)
         }
+        ("GET", ["api", "v1", "account", "request-limits"]) => {
+            core.request_limits(None, paired_generation).await
+        }
+        ("POST", ["api", "v1", "account", "request-limits"]) => {
+            core.request_limits(Some(parse_json_body(body)?), paired_generation)
+                .await
+        }
         ("POST", ["api", "v1", "account", "verification-policy"]) => {
             let req: crate::types::VerificationPolicy = parse_json_body(body)?;
             to_val(core.set_verification_policy(req).await?)

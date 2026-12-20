@@ -561,6 +561,33 @@
             <input type="checkbox" id="require-verified-contacts">
             Require verified contacts for direct messages, files and calls
           </label>
+          <details id="request-limits" class="hidden">
+            <summary>New requests</summary>
+            <p id="request-limits-status" class="muted-note" role="status"></p>
+            <fieldset id="request-limits-settings" class="stack-form hidden" disabled>
+              <legend>Unsolicited requests</legend>
+              <p class="muted-note" id="request-limits-help">Each new direct contact or space someone adds you to counts once. Choose 0 to 1,000 for each rolling period. Setting either limit to 0 stops both. Existing chats and personal invitations are exempt.</p>
+              <form id="request-limits-form" autocomplete="off">
+                <label class="field-label">Per hour
+                  <input type="number" id="request-hourly" class="field-input" min="0" max="1000" step="1" inputmode="numeric" required aria-describedby="request-limits-help">
+                </label>
+                <label class="field-label">Per day
+                  <input type="number" id="request-daily" class="field-input" min="0" max="1000" step="1" inputmode="numeric" required aria-describedby="request-limits-help">
+                </label>
+                <button type="submit" class="btn btn-secondary btn-sm">Save limits</button>
+              </form>
+              <h4 id="request-block-title">Blocked senders</h4>
+              <p class="muted-note">Blocked senders cannot add you to new spaces or start a new chat, even by invitation. Existing chats and their alerts stay unchanged.</p>
+              <form id="request-block-form" class="stack-form" autocomplete="off">
+                <label class="field-label" for="request-block-id">Full account ID</label>
+                <p class="muted-note" id="request-block-help">In a direct chat, select the short ID under the contact’s name to copy the full ID.</p>
+                <input type="text" id="request-block-id" class="field-input" aria-describedby="request-block-help"
+                       placeholder="WBG0:…" autocapitalize="off" spellcheck="false" maxlength="256" required>
+                <button type="submit" class="btn btn-danger-outline btn-sm">Block new requests</button>
+              </form>
+              <ul id="request-block-list" aria-labelledby="request-block-title"></ul>
+            </fieldset>
+          </details>
           <label>
             <input type="checkbox" id="cache-downloaded-media">
             Highlight the option to keep opened attachments offline

@@ -25,6 +25,9 @@ use subtle::ConstantTimeEq;
 use tempfile::NamedTempFile;
 use zeroize::Zeroizing;
 
+#[path = "request_limits.rs"]
+mod request_limits;
+
 /// Default filename for the `SQLCipher` 4 database inside a vault directory.
 pub const VAULT_DB_FILENAME: &str = "vault.db";
 
@@ -193,6 +196,22 @@ CREATE TABLE IF NOT EXISTS dm_verification_policy (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     require_verified INTEGER NOT NULL CHECK (require_verified IN (0, 1))
 );
+
+CREATE TABLE IF NOT EXISTS request_limits (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    hourly INTEGER NOT NULL CHECK (hourly BETWEEN 0 AND 1000),
+    daily INTEGER NOT NULL CHECK (daily BETWEEN 0 AND 1000)
+);
+
+CREATE TABLE IF NOT EXISTS blocked_request_senders (
+    account_id TEXT PRIMARY KEY NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS request_counts (
+    received_at_s INTEGER PRIMARY KEY,
+    accepted INTEGER NOT NULL CHECK (accepted BETWEEN 1 AND 1000)
+);
+DELETE FROM request_counts WHERE received_at_s <= unixepoch() - 86400;
 
 CREATE TABLE IF NOT EXISTS verified_dm_routes (
     contact_id TEXT PRIMARY KEY NOT NULL REFERENCES contacts(contact_id) ON DELETE CASCADE,
@@ -1690,6 +1709,7 @@ impl VaultDb {
         if exists {
             return Err(VaultError::InvalidInput("contact already exists".into()));
         }
+        request_limits::check_sender(conn, &contact.contact_id)?;
         Self::write_contact(conn, contact)?;
         Self::write_dm_session(conn, session)
     }
@@ -1794,6 +1814,7 @@ impl VaultDb {
 
     /// Atomically advances an inbound DM session, updates contact state, and
     /// stores the authenticated chat and its optional receipt key when present.
+    /// Only first contact counts against the recipient's request limits.
     ///
     /// # Errors
     ///
@@ -1819,6 +1840,14 @@ impl VaultDb {
         }
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM contacts WHERE contact_id = ?1)",
+            [&contact.contact_id],
+            |row| row.get(0),
+        )?;
+        if !existing {
+            request_limits::admit(&tx, &contact.contact_id)?;
+        }
         Self::write_contact(&tx, contact)?;
         Self::write_dm_session(&tx, session)?;
         if let Some((msg, receipt_key)) = chat {
@@ -1926,9 +1955,13 @@ impl VaultDb {
     ///
     /// Returns [`VaultError`] on database write failure.
     pub fn put_space(&self, space: &SpaceRecord) -> Result<()> {
+        let conn = self.lock_conn()?;
+        Self::write_space(&conn, space)
+    }
+
+    fn write_space(conn: &Connection, space: &SpaceRecord) -> Result<()> {
         let epoch = u64_to_sql(space.epoch, "epoch")?;
         let created_at = u64_to_sql(space.created_at_ms, "created_at_ms")?;
-        let conn = self.lock_conn()?;
         conn.execute(
             "INSERT INTO spaces (
                 space_id, name, owner_id, epoch, epoch_key_bytes,

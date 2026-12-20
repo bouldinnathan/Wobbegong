@@ -1092,6 +1092,36 @@ fn router_links_command(data_dir: &Path, args: &[String]) -> Result<ExitCode, St
     Ok(ExitCode::SUCCESS)
 }
 
+fn request_limits_body(args: &[String]) -> Result<Option<Value>, String> {
+    let limit = |value: &str| {
+        value
+            .parse::<u16>()
+            .ok()
+            .filter(|&n| n <= 1000)
+            .ok_or("Use a whole number from 0 to 1000 for each request limit.")
+    };
+    match args {
+        [] => Ok(None),
+        [action] if action == "limits" => Ok(None),
+        [action, hourly, daily] if action == "limits" => Ok(Some(json!({
+            "hourly": limit(hourly)?,
+            "daily": limit(daily)?,
+        }))),
+        [action, id] if matches!(action.as_str(), "block" | "unblock") => {
+            let account = id
+                .parse::<wbg_crypto::AccountId>()
+                .map_err(|_| "Use the sender's full WBG0 account ID.")?
+                .to_wbg0_string();
+            Ok(Some(if action == "block" {
+                json!({ "block_account": account })
+            } else {
+                json!({ "unblock_account": account })
+            }))
+        }
+        _ => Err("Use wbg requests, wbg requests limits HOURLY DAILY, or wbg requests block|unblock ACCOUNT_ID.".into()),
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 fn execute_subcommand(
     data_dir: &Path,
@@ -1116,6 +1146,11 @@ fn execute_subcommand(
             "status" => ("GET", "/api/v1/status".to_string(), None, None),
             "storage" if rest == ["usage"] => ("GET", "/api/v1/storage/usage".into(), None, None),
             "storage" => return Err("Usage: wbg storage usage".into()),
+            "requests" => {
+                let body = request_limits_body(&rest)?;
+                let method = if body.is_some() { "POST" } else { "GET" };
+                (method, "/api/v1/account/request-limits".into(), body, None)
+            }
 
             "ui" => {
                 let (method, path, body, refusal) = match rest.as_slice() {
@@ -2214,6 +2249,11 @@ fn usage_text() -> &'static str {
         "  account unlock [--passphrase-stdin]\n",
         "  account lock\n",
         "    Create and unlock prompt in a terminal. Use --passphrase-stdin for a pipe.\n",
+        "  requests [limits]          Show request limits and blocked senders for the unlocked account\n",
+        "  requests limits HOURLY DAILY  Set rolling limits (0–1000 each, defaults 10 and 50)\n",
+        "    Either zero stops unsolicited first contacts and new space invitations.\n",
+        "  requests block ACCOUNT_ID    Decline new invitations from this account\n",
+        "  requests unblock ACCOUNT_ID  Remove a sender block\n",
         "  peers connect <ADDR> [--relay]\n",
         "    Unattended connections require an invitation or an address with a saved key.\n",
         "  relay trust <HOST[:PORT]>  Inspect and approve an upstream relay for router setup\n",

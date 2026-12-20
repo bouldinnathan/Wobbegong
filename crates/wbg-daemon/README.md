@@ -2,6 +2,44 @@
 
 Headless end-to-end encrypted Wobbegong node daemon (`wbgd`), library handle (`DaemonHandle`), and local CLI driver (`wbg`).
 
+## Limit incoming requests
+
+In a development build, unlock your account and run `wbg requests` or
+`wbg requests limits` to see your current limits and blocked senders.
+These commands set the defaults and show the resulting settings.
+
+```sh
+wbg requests limits 10 50
+wbg requests
+```
+
+The first number covers the last hour and the second covers the last
+24 hours. Both limits apply across all senders. Each accepts 0 through
+1,000. Set either to zero to stop unsolicited first contacts and invitations
+to new spaces. Existing conversations, membership updates and personal
+invitations stay available.
+
+Use `wbg requests block ACCOUNT_ID` to decline new requests from one sender,
+including personal invitations. Replace `ACCOUNT_ID` with their full
+`WBG0:` account ID. For a saved contact, use `contact_id` from
+`wbg contacts list`. To reverse this, use `wbg requests unblock ACCOUNT_ID`
+with an ID from `blocked_senders`. The vault can hold 256 sender blocks.
+Counts and blocks stay local. Blocking requests leaves existing conversations
+and router connections in place.
+
+The local API uses `GET /api/v1/account/request-limits` to read settings.
+Send a `POST` to the same path with both `hourly` and `daily`, or just
+`block_account` or `unblock_account`. Both methods return `hourly`, `daily`
+and `blocked_senders` for the unlocked account.
+
+## Router forwarding limits
+
+In development builds, both `wbgd --relay` and managed routers limit
+forwarded envelopes to 1 MiB/s per daemon and 768 KiB/s per link. These
+limits apply independently of account request limits. Other network
+traffic can increase total bandwidth use. See the
+[router limits and exposure notes](../../docs/ROUTER_LINKS.md#resource-limits-and-remaining-risks).
+
 ## Measure a profile’s disk use
 
 In a development build, open **Account and Vault → Check profile disk use**.

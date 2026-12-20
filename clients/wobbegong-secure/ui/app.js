@@ -110,6 +110,7 @@
   let attachmentShare = null;
   let relayRepairView = null;
   let profileDiskRequest = null;
+  let requestLimitsView = null;
   let localMediaInventory = null;
   let savedMediaSearch = null;
   let savedMediaSearchTimer = null;
@@ -613,6 +614,10 @@
       let message = detail;
       if (detail === "relay_key_mismatch") {
         message = RELAY_KEY_MISMATCH;
+      } else if (detail === "request_sender_blocked") {
+        message = "You blocked new requests from this account. To accept, unblock it in Account and Vault → New requests, then try again.";
+      } else if (detail === "request_limit_reached") {
+        message = "You’ve reached a new request limit. Review your limits in Account and Vault → New requests.";
       } else if (detail === "relay_timeout") {
         message = "Connection timed out. Check that the router is running, you’re on the right network or VPN, and the firewall allows this TCP port. Then retry.";
       } else if (detail === "relay_connection_refused") {
@@ -1478,6 +1483,7 @@
       clearPendingDms();
     }
     if (modalId !== "modal-vault") {
+      clearRequestLimits();
       clearProfileDiskUse();
       clearLocalMediaInventory();
     }
@@ -1644,6 +1650,108 @@
       // Usage is unavailable when the local daemon cannot report its blockstore.
     }
     label.textContent = "Encrypted block storage usage unavailable.";
+  }
+
+  function clearRequestLimits() {
+    const panel = el("request-limits");
+    if (!requestLimitsView && !panel.open) return;
+    requestLimitsView?.controller.abort();
+    requestLimitsView = null;
+    panel.open = false;
+    el("request-limits-settings").disabled = true;
+    el("request-limits-settings").classList.add("hidden");
+    el("request-hourly").value = el("request-daily").value = el("request-block-id").value = "";
+    el("request-limits-status").textContent = "";
+    el("request-block-title").textContent = "Blocked senders";
+    el("request-block-list").replaceChildren();
+  }
+
+  // A canonical 32-byte account ID has 43 unpadded base64url characters.
+  // The last character's two unused bits must be zero.
+  const REQUEST_ACCOUNT_ID = /^WBG0:[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+  const MAX_REQUEST_BLOCKS = 256;
+
+  function renderRequestBlocks(view, ids) {
+    const list = el("request-block-list");
+    list.replaceChildren();
+    el("request-block-title").textContent = "Blocked senders (" + ids.length + " of " + MAX_REQUEST_BLOCKS + ")";
+    const names = new Map(state.contacts.map(contact => [contact.contact_id, contact.alias]));
+    for (const id of ids) {
+      const row = makeEl("li");
+      const name = names.get(id) || "Unknown account";
+      const identity = makeEl("details");
+      const summary = makeEl("summary");
+      summary.appendChild(makeEl("bdi", "", name));
+      summary.appendChild(makeEl("code", "", " · " + shortId(id)));
+      identity.appendChild(summary);
+      identity.appendChild(makeEl("code", "code-break", id));
+      const copy = makeEl("button", "btn btn-secondary btn-xs", "Copy full ID");
+      copy.type = "button";
+      copy.addEventListener("click", () => {
+        if (view === requestLimitsView && state.unlocked) return copyToClipboard(id, "account ID");
+      });
+      identity.appendChild(copy);
+      row.appendChild(identity);
+      const unblock = makeEl("button", "btn btn-secondary btn-xs", "Unblock");
+      unblock.type = "button";
+      unblock.setAttribute("aria-label", "Unblock new requests from " + name + " " + shortId(id));
+      unblock.addEventListener("click", () => updateRequestLimits(view, { unblock_account: id }));
+      row.appendChild(unblock);
+      list.appendChild(row);
+    }
+  }
+
+  function validRequestLimit(value) {
+    return Number.isInteger(value) && value >= 0 && value <= 1000;
+  }
+
+  async function updateRequestLimits(view, change) {
+    const current = () => view && view === requestLimitsView && state.unlocked &&
+      state.mediaSession === view.session && el("request-limits").open;
+    if (!current() || view.busy || (change && !view.saved)) return;
+    const status = el("request-limits-status");
+    const settings = el("request-limits-settings");
+    const hourly = el("request-hourly");
+    const daily = el("request-daily");
+    view.busy = settings.disabled = true;
+    status.textContent = change ? "Saving…" : "Loading limits…";
+    try {
+      const result = await apiRequest(change ? "POST" : "GET", "/api/v1/account/request-limits", change, view.controller.signal);
+      if (!current()) return;
+      const ids = result.blocked_senders;
+      if (!validRequestLimit(result.hourly) || !validRequestLimit(result.daily) ||
+          !Array.isArray(ids) || ids.length > MAX_REQUEST_BLOCKS ||
+          !ids.every(id => typeof id === "string" && REQUEST_ACCOUNT_ID.test(id))) {
+        throw new Error("invalid_request_settings");
+      }
+      // An independent block change must not discard unsaved limit edits.
+      if (!view.saved || change?.hourly !== undefined ||
+          (hourly.valueAsNumber === view.saved.hourly && daily.valueAsNumber === view.saved.daily)) {
+        hourly.value = String(result.hourly);
+        daily.value = String(result.daily);
+      }
+      view.saved = result;
+      if (change?.block_account) el("request-block-id").value = "";
+      renderRequestBlocks(view, ids);
+      settings.classList.remove("hidden");
+      status.textContent = change?.block_account ? "New requests from this sender are blocked." :
+        change?.unblock_account ? "Sender unblocked. Your limits still apply." :
+        !result.hourly || !result.daily ? "Unsolicited requests are off." : change ? "Limits saved." : "";
+    } catch (error) {
+      if (current() && error.code === "vault_locked") {
+        clearBrowserVault();
+      } else if (current()) {
+        status.textContent = error.code === "bad_request" && change?.block_account ?
+          "Check the account ID and the 256-sender limit. You cannot block yourself." :
+          change ? "Couldn’t confirm the change. Reopen New requests to check your settings." :
+          "Couldn’t load these settings. Close and reopen New requests to try again.";
+      }
+    } finally {
+      if (current()) {
+        view.busy = false;
+        settings.disabled = !view.saved;
+      }
+    }
   }
 
   function clearProfileDiskUse() {
@@ -1843,6 +1951,7 @@
     clearPendingDms();
     clearComposerMediaPicker();
     clearVoiceNote();
+    clearRequestLimits();
     clearProfileDiskUse();
     clearLocalMediaInventory();
     clearYouTubeReview();
@@ -1966,6 +2075,7 @@
     clearTimelineSearch();
     clearPendingDms();
     dismissMediaQuotaNotice();
+    clearRequestLimits();
     clearProfileDiskUse();
     clearLocalMediaInventory();
     if (!el("modal-voice-note").classList.contains("hidden")) {
@@ -2101,6 +2211,7 @@
     }
     if (status.account !== undefined) {
       if (state.account?.account_id !== status.account?.account_id) {
+        clearRequestLimits();
         clearProfileDiskUse();
       }
       state.account = state.unlocked ? status.account || null : null;
@@ -5365,6 +5476,7 @@
     const gate = el("vault-gate-panel");
     const conv = el("conversation-panel");
     document.body.classList.toggle("vault-locked", !state.unlocked);
+    el("request-limits").classList.toggle("hidden", !state.unlocked);
     el("btn-profile-disk-use").classList.toggle("hidden", !state.unlocked);
     renderBrowserSessionControls();
     if (state.unlocked) {
@@ -13019,6 +13131,7 @@
     }
     // Ignore status responses requested before this browser opened the vault.
     state.mediaSession += 1;
+    clearRequestLimits();
     clearProfileDiskUse();
     state.vaultViewRequiresUnlock = false;
     state.account = account;
@@ -13427,7 +13540,8 @@
       }
     } catch (err) {
       if (isCurrent()) {
-        feedback.textContent = err.message === "invite_revoked" ? "This invite was revoked. Ask for a new code." :
+        feedback.textContent = err.code === "request_sender_blocked" ? err.message :
+          err.message === "invite_revoked" ? "This invite was revoked. Ask for a new code." :
           err.status === 410 ? "This invite expired. Ask for a new code." :
           err.status === 409 ? "This invite is already in use or conflicts with a saved contact. Ask for a new code." :
           err.status === 400 ? "Check the invite code or handle and try again." :
@@ -13938,6 +14052,42 @@
     });
     el("btn-modal-lock").addEventListener("click", lockVault);
     el("require-verified-contacts").addEventListener("change", changeVerificationPolicy);
+    el("request-limits").addEventListener("toggle", () => {
+      if (!el("request-limits").open || !state.unlocked || el("modal-vault").classList.contains("hidden")) {
+        clearRequestLimits();
+        return;
+      }
+      if (requestLimitsView) return;
+      requestLimitsView = { session: state.mediaSession, controller: new AbortController(), saved: null, busy: false };
+      return updateRequestLimits(requestLimitsView);
+    });
+    el("request-limits-form").addEventListener("submit", event => {
+      event.preventDefault();
+      const hourly = el("request-hourly").valueAsNumber;
+      const daily = el("request-daily").valueAsNumber;
+      if (!validRequestLimit(hourly) || !validRequestLimit(daily)) {
+        el("request-limits-status").textContent = "Enter whole numbers from 0 to 1,000 for both limits.";
+        return;
+      }
+      return updateRequestLimits(requestLimitsView, { hourly, daily });
+    });
+    el("request-block-form").addEventListener("submit", event => {
+      event.preventDefault();
+      const ids = requestLimitsView?.saved?.blocked_senders;
+      if (!ids) return;
+      const field = el("request-block-id");
+      const id = field.value.trim();
+      const error = !REQUEST_ACCOUNT_ID.test(id) ? "Paste the full WBG0 account ID. A handle or invite code won’t work." :
+        id === state.account?.account_id ? "You cannot block yourself." :
+        ids.includes(id) ? "This sender is already blocked." :
+        ids.length >= MAX_REQUEST_BLOCKS ? "Unblock a sender before adding another. The limit is 256." : "";
+      if (error) {
+        el("request-limits-status").textContent = error;
+        field.focus();
+        return;
+      }
+      return updateRequestLimits(requestLimitsView, { block_account: id });
+    });
     el("btn-profile-disk-use").addEventListener("click", checkProfileDiskUse);
     el("btn-manage-local-media").addEventListener("click", toggleLocalMediaInventory);
     el("btn-manage-relay-repairs").addEventListener("click", () => openRelayRepairView());

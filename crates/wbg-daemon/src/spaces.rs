@@ -182,6 +182,13 @@ fn camera_frames_authenticate_separately_from_screen_and_track_latest_picture() 
     assert!(!state.joined);
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SpaceSource {
+    PersonalInvite,
+    Incoming,
+    Sync,
+}
+
 impl DaemonCore {
     // -------------------------------------------------------------------------
     // Serverless Spaces: Create, List, Channel, Invite, Join & Epoch Revocation
@@ -450,9 +457,12 @@ impl DaemonCore {
 
     /// Joins a Space from an out-of-band `space_invite_code` (`"WBG0:<b64url>"`).
     pub(crate) async fn join_space(&self, req: JoinSpaceRequest) -> Result<SpaceEnvelopeResponse> {
-        let pkg: SpaceSyncPackage = decode_wbg0_cbor_string(req.space_invite_code.trim())?;
-        self.connect_relay_hints(&pkg.relay_hints).await;
-        let view = self.ingest_space_sync_package(pkg).await?;
+        let mut pkg: SpaceSyncPackage = decode_wbg0_cbor_string(req.space_invite_code.trim())?;
+        let hints = std::mem::take(&mut pkg.relay_hints);
+        let view = self
+            .ingest_space_sync_package(pkg, SpaceSource::PersonalInvite)
+            .await?;
+        self.connect_relay_hints(&hints).await;
         let _ = self.sync_spaces_from_dht().await;
         let refreshed = {
             let guard = self.unlocked.lock().await;
@@ -601,12 +611,18 @@ impl DaemonCore {
 
     pub(crate) async fn handle_space_invite_frame(&self, payload: &[u8]) -> Result<()> {
         let pkg: SpaceSyncPackage = decode_cbor_slice(payload)?;
-        let _ = self.ingest_space_sync_package(pkg).await?;
+        let _ = self
+            .ingest_space_sync_package(pkg, SpaceSource::Incoming)
+            .await?;
         Ok(())
     }
 
     #[allow(clippy::too_many_lines)]
-    async fn ingest_space_sync_package(&self, pkg: SpaceSyncPackage) -> Result<SpaceView> {
+    async fn ingest_space_sync_package(
+        &self,
+        pkg: SpaceSyncPackage,
+        source: SpaceSource,
+    ) -> Result<SpaceView> {
         let bundle = SpaceEpochBundle::from_bytes(&pkg.epoch_bundle_bytes)?;
         if bundle.space_id != pkg.space_id {
             return Err(DaemonError::InvalidInput(
@@ -680,23 +696,6 @@ impl DaemonCore {
                 Err(err) => return Err(DaemonError::Crypto(err)),
             };
 
-            let mut dirty_endpoints = false;
-            for ep in &pkg.members {
-                if ep.account_id == rt.account_id_str {
-                    continue;
-                }
-                if let Ok(desc) = IdentityDescriptor::from_bytes(&ep.descriptor_bytes)
-                    && desc.account_id().to_wbg0_string() == ep.account_id
-                    && PrivateRoute::from_bytes(&ep.route_bytes).is_ok()
-                {
-                    rt.known_endpoints.insert(ep.account_id.clone(), ep.clone());
-                    dirty_endpoints = true;
-                }
-            }
-            if dirty_endpoints {
-                let _ = Self::save_runtime_bundle(rt);
-            }
-
             let active_member_ids: Vec<String> = bundle
                 .entries
                 .iter()
@@ -725,7 +724,39 @@ impl DaemonCore {
                 revoked_ids_json: serde_json::to_string(&pkg.revoked_ids)?,
                 created_at_ms: pkg.created_at_ms,
             };
-            rt.vault.put_space(&space_rec)?;
+            let already_joined = existing.as_ref().is_some_and(|space| {
+                Self::ensure_active_space_member(space, &rt.account_id_str).is_ok()
+            });
+            if source == SpaceSource::Sync && !already_joined {
+                return Err(DaemonError::Forbidden(
+                    "membership is no longer active".into(),
+                ));
+            }
+            if source == SpaceSource::Incoming {
+                rt.vault.put_unsolicited_space(&space_rec)?;
+            } else {
+                if !already_joined && rt.vault.request_sender_blocked(&issuer_id)? {
+                    return Err(VaultError::RequestSenderBlocked.into());
+                }
+                rt.vault.put_space(&space_rec)?;
+            }
+
+            // A refused addition must not leave endpoint hints in the vault.
+            let mut dirty_endpoints = false;
+            for ep in &pkg.members {
+                if ep.account_id != rt.account_id_str
+                    && active_member_ids.contains(&ep.account_id)
+                    && let Ok(desc) = IdentityDescriptor::from_bytes(&ep.descriptor_bytes)
+                    && desc.account_id().to_wbg0_string() == ep.account_id
+                    && PrivateRoute::from_bytes(&ep.route_bytes).is_ok()
+                {
+                    rt.known_endpoints.insert(ep.account_id.clone(), ep.clone());
+                    dirty_endpoints = true;
+                }
+            }
+            if dirty_endpoints {
+                let _ = Self::save_runtime_bundle(rt);
+            }
 
             if epoch_key.epoch() > prev_epoch {
                 rt.vault
@@ -765,7 +796,7 @@ impl DaemonCore {
                 && let Ok(pkg) = decode_cbor_slice::<SpaceSyncPackage>(&plain)
                 && pkg.space_id == space_id
                 && matches!(
-                    self.ingest_space_sync_package(pkg).await,
+                    self.ingest_space_sync_package(pkg, SpaceSource::Sync).await,
                     Err(DaemonError::Crypto(CryptoError::MemberNotAuthorized))
                 )
             {
@@ -806,7 +837,7 @@ impl DaemonCore {
                 && let Ok(pkg) = decode_cbor_slice::<SpaceSyncPackage>(&plain)
                 && pkg.space_id == space_id
             {
-                let _ = self.ingest_space_sync_package(pkg).await;
+                let _ = self.ingest_space_sync_package(pkg, SpaceSource::Sync).await;
             }
         }
         Ok(())
