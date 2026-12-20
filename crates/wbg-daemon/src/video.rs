@@ -199,6 +199,9 @@ pub(crate) struct MediaRelayStatus {
     expired: usize,
     missing: usize,
     unchecked: usize,
+    /// Local monitoring preference. Never sent with the relay probe.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    copy_goal: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     relays: Option<Vec<RelayProbeReport>>,
 }
@@ -240,14 +243,6 @@ impl VideoPlayback {
     }
 }
 
-fn check_message_access(rt: &UnlockedRuntime, vault: &Weak<VaultDb>, id: &str) -> Result<()> {
-    if !vault.ptr_eq(&Arc::downgrade(&rt.vault)) {
-        return Err(DaemonError::VaultLocked);
-    }
-    attachment_message(rt, id)?;
-    Ok(())
-}
-
 fn attachment_message(rt: &UnlockedRuntime, id: &str) -> Result<MessageRecord> {
     let msg = rt
         .vault
@@ -274,6 +269,10 @@ fn message_attachment(
     index: usize,
 ) -> Result<AttachmentRef> {
     let message = attachment_message(rt, message_id)?;
+    attachment_at(&message, index)
+}
+
+fn attachment_at(message: &MessageRecord, index: usize) -> Result<AttachmentRef> {
     let attachments: Vec<AttachmentRef> =
         serde_json::from_str(&message.attachments_json).unwrap_or_default();
     attachments
@@ -691,6 +690,7 @@ impl DaemonCore {
             video.cap.total_bytes + u64::from(video.cap.chunk_count) * TAG_BYTES as u64;
         self.probe_attachment_relays(
             message_id,
+            index,
             &video.vault,
             video.handle,
             ciphertext_bytes,
@@ -719,6 +719,7 @@ impl DaemonCore {
         };
         self.probe_attachment_relays(
             message_id,
+            index,
             &vault,
             handle,
             ciphertext_bytes,
@@ -730,12 +731,16 @@ impl DaemonCore {
     async fn probe_attachment_relays(
         &self,
         message_id: &str,
+        attachment_index: usize,
         vault: &Weak<VaultDb>,
         handle: [u8; 32],
         ciphertext_bytes: u64,
         include_details: bool,
     ) -> Result<MediaRelayStatus> {
-        let relays = self.client_routers().await;
+        // Different addresses of one router cannot add extra copies.
+        let mut seen = BTreeSet::new();
+        let mut relays = self.client_routers().await;
+        relays.retain(|peer| seen.insert(peer.hop_pk));
         let mut status = MediaRelayStatus {
             unchecked: relays.len(),
             relays: include_details.then(|| {
@@ -755,7 +760,24 @@ impl DaemonCore {
             .await;
         let mut guard = self.unlocked.lock().await;
         let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
-        check_message_access(rt, vault, message_id)?;
+        if !vault.ptr_eq(&Arc::downgrade(&rt.vault)) {
+            return Err(DaemonError::VaultLocked);
+        }
+        let message = attachment_message(rt, message_id)?;
+        let current = attachment_at(&message, attachment_index)?;
+        let cid = parse_wbg0_or_hex_32(&current.blob_cid)?;
+        let key = Zeroizing::new(parse_wbg0_or_hex_32(&current.media_key)?);
+        if media_replica_handle(&cid, &MediaKey::from_bytes(*key)) != handle
+            || current
+                .total_bytes
+                .checked_add(u64::from(current.chunk_count) * TAG_BYTES as u64)
+                != Some(ciphertext_bytes)
+        {
+            return Err(DaemonError::NotFound("attachment changed".into()));
+        }
+        if message.scope_kind == MessageScopeKind::Dm {
+            status.copy_goal = rt.vault.relay_copy_goal(&message.scope_id)?;
+        }
         let count =
             u32::try_from(ciphertext_bytes.div_ceil((MEDIA_CHUNK_BYTES + TAG_BYTES) as u64))
                 .map_err(|_| DaemonError::InvalidInput("invalid attachment size".into()))?;

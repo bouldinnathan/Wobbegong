@@ -529,6 +529,18 @@
           </dl>
         </div>
 
+        <form id="dm-relay-copy-form" class="inspector-card hidden" autocomplete="off">
+          <label class="field-label" for="dm-relay-copy-goal">Relay copy goal for this DM</label>
+          <div class="inline-row">
+            <input id="dm-relay-copy-goal" class="field-input" type="number" inputmode="numeric"
+                   min="0" max="32" step="1" required aria-describedby="dm-relay-copy-help">
+            <button type="submit" id="dm-relay-copy-save" class="btn btn-sm btn-secondary">Save goal</button>
+          </div>
+          <p id="dm-relay-copy-help" class="muted-note">Use 1–32 copies, or 0 to turn off the goal.
+            Choose Check relay copies on a file to compare reports. Saving a goal never uploads a file or contacts a router.</p>
+          <p id="dm-relay-copy-feedback" class="muted-note" role="status"></p>
+        </form>
+
         <details class="inspector-card">
           <summary>Transport details</summary>
           <ul class="invariant-list">

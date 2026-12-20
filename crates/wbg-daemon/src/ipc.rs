@@ -35,10 +35,10 @@ use crate::types::{
     CreateChannelRequest, CreateSpaceRequest, DaemonEvent, DmAlertsRequest, EditMessageRequest,
     InviteSpaceMemberRequest, JoinSpaceRequest, MarkReadRequest, MediaDownloadRequest,
     MediaUploadRequest, PassphraseRequest, ReactMessageRequest, RelayCleanupRequest,
-    RelayPinRequest, ResolveContactRequest, RevokeContactInviteRequest, RevokeSpaceMemberRequest,
-    SelectServerRequest, SendCallFrameRequest, SendChannelMessageRequest, SendDmRequest,
-    ShareDmAttachmentOnceRequest, StageSavedCommonsRequest, StageSavedUploadRequest, TypingRequest,
-    UnfurlRequest, VerifyContactRequest,
+    RelayCopyGoalRequest, RelayPinRequest, ResolveContactRequest, RevokeContactInviteRequest,
+    RevokeSpaceMemberRequest, SelectServerRequest, SendCallFrameRequest, SendChannelMessageRequest,
+    SendDmRequest, ShareDmAttachmentOnceRequest, StageSavedCommonsRequest, StageSavedUploadRequest,
+    TypingRequest, UnfurlRequest, VerifyContactRequest,
 };
 use crate::video::{RelayProbeRequest, VideoRange, VideoRetentionRequest, VideoSaveAction};
 
@@ -2356,6 +2356,10 @@ async fn dispatch_json_route(
         ("POST", ["api", "v1", "contacts", "dm-alerts"]) => {
             let req: DmAlertsRequest = parse_json_body(body)?;
             to_val(core.set_dm_alerts(req).await?)
+        }
+        ("POST", ["api", "v1", "contacts", "relay-copy-goal"]) => {
+            let req: RelayCopyGoalRequest = parse_json_body(body)?;
+            to_val(core.set_relay_copy_goal(req).await?)
         }
         ("POST", ["api", "v1", "contacts", "resolve"]) => {
             let req: ResolveContactRequest = parse_json_body(body)?;

@@ -217,6 +217,21 @@ incomplete, expired, or missing copies. Older or unresponsive relays may show
 as unchecked. The action sends the opaque replica handle and expected
 encrypted length. It downloads no file and makes no provider request.
 A relay reports availability. Opening the file verifies the downloaded data.
+
+For a direct conversation, open **Inspector → Security** and set **Relay
+copy goal for this DM**. Use 1–32 copies and choose **Save goal**, or set
+0 to clear it. This preference lives in your encrypted vault. It leaves
+upload limits, destinations and repair schedules unchanged. Saving it
+never contacts a relay.
+
+Choose **Check relay copies** on a file to compare the reports with your
+goal. If one of three requested copies is reported complete and another
+router is unreachable, the card shows **1 of 3** and **1 unchecked**.
+The count excludes this device, incomplete copies and repeated addresses
+for the same router key. Different keys can belong to one operator.
+The timestamp is the last check. Check again after a repair or network
+change. Use **Relay copy** to choose another destination.
+
 When a router reports a partial copy, it can include a compact map of the
 encrypted parts it still has. Queued saves use recent reports to request
 the scarcest missing parts first. These reports are hints. The client still

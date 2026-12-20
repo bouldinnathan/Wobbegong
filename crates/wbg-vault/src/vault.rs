@@ -201,6 +201,11 @@ CREATE TABLE IF NOT EXISTS muted_dm_alerts (
     contact_id TEXT PRIMARY KEY NOT NULL REFERENCES contacts(contact_id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS relay_copy_goals (
+    contact_id TEXT PRIMARY KEY NOT NULL REFERENCES contacts(contact_id) ON DELETE CASCADE,
+    copies INTEGER NOT NULL CHECK (copies BETWEEN 1 AND 32)
+);
+
 CREATE TABLE IF NOT EXISTS dm_verification_policy (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     require_verified INTEGER NOT NULL CHECK (require_verified IN (0, 1))
@@ -1916,6 +1921,76 @@ impl VaultDb {
             conn.prepare("SELECT contact_id FROM muted_dm_alerts ORDER BY contact_id")?;
         let contacts = stmt.query_map([], |row| row.get(0))?;
         Ok(contacts.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Reads the optional monitoring goal for a DM without changing placement.
+    ///
+    /// # Errors
+    /// Returns an error on database read failure.
+    pub fn relay_copy_goal(&self, contact_id: &str) -> Result<Option<u8>> {
+        let conn = self.lock_conn()?;
+        Ok(conn
+            .query_row(
+                "SELECT copies FROM relay_copy_goals WHERE contact_id = ?1",
+                [contact_id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Lists only the DM contacts with an explicit relay copy goal.
+    ///
+    /// # Errors
+    /// Returns an error on database read failure.
+    pub fn relay_copy_goals(&self) -> Result<BTreeMap<String, u8>> {
+        let conn = self.lock_conn()?;
+        Self::read_relay_copy_goals(&conn)
+    }
+
+    fn read_relay_copy_goals(conn: &Connection) -> Result<BTreeMap<String, u8>> {
+        let mut stmt = conn.prepare("SELECT contact_id, copies FROM relay_copy_goals")?;
+        let goals = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(goals.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Sets a DM monitoring goal or clears it with zero, returning all saved goals.
+    ///
+    /// # Errors
+    /// Rejects unknown contacts, counts above 32 and database failures.
+    pub fn set_relay_copy_goal(
+        &self,
+        contact_id: &str,
+        copies: u8,
+    ) -> Result<BTreeMap<String, u8>> {
+        if copies > 32 {
+            return Err(VaultError::InvalidInput(
+                "relay copy goal must be between 0 and 32".into(),
+            ));
+        }
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM contacts WHERE contact_id = ?1)",
+            [contact_id],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Err(VaultError::NotFound("contact".into()));
+        }
+        if copies == 0 {
+            tx.execute(
+                "DELETE FROM relay_copy_goals WHERE contact_id = ?1",
+                [contact_id],
+            )?;
+        } else {
+            tx.execute(
+                "INSERT INTO relay_copy_goals (contact_id, copies) VALUES (?1, ?2)
+                 ON CONFLICT(contact_id) DO UPDATE SET copies = excluded.copies",
+                params![contact_id, copies],
+            )?;
+        }
+        let goals = Self::read_relay_copy_goals(&tx)?;
+        tx.commit()?;
+        Ok(goals)
     }
 
     /// Loads the last identity-verified route announcement and its rollback floor.

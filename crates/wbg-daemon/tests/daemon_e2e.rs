@@ -6449,6 +6449,30 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
         recipient_api.post(&remove_video, json!({})).await,
         (200, json!({"removed_chunks": 1}))
     );
+    let goal_path = "/api/v1/contacts/relay-copy-goal";
+    let goal_peer = saved_sender["contact_id"].as_str().unwrap();
+    let goal = |copies| json!({"contact_id": goal_peer, "copies": copies});
+    let contacts = "/api/v1/contacts";
+    assert_eq!(recipient_api.post(goal_path, goal(33)).await.0, 400);
+    assert_eq!(
+        recipient_api
+            .post(goal_path, json!({"contact_id": recipient_id, "copies": 3}))
+            .await
+            .0,
+        404
+    );
+    let (status, selected) = recipient_api.post(goal_path, goal(3)).await;
+    assert_eq!(status, 200);
+    assert!(selected["revision"].is_u64());
+    assert_eq!(selected["goals"], json!({(goal_peer): 3}));
+    assert_eq!(
+        recipient_api.get(contacts).await.1["relay_copy_goals"],
+        selected
+    );
+    assert_eq!(
+        sender_api.get(contacts).await.1["relay_copy_goals"]["goals"],
+        json!({})
+    );
     let check_relays = format!(
         "/api/v1/messages/{}/attachments/24/check-video-relays",
         pct_seg(message_id)
@@ -6464,7 +6488,7 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
         recipient_api.post(&check_relays, json!({})).await,
         (
             200,
-            json!({"complete": 1, "partial": 0, "expired": 0, "missing": 0, "unchecked": 0})
+            json!({"complete": 1, "partial": 0, "expired": 0, "missing": 0, "unchecked": 0, "copy_goal": 3})
         )
     );
     let check_file_relays = format!(
@@ -6482,7 +6506,7 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
         recipient_api.post(&check_file_relays, json!({})).await,
         (
             200,
-            json!({"complete": 0, "partial": 0, "expired": 0, "missing": 1, "unchecked": 0})
+            json!({"complete": 0, "partial": 0, "expired": 0, "missing": 1, "unchecked": 0, "copy_goal": 3})
         )
     );
     let missing_attachment = format!(
@@ -6660,9 +6684,11 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
         cli_json(&["media", "check-relays", message_id, "0"]).await,
         expected_file_status
     );
+    let mut with_goal = expected_file_status.clone();
+    with_goal["copy_goal"] = json!(3);
     assert_eq!(
         recipient_api.post(&check_file_relays, json!({})).await,
-        (200, expected_file_status.clone())
+        (200, with_goal)
     );
     let mut expected_details = [(&full_spec, "missing"), (&replacement_spec, "complete")];
     expected_details.sort_unstable_by_key(|(spec, _)| *spec);
@@ -7494,6 +7520,7 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
         .unwrap();
     let restarted_api = IpcTestClient::from_handle(&restarted);
     assert_eq!(restarted_api.get(repair_jobs_path).await.0, 403);
+    assert_eq!(restarted_api.post(goal_path, goal(0)).await.0, 403);
     assert_eq!(
         restarted_api
             .post(
@@ -7503,6 +7530,25 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
             .await
             .0,
         200
+    );
+    assert_eq!(
+        restarted_api.get(contacts).await.1["relay_copy_goals"]["goals"],
+        selected["goals"]
+    );
+    let (status, cleared) = restarted_api.post(goal_path, goal(0)).await;
+    assert_eq!(status, 200);
+    assert_eq!(cleared["goals"], json!({}));
+    assert_eq!(
+        restarted_api.get(contacts).await.1["relay_copy_goals"],
+        cleared
+    );
+    // After clearing, the disconnected client reports only the original counts.
+    assert_eq!(
+        restarted_api.post(&check_file_relays, json!({})).await,
+        (
+            200,
+            json!({"complete": 0, "partial": 0, "expired": 0, "missing": 0, "unchecked": 0})
+        )
     );
     tokio::task::spawn_blocking(move || {
         let cli = env!("CARGO_BIN_EXE_wbg");

@@ -464,6 +464,28 @@ pub struct ContactsListResponse {
     /// Alert preferences for the current unlocked vault.
     #[serde(default)]
     pub dm_alerts: DmAlertsSnapshot,
+    /// Optional monitoring goals for explicit DM attachment checks.
+    #[serde(default)]
+    pub relay_copy_goals: RelayCopyGoalsSnapshot,
+}
+
+/// Local relay copy goals, ordered within one unlocked vault session.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayCopyGoalsSnapshot {
+    /// Increments after each saved goal change.
+    pub revision: u64,
+    /// Desired complete copies by contact ID. Unset contacts are omitted.
+    pub goals: BTreeMap<String, u8>,
+}
+
+/// Request body for `POST /api/v1/contacts/relay-copy-goal`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RelayCopyGoalRequest {
+    /// DM contact whose goal should change.
+    pub contact_id: String,
+    /// Monitor 1 to 32 copies or clear the goal with zero. No uploads are initiated.
+    pub copies: u8,
 }
 
 /// Local DM alert preferences, ordered within an unlocked vault session.

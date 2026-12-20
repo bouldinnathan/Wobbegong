@@ -82,10 +82,11 @@ use crate::types::{
     MediaUploadRequest, MediaUploadResponse, MessageEnvelopeResponse, MessageView,
     MessagesListResponse, OutboxJournalTask, PassphraseRequest, PendingContactInvite,
     PersistedIdentityBundle, RelayConnectionRole, RelayConnectionStatus, RelayConnectionsStatus,
-    RelayPinRequest, ResolveContactRequest, RouterStatus, SelectServerRequest, SendDmRequest,
-    ShareDmAttachmentRequest, ShareDmAttachmentResponse, StatusResponse, VaultStatus,
-    VerifyContactRequest, VerifyContactResponse, WATCH_LINK_NO_ATTACHMENT, WatchSyncRequest,
-    WatchSyncSignal, format_receipt_pascal,
+    RelayCopyGoalRequest, RelayCopyGoalsSnapshot, RelayPinRequest, ResolveContactRequest,
+    RouterStatus, SelectServerRequest, SendDmRequest, ShareDmAttachmentRequest,
+    ShareDmAttachmentResponse, StatusResponse, VaultStatus, VerifyContactRequest,
+    VerifyContactResponse, WATCH_LINK_NO_ATTACHMENT, WatchSyncRequest, WatchSyncSignal,
+    format_receipt_pascal,
 };
 use crate::video::{MediaChunkCache, playable_video_type};
 
@@ -165,6 +166,7 @@ pub(crate) struct UnlockedRuntime {
     /// The issuer's unconsumed offers, keyed by sealed record ID.
     pub(crate) pending_invites: HashMap<[u8; 32], PendingContactInvite>,
     dm_alerts_revision: u64,
+    relay_copy_goals_revision: u64,
     /// Known Space co-members (`account_id -> KnownPeerEndpoint`).
     pub(crate) known_endpoints: BTreeMap<String, KnownPeerEndpoint>,
     /// Active call room participants (`room_id -> sorted AccountIds`).
@@ -1597,6 +1599,7 @@ impl DaemonCore {
             private_route,
             pending_invites: HashMap::new(),
             dm_alerts_revision: 0,
+            relay_copy_goals_revision: 0,
             known_endpoints: BTreeMap::new(),
             active_calls: BTreeMap::new(),
             joined_calls: BTreeSet::new(),
@@ -1865,6 +1868,7 @@ impl DaemonCore {
             private_route,
             pending_invites,
             dm_alerts_revision: 0,
+            relay_copy_goals_revision: 0,
             known_endpoints: parsed_bundle.known_endpoints.clone(),
             active_calls: BTreeMap::new(),
             joined_calls: BTreeSet::new(),
@@ -4048,7 +4052,27 @@ impl DaemonCore {
                 revision: rt.dm_alerts_revision,
                 muted_contacts: rt.vault.muted_dm_alerts()?,
             },
+            relay_copy_goals: RelayCopyGoalsSnapshot {
+                revision: rt.relay_copy_goals_revision,
+                goals: rt.vault.relay_copy_goals()?,
+            },
         })
+    }
+
+    pub(crate) async fn set_relay_copy_goal(
+        &self,
+        req: RelayCopyGoalRequest,
+    ) -> Result<RelayCopyGoalsSnapshot> {
+        let mut guard = self.unlocked.lock().await;
+        let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
+        let goals = rt.vault.set_relay_copy_goal(&req.contact_id, req.copies)?;
+        rt.relay_copy_goals_revision += 1;
+        let snapshot = RelayCopyGoalsSnapshot {
+            revision: rt.relay_copy_goals_revision,
+            goals,
+        };
+        self.emit_event("relay_copy_goals_updated", json!(&snapshot));
+        Ok(snapshot)
     }
 
     pub(crate) async fn set_dm_alerts(&self, req: DmAlertsRequest) -> Result<DmAlertsSnapshot> {

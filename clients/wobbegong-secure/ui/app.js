@@ -429,6 +429,8 @@
 
     contacts: [],
     dmAlerts: null,
+    relayCopyGoals: null,
+    relayGoalUpdate: null,
     dmAlertUpdate: null,
     spaces: [],
     channelKindsCache: new Map(),
@@ -2466,6 +2468,8 @@
     state.contacts = [];
     state.dmAlerts = null;
     state.dmAlertUpdate = null;
+    state.relayCopyGoals = null;
+    state.relayGoalUpdate = null;
     state.spaces = [];
     state.channelKindsCache.clear();
     state.channelRemovalRevisions.clear();
@@ -2684,6 +2688,71 @@
     }
   }
 
+  function applyRelayCopyGoals(snapshot) {
+    if (!state.unlocked || !Number.isSafeInteger(snapshot?.revision) ||
+        snapshot.revision <= (state.relayCopyGoals?.revision ?? -1) ||
+        !snapshot.goals || typeof snapshot.goals !== "object") return;
+    const previous = state.relayCopyGoals;
+    state.relayCopyGoals = { revision: snapshot.revision, goals: new Map(Object.entries(snapshot.goals)) };
+    renderRelayCopyGoal();
+    if (previous && state.relayCopyReports.size) {
+      renderTimeline();
+      renderThreadDrawer();
+    }
+  }
+
+  function renderRelayCopyGoal() {
+    const form = el("dm-relay-copy-form");
+    const input = el("dm-relay-copy-goal");
+    const scope = currentScope();
+    const id = state.unlocked && scope?.kind === "dm" && state.relayCopyGoals ? scope.id : "";
+    form.classList.toggle("hidden", !id);
+    const value = id ? String(state.relayCopyGoals.goals.get(id) || 0) : "";
+    if (form.dataset.contactId !== id || form.dataset.savedCopies !== value) {
+      form.dataset.contactId = id;
+      form.dataset.savedCopies = value;
+      input.value = value;
+      el("dm-relay-copy-feedback").textContent = "";
+    }
+    input.disabled = !id || Boolean(state.relayGoalUpdate);
+    el("dm-relay-copy-save").disabled = input.disabled;
+  }
+
+  async function saveRelayCopyGoal(event) {
+    event.preventDefault();
+    const scope = currentScope();
+    const form = el("dm-relay-copy-form");
+    if (!state.unlocked || scope?.kind !== "dm" || scope.id !== form.dataset.contactId ||
+        !state.relayCopyGoals || state.relayGoalUpdate) return;
+    const feedback = el("dm-relay-copy-feedback");
+    const value = el("dm-relay-copy-goal").value.trim();
+    if (!/^\d{1,2}$/.test(value) || Number(value) > 32) {
+      feedback.textContent = "Choose a whole number from 0 to 32.";
+      return;
+    }
+    const update = { contact_id: scope.id, copies: Number(value) };
+    state.relayGoalUpdate = update;
+    renderRelayCopyGoal();
+    feedback.textContent = "Saving…";
+    try {
+      const result = await apiRequest("POST", "/api/v1/contacts/relay-copy-goal", update);
+      if (state.relayGoalUpdate !== update) return;
+      applyRelayCopyGoals(result);
+      if (form.dataset.contactId === scope.id) {
+        feedback.textContent = update.copies ? "Saved. Check a file to see its reported copies." : "Copy goal turned off.";
+      }
+    } catch (_err) {
+      if (state.relayGoalUpdate === update && form.dataset.contactId === scope.id) {
+        feedback.textContent = "Could not save this goal. Try again.";
+      }
+    } finally {
+      if (state.relayGoalUpdate === update) {
+        state.relayGoalUpdate = null;
+        renderRelayCopyGoal();
+      }
+    }
+  }
+
   async function refreshContacts() {
     const session = state.mediaSession;
     const res = await apiRequest("GET", "/api/v1/contacts");
@@ -2693,6 +2762,7 @@
     const rawList = choose(Array.isArray(res.contacts), res.contacts, []);
     state.contacts = rawList.map(normalizeContact).filter(Boolean);
     applyDmAlerts(res.dm_alerts);
+    applyRelayCopyGoals(res.relay_copy_goals);
     if (state.navMode === "dm" && !state.activeContactId && state.contacts.length > 0) {
       await selectDmContact(state.contacts[0].contact_id, false);
       return;
@@ -3428,6 +3498,8 @@
         typeof data.require_verified_contacts === "boolean") {
       state.requireVerifiedContacts = data.require_verified_contacts;
       renderVerificationPolicy();
+    } else if (eventName === "relay_copy_goals_updated") {
+      applyRelayCopyGoals(data);
     } else if (eventName === "dm_alerts_updated") {
       applyDmAlerts(data);
       renderConversationHeader();
@@ -6640,7 +6712,22 @@
     }
   }
 
-  function describeRelayCopies(status) {
+  function describeRelayCopies(status, contactId = null) {
+    const goal = contactId && state.relayCopyGoals
+      ? state.relayCopyGoals.goals.get(contactId) : status.copy_goal;
+    if (goal > 0) {
+      const complete = status.complete || 0;
+      const totals = [complete + " of " + goal + " requested relay copies reported complete"];
+      if (status.unchecked) totals.push(status.unchecked + " unchecked");
+      if (status.partial) totals.push(status.partial + " incomplete");
+      if (status.expired) totals.push(status.expired + " expired");
+      if (status.missing) totals.push(status.missing + " missing");
+      const next = complete < goal ? " Use Relay copy to place another copy." : "";
+      return totals.join(" · ") + ". Independent storage is unverified." + next;
+    }
+    if (status.complete > 1) {
+      return status.complete + " relays report complete copies.";
+    }
     if (status.complete) {
       return "A connected relay reports a complete copy.";
     }
@@ -6669,15 +6756,15 @@
     return address + " · " + shortId(key);
   }
 
-  function rememberRelayProbeDetails(path, relays) {
+  function rememberRelayProbeDetails(path, status, blobId) {
     const reports = state.relayCopyReports;
     reports.delete(path);
-    if (Array.isArray(relays) && relays.length) {
-      if (reports.size >= MAX_RELAY_COPY_REPORTS) {
-        reports.delete(reports.keys().next().value);
-      }
-      reports.set(path, relays);
+    if (reports.size >= MAX_RELAY_COPY_REPORTS) {
+      reports.delete(reports.keys().next().value);
     }
+    const result = { ...status, blobId, checkedAt: new Date().toLocaleTimeString() };
+    reports.set(path, result);
+    return result;
   }
 
   function renderRelayProbeDetails(list, relays) {
@@ -6702,9 +6789,9 @@
     try {
       const status = await apiRequest("POST", path + "/check-video-relays", { include_details: true });
       if (watch === state.watchSession) {
-        watch.relayStatus = describeRelayCopies(status);
+        watch.relayStatus = describeRelayCopies(status, watch.allowSync ? watch.contactId : null);
         watch.relayDetails = status.relays;
-        rememberRelayProbeDetails(path, status.relays);
+        rememberRelayProbeDetails(path, status, watch.attachment.blob_cid);
       }
     } catch (_err) {
       watch.relayStatus = "Could not check relay copies.";
@@ -7491,18 +7578,28 @@
       .filter(Boolean).join(" · ");
   }
 
-  function renderRelayCopyCheck(messageId, attachmentIndex, filename) {
-    const attachment = relayAttachmentPath(messageId, attachmentIndex);
+  function renderRelayCopyCheck(message, attachmentIndex, filename, blobId) {
+    const attachment = relayAttachmentPath(message.message_id, attachmentIndex);
+    const contactId = message.scope_kind === "dm" ? message.scope_id : null;
     const path = attachment + "/check-relays";
     const label = "Check relay copies";
     const checking = "Checking relay copies…";
     const pending = state.relayCheckInFlight.has(path);
     const button = makeEl("button", "btn btn-xs btn-secondary", pending ? checking : label);
     const report = makeEl("div", "attachment-local-copy");
+    const summary = makeEl("p", "muted-note");
+    summary.setAttribute("role", "status");
     const list = makeEl("ul", "relay-copy-details muted-note");
     list.setAttribute("aria-label", "Last relay check");
-    renderRelayProbeDetails(list, state.relayCopyReports.get(attachment));
+    const renderCheck = (last) => {
+      summary.classList.toggle("hidden", !last);
+      summary.textContent = last ? "Last check " + last.checkedAt + " · " + describeRelayCopies(last, contactId) : "";
+      renderRelayProbeDetails(list, last?.relays);
+    };
+    if (state.relayCopyReports.get(attachment)?.blobId !== blobId) state.relayCopyReports.delete(attachment);
+    renderCheck(state.relayCopyReports.get(attachment));
     report.appendChild(button);
+    report.appendChild(summary);
     report.appendChild(list);
     button.type = "button";
     button.setAttribute("aria-label", label + " for " + filename);
@@ -7518,9 +7615,8 @@
       try {
         const status = await apiRequest("POST", path, { include_details: true });
         if (state.mediaSession === session) {
-          rememberRelayProbeDetails(attachment, status.relays);
-          renderRelayProbeDetails(list, status.relays);
-          showToast(describeRelayCopies(status));
+          renderCheck(rememberRelayProbeDetails(attachment, status, blobId));
+          showToast(describeRelayCopies(status, contactId));
         }
       } catch (_err) {
         if (state.mediaSession === session) {
@@ -7749,7 +7845,7 @@
       select.appendChild(option);
     };
     const addRelayOption = (select, spec) => {
-      const report = state.relayCopyReports.get(attachment)?.find((relay) => relay.relay_spec === spec);
+      const report = state.relayCopyReports.get(attachment)?.relays?.find((relay) => relay.relay_spec === spec);
       const availability = report ? " · " + (RELAY_COPY_LABELS[report.status] ?? "Unchecked") : "";
       addOption(select, spec, relayDisplayName(spec) + availability);
     };
@@ -7951,7 +8047,7 @@
     metaRow.appendChild(makeEl("span", "attachment-cid", shortId(String(att.blob_cid || "64KiB-AEAD"))));
     card.appendChild(metaRow);
     if (state.unlocked && message.message_id && att.blob_cid && att.media_key) {
-      card.appendChild(renderRelayCopyCheck(message.message_id, attachmentIndex, filename));
+      card.appendChild(renderRelayCopyCheck(message, attachmentIndex, filename, att.blob_cid));
     }
     if (att.commons_source) {
       const provenance = commonsAttribution(att.commons_source);
@@ -13023,6 +13119,7 @@
   }
 
   function updateSecurityInspector() {
+    renderRelayCopyGoal();
     const addrEl = el("sec-local-address");
     const domEl = el("sec-home-domain");
     const idEl = el("sec-local-account-id");
@@ -15183,6 +15280,7 @@
       }
     });
     el("btn-toggle-dm-alerts").addEventListener("click", toggleDmAlerts);
+    el("dm-relay-copy-form").addEventListener("submit", saveRelayCopyGoal);
 
     el("btn-copy-safety-code").addEventListener("click", () => {
       const code = el("verify-local-code").value;

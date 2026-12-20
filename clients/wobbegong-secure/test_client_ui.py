@@ -68,6 +68,8 @@ class MockWbgdState:
         self.contacts: dict[str, dict[str, object]] = {}
         self.muted_dm_alerts: set[str] = set()
         self.dm_alerts_revision = 0
+        self.relay_copy_goals: dict[str, int] = {}
+        self.relay_copy_revision = 0
         self.active_invites: dict[str, dict[str, object]] = {}
         self.dm_messages: dict[str, list[dict[str, object]]] = {}
         self.spaces: dict[str, dict[str, object]] = {}
@@ -92,6 +94,9 @@ class MockWbgdState:
 
     def dm_alerts_snapshot(self) -> dict[str, object]:
         return {"revision": self.dm_alerts_revision, "muted_contacts": sorted(self.muted_dm_alerts)}
+
+    def relay_copy_snapshot(self) -> dict[str, object]:
+        return {"revision": self.relay_copy_revision, "goals": self.relay_copy_goals.copy()}
 
     def dm_history_from(self, contact_id: str, start_at: str | None = None) -> dict[str, object]:
         messages = sorted(
@@ -216,6 +221,7 @@ class MockWbgdHandler(http.server.BaseHTTPRequestHandler):
         if path == "/api/v1/contacts":
             self._send_json(200, {
                 "contacts": list(st.contacts.values()), "dm_alerts": st.dm_alerts_snapshot(),
+                "relay_copy_goals": st.relay_copy_snapshot(),
             })
             return
 
@@ -525,6 +531,16 @@ class MockWbgdHandler(http.server.BaseHTTPRequestHandler):
             st.contacts[cid] = contact
             st.publish_event("contact_updated", {"contact": contact})
             self._send_json(200, contact)
+            return
+
+        if path == "/api/v1/contacts/relay-copy-goal":
+            cid = str(body["contact_id"])
+            if body["copies"]:
+                st.relay_copy_goals[cid] = body["copies"]
+            else:
+                st.relay_copy_goals.pop(cid, None)
+            st.relay_copy_revision += 1
+            self._send_json(200, st.relay_copy_snapshot())
             return
 
         if path == "/api/v1/contacts/dm-alerts":
@@ -2503,6 +2519,7 @@ const videoSaveRetries = [];
 let retryVideoSaveFits = false;
 const videoRelayChecks = [];
 const attachmentRelayChecks = [];
+const relayGoalChanges = [];
 const attachmentShareCalls = [];
 const watchSyncCalls = [];
 const watchRefreshTimers = new Map();
@@ -3349,6 +3366,13 @@ globalThis.window = {
     if (path.endsWith("/check-video-relays") || path.endsWith("/check-relays")) {
       const calls = path.endsWith("/check-video-relays") ? videoRelayChecks : attachmentRelayChecks;
       calls.push({ path, method: init.method, body: JSON.parse(init.body || "{}") });
+      if (path === "/api/v1/messages/seed-read-msg-1/attachments/2/check-relays" &&
+          relayGoalChanges.at(-1)?.copies === 3) {
+        return Response.json({ complete: 1, partial: 0, expired: 0, missing: 0, unchecked: 1, copy_goal: 3, relays: [
+          { relay_spec: restoreRelaySpec, status: "complete" },
+          { relay_spec: handoffDestinationSpec, status: "unchecked" },
+        ] });
+      }
       return Response.json({ complete: 0, partial: 0, expired: 1, missing: 0, unchecked: 1, relays: [
         { relay_spec: restoreRelaySpec, status: "unchecked" },
         { relay_spec: handoffDestinationSpec, status: "expired" },
@@ -3378,6 +3402,9 @@ globalThis.window = {
     if (path.endsWith("/retry")) {
       dmRetryCalls.push({ path, method: init.method, body: JSON.parse(init.body || "{}") });
       return new Response('{"retry_scheduled":true}');
+    }
+    if (path === "/api/v1/contacts/relay-copy-goal" && init.method === "POST") {
+      relayGoalChanges.push(JSON.parse(init.body));
     }
     if (path === "/api/v1/contacts/verify") {
       contactVerifyCalls.push(JSON.parse(init.body || "{}"));
@@ -6399,6 +6426,33 @@ if (!offlinePlayback?.controls || !offlinePlayback.playsInline || !offlinePlayba
 }
 if (videoRequests().length !== 2) {
   throw new Error("Each video open must request the attachment once");
+}
+const goalInput = byId.get("dm-relay-copy-goal");
+const goalForm = byId.get("dm-relay-copy-form");
+const downloadsBeforeGoal = mediaDownloads.length;
+const checksBeforeGoal = attachmentRelayChecks.length + videoRelayChecks.length;
+goalInput.value = "3";
+await goalForm.dispatch("submit");
+if (relayGoalChanges.length !== 1 || relayGoalChanges[0].contact_id !== bobAlertsContact ||
+    relayGoalChanges[0].copies !== 3 || attachmentRelayChecks.length + videoRelayChecks.length !== checksBeforeGoal ||
+    mediaDownloads.length !== downloadsBeforeGoal || relayRestoreCalls.length || relayScheduleCalls.length) {
+  throw new Error("Saving a DM copy goal must not check, fetch, copy or schedule the attachment");
+}
+const checkOfflineRelays = findNodes(attachmentCard("offline.webm"), (node) =>
+  node.tagName === "BUTTON" && node.textContent === "Check relay copies")[0];
+await checkOfflineRelays.click();
+const goalReport = collectText(attachmentCard("offline.webm"));
+if (!goalReport.includes("1 of 3") || !goalReport.includes("1 unchecked") ||
+    attachmentRelayChecks.length + videoRelayChecks.length !== checksBeforeGoal + 1 ||
+    !attachmentRelayChecks.at(-1).body.include_details || mediaDownloads.length !== downloadsBeforeGoal) {
+  throw new Error("Only complete relay copies count toward the goal, even when a copy is available offline");
+}
+goalInput.value = "0";
+await goalForm.dispatch("submit");
+if (relayGoalChanges.length !== 2 || relayGoalChanges[1].contact_id !== bobAlertsContact ||
+    relayGoalChanges[1].copies !== 0 || attachmentRelayChecks.length + videoRelayChecks.length !== checksBeforeGoal + 1 ||
+    mediaDownloads.length !== downloadsBeforeGoal || relayRestoreCalls.length || relayScheduleCalls.length) {
+  throw new Error("Clearing the DM copy goal must not start another check or transfer");
 }
 const restoreRelay = findNodes(attachmentCard("offline.webm"), (node) =>
   node.tagName === "BUTTON" && node.textContent === "Restore relay copy")[0];
