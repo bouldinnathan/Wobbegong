@@ -3464,6 +3464,20 @@ impl VaultDb {
         Ok(out)
     }
 
+    /// Wake only unconfirmed DMs and receipts for a verified contact whose route recovered.
+    /// Keep the original packets, ordering and attempt counts.
+    ///
+    /// # Errors
+    /// Returns an error if the journal cannot be updated.
+    pub fn wake_dm_outbox(&self, target_id: &str) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        Ok(conn.execute(
+            "UPDATE outbox_journal SET next_retry_ms = 0
+             WHERE target_id = ?1 AND (entry_id GLOB 'dm:*' OR entry_id GLOB 'ack-[23]:*')",
+            [target_id],
+        )? != 0)
+    }
+
     /// Makes a saved packet eligible to retry now without changing it or its attempt count.
     ///
     /// # Errors

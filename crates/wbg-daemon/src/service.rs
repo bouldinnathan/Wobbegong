@@ -583,7 +583,14 @@ impl DaemonCore {
                     biased;
                     _ = shutdown_rx.changed() => break,
                     () = async {
-                        core.directory_publish_notify.notified().await;
+                        tokio::select! {
+                            () = core.directory_publish_notify.notified() => {}
+                            // Renew contact announcements before their 24-hour expiry.
+                            () = tokio::time::sleep(Duration::from_secs(12 * 3600)) => {
+                                let _ = core.publish_verified_dm_routes(None).await;
+                                return;
+                            }
+                        }
                         let replicate_dht = core.replicate_dht_on_publish.swap(false, Ordering::Relaxed);
                         if core.unlocked.lock().await.is_some() {
                             let _ = core.publish_local_directory_record().await;
@@ -2122,13 +2129,19 @@ impl DaemonCore {
             }
         }
 
+        if matches!(message, AppMessage::DmRouteUpdate { .. }) {
+            // Never contact a new endpoint or fall back to a direct route
+            // just to advertise contact metadata.
+            return Err(DaemonError::RemoteTransportDisabled);
+        }
         self.network.degraded.store(true, Ordering::Relaxed);
         if self.network.strict() {
             return Err(OverlayError::Transport("a second forwarding relay is required").into());
         }
         // A cached route may outlive its router's authorization. Do not dial
         // a withdrawn recommendation as the direct fallback for a message.
-        if self.discovery_allowed() && !connected_entry {
+        if (self.discovery_allowed() || self.config.allow_pinned_remote_relays) && !connected_entry
+        {
             return Err(DaemonError::RemoteTransportDisabled);
         }
         let empty_safety = SafetyRoute::empty();
@@ -5365,6 +5378,14 @@ impl DaemonCore {
 
     async fn process_unlocked_app_message(&self, message: AppMessage) {
         match message {
+            AppMessage::DmRouteUpdate {
+                sender_id,
+                signed_record,
+            } => {
+                if self.receive_dm_route(sender_id, &signed_record).await == Some(true) {
+                    self.outbox_notify.notify_one();
+                }
+            }
             AppMessage::InviteHandshake { record_id, payload } => {
                 if let Ok(slot1) = SignedSubkey::from_cbor_bytes(&payload) {
                     let _ = self.process_invite_response_subkey(record_id, &slot1).await;

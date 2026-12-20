@@ -31,6 +31,12 @@ pub enum AppMessage {
         #[serde(with = "crate::byte_serde")]
         payload: Vec<u8>,
     },
+    /// Pair-scoped, signed and expiring relay information for a verified contact.
+    DmRouteUpdate {
+        sender_id: [u8; 32],
+        #[serde(with = "crate::byte_serde")]
+        signed_record: Vec<u8>,
+    },
     /// Cryptographic DM delivery or read receipt acknowledgement.
     DmReceiptAck {
         /// Sender `AccountId` acknowledging the message.
@@ -133,6 +139,7 @@ impl AppMessage {
         match self {
             Self::InviteHandshake { .. } => "InviteHandshake",
             Self::DmRatchetFrame { .. } => "DmRatchetFrame",
+            Self::DmRouteUpdate { .. } => "DmRouteUpdate",
             Self::DmReceiptAck { .. } => "DmReceiptAck",
             Self::SpaceInviteFrame { .. } => "SpaceInviteFrame",
             Self::ChannelSenderKeyFrame { .. } => "ChannelSenderKeyFrame",

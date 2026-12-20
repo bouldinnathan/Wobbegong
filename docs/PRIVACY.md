@@ -40,6 +40,19 @@ disable mesh access after restarting. Strict mode prevents a single-router
 fallback for outgoing routed messages. It does not anonymize directory
 requests, incoming connections, downloads or external content.
 
+When operators [approve a return path](ROUTER_LINKS.md), the upstream
+router stores the downstream router's address and public identity locally.
+They can forward sealed traffic over the existing connection. Each router
+can observe its neighbors, traffic timing and sizes. The approval does
+not give either router authority to open a connection to the other's clients.
+
+Verified contacts on different routers can receive an encrypted, signed
+route announcement through that path. The receiving client checks the
+contact identity, increasing sequence and expiry. New announcements last
+24 hours and are renewed while connected. Older directory records still
+use the original signature and sequence checks. No public router list
+or shared contact directory is required.
+
 ## Private-alpha identity, storage and cleanup — 2026-10-18
 
 The [current plan](PRIVATE_ALPHA_PLAN.md) uses pseudonymous accounts. Identity

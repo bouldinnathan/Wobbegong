@@ -16,17 +16,38 @@ use zeroize::Zeroizing;
 
 use crate::config::is_loopback_peer_spec;
 use crate::error::{DaemonError, Result};
-use crate::service::{DaemonCore, UnlockedRuntime, decode_cbor_slice, encode_cbor_vec};
+use crate::service::{DaemonCore, UnlockedRuntime, decode_cbor_slice, encode_cbor_vec, unix_ms};
 
 const ROUTE_SLOT: u16 = 0;
 const ROUTE_IO_TIMEOUT: Duration = Duration::from_secs(2);
 const ROUTE_RELAY_LIMIT: usize = 4;
+const ROUTE_LIFETIME_MS: u64 = 24 * 60 * 60 * 1000;
+const CLOCK_SKEW_MS: u64 = 5 * 60 * 1000;
 const SIGNED_CONTEXT: &[u8] = b"wbg.v1.dm-route.identity-signature\0";
 
 #[derive(Serialize, Deserialize)]
 struct RouteAnnouncement {
     route_bytes: Vec<u8>,
     signature: Vec<u8>,
+    #[serde(default)]
+    validity: Option<RouteValidity>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct RouteValidity {
+    expires_ms: u64,
+    signature: Vec<u8>,
+}
+
+// Preserve the v1 DHT proof for existing readers. Bind the lifetime to that
+// exact signature, which already covers the pair, sequence and route bytes.
+fn validity_input(signature: &[u8], expires_ms: u64) -> Vec<u8> {
+    [
+        b"wbg.v1.dm-route.valid-until\0".as_slice(),
+        signature,
+        &expires_ms.to_be_bytes(),
+    ]
+    .concat()
 }
 
 fn route_keys(
@@ -78,9 +99,17 @@ fn seal_route(
     let signature = author
         .sign(&signature_input(cap, seq, &route_bytes))
         .to_vec();
+    let expires_ms = unix_ms().saturating_add(ROUTE_LIFETIME_MS);
+    let validity = RouteValidity {
+        expires_ms,
+        signature: author
+            .sign(&validity_input(&signature, expires_ms))
+            .to_vec(),
+    };
     let plaintext = Zeroizing::new(encode_cbor_vec(&RouteAnnouncement {
         route_bytes,
         signature,
+        validity: Some(validity),
     })?);
     Ok(cap.seal_subkey(ROUTE_SLOT, seq, writer, &plaintext)?)
 }
@@ -91,11 +120,37 @@ fn open_route(
     entry: &SignedSubkey,
     allow_remote: bool,
 ) -> Option<PrivateRoute> {
+    open_route_at(cap, author, entry, allow_remote, unix_ms(), false)
+}
+
+fn open_route_at(
+    cap: &RecordCapability,
+    author: &IdentityDescriptor,
+    entry: &SignedSubkey,
+    allow_remote: bool,
+    now: u64,
+    require_expiry: bool,
+) -> Option<PrivateRoute> {
     if entry.subkey != ROUTE_SLOT {
         return None;
     }
     let plaintext = Zeroizing::new(cap.open_subkey(entry).ok()?);
     let announced: RouteAnnouncement = decode_cbor_slice(&plaintext).ok()?;
+    if let Some(validity) = &announced.validity {
+        if validity.expires_ms <= now
+            || validity.expires_ms > now.saturating_add(ROUTE_LIFETIME_MS + CLOCK_SKEW_MS)
+        {
+            return None;
+        }
+        author
+            .verify_message(
+                &validity_input(&announced.signature, validity.expires_ms),
+                validity.signature.as_slice().try_into().ok()?,
+            )
+            .ok()?;
+    } else if require_expiry {
+        return None;
+    }
     // Both endpoints know the outer DHT keys. The inner signature is what
     // authenticates which contact published this route, slot and sequence.
     author
@@ -142,6 +197,7 @@ fn cached_verified_dm_route(
 struct PublishedRoute {
     owner_pk: [u8; 32],
     entry: SignedSubkey,
+    push: Option<(PrivateRoute, [u8; 32])>,
 }
 
 impl PublishedRoute {
@@ -199,9 +255,20 @@ impl DaemonCore {
                 };
                 let seq = rt.vault.next_local_seq()?;
                 let entry = seal_route(&cap, &writer, &rt.identity, seq, route_bytes.clone())?;
+                // Separate routers need not share a DHT. Send the encrypted
+                // record only to this contact over an approved forwarding path.
+                let remote = self.config.allows_remote_overlay();
+                let push = cached_verified_dm_route(rt, &contact.contact_id, remote)
+                    .or_else(|| PrivateRoute::from_bytes(&contact.route_blob).ok())
+                    .filter(|route| {
+                        is_relay_tunnel_route(route, remote)
+                            && route.hops[0].hop_pk != first_hop.hop_pk
+                    })
+                    .map(|route| (route, rt.account_id.to_bytes()));
                 updates.push(PublishedRoute {
                     owner_pk: cap.owner_pk,
                     entry,
+                    push,
                 });
             }
             (updates, Arc::downgrade(&rt.vault))
@@ -209,6 +276,15 @@ impl DaemonCore {
         for update in &updates {
             if !self.current_route_vault(&session).await {
                 break;
+            }
+            if let Some((route, sender_id)) = &update.push {
+                let message = AppMessage::DmRouteUpdate {
+                    sender_id: *sender_id,
+                    signed_record: update.entry.to_cbor_bytes()?,
+                };
+                let _ =
+                    tokio::time::timeout(ROUTE_IO_TIMEOUT, self.send_route_message(route, message))
+                        .await;
             }
             let mut jobs = FuturesUnordered::new();
             for relay in &relays {
@@ -230,6 +306,52 @@ impl DaemonCore {
             .is_some_and(|rt| session.ptr_eq(&Arc::downgrade(&rt.vault)))
     }
 
+    pub(crate) async fn receive_dm_route(&self, sender_id: [u8; 32], bytes: &[u8]) -> Option<bool> {
+        if bytes.len() > 8192 {
+            return None;
+        }
+        let peer_id = AccountId(sender_id).to_wbg0_string();
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref()?;
+        let peer = verified_descriptor(&rt.vault.get_contact(&peer_id).ok()??)?;
+        let entry = SignedSubkey::from_cbor_bytes(bytes).ok()?;
+        let previous = rt.vault.verified_dm_route(&peer_id).ok()?;
+        if entry.seq == 0
+            || entry.seq > i64::MAX as u64
+            || previous.is_some_and(|(seq, _)| entry.seq <= seq)
+        {
+            return None;
+        }
+        let (cap, _) = route_keys(&rt.identity, &peer, peer.account_id(), rt.account_id).ok()?;
+        open_route_at(
+            &cap,
+            &peer,
+            &entry,
+            self.config.allows_remote_overlay(),
+            unix_ms(),
+            true,
+        )?;
+        rt.vault
+            .remember_verified_dm_route(&peer_id, entry.seq, bytes)
+            .ok()?;
+        rt.vault.wake_dm_outbox(&peer_id).ok()
+    }
+
+    async fn reachable_dm_entry(&self, relays: &[RouteHop], entry: &RouteHop) -> bool {
+        if relays.contains(entry) {
+            return true;
+        }
+        if !self.config.automatic_relay_discovery {
+            return false;
+        }
+        for local in relays.iter().take(ROUTE_RELAY_LIMIT) {
+            if local.hop_pk != entry.hop_pk && self.overlay.relay_can_forward(local, entry).await {
+                return true;
+            }
+        }
+        false
+    }
+
     pub(crate) async fn send_dm_frame(
         &self,
         peer_id: &str,
@@ -240,24 +362,25 @@ impl DaemonCore {
         let session = Arc::downgrade(vault);
         let relays = self.overlay.relay_peers().await;
         let allow_remote = self.config.allows_remote_overlay();
-        let replacement =
-            if is_relay_tunnel_route(stored, allow_remote) && !relays.contains(&stored.hops[0]) {
-                let cached = {
-                    let guard = self.unlocked.lock().await;
-                    let rt = guard
-                        .as_ref()
-                        .filter(|rt| Arc::ptr_eq(&rt.vault, vault))
-                        .ok_or(DaemonError::VaultLocked)?;
-                    cached_verified_dm_route(rt, peer_id, allow_remote)
-                        .filter(|route| relays.contains(&route.hops[0]))
-                };
-                match cached {
-                    Some(route) => Some(route),
-                    None => self.refresh_verified_dm_route(peer_id).await,
-                }
-            } else {
-                None
+        let replacement = if is_relay_tunnel_route(stored, allow_remote) {
+            let cached = {
+                let guard = self.unlocked.lock().await;
+                let rt = guard
+                    .as_ref()
+                    .filter(|rt| Arc::ptr_eq(&rt.vault, vault))
+                    .ok_or(DaemonError::VaultLocked)?;
+                cached_verified_dm_route(rt, peer_id, allow_remote)
             };
+            match cached {
+                Some(route) if self.reachable_dm_entry(&relays, &route.hops[0]).await => {
+                    Some(route)
+                }
+                None if relays.contains(&stored.hops[0]) => None,
+                _ => self.refresh_verified_dm_route(peer_id).await,
+            }
+        } else {
+            None
+        };
         if !self.current_route_vault(&session).await {
             return Err(DaemonError::VaultLocked);
         }
@@ -330,7 +453,8 @@ impl DaemonCore {
             route
         };
         let relay = &route.hops[0];
-        if !self.overlay.relay_peers().await.contains(relay)
+        let connected = self.overlay.relay_peers().await;
+        if !self.reachable_dm_entry(&connected, relay).await
             && !self.connect_verified_route_relay(relay).await
         {
             return None;
@@ -370,6 +494,42 @@ mod tests {
             Some(route.clone())
         );
         assert!(open_route(&reverse, &alice.descriptor(), &record, false).is_none());
+        let now = unix_ms();
+        assert!(open_route_at(&incoming, &alice.descriptor(), &record, false, now, true).is_some());
+        assert!(
+            open_route_at(
+                &incoming,
+                &alice.descriptor(),
+                &record,
+                false,
+                now + ROUTE_LIFETIME_MS,
+                true
+            )
+            .is_none()
+        );
+        let mut announcement: RouteAnnouncement =
+            decode_cbor_slice(&incoming.open_subkey(&record).unwrap()).unwrap();
+        announcement.validity.as_mut().unwrap().expires_ms -= 1000;
+        let tampered = outgoing
+            .seal_subkey(
+                ROUTE_SLOT,
+                4,
+                &writer,
+                &encode_cbor_vec(&announcement).unwrap(),
+            )
+            .unwrap();
+        assert!(open_route(&incoming, &alice.descriptor(), &tampered, false).is_none());
+        announcement.validity = None;
+        let legacy = outgoing
+            .seal_subkey(
+                ROUTE_SLOT,
+                4,
+                &writer,
+                &encode_cbor_vec(&announcement).unwrap(),
+            )
+            .unwrap();
+        assert!(open_route(&incoming, &alice.descriptor(), &legacy, false).is_some());
+        assert!(open_route_at(&incoming, &alice.descriptor(), &legacy, false, now, true).is_none());
 
         let wrong_author =
             seal_route(&outgoing, &writer, &bob, 5, route.to_bytes().unwrap()).unwrap();

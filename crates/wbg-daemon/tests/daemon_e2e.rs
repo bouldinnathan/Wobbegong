@@ -2105,8 +2105,58 @@ async fn two_router_dms_and_receipts_recover_once_after_outage_and_restart() {
         }
     }
     assert!(hub.overlay().relay_peers().await.is_empty());
+    assert_eq!(alice.overlay().relay_peers().await, [a_hop.clone()]);
+    assert_eq!(bob.overlay().relay_peers().await, [b_hop.clone()]);
+
+    // Bob moves to a different primary. His old router stays up, but its
+    // return approval is withdrawn. Alice has no DHT or direct link to either.
+    let new_addr = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let (_new_leaf, new_pin) =
+        start_leaf_router(&tmp.path().join("new-leaf"), new_addr, &hub_pin).await;
+    let new_hop = wbg_overlay::RouteHop::from_peer_spec(&new_pin).unwrap();
+    let new_identity = wbg_daemon::relay_trust::fingerprint(&new_hop.hop_pk);
+    let hub_api = IpcTestClient::from_handle(&hub);
+    for (identity, approved) in [(&new_identity, true), (&fingerprint, false)] {
+        assert_eq!(
+            hub_api
+                .post(
+                    links,
+                    json!({"fingerprint": identity, "approved": approved})
+                )
+                .await
+                .0,
+            200
+        );
+    }
+    assert!(!alice.overlay().relay_can_forward(&a_hop, &b_hop).await);
+    let vault = VaultDb::open_existing(&alice_dir, b"two-router-fixture").unwrap();
+    let old_seq = vault
+        .verified_dm_route(bob_id)
+        .unwrap()
+        .expect("signed route from Bob")
+        .0;
+    assert_eq!(
+        b.post("/api/v1/server/select", json!({"domain": new_pin}))
+            .await
+            .0,
+        200
+    );
+    wait_until(Duration::from_secs(4), || async {
+        vault
+            .verified_dm_route(bob_id)
+            .unwrap()
+            .is_some_and(|(seq, _)| seq > old_seq)
+    })
+    .await;
+    let moved = send_trial_dm(&a, &ab, "after a primary switch").await;
+    wait_for_trial_receipt(&a, &ab, &moved, delivered).await;
     assert_eq!(alice.overlay().relay_peers().await, [a_hop]);
-    assert_eq!(bob.overlay().relay_peers().await, [b_hop]);
+    assert_eq!(wbg_daemon::load_saved_relays(&alice_dir), [hub_pin]);
+    drop(vault);
     alice.shutdown().await;
     bob.shutdown().await;
     hub.shutdown().await;
