@@ -215,7 +215,22 @@ impl VideoPlayback {
     }
 
     fn check_access(&self, rt: &UnlockedRuntime) -> Result<()> {
-        check_message_access(rt, &self.vault, &self.message_id)
+        if !self.vault.ptr_eq(&Arc::downgrade(&rt.vault)) {
+            return Err(DaemonError::VaultLocked);
+        }
+        // A range may be waiting to write when an edit replaces an
+        // attachment at the same message and index.
+        let current = message_attachment(rt, &self.message_id, self.attachment_index)?;
+        let key = Zeroizing::new(parse_wbg0_or_hex_32(&current.media_key)?);
+        let cid = parse_wbg0_or_hex_32(&current.blob_cid)?;
+        if current.total_bytes != self.cap.total_bytes
+            || current.chunk_count != self.cap.chunk_count
+            || current.mime != self.content_type
+            || media_replica_handle(&cid, &MediaKey::from_bytes(*key)) != self.handle
+        {
+            return Err(DaemonError::NotFound("video attachment changed".into()));
+        }
+        Ok(())
     }
 
     fn authenticate(&self, index: u32, ciphertext: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
@@ -291,6 +306,11 @@ pub(crate) fn playable_video_type(attachment: &AttachmentRef) -> Result<&'static
 }
 
 impl DaemonCore {
+    pub(crate) async fn check_video_access(&self, video: &VideoPlayback) -> Result<()> {
+        let guard = self.unlocked.lock().await;
+        video.check_access(guard.as_ref().ok_or(DaemonError::VaultLocked)?)
+    }
+
     pub(crate) async fn prepare_video(
         &self,
         message_id: &str,
@@ -405,10 +425,7 @@ impl DaemonCore {
                     video.handle,
                     index,
                     &video.cap,
-                    || async {
-                        let guard = self.unlocked.lock().await;
-                        video.check_access(guard.as_ref().ok_or(DaemonError::VaultLocked)?)
-                    },
+                    || self.check_video_access(video),
                 )
                 .await?
             }

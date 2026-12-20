@@ -24,6 +24,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import selectors
 import shutil
 import signal
 import socket
@@ -511,8 +512,11 @@ class WbgGatewayHandler(http.server.BaseHTTPRequestHandler):
         conn = http.client.HTTPConnection(ipc.host, ipc.port, timeout=30.0)
         self.server.register_upstream(conn)
         sent_headers = False
+        cancel_socket = None
+        resp = None
         try:
             conn.request("HEAD" if head_only else "GET", self.path, headers=headers)
+            cancel_socket = self.server.watch_video(self.connection, conn)
             resp = conn.getresponse()
             self.send_response(resp.status)
             self._send_security_headers()
@@ -529,11 +533,15 @@ class WbgGatewayHandler(http.server.BaseHTTPRequestHandler):
                     self.wfile.write(chunk)
                     self.wfile.flush()
         except (OSError, http.client.HTTPException):
-            if not sent_headers and not self.wfile.closed:
+            cancelled = cancel_socket is not None and cancel_socket.fileno() < 0
+            if not cancelled and not sent_headers and not self.wfile.closed:
                 self._send_json_error(502, "daemon_unreachable")
         finally:
             self.close_connection = True
+            self.server.unwatch_video(self.connection)
             self.server.unregister_upstream(conn)
+            if resp is not None:
+                resp.close()
             conn.close()
 
     def do_HEAD(self) -> None:  # noqa: N802
@@ -610,6 +618,7 @@ class WbgGatewayServer(http.server.ThreadingHTTPServer):
         self.shutting_down = threading.Event()
         self._upstreams_lock = threading.Lock()
         self._active_upstreams: set[http.client.HTTPConnection] = set()
+        self._video_streams: dict[socket.socket, socket.socket] = {}
         super().__init__((validated_host, ui_port), WbgGatewayHandler)
 
     @property
@@ -624,12 +633,54 @@ class WbgGatewayServer(http.server.ThreadingHTTPServer):
         with self._upstreams_lock:
             self._active_upstreams.discard(conn)
 
+    def watch_video(self, browser: socket.socket, conn: http.client.HTTPConnection) -> socket.socket:
+        """Keep a shutdown handle even after getresponse transfers the socket to the body."""
+        with self._upstreams_lock:
+            if self.shutting_down.is_set() or conn.sock is None:
+                raise ConnectionAbortedError()
+            handle = conn.sock.dup()
+            self._video_streams[browser] = handle
+            return handle
+
+    def unwatch_video(self, browser: socket.socket) -> None:
+        with self._upstreams_lock:
+            handle = self._video_streams.pop(browser, None)
+            if handle is not None:
+                handle.close()
+
+    def _cancel_video_locked(self, browser: socket.socket) -> None:
+        with self._video_streams.pop(browser) as handle:
+            try:
+                handle.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def service_actions(self) -> None:
+        """Use the existing server tick to interrupt blocking video reads."""
+        with self._upstreams_lock:
+            if not self._video_streams:
+                return
+            # Only one bodyless request is served on this socket. EOF, a
+            # reset or additional input all end the current video request.
+            try:
+                with selectors.DefaultSelector() as players:
+                    for browser in self._video_streams:
+                        players.register(browser, selectors.EVENT_READ)
+                    ready = players.select(0)
+            except (OSError, ValueError):
+                # The upstream socket still has its normal read timeout.
+                return
+            for key, _ in ready:
+                self._cancel_video_locked(key.fileobj)
+
     def shutdown_cleanly(self) -> None:
         """Abort active streaming upstream sockets and stop the HTTP server."""
         self.shutting_down.set()
         with self._upstreams_lock:
             upstreams = list(self._active_upstreams)
             self._active_upstreams.clear()
+            for browser in list(self._video_streams):
+                self._cancel_video_locked(browser)
         for conn in upstreams:
             sock = getattr(conn, "sock", None)
             if sock is not None:

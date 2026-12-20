@@ -467,7 +467,7 @@ no credit. Keep payouts, markets and outside compute disabled.
 - [x] STORE-03 Grant authorized recipients access to reusable encrypted objects. Preserve separate encryption when audiences cannot share access.
 - [ ] STORE-04 Require seeding consent and private availability announcements. Enforce operator limits, withdrawal, expiration and deletion scope.
 - [x] STORE-05 Acquire permitted images and GIFs once with consent. Reuse saved copies, explain source loss and avoid public viewing identifiers.
-- [ ] STORE-06 Prioritize local copies, then fetch verified ranges concurrently from healthy sources. Cancel duplicates, stale seeks and slow requests.
+- [x] STORE-06 Prioritize local copies, then fetch verified ranges concurrently from healthy sources. Cancel duplicates, stale seeks and slow requests.
 - [ ] STORE-07 Prioritize rare blocks and resume missing ranges using a sparse block map. Stage and verify individual chunks before enabling unordered uploads.
 - [ ] STORE-08 Extend scheduled repair to independent hosts with bounded memory and final integrity checks. Replace lost replicas and honor deletions.
 - [ ] STORE-09 Measure recovery, redundancy costs and verified storage service separately from cached availability. Apply the agreed personal storage rules.

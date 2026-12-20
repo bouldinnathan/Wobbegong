@@ -7421,13 +7421,10 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
         200
     );
     assert_eq!(recipient_api.post(download_path, save_offline).await.0, 404);
-    let sender_blocks = BlockStore::open_default(&tmp.path().join("sender/blocks")).unwrap();
-    let encrypted_video = sender_blocks.get_chunk(&blob_cid, 0).unwrap().unwrap();
     assert_video_ranges_share_relay_fetch(
         &recipient,
         &recipient_api,
-        &format!("/media/video/{}/24", pct_seg(message_id)),
-        encrypted_video,
+        saved_sender["contact_id"].as_str().unwrap(),
     )
     .await;
     recipient.shutdown().await;
@@ -7475,35 +7472,54 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
 async fn assert_video_ranges_share_relay_fetch(
     client: &DaemonHandle,
     api: &IpcTestClient,
-    video_path: &str,
-    encrypted_video: Vec<u8>,
+    contact_id: &str,
 ) {
+    // The quota fixture's original video fits in one part. Send a reference to
+    // real encrypted parts kept only on this loopback relay, outside both quotas.
+    let mut video = vec![7; wbg_crypto::MEDIA_CHUNK_BYTES];
+    video.extend_from_slice(&[8; 24]);
+    let (chunks, cap) = wbg_crypto::encrypt_media(&video, "video/webm").unwrap();
+    let (code, sent) = api
+        .post(
+            &format!("/api/v1/dms/{}/send", pct_seg(contact_id)),
+            json!({"body": "Range playback", "attachments": [{
+                "blob_cid": cap.blob_cid.to_wbg0_string(),
+                "media_key": wbg_crypto::encode_wbg0_string(cap.media_key.as_bytes()),
+                "filename": "range.webm", "mime": cap.mime,
+                "total_bytes": cap.total_bytes, "chunk_count": cap.chunk_count,
+            }]}),
+        )
+        .await;
+    assert_eq!(code, 200);
+    let message_id = pct_seg(sent["message"]["message_id"].as_str().unwrap());
+    let video_path = format!("/media/video/{message_id}/0");
+    let status = format!("/api/v1/messages/{message_id}/attachments/0/video-copy-status");
     let relay = wbg_overlay::OverlayNode::bind_loopback(true).await.unwrap();
-    let requested = Arc::new(Notify::new());
+    let (requests, mut requested) = mpsc::unbounded_channel();
     let release = Arc::new(Semaphore::new(0));
-    let reads = Arc::new(AtomicUsize::new(0));
     relay
         .set_call_handler({
-            let requested = Arc::clone(&requested);
+            let chunks = Arc::new(chunks);
             let release = Arc::clone(&release);
-            let reads = Arc::clone(&reads);
             Arc::new(move |call| {
-                let requested = Arc::clone(&requested);
+                let chunks = Arc::clone(&chunks);
                 let release = Arc::clone(&release);
-                let reads = Arc::clone(&reads);
-                let bytes = encrypted_video.clone();
+                let requests = requests.clone();
                 Box::pin(async move {
-                    if let AppCall::ReplicaGetChunk { chunk_index: 0, .. } = call {
-                        reads.fetch_add(1, Ordering::Relaxed);
-                        requested.notify_one();
-                        let _ = release.acquire().await;
+                    if let AppCall::ReplicaGetChunk { chunk_index, .. } = call {
+                        requests.send(chunk_index).unwrap();
+                        if chunk_index == 0 {
+                            let _ = release.acquire().await;
+                        }
                         return AppReply::ReplicaGetChunkResult {
-                            chunk_index: 0,
-                            data: Some(bytes),
+                            chunk_index,
+                            data: chunks
+                                .get(chunk_index as usize)
+                                .map(|part| part.ciphertext.clone()),
                         };
                     }
                     AppReply::Error {
-                        message: "Fixture only serves one video part".into(),
+                        message: "Fixture only serves video parts".into(),
                     }
                 })
             })
@@ -7514,30 +7530,40 @@ async fn assert_video_ranges_share_relay_fetch(
         .connect_relay(&relay.peer_spec())
         .await
         .unwrap();
-    let ((first, second), ()) = tokio::join!(
-        async {
-            tokio::join!(
-                api.video_range(video_path, "bytes=0-23"),
-                api.video_range(video_path, "bytes=24-47")
-            )
-        },
-        async {
-            tokio::time::timeout(Duration::from_secs(2), requested.notified())
-                .await
-                .expect("playback requested the uncached part");
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            release.close();
-        },
-    );
-    for (headers, body) in [first, second] {
-        assert!(headers.starts_with("HTTP/1.1 206 Partial Content"));
-        assert_eq!(body, [7_u8; 24]);
-    }
-    assert_eq!(
-        reads.load(Ordering::Relaxed),
-        1,
-        "the overlapping ranges used one relay read"
-    );
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let local = format!("{video_path}/local");
+        assert_eq!(api.get(&local).await.0, 404);
+        assert!(requested.is_empty(), "local reads must not contact the relay");
+
+        // Drop the old seek's socket while the first part is still blocked.
+        tokio::select! {
+            index = requested.recv() => assert_eq!(index, Some(0)),
+            _ = api.video_range(&video_path, "bytes=24-47") => panic!("stalled seek returned early"),
+        }
+        let (first, crossing, ()) = tokio::join!(
+            api.video_range(&video_path, "bytes=0-23"),
+            api.video_range(&video_path, "bytes=65512-65559"),
+            async {
+                let mut starts = [requested.recv().await.unwrap(), requested.recv().await.unwrap()];
+                starts.sort_unstable();
+                assert_eq!(starts, [0, 1], "the new seeks must share the first part");
+                // The second part must pass authentication before part zero returns.
+                wait_until(Duration::from_secs(1), || async {
+                    api.get(&status).await.1["available_chunks"] == 1
+                })
+                .await;
+                release.close();
+            },
+        );
+        assert!(first.0.starts_with("HTTP/1.1 206 Partial Content"));
+        assert_eq!(first.1, [7_u8; 24]);
+        assert!(crossing.0.starts_with("HTTP/1.1 206 Partial Content"));
+        assert_eq!(crossing.1, video[65512..=65559]);
+        assert_eq!(api.get(&local).await.0, 404);
+        assert!(requested.is_empty(), "unexpected duplicate or local-only read");
+    })
+    .await
+    .expect("a disconnected seek must release its read gate before the relay answers");
     relay.shutdown();
 }
 

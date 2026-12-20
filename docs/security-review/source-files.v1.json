@@ -82,6 +82,7 @@
     "crates/wbg-daemon/src/lan_discovery.rs",
     "crates/wbg-daemon/src/lib.rs",
     "crates/wbg-daemon/src/managed_mesh_tests.rs",
+    "crates/wbg-daemon/src/media_fetch.rs",
     "crates/wbg-daemon/src/media_inventory.rs",
     "crates/wbg-daemon/src/media_repair.rs",
     "crates/wbg-daemon/src/membership.rs",

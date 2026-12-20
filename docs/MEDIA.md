@@ -145,9 +145,17 @@ this device. Relay copies keep their own retention policy.
 The WebM, MP4, and Ogg player checks this device for a saved copy and any
 parts cached during the current session. The check sends no request to a
 relay or provider. Playback can fetch missing parts from connected relays.
-Overlapping playback requests for the same part share the first successful
-relay fetch while the vault remains unlocked. Each request checks access to
-its own message before using the cached part.
+The player reads up to three requested parts at once and returns them in
+order. Overlapping requests share verified parts. If a router stalls for
+650 ms, a second eligible router can receive the same request. The first
+authenticated copy wins. A busy source or a timeout can be retried.
+Source preferences expire after 30 seconds and disappear on lock.
+
+Closing the stream, including when a seek cancels the previous range,
+stops outstanding reads for that stream. The app checks access again
+before writing each part. A router may already have received a cancelled
+request. A repair limited to one source stays limited to that source.
+
 Once the complete file opens, the player uses its verified browser copy
 and resumes at the current position. That copy stays playable for the session
 if there is too little storage to save it. Use **Keep offline** on the opened

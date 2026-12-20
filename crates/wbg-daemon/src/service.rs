@@ -95,6 +95,8 @@ mod handle_publication;
 #[cfg(test)]
 #[path = "managed_mesh_tests.rs"]
 mod managed_mesh_tests;
+#[path = "media_fetch.rs"]
+mod media_fetch;
 #[path = "membership.rs"]
 mod membership;
 #[path = "network.rs"]
@@ -176,6 +178,7 @@ pub(crate) struct UnlockedRuntime {
     /// Last synced Space history snapshot `BlobCid` per `(space_id, epoch)`.
     pub(crate) last_synced_history_cid: HashMap<(String, u64), [u8; 32]>,
     pub(crate) media_chunks: MediaChunkCache,
+    media_sources: media_fetch::SourceHealth,
     pub(crate) media_draft_session: [u8; 16],
     pub(crate) recent_commons_copies: VecDeque<AttachmentRef>,
 }
@@ -1589,6 +1592,7 @@ impl DaemonCore {
             direct_calls: HashMap::new(),
             last_synced_history_cid: HashMap::new(),
             media_chunks: MediaChunkCache::default(),
+            media_sources: media_fetch::SourceHealth::default(),
             media_draft_session,
             recent_commons_copies: VecDeque::new(),
         };
@@ -1856,6 +1860,7 @@ impl DaemonCore {
             direct_calls: HashMap::new(),
             last_synced_history_cid: HashMap::new(),
             media_chunks: MediaChunkCache::default(),
+            media_sources: media_fetch::SourceHealth::default(),
             media_draft_session,
             recent_commons_copies: VecDeque::new(),
         };
@@ -6812,6 +6817,7 @@ impl DaemonCore {
                     chunk_index: returned_index,
                     data: Some(chunk),
                 }) if returned_index == chunk_index => return Ok(Some(chunk)),
+                Err(OverlayError::RpcTimeout | OverlayError::TransportTimeout) => busy = true,
                 Ok(AppReply::Error { message })
                     if message == wbg_overlay::node::RELAY_READ_BUSY =>
                 {
@@ -6825,42 +6831,6 @@ impl DaemonCore {
         } else {
             Ok(None)
         }
-    }
-
-    pub(crate) async fn fetch_authenticated_media_chunk<F>(
-        &self,
-        relays: &[RouteHop],
-        handle: [u8; 32],
-        index: u32,
-        cap: &AttachmentCapability,
-        check_access: impl Fn() -> F + Send,
-    ) -> Result<(Vec<u8>, Zeroizing<Vec<u8>>)>
-    where
-        F: Future<Output = Result<()>> + Send,
-    {
-        let mut busy = false;
-        for relay in relays {
-            check_access().await?;
-            match self
-                .fetch_media_replica_chunk(std::slice::from_ref(relay), handle, index)
-                .await
-            {
-                Ok(Some(ciphertext)) => {
-                    if let Ok(plaintext) = decrypt_media_chunk(cap, index, &ciphertext) {
-                        return Ok((ciphertext, Zeroizing::new(plaintext)));
-                    }
-                }
-                Ok(None) => {}
-                Err(DaemonError::RelayReadBusy) => busy = true,
-                Err(err) => return Err(err),
-            }
-        }
-        if busy {
-            return Err(DaemonError::RelayReadBusy);
-        }
-        Err(DaemonError::NotFound(format!(
-            "authenticated media chunk {index}"
-        )))
     }
 
     // -------------------------------------------------------------------------

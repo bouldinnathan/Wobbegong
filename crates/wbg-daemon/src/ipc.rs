@@ -13,6 +13,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+use futures_util::StreamExt;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::json;
@@ -1418,7 +1419,10 @@ then <a href="/pair">pair again</a>.</p></main></body></html>"#,
     .await
 }
 
-async fn write_ui_error_response(stream: &mut TcpStream, err: &DaemonError) -> Result<()> {
+async fn write_ui_error_response(
+    stream: &mut (impl AsyncWrite + Unpin),
+    err: &DaemonError,
+) -> Result<()> {
     let (status_code, reason, err_tag) = err.http_status();
     write_ui_json_response(stream, status_code, reason, &json!({ "error": err_tag })).await
 }
@@ -1448,6 +1452,31 @@ async fn serve_video(
         )
         .await;
     };
+    // Each video connection serves one bodyless GET or HEAD. The player
+    // keeps its sending half open while reading. A FIN, read error or extra
+    // input ends the request, including during the first relay lookup.
+    let mut vault_locks = core.subscribe_vault_locks();
+    let (mut reader, mut writer) = stream.split();
+    let mut probe = [0_u8; 1];
+    tokio::select! {
+        biased;
+        _ = vault_locks.changed() => Ok(()),
+        _ = reader.read(&mut probe) => Ok(()),
+        result = write_video_response(
+            &mut writer, core, message_id, index, range_header, head_only, local_only,
+        ) => result,
+    }
+}
+
+async fn write_video_response(
+    stream: &mut (impl AsyncWrite + Unpin),
+    core: &DaemonCore,
+    message_id: &str,
+    index: usize,
+    range_header: Option<&str>,
+    head_only: bool,
+    local_only: bool,
+) -> Result<()> {
     let video = match core.prepare_video(message_id, index).await {
         Ok(video) => video,
         Err(err) => return write_ui_error_response(stream, &err).await,
@@ -1462,14 +1491,6 @@ async fn serve_video(
     let chunk_bytes = wbg_crypto::MEDIA_CHUNK_BYTES as u64;
     let first = u32::try_from(range.start / chunk_bytes).map_err(|_| DaemonError::Io)?;
     let last = u32::try_from(range.end / chunk_bytes).map_err(|_| DaemonError::Io)?;
-    let first_chunk = if head_only {
-        None
-    } else {
-        match core.read_video_chunk(&video, first, local_only).await {
-            Ok(bytes) => Some(bytes),
-            Err(err) => return write_ui_error_response(stream, &err).await,
-        }
-    };
     let length = range.end - range.start + 1;
     let (status, content_range) = if range.partial {
         (
@@ -1489,19 +1510,41 @@ async fn serve_video(
          Connection: close\r\n\r\n",
         video.content_type,
     );
-    write_http_parts(stream, STREAM_WRITE_TIMEOUT, &[head.as_bytes()]).await?;
-    if let Some(chunk) = first_chunk {
-        write_video_slice(stream, &range, first, &chunk).await?;
-        for index in (first + 1)..=last {
-            let chunk = core.read_video_chunk(&video, index, local_only).await?;
-            write_video_slice(stream, &range, index, &chunk).await?;
+    if head_only {
+        return write_http_parts(stream, STREAM_WRITE_TIMEOUT, &[head.as_bytes()]).await;
+    }
+
+    // Keep the first read inside the ordered window. Dropping the response
+    // cancels pending reads and clears any buffered plaintext with it.
+    let mut chunks = futures_util::stream::iter(first..=last)
+        .map(|part| core.read_video_chunk(&video, part, local_only))
+        .buffered(3);
+    for part in first..=last {
+        let chunk = match chunks.next().await.ok_or(DaemonError::Io)? {
+            Ok(chunk) => chunk,
+            Err(err) if part == first => {
+                drop(chunks);
+                return write_ui_error_response(stream, &err).await;
+            }
+            Err(err) => return Err(err),
+        };
+        if part == first {
+            if let Err(err) = core.check_video_access(&video).await {
+                drop(chunks);
+                return write_ui_error_response(stream, &err).await;
+            }
+            write_http_parts(stream, STREAM_WRITE_TIMEOUT, &[head.as_bytes()]).await?;
         }
+        // The message may have been removed while an earlier chunk or
+        // the response headers waited on the socket.
+        core.check_video_access(&video).await?;
+        write_video_slice(stream, &range, part, &chunk).await?;
     }
     Ok(())
 }
 
 async fn write_video_slice(
-    stream: &mut TcpStream,
+    stream: &mut (impl AsyncWrite + Unpin),
     range: &VideoRange,
     index: u32,
     chunk: &[u8],
@@ -1548,7 +1591,7 @@ async fn write_ui_static_response(
 }
 
 async fn write_ui_json_response<T: Serialize>(
-    stream: &mut TcpStream,
+    stream: &mut (impl AsyncWrite + Unpin),
     status_code: u16,
     reason: &str,
     payload: &T,
