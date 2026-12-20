@@ -533,6 +533,13 @@ rotation, warnings to verified contacts and lost-device revocation across
 independent installations remain open.
 
 - [ ] COM-03 Finish encrypted channels, groups, threads, roles and search. Display effective audience, external participants and forwarding permissions.
+
+  Development builds show the known Space audience on channels and thread
+  replies, label members outside the contact list, and hide membership
+  changes when disconnected or missing ownership information. Only the
+  owner can add or remove members. Organization boundaries, delegated
+  roles and enforceable forwarding controls remain open.
+
 - [ ] COM-04 Rotate membership keys and enforce current access across history, media, caches and linked devices. Block backfill after a ban.
 - [ ] COM-05 Record affirmative agreement to versioned rules. Enforce export, retention, erasure, moderation, appeals and audit permissions.
 - [x] COM-06 Preview selected Discord channels, omissions and duplicate counts. Resume interrupted imports and preserve observed versions and deletions.

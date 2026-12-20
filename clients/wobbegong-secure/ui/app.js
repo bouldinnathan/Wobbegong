@@ -813,17 +813,16 @@
     } else if (existing && existing.epoch !== undefined) {
       epochVal = Number(existing.epoch);
     }
-    let members = [];
-    if (Array.isArray(raw.members)) {
-      members = raw.members;
-    } else if (existing && Array.isArray(existing.members)) {
-      members = existing.members;
-    }
+    // Never carry owner privileges or a member count over an incomplete snapshot.
+    const ids = Array.isArray(raw.members) ? raw.members.map((member) =>
+      typeof member === "string" ? member : member?.member_id || member?.account_id) : null;
+    const members = ids?.every((id) => typeof id === "string" && id.trim())
+      ? [...new Set(ids)] : [];
     return {
       space_id: idStr,
       name: String(raw.name || (existing && existing.name) || "Space"),
       epoch: epochVal,
-      owner_id: raw.owner_id || (existing && existing.owner_id) || null,
+      owner_id: members.includes(raw.owner_id) ? raw.owner_id : null,
       members,
       channels,
     };
@@ -2649,6 +2648,7 @@
     state.relayCopyGoals = null;
     state.relayGoalUpdate = null;
     state.spaces = [];
+    renderInspectorMembersPane();
     state.channelKindsCache.clear();
     state.channelRemovalRevisions.clear();
     clearDmSeedHints();
@@ -3708,6 +3708,7 @@
           if (current()) {
             state.streamConnected = true;
             state.eventBackoffMs = 500;
+            renderInspectorMembersPane();
             renderTopRibbon();
             renderCallDeck();
             refreshFollowingPlayback();
@@ -3765,6 +3766,7 @@
         if (state.eventAbortController === controller) {
           state.eventAbortController = null;
           state.streamConnected = false;
+          renderInspectorMembersPane();
           clearStaleSavedDiscordView();
           clearSharedVideoActivity();
           clearDmSeedHints();
@@ -6977,7 +6979,7 @@
       if (channel) {
         prefix.textContent = choose(channel.kind === "voice", "🔊", choose(channel.kind === "media", "◈", "#"));
         title.textContent = channel.name;
-        subtitle.textContent = space.name + " · SenderKey AEAD · Kind: " + channel.kind;
+        subtitle.textContent = space.name + " · Encrypted " + channel.kind + " channel";
       } else {
         prefix.textContent = "#";
         title.textContent = space.name;
@@ -14214,90 +14216,109 @@
     }
   }
 
+  function currentOwnedSpace(spaceId) {
+    if (!state.unlocked || !state.streamConnected || state.navMode !== "space" ||
+        !state.account?.account_id || state.activeSpaceId !== spaceId) return null;
+    return state.spaces.find((space) =>
+      space.space_id === spaceId && space.owner_id === state.account.account_id);
+  }
+
   function renderInspectorMembersPane() {
     const summary = el("inspector-epoch-summary");
     const controls = el("inspector-space-controls");
-    const space = state.navMode === "space"
-      ? state.spaces.find((s) => s.space_id === state.activeSpaceId)
-      : undefined;
-    if (state.spaceInviteScope?.spaceId !== space?.space_id) {
+    const space = state.unlocked && state.navMode === "space"
+      ? state.spaces.find((s) => s.space_id === state.activeSpaceId) : null;
+    const owner = currentOwnedSpace(space?.space_id);
+    for (const id of ["btn-open-space-invite", "btn-open-space-revoke", "space-invite-form", "space-revoke-form"]) {
+      el(id).classList.toggle("hidden", !owner);
+    }
+    if (state.spaceInviteScope?.spaceId !== owner?.space_id ||
+        state.spaceInviteScope?.epoch !== owner?.epoch) {
       clearSpaceInviteForm();
-      if (space) {
-        state.spaceInviteScope = { spaceId: space.space_id };
-      }
+      if (owner) state.spaceInviteScope = { spaceId: owner.space_id, epoch: owner.epoch };
     }
 
+    const roster = el("space-members-list");
+    roster.replaceChildren();
+    const audience = el("space-audience");
+    audience.classList.toggle("hidden", !space);
+    controls.classList.toggle("hidden", !space);
     if (!space) {
-      summary.textContent = "Switch to a Space to inspect members, issue Space invites, or revoke members and rotate SenderKey epochs.";
-      controls.classList.add("hidden");
+      audience.textContent = "";
+      el("thread-audience").textContent = "";
+      summary.textContent = "Select a Space to see its members.";
       return;
     }
 
-    controls.classList.remove("hidden");
-    summary.textContent =
-      space.name +
-      " · Active Epoch #" +
-      space.epoch +
-      " (X25519 KEM SpaceEpochBundle)";
+    const self = state.account?.account_id;
+    const known = space.members.includes(self);
+    const count = space.members.length;
+    const stale = state.streamConnected ? "" : "Last known · ";
+    const readers = !known ? "Space audience unavailable" : count === 1
+      ? "Only you in this Space" : "All " + count + " Space members, including you";
+    audience.textContent = stale + readers;
+    el("thread-audience").textContent = "Replies go to the whole Space. " + audience.textContent;
+    const role = !known || !space.owner_id ? "Your role is unknown" :
+      space.owner_id === self ? "You are the owner" : "You are a member";
+    summary.textContent = space.name + " · " + stale + role + " · Epoch #" + space.epoch;
+    if (!known) {
+      roster.appendChild(makeEl("p", "muted-note", "A complete member list is unavailable."));
+      return;
+    }
+    for (const id of space.members) {
+      const row = makeEl("div", "member-row");
+      const contact = state.contacts.find((c) => c.contact_id === id);
+      const name = resolveAuthorLabel(id);
+      const roleLabel = !space.owner_id ? "Role unknown" : id === space.owner_id ? "Owner" : "Member";
+      const identity = id === self ? "" : contact ? " · " + shortId(id) : " · Not in your contacts";
+      row.appendChild(makeEl("span", "", name + " · " + roleLabel + identity));
+      if (owner && id !== self) {
+        const revoke = makeEl("button", "btn btn-xs btn-danger-outline", "Revoke");
+        revoke.type = "button";
+        revoke.setAttribute("aria-label", "Revoke access for " + name);
+        revoke.addEventListener("click", () => revokeSpaceMember(space.space_id, id));
+        row.appendChild(revoke);
+      }
+      roster.appendChild(row);
+    }
 
+    if (!owner) return;
     const select = el("space-invite-contact-select");
     const selectedContact = select.value;
-    select.replaceChildren();
-    const defaultOpt = makeEl("option", "", "— Select Contact —");
-    defaultOpt.value = "";
-    select.appendChild(defaultOpt);
+    const placeholder = makeEl("option", "", "Choose a contact");
+    placeholder.value = "";
+    select.replaceChildren(placeholder);
     for (const c of state.contacts) {
-      const opt = makeEl(
-        "option",
-        "",
-        c.alias + " (" + choose(c.verified, "Verified", "Unverified") + ")"
-      );
+      const opt = makeEl("option", "", c.alias + " (" + choose(c.verified, "Verified", "Unverified") + ")");
       opt.value = c.contact_id;
       select.appendChild(opt);
     }
     select.value = state.contacts.some((contact) => contact.contact_id === selectedContact)
-      ? selectedContact
-      : "";
+      ? selectedContact : "";
+    if (selectedContact !== select.value) clearSpaceInviteCode();
+  }
 
-    const rosterWrap = el("space-members-list");
-    rosterWrap.replaceChildren();
-    if (!Array.isArray(space.members) || space.members.length === 0) {
-      rosterWrap.appendChild(
-        makeEl("p", "muted-note", "Use member ID below to revoke & advance Space Epoch.")
-      );
-    } else {
-      for (const m of space.members) {
-        let memberId = "";
-        if (typeof m === "string") {
-          memberId = m;
-        } else if (m) {
-          memberId = String(m.member_id || m.account_id || "");
-        }
-        if (memberId) {
-          const row = makeEl("div", "member-row");
-          row.appendChild(makeEl("span", "mono-sm", resolveAuthorLabel(memberId)));
-          const isSelf = state.account && memberId === state.account.account_id;
-          if (!isSelf) {
-            const revBtn = makeEl("button", "btn btn-xs btn-danger-outline", "Revoke");
-            revBtn.type = "button";
-            revBtn.addEventListener("click", () => {
-              revokeSpaceMember(space.space_id, memberId);
-            });
-            row.appendChild(revBtn);
-          }
-          rosterWrap.appendChild(row);
-        }
-      }
-    }
+  function clearSpaceInviteCode() {
+    if (state.spaceInviteScope) state.spaceInviteScope.code = "";
+    clearManualCodeCopy(el("btn-copy-space-invite"));
+    el("space-invite-code-out").textContent = "";
+    el("space-invite-output-wrap").classList.add("hidden");
   }
 
   function clearSpaceInviteForm() {
     state.spaceInviteScope = null;
-    clearManualCodeCopy(el("btn-copy-space-invite"));
+    clearSpaceInviteCode();
+    el("space-invite-contact-select").replaceChildren();
     el("space-invite-contact-select").value = "";
     el("space-invite-contact-manual").value = "";
-    el("space-invite-code-out").textContent = "";
-    el("space-invite-output-wrap").classList.add("hidden");
+    el("space-revoke-member-input").value = "";
+    setSpaceInviteBusy(false);
+  }
+
+  function setSpaceInviteBusy(busy) {
+    el("space-invite-submit").disabled = busy;
+    el("space-invite-contact-select").disabled = busy;
+    el("space-invite-contact-manual").disabled = busy;
   }
 
   function updateSecurityInspector() {
@@ -15582,43 +15603,31 @@
   }
 
   async function revokeSpaceMember(spaceId, memberId) {
+    const space = currentOwnedSpace(spaceId);
+    if (!space || memberId === space.owner_id) return;
+    const session = state.mediaSession;
     try {
       const res = await apiRequest(
         "POST",
         "/api/v1/spaces/" + encodeURIComponent(spaceId) + "/revoke",
         { member_id: memberId }
       );
-      const space = state.spaces.find((s) => s.space_id === spaceId);
-      if (space) {
-        if (res.new_epoch !== undefined) {
-          space.epoch = Number(res.new_epoch);
-        } else {
-          space.epoch += 1;
-        }
-        if (Array.isArray(space.members)) {
-          space.members = space.members.filter((m) => {
-            let id = "";
-            if (typeof m === "string") {
-              id = m;
-            } else if (m) {
-              id = m.member_id || m.account_id;
-            }
-            return id !== memberId;
-          });
-        }
+      if (session !== state.mediaSession || !currentOwnedSpace(spaceId)) return;
+      // A newer roster may already have arrived on the event stream.
+      if (space === currentOwnedSpace(spaceId)) {
+        space.epoch = Number(res.new_epoch ?? space.epoch + 1);
+        space.members = space.members.filter((id) => id !== memberId);
       }
       renderSpaceRail();
       renderSidebar();
       renderConversationHeader();
       renderInspectorMembersPane();
       updateSecurityInspector();
-      let activeEpoch = res.new_epoch;
-      if (space) {
-        activeEpoch = space.epoch;
-      }
-      showToast("Revoked member and rotated keys to Epoch #" + activeEpoch, "success");
+      showToast("Revoked access and rotated Space keys.", "success");
     } catch (err) {
-      showToast("Member revocation failed: " + err.message, "error");
+      if (session === state.mediaSession && currentOwnedSpace(spaceId)) {
+        showToast("Member revocation failed: " + err.message, "error");
+      }
     }
   }
 
@@ -16182,10 +16191,18 @@
       openModal("modal-spaces");
       el("create-channel-name").focus();
     });
-    el("btn-open-space-invite").addEventListener("click", () => {
+    el("space-audience").addEventListener("click", () => {
+      if (!state.unlocked || state.navMode !== "space") return;
       setInspectorTab("members");
+      el("tab-btn-members").focus();
+    });
+    el("btn-open-space-invite").addEventListener("click", () => {
+      if (!currentOwnedSpace(state.activeSpaceId)) return;
+      setInspectorTab("members");
+      el("space-invite-contact-select").focus();
     });
     el("btn-open-space-revoke").addEventListener("click", () => {
+      if (!currentOwnedSpace(state.activeSpaceId)) return;
       setInspectorTab("members");
       el("space-revoke-member-input").focus();
     });
@@ -16652,37 +16669,48 @@
     });
 
     // Space Invite & Revoke inside Right Inspector
+    el("space-invite-contact-select").addEventListener("change", () => {
+      el("space-invite-contact-manual").value = "";
+      clearSpaceInviteCode();
+    });
+    el("space-invite-contact-manual").addEventListener("input", () => {
+      el("space-invite-contact-select").value = "";
+      clearSpaceInviteCode();
+    });
     el("space-invite-form").addEventListener("submit", async (ev) => {
       ev.preventDefault();
       const scope = state.spaceInviteScope;
-      if (!state.unlocked || !scope) {
+      if (!scope || !currentOwnedSpace(scope.spaceId) || el("space-invite-submit").disabled) {
         return;
       }
-      const contactId =
-        el("space-invite-contact-manual").value.trim() ||
-        el("space-invite-contact-select").value;
+      const target = () => el("space-invite-contact-manual").value.trim() || el("space-invite-contact-select").value;
+      const contactId = target();
       if (!contactId) {
-        showToast("Choose or enter a contact AccountId to invite.", "error");
+        showToast("Choose a contact or paste their account ID.", "error");
         return;
       }
+      clearSpaceInviteCode();
+      setSpaceInviteBusy(true);
       try {
         const res = await apiRequest(
           "POST",
           "/api/v1/spaces/" + encodeURIComponent(scope.spaceId) + "/invite",
           { contact_id: contactId }
         );
-        if (scope !== state.spaceInviteScope) {
+        if (scope !== state.spaceInviteScope || target() !== contactId) {
           return;
         }
         clearManualCodeCopy(el("btn-copy-space-invite"));
         scope.code = String(res.space_invite_code || "");
         el("space-invite-code-out").textContent = scope.code ? shortId(scope.code) : "";
         el("space-invite-output-wrap").classList.remove("hidden");
-        showToast("Generated Space invite for Epoch #" + (res.epoch || 1), "success");
+        showToast("Membership granted. The invite code is ready.", "success");
       } catch (err) {
         if (scope === state.spaceInviteScope) {
-          showToast("Space invite failed: " + err.message, "error");
+          showToast("Invite not confirmed. Check membership before trying again. " + err.message, "error");
         }
+      } finally {
+        if (scope === state.spaceInviteScope) setSpaceInviteBusy(false);
       }
     });
 
@@ -16698,13 +16726,12 @@
 
     el("space-revoke-form").addEventListener("submit", async (ev) => {
       ev.preventDefault();
-      if (!state.activeSpaceId) {
-        return;
-      }
+      const scope = state.spaceInviteScope;
+      if (!scope || !currentOwnedSpace(scope.spaceId)) return;
       const memberId = el("space-revoke-member-input").value.trim();
       if (memberId) {
-        await revokeSpaceMember(state.activeSpaceId, memberId);
-        el("space-revoke-member-input").value = "";
+        await revokeSpaceMember(scope.spaceId, memberId);
+        if (scope === state.spaceInviteScope) el("space-revoke-member-input").value = "";
       }
     });
 

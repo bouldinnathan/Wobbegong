@@ -821,12 +821,14 @@ class MockWbgdHandler(http.server.BaseHTTPRequestHandler):
                 "space_id": space_id,
                 "name": "Joined Mesh Guild",
                 "epoch": 3,
-                "members": ["WBG0:host_01"],
+                "members": ["WBG0:host_01", st.account["account_id"]],
                 "channels": [
                     {"channel_id": f"{space_id}-general", "space_id": space_id, "name": "general", "kind": "text"},
                     {"channel_id": f"{space_id}-notes", "space_id": space_id, "name": "notes", "kind": "text"},
                 ],
             }
+            if body.get("space_invite_code") != "WBG0:another_space_invite":
+                space["owner_id"] = "WBG0:host_01"
             st.spaces[space_id] = space
             self._send_json(200, {"space": space})
             return
@@ -850,6 +852,7 @@ class MockWbgdHandler(http.server.BaseHTTPRequestHandler):
             members = st.spaces[space_id]["members"]
             if contact_id and contact_id not in members:
                 members.append(contact_id)
+            st.publish_event("space_updated", {"space": st.spaces[space_id]})
             epoch = int(st.spaces[space_id]["epoch"])
             self._send_json(
                 200,
@@ -2559,6 +2562,7 @@ const relayRestoreCalls = [];
 let nextRelayReport = null;
 const relayScheduleCalls = [];
 const seedCalls = [];
+const spaceMembershipCalls = [];
 const seedId = "a".repeat(32);
 let seedJobs = null;
 let holdRelaySchedules = false;
@@ -3580,6 +3584,9 @@ globalThis.window = {
           unlocked: true, vault_lock_generation: 0, account: { alias: "Previous session" },
         }));
       });
+    }
+    if (path.startsWith("/api/v1/spaces/") && (path.endsWith("/invite") || path.endsWith("/revoke"))) {
+      spaceMembershipCalls.push({ path, body: JSON.parse(init.body) });
     }
     const headers = Object.assign({}, init.headers || {}, { Cookie: cookieHeader });
     const response = await globalThis.fetch(baseUrl + path, Object.assign({}, init, { headers }));
@@ -8287,9 +8294,26 @@ if (byId.get("conv-title").textContent !== "general") {
 if (!byId.get("modal-backdrop").classList.contains("hidden")) {
   await byId.get("modal-backdrop").click();
 }
-await byId.get("tab-btn-members").click();
+const spaceAudience = byId.get("space-audience");
+const spaceRoster = byId.get("space-members-list");
+const spaceRole = byId.get("inspector-epoch-summary");
+const spaceOwnerControls = ["btn-open-space-invite", "btn-open-space-revoke", "space-invite-form", "space-revoke-form"];
+const spaceControlHidden = id => byId.get(id).classList.contains("hidden");
+await spaceAudience.click();
+if (spaceControlHidden("inspector-members-pane") || spaceOwnerControls.some(spaceControlHidden) ||
+    !spaceRole.textContent.includes("You are the owner") || !spaceAudience.textContent.includes("Only you") ||
+    spaceMembershipCalls.length) {
+  throw new Error("Opening the owner's roster must show the audience without issuing an invite");
+}
 byId.get("space-invite-contact-manual").value = "WBG0:contact_fixture";
 await byId.get("space-invite-form").dispatch("submit");
+await waitForUi(() => spaceAudience.textContent.includes("All 2 Space members, including you"),
+  "Inviting a contact must update the channel audience before copying a code");
+const staleRevoke = findNodes(spaceRoster, node => node.tagName === "BUTTON")[0];
+if (!staleRevoke || !byId.get("thread-audience").textContent.includes(spaceAudience.textContent) ||
+    spaceMembershipCalls.length !== 1 || spaceMembershipCalls[0].body.contact_id !== "WBG0:contact_fixture") {
+  throw new Error("The owner can remove the new member and threads share the channel's updated audience");
+}
 const spaceInvite = byId.get("space-invite-code-out");
 navigator.clipboard.writeText = async () => { throw new Error("Clipboard access denied"); };
 await byId.get("btn-copy-space-invite").click();
@@ -8309,6 +8333,20 @@ if (spaceInvite.textContent || manualSpaceInvite.value) {
 }
 if (byId.get("space-header-title").textContent !== "Joined Mesh Guild") {
   throw new Error("Expected joined Space title 'Joined Mesh Guild', got: " + byId.get("space-header-title").textContent);
+}
+await spaceAudience.click();
+if (!spaceRole.textContent.includes("You are a member") || !collectText(spaceRoster).includes("Owner · Not in your contacts") ||
+    !spaceOwnerControls.every(spaceControlHidden) || findNodes(spaceRoster, node => node.tagName === "BUTTON").length ||
+    spaceControlHidden("btn-open-create-channel")) {
+  throw new Error("Members need a read-only roster, an owner label, and ordinary channel controls");
+}
+await staleRevoke.click();
+byId.get("space-invite-contact-manual").value = "WBG0:contact_fixture";
+byId.get("space-revoke-member-input").value = "WBG0:host_01";
+await byId.get("space-invite-form").dispatch("submit");
+await byId.get("space-revoke-form").dispatch("submit");
+if (spaceMembershipCalls.length !== 1) {
+  throw new Error("Stale and hidden owner controls must not change membership");
 }
 
 mainComposer.value = "Previously saved fixture channel history";
@@ -8369,6 +8407,7 @@ const visibleSpace = (name) => findNodes(byId.get("rail-spaces-list"),
 await waitForUi(() => !visibleSpace("Joined Mesh Guild"),
   "A removal event must leave the affected Space");
 if (collectText(channelTimeline).includes("Previously saved fixture channel history") ||
+    !spaceControlHidden("space-audience") || spaceAudience.textContent || spaceRoster.children.length ||
     collectText(channelTimeline).includes("End fixture Space access") ||
     collectText(byId.get("search-results-list")).includes("Previously saved fixture channel history") ||
     collectText(byId.get("search-results-list")).includes("Notes from fixture channel") ||
@@ -8380,6 +8419,9 @@ if (collectText(channelTimeline).includes("Previously saved fixture channel hist
 
 byId.get("join-space-code").value = "WBG0:another_space_invite";
 await byId.get("join-space-form").dispatch("submit");
+if (!spaceRole.textContent.includes("role is unknown") || !spaceOwnerControls.every(spaceControlHidden)) {
+  throw new Error("An incomplete Space snapshot must not infer ownership");
+}
 mainComposer.value = "Saved before the event gap";
 await mainComposer.dispatch("input");
 await mainForm.dispatch("submit");
@@ -8397,8 +8439,11 @@ if (!offlineEdit.ok || !collectText(channelTimeline).includes("Saved before the 
 }
 const firstGap = fixtureEventStream;
 firstGap.abort();
+await waitForUi(() => spaceAudience.textContent.startsWith("Last known"),
+  "A disconnected browser must flag a potentially stale roster");
 await waitForUi(() => fixtureEventStream !== firstGap &&
   byId.get("stream-status-label").textContent === "NDJSON Live" &&
+  !spaceAudience.textContent.startsWith("Last known") &&
   collectText(channelTimeline).includes("Edited while the stream was down"),
   "Reconnect must refresh the active channel's edited history", 2500);
 

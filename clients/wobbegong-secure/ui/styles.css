@@ -942,6 +942,25 @@ body.pairing {
   white-space: nowrap;
 }
 
+#space-audience {
+  display: block;
+  max-width: 100%;
+  padding: 3px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-info);
+  text-align: left;
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+#space-audience:focus-visible {
+  outline: 2px solid var(--accent-signal);
+  outline-offset: 2px;
+}
+
 .conv-header-actions {
   display: flex;
   flex-wrap: wrap;
@@ -2089,6 +2108,8 @@ body.pairing {
 
 .member-row {
   display: flex;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
