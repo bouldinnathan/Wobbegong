@@ -891,6 +891,62 @@ fn confirm_replacement(data_dir: &Path, old: &str) -> Result<Value, String> {
     Ok(json!({"peer_spec": old, "replacement_spec": new}))
 }
 
+fn router_traffic_command(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
+    if !args.is_empty() && args != ["--json"] {
+        return Err("Use wbg router traffic [--json].".into());
+    }
+    let (code, report) = send_ipc_request(dir, "GET", "/api/v1/host/router-traffic", None)?;
+    if code != 200 {
+        return Err("Cannot read the local traffic totals. Check that the router is running, up to date and able to save its settings.".into());
+    }
+    if !args.is_empty() {
+        println!("{report}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let row = |label: &str, data: &serde_json::Value| {
+        println!(
+            "{label}    accepted {}    forwarded {} ({} sealed bytes)    mailbox writes {}    collected {}    expired {}    evicted {}",
+            data["accepted"],
+            data["forwarded"],
+            data["forwarded_bytes"],
+            data["mailbox_written"],
+            data["mailbox_collected"],
+            data["expired"],
+            data["evicted"]
+        );
+    };
+    println!(
+        "Waiting in mailbox {}. Local counts only. No credit has been verified.",
+        report["mailbox_pending"]
+    );
+    row("Since startup", &report["since_start"]);
+    if report["history_incomplete_since_start"] == true {
+        println!("Some totals could not be saved during this run. History may be incomplete.");
+    }
+    println!("Last seven UTC days, grouped by whether an account was linked");
+    for day in report["daily"]
+        .as_array()
+        .ok_or("Missing router traffic history.")?
+    {
+        let when = match day["utc_days_ago"].as_u64() {
+            Some(0) => "Today".to_owned(),
+            Some(1) => "Yesterday".to_owned(),
+            Some(n @ 2..=6) => format!("{n} days ago"),
+            _ => return Err("Invalid router traffic history.".into()),
+        };
+        let state = if day["claimed"] == true {
+            "linked"
+        } else {
+            "unclaimed"
+        };
+        row(&format!("{when} ({state})"), day);
+    }
+    println!(
+        "Forwarded counts successful writes, including retries. Collected means a device acknowledged a mailbox batch. Check Network Diagnostics on the sender for confirmed DM delivery."
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
 fn print_router_activity(result: &serde_json::Value) {
     let activity = &result["activity"];
     // Older daemons provide directional status only.
@@ -2461,6 +2517,7 @@ fn usage_text() -> &'static str {
         "  router fingerprint         Show the installed router's fingerprint\n",
         "  router links               Show uptime, peer activity, retries, links and return paths\n",
         "  router status              Inspect the router without selecting a chat vault\n",
+        "  router traffic [--json]    Show local forwarding and mailbox totals for seven days\n",
         "  router settings            Manage the installed Linux router and new media copies\n",
         "  router limits [default]    Show saved managed router limits or restore defaults\n",
         "  router limits [--media-mib N] [--local-reserve-mib N] [--retention-hours N] [--forward-kib-s N] [--serve-kib-s N]\n",
@@ -2574,6 +2631,12 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
                 return node_links::router(
                     explicit.as_deref().ok_or("Missing router directory")?,
                     &args[1..],
+                );
+            }
+            [_, cmd, options @ ..] if cmd == "traffic" => {
+                return router_traffic_command(
+                    explicit.as_deref().ok_or("Missing router directory")?,
+                    options,
                 );
             }
             [_, cmd, options @ ..] if cmd == "limits" => {

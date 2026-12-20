@@ -59,6 +59,18 @@ CREATE TABLE IF NOT EXISTS router_controller (
     controller_pk BLOB NOT NULL CHECK (length(controller_pk) = 32),
     uploads_paused INTEGER NOT NULL DEFAULT 0 CHECK (uploads_paused IN (0, 1))
 );
+CREATE TABLE IF NOT EXISTS router_traffic (
+    day INTEGER NOT NULL CHECK (day >= 0),
+    claimed INTEGER NOT NULL CHECK (claimed IN (0, 1)),
+    accepted INTEGER NOT NULL CHECK (accepted >= 0),
+    forwarded INTEGER NOT NULL CHECK (forwarded >= 0),
+    forwarded_bytes INTEGER NOT NULL CHECK (forwarded_bytes >= 0),
+    mailbox_written INTEGER NOT NULL CHECK (mailbox_written >= 0),
+    mailbox_collected INTEGER NOT NULL CHECK (mailbox_collected >= 0),
+    expired INTEGER NOT NULL CHECK (expired >= 0),
+    evicted INTEGER NOT NULL CHECK (evicted >= 0),
+    PRIMARY KEY (day, claimed)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS expired_relay_replicas (
     storage_key BLOB PRIMARY KEY NOT NULL CHECK (length(storage_key) = 32),
     expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms > 0)
@@ -95,6 +107,30 @@ pub struct OfflineAttachmentReservation {
     blob_cid: [u8; 32],
     ciphertext_bytes: u64,
     space: BlockReservation,
+}
+
+/// Local router activity grouped by UTC day and claim state. No peer identifiers
+/// or recipient delivery receipts are recorded here.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RouterTrafficDay {
+    /// Whole UTC days since the Unix epoch.
+    pub day: u64,
+    /// Whether a controller was linked during this activity.
+    pub claimed: bool,
+    /// Envelopes accepted for forwarding.
+    pub accepted: u64,
+    /// Envelopes forwarded.
+    pub forwarded: u64,
+    /// Bytes forwarded.
+    pub forwarded_bytes: u64,
+    /// Envelopes written to temporary mailboxes.
+    pub mailbox_written: u64,
+    /// Envelopes collected from temporary mailboxes.
+    pub mailbox_collected: u64,
+    /// Mailbox envelopes removed at expiry.
+    pub expired: u64,
+    /// Mailbox envelopes evicted before expiry.
+    pub evicted: u64,
 }
 
 /// Ciphertext usage and relay retention from one blockstore snapshot.
@@ -1286,6 +1322,86 @@ impl BlockStore {
         Ok(())
     }
 
+    /// Merges one checkpoint into its day and claim state. Counts saturate at
+    /// SQLite's largest integer. Empty checkpoints still prune the seven-day window.
+    ///
+    /// # Errors
+    /// Returns an error on an out-of-range day or a failed transaction.
+    pub fn add_router_traffic(&self, delta: RouterTrafficDay) -> Result<()> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let day = prune_router_traffic(&tx, delta.day)?;
+        let count = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
+        // Clamp before the addition so SQLite never promotes an overflow to REAL.
+        tx.execute(
+            "INSERT INTO router_traffic
+             (day, claimed, accepted, forwarded, forwarded_bytes, mailbox_written,
+              mailbox_collected, expired, evicted)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9 WHERE MAX(?3, ?4, ?5, ?6, ?7, ?8, ?9) > 0
+             ON CONFLICT(day, claimed) DO UPDATE SET
+               accepted = accepted + MIN(?10 - accepted, excluded.accepted),
+               forwarded = forwarded + MIN(?10 - forwarded, excluded.forwarded),
+               forwarded_bytes = forwarded_bytes + MIN(?10 - forwarded_bytes, excluded.forwarded_bytes),
+               mailbox_written = mailbox_written + MIN(?10 - mailbox_written, excluded.mailbox_written),
+               mailbox_collected = mailbox_collected + MIN(?10 - mailbox_collected, excluded.mailbox_collected),
+               expired = expired + MIN(?10 - expired, excluded.expired),
+               evicted = evicted + MIN(?10 - evicted, excluded.evicted)",
+            params![
+                day,
+                delta.claimed,
+                count(delta.accepted),
+                count(delta.forwarded),
+                count(delta.forwarded_bytes),
+                count(delta.mailbox_written),
+                count(delta.mailbox_collected),
+                count(delta.expired),
+                count(delta.evicted),
+                i64::MAX
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Returns at most two rows per day for today and the six preceding UTC
+    /// days, oldest first and unclaimed before claimed.
+    ///
+    /// # Errors
+    /// Returns an error if the day is out of range or the snapshot cannot be read.
+    pub fn router_traffic_days(&self, today: u64) -> Result<Vec<RouterTrafficDay>> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        prune_router_traffic(&tx, today)?;
+        let mut days = Vec::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT day, claimed, accepted, forwarded, forwarded_bytes, mailbox_written,
+                        mailbox_collected, expired, evicted
+                 FROM router_traffic ORDER BY day, claimed",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let count = |index: usize| {
+                    u64::try_from(row.get::<_, i64>(index)?)
+                        .map_err(|_| VaultError::CounterOverflow)
+                };
+                days.push(RouterTrafficDay {
+                    day: count(0)?,
+                    claimed: row.get(1)?,
+                    accepted: count(2)?,
+                    forwarded: count(3)?,
+                    forwarded_bytes: count(4)?,
+                    mailbox_written: count(5)?,
+                    mailbox_collected: count(6)?,
+                    expired: count(7)?,
+                    evicted: count(8)?,
+                });
+            }
+        }
+        tx.commit()?;
+        Ok(days)
+    }
+
     /// Returns the current controller's public key, if this router is claimed.
     ///
     /// # Errors
@@ -1492,6 +1608,16 @@ impl BlockStore {
     }
 }
 
+fn prune_router_traffic(conn: &Connection, today: u64) -> Result<i64> {
+    let day = i64::try_from(today).map_err(|_| VaultError::CounterOverflow)?;
+    // Drop future buckets on clock rollback instead of relabeling their activity.
+    conn.execute(
+        "DELETE FROM router_traffic WHERE day NOT BETWEEN ?1 - 6 AND ?1",
+        [day],
+    )?;
+    Ok(day)
+}
+
 fn verified_blob_size(conn: &Connection, blob_cid: &[u8; 32]) -> Result<Option<u64>> {
     let mut stmt = conn.prepare(
         "SELECT ciphertext FROM encrypted_blocks WHERE blob_cid = ?1 ORDER BY chunk_index",
@@ -1680,6 +1806,76 @@ fn set_file_permissions_0600(path: &Path) -> Result<()> {
 #[cfg(not(unix))]
 fn set_file_permissions_0600(_path: &Path) -> Result<()> {
     Ok(())
+}
+
+#[test]
+fn router_traffic_merges_bounds_and_prunes_across_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = BlockStore::open_default(dir.path()).unwrap();
+    let delta = RouterTrafficDay {
+        day: 7,
+        claimed: true,
+        accepted: 5,
+        forwarded: 3,
+        forwarded_bytes: 40,
+        mailbox_written: 2,
+        mailbox_collected: 1,
+        expired: 1,
+        evicted: 1,
+    };
+    for day in 0..=7 {
+        for claimed in [false, true] {
+            store
+                .add_router_traffic(RouterTrafficDay {
+                    day,
+                    claimed,
+                    ..delta
+                })
+                .unwrap();
+        }
+    }
+    store
+        .add_router_traffic(RouterTrafficDay {
+            forwarded_bytes: u64::MAX,
+            ..delta
+        })
+        .unwrap();
+    drop(store);
+
+    let reopened = BlockStore::open_default(dir.path()).unwrap();
+    let days = reopened.router_traffic_days(7).unwrap();
+    assert_eq!(days.len(), 14);
+    assert_eq!(days[0].day, 1);
+    assert_eq!(
+        days[12],
+        RouterTrafficDay {
+            claimed: false,
+            ..delta
+        }
+    );
+    assert_eq!(
+        days[13],
+        RouterTrafficDay {
+            accepted: 10,
+            forwarded: 6,
+            forwarded_bytes: i64::MAX as u64,
+            mailbox_written: 4,
+            mailbox_collected: 2,
+            expired: 2,
+            evicted: 2,
+            ..delta
+        }
+    );
+    // Rollback removes future totals permanently, without reassigning them.
+    assert_eq!(reopened.router_traffic_days(6).unwrap().len(), 12);
+    assert_eq!(reopened.router_traffic_days(7).unwrap().len(), 12);
+    reopened
+        .add_router_traffic(RouterTrafficDay {
+            day: 13,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(reopened.router_traffic_days(13).unwrap().is_empty());
 }
 
 #[test]

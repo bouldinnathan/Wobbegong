@@ -312,6 +312,10 @@ CREATE INDEX IF NOT EXISTS idx_messages_channel_search
 CREATE INDEX IF NOT EXISTS idx_messages_pending_dm
     ON messages(sender_id, created_at_ms DESC, message_id DESC)
     WHERE scope_kind = 'dm' AND deleted = 0 AND receipt_state IN ('queued_local', 'accepted_by_carrier');
+CREATE INDEX IF NOT EXISTS idx_messages_confirmed_outbound_dm
+    ON messages(sender_id, receipt_state, message_id)
+    WHERE scope_kind = 'dm' AND deleted = 0 AND sender_id <> scope_id
+      AND receipt_state IN ('delivered_to_recipient', 'read_by_recipient');
 CREATE INDEX IF NOT EXISTS idx_messages_unread_dm_by_time
     ON messages(scope_id, created_at_ms, message_id)
     WHERE scope_kind = 'dm' AND sender_id = scope_id AND deleted = 0
@@ -3824,6 +3828,25 @@ impl VaultDb {
                AND m.receipt_state IN ('queued_local', 'accepted_by_carrier')",
             [sender_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?)
+    }
+
+    /// Counts retained outgoing DMs with recipient confirmation and the subset
+    /// with read receipts. Exclude incoming rows and legacy DMs without a
+    /// receipt key. Only the presence of a key is checked, never its value.
+    ///
+    /// # Errors
+    /// Returns an error if the receipt counts cannot be read.
+    pub fn confirmed_dm_counts(&self, sender_id: &str) -> Result<(i64, i64)> {
+        let conn = self.lock_conn()?;
+        Ok(conn.query_row(
+            "SELECT COUNT(*), COUNT(CASE WHEN receipt_state = 'read_by_recipient' THEN 1 END)
+             FROM messages m
+             WHERE sender_id = ?1 AND scope_kind = 'dm' AND deleted = 0 AND sender_id <> scope_id
+               AND receipt_state IN ('delivered_to_recipient', 'read_by_recipient')
+               AND EXISTS (SELECT 1 FROM dm_receipt_keys k WHERE k.message_id = m.message_id)",
+            [sender_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?)
     }
 

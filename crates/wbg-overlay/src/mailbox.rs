@@ -194,18 +194,21 @@ impl TunnelMailboxStore {
             .collect()
     }
 
-    /// Removes an acknowledged prefix while preserving any frames queued later.
-    pub(crate) fn acknowledge_through(&mut self, target: &[u8; 32], end: u64) {
+    /// Removes a prefix while preserving later arrivals. Return only the
+    /// frames still present, since capacity eviction can race with a receipt.
+    pub(crate) fn acknowledge_through(&mut self, target: &[u8; 32], end: u64) -> u64 {
         let Some(queue) = self.per_hop.get_mut(target) else {
-            return;
+            return 0;
         };
         if queue.front().is_none_or(|(seq, _)| *seq > end) {
-            return;
+            return 0;
         }
+        let mut removed = 0;
         while queue.front().is_some_and(|(seq, _)| *seq <= end) {
             let (_, env) = queue.pop_front().expect("queued mailbox frame");
             self.total_bytes = self.total_bytes.saturating_sub(env.bucket_size());
             self.total_frames = self.total_frames.saturating_sub(1);
+            removed += 1;
         }
         if queue.is_empty() {
             self.per_hop.remove(target);
@@ -215,6 +218,7 @@ impl TunnelMailboxStore {
             let _ = self.compact(dir, target, false);
         }
         self.maybe_compact_fifo_index();
+        removed
     }
 
     /// Enqueues a batch in order after a live tunnel write fails.

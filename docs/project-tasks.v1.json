@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-20T15:32:49Z",
+  "updated_at": "2026-12-20T15:42:44Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Linux v0.1.3 installed. Signed v0.1.4 candidate 5ead7d1 passed upgrade and mailbox checks, awaiting publication approval. Dev verifies operator limits, drain, single-owner router claims and revocation on two local terminals. Control keys are separate from messaging. No credit yet. Physical enrollment and DAY-06 remain open. Trusted LAN or VPN only."
+      "note": "Linux v0.1.3 installed. Signed v0.1.4 candidate 5ead7d1 passed upgrade and mailbox checks, awaiting publication approval. Dev adds router limits, claiming and revocation. NODE-07 verified seven local UTC days of uncredited counts with separate endpoint receipts. Independent work verification, physical enrollment and DAY-06 remain open. Trusted LAN or VPN only."
     },
     {
       "id": "B-02",

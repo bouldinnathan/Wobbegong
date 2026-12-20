@@ -243,6 +243,40 @@ Uptime and reconnect attempts reset when the process restarts. The attempt
 count covers existing tunnels reconnecting. Initial connections to a pinned
 upstream and retries from a private list have separate status messages.
 
+To see forwarding and mailbox activity, run this on the router computer
+with a development build after v0.1.4.
+
+```sh
+wbg router traffic
+```
+
+The first row covers this run. The remaining rows cover the last seven
+UTC days with activity. **Unclaimed** and **linked** describe whether
+an account controlled the router when the totals were saved. A day can
+have both rows. Use `wbg router traffic --json` for scripts.
+
+| Count | Meaning |
+| --- | --- |
+| Accepted | Envelopes admitted to a writer queue or mailbox. |
+| Forwarded | Successful writes of sealed envelopes, including retries. The byte total excludes framing and control traffic. |
+| Mailbox writes | The portion of forwarded traffic sent from a mailbox. An interrupted batch can be written again. |
+| Collected | Stored envelopes removed after a device acknowledged its mailbox batch on the current connection. Older clients may collect without a receipt. |
+| Expired | Envelopes removed after a mailbox was idle too long. |
+| Evicted | Envelopes removed to keep mailboxes within capacity. |
+
+The counts overlap. For example, a queued envelope can count once as
+accepted, twice as forwarded after a retry, and once as collected. A
+mailbox receipt cannot prove that a person read or even decrypted a DM.
+On the sender, **Network diagnostics → Receipts for sent DMs** shows
+confirmed deliveries and the subset read. These totals include retained
+outgoing DMs with receipt keys across all routes, excluding deleted DMs.
+
+The router records aggregate activity approximately once a minute, when
+you check traffic, when the ownership state changes and on clean shutdown.
+A crash can lose the last interval. Day boundaries follow the host clock.
+The history stays on this router. It contains no account, message or peer
+identifiers and grants no credit.
+
 ## If a message is still pending
 
 Open **Mesh → Network diagnostics** on the sending client. A queued DM
@@ -373,7 +407,7 @@ recommendation list by itself controls selection only.
 | Resource | Configured limit | What remains |
 | --- | --- | --- |
 | [Inbound transport](../crates/wbg-overlay/src/node.rs) | 256 connections, 64 per non-loopback IP, 500 frames per second per inbound stream, 64 forwarding jobs | Many users behind one NAT can share an IP limit. These limits cannot ensure fairness. |
-| [Forwarding](../crates/wbg-daemon/src/service.rs) | Development builds default to 1 MiB/s per daemon and 768 KiB/s per link for forwarded envelopes in both `--relay` and `--managed-router` modes. They reject recent replayed frames. | Other network traffic is separate. Older plain `--relay` builds may have no default byte budget. |
+| [Forwarding](../crates/wbg-daemon/src/service.rs) | Development builds default to 1 MiB/s per daemon and 768 KiB/s per link for forwarded envelopes. Hosted data reads share a separate 1 MiB/s allowance. Both apply in `--relay` and `--managed-router` modes. | Control traffic is separate. Older plain `--relay` builds may have no default byte budget. |
 | [Mailbox](../crates/wbg-overlay/src/mailbox.rs) | 64 MiB, 1,024 destinations, 512 frames each, expiration after 30 idle days | Busy mailboxes can retain older frames. Eviction can precede delivery. |
 | [Directory](../crates/wbg-vault/src/relay_dht.rs) | 64 MiB and 16,384 rows total, 4 MiB and 1,024 rows per writer | A new writer key is a new identity. Database and filesystem overhead are extra. |
 | [Packaged service](../packaging/wobbegong-secure-linux/public-router.service.in) | 256 MiB memory and 25% of one CPU. [Media defaults](#change-router-limits) are 64 MiB and 24-hour retention for new replicas. | Separate [upload staging](../crates/wbg-daemon/src/replicas.rs) allows 32 uploads or 64 MiB. These limits do not cap total disk use. |

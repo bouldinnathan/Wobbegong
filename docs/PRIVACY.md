@@ -142,6 +142,20 @@ locked when unattended. Revoke a lost controller on the router with
 `wbg router unclaim`. Removing the account's saved key alone leaves the
 router's approval in place. A backup may contain a copy of the key.
 
+## Development build after v0.1.4 — local traffic history
+
+The router keeps [daily activity totals](ROUTER_LINKS.md#check-whether-the-router-is-doing-work)
+for seven UTC days, split between linked and unclaimed operation. The
+local operator can see days with activity, envelope counts, forwarded
+bytes and mailbox outcomes. These rows contain no identifiers or message
+content. They are unavailable to paired browsers and linked accounts.
+The running router prunes older totals at its next checkpoint. A stopped
+router retains its last saved files until it runs again.
+
+Only the sender's unlocked account can see its aggregate totals for
+delivered and read DMs in Network diagnostics. Those counts are based on
+saved messages. They do not identify which router delivered them.
+
 ## Private-alpha identity, storage and cleanup — 2026-10-18
 
 The [current plan](PRIVATE_ALPHA_PLAN.md) uses pseudonymous accounts. Identity

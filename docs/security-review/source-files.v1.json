@@ -94,6 +94,7 @@
     "crates/wbg-daemon/src/request_limits.rs",
     "crates/wbg-daemon/src/router_controls.rs",
     "crates/wbg-daemon/src/router_directory.rs",
+    "crates/wbg-daemon/src/router_traffic.rs",
     "crates/wbg-daemon/src/service.rs",
     "crates/wbg-daemon/src/spaces.rs",
     "crates/wbg-daemon/src/transit_tests.rs",

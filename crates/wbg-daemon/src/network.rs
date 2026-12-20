@@ -482,10 +482,13 @@ impl DaemonCore {
         } else {
             Vec::new()
         };
-        let (pending, awaiting, retries) = {
+        let ((pending, awaiting, retries), (delivered, read)) = {
             let guard = self.unlocked.lock().await;
             let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
-            rt.vault.dm_delivery_counts(&rt.account_id_str)?
+            (
+                rt.vault.dm_delivery_counts(&rt.account_id_str)?,
+                rt.vault.confirmed_dm_counts(&rt.account_id_str)?,
+            )
         };
         let history = self.network.diagnostics.lock().await;
         let links: Vec<_> = relays
@@ -502,6 +505,7 @@ impl DaemonCore {
         Ok(json!({
             "diagnostics": {
                 "links": links, "pending_dms": pending, "waiting_for_receipt": awaiting,
+                "delivered_dms": delivered, "read_dms": read,
                 "retry_attempts": retries, "last_success_ms": history.last_success,
                 "last_failure": history.failure.map(|(_, status)| status),
                 "last_failure_ms": history.failure.map(|(when, _)| when),

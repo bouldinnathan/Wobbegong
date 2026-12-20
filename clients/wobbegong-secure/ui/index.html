@@ -736,6 +736,14 @@
               <dt>Last success</dt><dd id="network-success"></dd>
               <dt>Last failure</dt><dd id="network-failure"></dd>
             </dl>
+            <div id="network-confirmed-dms" class="hidden">
+              <h4>Receipts for sent DMs</h4>
+              <dl class="kv-list">
+                <dt>Delivery confirmed</dt><dd id="network-delivered"></dd>
+                <dt>Of those, read</dt><dd id="network-read"></dd>
+              </dl>
+              <p class="muted-note">Delivery means the recipient’s device decrypted the message. These totals cover saved DMs you sent across all routes. Deleted DMs are excluded.</p>
+            </div>
             <h4>Router connections</h4>
             <ul id="network-router-links"></ul>
             <p class="muted-note">The last forwarding check describes a route. Only the recipient can confirm delivery.</p>

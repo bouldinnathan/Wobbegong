@@ -13,7 +13,7 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use crate::node::{MAX_DISCOVERED_RELAY_TUNNELS, MAX_OUTBOUND_RELAY_TUNNELS};
+use crate::node::{MAX_DISCOVERED_RELAY_TUNNELS, MAX_OUTBOUND_RELAY_TUNNELS, RouterTraffic};
 use crate::{
     AppCall, AppMessage, AppReply, ENVELOPE_AEAD_TAG_LEN, ENVELOPE_BUCKETS, ENVELOPE_HEADER_LEN,
     HopKeyPair, MAX_ENVELOPE_PAYLOAD_LEN, NodePublicDescriptor, OverlayConfig, OverlayError,
@@ -1879,6 +1879,13 @@ async fn queue_and_verify_persisted_bob_mailbox(
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(relay.mailbox_stats(bob_pk).await, (2, 2048));
+    assert_eq!(
+        relay.router_traffic(),
+        RouterTraffic {
+            accepted: 2,
+            ..RouterTraffic::default()
+        }
+    );
 
     let bob_mailbox_file = mailbox_path.join(hex::encode(bob_pk));
     let persisted_raw = std::fs::read(&bob_mailbox_file).expect("read persisted mailbox file");
@@ -1955,6 +1962,18 @@ async fn verify_bob_offline_flush_and_cleanup(
     .await
     .expect("relay reclaimed the acknowledged batch");
     assert_eq!(relay_v2.mailbox_stats(bob_pk).await, (0, 0));
+    // Both stored frames were written twice and confirmed by one batch receipt.
+    assert_eq!(
+        relay_v2.router_traffic(),
+        RouterTraffic {
+            accepted: 1,
+            forwarded: 5,
+            forwarded_bytes: 5 * 1024,
+            mailbox_written: 4,
+            mailbox_collected: 2,
+            ..RouterTraffic::default()
+        }
+    );
     bob.shutdown();
 }
 
@@ -2033,6 +2052,9 @@ async fn verify_draining_mailbox(sender: &OverlayNode, relay: &OverlayNode, bob_
     assert_eq!(relay.dropped_disallowed_relays(), refused + 1);
     assert_eq!(relay.active_forwards(), 0);
     assert_eq!(relay.mailbox_stats(&bob_pk).await, (2, 2048));
+    // The previous boot's backlog, control frames and refused new submission
+    // have not generated any new accepted or forwarded traffic.
+    assert_eq!(relay.router_traffic(), RouterTraffic::default());
 }
 
 #[tokio::test]
@@ -2146,6 +2168,16 @@ async fn persistent_disk_mailbox_survives_relay_restart_reconnect_epoch_and_flus
         .unwrap();
     assert_eq!(relay_v2.mailbox_stats(&bob_pk).await, (2, 2048));
     assert_eq!(std::fs::metadata(&bob_mailbox_file).unwrap().len(), 2048);
+    assert_eq!(
+        relay_v2.router_traffic(),
+        RouterTraffic {
+            accepted: 1,
+            forwarded: 3,
+            forwarded_bytes: 3 * 1024,
+            mailbox_written: 2,
+            ..RouterTraffic::default()
+        }
+    );
     verify_bob_offline_flush_and_cleanup(
         bob_kp,
         &bob_pk,
@@ -2203,7 +2235,9 @@ fn mailbox_per_hop_512_cap_and_64mib_fifo_eviction_bounds() {
     assert_eq!(last_plain, 519u32.to_be_bytes());
     let later = SealedEnvelope::seal_to_x25519(&alpha_pk, &520u32.to_be_bytes()).unwrap();
     reloaded.enqueue(alpha_pk, later.clone());
-    reloaded.acknowledge_through(&alpha_pk, end);
+    // A later arrival evicted one frame while the receipt was outstanding.
+    assert_eq!(reloaded.acknowledge_through(&alpha_pk, end), 511);
+    assert_eq!(reloaded.acknowledge_through(&alpha_pk, end), 0);
     assert_eq!(reloaded.hop_len(&alpha_pk), 1);
     assert_eq!(
         std::fs::read(cap_dir.join(hex::encode(alpha_pk))).unwrap(),
@@ -2574,6 +2608,19 @@ async fn incoming_router_link_carries_a_dm_back_to_its_initiator() {
     );
     assert_router_session_delivery(&alice, &bob, safety.clone()).await;
     assert_router_session_delivery(&bob, &alice, leaf_local).await;
+    // Each router sent one sealed envelope per DM. The two transit directions
+    // carry a larger bucket than the terminal client writes. Probes are excluded.
+    for (router, forwarded_bytes) in [(&hub, 2 * 4096 + 1024), (&leaf, 4096 + 2 * 1024)] {
+        assert_eq!(
+            router.router_traffic(),
+            RouterTraffic {
+                accepted: 3,
+                forwarded: 3,
+                forwarded_bytes,
+                ..RouterTraffic::default()
+            }
+        );
+    }
     assert_eq!(alice.peer_count().await, 1);
     assert_eq!(bob.peer_count().await, 1);
     hub.set_inbound_router_pins(Vec::new()).await;

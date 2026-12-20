@@ -12605,6 +12605,11 @@
     list.replaceChildren();
     const title = el("network-diagnostics-title");
     title.textContent = "Network diagnostics";
+    const hasReceipts = visible && Number.isSafeInteger(report.delivered_dms) &&
+      Number.isSafeInteger(report.read_dms) && report.read_dms >= 0 && report.read_dms <= report.delivered_dms;
+    el("network-confirmed-dms").classList.toggle("hidden", !hasReceipts);
+    el("network-delivered").textContent = hasReceipts ? String(report.delivered_dms) : "";
+    el("network-read").textContent = hasReceipts ? String(report.read_dms) : "";
     if (!visible) {
       panel.open = false;
       for (const id of ["network-diagnostics-advice", "network-pending", "network-queued", "network-receipts",

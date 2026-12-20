@@ -4081,6 +4081,7 @@ networkFixture.diagnostics = {
     {address: "private-token@example.com:19410", direction: "other", forwarding: "not-a-public-error"},
   ],
   pending_dms: 1, waiting_for_receipt: 1, retry_attempts: 3,
+  delivered_dms: 8, read_dms: 5,
   last_success_ms: 1000, last_failure: "timeout", last_failure_ms: 2000,
   message: "private-message", contact_id: "private-contact",
 };
@@ -4092,6 +4093,8 @@ if (diagnostics.classList.contains("hidden") || !linkText.includes("first.test:1
     !linkText.includes("approve") || /hidden-key|private-|not-a-public-error/.test(linkText) ||
     !diagnosticsAdvice.textContent.includes("recipient confirmation") ||
     byId.get("network-pending").textContent !== "1" || byId.get("network-receipts").textContent !== "1" ||
+    byId.get("network-confirmed-dms").classList.contains("hidden") ||
+    byId.get("network-delivered").textContent !== "8" || byId.get("network-read").textContent !== "5" ||
     byId.get("network-retries").textContent !== "3" || byId.get("network-queued").textContent !== "0" ||
     !byId.get("network-failure").textContent.includes("timed out") ||
     byId.get("network-success").textContent === "None recorded" ||
@@ -4117,7 +4120,13 @@ for (const [problem, action] of [
   }
 }
 networkFixture.diagnostics.last_success_ms = 4000;
+delete networkFixture.diagnostics.delivered_dms;
+delete networkFixture.diagnostics.read_dms;
 await diagnosticsRefresh.click();
+if (!byId.get("network-confirmed-dms").classList.contains("hidden") ||
+    byId.get("network-delivered").textContent || byId.get("network-read").textContent) {
+  throw new Error("Older daemons must clear previously displayed recipient totals");
+}
 if (!byId.get("compose-connection").classList.contains("hidden") ||
     !byId.get("pending-dms-routing-advice").classList.contains("hidden")) {
   throw new Error("A recovered route must clear stale warnings");

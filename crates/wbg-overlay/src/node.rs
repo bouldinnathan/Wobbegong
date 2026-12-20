@@ -640,6 +640,26 @@ impl ForwardWindow {
     }
 }
 
+/// Aggregate sealed traffic since this overlay started. A socket write or
+/// mailbox collection alone cannot confirm delivery to the recipient's app.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct RouterTraffic {
+    /// Envelopes accepted by a live writer queue or a mailbox.
+    pub accepted: u64,
+    /// Successful envelope writes, including repeated mailbox attempts.
+    pub forwarded: u64,
+    /// Sealed bucket bytes written, excluding the frame prefix and controls.
+    pub forwarded_bytes: u64,
+    /// Forwarded envelopes written from mailbox storage.
+    pub mailbox_written: u64,
+    /// Stored envelopes removed after a matching receipt on the current bind.
+    pub mailbox_collected: u64,
+    /// Envelopes removed by idle mailbox expiry.
+    pub expired: u64,
+    /// Envelopes removed by mailbox capacity limits.
+    pub evicted: u64,
+}
+
 /// Aggregate, local-only evidence from authenticated tunnels. Ages use the
 /// monotonic process clock and reset at restart. No peer identifiers leave
 /// the overlay in this snapshot.
@@ -687,7 +707,7 @@ struct NodeState {
     dropped_invalid_frames: AtomicU64,
     dropped_disallowed_relays: AtomicU64,
     dropped_rate_limited: AtomicU64,
-    relayed_envelopes: AtomicU64,
+    traffic: StdMutex<RouterTraffic>,
     delivered_local_envelopes: AtomicU64,
     bootstrap_handshakes: AtomicU64,
     tunnel_bind_tx: watch::Sender<u64>,
@@ -772,9 +792,38 @@ impl NodeState {
         event.fetch_max(self.started.elapsed().as_secs() + 1, Ordering::Relaxed);
     }
 
-    fn record_tunnel_write(&self, activity: &AtomicU64) {
+    // Keep each event and snapshot coherent across counters. Never hold
+    // this guard across I/O or an await.
+    fn traffic(&self) -> std::sync::MutexGuard<'_, RouterTraffic> {
+        self.traffic.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    // Return the original item if the queue is closed or full.
+    fn queue_forward<T>(&self, sender: &mpsc::Sender<T>, item: T) -> Option<T> {
+        let mut traffic = self.traffic();
+        if let Err(error) = sender.try_send(item) {
+            return Some(error.into_inner());
+        }
+        traffic.accepted = traffic.accepted.saturating_add(1);
+        None
+    }
+
+    fn record_mailbox_acceptance(&self) {
+        let mut traffic = self.traffic();
+        traffic.accepted = traffic.accepted.saturating_add(1);
+    }
+
+    fn record_tunnel_write(&self, activity: &AtomicU64, envelope: &SealedEnvelope, mailbox: bool) {
         self.mark(activity);
         self.mark(&self.last_tunnel_write);
+        let mut traffic = self.traffic();
+        traffic.forwarded = traffic.forwarded.saturating_add(1);
+        traffic.forwarded_bytes = traffic
+            .forwarded_bytes
+            .saturating_add(envelope.bucket_size() as u64);
+        if mailbox {
+            traffic.mailbox_written = traffic.mailbox_written.saturating_add(1);
+        }
     }
 
     async fn reserve_outbound_relay(
@@ -989,7 +1038,8 @@ impl OverlayNode {
             None => HopKeyPair::generate()?,
         };
 
-        let mailbox_store = TunnelMailboxStore::open(config.mailbox_dir, config.relay_enabled)?;
+        let mut mailbox_store = TunnelMailboxStore::open(config.mailbox_dir, config.relay_enabled)?;
+        let (_, evicted, expired) = mailbox_store.maintenance(std::time::SystemTime::now());
 
         let listener = if let Some(interface) = config.tcp_interface.as_deref() {
             let socket = tcp_socket_on_interface(config.listen_addr, interface)?;
@@ -1068,7 +1118,11 @@ impl OverlayNode {
             dropped_invalid_frames: AtomicU64::new(0),
             dropped_disallowed_relays: AtomicU64::new(0),
             dropped_rate_limited: AtomicU64::new(0),
-            relayed_envelopes: AtomicU64::new(0),
+            traffic: StdMutex::new(RouterTraffic {
+                evicted,
+                expired,
+                ..RouterTraffic::default()
+            }),
             delivered_local_envelopes: AtomicU64::new(0),
             bootstrap_handshakes: AtomicU64::new(0),
             tunnel_bind_tx,
@@ -1194,7 +1248,14 @@ impl OverlayNode {
     /// Returns the count of sealed envelopes admitted to blind forwarding.
     #[must_use]
     pub fn relayed_envelopes(&self) -> u64 {
-        self.state.relayed_envelopes.load(Ordering::SeqCst)
+        self.router_traffic().accepted
+    }
+
+    /// Local per-boot totals. Expiry and eviction reflect the latest mailbox
+    /// maintenance snapshot taken at startup or by calling [Self::mailbox_counts].
+    #[must_use]
+    pub fn router_traffic(&self) -> RouterTraffic {
+        *self.state.traffic()
     }
 
     /// Returns the count of terminal `DeliverLocal` onion envelopes processed locally.
@@ -1257,11 +1318,17 @@ impl OverlayNode {
 
     /// Pending envelopes, capacity evictions and idle expirations since startup.
     pub async fn mailbox_counts(&self) -> (usize, u64, u64) {
-        self.state
+        let counts = self
+            .state
             .tunnel_mailboxes
             .lock()
             .await
-            .maintenance(std::time::SystemTime::now())
+            .maintenance(std::time::SystemTime::now());
+        // Another reader may have published a newer sweep in the meantime.
+        let mut traffic = self.state.traffic();
+        traffic.evicted = traffic.evicted.max(counts.1);
+        traffic.expired = traffic.expired.max(counts.2);
+        counts
     }
 
     #[cfg(test)]
@@ -2798,7 +2865,7 @@ where
                             undelivered.push((env, activity));
                             break;
                         }
-                        state_clone.record_tunnel_write(&written);
+                        state_clone.record_tunnel_write(&written, &env, false);
                     }
                     Some(job) = forwards.recv(), if router_addr.is_some() => {
                         // Transit frames retain the shared forwarding permit and
@@ -2813,7 +2880,7 @@ where
                         if write_envelope_frame(&mut *writer, &job.envelope, io_timeout).await.is_err() {
                             break;
                         }
-                        state_clone.record_tunnel_write(&written);
+                        state_clone.record_tunnel_write(&written, &job.envelope, false);
                     }
                 }
             }
@@ -2925,10 +2992,11 @@ async fn flush_tunnel_mailbox<W: AsyncWrite + Unpin>(
         }
         for (seq, envelope) in window {
             write_envelope_frame(&mut *stream, &envelope, state.io_timeout).await?;
-            state.record_tunnel_write(activity);
+            state.record_tunnel_write(activity, &envelope, true);
             after = seq;
         }
     }
+    let requires_receipt = receipts.is_some();
     if let Some((receipts, bind_nonce)) = receipts {
         let mut nonce = [0; 16];
         fill_random(&mut nonce)?;
@@ -2954,7 +3022,12 @@ async fn flush_tunnel_mailbox<W: AsyncWrite + Unpin>(
         .get(&target)
         .is_some_and(|writer| writer.id == conn_id)
     {
-        store.acknowledge_through(&target, after);
+        let removed = store.acknowledge_through(&target, after);
+        // Legacy clients reclaim mail on write without confirming collection.
+        if requires_receipt {
+            let mut traffic = state.traffic();
+            traffic.mailbox_collected = traffic.mailbox_collected.saturating_add(removed);
+        }
     }
     Ok(())
 }
@@ -3339,7 +3412,7 @@ where
                                     .reserve(r, next_hop_pk?)
                                     .map(|wait| (r, wait))
                             });
-                            if writer.try_send(pending).is_err() {
+                            if state.queue_forward(&writer, pending).is_some() {
                                 state.dropped_rate_limited.fetch_add(1, Ordering::SeqCst);
                                 continue;
                             }
@@ -3365,7 +3438,6 @@ where
                     {
                         state.mark(activity);
                     }
-                    state.relayed_envelopes.fetch_add(1, Ordering::SeqCst);
                 }
                 VerifiedFrame::Onion(PeelOutcome::DeliverLocal { route_id, payload }) => {
                     state
@@ -3488,7 +3560,7 @@ where
 }
 
 async fn forward_to_tunnel(
-    state: &NodeState,
+    state: &Arc<NodeState>,
     target_hop_pk: [u8; 32],
     delivery: LiveDelivery,
     request_storage: bool,
@@ -3500,7 +3572,7 @@ async fn forward_to_tunnel(
     // for the mailbox so a newly registered tunnel cannot miss the frame.
     let try_live = |senders: &TunnelSenderMap, env| match senders.get(&target_hop_pk) {
         Some(tunnel) if !state.managed() || tunnel.router.is_none() => {
-            tunnel.sender.try_send(env).err().map(|e| e.into_inner())
+            state.queue_forward(&tunnel.sender, env)
         }
         _ => Some(env),
     };
@@ -3517,14 +3589,19 @@ async fn forward_to_tunnel(
     if request_storage {
         // The owned lock bounds disk work to one job. A new tunnel's
         // initial flush waits for that job even if this stream closes.
+        let state = Arc::clone(state);
         return tokio::task::spawn_blocking(move || {
             let _activity = activity;
-            store.enqueue_with_receipt(target_hop_pk, envelope)
+            let durable = store.enqueue_with_receipt(target_hop_pk, envelope);
+            // Even a failed durable write leaves the new frame in memory.
+            state.record_mailbox_acceptance();
+            durable
         })
         .await
         .unwrap_or(false);
     }
     store.enqueue(target_hop_pk, envelope);
+    state.record_mailbox_acceptance();
     false
 }
 
@@ -4450,7 +4527,7 @@ async fn run_active_client_tunnel(
                     let Some(job) = job else { break };
                     let result = write_envelope_frame_shared(&writer_mutex, &job.envelope, io_timeout).await;
                     if result.is_ok() {
-                        state.record_tunnel_write(activity);
+                        state.record_tunnel_write(activity, &job.envelope, false);
                     }
                     result
                 }

@@ -2552,6 +2552,7 @@ async fn two_router_dms_and_receipts_recover_once_after_outage_and_restart() {
         let expected = json!({
             "links": [{"address": a_hop.addr, "direction": "outgoing", "forwarding": forwarding}],
             "pending_dms": pending, "waiting_for_receipt": 0, "retry_attempts": attempts,
+            "delivered_dms": 3 - pending, "read_dms": 1,
             "last_success_ms": success, "last_failure_ms": failure, "last_failure": "no_route"
         });
         assert!(
@@ -2594,10 +2595,52 @@ async fn two_router_dms_and_receipts_recover_once_after_outage_and_restart() {
     assert_eq!(recovered["single_relay"], false);
     drop(vault);
 
+    // A successful write is a router observation. Only Alice's vault can
+    // count the three recipient confirmations. Repeated host reads don't
+    // count the same writes twice, even if the router restarts.
+    let traffic = "/api/v1/host/router-traffic";
+    assert_eq!(a.get(traffic).await.0, 403);
+    let local = IpcTestClient::from_handle(&hub);
+    let report = local.get(traffic).await.1;
+    let forwarded = report["since_start"]["forwarded"].as_u64().unwrap();
+    assert!(forwarded >= 4);
+    assert!(report["since_start"]["accepted"].as_u64().unwrap() >= 4);
+    assert_eq!(report["verified_for_credit"], false);
+    assert!(report["since_start"].get("delivered_dms").is_none());
+    assert!(
+        report["daily"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|day| day["claimed"] == false)
+    );
+    let total = |report: &Value| {
+        report["daily"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|day| day["forwarded"].as_u64().unwrap())
+            .sum::<u64>()
+    };
+    assert_eq!(total(&report), forwarded);
+    // Keep this single-threaded runtime available to serve the CLI's IPC call.
+    let again = tokio::task::spawn_blocking(move || {
+        run_wbg_cli(
+            env!("CARGO_BIN_EXE_wbg"),
+            &hub_dir,
+            &["router", "traffic", "--json"],
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(total(&again), again["since_start"]["forwarded"]);
     drop(leaf);
     hub.shutdown().await;
     let hub = DaemonHandle::spawn(cfg).await.unwrap();
     assert_eq!(hub.peer_spec(), hub_pin);
+    let after_restart = IpcTestClient::from_handle(&hub).get(traffic).await.1;
+    assert!(total(&after_restart) >= forwarded);
+    assert_eq!(after_restart["since_start"]["forwarded"], 0);
     let (leaf, restored) = start_leaf_router(&leaf_dir, leaf_addr, &hub_pin).await;
     assert_eq!(restored, leaf_pin);
     let after = send_trial_dm(&a, &ab, "A after restart").await;
@@ -2625,6 +2668,8 @@ async fn two_router_dms_and_receipts_recover_once_after_outage_and_restart() {
     let stored = send_trial_dm(&a, &ab, "while Bob is offline").await;
     assert_eq!(stored["receipt_state"], "StoredRemotely");
     assert_eq!(stored["retry_pending"], true);
+    let diagnostics = a.get("/api/v1/network").await.1;
+    assert_eq!(diagnostics["diagnostics"]["delivered_dms"], 4);
     let pending_path = "/api/v1/dms/pending";
     let (status, pending) = a.post(pending_path, json!({})).await;
     assert_eq!(status, 200);
@@ -2653,6 +2698,10 @@ async fn two_router_dms_and_receipts_recover_once_after_outage_and_restart() {
     wait_for_trial_receipt(&b, &ba, &stored, delivered).await;
     unlock_existing(&a).await;
     wait_for_trial_receipt(&a, &ab, &stored, delivered).await;
+    assert_eq!(
+        a.get("/api/v1/network").await.1["diagnostics"]["delivered_dms"],
+        5
+    );
     assert_eq!(
         a.post(pending_path, json!({})).await.1["messages"],
         json!([])

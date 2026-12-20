@@ -5,6 +5,9 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use serde_json::Value;
 use wbg_overlay::packet::{RouterAction, RouterRequest, RouterResponse};
 
+#[path = "router_traffic.rs"]
+mod traffic;
+
 const PREFIX: &str = "wbclaim1-";
 const LIFETIME: Duration = Duration::from_secs(300);
 const CHALLENGE_LIFETIME: Duration = Duration::from_secs(30);
@@ -34,6 +37,7 @@ struct Offer {
 
 pub(super) struct RouterOwner {
     started: Instant,
+    traffic: traffic::History,
     offer: Option<Offer>,
     controller: Option<Key>,
     challenge: Option<(Key, Instant)>,
@@ -43,6 +47,7 @@ impl RouterOwner {
     pub(super) fn load(store: &BlockStore, router: bool) -> Result<Self> {
         Ok(Self {
             started: Instant::now(),
+            traffic: traffic::History::default(),
             controller: if router {
                 store.router_controller()?
             } else {
@@ -141,6 +146,8 @@ impl DaemonCore {
         let mut staging = self.replica_staging.lock().map_err(|_| DaemonError::Io)?;
         self.blockstore.unclaim_router(key)?;
         staging.set_controller_paused(false);
+        drop(staging);
+        owner.traffic.change_owner(self, true);
         owner.controller = None;
         owner.challenge = None;
         owner.offer = None;
@@ -186,6 +193,7 @@ impl DaemonCore {
                     return Err(forbidden());
                 }
                 self.blockstore.claim_router(controller)?;
+                owner.traffic.change_owner(self, false);
                 owner.controller = Some(controller);
                 "linked"
             }

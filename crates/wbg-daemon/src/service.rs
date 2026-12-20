@@ -578,6 +578,9 @@ impl DaemonCore {
         self.sync_notify.notify_waiters();
         let _ = self.lock_account().await;
         self.overlay.shutdown();
+        if self.config.relay_enabled {
+            self.checkpoint_router_traffic(true);
+        }
     }
 
     async fn install_overlay_call_handler(self: &Arc<Self>) {
@@ -774,6 +777,7 @@ impl DaemonCore {
     async fn run_metadata_tick(&self) {
         if self.config.relay_enabled {
             self.overlay.mailbox_counts().await;
+            self.checkpoint_router_traffic(false);
         }
         if cfg!(feature = "preview-dm-calls")
             && let Some(rt) = self.unlocked.lock().await.as_mut()
