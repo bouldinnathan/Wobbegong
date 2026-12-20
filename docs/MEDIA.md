@@ -788,7 +788,11 @@ one-time repair. A destination that cannot be checked is retried later.
 `reported_complete` is the relay's availability report. `confirmed` means
 the destination acknowledged the complete upload during a repair.
 
-In development builds after v0.1.4, a complete copy that would expire
+In development builds after v0.1.4, `transfer_busy` means another transfer
+held the local slot. The worker tries again on its next pass. Waiting for
+that slot uses no router request and does not start a ten-minute delay.
+
+A complete copy that would expire
 just after its next check can move that check to one second after the
 reported expiry. The schedule can move back by up to one minute. Missing,
 past or distant dates leave the ten-minute interval unchanged. A fresh

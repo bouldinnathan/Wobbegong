@@ -8441,13 +8441,18 @@ async fn scheduled_repair_combines_partial_sources_and_honors_in_flight_deletion
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap();
     let expiry = u64::try_from(now.as_millis()).unwrap() + 630_000;
+    let probes = Arc::new(AtomicUsize::new(0));
+    let probe_counter = probes.clone();
     destination
         .set_sync_call_handler(move |call| match call {
-            AppCall::ReplicaProbe { .. } => AppReply::ReplicaProbeResult {
-                availability: wbg_overlay::ReplicaAvailability::Missing,
-                present: Vec::new(),
-                expires_at_ms: None,
-            },
+            AppCall::ReplicaProbe { .. } => {
+                probe_counter.fetch_add(1, Ordering::SeqCst);
+                AppReply::ReplicaProbeResult {
+                    availability: wbg_overlay::ReplicaAvailability::Missing,
+                    present: Vec::new(),
+                    expires_at_ms: None,
+                }
+            }
             AppCall::ReplicaStageChunk {
                 chunk_index,
                 data,
@@ -8476,10 +8481,32 @@ async fn scheduled_repair_combines_partial_sources_and_honors_in_flight_deletion
         .unwrap();
     let request = json!({"user_consented": true, "relay_spec": destination.peer_spec()});
     let path = |id: &str| format!("/api/v1/messages/{id}/attachments/0/schedule-relay-repair");
+    // Hold a manual transfer at the second source while the worker wakes.
+    // No destination probe was attempted, so a new wake can retry right away.
+    let repair = format!("/api/v1/messages/{bad_digest}/attachments/0/repair-relay-copy");
+    let (attempt, ()) = tokio::join!(api.post(&repair, request.clone()), async {
+        tokio::time::timeout(WAIT, reading.notified())
+            .await
+            .unwrap();
+        assert_eq!(api.post(&path(&deleted), request.clone()).await.0, 200);
+        wait_until(WAIT, || async {
+            api.get(JOBS).await.1["jobs"][0]["last_result"] == "transfer_busy"
+        })
+        .await;
+        assert_eq!(probes.load(Ordering::SeqCst), 0);
+        release.add_permits(1);
+    });
+    assert_eq!(attempt.0, 400);
+    assert!(
+        received.is_empty(),
+        "digest mismatch must stop the entire upload"
+    );
+    release.try_acquire().unwrap().forget();
     assert_eq!(api.post(&path(&deleted), request.clone()).await.0, 200);
     tokio::time::timeout(WAIT, reading.notified())
         .await
         .expect("repair reached the second source");
+    assert_eq!(probes.load(Ordering::SeqCst), 1);
     let delete = format!("/api/v1/messages/{deleted}/delete");
     assert_eq!(api.post(&delete, json!({})).await.0, 200);
     assert_eq!(api.get(JOBS).await.1["jobs"], json!([]));
@@ -8510,12 +8537,7 @@ async fn scheduled_repair_combines_partial_sources_and_honors_in_flight_deletion
         offered.clear();
     }
     assert!(received.is_empty(), "deleted message also caused an upload");
-    let repair = format!("/api/v1/messages/{bad_digest}/attachments/0/repair-relay-copy");
-    assert_eq!(api.post(&repair, request).await.0, 400);
-    assert!(
-        received.is_empty(),
-        "digest mismatch must stop the entire upload"
-    );
+    assert_eq!(probes.load(Ordering::SeqCst), 2);
     destination.shutdown();
     for source in sources {
         source.shutdown();

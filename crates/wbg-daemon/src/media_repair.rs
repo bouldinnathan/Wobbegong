@@ -536,7 +536,7 @@ impl DaemonCore {
     async fn run_due_relay_repair(&self) -> Result<()> {
         let now = unix_ms();
         let next = now.saturating_add(REPAIR_RECHECK_MS);
-        let (job, vault, attachment) = {
+        let (job, vault, attachment, permit) = {
             let guard = self.unlocked.lock().await;
             let Some(rt) = guard.as_ref() else {
                 return Ok(());
@@ -553,6 +553,15 @@ impl DaemonCore {
             else {
                 return Ok(());
             };
+            // Local contention hasn't used a router probe. Leave the job
+            // due for the next worker pass and avoid rewriting a busy vault
+            // at every tick. The normal window starts only with a slot.
+            let Ok(permit) = self.attachment_transfer_slot.try_acquire() else {
+                if job.last_result != "transfer_busy" {
+                    rt.vault.record_relay_repair(job.id, now, "transfer_busy")?;
+                }
+                return Ok(());
+            };
             // An interrupted mobile check must stay due, even if the app
             // stops before a resume signal. Other hosts reserve the retry
             // window before starting network work as usual.
@@ -560,7 +569,7 @@ impl DaemonCore {
                 rt.vault.record_relay_repair(job.id, next, "checking")?;
             }
             match dm_attachment(rt, &job.message_id, job.attachment_index) {
-                Ok((_, attachment)) => (job, Arc::downgrade(&rt.vault), attachment),
+                Ok((_, attachment)) => (job, Arc::downgrade(&rt.vault), attachment, permit),
                 Err(DaemonError::NotFound(_) | DaemonError::Forbidden(_)) => {
                     rt.vault.cancel_relay_repair(job.id)?;
                     return Ok(());
@@ -581,7 +590,7 @@ impl DaemonCore {
         let (outcome, expiry) = if job.attachment_handle != handle {
             ("attachment_changed", None)
         } else {
-            self.check_scheduled_destination(&job.relay_spec, &access, &cap, handle, false)
+            self.check_scheduled_destination(&job.relay_spec, &access, &cap, handle, false, permit)
                 .await
         };
         let guard = self.unlocked.lock().await;
@@ -615,6 +624,9 @@ impl DaemonCore {
             job_id: None,
             seed_id: Some(&seed.id),
         };
+        let Ok(permit) = self.attachment_transfer_slot.try_acquire() else {
+            return Ok("transfer_busy");
+        };
         Ok(self
             .check_scheduled_destination(
                 &seed.relay_spec,
@@ -622,6 +634,7 @@ impl DaemonCore {
                 &cap,
                 handle,
                 seed.attempts == 1,
+                permit,
             )
             .await
             .0)
@@ -634,6 +647,7 @@ impl DaemonCore {
         cap: &AttachmentCapability,
         handle: [u8; 32],
         initial_seed: bool,
+        _permit: tokio::sync::SemaphorePermit<'_>,
     ) -> (&'static str, Option<u64>) {
         let relays = self.client_routers().await;
         let Ok(destination) = connected_relay(&relays, spec) else {
@@ -642,9 +656,6 @@ impl DaemonCore {
         if !self.media_upload_allowed(&destination) {
             return ("destination_unavailable", None);
         }
-        let Ok(_permit) = self.attachment_transfer_slot.try_acquire() else {
-            return ("transfer_busy", None);
-        };
         if self.check_replica_repair(access).await.is_err() {
             return ("interrupted", None);
         }
