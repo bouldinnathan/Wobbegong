@@ -4081,9 +4081,7 @@ impl DaemonCore {
                 unix_ms(),
             )?;
             if !matched {
-                return Err(DaemonError::InvalidInput(
-                    "safety_code_mismatch".to_string(),
-                ));
+                return Err(DaemonError::SafetyCodeMismatch);
             }
             let updated = rt
                 .vault

@@ -2262,16 +2262,56 @@ body.pairing {
   white-space: nowrap;
 }
 
-#verify-local-code {
-  min-width: 0;
+#modal-verify .inline-row {
+  flex-wrap: wrap;
 }
 
-.safety-grid-mini {
-  padding: 8px;
-  border-radius: 6px;
+#modal-verify .muted-note {
+  color: var(--text-secondary);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+#modal-verify .field-label {
+  font-size: 13px;
+}
+
+#verify-code-label {
+  margin-right: auto;
+}
+
+#verify-code-groups {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  font: 600 clamp(14px, 5vw, 18px)/1.5 var(--font-mono);
+  color: var(--text-primary);
+  text-align: center;
+}
+
+#verify-code-groups > span {
+  padding: 4px 0;
+  border-radius: var(--radius-xs);
   background: var(--bg-elevated);
-  color: var(--text-success);
-  word-break: break-all;
+}
+
+#verify-safety-input {
+  font: 16px/1.4 var(--font-mono);
+  overflow-wrap: anywhere;
+  resize: vertical;
+}
+
+#modal-verify :focus-visible {
+  outline: 2px solid var(--text-info);
+  outline-offset: 2px;
+}
+
+#verify-safety-input[aria-invalid="true"] {
+  border-color: var(--text-danger);
+}
+
+#verify-safety-input[aria-invalid="true"] + #verify-code-feedback {
+  color: var(--text-danger);
 }
 
 .peer-pill-list {
@@ -2783,6 +2823,10 @@ body.pairing {
 }
 
 @media (max-width: 720px) {
+  #verify-code-groups {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
   body {
     display: flex;
     flex-direction: column;

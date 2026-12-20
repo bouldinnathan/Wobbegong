@@ -10665,14 +10665,19 @@ async fn full_blind_relay_e2ee_protocol_and_revocation_flow() {
         },
         &bob_safety[1..]
     );
-    for invalid in ["", "00000-00000-00000", &wrong_code] {
-        let (bad_ver, _) = alice_api
+    for (invalid, tag) in [
+        ("", "bad_request"),
+        ("00000-00000-00000", "bad_request"),
+        (wrong_code.as_str(), "safety_code_mismatch"),
+    ] {
+        let (bad_ver, error) = alice_api
             .post(
                 "/api/v1/contacts/verify",
                 json!({ "contact_id": bob_id, "safety_code": invalid }),
             )
             .await;
         assert_eq!(bad_ver, 400);
+        assert_eq!(error, json!({ "error": tag }));
     }
     let (_, contacts) = alice_api.get("/api/v1/contacts").await;
     assert_eq!(contacts["contacts"][0]["contact_id"], bob_id);

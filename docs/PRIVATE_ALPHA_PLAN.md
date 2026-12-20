@@ -42,9 +42,11 @@ In the DM sidebar, choose **Create invite**, generate a code, and copy it
 to share privately. The recipient chooses **Accept invite** and pastes it.
 The recipient's client opens the safety-code comparison after adding the
 contact. The inviter opens **Verify 60-Digit Code** once the contact appears
-in their conversation list. Copy your code and exchange codes through a
-channel you already trust. Paste the code you receive into the empty peer
-field. A match marks the contact verified on that device. Each person
+in their conversation list. Compare the 12 groups of five digits in person
+or exchange them over another channel you trust. **Copy** copies the full
+code. Enter the code your contact gives you in the empty field. If the
+codes differ, stop and check who you reached before sharing private
+information. A match marks the contact verified on that device. Each person
 verifies separately. Choose **Verify later** to leave the contact unverified
 and return through the conversation header. Codes can be pasted as 60 digits
 or in groups separated by hyphens or spaces.

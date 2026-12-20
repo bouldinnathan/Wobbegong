@@ -132,6 +132,10 @@ pub enum DaemonError {
     #[error("invalid_input: {0}")]
     InvalidInput(String),
 
+    /// A correctly formatted safety code did not match this contact.
+    #[error("safety_code_mismatch")]
+    SafetyCodeMismatch,
+
     /// Requested entity (`contact`, `message`, `space`, `channel`, `blob`) was not found.
     #[error("not_found: {0}")]
     NotFound(String),
@@ -326,6 +330,7 @@ impl DaemonError {
             Self::MediaLimitInUse => (409, "Conflict", "media_limit_in_use"),
             Self::ArchiveStorageFull => (507, "Insufficient Storage", "archive_storage_full"),
             Self::SsrfBlocked(_) => (400, "Bad Request", "ssrf_blocked_target"),
+            Self::SafetyCodeMismatch => (400, "Bad Request", "safety_code_mismatch"),
             Self::InvalidInput(_) | Self::Json | Self::Cbor | Self::NonLoopbackIpcBind => {
                 (400, "Bad Request", "bad_request")
             }

@@ -14446,23 +14446,55 @@
     }
   }
 
+  let pendingVerification = null;
+
+  function formatSafetyCode(raw) {
+    const code = raw.trim();
+    if (/^\d{60}$/.test(code)) return code.match(/\d{5}/g).join("-");
+    if (/^\d{5}(?:[- ]\d{5}){11}$/.test(code)) return code.replaceAll(" ", "-");
+    return null;
+  }
+
+  function verificationFeedback(message = "", invalid = false) {
+    el("verify-code-feedback").textContent = message;
+    const input = el("verify-safety-input");
+    if (invalid) {
+      input.setAttribute("aria-invalid", "true");
+      input.focus();
+    } else {
+      input.removeAttribute("aria-invalid");
+    }
+  }
+
   function openVerifyContactModal(contactId) {
     const contact = state.contacts.find((c) => c.contact_id === contactId);
     if (!state.unlocked || !contact?.safety_code) {
       return;
     }
+    const code = formatSafetyCode(contact.safety_code);
+    if (!code) {
+      showToast("The saved safety code is incomplete. Reopen the conversation and try again.", "error");
+      return;
+    }
+    clearContactVerification();
     el("verify-contact-name").textContent = contact.alias;
-    el("verify-local-code").value = contact.safety_code;
-    el("verify-safety-input").value = "";
+    el("verify-local-code").value = code;
+    el("verify-code-groups").replaceChildren(...code.split("-").map((group) => makeEl("span", "", group)));
     el("verify-contact-form").dataset.contactId = contact.contact_id;
     openModal("modal-verify");
     el("verify-safety-input").focus();
   }
 
   function clearContactVerification() {
+    pendingVerification = null;
+    clearManualCodeCopy(el("btn-copy-safety-code"));
     el("verify-contact-name").textContent = "";
     el("verify-local-code").value = "";
+    el("verify-code-groups").replaceChildren();
     el("verify-safety-input").value = "";
+    el("verify-safety-input").readOnly = false;
+    el("verify-code-submit").disabled = false;
+    verificationFeedback();
     delete el("verify-contact-form").dataset.contactId;
   }
 
@@ -14482,24 +14514,6 @@
       }
       return false;
     }
-  }
-
-  function copyCodeField(field, label, isVisible) {
-    const value = field.value;
-    const session = state.mediaSession;
-    const focus = document.activeElement;
-    const isCurrent = () => state.unlocked && state.mediaSession === session &&
-      field.value === value && isVisible();
-    if (!value || !isCurrent()) {
-      return;
-    }
-    return copyToClipboard(value, label, () => {
-      if (isCurrent() && document.activeElement === focus) {
-        field.focus();
-        field.select();
-        showToast("Copy the selected " + label + " manually.", "info");
-      }
-    });
   }
 
   function clearManualCodeCopy(button) {
@@ -15129,45 +15143,61 @@
     el("btn-toggle-dm-alerts").addEventListener("click", toggleDmAlerts);
 
     el("btn-copy-safety-code").addEventListener("click", () => {
-      return copyCodeField(el("verify-local-code"), "safety code", () =>
-        !el("modal-verify").classList.contains("hidden"));
+      const code = el("verify-local-code").value;
+      return copyCompactCode(el("btn-copy-safety-code"), code, "safety code", () =>
+        state.unlocked && el("verify-local-code").value === code && !el("modal-verify").classList.contains("hidden"));
     });
 
+    el("verify-safety-input").addEventListener("input", () => verificationFeedback());
     el("verify-contact-form").addEventListener("submit", async (ev) => {
       ev.preventDefault();
       const form = el("verify-contact-form");
       const contactId = form.dataset.contactId;
-      const safetyCode = el("verify-safety-input").value.trim();
-      const session = state.mediaSession;
-      if (!state.unlocked || !contactId || !safetyCode) {
+      if (!state.unlocked || !contactId || pendingVerification) return;
+      const input = el("verify-safety-input");
+      const safetyCode = formatSafetyCode(input.value);
+      if (!safetyCode) {
+        verificationFeedback("Enter 60 digits, together or in groups of five separated by spaces or hyphens.", true);
         return;
       }
+      const request = { session: state.mediaSession };
+      pendingVerification = request;
+      const current = () => state.unlocked && request.session === state.mediaSession &&
+        form.dataset.contactId === contactId && pendingVerification === request;
+      input.readOnly = true;
+      el("verify-code-submit").disabled = true;
+      verificationFeedback("Checking the code…");
       try {
         const res = await apiRequest("POST", "/api/v1/contacts/verify", {
           contact_id: contactId,
           safety_code: safetyCode,
         });
-        if (!state.unlocked || session !== state.mediaSession) {
-          return;
-        }
-        if (res.verified !== true) {
+        if (!current()) return;
+        if (res.verified !== true || res.contact_id !== contactId) {
           throw new Error("Contact verification was not confirmed.");
         }
         const c = state.contacts.find((item) => item.contact_id === contactId);
         if (c) {
           c.verified = true;
         }
-        if (form.dataset.contactId === contactId) {
-          closeModals();
-        }
+        closeModals();
         renderSidebar();
         renderConversationHeader();
         updateSecurityInspector();
         showToast("Contact verified.", "success");
       } catch (err) {
-        if (state.unlocked && session === state.mediaSession && form.dataset.contactId === contactId) {
-          showToast(err.status === 400 ? "The codes don’t match. Check all 60 digits with your contact." :
-            "Could not verify this contact. Try again.", "error");
+        if (current()) {
+          if (err.code === "safety_code_mismatch") {
+            verificationFeedback("The codes don’t match. Compare all 12 groups again over a trusted channel before sharing anything private.", true);
+          } else {
+            verificationFeedback("Could not verify this contact. Reopen the conversation and try again.");
+          }
+        }
+      } finally {
+        if (current()) {
+          pendingVerification = null;
+          input.readOnly = false;
+          el("verify-code-submit").disabled = false;
         }
       }
     });

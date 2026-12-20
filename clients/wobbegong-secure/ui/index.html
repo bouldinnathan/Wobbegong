@@ -900,28 +900,33 @@
     </div>
 
     <!-- Modal 4: 60-Digit Safety Code Verification -->
-    <div id="modal-verify" class="modal-card hidden">
+    <div id="modal-verify" class="modal-card hidden" role="dialog" aria-labelledby="verify-contact-title" aria-describedby="verify-contact-help">
       <div class="modal-header">
-        <h3>Verify contact</h3>
-        <button type="button" class="modal-close" data-close-modal>×</button>
+        <h3 id="verify-contact-title">Verify contact</h3>
+        <button type="button" class="modal-close" aria-label="Close verification" data-close-modal>×</button>
       </div>
       <div class="modal-body">
-        <p class="muted-note">
-          Exchange safety codes with <strong id="verify-contact-name"></strong> in person or
-          through another channel you already trust. Both codes should match.
+        <p id="verify-contact-help" class="muted-note">
+          Compare all 12 groups with <strong id="verify-contact-name"></strong> in person or
+          over another channel you trust. Enter the 60 digits they give you.
         </p>
 
-        <label class="field-label" for="verify-local-code">Your safety code</label>
-        <div class="inline-row">
-          <input type="text" id="verify-local-code" class="field-input mono-sm" readonly>
-          <button type="button" id="btn-copy-safety-code" class="btn btn-sm" aria-label="Copy your safety code">Copy</button>
+        <div class="stack-form">
+          <div class="inline-row">
+            <span id="verify-code-label" class="field-label">Your safety code</span>
+            <input type="hidden" id="verify-local-code">
+            <button type="button" id="btn-copy-safety-code" class="btn btn-sm" aria-label="Copy your safety code">Copy</button>
+          </div>
+          <div id="verify-code-groups" role="group" aria-labelledby="verify-code-label" dir="ltr"></div>
         </div>
 
-        <form id="verify-contact-form" class="stack-form" autocomplete="off">
+        <form id="verify-contact-form" class="stack-form" autocomplete="off" novalidate>
           <label class="field-label" for="verify-safety-input">Code from your contact</label>
-          <input type="text" id="verify-safety-input" class="field-input mono-sm" inputmode="numeric" spellcheck="false" required>
+          <textarea id="verify-safety-input" class="field-input" rows="4" dir="ltr" inputmode="numeric"
+            spellcheck="false" aria-describedby="verify-code-feedback" required></textarea>
+          <p id="verify-code-feedback" class="muted-note" role="status" aria-atomic="true"></p>
           <div class="inline-row">
-            <button type="submit" class="btn btn-emerald">Verify</button>
+            <button type="submit" id="verify-code-submit" class="btn btn-emerald">Verify</button>
             <button type="button" id="btn-verify-later" class="btn btn-secondary" data-close-modal>Verify later</button>
           </div>
         </form>

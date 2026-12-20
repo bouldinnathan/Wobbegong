@@ -3976,6 +3976,26 @@ if (acceptInviteCalls.length !== 3 || acceptInviteCalls[2].alias !== "cara" ||
     byId.get("verify-contact-name").textContent !== "cara") {
   throw new Error("Accepting once should open safety verification for the new contact");
 }
+const peerSafetyCode = byId.get("verify-safety-input");
+const localSafetyCode = byId.get("verify-local-code");
+const safetyGroups = byId.get("verify-code-groups");
+const safetyFeedback = byId.get("verify-code-feedback");
+const safetySubmit = byId.get("verify-code-submit");
+async function submitSafetyCode(value) {
+  peerSafetyCode.value = value;
+  await peerSafetyCode.dispatch("input");
+  await byId.get("verify-contact-form").dispatch("submit");
+}
+function expectSafetyDialogCleared() {
+  if (!byId.get("modal-verify").classList.contains("hidden") || peerSafetyCode.value ||
+      localSafetyCode.value || safetyGroups.children.length || safetyFeedback.textContent) {
+    throw new Error("Closing verification must clear both codes, the comparison groups and feedback");
+  }
+}
+await submitSafetyCode("12345");
+if (!safetyFeedback.textContent.includes("60 digits") || contactVerifyCalls.length) {
+  throw new Error("An incomplete code must explain the required length locally");
+}
 let rejectSafetyCopy;
 navigator.clipboard.writeText = () => new Promise((_resolve, reject) => { rejectSafetyCopy = reject; });
 const pendingSafetyCopy = byId.get("btn-copy-safety-code").click();
@@ -3984,7 +4004,8 @@ byId.get("compose-input").focus();
 rejectSafetyCopy(new Error("Clipboard access denied"));
 await pendingSafetyCopy;
 navigator.clipboard.writeText = writeToClipboard;
-if (document.activeElement !== byId.get("compose-input") || byId.get("verify-local-code").value) {
+expectSafetyDialogCleared();
+if (document.activeElement !== byId.get("compose-input")) {
   throw new Error("A delayed clipboard denial should leave the dismissed safety code clear");
 }
 if (!byId.get("modal-verify").classList.contains("hidden") ||
@@ -4004,10 +4025,13 @@ if (!requiredContacts || !composePolicy.textContent.includes("Verified contacts 
   throw new Error("Requiring verification must block the unverified composer");
 }
 await byId.get("btn-verify-contact").click();
-const peerSafetyCode = byId.get("verify-safety-input");
-const localSafetyCode = byId.get("verify-local-code");
 if (peerSafetyCode.value || !/^\d{5}(?:-\d{5}){11}$/.test(localSafetyCode.value)) {
   throw new Error("The peer field must start blank and the local code must be available separately");
+}
+if (safetyGroups.children.length !== 12 ||
+    safetyGroups.children.some((group) => group.tagName !== "SPAN" || !/^\d{5}$/.test(group.textContent)) ||
+    safetyGroups.children.map((group) => group.textContent).join("-") !== localSafetyCode.value) {
+  throw new Error("The twelve visible groups must match the full safety code in order");
 }
 await byId.get("verify-contact-form").dispatch("submit");
 if (contactVerifyCalls.length !== 0) {
@@ -4018,27 +4042,30 @@ const exchangedCode = clipboardWrites.at(-1);
 if (exchangedCode !== localSafetyCode.value || peerSafetyCode.value) {
   throw new Error("Copying the local safety code must keep the peer field blank");
 }
-peerSafetyCode.value = "00000-".repeat(11) + "00000";
-await byId.get("verify-contact-form").dispatch("submit");
+await submitSafetyCode(exchangedCode.replace("-", "x"));
+if (contactVerifyCalls.length || !safetyFeedback.textContent.includes("60 digits")) {
+  throw new Error("An unexpected character among 60 digits must be rejected locally");
+}
+await submitSafetyCode("00000-".repeat(11) + "00000");
 if (!byId.get("btn-verify-contact").textContent.includes("Unverified") ||
-    byId.get("modal-verify").classList.contains("hidden")) {
+    byId.get("modal-verify").classList.contains("hidden") || safetySubmit.disabled ||
+    !safetyFeedback.textContent.includes("don’t match") || !byId.get("btn-send-message").disabled) {
   throw new Error("A wrong peer code must leave the contact unverified and the form open");
 }
-peerSafetyCode.value = exchangedCode;
-await byId.get("verify-contact-form").dispatch("submit");
+const beforeCorrectedCode = contactVerifyCalls.length;
+await submitSafetyCode(exchangedCode.replaceAll("-", " "));
 await new Promise((r) => setTimeout(r, 60));
 
-if (!byId.get("btn-verify-contact").textContent.includes("Verified Shield")) {
-  throw new Error("Contact shield did not activate");
+if (contactVerifyCalls.length !== beforeCorrectedCode + 1 || contactVerifyCalls.at(-1).safety_code !== exchangedCode ||
+    !byId.get("btn-verify-contact").textContent.includes("Verified Shield")) {
+  throw new Error("A corrected space-separated code must verify once in the daemon's canonical format");
 }
 if (!composePolicy.textContent.startsWith("Verified contact ·") || byId.get("btn-send-message").disabled) {
   throw new Error("Verifying a contact must release the composer while preserving the strict policy");
 }
 requireVerified.checked = false;
 await requireVerified.dispatch("change");
-if (peerSafetyCode.value || localSafetyCode.value) {
-  throw new Error("Closing the verification modal must clear both fields");
-}
+expectSafetyDialogCleared();
 
 // 3. Verify consent-gated link unfurl (MUST NOT auto-fetch on input!)
 const linkInput = byId.get("compose-input");
