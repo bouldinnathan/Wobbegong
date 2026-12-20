@@ -148,10 +148,10 @@ def stage(args, stage_dir):
     commit_file.write_bytes(manifest_bytes)
     shutil.copyfile(args.sbom, release / args.sbom.name)
     shutil.copyfile(args.license_file, release / "LICENSE.txt")
-    write_install_instructions(stage_dir, args.version, bootstrap)
+    write_install_instructions(stage_dir, args.version, bootstrap, package_version)
 
 
-def write_install_instructions(stage_dir, version, bootstrap):
+def write_install_instructions(stage_dir, version, bootstrap, package_version):
     url = f"{REPOSITORY}/releases/download/v{version}/{bootstrap.name}"
     digest = hashlib.sha256(bootstrap.read_bytes()).hexdigest()
     download_line = (
@@ -164,6 +164,10 @@ def write_install_instructions(stage_dir, version, bootstrap):
     readme = (PACKAGE_DIR / "RELEASE_README.md.in").read_text()
     for mode in ("desktop", "headless", "router"):
         readme = readme.replace(f"@INSTALL_{mode.upper()}@", f"{download_line} --{mode})")
+    readme = readme.replace(
+        "@INSTALL_PORTABLE@",
+        f'{download_line} --portable {package_version} && "$HOME/Wobbegong-portable/current/start")',
+    )
     (stage_dir / "README.md").write_text(readme)
     (stage_dir / "install-command.txt").write_text(f"{download_line} --desktop)\n")
 

@@ -27,6 +27,21 @@ Compare the fingerprint with the operator before choosing **Trust and connect**.
 Wobbegong saves the key and reconnects after unlock. Verify changed keys
 independently. Leave the field blank to create a local account.
 
+## Portable Linux desktop
+
+For a separate desktop without administrator access, use this command on
+x86-64 Linux with glibc 2.39+, libgcc, Python 3.9+, curl, flock, GnuPG and zstd.
+It verifies the signed package, installs under `~/Wobbegong-portable` and
+opens a separate vault. Your system packages and services stay unchanged.
+
+```sh
+@INSTALL_PORTABLE@
+```
+
+Reopen with `"$HOME/Wobbegong-portable/current/start"`. Keep `data/`
+private and in place. To update, close the app and use the newer release’s
+portable command. This option has no automatic updates.
+
 ## Headless client
 
 On your Linux host, paste this into a terminal.

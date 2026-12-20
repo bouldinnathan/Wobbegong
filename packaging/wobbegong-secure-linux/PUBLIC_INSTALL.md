@@ -53,6 +53,44 @@ Both units come with the package. Selecting a role without saved settings
 can enable it for the first time. A busy default router port stops setup.
 Use interactive setup to select another port.
 
+## Portable desktop
+
+**Development only.** The published installer lacks `--portable`. Run the
+command below from the root of a trusted development checkout as your
+regular user. You need x86-64 Linux with glibc 2.39 or later, libgcc, curl,
+flock, gpg, zstd and Python 3.9 or later. Choose a private directory under a
+trusted parent on a local filesystem that allows executable files.
+
+The installer puts the files in `$HOME/Wobbegong-portable` by default.
+The command after `&&` opens the app.
+
+```sh
+sh packaging/wobbegong-secure-linux/install-release.sh --portable 0.1.3-1 && "$HOME/Wobbegong-portable/current/start"
+```
+
+To reopen, run `"$HOME/Wobbegong-portable/current/start"`. To use a different
+location, pass its absolute directory path after the version at installation
+and replace `$HOME/Wobbegong-portable` in every command.
+
+To pair manually, start with `"$HOME/Wobbegong-portable/current/start" --no-open`.
+Leave it running and use a second terminal to get the local URL and a
+one-time code. Open the URL on this computer and enter the code privately.
+
+```sh
+"$HOME/Wobbegong-portable/current/wbg" --data-dir "$HOME/Wobbegong-portable/data" ui url
+"$HOME/Wobbegong-portable/current/wbg" --data-dir "$HOME/Wobbegong-portable/data" ui access-code
+```
+
+**Keep `data/` private and intact.** It holds this vault and device identity.
+Never clone it to run another client. A fallback browser may leave history
+or settings on the host. Portable updates are manual. Quit the app and
+rerun the installer with a newer approved exact version and the same
+directory. Choose the version from a trusted release announcement. The
+installer checks the publisher signature, package version and platform.
+It refuses downgrades and a switch while the launcher is running. The
+previous program directory stays on disk. Launch only through
+`current/start`. System services and package update settings stay unchanged.
+
 ## Open the desktop app
 
 Open Wobbegong from the application menu. Accept the suggested name or enter

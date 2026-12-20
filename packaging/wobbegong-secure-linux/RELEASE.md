@@ -52,7 +52,11 @@ For a packaging-only correction, bump `--package-release` so existing users
 receive the corrected packages through their package manager.
 
 Keep versioned installers immutable. Publish changes with the next version
-and generate all three role commands from the same `install-linux.sh` asset.
+and generate the three system roles and the portable desktop command from
+the same `install-linux.sh` asset. The portable command pins the complete
+package version including the revision. It requires the published package,
+detached signature and public key in the pacman feed. Publish the README
+only after the signed files are reachable.
 Check that its package feed supplies the matching CLI before publishing.
 Older one-paste commands must retain their original checksums.
 

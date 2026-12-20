@@ -14,6 +14,193 @@ die() {
     exit 1
 }
 
+package_version() {
+    case "$1" in ''|*[!0-9.-]*) die 'Choose an exact package version such as 0.1.3-1.' ;; esac
+    printf '%s\n' "$1" | grep -Eq '^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}-[0-9]{1,6}$' ||
+        die 'Choose an exact package version such as 0.1.3-1.'
+}
+
+# Install only the desktop payload of an approved, signed release. This path
+# never adds a system trust anchor, registers services or runs package hooks.
+portable_install() {
+    PATH=/usr/sbin:/usr/bin:/sbin:/bin
+    export PATH
+    umask 077
+    [ "$(id -u)" -ne 0 ] || die 'Run portable setup as your regular desktop user.'
+    [ "$(uname -sm)" = "Linux x86_64" ] || die 'Portable setup requires Linux x86-64.'
+    for tool in curl flock gpg python3 zstd; do
+        command -v "$tool" >/dev/null || die "Install $tool first, then retry portable setup."
+    done
+    [ "$#" -ge 2 ] && [ "$#" -le 3 ] || die 'Use --portable VERSION [ABSOLUTE_DIRECTORY].'
+    version=$2
+    destination=${3-"$HOME/Wobbegong-portable"}
+    case "$destination" in /*) ;; *) die 'Use an absolute path for the portable desktop.' ;; esac
+    package_version "$version"
+    work=$(mktemp -d /tmp/wobbegong-portable.XXXXXXXX)
+    trap 'rm -r -- "$work"' EXIT
+    trap 'exit 1' HUP INT TERM
+    artifact="$feed/arch/x86_64/wobbegong-$version-x86_64.pkg.tar.zst"
+    for file in publisher.gpg payload.sig payload; do
+        case "$file" in
+            publisher.gpg) url=$feed/wobbegong.gpg; limit=262144 ;;
+            payload.sig) url=$artifact.sig; limit=65536 ;;
+            payload) url=$artifact; limit=134217728 ;;
+        esac
+        curl --disable --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 240 \
+            --max-filesize "$limit" -fsSL "$url" -o "$work/$file" ||
+            die 'Portable download failed. Check the approved package version and connection.'
+    done
+    mkdir -m 0700 "$work/gnupg"
+    gpg --no-options --homedir "$work/gnupg" --batch --no-auto-key-retrieve \
+        --no-default-keyring --keyring "$work/publisher.gpg" --status-fd 1 \
+        --verify "$work/payload.sig" "$work/payload" >"$work/signature" 2>"$work/diagnostic" &&
+        awk -v key="$publisher" '
+            $1 == "[GNUPG:]" && $2 == "VALIDSIG" { count++; trusted = ($3 == key || $NF == key) }
+            $1 == "[GNUPG:]" && $2 ~ /^(EXPKEYSIG|EXPSIG|REVKEYSIG|BADSIG|ERRSIG)$/ { bad = 1 }
+            END { exit !(count == 1 && trusted && !bad) }
+        ' "$work/signature" || die 'Portable package failed publisher verification. Nothing was installed.'
+
+    python3 -I - "$work" "$version" "$destination" <<'PORTABLE'
+import fcntl, json, os, re, resource, shutil, stat, subprocess, sys, tarfile, tempfile
+from pathlib import Path
+
+work, version, root = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
+if sys.version_info < (3, 9):
+    sys.exit("Portable setup requires Python 3.9 or newer.")
+programs = {"wobbegong", "wbg", "wbgd"}
+members = {f"usr/bin/{name}": name for name in programs}
+members.update({
+    ".PKGINFO": ".PKGINFO",
+    "usr/share/doc/wobbegong/build.json": "build.json",
+    "usr/share/doc/wobbegong/THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.txt",
+    "usr/share/licenses/wobbegong/LICENSE": "LICENSE",
+})
+
+
+def release_number(text):
+    if not re.fullmatch(r"(?:0|[1-9]\d{0,5})(?:\.(?:0|[1-9]\d{0,5})){2}-[1-9]\d{0,5}", text, re.ASCII):
+        sys.exit("Invalid portable release number.")
+    return tuple(map(int, re.split("[.-]", text)))
+
+
+def require_private(path):
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        sys.exit("Use a private folder you own (mode 0700), without symbolic links.")
+
+
+def unpack(stage):
+    # Bound decompression independently of the download limit. Never extract
+    # a path, link, mode or ownership value supplied by the archive.
+    with tempfile.TemporaryFile(dir=work) as plain:
+        soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+        cap = 192 * 1024 * 1024
+        resource.setrlimit(resource.RLIMIT_FSIZE, (cap if soft < 0 else min(cap, soft), hard))
+        subprocess.run(["zstd", "-qdc", "--memory=128MB", work / "payload"], stdout=plain, check=True)
+        plain.seek(0)
+        with tarfile.open(fileobj=plain, mode="r:") as archive:
+            seen = set()
+            for entry in archive:
+                if entry.name not in members:
+                    continue
+                if entry.name in seen or not entry.isfile() or entry.size <= 0 or entry.issparse():
+                    sys.exit("Invalid portable package member.")
+                seen.add(entry.name)
+                name = members[entry.name]
+                with archive.extractfile(entry) as source, (stage / name).open("xb") as target:
+                    shutil.copyfileobj(source, target)
+                if name in programs:
+                    (stage / name).chmod(0o700)
+            if seen != members.keys():
+                sys.exit("The portable package is incomplete.")
+    fields = (stage / ".PKGINFO").read_text().splitlines()
+    for key, expected in (("pkgname", "wobbegong"), ("pkgver", version), ("arch", "x86_64")):
+        if [row for row in fields if row.startswith(key + " = ")] != [key + " = " + expected]:
+            sys.exit("The signed package does not match the approved version or platform.")
+    manifest = json.loads((stage / "build.json").read_text())
+    if (manifest["architecture"] != "x86_64" or
+            f'{manifest["release_version"]}-{manifest["package_release"]}' != version or
+            manifest.get("pinned_remote_relays") is not True):
+        sys.exit("The signed build metadata does not match this portable release.")
+    libc = os.confstr("CS_GNU_LIBC_VERSION") or ""
+    needed = manifest["elf_glibc_minimum"]
+    if (not libc.startswith("glibc ") or
+            tuple(map(int, libc[6:].split("."))) < tuple(map(int, needed.split(".")))):
+        sys.exit("This portable release requires glibc " + needed + " or newer.")
+    # Probe the authenticated executable before switching, including libgcc
+    # and filesystem execute permission. Help never opens a vault.
+    subprocess.run([stage / "wobbegong", "--help"], stdout=subprocess.DEVNULL, check=True)
+    (stage / "start").write_text("""#!/bin/sh
+set -eu
+umask 077
+case "$#:${1:-}" in 0:|1:--no-open) ;; *) echo 'Use start or start --no-open.' >&2; exit 1 ;; esac
+script=$(readlink -f -- "$0") || exit 1
+base=$(dirname -- "$script")
+data=$(dirname -- "$base")/data
+for dir in "$base" "$base/.." "$data"; do
+    [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -c '%u:%a' -- "$dir")" = "$(id -u):700" ] ||
+        { echo 'The portable desktop needs its original private folders.' >&2; exit 1; }
+done
+exec 9<"$base/.."
+flock -sn 9 || { echo 'Wait for portable setup to finish.' >&2; exit 1; }
+[ "$base" = "$(readlink -f -- "$base/../current")" ] ||
+    { echo 'Launch the installed version with current/start.' >&2; exit 1; }
+unset WBG_YOUTUBE_DATA_API_KEY_FILE WBG_DATA_DIR
+exec "$base/wobbegong" --data-dir "$data" --ui-port 0 --allow-pinned-remote-relays "$@"
+""")
+    (stage / "start").chmod(0o700)
+
+
+def install():
+    requested = release_number(version)
+    if requested < (0, 1, 3, 1):
+        sys.exit("Choose a portable release from 0.1.3-1 onward.")
+    current = root / "current"
+    data = root / "data"
+    root.mkdir(mode=0o700, exist_ok=True)
+    require_private(root)
+    lock = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit("Close the portable desktop or wait for the other installer, then retry.")
+    if current.is_symlink():
+        previous = os.readlink(current)
+        if not previous.startswith("release-"):
+            sys.exit("Unexpected portable installation. Choose a new directory.")
+        installed = release_number(previous.removeprefix("release-"))
+        require_private(root / previous)
+        require_private(data)
+        if requested == installed:
+            sys.exit("Already installed. Reopen with current/start in your portable folder.")
+        if requested < installed:
+            sys.exit("Portable downgrades are disabled.")
+    elif any(root.iterdir()):
+        sys.exit("Choose a new folder or an existing portable installation.")
+    release = root / ("release-" + version)
+    if os.path.lexists(release):
+        sys.exit("This version directory already exists. Check for an interrupted installation.")
+    with tempfile.TemporaryDirectory(dir=root) as directory:
+        pending = Path(directory)
+        stage = pending / "release"
+        stage.mkdir(0o700)
+        unpack(stage)
+        (pending / "current").symlink_to(release.name)
+        if not current.is_symlink():
+            data.mkdir(0o700)
+        stage.rename(release)
+        (pending / "current").replace(current)
+    print("Portable desktop installed. Start it with current/start in your chosen folder.")
+    print("Keep data/ private and in place. Updates are manual. No system package or service changed.")
+
+
+try:
+    install()
+except (OSError, ValueError, KeyError, tarfile.TarError, subprocess.CalledProcessError) as error:
+    sys.exit(f"Could not install the portable release ({type(error).__name__}). Check permissions, space and required libraries.")
+PORTABLE
+}
+
 # A transfer carries data only. Neither the installer nor the receiving
 # machine's trusted keyring is obtained from the removable drive.
 offline_files() {
@@ -29,15 +216,16 @@ download_offline_file() {
 }
 
 case "${1:-}" in
+    --portable)
+        portable_install "$@"
+        exit 0 ;;
     --prepare-offline|--offline-update)
         [ "$#" -eq 3 ] || die 'Use --prepare-offline VERSION DIRECTORY or --offline-update VERSION DIRECTORY without other options.'
         PATH=/usr/sbin:/usr/bin:/sbin:/bin
         export PATH
         version=$2
         transfer=$3
-        case "$version" in ''|*[!0-9.-]*) die 'Choose an exact package version such as 0.1.3-1.' ;; esac
-        printf '%s\n' "$version" | grep -Eq '^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}-[0-9]{1,6}$' ||
-            die 'Choose an exact package version such as 0.1.3-1.'
+        package_version "$version"
         [ -n "$transfer" ] || die 'Choose a transfer directory.'
         deb=wobbegong_${version}_amd64.deb
         if [ "$1" = --prepare-offline ]; then
@@ -69,7 +257,7 @@ for option do
             case "$option" in --auto-updates) automatic=yes ;; *) automatic=no ;; esac ;;
         --unattended) unattended=yes ;;
         --accept-system-upgrade) system_upgrade=yes ;;
-        *) die 'Unknown option. Choose --desktop, --headless, --router, or --repair.' ;;
+        *) die 'Unknown option. Choose --desktop, --headless, --router, --portable VERSION or --repair.' ;;
     esac
 done
 

@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-20T18:57:02Z",
+  "updated_at": "2026-12-20T19:05:55Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Dev preserves Discord thread links and flags conflicting text and missing replies. Restart, browser and click-only link checks passed. Posting and sync remain unavailable."
+      "note": "Signed v0.1.4 candidate 5ead7d1 awaits approval. Dev portable setup preserved an account on Ubuntu 26.04 restart and a signed v0.1.3 to staged v0.1.4 upgrade in isolated Manjaro. More distribution and service checks remain open."
     },
     {
       "id": "B-02",

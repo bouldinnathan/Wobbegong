@@ -531,7 +531,7 @@ and the [existing import formats](ROADMAP.md#discord-style-dataset-imports).
 
 ## EXT | 8. Platforms, interface and integrations
 
-- [ ] EXT-01 Extend signed Linux installs to more distributions through one bootstrap. Add portable and unattended profiles. Development builds include [read-only diagnostics](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-local-status-in-a-development-build) and [package repair](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#repair-an-installed-linux-package). Isolated pacman and APT transactions restored a missing CLI. The APT check used Ubuntu 26.04 outside the installer support list.
+- [ ] EXT-01 [implemented] Extend signed Linux installs to more distributions through one bootstrap. Add portable and unattended profiles. Development builds include [read-only diagnostics](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-local-status-in-a-development-build) and [package repair](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#repair-an-installed-linux-package). Isolated pacman and APT transactions restored a missing CLI. The APT check used Ubuntu 26.04 outside the installer support list.
 - [ ] EXT-02 Provide signed release channels, restart scheduling and verified peer or offline updates. Require separate consent for whole-system upgrades and preserve compatible recovery state.
 - [ ] EXT-03 Transfer selected settings and encrypted backups across devices without reviving deleted content, cloning node identities or exposing recovery secrets.
 - [ ] EXT-04 Expose a versioned carrier API and manual encrypted import and export. Support fragments, one-way delivery, delayed acknowledgments and duplicate rejection.
@@ -547,8 +547,16 @@ EXT-01 also includes [unattended setup](../packaging/wobbegong-secure-linux/PUBL
 in the same development installer. Isolated fixtures exercised all three
 roles, private listener defaults, saved settings, failed setup and separate
 Arch upgrade consent. A signed pacman desktop install passed with a local
-mirror and simulated login and sudo in a Manjaro namespace. Live service
-provisioning, portable installs and more distributions remain open.
+mirror and simulated login and sudo in a Manjaro namespace.
+
+The [portable desktop](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#portable-desktop)
+uses the same installer without administrator access. A signed v0.1.3
+install on Ubuntu 26.04 restarted locked and reopened the same account.
+An isolated Manjaro trial upgraded v0.1.3 to the staged v0.1.4 package
+and preserved the account identity. It rejected tampering, a swapped
+version, a linked target, an update while running and a downgrade. Both trials
+used the browser launcher without opening a window. Qualification on
+another distribution and live unattended service setup remain open.
 
 EXT-02 adds [one-time service restarts](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#schedule-one-restart).
 A disposable systemd user timer restarted a running test service, left
