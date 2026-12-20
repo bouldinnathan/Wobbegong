@@ -431,6 +431,9 @@ keeps the same account through restarts, network changes and updates.
 - [x] MEDIA-01 Check encrypted file previews, voice notes and GIF search with keyboard, touch and reduced motion. Collapse long codes and copy the full value on request.
 - [x] MEDIA-02 Separate session playback from offline retention. Queue saves with per-item progress and cancellation. Recover partial saves.
 - [ ] MEDIA-03 Improve adaptive playback, source switching, formats and hardware decoding. Keep YouTube in its consented official player with provider ads and availability.
+  Uploaded videos support [range retries](MEDIA.md#resume-an-offline-save)
+  and failover between approved sources. Adaptive renditions, broader
+  format compatibility and hardware decoding remain open.
 - [x] MEDIA-04 Synchronize play, pause, seek, late join and reconnect for uploads and authorized YouTube sessions.
 - [ ] MEDIA-05 Replace periodic capture frames with endpoint-encrypted, congestion-controlled audio and video. Verify native capture, consent and reconnect.
 - [ ] MEDIA-06 [implemented] Clear screen sharing on both ends after stop, permission loss or disconnect. Check stale frames across browsers and devices.

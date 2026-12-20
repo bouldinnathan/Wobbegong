@@ -177,6 +177,14 @@ stops outstanding reads for that stream. The app checks access again
 before writing each part. A router may already have received a cancelled
 request. A repair limited to one source stays limited to that source.
 
+If playback stops advancing for three seconds, **Retry stream** reopens
+the same attachment and restores the playback position, speed and playing
+or paused state. A brief interruption clears on its own. In the saved
+video picker, **Retry playback** on a local copy reads only this device.
+A decoding error can indicate an unsupported codec or a damaged file.
+Changing routers may not help. The app never switches to a full-file
+download on its own.
+
 Once the complete file opens, the player uses its verified browser copy
 and resumes at the current position. That copy stays playable for the session
 if there is too little storage to save it. Use **Keep offline** on the opened
@@ -198,7 +206,7 @@ discards the stage. If the quota is full, the staged copy can still play
 for the session. After freeing space, choose **Retry saving offline** to save
 the complete stage from the host's cache without downloading the video again
 or changing the playback position.
-If the range player fails, **Open full file** also completes an active
+If the range player fails, **Fetch full file** also completes an active
 **Save as you watch** job with the verified bytes. The player can continue
 using the full file while you free space and retry the staged save.
 

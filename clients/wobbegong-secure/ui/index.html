@@ -1216,6 +1216,7 @@
           </div>
           <div id="saved-video-player"></div>
           <p id="saved-video-status" class="muted-note" role="status"></p>
+          <button id="btn-saved-video-retry" type="button" class="btn btn-xs btn-secondary hidden">Retry playback</button>
           <div class="inline-row">
             <button id="btn-saved-video-retain" type="button" class="btn btn-xs btn-secondary hidden"
                     title="Save when every part arrives during playback">Save as you watch</button>
@@ -1416,6 +1417,7 @@
       </div>
       <div class="modal-body">
         <video id="watch-video" class="attachment-media-video" controls playsinline preload="metadata"></video>
+        <p id="watch-stream-status" class="muted-note" role="status"></p>
         <p id="watch-copy-status" class="muted-note hidden" role="status"></p>
         <p id="watch-relay-status" class="muted-note hidden" role="status"></p>
         <ul id="watch-relay-details" class="relay-copy-details muted-note hidden" aria-label="Last relay check"></ul>
@@ -1428,7 +1430,8 @@
           <button type="button" id="btn-watch-save-progress" class="btn btn-sm btn-secondary hidden">Save as you watch</button>
           <button type="button" id="btn-watch-save-offline" class="btn btn-sm btn-secondary hidden">Keep offline</button>
           <button type="button" id="btn-watch-check-relays" class="btn btn-sm btn-secondary hidden">Check relay copies</button>
-          <button type="button" id="btn-watch-open-full" class="btn btn-sm btn-secondary hidden">Open full file</button>
+          <button type="button" id="btn-watch-retry-stream" class="btn btn-sm btn-secondary hidden">Retry stream</button>
+          <button type="button" id="btn-watch-open-full" class="btn btn-sm btn-secondary hidden">Fetch full file</button>
         </div>
       </div>
     </div>

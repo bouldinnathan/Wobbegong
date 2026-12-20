@@ -7228,6 +7228,8 @@
     state.watchSession = newWatchSession(message, {
       attachmentIndex,
       allowSync: message.scope_kind === "dm",
+      player,
+      rangeUrl: inlinePlayer || entry.fullSessionFile ? null : entry.url,
       attachment: entry.attachment ?? null,
       streamFailed: false,
       savedOffline: entry.availableOffline === true || (copyStatus !== null && copyStatus.saved_chunks === copyStatus.total_chunks),
@@ -7479,6 +7481,93 @@
     }
   }
 
+  function playbackPosition(player) {
+    return {
+      position: Number.isFinite(player.currentTime) ? player.currentTime : 0,
+      playing: !player.paused && !player.ended,
+      rate: player.playbackRate,
+    };
+  }
+
+  function playbackNotice(session, text = "", retry = false, offerFile = false) {
+    const watch = session === state.watchSession;
+    if (!watch && session !== savedVideoPreview) return;
+    window.clearTimeout(session.stallTimer);
+    session.stallTimer = null;
+    session.canRetry = retry;
+    const note = el(watch ? "watch-stream-status" : "saved-video-status");
+    if (note.textContent !== text) note.textContent = text;
+    el(watch ? "btn-watch-retry-stream" : "btn-saved-video-retry").classList.toggle("hidden", !retry);
+    if (watch) {
+      session.streamFailed = offerFile && !session.fullSessionFile;
+      el("btn-watch-open-full").classList.toggle("hidden", !session.streamFailed);
+    }
+  }
+
+  function watchForStall(session) {
+    if (!session?.rangeUrl || session.fullSessionFile || session.stallTimer != null || session.canRetry) return;
+    const player = session.player;
+    if (!session.fileSwitch && (player.paused || player.ended)) return;
+    const position = player.currentTime;
+    const timer = window.setTimeout(() => {
+      if (timer !== session.stallTimer) return;
+      session.stallTimer = null;
+      // A stalled network fetch may be harmless while buffered video still plays.
+      if (!session.fileSwitch && (player.paused || player.ended || player.currentTime !== position)) return;
+      playbackNotice(session, session.localOnly
+        ? "Waiting for the saved copy. Retry reads only this device."
+        : "Video is buffering. Retry the stream or check your router connection.", true, true);
+    }, 3000);
+    session.stallTimer = timer;
+  }
+
+  function bindPlaybackRecovery(player, current) {
+    for (const event of ["waiting", "stalled"]) {
+      player.addEventListener(event, () => watchForStall(current()));
+    }
+    for (const event of ["playing", "canplay", "seeking", "pause", "ended"]) {
+      player.addEventListener(event, () => {
+        const session = current();
+        if (session && !player.error && !session.fileSwitch) playbackNotice(session);
+      });
+    }
+    player.addEventListener("error", () => {
+      const session = current();
+      if (!session) return;
+      const code = player.error?.code;
+      if (code === 1) return;
+      const canStream = Boolean(session.rangeUrl && !session.fullSessionFile);
+      if (session.fileSwitch) {
+        session.failedSwitch = session.fileSwitch;
+        session.fileSwitch = null;
+      }
+      if (code === 3) {
+        playbackNotice(session, "This browser could not decode the video. The codec may be unsupported or the file damaged.", false, canStream);
+      } else if (!canStream) {
+        playbackNotice(session, "This browser could not play the complete video. Check the file format and codec.");
+      } else if (session.localOnly) {
+        playbackNotice(session, "Could not play the saved copy. Retry reads only this device.", true);
+      } else {
+        playbackNotice(session, code === 2
+          ? "The video connection was interrupted. Check your router and retry the stream."
+          : "The stream is unavailable or this browser cannot play its format. Retry or open the complete file.",
+          true, true);
+      }
+    });
+  }
+
+  function retryVideoStream(session) {
+    if (!state.unlocked || !session?.canRetry || !session.rangeUrl || session.fullSessionFile) return;
+    const player = session.player;
+    // Reuse the original message-scoped route, including its local-only suffix.
+    // A retry cannot opt into saving, a full fetch, or any new source.
+    session.fileSwitch = session.failedSwitch || session.fileSwitch || playbackPosition(player);
+    session.failedSwitch = null;
+    playbackNotice(session, session.localOnly ? "Reopening the saved copy…" : "Retrying the stream…");
+    player.src = session.rangeUrl;
+    watchForStall(session);
+  }
+
   async function openCompleteWatchFile(keepOffline) {
     const watch = state.watchSession;
     if (!watch?.attachment || watch.retentionPending ||
@@ -7496,17 +7585,11 @@
     watch.savedOffline = result.availableOffline;
     if (!watch.fullSessionFile) {
       const player = el("watch-video");
-      watch.fileSwitch = {
-        position: player.currentTime,
-        playing: !player.paused && !player.ended,
-        rate: player.playbackRate,
-      };
+      watch.fileSwitch = watch.failedSwitch || watch.fileSwitch || playbackPosition(player);
+      watch.failedSwitch = null;
+      playbackNotice(watch);
       watch.fullSessionFile = true;
       player.src = result.url;
-    }
-    if (watch.streamFailed) {
-      watch.streamFailed = false;
-      setWatchControls("");
     }
     renderWatchCopyStatus(watch);
     if (watch.copyStatus?.saving_while_playing) {
@@ -7514,11 +7597,11 @@
     }
   }
 
-  async function restoreWatchPlayback() {
-    const watch = state.watchSession;
+  async function restoreWatchPlayback(watch) {
     const resume = watch?.fileSwitch;
     if (resume) {
-      const player = el("watch-video");
+      const player = watch.player;
+      playbackNotice(watch);
       const end = Number.isFinite(player.duration) ? player.duration : Infinity;
       player.currentTime = Math.min(resume.position, end);
       setWatchPlaybackRate(player, resume.rate);
@@ -7526,18 +7609,19 @@
         try {
           await player.play();
         } catch (_err) {
-          if (watch === state.watchSession && watch.fileSwitch === resume && resume.playing) {
-            setWatchControls("Press Play to continue.");
+          if (watch.fileSwitch === resume && resume.playing) {
+            playbackNotice(watch, "Press Play to continue.");
           }
         }
       }
-      if (watch !== state.watchSession || watch.fileSwitch !== resume) {
+      if (watch.fileSwitch !== resume) {
         return;
       }
       watch.fileSwitch = null;
+      if (watch !== state.watchSession) return;
       scheduleWatchPlayback();
     }
-    return applyWatchPlayback();
+    if (watch && watch === state.watchSession) return applyWatchPlayback();
   }
 
   function cancelWatchSignals(watch) {
@@ -7577,7 +7661,7 @@
       }
       let update = signal;
       if (playback) {
-        if (watch.fileSwitch) {
+        if (watch.fileSwitch || watch.failedSwitch) {
           return;
         }
         if (watch.videoId && performance.now() - playback.observedAt > WATCH_PLAYBACK_REFRESH_MS) {
@@ -7658,6 +7742,7 @@
       if (watch.fileSwitch) {
         watch.fileSwitch.playing = false;
       }
+      if (watch.failedSwitch) watch.failedSwitch.playing = false;
       el("watch-video").pause();
     } else if (watch === youtubeReview?.watch) {
       postYouTubeWatch(youtubeReview, "wbg-youtube-watch-hold");
@@ -7778,6 +7863,7 @@
       return;
     }
     stopWatchSync(watch, notify);
+    playbackNotice(watch);
     state.watchSession = null;
     renderRelayProbeDetails(el("watch-relay-details"), null);
     const player = el("watch-video");
@@ -10293,6 +10379,7 @@
     if (!preview) {
       return;
     }
+    playbackNotice(preview);
     savedVideoPreview = null;
     window.clearInterval(preview.storageTimer);
     preview.player.pause();
@@ -10323,14 +10410,15 @@
     const autoSave = !stored && el("save-dm-videos").checked;
     const preview = {
       player, search, entry, messageId: entry.message_id, buttonKey, offline: stored,
+      localOnly: stored,
+      rangeUrl: videoRangeUrl(entry.message_id, entry.attachment_index) + (stored ? "/local" : ""),
       storage: null, storagePending: autoSave, storageChecking: false, storageRevision: 0,
       storageTimer: null, storageNote: "",
     };
     savedVideoPreview = preview;
-    player.addEventListener("error", () => {
-      if (savedVideoPreview === preview) {
-        note.textContent = stored ? "Could not play the stored video." : "Could not play the video from connected relays.";
-      }
+    bindPlaybackRecovery(player, () => savedVideoPreview === preview ? preview : null);
+    player.addEventListener("loadedmetadata", () => {
+      if (savedVideoPreview === preview) return restoreWatchPlayback(preview);
     });
     note.textContent = "";
     el("saved-video-title").textContent = name;
@@ -10349,7 +10437,7 @@
       }
       renderSavedVideoStorage(preview);
     }
-    player.src = videoRangeUrl(entry.message_id, entry.attachment_index) + (stored ? "/local" : "");
+    player.src = preview.rangeUrl;
     player.focus();
     void player.play().catch((err) => {
       if (savedVideoPreview === preview && err.name === "NotAllowedError") {
@@ -15509,7 +15597,8 @@
     for (const event of ["play", "pause", "waiting", "playing", "seeking", "seeked", "ended", "ratechange"]) {
       watchPlayer.addEventListener(event, scheduleWatchPlayback);
     }
-    watchPlayer.addEventListener("loadedmetadata", restoreWatchPlayback);
+    bindPlaybackRecovery(watchPlayer, () => state.watchSession);
+    watchPlayer.addEventListener("loadedmetadata", () => restoreWatchPlayback(state.watchSession));
     for (const event of ["loadedmetadata", "seeked", "ended"]) {
       watchPlayer.addEventListener(event, () => refreshWatchCopyStatus(state.watchSession));
     }
@@ -15519,16 +15608,8 @@
         return refreshWatchCopyStatus(watch);
       }
     });
-    watchPlayer.addEventListener("error", () => {
-      const watch = state.watchSession;
-      if (watch?.attachment) {
-        watch.fileSwitch = null;
-        watch.streamFailed = !watch.fullSessionFile;
-        setWatchControls(watch.streamFailed
-          ? "Could not stream this video. Open the complete file to try again."
-          : "This browser could not play the complete video.");
-      }
-    });
+    el("btn-watch-retry-stream").addEventListener("click", () => retryVideoStream(state.watchSession));
+    el("btn-saved-video-retry").addEventListener("click", () => retryVideoStream(savedVideoPreview));
     el("btn-watch-save-offline").addEventListener("click", () => openCompleteWatchFile(true));
     el("btn-watch-save-progress").addEventListener("click", toggleWatchVideoRetention);
     el("btn-watch-check-relays").addEventListener("click", checkWatchRelayCopies);

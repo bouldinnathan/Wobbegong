@@ -506,15 +506,16 @@ Ogg session playback uses browser byte ranges and authenticates each encrypted
 chunk before sending it to the player. The daemon keeps up to 8 MiB of recently
 fetched ciphertext in memory for seeks and reuse until the vault locks.
 **Keep offline** reuses those bytes and verifies the complete attachment before
-storing it within the disk quota. **Open full file** is available if the range
-player fails. Once the complete file opens, playback switches to the verified
+storing it within the disk quota. If a video stalls, **Retry stream** uses the
+same range route. **Fetch full file** requests the complete attachment.
+Once the complete file opens, playback switches to the verified
 browser copy at the current position. The file remains playable for the session
 if the offline save exceeds the quota. Codec support depends on the browser.
 
 Choose **Save as you watch** on a DM video card or in the player to collect
 the authenticated parts fetched during range playback. This uses one in-memory
 staging copy per unlocked vault, up to 64 MiB of ciphertext. It also uses parts
-already in the session cache and the verified bytes from **Open full file**.
+already in the session cache and the verified bytes from **Fetch full file**.
 Once every part arrives, Wobbegong checks the
 complete digest and writes the encrypted offline copy atomically within the
 disk quota. Use **Keep offline**

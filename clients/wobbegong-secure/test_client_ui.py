@@ -2574,6 +2574,7 @@ const watchSyncCalls = [];
 const watchRefreshTimers = new Map();
 const watchPlaybackTimeouts = new Map();
 const watchActivityTimeouts = new Map();
+let videoStallTimeouts = null;
 let holdSharedVideoHistory = false;
 let releaseSharedVideoHistory = null;
 let holdNextWatchPlayback = false;
@@ -2736,9 +2737,10 @@ globalThis.window = {
     setItem: (k, v) => { localStore.set(k, String(v)); },
   },
   setTimeout(fn, ms) {
-    if (ms === 24000) {
+    if (ms === 24000 || (ms === 3000 && videoStallTimeouts)) {
       const id = Symbol("watch playback timeout");
-      const timers = fn.name === "expireSharedVideo" ? watchActivityTimeouts : watchPlaybackTimeouts;
+      const timers = ms === 3000 ? videoStallTimeouts :
+        fn.name === "expireSharedVideo" ? watchActivityTimeouts : watchPlaybackTimeouts;
       timers.set(id, () => {
         if (timers.delete(id)) return fn();
       });
@@ -2752,6 +2754,7 @@ globalThis.window = {
     if (typeof id === "symbol") {
       watchPlaybackTimeouts.delete(id);
       watchActivityTimeouts.delete(id);
+      videoStallTimeouts?.delete(id);
     } else {
       clearTimeout(id);
     }
@@ -5647,6 +5650,19 @@ if (localVideo.src !== "/media/video/" + archivedCommonsEntry.message_id + "/2/l
     localVideo.paused || !byId.get("compose-attachments-list").classList.contains("hidden")) {
   throw new Error("Saved playback should read from the local-only stream and leave the draft alone");
 }
+const localRetry = byId.get("btn-saved-video-retry");
+const localRoute = localVideo.src;
+const downloadsBeforeRetry = mediaDownloads.length;
+localVideo.error = { code: 2 };
+await localVideo.dispatch("error");
+if (localRetry.classList.contains("hidden")) throw new Error("A failed saved stream should offer a retry");
+await localRetry.click();
+localVideo.error = null;
+await localVideo.dispatch("loadedmetadata");
+if (savedVideoPlayer.children[0].src !== localRoute || mediaDownloads.length !== downloadsBeforeRetry ||
+    commonsRequests.length !== providerBeforeOfflineSearch) {
+  throw new Error("Retrying a saved video must stay local without a full download or provider request");
+}
 await byId.get("btn-close-saved-video").click();
 if (localVideo.src || !localVideo.paused || savedVideoPlayer.children.length ||
     document.activeElement !== localVideoButton) {
@@ -6500,6 +6516,56 @@ if (videoCopyStatusCalls[0] !== "/api/v1/messages/seed-read-msg-1/attachments/1/
 if (videoRelayChecks.length || checkVideoRelays.classList.contains("hidden")) {
   throw new Error("Reporting a partial local copy should offer a relay check without starting one");
 }
+{
+  const streamNote = byId.get("watch-stream-status");
+  const retry = byId.get("btn-watch-retry-stream");
+  const full = byId.get("btn-watch-open-full");
+  const route = sessionPlayer.src;
+  videoStallTimeouts = new Map();
+  sessionPlayer.currentTime = 17.25;
+  sessionPlayer.playbackRate = 1.5;
+  await sessionPlayer.play();
+  sessionPlayer.readyState = 2;
+  await sessionPlayer.dispatch("waiting");
+  if (videoStallTimeouts.size !== 1 || !retry.classList.contains("hidden")) {
+    throw new Error("Brief buffering must wait before offering a stream retry");
+  }
+  sessionPlayer.readyState = 4;
+  await sessionPlayer.dispatch("playing");
+  if (videoStallTimeouts.size || !retry.classList.contains("hidden")) {
+    throw new Error("Resumed playback must cancel the stall notice");
+  }
+  sessionPlayer.readyState = 2;
+  await sessionPlayer.dispatch("stalled");
+  const [showStall] = videoStallTimeouts.values();
+  if (!showStall) throw new Error("A stalled stream should start the grace period");
+  showStall();
+  videoStallTimeouts = null;
+  if (!streamNote.textContent || retry.classList.contains("hidden") || full.classList.contains("hidden") ||
+      videoRequests().length) {
+    throw new Error("A sustained stall should offer retry and a separate full-file choice without fetching it");
+  }
+  await retry.click();
+  // Simulate a browser resetting playback as it reloads the range source.
+  sessionPlayer.currentTime = 0;
+  sessionPlayer.playbackRate = 1;
+  sessionPlayer.pause();
+  sessionPlayer.readyState = 4;
+  await sessionPlayer.dispatch("loadedmetadata");
+  if (sessionPlayer.src !== route || sessionPlayer.currentTime !== 17.25 || sessionPlayer.playbackRate !== 1.5 ||
+      sessionPlayer.paused || videoRequests().length || !retry.classList.contains("hidden")) {
+    throw new Error("Stream retry must resume the same range, position and speed without a full download");
+  }
+  sessionPlayer.error = { code: 3 };
+  await sessionPlayer.dispatch("error");
+  if (!/decode/i.test(streamNote.textContent) || !retry.classList.contains("hidden") || videoRequests().length) {
+    throw new Error("A decode error must explain the problem without retrying the stream or downloading the file");
+  }
+  sessionPlayer.error = null;
+  sessionPlayer.pause();
+  sessionPlayer.currentTime = 0;
+  sessionPlayer.playbackRate = 1;
+}
 await checkVideoRelays.click();
 const relayCopyNote = byId.get("watch-relay-status");
 const watchRelayDetails = byId.get("watch-relay-details");
@@ -6566,7 +6632,13 @@ if (videoRetentionCalls.at(-1)?.body.enabled !== true ||
     !videoCopyNote.textContent.includes("Saving as you watch") || videoRequests().length) {
   throw new Error("Starting from the attachment card must enable saving before requesting ranges");
 }
+sessionPlayer.error = { code: 2 };
 await sessionPlayer.dispatch("error");
+if (byId.get("btn-watch-retry-stream").classList.contains("hidden") ||
+    byId.get("btn-watch-open-full").classList.contains("hidden") || videoRequests().length) {
+  throw new Error("Network errors must offer a retry without opening the complete file automatically");
+}
+sessionPlayer.error = null;
 await byId.get("btn-watch-open-full").click();
 if (!sessionPlayer.src.startsWith("blob:") || videoRequests().at(-1).cache_on_disk !== false ||
     !byId.get("btn-watch-open-full").classList.contains("hidden") ||
