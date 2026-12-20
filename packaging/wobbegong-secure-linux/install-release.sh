@@ -251,8 +251,63 @@ UNIT
     (set -C; cat "$work/router.env" >"$config/router.env") || die 'Router configuration exists. Retry to keep it.'
 }
 
+# Journal only the installer-owned files until the package transaction succeeds.
+# The backup is root-owned. Never restore privileged files from the user's workdir.
+backup=
+rollback=
+remember_file() {
+    [ ! -L "$1" ] || die "Refusing to replace a link at $1."
+    if [ -e "$1" ]; then
+        [ -f "$1" ] || die "Expected a regular file at $1."
+        if [ -z "$backup" ]; then
+            backup=$(sudo mktemp -d /var/tmp/wobbegong-feed.XXXXXXXX)
+        fi
+        sudo cp -p -- "$1" "$backup/${1##*/}"
+        rollback="$1 $rollback"
+    else
+        rollback="new:$1 $rollback"
+    fi
+}
+
+finish_setup() {
+    result=$?
+    trap - EXIT HUP INT TERM
+    failed=no
+    for item in $rollback; do
+        case "$item" in
+            new:*) sudo rm -f -- "${item#new:}" || failed=yes ;;
+            *) sudo cp -p -- "$backup/${item##*/}" "$item" || failed=yes ;;
+        esac
+    done
+    if [ "$failed" = yes ]; then
+        printf 'Feed rollback failed. Review the package settings and backup at %s.\n' "$backup" >&2
+        result=1
+    elif [ -n "$backup" ]; then
+        sudo rm -r -- "$backup"
+    fi
+    rm -rf -- "$work"
+    exit "$result"
+}
+
+commit_feed() {
+    rollback=
+    # Finish privileged cleanup before launching a long-lived desktop window.
+    if [ -n "$backup" ]; then
+        sudo rm -r -- "$backup"
+        backup=
+    fi
+}
+
+write_source() {
+    if [ "$manager" = apt ]; then
+        printf 'Types: deb\nURIs: %s/apt\nSuites: stable\nComponents: main\nArchitectures: amd64\nSigned-By: /etc/apt/keyrings/wobbegong.gpg\n' "$1"
+    else
+        printf '[wobbegong]\nSigLevel = Required DatabaseRequired TrustedOnly\nServer = %s/arch/$arch\n' "$1"
+    fi
+}
+
 work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
+trap finish_setup EXIT
 trap 'exit 1' HUP INT TERM
 check_vault before
 if [ "$mode" = router ] && [ ! -e "$config/router.env" ]; then
@@ -290,43 +345,41 @@ if [ "$automatic" = yes ] && [ "$manager" = pacman ]; then
 fi
 
 sudo -v || die 'Administrator access is required. No package settings were changed.'
-# Disable only this project's obsolete source before a prerequisite refresh.
-# Keep a root-owned copy outside the package manager's active configuration.
-apt_source=/etc/apt/sources.list.d/wobbegong.sources
-pac_source=/etc/pacman.d/wobbegong.conf
-keep_apt_source=no
-keep_pac_source=no
-if [ "$manager" = apt ] && [ -f "$apt_source" ]; then
-    sudo install -D -m 0600 "$apt_source" /var/backups/wobbegong/previous.sources
-    if grep -Fq '/wobbegong-releases/' "$apt_source"; then
-        sudo mv "$apt_source" "$apt_source.disabled"
-    else
-        keep_apt_source=yes
-    fi
+case "$manager" in
+    apt) source_file=/etc/apt/sources.list.d/wobbegong.sources ;;
+    pacman) source_file=/etc/pacman.d/wobbegong.conf ;;
+esac
+previous_feed=https://raw.githubusercontent.com/bouldinnathan/wobbegong-releases/refs/heads/packages
+if [ -e "$source_file" ]; then
+    [ -f "$source_file" ] && [ ! -L "$source_file" ] ||
+        die "Review $source_file before retrying."
+    write_source "$feed" | cmp -s - "$source_file" ||
+        write_source "$previous_feed" | cmp -s - "$source_file" ||
+        printf '%s\n' '# Wobbegong setup interrupted. Rerun its installer to enable.' | cmp -s - "$source_file" ||
+        die "Review $source_file. Setup will not replace a customized repository file."
 fi
+remember_file "$source_file"
 if [ "$manager" = apt ] && ! command -v gpg >/dev/null; then
+    # The retired repository must not block installation of GnuPG.
+    if [ -f "$source_file" ]; then sudo rm -- "$source_file"; fi
     sudo apt-get update
     sudo apt-get install -y gpg
 fi
 curl --proto '=https' --tlsv1.2 -fsSL "$feed/wobbegong.gpg" -o "$work/publisher.gpg"
 mkdir -m 0700 "$work/gnupg"
-fingerprint=$(gpg --homedir "$work/gnupg" --batch --with-colons --show-keys "$work/publisher.gpg" |
-    awk -F: '$1 == "pub" { primary = 1 } $1 == "fpr" && primary { print $10; primary = 0 }')
+gpg --homedir "$work/gnupg" --batch --with-colons --show-keys "$work/publisher.gpg" >"$work/publisher.info"
+fingerprint=$(awk -F: '$1 == "pub" { primary = 1 } $1 == "fpr" && primary { print $10; primary = 0 }' "$work/publisher.info")
 [ "$fingerprint" = "$publisher" ] || die 'The package publisher key did not match.'
 
 if [ "$manager" = apt ]; then
+    remember_file /etc/apt/keyrings/wobbegong.gpg
     sudo install -D -m 0644 "$work/publisher.gpg" /etc/apt/keyrings/wobbegong.gpg
-    printf 'Types: deb\nURIs: %s/apt\nSuites: stable\nComponents: main\nArchitectures: amd64\nSigned-By: /etc/apt/keyrings/wobbegong.gpg\n' "$feed" |
-        sudo tee /etc/apt/sources.list.d/wobbegong.sources >/dev/null
+    write_source "$feed" | sudo tee "$source_file" >/dev/null
     if ! sudo apt-get -o APT::Update::Error-Mode=any update; then
-        if [ "$keep_apt_source" = yes ]; then
-            sudo install -m 0644 /var/backups/wobbegong/previous.sources "$apt_source"
-        else
-            sudo mv "$apt_source" "$apt_source.disabled"
-        fi
         die 'Could not refresh APT. Check connectivity and rerun setup.'
     fi
     sudo apt-get install -y wobbegong
+    commit_feed
     if [ "$automatic" = yes ]; then
         sudo apt-get install -y unattended-upgrades
         sudo tee /etc/apt/apt.conf.d/52wobbegong-updates >/dev/null <<'EOF'
@@ -345,27 +398,19 @@ EOF
         sudo rm -f /etc/apt/apt.conf.d/52wobbegong-updates
     fi
 else
-    if [ -f "$pac_source" ]; then
-        sudo install -D -m 0600 "$pac_source" /var/backups/wobbegong/previous.conf
-        if ! grep -Fq '/wobbegong-releases/' "$pac_source"; then keep_pac_source=yes; fi
+    if ! sudo pacman-key --list-keys "$publisher" >/dev/null 2>&1; then
+        sudo pacman-key --add "$work/publisher.gpg"
     fi
-    sudo pacman-key --add "$work/publisher.gpg"
     sudo pacman-key --lsign-key "$publisher"
-    printf '[wobbegong]\nSigLevel = Required DatabaseRequired TrustedOnly\nServer = %s/arch/$arch\n' "$feed" |
-        sudo tee /etc/pacman.d/wobbegong.conf >/dev/null
+    write_source "$feed" | sudo tee "$source_file" >/dev/null
     if ! grep -Fxq 'Include = /etc/pacman.d/wobbegong.conf' /etc/pacman.conf; then
+        remember_file /etc/pacman.conf
         printf '\nInclude = /etc/pacman.d/wobbegong.conf\n' | sudo tee -a /etc/pacman.conf >/dev/null
     fi
     if ! sudo pacman -Syu --needed wobbegong/wobbegong; then
-        # Keep the Include target present so the normal pacman config parses.
-        if [ "$keep_pac_source" = yes ]; then
-            sudo install -m 0644 /var/backups/wobbegong/previous.conf "$pac_source"
-        else
-            printf '%s\n' '# Wobbegong setup interrupted. Rerun its installer to enable.' |
-                sudo tee "$pac_source" >/dev/null
-        fi
         die 'Upgrade interrupted. Finish a full system upgrade before installing packages.'
     fi
+    commit_feed
     if [ "$automatic" = yes ]; then
         sudo tee /etc/systemd/system/wobbegong-arch-updates.service >/dev/null <<'EOF'
 [Unit]

@@ -17,6 +17,24 @@ ADDRESSES = """\
 """
 STUB = r"""#!/bin/sh
 echo "${0##*/} $*" >> "$HOME/calls"
+if [ -f "$HOME/migration" ]; then
+    failure=$(cat "$HOME/migration")
+    case "${0##*/} $*" in
+        'curl '*) for target do :; done; echo public-key > "$target"; exit 0 ;;
+        'gpg '*)
+            if [ "$failure" = key ]; then echo pub:; echo fpr:::::::::WRONG:; exit 0; fi ;;
+        'sudo mktemp '*|'sudo cp '*|'sudo rm '*|'sudo install '*|'sudo tee '*) exec "$@" ;;
+        'sudo apt-get -o '*|'sudo pacman -Syu '*)
+            case "$failure" in
+                refresh) exit 1 ;;
+                cancel) kill -TERM "$PPID"; exit 1 ;;
+            esac
+            if [ "$1" = pacman ] && [ "$failure" = signature ]; then exit 1; fi ;;
+        'sudo apt-get install -y wobbegong') [ "$failure" != signature ]; exit $? ;;
+        'wbg --service-vault vault list --selected') echo '{"vault_status": "found"}'; exit 0 ;;
+        'wbg --service-vault ui url') echo http://127.0.0.1:28421/; exit 0 ;;
+    esac
+fi
 case "${0##*/} $*" in
     'ip -o addr show up scope global') cat "$HOME/addresses" ;;
     'ip -4 route show default') echo 'default via 192.168.1.1 dev wlan0 proto dhcp metric 600' ;;
@@ -45,7 +63,7 @@ class RouterInstallerTests(unittest.TestCase):
         for directory in ("/lib", "/lib64", "/usr/lib", "/usr/lib64"):
             if Path(directory).is_dir():
                 cls.base.extend(["--ro-bind", directory, directory])
-        for name in "sh id uname awk grep cat mkdir mktemp rm cmp".split():
+        for name in "sh id uname awk grep cat mkdir mktemp rm cmp cp install tee".split():
             binary = shutil.which(name)
             if not binary:
                 raise unittest.SkipTest(f"Missing installer prerequisite: {name}")
@@ -69,12 +87,14 @@ class RouterInstallerTests(unittest.TestCase):
         stub.chmod(0o755)
 
     def sandbox(self, *args, answers="", expected=0):
-        # The only writable host mount is the disposable home.
+        # Writable mounts are all inside the disposable test directory.
         command = [
             *self.base, "--bind", self.home, "/home/tester", "--chdir", "/home/tester",
+            "--bind", self.home / "etc", "/etc", "--tmpfs", "/var/tmp",
             "--ro-bind", self.home / "os-release", "/etc/os-release",
             "--ro-bind", self.home / "passwd", "/etc/passwd", "--ro-bind", INSTALLER, "/installer",
         ]
+        (self.home / "etc").mkdir(exist_ok=True)
         for name in "ip sudo systemctl curl gpg wbg wbgd".split():
             command.extend(["--ro-bind", self.home / "stub", f"/usr/bin/{name}"])
         command.extend(["--", "/bin/sh", *args])
@@ -139,6 +159,62 @@ class RouterInstallerTests(unittest.TestCase):
         self.assertIn("System upgrade cancelled", self.output)
         self.assertNotIn("sudo ", calls)
         self.assertFalse(self.config.exists())
+
+    def test_feed_migration_is_reversible_until_the_package_installs(self):
+        root = self.home / "etc"
+        old = "https://raw.githubusercontent.com/bouldinnathan/wobbegong-releases/refs/heads/packages"
+        saved = {
+            self.config: "WBG_ROUTER_LISTEN=10.1.0.2:20000\nWBG_ROUTER_BOOTSTRAP=none\n",
+            self.home / ".local/state/wobbegong-router/node.key": "router identity",
+            self.config.with_name("headless-vault.path"): "/home/tester/vault",
+            self.home / "vault/vault.db": "existing account",
+            root / "apt/apt.conf.d/52wobbegong-updates": "saved preference",
+            root / "apt/sources.list.d/other.sources": "unrelated repository",
+            root / "pacman.conf": "[options]\nInclude = /etc/pacman.d/other.conf\n",
+            root / "pacman.d/other.conf": "[other]\n",
+        }
+        for path, content in saved.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+        key = root / "apt/keyrings/wobbegong.gpg"
+        key.parent.mkdir(parents=True)
+        key.write_text("original key")
+        for arch in (False, True):
+            source = root / ("pacman.d/wobbegong.conf" if arch else "apt/sources.list.d/wobbegong.sources")
+            contents = (f"[wobbegong]\nSigLevel = Required DatabaseRequired TrustedOnly\nServer = {old}/arch/$arch\n"
+                        if arch else f"Types: deb\nURIs: {old}/apt\nSuites: stable\nComponents: main\n"
+                        "Architectures: amd64\nSigned-By: /etc/apt/keyrings/wobbegong.gpg\n")
+            source.write_text(contents)
+            (self.home / "os-release").write_text("ID=arch\n" if arch else "ID=debian\nVERSION_ID=13\n")
+            role = "--router" if arch else "--headless"
+            for fault in ("key", "refresh", "signature", "cancel", "mixed", "success"):
+                with self.subTest(arch=arch, fault=fault):
+                    (self.home / "migration").write_text(fault)
+                    (self.home / "calls").write_text("")
+                    original = contents + ("extra repository\n" if fault == "mixed" else "")
+                    source.write_text(original)
+                    before = key.read_text()
+                    ok = fault == "success"
+                    self.sandbox("/installer", role, answers="y\n\n" if arch else "\n",
+                                 expected=0 if ok else 1)
+                    calls = (self.home / "calls").read_text()
+                    self.assertEqual(source.read_text(), original.replace("wobbegong-releases", "Wobbegong")
+                                     if ok else original)
+                    self.assertEqual(key.read_text(), "public-key\n" if ok and not arch else before)
+                    for path, content in saved.items():
+                        extra = "\nInclude = /etc/pacman.d/wobbegong.conf\n" if (
+                            ok and arch and path == root / "pacman.conf") else ""
+                        self.assertEqual(path.read_text(), content + extra)
+                    if ok:
+                        self.assertIn(f"enable --now wobbegong-{role[2:]}.service", calls)
+                        if not arch:
+                            self.assertIn("wbg --service-vault ui url", calls)
+                    else:
+                        self.assertNotIn("enable --now", calls)
+                    self.assertNotIn("pacman-key --add", calls)
+                    if fault in ("key", "mixed"):
+                        self.assertNotIn("sudo pacman-key", calls)
+                        self.assertNotIn("sudo apt-get", calls)
 
 
 if __name__ == "__main__":
