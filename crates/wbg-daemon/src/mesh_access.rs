@@ -353,7 +353,7 @@ pub(crate) async fn refresh(
 }
 
 pub(crate) fn check(node: &OverlayNode, key: Option<&[u8; 32]>) -> Result<()> {
-    if node.mesh_restricted() && !key.is_some_and(|key| node.mesh_allows(key)) {
+    if key.map_or_else(|| node.mesh_restricted(), |key| !node.mesh_allows(key)) {
         return Err(wbg_overlay::OverlayError::MeshAccessDenied.into());
     }
     Ok(())

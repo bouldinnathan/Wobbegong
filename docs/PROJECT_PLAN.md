@@ -338,6 +338,13 @@ Independent and private installations must keep working without a public list.
 
 ### Existing network capabilities and remaining work
 
+In development, [Mesh and the CLI](ROUTER_LINKS.md#change-a-clients-trust-in-a-router)
+separate a temporary disconnect from forgetting a saved approval or blocking
+a key across restarts. A changed key requires separate review at the same
+address. The original pin and live tunnel survived a failed replacement
+in the loopback trial. The browser allowed cancellation and required both
+fingerprints to be checked before a successful change.
+
 The development build shows nearby routers for review and reconnects to
 approved keys. A provisioned [signed private list](PRIVATE_ROUTER_DIRECTORY.md)
 can connect fresh clients automatically. Two local clients exchanged encrypted
@@ -360,7 +367,7 @@ the router identity and the client reconnected on TCP 19410.
 
 - [x] NET-01 [released] Persist offline mode and routing privacy choices. Block silent single-relay fallback in strict mode and label degraded routes otherwise.
 - [x] NET-02 [released] Add retry, change port, invitation and offline choices. Show lock, approval, direct or relayed connections, pending messages and recovery.
-- [ ] NET-03 Separate disconnect, forget, block and verified key replacement. Keep old trust and queued data if replacement fails.
+- [x] NET-03 Separate disconnect, forget, block and verified key replacement. Keep old trust and queued data if replacement fails.
 - [x] NET-04 Include a pinned address in router invitations. Refuse mismatches and unknown unattended hosts until approved.
 - [ ] NET-05 Enforce connection-bound permissions. Expire and withdraw public handles and explain residual metadata visible to operators.
 - [x] NET-06 [released] Separate discovery, key verification and admission. Bound peer selection and let optional LAN discovery fail without blocking other routes.

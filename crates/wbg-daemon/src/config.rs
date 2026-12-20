@@ -1401,7 +1401,7 @@ pub(crate) fn read_inbound_routers(data_dir: &Path) -> Result<Vec<wbg_overlay::R
         .collect()
 }
 
-fn read_pin_list(path: &Path) -> Result<Vec<String>> {
+fn pin_file_entries(path: &Path) -> Result<Vec<String>> {
     let file = match open_local_setting_for_read(path, MAX_SAVED_RELAY_FILE_BYTES) {
         Ok(file) => file,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -1419,6 +1419,11 @@ fn read_pin_list(path: &Path) -> Result<Vec<String>> {
     if parsed.len() > MAX_SAVED_RELAYS {
         return Err(DaemonError::SavedRelayPinsUnavailable);
     }
+    Ok(parsed)
+}
+
+fn read_pin_list(path: &Path) -> Result<Vec<String>> {
+    let parsed = pin_file_entries(path)?;
     let mut out = Vec::new();
     let mut addresses = HashMap::new();
     for item in parsed {
@@ -1447,7 +1452,7 @@ fn read_pin_list(path: &Path) -> Result<Vec<String>> {
     Ok(out)
 }
 
-fn saved_relay_spec(raw: &str) -> Option<(String, String, [u8; 32])> {
+pub(crate) fn saved_relay_spec(raw: &str) -> Option<(String, String, [u8; 32])> {
     if raw.len() > MAX_SAVED_RELAY_SPEC_BYTES {
         return None;
     }
@@ -1531,6 +1536,41 @@ pub(crate) fn forget_saved_relay(data_dir: &Path, relay_spec: &str) -> Result<bo
     existing.retain(|spec| *spec != current);
     write_saved_relays(data_dir, &existing)?;
     Ok(true)
+}
+
+/// Compare and swap in place, preserving the order of unrelated approvals.
+/// The caller holds the pin write lock through the authenticated handshake.
+pub(crate) fn replace_saved_relay(data_dir: &Path, old_spec: &str, new_spec: &str) -> Result<()> {
+    let (_, old_address, old_key) =
+        saved_relay_spec(old_spec).ok_or(DaemonError::RelayKeyMismatch)?;
+    let (new, new_address, new_key) =
+        saved_relay_spec(new_spec).ok_or(DaemonError::RelayKeyMismatch)?;
+    if old_address != new_address || old_key == new_key {
+        return Err(DaemonError::RelayKeyMismatch);
+    }
+    let mut pins = read_saved_relays(data_dir)?;
+    let pin = pins
+        .iter_mut()
+        .find(|pin| *pin == old_spec)
+        .ok_or(DaemonError::RelayKeyMismatch)?;
+    *pin = new;
+    write_saved_relays(data_dir, &pins)
+}
+
+const ROUTER_BLOCKS: &str = "blocked-routers.json";
+
+pub(crate) fn blocked_routers(dir: &Path) -> Result<Vec<String>> {
+    // Several different keys can be denied at the same address. These
+    // records never act as a source of pins for dialing.
+    pin_file_entries(&dir.join(ROUTER_BLOCKS))
+}
+
+pub(crate) fn save_router_blocks(dir: &Path, specs: &[String]) -> Result<()> {
+    if specs.len() > MAX_SAVED_RELAYS {
+        return Err(DaemonError::RelayPinsFull);
+    }
+    write_atomic_0600(&dir.join(ROUTER_BLOCKS), &serde_json::to_vec(specs)?)
+        .map_err(|_| DaemonError::RelayPinSaveFailed)
 }
 
 fn write_saved_relays(data_dir: &Path, relays: &[String]) -> Result<()> {

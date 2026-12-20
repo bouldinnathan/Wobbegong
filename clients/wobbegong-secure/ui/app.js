@@ -96,6 +96,7 @@
   const bundledGifFrames = new Map();
   const MAX_SHARED_GIF_RESULTS = 48;
   const RELAY_PINS_UNAVAILABLE = "Saved relay keys are unavailable. Restore a valid relays.json in this vault's directory to allow new connections.";
+  const RELAY_KEY_MISMATCH = "Relay identity verification failed. Saved keys are unchanged. Check with the operator through a separate trusted channel. For a planned change, choose Review key replacement in Mesh.";
   let commonsMediaSearch = null;
   let composerMediaKind = "gif";
   const COMMONS_PICKER_FORMATS = {
@@ -611,7 +612,7 @@
       }
       let message = detail;
       if (detail === "relay_key_mismatch") {
-        message = "Relay identity verification failed. Check the fingerprint with the operator. Your saved key has been kept.";
+        message = RELAY_KEY_MISMATCH;
       } else if (detail === "relay_timeout") {
         message = "Connection timed out. Check that the router is running, you’re on the right network or VPN, and the firewall allows this TCP port. Then retry.";
       } else if (detail === "relay_connection_refused") {
@@ -627,7 +628,7 @@
       } else if (detail === "remote_transport_disabled") {
         message = "Remote relays are disabled for this launch. Open the installed Wobbegong app or start with --allow-pinned-remote-relays.";
       } else if (detail === "mesh_access_denied") {
-        message = "This private mesh requires an approved device and router. Check the invitation and both profiles’ access lists with the administrator.";
+        message = "Check Mesh for a disconnected or blocked router. On a private mesh, confirm the invitation and both profiles’ access lists with the administrator.";
       } else if (detail === "relay_pins_unavailable") {
         message = RELAY_PINS_UNAVAILABLE;
       } else if (detail === "relay_pin_save_failed") {
@@ -920,6 +921,11 @@
   }
 
   function backWithinWorkspace() {
+    const trustDialog = document.getElementById("relay-trust-dialog");
+    if (trustDialog?.open) {
+      trustDialog.close();
+      return true;
+    }
     if (!el("modal-backdrop").classList.contains("hidden")) {
       closeModals();
       return true;
@@ -12297,30 +12303,63 @@
     }
     const labels = { primary: "Primary relay", standby: "Standby relay", unavailable: "Unavailable relay" };
     const listedRelays = new Set(entries.map(({ address }) => address));
+    // A stop applies to the key at every address. Undo uses the exact spec
+    // returned by the daemon even if a saved alias is listed first.
+    const stopped = new Map();
+    const listedStops = new Set();
+    for (const spec of relayConnections?.disconnected_specs || []) {
+      stopped.set(spec.split("#")[1], { spec, blocked: false });
+    }
+    for (const spec of relayConnections?.blocked_specs || []) {
+      stopped.set(spec.split("#")[1], { spec, blocked: true });
+    }
+    const stoppedAddresses = new Set(Array.from(stopped.values(), item => item.spec.split("#")[0]));
     for (const entry of entries) {
+      const live = relayConnections.restore_targets?.find(spec => spec.startsWith(entry.address + "#"));
+      const saved = entry.saved && entry.saved_spec;
+      if (state.unlocked && !live && !saved && entry.role === "unavailable" && stoppedAddresses.has(entry.address)) continue;
+      const stop = stopped.get((live || saved || "").split("#")[1]);
       const row = makeEl("li", "", entry.address + " · " + labels[entry.role] + (entry.saved ? " · Saved" : ""));
       const key = entry.save_spec?.split("#")[1];
-      if (state.unlocked && !entry.saved && key) {
+      if (state.unlocked && !stop && !entry.saved && key) {
         row.classList.add("relay-save-candidate");
         row.appendChild(relaySaveControls(entry.save_spec, key));
       } else if (state.unlocked && entry.saved && entry.saved_spec) {
         row.classList.add("relay-save-candidate");
-        if (canShareRouter(relayConnections, entry)) {
+        if (!stop && canShareRouter(relayConnections, entry)) {
           row.appendChild(routerInvitationButton(entry));
         }
-        if (entry.role === "unavailable" && state.network?.active_mode !== "offline") {
+        if (!stop && entry.role === "unavailable" && state.network?.active_mode !== "offline") {
           row.appendChild(relayConnectionControl(entry.address, "reconnect", entry.saved_spec, {
             label: "Reconnect saved relay", pending: "Reconnecting…", failure: "Could not reconnect to the saved relay.",
           }));
         }
+        if (!stop && !pinsUnavailable && state.network?.active_mode !== "offline") {
+          row.appendChild(relayConnectionControl(saved.split("#")[0], "replace", saved, {
+            label: "Review key replacement", pending: "Checking key…", failure: "Could not verify the replacement key.",
+            success: "Verified replacement key saved.",
+          }));
+        }
         row.appendChild(relayForgetControls(entry.saved_spec));
       }
-      if (state.unlocked && entry.role === "standby" && entry.prefer_spec) {
+      if (state.unlocked && !stop && entry.role === "standby" && entry.prefer_spec) {
         row.classList.add("relay-save-candidate");
         row.appendChild(relayConnectionControl(entry.address, "prefer", entry.prefer_spec, {
           label: "Make primary", pending: "Switching…", failure: "Could not switch to the selected relay.",
         }));
       }
+      if (state.unlocked && (live || saved)) {
+        row.classList.add("relay-save-candidate");
+        row.appendChild(relayAccessControls(live || saved, Boolean(live), stop));
+        if (stop) listedStops.add(stop.spec);
+      }
+      ul.appendChild(row);
+    }
+    for (const stop of stopped.values()) {
+      if (!state.unlocked || listedStops.has(stop.spec)) continue;
+      const [address, key] = stop.spec.split("#");
+      const row = makeEl("li", "relay-save-candidate", address + " · " + shortId(key));
+      row.appendChild(relayAccessControls(stop.spec, false, stop));
       ul.appendChild(row);
     }
     for (const p of state.connectedPeers) {
@@ -12374,28 +12413,89 @@
     return button;
   }
 
-  function relayConnectionControl(address, action, peerSpec, { label, pending, failure }) {
-    const button = makeEl("button", "btn btn-xs btn-secondary", label);
+  function relayAccessControls(spec, live, stop) {
+    const group = makeEl("div");
+    const [address, key] = spec.split("#");
+    if (stop) {
+      group.appendChild(makeEl("p", "muted-note", stop.blocked ?
+        "Blocked at every address, including after restart." : "Disconnected at every address until you resume or restart."));
+      group.appendChild(makeEl("p", "muted-note", "Allowing attempts again does not save the key or guarantee a connection."));
+      group.appendChild(relayConnectionControl(address, stop.blocked ? "unblock" : "resume", stop.spec, {
+        label: stop.blocked ? "Unblock" : "Resume", pending: "Updating…", failure: "Could not allow this key again.",
+        success: "Connection attempts allowed again under your network settings. Saved keys are unchanged.",
+      }));
+      if (stop.blocked) return group;
+    }
+    const options = makeEl("details");
+    const disconnect = live && !stop;
+    options.appendChild(makeEl("summary", "", disconnect ? "Disconnect or block" : "Block this key"));
+    options.appendChild(makeEl("p", "muted-note",
+      (disconnect ? "Disconnect pauses this key until you resume or restart. " : "") +
+      "Blocking lasts until you unblock it. This affects every address using key " + shortId(key) + " and can interrupt delivery."));
+    if (disconnect) {
+      options.appendChild(relayConnectionControl(address, "disconnect", spec, {
+        label: "Disconnect", pending: "Disconnecting…", failure: "Could not disconnect this relay.",
+        success: "Disconnected until you resume or restart Wobbegong.",
+      }));
+    }
+    options.appendChild(relayConnectionControl(address, "block", stop?.spec || spec, {
+      label: "Block key", pending: "Blocking…", failure: "Could not block this key.",
+      success: "Blocked at all addresses until you unblock this key.",
+    }));
+    group.appendChild(options);
+    return group;
+  }
+
+  function relayConnectionControl(address, action, peerSpec, { label, pending, failure, success }) {
+    const button = makeEl("button", "btn btn-xs " + (action === "block" ? "btn-danger-outline" : "btn-secondary"), label);
     button.type = "button";
     button.setAttribute("aria-label", label + " at " + address);
     button.addEventListener("click", async () => {
-      if (!state.unlocked || button.disabled) {
+      if (!state.unlocked || button.disabled || !button.isConnected) {
         return;
       }
       const session = state.mediaSession;
       button.disabled = true;
       button.textContent = pending;
+      const body = { peer_spec: peerSpec };
       try {
-        const status = await apiRequest("POST", "/api/v1/peers/" + action, { peer_spec: peerSpec });
+        if (action === "replace") {
+          const review = await apiRequest("POST", "/api/v1/peers/review-replacement", body);
+          const current = () => state.unlocked && session === state.mediaSession &&
+            !el("modal-mesh").classList.contains("hidden") &&
+            state.relayConnections?.entries?.some(entry => entry.saved && entry.saved_spec === peerSpec);
+          if (!current() || !(await confirmRelayReplacement(peerSpec, review))) return;
+          if (!current()) throw new Error("The saved entry changed. Review both fingerprints again in Mesh.");
+          body.replacement_spec = review.replacement_spec;
+          button.textContent = "Replacing…";
+        }
+        const status = await apiRequest("POST", "/api/v1/peers/" + action, body);
         if (session === state.mediaSession && state.unlocked && applyStatusFields(status)) {
           renderTopRibbon();
           renderMeshModalList();
+          if (success && state.unlocked) {
+            showToast(success, "success");
+            void refreshNetwork();
+          }
         }
       } catch (err) {
         if (session === state.mediaSession && state.unlocked) {
-          const message = action === "prefer" && err.status === 409 ?
-            "The relay connection changed. Refresh Mesh and choose a connected standby." :
-            err.code === "internal_error" ? failure : err.message;
+          let message = err.code === "internal_error" ? failure : err.message;
+          if (err.code === "conflict") {
+            message = action === "replace" && !body.replacement_spec ?
+              "The relay may still be using the saved key. Reopen Mesh and verify with the operator." :
+              "The relay connection changed. Reopen Mesh and review the current entry.";
+          } else if (err.code === "forbidden") {
+            message = "This router is controlled by the host configuration. Ask the operator before changing it.";
+          } else if (["disconnect", "block", "unblock", "resume"].includes(action)) {
+            if (err.code === "relay_key_mismatch") {
+              message = "The selected relay or its key changed. Reopen Mesh to check the current entry.";
+            } else if (err.code === "relay_pin_save_failed") {
+              message = "Could not update the blocked keys. Check that this profile is writable.";
+            } else if (err.code === "relay_pins_full") {
+              message = "The list for this action is full. Review existing disconnected and blocked keys in Mesh.";
+            }
+          }
           showToast(message, "error");
         }
       } finally {
@@ -12446,7 +12546,7 @@
     const details = makeEl("details");
     details.appendChild(makeEl("summary", "", "Remove saved relay"));
     details.appendChild(makeEl("p", "muted-note",
-      "This frees a saved slot. A live connection keeps its verified key. Automatic discovery can find this relay again."));
+      "This only forgets the saved key. Live connections and blocks stay in place. Discovery can find this relay again."));
     const actions = makeEl("div", "inline-row");
     const remove = makeEl("button", "btn btn-xs btn-danger-outline", "Remove saved entry");
     remove.type = "button";
@@ -12463,7 +12563,7 @@
       } catch (err) {
         if (session === state.mediaSession && state.unlocked) {
           remove.disabled = false;
-          showToast(err.status === 409 ? "The saved relay key changed. Reopen Mesh and review it again." : err.message, "error");
+          showToast(err.code === "relay_key_mismatch" ? "The saved relay key changed. Reopen Mesh and verify it again." : err.message, "error");
         }
       }
     });
@@ -12641,18 +12741,16 @@
       }
       throw error;
     }
-    if (preview.peer_spec && !preview.needs_approval) return preview.peer_spec;
-    if (document.getElementById("relay-trust-dialog")) return null;
+    const changed = !preview.peer_spec ||
+      (preview.previous_fingerprint && preview.previous_fingerprint !== preview.fingerprint);
+    if (!changed && !preview.needs_approval) return preview.peer_spec;
     const dialog = makeEl("dialog", "relay-trust");
-    dialog.id = "relay-trust-dialog";
-    dialog.setAttribute("aria-labelledby", "relay-trust-title");
-    const changed = !preview.peer_spec;
     if (!changed) awaitingApproval?.();
     const title = makeEl("h3", "", changed ? "Relay key changed" : "Trust this relay?");
     title.id = "relay-trust-title";
     dialog.append(title, makeEl("strong", "", preview.address));
     dialog.append(makeEl("p", "", changed
-      ? "Connection stopped. Check with the operator through another channel before removing the old key in Mesh."
+      ? "Connection stopped. This could be an impersonator. Keep the saved key. If the operator confirms a planned change through a trusted channel, choose Review key replacement in Mesh."
       : "Compare this fingerprint with the operator if possible. Accepting trusts the relay that answered first. We’ll remember its key for future connections."));
     if (changed) {
       dialog.append(makeEl("p", "", "Expected fingerprint"), makeEl("code", "", preview.previous_fingerprint));
@@ -12675,12 +12773,64 @@
       actions.appendChild(trust);
     }
     dialog.appendChild(actions);
+    const decision = await showRelayTrustDialog(dialog);
+    if (state.mediaSession !== session) return null;
+    if (changed) throw new Error(RELAY_KEY_MISMATCH);
+    return decision === "trust" ? preview.peer_spec : null;
+  }
+
+  // A mismatched connection never brings the user here. Only a separate
+  // review of an existing saved key may offer a replacement.
+  async function confirmRelayReplacement(spec, review) {
+    const [address] = spec.split("#");
+    const replacement = review.replacement_spec;
+    const fingerprint = value => typeof value === "string" && /^SHA256:[A-Za-z0-9+/]{43}$/.test(value);
+    if (review.peer_spec !== spec || typeof replacement !== "string" || replacement === spec ||
+        !replacement.startsWith(address + "#") || !/^[A-Za-z0-9_-]{43}$/.test(replacement.slice(address.length + 1)) ||
+        !fingerprint(review.old_fingerprint) || !fingerprint(review.new_fingerprint) ||
+        review.old_fingerprint === review.new_fingerprint) {
+      throw new Error("Couldn’t verify both keys for this address. Keep the saved key and check with the operator.");
+    }
+    const dialog = makeEl("dialog", "relay-trust");
+    const title = makeEl("h3", "", "Replace the saved router key?");
+    title.id = "relay-trust-title";
+    dialog.append(title, makeEl("strong", "", address), makeEl("p", "",
+      "A different key could mean an impersonator. Verify both full fingerprints with the operator through a separate trusted channel. If either differs, cancel."));
+    const checks = [];
+    const actions = makeEl("div", "relay-trust-actions");
+    const cancel = makeEl("button", "btn btn-secondary", "Cancel");
+    cancel.autofocus = true;
+    cancel.addEventListener("click", () => dialog.close());
+    const apply = makeEl("button", "btn btn-danger-outline", "Replace saved key");
+    apply.disabled = true;
+    for (const [name, value] of [["saved", review.old_fingerprint], ["replacement", review.new_fingerprint]]) {
+      const label = makeEl("label", "checkbox-row");
+      const check = makeEl("input");
+      check.type = "checkbox";
+      checks.push(check);
+      check.addEventListener("change", () => { apply.disabled = !checks.every(box => box.checked); });
+      label.append(check, makeEl("span", "", "I verified the " + name + " fingerprint."));
+      dialog.append(makeEl("p", "", name === "saved" ? "Saved fingerprint" : "Replacement fingerprint"),
+        makeEl("code", "", value), label);
+    }
+    apply.addEventListener("click", () => {
+      if (checks.every(box => box.checked)) dialog.close("replace");
+    });
+    actions.append(cancel, apply);
+    dialog.append(makeEl("p", "", "Wobbegong will connect with the new key and save it for this address."), actions);
+    return await showRelayTrustDialog(dialog) === "replace" && checks.every(box => box.checked);
+  }
+
+  async function showRelayTrustDialog(dialog) {
+    if (document.getElementById("relay-trust-dialog")) return "";
+    dialog.id = "relay-trust-dialog";
+    dialog.setAttribute("aria-labelledby", "relay-trust-title");
     document.body.appendChild(dialog);
     try {
       const closed = new Promise(resolve => dialog.addEventListener("close", resolve, { once: true }));
       dialog.showModal();
       await closed;
-      return !changed && dialog.returnValue === "trust" && state.mediaSession === session ? preview.peer_spec : null;
+      return dialog.returnValue;
     } finally {
       dialog.remove();
     }
@@ -13473,6 +13623,7 @@
       }
     });
     document.addEventListener("keydown", (ev) => {
+      if (document.getElementById("relay-trust-dialog")?.open) return;
       if ((ev.ctrlKey || ev.metaKey) && String(ev.key || "").toLowerCase() === "k") {
         ev.preventDefault();
         openSearchModal();

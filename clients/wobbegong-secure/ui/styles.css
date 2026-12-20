@@ -2041,10 +2041,22 @@ body.pairing {
   border-radius: var(--radius-sm);
   min-width: 0;
   max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .relay-save-candidate details {
   margin-top: 4px;
+}
+.relay-save-candidate summary {
+  cursor: pointer;
+}
+.relay-save-candidate .btn {
+  margin: 4px 4px 0 0;
+  white-space: normal;
+}
+.relay-save-candidate .muted-note {
+  margin-top: 4px;
+  font-family: var(--font-sans);
 }
 
 /* Toast Notifications */

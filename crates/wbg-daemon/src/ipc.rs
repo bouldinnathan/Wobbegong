@@ -2155,7 +2155,8 @@ async fn dispatch_json_route(
                 "api",
                 "v1",
                 "peers",
-                action @ ("save" | "forget" | "reconnect" | "prefer"),
+                action @ ("save" | "forget" | "reconnect" | "prefer" | "disconnect" | "resume"
+                | "block" | "unblock"),
             ],
         ) => {
             let req: RelayPinRequest = parse_json_body(body)?;
@@ -2163,9 +2164,29 @@ async fn dispatch_json_route(
                 "forget" => core.forget_relay(req).await?,
                 "reconnect" => core.reconnect_saved_relay(req).await?,
                 "prefer" => core.prefer_connected_relay(req).await?,
+                "disconnect" | "resume" | "block" | "unblock" => {
+                    core.change_router_access(action, req).await?
+                }
                 _ => core.save_live_relay(req).await?,
             };
             to_val(status)
+        }
+        ("POST", ["api", "v1", "peers", "review-replacement"]) => {
+            let req: RelayPinRequest = parse_json_body(body)?;
+            core.review_replacement(&req.peer_spec).await
+        }
+        ("POST", ["api", "v1", "peers", "replace"]) => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Replacement {
+                peer_spec: String,
+                replacement_spec: String,
+            }
+            let req: Replacement = parse_json_body(body)?;
+            to_val(
+                core.replace_relay(&req.peer_spec, &req.replacement_spec)
+                    .await?,
+            )
         }
         ("POST", ["api", "v1", "server", "preview"]) => {
             let req: SelectServerRequest = parse_json_body(body)?;

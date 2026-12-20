@@ -109,6 +109,9 @@ pub(crate) async fn preview_with_access(
     // restricted mesh even that probe requires a previously authorized key.
     if let Some(node) = node {
         crate::mesh_access::check(node, expected.as_ref())?;
+        if expected.is_some_and(|key| !node.mesh_router_allowed(&key)) {
+            return Err(wbg_overlay::OverlayError::MeshAccessDenied.into());
+        }
     }
     let key = if managed {
         if !expected.is_some_and(|key| node.is_some_and(|n| n.mesh_router_allowed(&key))) {
@@ -119,8 +122,8 @@ pub(crate) async fn preview_with_access(
         preview_relay_key(&address).await
     }
     .map_err(DaemonError::RelaySetup)?;
-    if let Some(node) = node {
-        crate::mesh_access::check(node, Some(&key))?;
+    if node.is_some_and(|node| !node.mesh_router_allowed(&key)) {
+        return Err(wbg_overlay::OverlayError::MeshAccessDenied.into());
     }
     let mismatch = expected.is_some_and(|stored| stored != key);
     Ok(RelayPreview {

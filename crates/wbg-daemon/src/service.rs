@@ -95,6 +95,10 @@ mod managed_mesh_tests;
 mod membership;
 #[path = "network.rs"]
 mod network;
+#[path = "relay_replace.rs"]
+mod relay_replace;
+#[path = "router_controls.rs"]
+mod router_controls;
 
 const INITIAL_ONE_TIME_PREKEYS: u32 = 16;
 const MANAGED_ROUTER_FORWARD_BYTES_PER_SEC: usize = 1024 * 1024;
@@ -254,6 +258,7 @@ impl RelayRetries {
 
 /// Shared headless daemon state coordinating overlay, DHT, `BlockStore`, and `VaultDb`.
 pub(crate) struct DaemonCore {
+    router_controls: StdRwLock<router_controls::RouterControls>,
     members: Arc<StdRwLock<crate::mesh_access::Members>>,
     pub(crate) config: DaemonConfig,
     pub(crate) overlay: OverlayNode,
@@ -327,6 +332,7 @@ impl DaemonCore {
         }
 
         let hop_keypair = load_or_create_hop_key(&config.data_dir)?;
+        let controls = router_controls::RouterControls::load(&config.data_dir)?;
         let mut policy = crate::mesh_access::startup(
             &config.data_dir,
             hop_keypair.public_key(),
@@ -375,7 +381,7 @@ impl DaemonCore {
             quic_listen_addr: None,
             relay_enabled: config.relay_enabled,
             private_router_directory: config.private_router_directory,
-            mesh_access: policy.access.clone(),
+            mesh_access: policy.access.clone().with_excluded(controls.keys()),
             relay_forward_bytes_per_sec: config
                 .managed_router
                 .then_some(MANAGED_ROUTER_FORWARD_BYTES_PER_SEC),
@@ -391,6 +397,7 @@ impl DaemonCore {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
         let core = Arc::new(Self {
+            router_controls: StdRwLock::new(controls),
             members: Arc::new(StdRwLock::new(policy.members.clone())),
             config,
             overlay,
@@ -940,6 +947,10 @@ impl DaemonCore {
             .map(|peer| peer.to_route_hop().to_peer_spec())
             .collect();
         restore_targets.sort_unstable();
+        let controls = self
+            .router_controls
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         RelayConnectionsStatus {
             reconnect_saved_after_unlock: self.config.reconnect_saved_relays
                 && !self.config.relay_enabled
@@ -948,6 +959,8 @@ impl DaemonCore {
             saved_pins_unavailable,
             entries,
             restore_targets,
+            disconnected_specs: controls.paused.values().cloned().collect(),
+            blocked_specs: controls.blocked.values().cloned().collect(),
         }
     }
 
@@ -1830,7 +1843,7 @@ impl DaemonCore {
                 continue;
             };
             if saved_relay_at(&saved, &addr).is_some() {
-                if can_use_saved && let Ok(spec) = relay_spec_with_saved_key(&addr, &saved, false) {
+                if can_use_saved && let Ok(spec) = relay_spec_with_saved_key(&addr, &saved) {
                     candidates.push((spec.into_owned(), true));
                 }
             } else {
@@ -1927,10 +1940,8 @@ impl DaemonCore {
         if from_saved && !pinned {
             return Err(DaemonError::RelayKeyMismatch);
         }
-        let spec = relay_spec_with_saved_key(spec, saved, false)?;
-        if self.overlay.mesh_restricted() {
-            crate::mesh_access::check(&self.overlay, parse_peer_spec(&spec)?.1.as_ref())?;
-        }
+        let spec = relay_spec_with_saved_key(spec, saved)?;
+        crate::mesh_access::check(&self.overlay, parse_peer_spec(&spec)?.1.as_ref())?;
         if pinned {
             let session = session.ok_or(DaemonError::VaultLocked)?;
             require_vault_session(session)?;
@@ -2247,10 +2258,8 @@ impl DaemonCore {
             return Err(DaemonError::RemoteTransportDisabled);
         }
         self.check_managed_send(dest, &message).await?;
-        if self.overlay.mesh_restricted() {
-            for hop in &dest.hops {
-                crate::mesh_access::check(&self.overlay, Some(&hop.hop_pk))?;
-            }
+        for hop in &dest.hops {
+            crate::mesh_access::check(&self.overlay, Some(&hop.hop_pk))?;
         }
         let relay_hops = self.overlay.relay_peers().await;
         let preferred_addr = self.primary_relay_addr.lock().await.clone();
@@ -2638,11 +2647,7 @@ impl DaemonCore {
         let select_relay = remember_selection && relay_override != Some(false);
         // Re-check under the pin lock. A second window may have saved a
         // different key since the user opened the first-use prompt.
-        let allow_rotation = select_relay
-            && !self.config.allow_pinned_remote_relays
-            && !self.overlay.mesh_restricted()
-            && is_loopback_peer_spec(dial_addr);
-        let spec = relay_spec_with_saved_key(dial_addr, &saved, allow_rotation)?;
+        let spec = relay_spec_with_saved_key(dial_addr, &saved)?;
         let (addr, expected_key) = parse_peer_spec(&spec)?;
         crate::mesh_access::check(&self.overlay, expected_key.as_ref())?;
         if select_relay && relay_override == Some(true) {
@@ -3501,7 +3506,7 @@ impl DaemonCore {
             let needs_connection = {
                 let _pins = self.relay_pins.read().await;
                 let saved = read_saved_relays(&self.config.data_dir)?;
-                let spec = relay_spec_with_saved_key(&dial_addr, &saved, false)?;
+                let spec = relay_spec_with_saved_key(&dial_addr, &saved)?;
                 let (addr, pin) = parse_peer_spec(&spec)?;
                 self.overlay.listen_addr_string() != addr
                     && !self.overlay.available_peers().await.iter().any(|p| {
@@ -7745,11 +7750,7 @@ pub(crate) fn format_canonical_handle(alias: &str, display_domain: &str) -> Stri
     )
 }
 
-fn relay_spec_with_saved_key<'a>(
-    requested: &'a str,
-    saved: &'a [String],
-    explicit_selection: bool,
-) -> Result<Cow<'a, str>> {
+fn relay_spec_with_saved_key<'a>(requested: &'a str, saved: &'a [String]) -> Result<Cow<'a, str>> {
     let (addr, key) = parse_peer_spec(requested)
         .map_err(|_| DaemonError::InvalidInput("invalid relay address or key".into()))?;
     let Some(saved_spec) = saved_relay_at(saved, &addr) else {
@@ -7763,7 +7764,7 @@ fn relay_spec_with_saved_key<'a>(
         let hop_pk = saved_key.ok_or(DaemonError::SavedRelayPinsUnavailable)?;
         return Ok(Cow::Owned(RouteHop::new(addr, hop_pk).to_peer_spec()));
     }
-    if explicit_selection || saved_key == key {
+    if saved_key == key {
         Ok(Cow::Borrowed(requested))
     } else {
         Err(DaemonError::RelayKeyMismatch)

@@ -807,7 +807,7 @@ fn relay_setup_guidance(code: &str) -> &'static str {
             "Remote relays are disabled. Check the network settings and restart Wobbegong."
         }
         "mesh_access_denied" => {
-            "This private mesh requires an approved device and router. Check the invitation and both profiles' access lists with the administrator."
+            "Check Mesh for a disconnected or blocked router. On a private mesh, check both profiles' access lists with the administrator."
         }
         "relay_pins_unavailable" => {
             "Saved relay keys are unavailable. Check that the vault is readable before retrying."
@@ -821,7 +821,7 @@ fn relay_setup_guidance(code: &str) -> &'static str {
 fn approve_relay(preview: wbg_daemon::relay_trust::RelayPreview) -> Result<String, String> {
     let Some(spec) = preview.peer_spec else {
         return Err(format!(
-            "Relay key changed for {}. Expected {}, received {}. Verify with the operator before removing the saved key.",
+            "Relay key changed for {}. Expected {}, received {}. Verify with the operator and use the separate Replace key action in Mesh.",
             preview.address,
             preview.previous_fingerprint.unwrap_or_default(),
             preview.fingerprint
@@ -845,6 +845,43 @@ fn approve_relay(preview: wbg_daemon::relay_trust::RelayPreview) -> Result<Strin
         }
     }
     Ok(spec)
+}
+
+fn confirm_replacement(data_dir: &Path, old: &str) -> Result<Value, String> {
+    if !io::stdin().is_terminal() {
+        return Err("Review both fingerprints in a terminal or in Mesh.".into());
+    }
+    let (code, review) = send_ipc_request(
+        data_dir,
+        "POST",
+        "/api/v1/peers/review-replacement",
+        Some(&json!({ "peer_spec": old })),
+    )?;
+    if code != 200 {
+        return Err(relay_setup_guidance(review["error"].as_str().unwrap_or_default()).into());
+    }
+    let (Some(old_id), Some(new_id), Some(new)) = (
+        review["old_fingerprint"].as_str(),
+        review["new_fingerprint"].as_str(),
+        review["replacement_spec"].as_str(),
+    ) else {
+        return Err("Incomplete key review. No change was made.".into());
+    };
+    if review["peer_spec"] != old || new_id == old_id {
+        return Err("The saved router changed. Check its identity again.".into());
+    }
+    eprintln!(
+        "Saved fingerprint  {old_id}\nNew fingerprint    {new_id}\nCheck the new fingerprint with the operator through a trusted channel."
+    );
+    eprint!("Type REPLACE to trust the verified new key, or press Enter to cancel. ");
+    let mut answer = String::new();
+    io::stdin()
+        .read_line(&mut answer)
+        .map_err(|_| "Could not read confirmation")?;
+    if answer.trim() != "REPLACE" {
+        return Err("Replacement cancelled. The saved key is unchanged.".into());
+    }
+    Ok(json!({"peer_spec": old, "replacement_spec": new}))
 }
 
 fn print_router_activity(result: &serde_json::Value) {
@@ -1217,10 +1254,21 @@ fn execute_subcommand(
             }
 
             "peers" => {
-                let sub = pop_positional(&mut rest, "connect|save|forget|reconnect|prefer")?;
+                let sub = pop_positional(&mut rest, "peer action (see wbg help)")?;
                 match sub.as_str() {
-                    action @ ("save" | "forget" | "reconnect" | "prefer") => {
+                    "replace" => {
+                        let [old] = rest.as_slice() else {
+                            return Err("Usage: wbg peers replace HOST:PORT#OLD_KEY".into());
+                        };
+                        let request = confirm_replacement(data_dir, old)?;
+                        ("POST", "/api/v1/peers/replace".into(), Some(request), None)
+                    }
+                    action @ ("save" | "forget" | "reconnect" | "prefer" | "disconnect"
+                    | "resume" | "block" | "unblock") => {
                         let spec = pop_positional(&mut rest, "peer_spec")?;
+                        if !rest.is_empty() {
+                            return Err(format!("Usage: wbg peers {action} HOST:PORT#KEY"));
+                        }
                         (
                             "POST",
                             format!("/api/v1/peers/{action}"),
@@ -1274,7 +1322,7 @@ fn execute_subcommand(
                     }
                     _ => {
                         return Err(
-                            "unknown peers subcommand (expected connect|save|forget|reconnect|prefer)"
+                            "Unknown peers subcommand. Run wbg help for the available actions."
                                 .into(),
                         );
                     }
@@ -2179,7 +2227,12 @@ fn usage_text() -> &'static str {
         "  router approve [FINGERPRINT]  Allow a verified router to receive return traffic\n",
         "  router revoke [FINGERPRINT]   Withdraw return forwarding, including while offline\n",
         "  peers save <HOST:PORT#KEY>  Save a connected relay for reconnect\n",
-        "  peers forget <HOST:PORT#KEY>  Remove the matching saved relay pin\n",
+        "  peers disconnect <HOST:PORT#KEY>  Pause this key until resume or restart\n",
+        "  peers resume <HOST:PORT#KEY>  Lift a pause without saving trust\n",
+        "  peers forget <HOST:PORT#KEY>  Remove saved trust and keep the live connection\n",
+        "  peers block <HOST:PORT#KEY>  Disconnect and block this key across restarts\n",
+        "  peers unblock <HOST:PORT#KEY>  Remove a block without adding trust\n",
+        "  peers replace <HOST:PORT#OLD_KEY>  Verify and replace a changed key interactively\n",
         "  peers reconnect <HOST:PORT#KEY>  Retry the saved relay and keep a live primary\n",
         "  peers prefer <HOST:PORT#KEY>  Make a connected standby primary for this run\n",
         "  invites <create|list|revoke INVITE_ID|accept>\n",

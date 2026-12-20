@@ -604,6 +604,7 @@ struct NodeState {
     last_tunnel_write: AtomicU64,
     reconnect_attempts: AtomicU64,
     mesh_access: watch::Sender<MeshAccess>,
+    mesh_update: Mutex<()>,
     local_addr: SocketAddr,
     relay_advertise_addr: Option<SocketAddr>,
     private_router_directory: bool,
@@ -948,6 +949,7 @@ impl OverlayNode {
             local_addr,
             relay_advertise_addr: config.relay_advertise_addr,
             private_router_directory: config.private_router_directory,
+            mesh_update: Mutex::new(()),
             mesh_access: watch::channel(
                 config
                     .mesh_access
@@ -1241,7 +1243,7 @@ impl OverlayNode {
     ///
     /// # Errors
     ///
-    /// Returns [`OverlayError::Csprng`] if random `route_id` generation fails.
+    /// Returns an error if a relay is denied or random `route_id` generation fails.
     pub async fn allocate_private_route(
         &self,
         inbound_relays: Vec<RouteHop>,
@@ -1263,6 +1265,9 @@ impl OverlayNode {
         } else {
             self.local_route_hop()
         };
+        for hop in &inbound_relays {
+            self.state.check_router(Some(&hop.hop_pk))?;
+        }
         let route = PrivateRoute::with_relays(inbound_relays, terminal_hop)?;
         self.state
             .local_route_ids
@@ -1611,7 +1616,15 @@ impl OverlayNode {
             for task in retired {
                 let _ = task.await;
             }
-            ingest_gossiped_relays(&self.state, &entry.addr, &known_relays).await;
+            ingest_gossiped_relays(
+                &self.state,
+                &entry.addr,
+                &entry.hop_x25519_pk,
+                &known_relays,
+            )
+            .await;
+            self.state
+                .check_router_session(&entry.hop_x25519_pk, managed)?;
             self.state.record_tunnel_bind_ack();
             return Ok(entry);
         }
@@ -1719,6 +1732,7 @@ impl OverlayNode {
             .as_ref()
             .ok_or(OverlayError::Transport("quic endpoint not enabled"))?;
         let (addr_str, pinned_pk_opt) = parse_peer_spec(peer_spec)?;
+        self.state.check_router(pinned_pk_opt.as_ref())?;
         let remote_addr: SocketAddr = addr_str
             .parse()
             .map_err(|_| OverlayError::InvalidPeerAddress)?;
@@ -1761,14 +1775,24 @@ impl OverlayNode {
             return Err(OverlayError::BootstrapVerificationFailed);
         }
 
-        ingest_gossiped_relays(&self.state, &addr_str, &reply.known_relays).await;
+        self.state.check_router(Some(&descriptor.hop_x25519_pk))?;
+        ingest_gossiped_relays(
+            &self.state,
+            &addr_str,
+            &descriptor.hop_x25519_pk,
+            &reply.known_relays,
+        )
+        .await;
 
         let entry = PeerEntry {
             addr: addr_str,
             hop_x25519_pk: descriptor.hop_x25519_pk,
             relay_capable: descriptor.relay_capable,
         };
-        Self::upsert_peer(&mut *self.state.peers.write().await, &entry);
+        let mut peers = self.state.peers.write().await;
+        self.state.check_mesh(None)?;
+        self.state.check_router(Some(&entry.hop_x25519_pk))?;
+        Self::upsert_peer(&mut peers, &entry);
         Ok(entry)
     }
 
@@ -2017,9 +2041,8 @@ impl OverlayNode {
     /// a pin. Withdrawal also applies to already connected routers.
     pub async fn set_inbound_router_pins(&self, mut pins: Vec<RouteHop>) {
         let mut current = self.state.inbound_router_pins.write().await;
-        if self.state.managed() {
-            pins.retain(|hop| self.mesh_router_allowed(&hop.hop_pk));
-        }
+        let policy = self.state.mesh_access.borrow();
+        pins.retain(|hop| policy.permits_router_pin(&hop.hop_pk));
         if *current == pins {
             return;
         }
@@ -2986,6 +3009,9 @@ where
                     if state.relay_enabled
                         && let Some(sender_spec) = verified_sender_relay_spec
                     {
+                        if let Ok(hop) = RouteHop::from_peer_spec(&sender_spec) {
+                            state.check_router(Some(&hop.hop_pk))?;
+                        }
                         // The existing authenticated announcement covers both the
                         // endpoint and nonce. Only the fresh challenge on this
                         // stream grants a role, never gossip or an old proof.
@@ -3771,11 +3797,16 @@ pub(crate) fn sanitize_relay_spec(
     Some(hop)
 }
 
-async fn insert_gossiped_hop(state: &NodeState, hop: RouteHop) {
+async fn insert_gossiped_hop(state: &NodeState, source: &[u8; 32], hop: RouteHop) {
     if state.check_outbound_target(hop.addr.parse().ok()).is_err() {
         return;
     }
     let mut guard = state.gossiped_relays.write().await;
+    // Recheck both identities under the cache lock. An in-flight directory
+    // reply must not reinsert a locally excluded peer after retirement.
+    if state.restricted() || !state.router_allowed(source) || !state.router_allowed(&hop.hop_pk) {
+        return;
+    }
     if let Some(existing) = guard
         .iter_mut()
         .find(|h| bool::from(h.hop_pk.ct_eq(&hop.hop_pk)) || h.addr == hop.addr)
@@ -3789,7 +3820,12 @@ async fn insert_gossiped_hop(state: &NodeState, hop: RouteHop) {
     guard.push(hop);
 }
 
-async fn ingest_gossiped_relays(state: &NodeState, peer_addr: &str, specs: &[String]) {
+async fn ingest_gossiped_relays(
+    state: &NodeState,
+    peer_addr: &str,
+    source: &[u8; 32],
+    specs: &[String],
+) {
     if state.private_router_directory || state.restricted() || specs.is_empty() {
         return;
     }
@@ -3798,7 +3834,7 @@ async fn ingest_gossiped_relays(state: &NodeState, peer_addr: &str, specs: &[Str
     let self_pk = state.hop_keypair.public_key();
     for spec in specs.iter().take(MAX_GOSSIPED_RELAYS) {
         if let Some(hop) = sanitize_relay_spec(spec, allow_loopback, &self_pk) {
-            insert_gossiped_hop(state, hop).await;
+            insert_gossiped_hop(state, source, hop).await;
         }
     }
 }
@@ -3820,7 +3856,8 @@ async fn accept_verified_relay_announcement(
     if claimed_sock.ip().to_canonical() != actual_ip.to_canonical() {
         return;
     }
-    insert_gossiped_hop(state, hop).await;
+    let source = hop.hop_pk;
+    insert_gossiped_hop(state, &source, hop).await;
 }
 
 async fn collect_known_relay_specs(state: &NodeState, limit: usize) -> Vec<String> {
@@ -3863,7 +3900,11 @@ async fn collect_known_relay_specs(state: &NodeState, limit: usize) -> Vec<Strin
         }
     }
 
-    hops.into_iter().map(|h| h.to_peer_spec()).collect()
+    let policy = state.mesh_access.borrow();
+    hops.into_iter()
+        .filter(|hop| !policy.is_restricted() && policy.allows_router(&hop.hop_pk))
+        .map(|h| h.to_peer_spec())
+        .collect()
 }
 
 pub(crate) fn relay_advertisement_addr(
@@ -3892,6 +3933,7 @@ async fn announce_and_query_relay_directory(
     if (state.private_router_directory || state.restricted()) && bind_challenge.is_none() {
         return Ok(());
     }
+    state.check_router(Some(target_relay_pk))?;
     let reply_eph = HopKeyPair::generate()?;
     let mut nonce = bind_challenge.unwrap_or_default();
     if bind_challenge.is_none() {
@@ -3925,14 +3967,16 @@ async fn announce_and_query_relay_directory(
     } = peel_onion_layer(reply_eph.secret_bytes(), &reply_env)?
         && bool::from(rx_nonce.ct_eq(&nonce))
     {
-        ingest_gossiped_relays(state, peer_addr, &relay_specs).await;
+        ingest_gossiped_relays(state, peer_addr, target_relay_pk, &relay_specs).await;
     }
     Ok(())
 }
 
 async fn query_remote_relay_directory(state: &NodeState, target: &RouteHop) -> Result<()> {
     state.check_mesh(None)?;
+    state.check_router(Some(&target.hop_pk))?;
     let mut stream = state.connect_tcp(&target.addr).await?;
+    state.check_router(Some(&target.hop_pk))?;
     let reply_eph = HopKeyPair::generate()?;
     let mut nonce = [0u8; 16];
     fill_random(&mut nonce)?;
@@ -3945,7 +3989,7 @@ async fn query_remote_relay_directory(state: &NodeState, target: &RouteHop) -> R
     } = peel_onion_layer(reply_eph.secret_bytes(), &reply_env)?
         && bool::from(rx_nonce.ct_eq(&nonce))
     {
-        ingest_gossiped_relays(state, &target.addr, &relay_specs).await;
+        ingest_gossiped_relays(state, &target.addr, &target.hop_pk, &relay_specs).await;
     }
     Ok(())
 }
@@ -4095,7 +4139,8 @@ fn spawn_outbound_relay_tunnel_task(
                     backoff = (backoff * 2).min(Duration::from_secs(5));
                     continue;
                 };
-                ingest_gossiped_relays(&state, &relay_addr, &reply.known_relays).await;
+                ingest_gossiped_relays(&state, &relay_addr, &relay_hop_pk, &reply.known_relays)
+                    .await;
                 if state.check_router_session(&relay_hop_pk, managed).is_err() {
                     return;
                 }

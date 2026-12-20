@@ -172,6 +172,12 @@ pub struct RelayConnectionsStatus {
     /// Exact authenticated endpoint and key for each available restore destination.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub restore_targets: Vec<String>,
+    /// Paused for this process only. A resume does not add a saved approval.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disconnected_specs: Vec<String>,
+    /// Blocked public identities, labeled with the endpoint the user chose.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_specs: Vec<String>,
 }
 
 /// Process-local diagnostics from an account-free router.

@@ -931,6 +931,68 @@ async fn manually_reconnects_only_the_selected_saved_relay() {
     assert_eq!(again["relay_connections"], status["relay_connections"]);
     assert_eq!(wbg_daemon::load_saved_relays(&client_dir), pins);
 
+    let target = json!({"peer_spec": standby_spec});
+    let (_, paused) = api.post("/api/v1/peers/disconnect", target.clone()).await;
+    assert_eq!(
+        paused["relay_connections"]["disconnected_specs"],
+        json!([standby_spec])
+    );
+    assert_eq!(paused["peer_count"], 1);
+    assert_ne!(api.post(path, target.clone()).await.0, 200);
+    assert_eq!(
+        api.post("/api/v1/peers/resume", target.clone()).await.0,
+        200
+    );
+    assert_eq!(api.post(path, target.clone()).await.0, 200);
+    let (_, denied) = api.post("/api/v1/peers/block", target.clone()).await;
+    assert_eq!(
+        denied["relay_connections"]["blocked_specs"],
+        json!([standby_spec])
+    );
+    assert_eq!(denied["relay_addr"], before["relay_addr"]);
+    assert_eq!(denied["peer_count"], 1);
+    assert_ne!(api.post(path, target.clone()).await.0, 200);
+    assert_eq!(wbg_daemon::load_saved_relays(&client_dir), pins);
+    client.shutdown().await;
+
+    let mut config = fast_daemon_config(&client_dir, false);
+    config.automatic_relay_discovery = false;
+    let client = DaemonHandle::spawn(config).await.unwrap();
+    let api = IpcTestClient::from_handle(&client);
+    assert_eq!(
+        api.post("/api/v1/peers/unblock", target.clone()).await.0,
+        403
+    );
+    assert_eq!(
+        api.post(
+            "/api/v1/account/unlock",
+            json!({"passphrase": "alice-test-passphrase"})
+        )
+        .await
+        .0,
+        200
+    );
+    let attempts = standby.overlay().bootstrap_handshakes();
+    assert_ne!(api.post(path, target.clone()).await.0, 200);
+    let alias = wbg_overlay::RouteHop::new(
+        format!("127.0.0.1:{}", primary.listen_addr().port()),
+        standby.overlay().hop_public_key(),
+    );
+    assert!(!client.overlay().mesh_router_allowed(&alias.hop_pk));
+    assert!(
+        client
+            .overlay()
+            .connect_discovered_relay(&alias.to_peer_spec())
+            .await
+            .is_err()
+    );
+    assert_eq!(standby.overlay().bootstrap_handshakes(), attempts);
+    assert_eq!(
+        api.post("/api/v1/peers/unblock", target.clone()).await.0,
+        200
+    );
+    assert_eq!(api.post(path, target).await.0, 200);
+    assert_eq!(wbg_daemon::load_saved_relays(&client_dir), pins);
     client.shutdown().await;
     standby.shutdown().await;
     primary.shutdown().await;
@@ -1143,6 +1205,17 @@ async fn relay_key_rotation_retires_only_the_replaced_tunnel() {
     let api = IpcTestClient::from_handle(&client);
     let original_key = original.overlay().hop_public_key();
     let replacement_key = replacement.overlay().hop_public_key();
+    assert_eq!(
+        api.post(
+            "/api/v1/account/create",
+            json!({
+                "alias":"Key review", "passphrase":"local-rotation-fixture"
+            })
+        )
+        .await
+        .0,
+        200
+    );
     let original_spec = wbg_overlay::RouteHop::new(&endpoint, original_key).to_peer_spec();
     let replacement_spec = wbg_overlay::RouteHop::new(&endpoint, replacement_key).to_peer_spec();
     let select = "/api/v1/server/select";
@@ -1171,12 +1244,39 @@ async fn relay_key_rotation_retires_only_the_replaced_tunnel() {
     ));
     assert!(wbg_daemon::load_saved_relays(&data_dir).contains(&original_spec));
 
+    let review = "/api/v1/peers/review-replacement";
+    let replace = "/api/v1/peers/replace";
     assert_eq!(
         api.post(select, json!({"domain": replacement_spec}))
             .await
             .0,
-        200
+        409
     );
+    let (code, checked) = api.post(review, json!({"peer_spec": original_spec})).await;
+    assert_eq!(code, 200, "{checked}");
+    assert_eq!(checked["replacement_spec"], replacement_spec);
+    assert_eq!(
+        checked["old_fingerprint"],
+        wbg_daemon::relay_trust::fingerprint(&original_key)
+    );
+    assert_eq!(
+        checked["new_fingerprint"],
+        wbg_daemon::relay_trust::fingerprint(&replacement_key)
+    );
+    let change = json!({"peer_spec": original_spec, "replacement_spec": replacement_spec});
+    let previous = wbg_daemon::load_saved_relays(&data_dir);
+    switch.send_replace(original.listen_addr());
+    assert_ne!(api.post(replace, change.clone()).await.0, 200);
+    assert_eq!(wbg_daemon::load_saved_relays(&data_dir), previous);
+    assert!(matches!(
+        original_closed.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+    switch.send_replace(replacement.listen_addr());
+    let (code, after) = api.post(replace, change.clone()).await;
+    assert_eq!(code, 200, "{after}");
+    assert_eq!(after["relay_addr"], standby.listen_addr_string());
+    assert_ne!(api.post(replace, change).await.0, 200);
     tokio::time::timeout(Duration::from_secs(2), original_closed)
         .await
         .expect("the accepted replacement must close the old relay tunnel")
@@ -1184,6 +1284,7 @@ async fn relay_key_rotation_retires_only_the_replaced_tunnel() {
     let saved = wbg_daemon::load_saved_relays(&data_dir);
     assert_eq!(saved.len(), 2);
     assert!(saved.contains(&replacement_spec));
+    assert_eq!(saved.first(), previous.first());
     assert!(saved.contains(&standby.peer_spec()));
     let live = client.overlay().relay_peers().await;
     assert_eq!(live.len(), 2);
@@ -1281,6 +1382,17 @@ async fn a_full_relay_pin_list_rejects_new_entries_and_allows_rotation() {
     );
     assert_eq!(std::fs::read(&pin_file).unwrap(), before);
 
+    assert_eq!(
+        api.post(
+            "/api/v1/peers/replace",
+            json!({
+                "peer_spec":previous_key, "replacement_spec":rotated_spec
+            })
+        )
+        .await
+        .0,
+        200
+    );
     assert_eq!(
         api.post(select, json!({"domain": rotated_spec})).await.0,
         200
@@ -1406,9 +1518,20 @@ async fn equivalent_numeric_relay_addresses_enforce_the_saved_pin() {
             (409, json!({"error":"relay_key_mismatch"}))
         );
         assert_eq!(api.get("/api/v1/status").await.1["peer_count"], 0);
-        assert_eq!(wbg_daemon::load_saved_relays(&client_dir), [stale_pin]);
-
         let replacement_pin = relay.peer_spec();
+        // An explicit key at an alias cannot bypass a saved pin, even
+        // before creating a vault. Provision the correct pin separately.
+        assert_eq!(
+            api.post(select, json!({"domain":replacement_pin})).await.0,
+            409
+        );
+        assert_eq!(wbg_daemon::load_saved_relays(&client_dir), [stale_pin]);
+        client.shutdown().await;
+        wbg_daemon::save_connected_relay(&client_dir, &replacement_pin).unwrap();
+        let client = DaemonHandle::spawn(fast_daemon_config(&client_dir, false))
+            .await
+            .unwrap();
+        let api = IpcTestClient::from_handle(&client);
         let (code, selected) = api.post(select, json!({"domain":replacement_pin})).await;
         assert_eq!(code, 200);
         assert_eq!(
@@ -1718,9 +1841,39 @@ async fn saved_relay_reconnects_after_restart_and_unlock() {
     );
     assert_eq!(
         wbg_daemon::load_saved_relays(&node_dir),
-        [seed.peer_spec(), pinned]
+        [seed.peer_spec(), pinned.clone()]
     );
 
+    let change = json!({"peer_spec": pinned, "replacement_spec": replacement.peer_spec()});
+    assert_eq!(
+        api.post("/api/v1/peers/replace", change.clone()).await.0,
+        403
+    );
+    assert_eq!(
+        api.post(
+            "/api/v1/peers/connect",
+            json!({"addr": replacement.peer_spec(), "relay": true})
+        )
+        .await
+        .0,
+        409
+    );
+    // Withdraw the bootstrap configuration before changing the client approval.
+    client.shutdown().await;
+    let client = DaemonHandle::spawn(fast_daemon_config(&node_dir, false))
+        .await
+        .unwrap();
+    let api = IpcTestClient::from_handle(&client);
+    assert_eq!(
+        api.post(
+            "/api/v1/account/unlock",
+            json!({"passphrase":"alice-test-passphrase"})
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(api.post("/api/v1/peers/replace", change).await.0, 200);
     assert_eq!(
         api.post(
             "/api/v1/peers/connect",
@@ -1750,7 +1903,7 @@ async fn saved_relay_reconnects_after_restart_and_unlock() {
     assert_eq!(
         api.post("/api/v1/server/select", json!({ "domain": relay_addr }))
             .await,
-        (403, json!({ "error": "forbidden" }))
+        (403, json!({ "error": "relay_not_router" }))
     );
     assert_eq!(api.get("/api/v1/status").await.1["peer_count"], 0);
     assert_eq!(wbg_daemon::load_saved_relays(&node_dir)[0], replacement_pin);

@@ -7,9 +7,18 @@ use super::*;
 pub struct MeshAccess {
     admitted: Option<Arc<HashSet<[u8; 32]>>>,
     routers: Option<Arc<HashSet<[u8; 32]>>>,
+    excluded: Arc<HashSet<[u8; 32]>>,
 }
 
 impl MeshAccess {
+    /// Replace local peer exclusions without changing the profile's admission
+    /// mode. Removing an exclusion can never grant membership in a group.
+    #[must_use]
+    pub fn with_excluded(mut self, keys: Vec<[u8; 32]>) -> Self {
+        self.excluded = Arc::new(keys.into_iter().collect());
+        self
+    }
+
     /// Build the effective set with blocks taking precedence.
     pub fn restricted(allow: Vec<[u8; 32]>, block: Vec<[u8; 32]>) -> Self {
         let mut admitted: HashSet<_> = allow.into_iter().collect();
@@ -19,6 +28,7 @@ impl MeshAccess {
         Self {
             admitted: Some(Arc::new(admitted)),
             routers: None,
+            ..Self::default()
         }
     }
 
@@ -34,6 +44,7 @@ impl MeshAccess {
         Self {
             admitted: Some(Arc::new(admitted)),
             routers: Some(Arc::new(routers)),
+            ..Self::default()
         }
     }
 
@@ -44,7 +55,7 @@ impl MeshAccess {
 
     /// Whether this peer may participate in the current profile.
     pub fn allows(&self, key: &[u8; 32]) -> bool {
-        self.admitted.as_ref().is_none_or(|keys| keys.contains(key))
+        !self.excluded.contains(key) && self.admitted.as_ref().is_none_or(|keys| keys.contains(key))
     }
 
     /// Whether connections must negotiate distinct router and device roles.
@@ -54,9 +65,15 @@ impl MeshAccess {
 
     /// Whether this hop can offer routing and storage in this profile.
     pub fn allows_router(&self, key: &[u8; 32]) -> bool {
+        self.allows(key) && self.permits_router_pin(key)
+    }
+
+    // Keep the operator's approval across a temporary local exclusion.
+    // The live path is always gated by allows_router.
+    pub(super) fn permits_router_pin(&self, key: &[u8; 32]) -> bool {
         self.routers
             .as_ref()
-            .map_or_else(|| self.allows(key), |routers| routers.contains(key))
+            .is_none_or(|routers| routers.contains(key))
     }
 
     /// Whether this hop can receive a device mailbox in this profile.
@@ -70,8 +87,13 @@ impl MeshAccess {
 
     // Unenrolled or reversed local roles retain offline access to their vaults.
     pub(super) fn for_node(self, key: &[u8; 32], relay: bool) -> Self {
-        if self.is_managed() && (!self.allows(key) || self.allows_router(key) != relay) {
-            return Self::managed(Vec::new(), Vec::new(), Vec::new());
+        if let (Some(admitted), Some(routers)) = (&self.admitted, &self.routers)
+            && (!admitted.contains(key) || routers.contains(key) != relay)
+        {
+            return Self {
+                excluded: self.excluded,
+                ..Self::managed(Vec::new(), Vec::new(), Vec::new())
+            };
         }
         self
     }
@@ -108,7 +130,7 @@ impl NodeState {
 
     pub(super) fn check_router(&self, key: Option<&[u8; 32]>) -> Result<()> {
         let policy = self.mesh_access.borrow();
-        if policy.is_restricted() && !key.is_some_and(|k| policy.allows_router(k)) {
+        if key.map_or_else(|| policy.is_restricted(), |k| !policy.allows_router(k)) {
             return Err(OverlayError::MeshAccessDenied);
         }
         Ok(())
@@ -128,7 +150,10 @@ impl NodeState {
     pub(super) fn check_route(&self, hops: &[RouteHop], packet: &OverlayPacket) -> Result<()> {
         let policy = self.mesh_access.borrow();
         if !policy.is_managed() {
-            return if hops.iter().all(|hop| policy.allows(&hop.hop_pk)) {
+            return if hops.iter().all(|hop| {
+                policy.allows(&hop.hop_pk)
+                    && parse_tunnel_addr(&hop.addr).is_none_or(|key| policy.allows(&key))
+            }) {
                 Ok(())
             } else {
                 Err(OverlayError::MeshAccessDenied)
@@ -157,7 +182,7 @@ impl NodeState {
 
     pub(super) fn check_mesh(&self, key: Option<&[u8; 32]>) -> Result<()> {
         let policy = self.mesh_access.borrow();
-        if policy.is_restricted() && !key.is_some_and(|k| policy.allows(k)) {
+        if key.map_or_else(|| policy.is_restricted(), |k| !policy.allows(k)) {
             return Err(OverlayError::MeshAccessDenied);
         }
         Ok(())
@@ -228,10 +253,27 @@ impl OverlayNode {
         self.state.router_allowed(key)
     }
 
-    /// Retire revoked sessions while preserving credentials and queued data.
+    /// Replace only the operator policy. A roster refresh must not undo local
+    /// exclusions, even when it races with a disconnect or block.
     pub async fn set_mesh_access(&self, policy: MeshAccess) {
+        let policy = policy.for_node(&self.hop_public_key(), self.state.relay_enabled);
+        self.update_access(|current| MeshAccess {
+            excluded: Arc::clone(&current.excluded),
+            ..policy
+        })
+        .await;
+    }
+
+    /// Replace the local peer exclusions, retaining the current operator policy.
+    pub async fn set_excluded_keys(&self, keys: Vec<[u8; 32]>) {
+        self.update_access(|current| current.clone().with_excluded(keys))
+            .await;
+    }
+
+    async fn update_access(&self, change: impl FnOnce(&MeshAccess) -> MeshAccess) {
         let state = &self.state;
-        let policy = policy.for_node(&self.hop_public_key(), state.relay_enabled);
+        let _update = state.mesh_update.lock().await;
+        let policy = change(&state.mesh_access.borrow());
         if *state.mesh_access.borrow() == policy {
             return;
         }
@@ -264,9 +306,13 @@ impl OverlayNode {
                 .inbound_router_pins
                 .write()
                 .await
-                .retain(|hop| policy.allows_router(&hop.hop_pk));
+                .retain(|hop| policy.permits_router_pin(&hop.hop_pk));
         }
-        state.gossiped_relays.write().await.clear();
+        state
+            .gossiped_relays
+            .write()
+            .await
+            .retain(|hop| !policy.is_restricted() && policy.allows_router(&hop.hop_pk));
         for task in retired {
             let _ = task.await;
         }

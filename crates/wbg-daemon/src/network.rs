@@ -427,12 +427,10 @@ impl DaemonCore {
 
     fn permitted_directory(&self, dir: &Path) -> Directory {
         let mut directory = router_directory::load(dir);
-        if self.overlay.mesh_restricted() {
-            directory.pins.retain(|pin| {
-                RouteHop::from_peer_spec(pin)
-                    .is_ok_and(|hop| self.overlay.mesh_router_allowed(&hop.hop_pk))
-            });
-        }
+        directory.pins.retain(|pin| {
+            RouteHop::from_peer_spec(pin)
+                .is_ok_and(|hop| self.overlay.mesh_router_allowed(&hop.hop_pk))
+        });
         directory
     }
 

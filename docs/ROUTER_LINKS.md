@@ -69,6 +69,37 @@ Bob can use a hostname and a different port to reach Alice’s router while
 Alice uses its local address. Forwarding uses the live connection to the
 verified router. A changed key needs a separate identity check.
 
+## Change a client’s trust in a router
+
+In the development build, unlock your client and open **Mesh**. These
+controls apply to this profile. They do not change the operator’s settings.
+
+| Action | What happens |
+| --- | --- |
+| Disconnect | Close the connection and pause this key at every address until you choose Resume or restart Wobbegong. |
+| Remove saved entry | Forget the approval. An existing connection can stay open. A separately approved list can recommend the router again. |
+| Block key | Close connections and deny this key across addresses and restarts, even if it is still saved. |
+| Resume or Unblock | Allow normal attempts again. Neither action creates trust. Use Reconnect saved relay if needed. |
+| Review key replacement | Check the saved and new fingerprints with the operator over a separate trusted channel. Cancel if either differs. |
+
+Ordinary connections stop on a mismatched key. **Replace saved key** checks
+the new key again at the saved address. A failed check leaves the old
+approval and queued messages in place. You cannot replace a key imposed
+by a launch option here. A private group can still deny the new identity.
+
+For a headless client, run `wbg status` and find the exact entry under
+`relay_connections`. Use `wbg peers disconnect 'HOST:PORT#KEY'` for a live
+entry. Substitute `resume`, `forget`, `block` or `unblock` for the action
+you want. Use the entry in `disconnected_specs` or `blocked_specs` to undo
+a decision. For an audited key change, run
+`wbg peers replace 'HOST:PORT#OLD_KEY'` in a terminal. Press Enter to cancel.
+
+Blocks apply to known identities. A host with no known key can receive a
+handshake before it is identified. A block cannot identify anonymous
+traffic or prevent the same operator from creating another key. Use
+[managed membership](PRIVATE_ROUTER_DIRECTORY.md#run-a-managed-group-pilot)
+if only preapproved identities should participate.
+
 ## Withdraw approval
 
 The approval is specific to the router address and identity. It survives a
