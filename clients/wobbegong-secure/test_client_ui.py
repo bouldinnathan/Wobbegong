@@ -2464,6 +2464,7 @@ const savedCommonsCalls = [];
 const savedVideoCalls = [];
 const pickerVideoSaveCalls = [];
 let pickerVideoStorage = { saved_chunks: 0, available_chunks: 1, total_chunks: 3 };
+let pickerStorageReads = 0;
 const savedCommonsUrl = "https://commons.wikimedia.org/wiki/File:Cached_clip.webm";
 const savedCommonsSource = {
   page_id: 61, revision: "8".repeat(40), page_url: savedCommonsUrl, license: "CC0", creator: "Fixture",
@@ -3177,6 +3178,7 @@ globalThis.window = {
     if (path.startsWith("/api/v1/messages/relay-commons-message/attachments/0/")) {
       const action = path.split("/").at(-1);
       if (action === "video-copy-status") {
+        pickerStorageReads++;
         return Response.json(pickerVideoStorage);
       }
       pickerVideoSaveCalls.push({ action, body: JSON.parse(init.body || "{}"),
@@ -4271,10 +4273,16 @@ for (const [problem, action] of [
     throw new Error("Queued DMs need actionable network advice while sends remain available for " + problem);
   }
 }
+await closeModalBtns[0].click();
+document.hidden = true;
+await document.dispatch("visibilitychange");
 networkFixture.diagnostics.last_success_ms = 4000;
 delete networkFixture.diagnostics.delivered_dms;
 delete networkFixture.diagnostics.read_dms;
-await diagnosticsRefresh.click();
+document.hidden = false;
+await document.dispatch("visibilitychange");
+await waitForUi(() => byId.get("compose-connection").classList.contains("hidden"),
+  "A queued route must be rechecked on return even with Mesh closed");
 if (!byId.get("network-confirmed-dms").classList.contains("hidden") ||
     byId.get("network-delivered").textContent || byId.get("network-read").textContent) {
   throw new Error("Older daemons must clear previously displayed recipient totals");
@@ -5660,6 +5668,16 @@ if (pickerVideoSaveCalls.at(-1).action !== "video-save-while-playing" ||
     savePickerProgress.textContent !== "Cancel save as you watch") {
   throw new Error("Save as you watch must show the progress of the current clip");
 }
+document.hidden = true;
+await document.dispatch("visibilitychange");
+const readsBeforeHide = pickerStorageReads;
+await new Promise(resolve => setTimeout(resolve, 140));
+if (pickerStorageReads !== readsBeforeHide || relayVideo.src !== "/media/video/relay-commons-message/0") {
+  throw new Error("Hiding the picker must suspend status polling without changing video playback");
+}
+document.hidden = false;
+await document.dispatch("visibilitychange");
+await waitForUi(() => pickerStorageReads > readsBeforeHide, "Resume the current save status on return");
 await savePickerProgress.click();
 if (pickerVideoSaveCalls.at(-1).body.enabled !== false) {
   throw new Error("Cancelling retention must stop saving the current clip");
@@ -7350,6 +7368,14 @@ if (screenCaptureOptions?.audio !== false || !screenQuality.disabled ||
   throw new Error("The share should preserve 16:9 video and report the source, size, and audio state");
 }
 await expectQuietScreenRequest();
+await byId.get("btn-rail-vault").click();
+if (stopSharingControl.parentNode !== byId.get("modal-vault") || !byId.get("workspace-grid").inert) {
+  throw new Error("The stop control must be reachable inside the active dialog");
+}
+await closeModalBtns[0].click();
+if (stopSharingControl.parentNode !== byId.get("screen-sharing-dock") || byId.get("workspace-grid").inert) {
+  throw new Error("Closing the dialog must restore the workspace and the stop control");
+}
 const stopSharing = byId.get("btn-stop-screen-sharing").click();
 await waitForUi(() => releaseScreenStop, "The stop signal should be awaiting its route result");
 if (stoppedTracks !== 2 || !stopSharingControl.classList.contains("hidden") ||
@@ -8514,7 +8540,7 @@ process.exit(0);
             expect(saved.get_by_role("button", name="Hide preview of saved-coffee.gif")).to_be_focused()
             check_animation_controls(saved, "saved-coffee.gif", "An illustrated coffee cup.")
             self.assertEqual(len(bundled_requests), 1)
-            picker.get_by_role("button", name="Close", exact=True).click()
+            picker.get_by_role("button", name="Close media picker", exact=True).click()
             expect(picker.locator(".gif-motion-preview")).to_have_count(0)
 
             page.emulate_media(reduced_motion="no-preference")
@@ -8648,7 +8674,7 @@ process.exit(0);
             page.get_by_role("button", name="Find an image").tap()
             image_picker = page.get_by_role("dialog", name="Find an image")
             expect(image_picker.get_by_role("searchbox", name="Search images")).to_be_focused()
-            image_picker.get_by_role("button", name="Close", exact=True).tap()
+            image_picker.get_by_role("button", name="Close media picker", exact=True).tap()
             with page.expect_response(read_for(old_unread["message_id"])):
                 page.get_by_role("button", name="First unread", exact=True).tap()
             oldest_card = page.locator('[data-message-id="phone-first-unread"]')

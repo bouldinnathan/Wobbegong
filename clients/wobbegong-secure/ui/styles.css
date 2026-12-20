@@ -2191,6 +2191,14 @@ body.pairing {
   overflow: hidden;
 }
 
+.modal-card > .screen-sharing-control {
+  position: static;
+  transform: none;
+  align-self: center;
+  flex-shrink: 0;
+  margin-block: 6px;
+}
+
 .modal-header {
   display: flex;
   align-items: center;
@@ -2341,8 +2349,8 @@ body.pairing {
   resize: vertical;
 }
 
-#modal-verify :focus-visible,
-#modal-dm-report :focus-visible,
+.modal-card:focus-visible,
+.modal-card :focus-visible,
 .msg-action-btn:focus-visible {
   outline: 2px solid var(--text-info);
   outline-offset: 2px;

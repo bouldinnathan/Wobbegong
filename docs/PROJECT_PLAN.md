@@ -536,7 +536,16 @@ PROD-08 and PROD-06. A platform decision does not establish support.
 
 ## BETA | 8. Invited Beta (v0.9)
 
-- [ ] BETA-01 Resolve selected Alpha feedback on usability, performance, accessibility and reliability. Publish known limitations for the candidate.
+The [known limitations](LIMITATIONS.md) separate the public Linux release,
+the signed v0.1.4 candidate and later development work. The selected
+feedback fixes on `dev` include router setup and DM diagnostics, keyboard
+navigation through dialogs and less background work in hidden tabs.
+Chromium checked focus, reduced motion and phone layout. The gateway
+check covered suspended video status polling, resuming route diagnostics
+and reaching Stop while presenting. Physical phones, assistive technology
+and the invited Beta review remain separate checks.
+
+- [x] BETA-01 Resolve selected Alpha feedback on usability, performance, accessibility and reliability. Publish known limitations for the candidate.
 - [ ] BETA-02 Run a bounded cross-platform check of invitations, encrypted DMs, offline delivery, recovery and lost-device revocation.
 - [ ] BETA-03 Verify operator setup, monitoring, backup, restoration and updates with an independent host. Use diagnostics that exclude private content.
 - [ ] BETA-04 Record the exact build, environments, results, blockers and owner decision under B-02 before expanding invitations.

@@ -403,6 +403,7 @@
     network: null,
     networkUnavailable: false,
     networkTimer: null,
+    networkBusy: false,
     networkSaving: false,
     networkRequest: 0,
     requireVerifiedContacts: null,
@@ -1540,6 +1541,31 @@
     "modal-lightbox",
   ];
 
+  let activeModal = null;
+  let modalOpener = null;
+
+  function setModalBackground(inert) {
+    // Keep live announcements available, but prevent clicks, shortcuts that
+    // move focus, and screen readers from entering the covered workspace.
+    for (const id of ["security-ribbon", "workspace-grid", "media-quota-notice"]) {
+      el(id).inert = inert;
+    }
+  }
+
+  function cycleDialogFocus(event) {
+    if (!activeModal || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+    // Recompute only on Tab. Panels can expand and enable new actions while open.
+    const stops = Array.from(activeModal.querySelectorAll(
+      "button, input, select, textarea, a[href], summary, video[controls], audio[controls], iframe, [tabindex]"
+    )).filter(node => node.tabIndex >= 0 && !node.matches(":disabled") &&
+      !node.closest("[inert]") && node.getClientRects().length && getComputedStyle(node).visibility === "visible");
+    const index = stops.indexOf(document.activeElement);
+    if (index < 0 || index === (event.shiftKey ? 0 : stops.length - 1)) {
+      event.preventDefault();
+      ((event.shiftKey ? stops.at(-1) : stops[0]) || activeModal).focus();
+    }
+  }
+
   function openRecoveryGuide() {
     const found = state.unlocked || state.vaultStatus === "found";
     const failed = Boolean(state.vaultUnlockError);
@@ -1556,6 +1582,7 @@
   }
 
   function openModal(modalId) {
+    if (!activeModal) modalOpener = document.activeElement;
     clearManualCodeCopy(el("btn-copy-space-invite"));
     if (modalId !== "modal-invites") {
       clearManualCodeCopy(el("btn-copy-invite-code"));
@@ -1600,7 +1627,7 @@
     }
     const backdrop = el("modal-backdrop");
     backdrop.classList.remove("hidden");
-    renderScreenSharingControl();
+    activeModal = el(modalId);
     if (modalId === "modal-mesh") {
       el("server-domain-input").value = computeActiveDomainLabel();
     }
@@ -1612,6 +1639,9 @@
         card.classList.add("hidden");
       }
     }
+    renderScreenSharingControl();
+    activeModal.focus();
+    setModalBackground(true);
     if (modalId === "modal-vault") {
       renderRemovedContacts();
       return refreshMediaStorageUsage();
@@ -2316,6 +2346,9 @@
   }
 
   function closeModals() {
+    const opener = modalOpener;
+    modalOpener = null;
+    activeModal = null;
     const imageOpener = lightboxOpener;
     const mediaPickerButton = el("modal-gifs").classList.contains("hidden") ? null : {
       gif: "btn-open-gifs", video: "btn-open-commons-videos", image: "btn-open-images",
@@ -2342,6 +2375,8 @@
     for (const id of MODAL_IDS) {
       el(id).classList.add("hidden");
     }
+    setModalBackground(false);
+    if (opener?.isConnected && !opener.disabled) opener.focus();
     if (mediaPickerButton && state.unlocked) {
       el(mediaPickerButton).focus();
     }
@@ -2450,6 +2485,7 @@
     clearOfflineSaveSubmissions();
     state.networkRequest += 1;
     window.clearTimeout(state.networkTimer);
+    state.networkBusy = false;
     state.network = null;
     state.networkSaving = false;
     renderNetwork();
@@ -5702,18 +5738,16 @@
     if (status.textContent !== label) {
       status.textContent = label;
     }
+    // The emergency controls must remain in the accessible, tabbable
+    // dialog, even when moving directly between two different panels.
+    const parent = activeModal || el("screen-sharing-dock");
+    if (control.parentNode !== parent) parent.appendChild(control);
     if (!active && !pending && !camera) {
       return;
     }
     el("btn-stop-screen-sharing").textContent = active ? "Stop screen sharing" : "Cancel screen request";
     el("camera-sharing-status").textContent = camera?.live ? "Camera is on" : "Waiting for camera permission";
     el("btn-stop-camera-sharing").textContent = camera?.live ? "Stop camera" : "Cancel camera request";
-    // Keep the stop button inside any active modal for assistive technology.
-    const backdrop = el("modal-backdrop");
-    const parent = backdrop.classList.contains("hidden") ? el("screen-sharing-dock") : backdrop;
-    if (control.parentNode !== parent) {
-      parent.appendChild(control);
-    }
   }
 
   function stopScreenCapture() {
@@ -10069,13 +10103,15 @@
     keep.classList.toggle("hidden", offline);
     keep.disabled = storagePending;
     keep.textContent = failed ? "Retry saving offline" : "Keep offline";
-    el("saved-video-storage-status").textContent = offline ? "Available offline on this device." :
+    const status = el("saved-video-storage-status");
+    const message = offline ? "Available offline on this device." :
       storagePending ? "Updating the encrypted copy…" :
       storageNote || (failed === "disk_full" ? DISK_FULL :
         failed === "quota" ? "Free a local copy or raise the Wobbegong media limit, then retry saving offline." :
         failed ? "Could not verify or save the offline copy." :
         saving ? "Saving as you watch. " + storage.available_chunks + " of " + storage.total_chunks + " parts available." : "");
-    if (saving && !offline && !failed) {
+    if (status.textContent !== message) status.textContent = message;
+    if (!document.hidden && saving && !offline && !failed) {
       preview.storageTimer ??= window.setInterval(() => refreshSavedVideoStorage(preview), 2000);
     } else if (preview.storageTimer !== null) {
       window.clearInterval(preview.storageTimer);
@@ -10105,7 +10141,7 @@
   }
 
   async function refreshSavedVideoStorage(preview) {
-    if (savedVideoPreview !== preview || preview.offline || preview.storagePending || preview.storageChecking) {
+    if (document.hidden || savedVideoPreview !== preview || preview.offline || preview.storagePending || preview.storageChecking) {
       return;
     }
     const revision = preview.storageRevision;
@@ -13581,10 +13617,17 @@
     else mode.removeAttribute("aria-describedby");
   }
 
+  function needsNetworkPoll() {
+    return state.network && ((!state.relayAddr && state.network.lan_enabled) ||
+      currentRoutingIssue(state.network.diagnostics) || !el("modal-mesh").classList.contains("hidden"));
+  }
+
   async function refreshNetwork(action = "read") {
     if (!state.unlocked || state.networkUnavailable || state.networkSaving ||
+        (action === "poll" && (document.hidden || state.networkBusy)) ||
         (action === "read" && document.hidden)) return;
     const request = ++state.networkRequest;
+    state.networkBusy = true;
     window.clearTimeout(state.networkTimer);
     const saving = action === "save";
     const scan = action === "scan";
@@ -13623,12 +13666,11 @@
     } finally {
       if (request === state.networkRequest) {
         state.networkSaving = false;
+        state.networkBusy = false;
         el("network-mode").disabled = el("network-strict").disabled = el("scan-routers").disabled = false;
         el("save-network").disabled = !networkChanged();
-        if (state.network && !document.hidden &&
-            ((!state.relayAddr && state.network.lan_enabled) || currentRoutingIssue(state.network.diagnostics) ||
-             !el("modal-mesh").classList.contains("hidden"))) {
-          state.networkTimer = window.setTimeout(() => refreshNetwork(), scan || first ? 1500 : 15000);
+        if (!document.hidden && needsNetworkPoll()) {
+          state.networkTimer = window.setTimeout(() => refreshNetwork("poll"), scan || first ? 1500 : 15000);
         }
       }
     }
@@ -15161,6 +15203,10 @@
     });
     document.addEventListener("keydown", (ev) => {
       if (document.getElementById("relay-trust-dialog")?.open) return;
+      if (ev.key === "Tab") {
+        cycleDialogFocus(ev);
+        return;
+      }
       if ((ev.ctrlKey || ev.metaKey) && String(ev.key || "").toLowerCase() === "k") {
         ev.preventDefault();
         openSearchModal();
@@ -16016,7 +16062,9 @@
     el("btn-youtube-watch-resync").addEventListener("click", () => requestWatchPlayback(youtubeReview?.watch));
     el("btn-youtube-watch-stop").addEventListener("click", () => stopYouTubeWatch(youtubeReview));
     document.addEventListener("visibilitychange", () => {
+      if (savedVideoPreview) renderSavedVideoStorage(savedVideoPreview);
       if (document.hidden) {
+        window.clearTimeout(state.networkTimer);
         if (offlineSaveView) {
           window.clearTimeout(offlineSaveView.timer);
           if (!offlineSaveView.changing) {
@@ -16029,9 +16077,10 @@
         void stopCallCamera();
         clearCallCameraView();
       } else {
+        if (savedVideoPreview) void refreshSavedVideoStorage(savedVideoPreview);
         if (offlineSaveView) void updateOfflineSaves(offlineSaveView);
         renderCallCamera();
-        if (!state.network || !state.relayAddr || !el("modal-mesh").classList.contains("hidden")) void refreshNetwork();
+        if (!state.network || !state.relayAddr || needsNetworkPoll()) void refreshNetwork("poll");
         void markVisibleConversationRead();
         void refreshDmUnreadCounts();
       }

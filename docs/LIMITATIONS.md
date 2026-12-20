@@ -1,146 +1,152 @@
 # Public limitations
 
-Implementation/evidence status reconciled: 2026-10-22
+**Use Wobbegong for non-sensitive trials with people you know.** The
+[public Linux v0.1.3 release](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.3)
+supports encrypted direct messages (DMs). Independent security review is
+still open. Keep another way to reach your contact and keep original files
+elsewhere.
 
-Wobbegong is pre-alpha work with a local plaintext prototype, secure foundation
-components and experimental native Linux integration. It is not a production-secure or supported messenger,
-storage network, relay, compute service, cryptocurrency, or deployment. This
-document consolidates the limits that must remain visible to users, operators,
-reviewers, and release processes; the detailed evidence ledger remains
-[`DOCUMENTATION_STATUS.md`](DOCUMENTATION_STATUS.md).
-Current task state and scoped results are in the [work graph](project-tasks.v1.json)
-and [private-alpha plan](PRIVATE_ALPHA_PLAN.md). No private-alpha milestone or
-production release is accepted merely because a component test passes.
+1. [Install the desktop client](../README.md) on x86-64 Ubuntu 24.04,
+   Debian 13, Arch Linux or Manjaro. Use a trusted LAN or VPN. Your desktop
+   needs no inbound port.
+2. Enter a known router's host. Compare its fingerprint with the operator
+   through another channel before trusting it. Stop if the key changes
+   unexpectedly. Nearby suggestions confer no trust. **Only routers I choose**
+   disables discovery.
+3. Invite a friend and compare contact safety codes separately. The default
+   allows sending after a warning. Enable **Require verified contacts** to
+   block new outgoing DMs and attachments until you verify.
+4. **Keep your vault files and passphrase.** You need both after restart.
+   There is no operator reset. The separate native recovery tools cannot
+   restore a browser account on a replacement device.
+
+## Which build does this describe?
+
+| Build | What has been checked |
+| --- | --- |
+| [Public Linux v0.1.3](PROJECT_PLAN.md#linux-v013-release-check) · `0d8c678fa27c` | Signed APT and pacman packages, nearby router suggestions, approved two-router delivery and diagnostics. An isolated Manjaro trial delivered six DMs in order across an outage and a rejected key change. Delivery and read receipts worked both ways. |
+| [Signed, staged Linux v0.1.4](PROJECT_PLAN.md#linux-v014-candidate) · `5ead7d1a7922` | A disposable Manjaro upgrade preserved both router identities. A seventh DM marked **Stored remotely** arrived once after the mailbox router restarted and the recipient returned. Only the recipient receipt cleared the sender's pending entry. The public installer still targets v0.1.3. |
+| [Development after the candidate](PROJECT_PLAN.md) | Features including restricted device profiles, linking your own router, local `wbg doctor` checks and contact blocking are outside both builds. Development instructions may require newer binaries. |
 
 ## Product and platform limits
 
-- A source-tree local-client quick start and loopback headless process exist.
-  Private unsigned Linux installer fixtures package that same plaintext
-  prototype, but there is no supported/public installer, completed native
-  package-manager lifecycle, native service registration, account migration,
-  or supported server. The optional GitHub checker stages bounded
-  immutable-release ZIP bytes only; it cannot extract, activate, install, or
-  roll back an update.
-- Linux is the only active promotion stage, and it has not passed. Synthetic
-  GTK/Qt comparison fixtures and separate native GTK integration campaigns exist;
-  they do not select a framework or establish a supported product UI.
-- Native guest Secret Service/custody and graphical authentication/contact
-  campaigns have scoped evidence, including unresolved failures. Complete
-  ordinary GUI workflows, accessibility, physical media/device behavior, signed
-  release, update and rollback acceptance remain open. Headless, offscreen or
-  guest results cannot substitute for those requirements.
-- GrapheneOS/no-Google, broader Android, and Apple remain later stages in that
-  order. No cross-target job, linked app, emulator/simulator, signing flow, or
-  device test establishes support for any of them.
+- [Headless clients](../README.md#headless-client) use the same locked
+  vault model. Keep the browser on loopback. Use an SSH tunnel for remote
+  pairing. Never expose the browser port.
+- A [router](../README.md#router) runs separately without a chat account.
+  Restrict **TCP 19410** to trusted peers. Optional **UDP 19410** is for
+  nearby discovery. There is no default public router list.
+  [Public exposure](ROUTER_LINKS.md#public-exposure-review) awaits
+  independent operators and sustained-load evidence.
+- [Scheduled updates](../README.md#updates) are optional. Arch and Manjaro
+  upgrade the whole system. Restart running programs to use new binaries.
+  Successful guest upgrades do not establish safe rollback after failure.
+- The two-person desktop trial on physical Linux devices remains open.
+  Firefox Snap could not pair automatically on an Ubuntu 26.04 guest,
+  outside the installer list. The development fix needs live confirmation.
+- [GrapheneOS and Android](PLATFORM_SUPPORT.md#current-matrix) need
+  real-phone checks of enrollment, delivery, background notifications,
+  battery use, updates, recovery and lost-device revocation. Emulator
+  results cover only a foreground trial. iOS and macOS are deferred.
+  Windows lacks signed native qualification. Linux ARM64 has private
+  archives only. The [Linux hosting trial](LINUX_HOSTING.md) preserved a
+  router's identity, custom limits and a stored attachment through upgrade.
+  NAS hardware remains unverified. Home Assistant has no add-on. ARM64
+  and Home Assistant support decisions remain open.
 
 ## Security and privacy limits
 
-- Production identity, endpoint encryption, group key agreement, attachment
-  encryption, recovery, and cryptographic providers are not integrated into a
-  production client or send path. Canonical secure-v1 schemas/codecs exist as
-  closed-gate foundation evidence only. Synthetic ciphertext and lock-state
-  tests do not establish message confidentiality.
-- The transport-neutral messaging core cannot activate remote delivery in a
-  production build. Separate endpoint encryption, canonical wire, encrypted
-  persistence, route/ACK and file-carrier components exist under evidence
-  configurations. Their presence does not establish a complete admitted
-  client-to-client path; the sealed-only orchestration API itself does not
-  encrypt data or authorize plaintext fallback.
-- No independent protocol or implementation security assessment and
-  remediation cycle has completed. The repository is not production-secure.
-- GitHub HTTPS, immutable-release metadata, and the asset digest establish
-  bounded download integrity but are not independent publisher authenticity.
-  Private test packages can be checked against an independently supplied
-  publisher key and expected commit. A project signing root, public release
-  attestations, and automatic update activation remain open.
-  [Private package verification](TESTING.md#sign-and-verify-a-private-test-package)
-- End-to-end encryption cannot prevent an authorized recipient or compromised
-  endpoint from copying plaintext. It also does not hide all timing, size,
-  address, route, provider, notification, or traffic-correlation metadata.
-- Different keys, accounts, IP addresses, ASNs, VMs, attestations, or claimed
-  locations do not prove unique humans, disks, operators, or failure domains.
-- Remote deletion can revoke access, stop renewal, and report known cleanup
-  state; it cannot prove that a hostile recipient, provider, backup, or legally
-  preserved copy was erased.
+- Recipients and compromised devices can copy plaintext. Routers and
+  providers may observe addresses, timing, sizes and relationships.
+  Deletion cannot guarantee erasure from other devices, backups or
+  legally retained copies. See [release privacy limits](PRIVACY.md#what-linux-v013-ships).
+- The plaintext local prototype and experimental native messaging
+  components are separate from the encrypted Linux client. Their tests
+  cannot establish the released client's confidentiality or authorize a
+  plaintext fallback.
+- HTTPS and a checksum from the same source cannot independently establish
+  publisher identity. Package signatures do not assess the code. Protocol,
+  implementation, recovery and update trust still require independent
+  assessment, remediation and rechecking.
 
 ## Communication, media, and integration limits
 
-- Bounded encrypted file package/import and sealed file-carrier implementations
-  exist as component evidence. Ordinary attachment sharing and production
-  transport acceptance remain incomplete. The QUIC crate stages a dependency
-  profile and exposes no connect/listen/submit path. No accepted homeserver,
-  federation, WebRTC/Tor/I2P route, mailbox service, TURN/SFU, call/media capture,
-  bot/extension or hosted-media product workflow is established.
-- The YouTube/PeerTube and other provider profiles are specifications only.
-  Links do not become private or E2EE embeds, and future official players would
-  contact their provider only after disclosed local consent.
-- Delivery and durability are separate. A carrier acknowledgement would not by
-  itself prove recipient application, while a storage acknowledgement would
-  not by itself prove durable retrievability.
-- Availability still depends on reachable compatible paths, online capacity,
-  recipient authorization, provider and operator policy, platform behavior,
-  and the declared failure model. There is no “unstoppable” guarantee.
+- A router accepting or storing a message cannot confirm recipient delivery.
+  Mail can be evicted at 512 frames per destination, 1,024 destinations or
+  64 MiB overall. If a router adds no mail for a destination for 30 days,
+  that destination's entire queue expires. Reachability and available
+  capacity matter.
+- [Uploaded media](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.3/docs/MEDIA.md)
+  can buffer locally during playback. Saving a full encrypted copy is
+  optional. Queued saves can leave partial data through a restart.
+  Repair needs a surviving, authorized source.
+- YouTube opens externally by default. A configured official player needs
+  consent and eligibility checks. YouTube sees the request and controls ads
+  and availability. Wobbegong does not archive the stream.
+- [Discord import](IMPORTS.md) covers selected server channels in authorized
+  exports. It excludes private chats and cannot reconstruct missing history
+  or keep a live server synchronized.
+- Direct calls are disabled in public packages pending independent review.
+  Simulated screen sharing cleared on stop, mute and peer departure.
+  Physical permission loss and stale frames across devices remain unchecked.
+- Messaging uses TCP. [Experimental QUIC](TRANSPORTS.md#development-daemon-transport-decision-net-09)
+  lacks approved cross-transport handoff. General federation, TURN/SFU,
+  Tor, I2P and third-party extensions have no production acceptance.
 
 ## Cooperative resource limits
 
-- No contributor daemon performs real storage, mailbox, cache, repair, relay,
-  protected-media forwarding, or external compute. Current crates are bounded
-  local state machines and valueless recovery/model fixtures.
-- More users do not automatically add bandwidth or useful capacity. Only
-  reachable, compatible, independently verified service counts, after payload
-  demand, replication, repair, audit, retry, validation, coordination, and
-  safety headroom. No real-node scale-positive result exists.
-- Personal matched storage is a target exact-class 1:1 provider-byte-time rule.
-  Completed use plus active reservations must stay within vested verified
-  contribution after slashes/debt. Advertised, empty, sparse, self-stored,
-  sponsored, transferred, or other-class value contributes zero. The current
-  in-memory implementation is not a durable global proof of physical storage.
-- Banked federation tokens, if ever approved, would buy only a best-effort bid;
-  they would not store hardware, guarantee purchasing power, or promise an
-  immediate compute/storage/bandwidth burst. Hard capacity needs separately
-  locked compatible physical resources, funding, and bonds for a named window.
+- Encrypted attachment blocks default to 256 MiB per client and 64 MiB per
+  managed router. New temporary router copies default to 24 hours. Mail,
+  text, directories, temporary files and database overhead use extra disk.
+  Hosting earns no guaranteed storage, payment or credit.
+- More users need not increase usable capacity after replication, repair,
+  retries, validation and safety margins. Distinct keys, devices, addresses
+  or network operators cannot prove independent people, disks or failure
+  domains. No real-node scaling benefit has been established.
+- [Personal storage matching](KEY_DATA_SEPARATION_AND_RECIPROCITY.md#strict-personal-storage-reciprocity)
+  models a 1:1 limit within the same service class and credential. Use plus
+  reservations must fit verified provider byte-time after deductions.
+  Advertised, empty, sparse, self-stored, sponsored, transferred or
+  other-class capacity earns nothing. The model cannot prove global storage.
+  Any future federation token could only bid for available service.
+  Guaranteed capacity would require separately reserved resources, funding
+  and bonds for a specific time.
 
 ## Economic and workload safety limits
 
-The crypto-economic moratorium prohibits a live/value-bearing token, wallet,
-reward, validator network, auction, slashing contract, bridge, cash path,
-custom production economic cryptography, or public market. Fixed-supply and
-recycling code is a valueless model oracle, not a cryptocurrency pilot.
+The crypto-economic moratorium prohibits a live or value-bearing token,
+wallet, reward, validator network, auction, slashing contract, bridge, cash
+path, custom production economic cryptography or public market. Fixed-supply
+and recycling models have no monetary value.
 
 The independent workload-safety moratorium prohibits external anonymous job
-intake, requester-supplied or arbitrary code, private AI work, and training or
-fine-tuning. Current compute code does not run workloads. Documentation,
-friends-only use, tests, or lifting one moratorium cannot lift the other; each
-capability needs a later explicit ADR and its named independent reviews.
+intake, requester-supplied or arbitrary code, private AI work, training and
+fine-tuning. The compute models run no workloads. Each restriction requires
+a separate explicit architecture decision and its named independent reviews
+to lift. Documentation, tests, friends-only use or lifting one restriction
+cannot authorize the other.
 
 ## Operations, governance, and evidence limits
 
-- There is no production backup/restore, split-brain recovery, monitoring,
-  abuse desk, legal-operations team, incident response service, or published
-  support SLA.
-- The security contact, governance, conduct enforcement, licensing, contributor
-  attestation, public-release authority, SBOM/provenance, reproducible build,
-  artifact signing, and distribution policy remain incomplete or interim.
-- The secure-text foundation has published canonical schemas and vectors;
-  experimental client command/response schemas also exist. These do not establish
-  stable supported product APIs, complete interoperability or every later media,
-  community and service contract. Rust types and prose cannot replace missing
-  schemas and vectors.
-- Passing tests establish only the behavior and environment actually exercised.
-  Some use real cryptography and native guest custody; others use models or
-  synthetic fixtures. They do not collectively prove production security, privacy, durability, anonymity,
-  availability, economic safety, accessibility, performance, interoperability,
-  packaging, or platform support.
-- Performance budgets are largely unset or unmeasured. Failed or missing
-  measurements cannot be replaced with estimates, source inspection, or
-  headless/offscreen success.
+- Follow the [private reporting instructions](../SECURITY.md#reporting-a-vulnerability).
+  There is no production support commitment, incident response service,
+  abuse desk or legal operations team. Monitoring, independent backup and
+  restore, split-brain recovery and failed-update recovery remain unproven.
+- Release authority, governance, conduct enforcement, licensing, contributor
+  attestations, dependency inventories, reproducible builds, provenance,
+  distribution policy, key rotation and incident ownership need review.
+  Experimental schemas and vectors cannot guarantee stable APIs or
+  interoperability.
+- Sustained performance, idle CPU, memory, battery use, keyboard and
+  screen-reader access, touch, contrast, motion and localization still
+  need measurements or verification on the intended devices.
 
 ## Release rule
 
-Every release candidate must update this document from pinned builds, supported
-versions, retained measurements, physical-platform tests, dependency and
-policy review, independent security/privacy/accessibility review, and known
-defects. A capability stays unsupported when its evidence is absent, stale, or
-outside the declared assumptions. See [`ROADMAP.md`](ROADMAP.md),
-[`TESTING.md`](TESTING.md), and [`PLATFORM_SUPPORT.md`](PLATFORM_SUPPORT.md) for
-the promotion gates.
+Update this guide for every candidate using the exact build, tested platforms,
+retained measurements, known defects, dependency and policy checks, and
+independent security, privacy and accessibility reviews. A passing test
+covers only the conditions exercised. Missing, stale or out-of-scope evidence
+leaves a capability unsupported. Follow the [project plan](PROJECT_PLAN.md),
+[testing guidance](TESTING.md) and [platform gates](PLATFORM_SUPPORT.md)
+before expanding invitations or claiming production readiness.

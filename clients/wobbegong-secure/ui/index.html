@@ -592,12 +592,12 @@
   </div>
 
   <!-- Modal Backdrop & Accessible Modals -->
-  <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+  <div id="modal-backdrop" class="modal-backdrop hidden">
     <!-- Modal 1: Account and vault -->
-    <div id="modal-vault" class="modal-card hidden">
+    <div id="modal-vault" class="modal-card hidden" role="dialog" aria-modal="true" aria-labelledby="vault-title" tabindex="-1">
       <div class="modal-header">
-        <h3>Account and Vault</h3>
-        <button type="button" class="modal-close" data-close-modal>×</button>
+        <h3 id="vault-title">Account and Vault</h3>
+        <button type="button" class="modal-close" data-close-modal aria-label="Close Account and Vault">×</button>
       </div>
       <div class="modal-body">
         <div class="modal-section">
@@ -746,7 +746,7 @@
       </div>
     </div>
 
-    <section id="modal-recovery" class="modal-card hidden" aria-labelledby="recovery-title">
+    <section id="modal-recovery" class="modal-card hidden" role="dialog" aria-modal="true" aria-labelledby="recovery-title" tabindex="-1">
       <div class="modal-header">
         <h3 id="recovery-title">Recover access</h3>
         <button type="button" class="modal-close" data-close-modal aria-label="Close recovery guide">×</button>
@@ -788,10 +788,10 @@
     </section>
 
     <!-- Modal 2: Peer & Blind Relay Mesh -->
-    <div id="modal-mesh" class="modal-card hidden">
+    <div id="modal-mesh" class="modal-card hidden" role="dialog" aria-modal="true" aria-labelledby="mesh-title" tabindex="-1">
       <div class="modal-header">
-        <h3>Mesh and routers</h3>
-        <button type="button" class="modal-close" data-close-modal>×</button>
+        <h3 id="mesh-title">Mesh and routers</h3>
+        <button type="button" class="modal-close" data-close-modal aria-label="Close Mesh and routers">×</button>
       </div>
       <div class="modal-body">
         <p id="mesh-route-status" class="muted-note" role="status"></p>
@@ -895,7 +895,7 @@
     </div>
 
     <!-- Modal 3: 1-Shot Cryptographic Contact Invites & Handle Resolution -->
-    <div id="modal-invites" class="modal-card hidden" role="dialog" aria-labelledby="contact-invite-title">
+    <div id="modal-invites" class="modal-card hidden" role="dialog" aria-modal="true" aria-labelledby="contact-invite-title" tabindex="-1">
       <div class="modal-header">
         <h3 id="contact-invite-title" tabindex="-1">Add a contact</h3>
         <button type="button" class="modal-close" data-close-modal aria-label="Close contact dialog">×</button>
@@ -942,7 +942,8 @@
     </div>
 
     <!-- Modal 4: 60-Digit Safety Code Verification -->
-    <div id="modal-verify" class="modal-card hidden" role="dialog" aria-labelledby="verify-contact-title" aria-describedby="verify-contact-help">
+    <div id="modal-verify" class="modal-card hidden" role="dialog" aria-modal="true" aria-labelledby="verify-contact-title" tabindex="-1"
+      aria-describedby="verify-contact-help">
       <div class="modal-header">
         <h3 id="verify-contact-title">Verify contact</h3>
         <button type="button" class="modal-close" aria-label="Close verification" data-close-modal>×</button>
@@ -976,10 +977,10 @@
     </div>
 
     <!-- Modal 5: Create / Join Space & Create Channel -->
-    <div id="modal-spaces" class="modal-card hidden">
+    <div id="modal-spaces" class="modal-card hidden" role="dialog" aria-modal="true" aria-labelledby="spaces-title" tabindex="-1">
       <div class="modal-header">
-        <h3>Ungovernable Spaces &amp; Channels</h3>
-        <button type="button" class="modal-close" data-close-modal>×</button>
+        <h3 id="spaces-title">Ungovernable Spaces &amp; Channels</h3>
+        <button type="button" class="modal-close" data-close-modal aria-label="Close Spaces and Channels">×</button>
       </div>
       <div class="modal-body">
         <div class="modal-section">
@@ -1015,10 +1016,10 @@
     </div>
 
     <!-- Modal 6: Direct In-Memory Daemon Capability -->
-    <div id="modal-capability" class="modal-card hidden">
+    <div id="modal-capability" class="modal-card hidden" role="dialog" aria-modal="true" aria-labelledby="capability-title" tabindex="-1">
       <div class="modal-header">
-        <h3>Loopback IPC Capability Authentication</h3>
-        <button type="button" class="modal-close" data-close-modal>×</button>
+        <h3 id="capability-title">Loopback IPC Capability Authentication</h3>
+        <button type="button" class="modal-close" data-close-modal aria-label="Close authentication">×</button>
       </div>
       <div class="modal-body">
         <p class="muted-note">
@@ -1039,10 +1040,10 @@
     </div>
 
     <!-- Modal 7: Quick Switcher & Decrypted Timeline Search (Ctrl+K) -->
-    <div id="modal-search" class="modal-card modal-search-card hidden">
+    <div id="modal-search" class="modal-card modal-search-card hidden" role="dialog" aria-modal="true" aria-labelledby="search-title" tabindex="-1">
       <div class="modal-header">
-        <h3>Quick Switcher &amp; Encrypted Timeline Search</h3>
-        <button type="button" class="modal-close" data-close-modal>×</button>
+        <h3 id="search-title">Quick Switcher &amp; Encrypted Timeline Search</h3>
+        <button type="button" class="modal-close" data-close-modal aria-label="Close search">×</button>
       </div>
       <div class="modal-body">
         <input type="search" id="search-query-input" class="field-input" aria-label="Search conversations, messages, or filenames" placeholder="Search conversations, messages, or filenames" maxlength="200" autocomplete="off">
@@ -1065,7 +1066,7 @@
       </div>
     </div>
 
-    <div id="modal-dm-report" class="modal-card hidden" role="dialog" aria-modal="true"
+    <div id="modal-dm-report" class="modal-card hidden" role="dialog" aria-modal="true" tabindex="-1"
       aria-labelledby="dm-report-title" aria-describedby="dm-report-help dm-report-privacy">
       <div class="modal-header">
         <h3 id="dm-report-title">Prepare a report</h3>
@@ -1085,10 +1086,10 @@
       </div>
     </div>
 
-    <div id="modal-pending-dms" class="modal-card hidden" role="dialog" aria-modal="true" aria-labelledby="pending-dms-title">
+    <div id="modal-pending-dms" class="modal-card hidden" role="dialog" aria-modal="true" aria-labelledby="pending-dms-title" tabindex="-1">
       <div class="modal-header">
         <h3 id="pending-dms-title">Pending delivery</h3>
-        <button type="button" id="btn-close-pending-dms" class="modal-close" data-close-modal aria-label="Close">×</button>
+        <button type="button" id="btn-close-pending-dms" class="modal-close" data-close-modal aria-label="Close pending delivery">×</button>
       </div>
       <div class="modal-body">
         <div class="inline-row">
@@ -1104,10 +1105,10 @@
       </div>
     </div>
 
-    <div id="modal-gifs" class="modal-card hidden" role="dialog" aria-modal="true" aria-labelledby="gif-picker-title">
+    <div id="modal-gifs" class="modal-card hidden" role="dialog" aria-modal="true" aria-labelledby="gif-picker-title" tabindex="-1">
       <div class="modal-header">
         <h3 id="gif-picker-title">Find a GIF</h3>
-        <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
+        <button type="button" class="modal-close" data-close-modal aria-label="Close media picker">×</button>
       </div>
       <div class="modal-body stack-form">
         <input type="search" id="gif-query" class="field-input" aria-label="Search GIFs" placeholder="Search by name or keyword" maxlength="200" autocomplete="off">
@@ -1148,7 +1149,7 @@
       </div>
     </div>
 
-    <div id="modal-voice-note" class="modal-card hidden" role="dialog" aria-modal="true" aria-labelledby="voice-note-title">
+    <div id="modal-voice-note" class="modal-card hidden" role="dialog" aria-modal="true" aria-labelledby="voice-note-title" tabindex="-1">
       <div class="modal-header">
         <h3 id="voice-note-title">Voice note</h3>
         <button type="button" id="btn-discard-voice-note" class="modal-close" data-close-modal aria-label="Discard voice note">×</button>
@@ -1163,10 +1164,10 @@
       </div>
     </div>
 
-    <div id="modal-discord-archive" class="modal-card hidden">
+    <div id="modal-discord-archive" class="modal-card hidden" role="dialog" aria-modal="true" aria-labelledby="discord-archive-title" tabindex="-1">
       <div class="modal-header">
-        <h3>Discord channel archive</h3>
-        <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
+        <h3 id="discord-archive-title">Discord channel archive</h3>
+        <button type="button" class="modal-close" data-close-modal aria-label="Close Discord archive">×</button>
       </div>
       <div class="modal-body stack-form">
         <label for="discord-archive-file">Choose Discord channel JSON files, a Discord ZIP, or a Wobbegong channel export</label>
@@ -1250,10 +1251,10 @@
       </div>
     </div>
 
-    <div id="modal-attachment-share" class="modal-card hidden">
+    <div id="modal-attachment-share" class="modal-card hidden" role="dialog" aria-modal="true" aria-labelledby="attachment-share-title" tabindex="-1">
       <div class="modal-header">
-        <h3>Share to another DM</h3>
-        <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
+        <h3 id="attachment-share-title">Share to another DM</h3>
+        <button type="button" class="modal-close" data-close-modal aria-label="Close attachment sharing">×</button>
       </div>
       <form id="attachment-share-form" class="modal-body stack-form">
         <p id="attachment-share-filename"></p>
@@ -1267,10 +1268,10 @@
       </form>
     </div>
 
-    <div id="modal-relay-repairs" class="modal-card hidden">
+    <div id="modal-relay-repairs" class="modal-card hidden" role="dialog" aria-modal="true" aria-labelledby="relay-repairs-title" tabindex="-1">
       <div class="modal-header">
-        <h3>Scheduled relay repairs</h3>
-        <button type="button" id="btn-close-relay-repairs" class="modal-close" data-close-modal aria-label="Close">×</button>
+        <h3 id="relay-repairs-title">Scheduled relay repairs</h3>
+        <button type="button" id="btn-close-relay-repairs" class="modal-close" data-close-modal aria-label="Close scheduled relay repairs">×</button>
       </div>
       <div class="modal-body stack-form">
         <form id="relay-repair-form" class="stack-form hidden">
@@ -1288,10 +1289,10 @@
       </div>
     </div>
 
-    <div id="modal-youtube" class="modal-card hidden">
+    <div id="modal-youtube" class="modal-card hidden" role="dialog" aria-modal="true" aria-labelledby="youtube-title" tabindex="-1">
       <div class="modal-header">
-        <h3>YouTube video</h3>
-        <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
+        <h3 id="youtube-title">YouTube video</h3>
+        <button type="button" class="modal-close" data-close-modal aria-label="Close YouTube video">×</button>
       </div>
       <div class="modal-body stack-form">
         <p>Opening or loading the video contacts YouTube. YouTube can receive your network address, device, player origin and playback activity and may show ads.</p>
@@ -1323,7 +1324,7 @@
       </div>
     </div>
 
-    <div id="modal-watch" class="modal-card hidden">
+    <div id="modal-watch" class="modal-card hidden" role="dialog" aria-modal="true" aria-labelledby="watch-title" tabindex="-1">
       <div class="modal-header">
         <h3 id="watch-title">Watch together</h3>
         <button type="button" class="modal-close" aria-label="Close watch session" data-close-modal>×</button>
@@ -1348,7 +1349,7 @@
     </div>
 
     <!-- Modal 8: Full-Viewport Decrypted Image & Screen Lightbox -->
-    <div id="modal-lightbox" class="modal-card modal-lightbox-card hidden" role="dialog" aria-modal="true" aria-labelledby="lightbox-title">
+    <div id="modal-lightbox" class="modal-card modal-lightbox-card hidden" role="dialog" aria-modal="true" aria-labelledby="lightbox-title" tabindex="-1">
       <div class="modal-header">
         <h3 id="lightbox-title">Decrypted Media Preview</h3>
         <button type="button" id="btn-close-lightbox" class="modal-close" data-close-modal aria-label="Close image">×</button>

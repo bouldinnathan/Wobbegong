@@ -24,7 +24,8 @@ launcher open and run `/usr/bin/wbg ui url` in a second terminal.
 Compare contact safety codes through another channel. **Require verified
 contacts** blocks sending new messages and attachments until you verify.
 Direct calls are disabled pending independent review.
-[What the release stores and shares](docs/PRIVACY.md#what-linux-v013-ships)
+[What the release stores and shares](docs/PRIVACY.md#what-linux-v013-ships) ·
+[Known limits by build](docs/LIMITATIONS.md#which-build-does-this-describe)
 
 ## Connect to a relay
 
