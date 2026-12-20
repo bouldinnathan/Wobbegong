@@ -1932,14 +1932,39 @@ body.pairing {
   flex-wrap: wrap;
 }
 
+#dm-placement .muted-note,
 #dm-block-panel .muted-note {
   color: var(--text-secondary);
   overflow-wrap: anywhere;
 }
 
+#dm-placement :focus-visible,
 #dm-block-panel :focus-visible {
   outline: 2px solid var(--text-info);
   outline-offset: 2px;
+}
+
+#dm-placement summary {
+  cursor: pointer;
+}
+#dm-placement-form {
+  margin-top: 8px;
+}
+#dm-placement-routers {
+  max-height: 14rem;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+#dm-placement-routers .checkbox-row {
+  min-height: 36px;
+  padding: 4px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+#dm-placement-routers input {
+  flex: none;
+}
+#dm-placement-save {
+  white-space: normal;
 }
 
 .inspector-section-title {

@@ -942,8 +942,8 @@ impl DaemonCore {
         }
 
         let (view, space_id, epoch, msg_id, frame_bytes, push_targets, owner_slot2, vault_arc) = {
-            let guard = self.unlocked.lock().await;
-            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            let mut guard = self.unlocked.lock().await;
+            let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
 
             let channel = rt
                 .vault
@@ -1034,6 +1034,7 @@ impl DaemonCore {
                 edited_at_ms: None,
             };
             rt.vault.put_message(&rec)?;
+            rt.finish_attachment_drafts(&req.attachments);
             let view = Self::build_message_view(&rt.vault, &rec)?;
             let targets = Self::collect_member_routes(rt, &space, true)?;
 

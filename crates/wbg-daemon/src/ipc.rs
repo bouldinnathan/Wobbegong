@@ -2496,6 +2496,9 @@ async fn dispatch_json_route(
             let req: RelayCopyGoalRequest = parse_json_body(body)?;
             to_val(core.set_relay_copy_goal(req).await?)
         }
+        ("POST", ["api", "v1", "contacts", "relay-placement"]) => {
+            to_val(core.set_relay_placement(parse_json_body(body)?).await?)
+        }
         ("POST", ["api", "v1", "contacts", "resolve"]) => {
             let req: ResolveContactRequest = parse_json_body(body)?;
             to_val(core.resolve_contact(req).await?)

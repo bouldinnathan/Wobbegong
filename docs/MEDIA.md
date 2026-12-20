@@ -275,6 +275,43 @@ for the same router key. Different keys can belong to one operator.
 The timestamp is the last check. Check again after a repair or network
 change. Use **Relay copy** to choose another destination.
 
+### Choose where new DM files go
+
+In development builds, open the conversation and choose **Inspector →
+Security → Where new files go**. Choose a setting and select **Save upload
+settings** before attaching a file.
+
+- **Use device defaults** starts with the primary router when eligible.
+- **Only selected routers** lets you choose up to 32 connected routers
+  in priority order. Uncheck and recheck one to put it last. With a
+  device limit of one, the first eligible choice gets the single attempt.
+  If none is eligible, the upload stays local. A router with a new key
+  at the same address needs a new selection.
+- **This device only** skips automatic uploads for this DM. Your contact
+  may be unable to retrieve the file.
+
+The encrypted vault remembers the keys across restarts. Device limits,
+mobile restrictions and per-router upload blocks still apply. Two keys
+may share an operator, computer or disk. **Check relay copies** reports
+availability across connected routers, including previous destinations.
+The separate copy goal only changes how to read those reports.
+
+Placement applies when you prepare a new attachment, including a new
+copy from a different DM or an imported file. It leaves earlier drafts,
+existing copies and same-chat references alone. Changing a choice can
+interrupt an upload between chunks. A chunk already sent can still arrive.
+Manual copies, scheduled repairs and temporary sharing have their own
+permissions. Other people may keep or share files they have received.
+
+Clients calling `POST /api/v1/media/upload` should include the destination
+`contact_id` for a DM or `channel_id` for a Space, never both. If any DM
+has an explicit placement, unscoped uploads from older clients stay local.
+An upload with `selected_router_count` reports how many keys were selected
+before applying connection and device limits. Check `replicas_stored` for
+the number of complete copies acknowledged.
+
+### How partial transfers resume
+
 When a router reports a partial copy, it can include a compact map of the
 encrypted parts it still has. Queued saves use recent reports to request
 the scarcest missing parts first. These reports are hints. The client still
@@ -579,11 +616,13 @@ Use the new browser access code and unlock the same vault after restarting.
 
 Start `wobbegong` or `wbgd` with `--media-relay-limit 2` to override the
 saved setting for one run. Each new encrypted attachment contacts at most
-that many eligible relay keys, starting with the primary if allowed. A refusal or lost
-connection uses one attempt and can leave fewer copies. Set the limit to
+that many eligible relay keys. A [DM placement](#choose-where-new-dm-files-go)
+can narrow and order this list. Otherwise, the primary goes first if eligible.
+A refusal or lost connection uses one attempt and can leave fewer copies. Set the limit to
 `0` to keep new uploads on this device until you explicitly restore a relay
 copy. Run
-`wbg media relay-limit default` and restart to try every eligible relay.
+`wbg media relay-limit default` and restart to remove this device limit.
+Per-DM selections and per-router upload blocks still apply.
 If the saved setting is unreadable, automatic relay copies are off at startup
 unless you supply an override. **Account and Vault** and `wbg status` show
 the active limit and flag a saved change or an unreadable setting.

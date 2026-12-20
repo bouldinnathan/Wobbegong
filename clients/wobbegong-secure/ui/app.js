@@ -447,6 +447,9 @@
     dmBlockUpdate: null,
     relayCopyGoals: null,
     relayGoalUpdate: null,
+    relayPlacements: null,
+    placementDraft: null,
+    placementUpdate: null,
     dmAlertUpdate: null,
     spaces: [],
     channelKindsCache: new Map(),
@@ -2852,6 +2855,9 @@
     renderRemovedContacts();
     state.relayCopyGoals = null;
     state.relayGoalUpdate = null;
+    state.relayPlacements = null;
+    state.placementUpdate = null;
+    renderRelayPlacement();
     state.spaces = [];
     renderInspectorMembersPane();
     state.channelKindsCache.clear();
@@ -3386,6 +3392,129 @@
     }
   }
 
+  function applyRelayPlacements(snapshot) {
+    if (!state.unlocked || !Number.isSafeInteger(snapshot?.revision) ||
+        snapshot.revision <= (state.relayPlacements?.revision ?? -1) ||
+        !snapshot.placements || typeof snapshot.placements !== "object") return;
+    state.relayPlacements = { revision: snapshot.revision, placements: new Map(Object.entries(snapshot.placements)) };
+    renderRelayPlacement();
+  }
+
+  function placementTargets() {
+    const targets = new Map();
+    for (const spec of relayUploadTargets()) {
+      const key = spec.split("#")[1];
+      if (/^[A-Za-z0-9_-]{43}$/.test(key) && !targets.has(key)) targets.set(key, relayDisplayName(spec));
+    }
+    return targets;
+  }
+
+  function placementRequest(draft, targets) {
+    const contact_id = draft.id;
+    if (draft.mode === "default") return { contact_id, mode: "default" };
+    if (draft.mode === "local") return { contact_id, mode: "selected", keys: [] };
+    if (draft.mode !== "selected" || !draft.keys.length || draft.keys.length > 32 ||
+        draft.keys.some(key => !targets.has(key) && !draft.saved?.includes(key))) return null;
+    return { contact_id, mode: "selected", keys: draft.keys.slice() };
+  }
+
+  function renderRelayPlacement() {
+    const scope = currentScope();
+    const id = state.unlocked && scope?.kind === "dm" && state.relayPlacements ? scope.id : "";
+    const panel = el("dm-placement");
+    const mode = el("dm-placement-mode");
+    const choices = el("dm-placement-routers");
+    const feedback = el("dm-placement-feedback");
+    panel.classList.toggle("hidden", !id);
+    let draft = state.placementDraft;
+    if (draft?.id !== id) panel.open = false;
+    if (!id) {
+      state.placementDraft = null;
+      choices.replaceChildren();
+      mode.value = "default";
+      feedback.textContent = "";
+      return;
+    }
+    const saved = state.relayPlacements.placements.get(id);
+    // Preserve unsaved ordering across routine status updates and changes in other DMs.
+    if (draft?.id !== id || JSON.stringify(saved) !== JSON.stringify(draft.saved)) {
+      draft = state.placementDraft = {
+        id, saved, keys: saved?.slice() || [], mode: !saved ? "default" : saved.length ? "selected" : "local",
+      };
+      feedback.textContent = "";
+    }
+    mode.value = draft.mode;
+    mode.disabled = Boolean(state.placementUpdate);
+    el("dm-placement-options").classList.toggle("hidden", draft.mode !== "selected");
+    el("dm-placement-local").classList.toggle("hidden", draft.mode !== "local");
+    const targets = placementTargets();
+    const request = placementRequest(draft, targets);
+    el("dm-placement-save").disabled = mode.disabled || !request || JSON.stringify(request.keys) === JSON.stringify(saved);
+    const view = JSON.stringify([draft.mode, draft.keys, Array.from(targets), mode.disabled]);
+    if (draft.view === view) return;
+    draft.view = view;
+    const focused = choices.contains(document.activeElement) && document.activeElement?.value;
+    choices.replaceChildren();
+    const keys = new Set([...(saved || []), ...targets.keys(), ...draft.keys]);
+    if (!keys.size) choices.appendChild(makeEl("p", "muted-note", "Connect a router that allows media uploads to choose it here."));
+    for (const key of keys) {
+      const rank = draft.keys.indexOf(key);
+      const name = targets.get(key) || "Unavailable · " + shortId(key);
+      const row = makeEl("label", "checkbox-row");
+      const box = makeEl("input");
+      box.type = "checkbox";
+      box.value = key;
+      box.checked = rank !== -1;
+      box.disabled = mode.disabled || (!box.checked && draft.keys.length >= 32);
+      box.addEventListener("change", () => {
+        if (state.placementDraft !== draft || state.placementUpdate || !choices.contains(box)) return;
+        if (!box.checked) draft.keys = draft.keys.filter(k => k !== key);
+        else if (draft.keys.length < 32 && !draft.keys.includes(key) &&
+            (saved?.includes(key) || placementTargets().has(key))) draft.keys.push(key);
+        feedback.textContent = "";
+        renderRelayPlacement();
+      });
+      row.appendChild(box);
+      row.appendChild(makeEl("span", "", (box.checked ? (rank + 1) + ". " : "") + name));
+      choices.appendChild(row);
+      if (focused === key) box.focus({ preventScroll: true });
+    }
+    if (!request && draft.keys.length) {
+      choices.appendChild(makeEl("p", "muted-note", "A new selection is unavailable. Remove it or reconnect before saving."));
+    }
+  }
+
+  async function saveRelayPlacement(event) {
+    event.preventDefault();
+    const draft = state.placementDraft;
+    const scope = currentScope();
+    if (!draft || !state.unlocked || scope?.kind !== "dm" || scope.id !== draft.id || state.placementUpdate) return;
+    const request = placementRequest(draft, placementTargets());
+    if (!request || JSON.stringify(request.keys) === JSON.stringify(draft.saved)) return;
+    const feedback = el("dm-placement-feedback");
+    state.placementUpdate = request;
+    renderRelayPlacement();
+    feedback.textContent = "Saving…";
+    try {
+      const result = await apiRequest("POST", "/api/v1/contacts/relay-placement", request);
+      if (state.placementUpdate !== request) return;
+      applyRelayPlacements(result);
+      if (state.placementDraft?.id === draft.id) {
+        feedback.textContent = JSON.stringify(state.placementDraft.saved) === JSON.stringify(request.keys)
+          ? "Saved for new attachments." : "Settings changed elsewhere. Review the current choices.";
+      }
+    } catch (_err) {
+      if (state.placementUpdate === request && state.placementDraft?.id === draft.id) {
+        feedback.textContent = "Could not save. Check router availability and try again.";
+      }
+    } finally {
+      if (state.placementUpdate === request) {
+        state.placementUpdate = null;
+        renderRelayPlacement();
+      }
+    }
+  }
+
   async function refreshContacts(selectFirst = true) {
     const session = state.mediaSession;
     const res = await apiRequest("GET", "/api/v1/contacts");
@@ -3399,6 +3528,7 @@
     applyDmBlocks(res.dm_blocks);
     state.contacts = rawList.map(normalizeContact).filter(contact => contact && !dmRemoved(contact.contact_id));
     applyRelayCopyGoals(res.relay_copy_goals);
+    applyRelayPlacements(res.relay_placements);
     if (selectFirst && state.navMode === "dm" && !previousId && state.contacts.length > 0) {
       await selectDmContact(state.contacts[0].contact_id, false);
       return;
@@ -4151,6 +4281,8 @@
       renderVerificationPolicy();
     } else if (eventName === "relay_copy_goals_updated") {
       applyRelayCopyGoals(data);
+    } else if (eventName === "relay_placements_updated") {
+      applyRelayPlacements(data);
     } else if (eventName === "dm_alerts_updated") {
       applyDmAlerts(data);
       renderConversationHeader();
@@ -4498,6 +4630,7 @@
           fileName = "clipboard-" + Date.now() + "." + ext;
         }
         const res = await apiRequest("POST", "/api/v1/media/upload", {
+          ...(expectedScope.kind === "dm" ? { contact_id: expectedScope.id } : { channel_id: expectedScope.id }),
           filename: fileName,
           mime,
           data_b64: dataB64,
@@ -8588,7 +8721,11 @@
     if (report.relay_copy_limit === 0) {
       return "Saved on this device. Automatic relay copies are off";
     }
+    if (report.selected_router_count === 0) {
+      return "Saved only on this device. Your contact may be unable to open this file";
+    }
     if (report.relays_attempted === 0) {
+      if (report.selected_router_count > 0) return "None of the selected routers are available for uploads";
       return state.relayConnections?.restore_targets?.length && !relayUploadTargets().length
         ? "No eligible relay. Check Media uploads in Mesh and routers" : "No relay connected";
     }
@@ -14608,6 +14745,7 @@
   function updateSecurityInspector() {
     renderDmBlockControls();
     renderRelayCopyGoal();
+    renderRelayPlacement();
     const addrEl = el("sec-local-address");
     const domEl = el("sec-home-domain");
     const idEl = el("sec-local-account-id");
@@ -14992,6 +15130,7 @@
   }
 
   function renderMeshModalList() {
+    renderRelayPlacement();
     if (relayRepairView?.target) {
       renderRelayRepairTargets();
       renderRelayRepairControls(relayRepairView);
@@ -17004,6 +17143,13 @@
     el("dm-report-include-text").addEventListener("change", renderDmReport);
     el("dm-report-copy").addEventListener("click", copyDmReport);
     el("dm-relay-copy-form").addEventListener("submit", saveRelayCopyGoal);
+    el("dm-placement-mode").addEventListener("change", event => {
+      if (!state.placementDraft || state.placementUpdate) return;
+      state.placementDraft.mode = event.target.value;
+      el("dm-placement-feedback").textContent = "";
+      renderRelayPlacement();
+    });
+    el("dm-placement-form").addEventListener("submit", saveRelayPlacement);
 
     el("btn-copy-safety-code").addEventListener("click", () => {
       const code = el("verify-local-code").value;

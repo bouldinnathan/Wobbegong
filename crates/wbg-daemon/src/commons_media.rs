@@ -13,8 +13,8 @@ use sha1::{Digest, Sha1};
 use tokio::sync::watch;
 use wbg_crypto::MEDIA_CHUNK_BYTES;
 use wbg_overlay::DEFAULT_IO_TIMEOUT;
-use wbg_vault::VaultDb;
 use wbg_vault::vault::AttachmentInventoryFilter;
+use wbg_vault::{MessageScopeKind, VaultDb};
 use zeroize::Zeroizing;
 use zune_core::{bytestream::ZCursor, options::DecoderOptions};
 
@@ -22,7 +22,7 @@ use crate::error::{DaemonError, Result};
 use crate::ipc::percent_decode_segment;
 use crate::media_repair::{dm_attachment, validate_replica_extent};
 use crate::replicas::TAG_BYTES;
-use crate::service::{DaemonCore, MediaReadSource, during_vault_session};
+use crate::service::{DaemonCore, MediaDraft, MediaReadSource, during_vault_session};
 use crate::types::{AttachmentRef, CommonsMediaSource, MediaUploadResponse};
 use crate::unfurl::{is_publicly_routable_ip, sanitize_plain_text};
 
@@ -1014,9 +1014,12 @@ impl DaemonCore {
             .store_media_bytes(
                 &session.vault,
                 &data,
-                kind.mime().to_owned(),
-                choice.title,
-                Some(choice.source),
+                MediaDraft {
+                    scope: contact.map(|id| (MessageScopeKind::Dm, id)),
+                    mime: kind.mime().to_owned(),
+                    filename: choice.title,
+                    commons_source: Some(choice.source),
+                },
                 Some(reservation),
             )
             .await?;
@@ -1219,6 +1222,8 @@ mod tests {
         );
         let competing = core
             .upload_media(MediaUploadRequest {
+                contact_id: None,
+                channel_id: None,
                 data_b64: "eA==".into(),
                 mime: "application/octet-stream".into(),
                 filename: "x.bin".into(),
@@ -1461,9 +1466,12 @@ mod tests {
             .store_media_bytes(
                 &session.vault,
                 &wrong_bytes,
-                "image/gif".into(),
-                "Wrong.gif".into(),
-                None,
+                MediaDraft {
+                    scope: None,
+                    mime: "image/gif".into(),
+                    filename: "Wrong.gif".into(),
+                    commons_source: None,
+                },
                 None,
             )
             .await

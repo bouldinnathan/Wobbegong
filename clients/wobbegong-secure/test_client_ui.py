@@ -73,6 +73,8 @@ class MockWbgdState:
         self.dm_blocks_revision = 0
         self.relay_copy_goals: dict[str, int] = {}
         self.relay_copy_revision = 0
+        self.relay_placements: dict[str, list[str]] = {}
+        self.relay_placement_revision = 0
         self.active_invites: dict[str, dict[str, object]] = {}
         self.dm_messages: dict[str, list[dict[str, object]]] = {}
         self.spaces: dict[str, dict[str, object]] = {}
@@ -106,6 +108,9 @@ class MockWbgdState:
 
     def relay_copy_snapshot(self) -> dict[str, object]:
         return {"revision": self.relay_copy_revision, "goals": self.relay_copy_goals.copy()}
+
+    def relay_placement_snapshot(self) -> dict[str, object]:
+        return {"revision": self.relay_placement_revision, "placements": self.relay_placements.copy()}
 
     def dm_history_from(self, contact_id: str, start_at: str | None = None) -> dict[str, object]:
         messages = sorted(
@@ -233,6 +238,7 @@ class MockWbgdHandler(http.server.BaseHTTPRequestHandler):
                 "dm_alerts": st.dm_alerts_snapshot(),
                 "dm_blocks": st.dm_blocks_snapshot(),
                 "relay_copy_goals": st.relay_copy_snapshot(),
+                "relay_placements": st.relay_placement_snapshot(),
             })
             return
 
@@ -552,6 +558,18 @@ class MockWbgdHandler(http.server.BaseHTTPRequestHandler):
                 st.relay_copy_goals.pop(cid, None)
             st.relay_copy_revision += 1
             self._send_json(200, st.relay_copy_snapshot())
+            return
+
+        if path == "/api/v1/contacts/relay-placement":
+            cid = str(body["contact_id"])
+            if body["mode"] == "default":
+                st.relay_placements.pop(cid, None)
+            else:
+                st.relay_placements[cid] = body["keys"]
+            st.relay_placement_revision += 1
+            snapshot = st.relay_placement_snapshot()
+            st.publish_event("relay_placements_updated", snapshot)
+            self._send_json(200, snapshot)
             return
 
         if path == "/api/v1/contacts/removal":
@@ -2598,6 +2616,7 @@ const videoRelayChecks = [];
 const attachmentRelayChecks = [];
 let nextRelayCheck = null;
 const relayGoalChanges = [];
+const placementChanges = [];
 const attachmentShareCalls = [];
 const watchSyncCalls = [];
 const watchRefreshTimers = new Map();
@@ -3532,6 +3551,9 @@ globalThis.window = {
     }
     if (path === "/api/v1/contacts/relay-copy-goal" && init.method === "POST") {
       relayGoalChanges.push(JSON.parse(init.body));
+    }
+    if (path === "/api/v1/contacts/relay-placement" && init.method === "POST") {
+      placementChanges.push(JSON.parse(init.body));
     }
     if (path === "/api/v1/contacts/verify") {
       contactVerifyCalls.push(JSON.parse(init.body || "{}"));
@@ -6676,7 +6698,8 @@ mediaInput.files = [pickerFile];
 await mediaInput.dispatch("change");
 const droppedFile = new File(["drop"], "dropped-file.txt", { type: "text/plain" });
 await byId.get("compose-dock").dispatch("drop", { dataTransfer: { files: [droppedFile] } });
-if (!collectText(attachmentList).includes(pickerFile.name) || !collectText(attachmentList).includes(droppedFile.name)) {
+if (!collectText(attachmentList).includes(pickerFile.name) || !collectText(attachmentList).includes(droppedFile.name) ||
+    mediaUploads.slice(uploadCount).some(upload => upload.contact_id !== bobAlertsContact || "channel_id" in upload)) {
   throw new Error("Picked and dropped files must stage in the originating DM");
 }
 const clipboardFile = new File(["image"], lateImageDraft.attachment.filename, { type: "image/png" });
@@ -7118,6 +7141,44 @@ if (!relayDestination.children.some((option) => option.value === chosenSpec)) {
   const readSource = findNodes(restoreDetails, node => node.getAttribute?.("aria-label") === "Copy source")[0];
   const routeBefore = relayPreferCalls.length;
   await openMesh();
+  await closeModalBtns[0].click();
+  const placement = byId.get("dm-placement");
+  const placementMode = byId.get("dm-placement-mode");
+  const placementForm = byId.get("dm-placement-form");
+  const routers = byId.get("dm-placement-routers");
+  const primaryKey = chosenSpec.split("#")[1], backupKey = handoffDestinationSpec.split("#")[1];
+  const choice = key => findNodes(routers, node => node.tagName === "INPUT" && node.value === key)[0];
+  const selectPlacement = async value => {
+    placementMode.value = value;
+    await placementMode.dispatch("change");
+  };
+  const toggleRouter = async key => {
+    const box = choice(key);
+    box.checked = !box.checked;
+    await box.dispatch("change");
+  };
+  const placementUploads = mediaUploads.length;
+  const placementChecks = attachmentRelayChecks.length + videoRelayChecks.length;
+  if (placement.classList.contains("hidden") || placementMode.value !== "default") {
+    throw new Error("A DM without a saved router selection must use device defaults");
+  }
+  placement.open = true;
+  await selectPlacement("selected");
+  await placementForm.dispatch("submit");
+  if (placementChanges.length || !byId.get("dm-placement-save").disabled ||
+      findNodes(routers, n => n.tagName === "INPUT").length !== 2 || collectText(routers).includes(primaryKey)) {
+    throw new Error("Empty selection must not mean local only. Show one compact choice per router key");
+  }
+  await toggleRouter(backupKey);
+  await toggleRouter(primaryKey);
+  await placementForm.dispatch("submit");
+  const selection = placementChanges.at(-1);
+  if (selection?.contact_id !== bobAlertsContact || selection.mode !== "selected" ||
+      selection.keys.join() !== [backupKey, primaryKey].join() || !choice(primaryKey)?.checked ||
+      !byId.get("dm-placement-save").disabled) {
+    throw new Error("Per-DM router order must follow the user's selections, not connection order");
+  }
+  await openMesh();
   relayDestination.value = chosenSpec;
   await relayDestination.dispatch("change");
   await mediaButton("Stop media uploads").click();
@@ -7130,6 +7191,35 @@ if (!relayDestination.children.some((option) => option.value === chosenSpec)) {
     throw new Error("Denying uploads must remove every alias as a destination while retaining reads, routing and invitations");
   }
   await closeModalBtns[0].click();
+  if (!choice(primaryKey)?.checked || !collectText(routers).includes("Unavailable")) {
+    throw new Error("A saved upload destination must stay selected if it becomes unavailable");
+  }
+  await toggleRouter(backupKey);
+  await placementForm.dispatch("submit");
+  if (placementChanges.at(-1).keys.join() !== primaryKey || choice(backupKey).checked) {
+    throw new Error("Keeping only an unavailable key must not substitute a connected router");
+  }
+  await selectPlacement("local");
+  await placementForm.dispatch("submit");
+  if (placementChanges.at(-1).mode !== "selected" || placementChanges.at(-1).keys.length ||
+      byId.get("dm-placement-local").classList.contains("hidden") || choice(primaryKey)) {
+    throw new Error("Local only must save an explicit empty list and exclude denied keys from new choices");
+  }
+  const otherPlacement = await globalThis.fetch(baseUrl + "/api/v1/contacts/relay-placement", {
+    method: "POST", headers: { Cookie: cookieHeader, "X-Wbg-Ui-Request": "1", "Content-Type": "application/json" },
+    body: JSON.stringify({ contact_id: bobAlertsContact, mode: "selected", keys: [backupKey] }),
+  });
+  if (!otherPlacement.ok) throw new Error("Paired browser could not update its selection");
+  await waitForUi(() => placementMode.value === "selected" && choice(backupKey)?.checked,
+    "A change from another browser must update the active DM's selected routers");
+  await selectPlacement("default");
+  await placementForm.dispatch("submit");
+  if (placementChanges.length !== 4 || placementChanges.at(-1).mode !== "default" ||
+      "keys" in placementChanges.at(-1) || placementChanges.some(change => change.contact_id !== bobAlertsContact) ||
+      mediaUploads.length !== placementUploads || attachmentRelayChecks.length + videoRelayChecks.length !== placementChecks ||
+      mediaDownloads.length !== downloadsBeforeGoal || relayGoalChanges.length !== 2) {
+    throw new Error("Placement updates must not copy, download, probe, or change copy goals");
+  }
   await findNodes(restoreDetails, node => node.textContent === "Schedule repair…")[0].click();
   for (const id of ["relay-repair-destination", "relay-seed-destination"]) {
     const picker = byId.get(id);
@@ -8721,6 +8811,11 @@ await byId.get("create-channel-form").dispatch("submit");
 await new Promise((r) => setTimeout(r, 60));
 if (byId.get("conv-title").textContent !== "general") {
   throw new Error("Expected channel title 'general', got: " + byId.get("conv-title").textContent);
+}
+await byId.get("compose-dock").dispatch("drop", { dataTransfer: { files: [pickerFile] } });
+if (!byId.get("dm-placement").classList.contains("hidden") || byId.get("dm-placement-routers").children.length ||
+    !mediaUploads.at(-1).channel_id?.startsWith("chan-") || "contact_id" in mediaUploads.at(-1)) {
+  throw new Error("Channel uploads must carry only their own scope and clear DM router controls");
 }
 if (!byId.get("modal-backdrop").classList.contains("hidden")) {
   await byId.get("modal-backdrop").click();

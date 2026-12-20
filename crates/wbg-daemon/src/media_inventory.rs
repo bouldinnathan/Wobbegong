@@ -139,17 +139,19 @@ impl DaemonCore {
         &self,
         request: ReleaseMediaDraftRequest,
     ) -> Result<bool> {
-        let guard = self.unlocked.lock().await;
-        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        let mut guard = self.unlocked.lock().await;
+        let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
         let cid = parse_wbg0_or_hex_32(&request.blob_cid)?;
         let token = parse_wbg0_or_hex_32(&request.draft_release_token)?;
         let expected = media_draft_release_token(&rt.media_draft_session, &cid);
         if !bool::from(expected.ct_eq(&token)) {
             return Err(DaemonError::Forbidden("invalid media draft release".into()));
         }
-        Ok(self
+        let released = self
             .blockstore
-            .release_attachment_draft(&cid, &rt.media_draft_session)?)
+            .release_attachment_draft(&cid, &rt.media_draft_session)?;
+        rt.draft_audiences.remove(&cid);
+        Ok(released)
     }
 
     pub(crate) async fn list_local_media(

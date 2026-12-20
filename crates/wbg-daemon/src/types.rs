@@ -474,6 +474,9 @@ pub struct ContactsListResponse {
     /// Optional monitoring goals for explicit DM attachment checks.
     #[serde(default)]
     pub relay_copy_goals: RelayCopyGoalsSnapshot,
+    /// Explicit destinations for new uploads in individual DMs.
+    #[serde(default)]
+    pub relay_placements: RelayPlacementsSnapshot,
 }
 
 /// This vault's direct communication blocks, ordered within an unlocked session.
@@ -525,6 +528,27 @@ pub struct RelayCopyGoalRequest {
     pub contact_id: String,
     /// Monitor 1 to 32 copies or clear the goal with zero. No uploads are initiated.
     pub copies: u8,
+}
+
+/// Per-DM placement choices, scoped to the current vault.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayPlacementsSnapshot {
+    /// Increases when placement changes within an unlocked session.
+    pub revision: u64,
+    /// Ordered public router keys by contact. Empty means local-only.
+    pub placements: BTreeMap<String, Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum RelayPlacementRequest {
+    Default {
+        contact_id: String,
+    },
+    Selected {
+        contact_id: String,
+        keys: Vec<String>,
+    },
 }
 
 /// Local DM alert preferences, ordered within an unlocked vault session.
@@ -1042,6 +1066,10 @@ pub enum WatchSyncSignal {
 /// Request body for `POST /api/v1/media/upload`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct MediaUploadRequest {
+    /// Direct conversation selected before preparing the attachment.
+    pub contact_id: Option<String>,
+    /// Space channel, mutually exclusive with the DM contact.
+    pub channel_id: Option<String>,
     /// Display filename.
     pub filename: String,
     /// MIME media type.
@@ -1088,6 +1116,9 @@ pub struct MediaReplicationReport {
     /// Maximum relay attempts applied to this automatic placement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_copy_limit: Option<u8>,
+    /// Explicit destinations for this upload, before device limits. Zero keeps it local.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_router_count: Option<u8>,
     /// Earliest stated expiry among the confirmed copies that supplied a deadline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub earliest_relay_expiry_ms: Option<u64>,

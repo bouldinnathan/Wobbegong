@@ -525,6 +525,12 @@ no credit. Keep payouts, markets and outside compute disabled.
 - [ ] STORE-11 Offer local, mesh-only, hybrid and ephemeral history. Keep mesh-only content and previews off persistent endpoint storage. Explain offline and key-loss risks.
 - [ ] STORE-12 Allow voluntary personal or pooled sponsorship. Count physical replica or coding cost once, plus overhead and a configurable 10% reserve. Separate sponsorship from earned work.
 - [ ] STORE-13 Select independent replicas or erasure coding per conversation. [Per-DM goals and manual availability checks](MEDIA.md#encrypted-media-storage) show one reported copy out of three requested. Distinguish independent protection from reports by distinct keys.
+
+  Development builds let each DM [choose destinations for new attachments](MEDIA.md#choose-where-new-dm-files-go).
+  With a one-copy limit, a preferred standby stored both test uploads
+  after restart. Blocking it left the unselected primary unused. Distinct
+  keys alone cannot prove independent storage or separate operators.
+
 - [ ] STORE-14 Start repair on confirmed removal or critical loss. Handle temporary outages, grace, sponsorship and export before expiry without resurrecting erased data.
 
   The development [relay copy check](MEDIA.md#encrypted-media-storage)

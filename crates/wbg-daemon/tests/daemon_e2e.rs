@@ -4283,7 +4283,7 @@ async fn saved_gif_is_previewed_locally_and_staged_for_another_dm() {
         .post(
             "/api/v1/media/upload",
             json!({
-                "filename": "Lantern.gif", "mime": "image/gif", "data_b64": gif,
+                "filename": "Lantern.gif", "mime": "image/gif", "data_b64": gif, "contact_id": ids[1],
             }),
         )
         .await;
@@ -4349,6 +4349,16 @@ async fn saved_gif_is_previewed_locally_and_staged_for_another_dm() {
     attachments.push(uploaded_image.clone());
     let bob_path = format!("/api/v1/dms/{}", pct_seg(&ids[1]));
     let cara_path = format!("/api/v1/dms/{}", pct_seg(&ids[2]));
+    // A newly staged capability is already bound to Bob before its first send.
+    assert_eq!(
+        alice_api
+            .post(
+                &format!("{cara_path}/send"),
+                json!({"attachments":[saved_gif]})
+            )
+            .await,
+        (403, json!({"error":"attachment_audience_mismatch"}))
+    );
     let mut invalid_image = uploaded_image.clone();
     invalid_image["alt_text"] = json!("🌊".repeat(129));
     assert_eq!(
@@ -7678,6 +7688,126 @@ async fn media_dm_pair(root: &Path, passphrase: &str) -> (DaemonHandle, DaemonHa
         peer,
         contact["contact_id"].as_str().unwrap().to_owned(),
     )
+}
+
+#[tokio::test]
+async fn contact_relay_placement_preserves_order_and_never_falls_back() {
+    const PLACEMENT: &str = "/api/v1/contacts/relay-placement";
+    const CONTACTS: &str = "/api/v1/contacts";
+    const STATUS: &str = "/api/v1/status";
+    const PASSWORD: &str = "placement-fixture";
+
+    async fn upload(
+        api: &IpcTestClient,
+        contact: Option<&str>,
+        selected: Option<u64>,
+        copies: u64,
+    ) {
+        let mut body =
+            json!({"filename":"one.bin","mime":"application/octet-stream","data_b64":"AA=="});
+        if let Some(id) = contact {
+            body["contact_id"] = json!(id);
+        }
+        let (code, report) = api.post("/api/v1/media/upload", body).await;
+        assert_eq!(code, 200);
+        assert_eq!(
+            report.get("selected_router_count").cloned(),
+            selected.map(Value::from)
+        );
+        assert_eq!(report["relays_attempted"], copies);
+        assert_eq!(report["replicas_stored"], copies);
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let (owner, peer, contact) = media_dm_pair(tmp.path(), PASSWORD).await;
+    let api = IpcTestClient::from_handle(&owner);
+    let safety = api.get(CONTACTS).await.1["contacts"][0]["safety_code"].clone();
+    let verify = json!({"contact_id": contact, "safety_code": safety});
+    assert_eq!(api.post("/api/v1/contacts/verify", verify).await.0, 200);
+    let spare = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join("spare"), true))
+        .await
+        .unwrap();
+    let primary = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join("primary"), true))
+        .await
+        .unwrap();
+    let connect = "/api/v1/peers/connect";
+    let pin = |router: &DaemonHandle| json!({"addr": router.peer_spec(), "relay": true});
+    let key = |node: &DaemonHandle| node.peer_spec().split_once('#').unwrap().1.to_owned();
+    let preferred = key(&spare);
+    let selected = |keys: Value| json!({"contact_id": contact, "mode": "selected", "keys": keys});
+    for router in [&spare, &primary] {
+        assert_eq!(api.post(connect, pin(router)).await.0, 200);
+    }
+    let order = json!([preferred, key(&primary)]);
+    let (code, saved) = api.post(PLACEMENT, selected(order.clone())).await;
+    assert_eq!(code, 200);
+    assert!(saved["revision"].is_u64());
+    assert_eq!(saved["placements"], json!({(contact.as_str()): order}));
+    for keys in [
+        json!(["invalid"]),
+        json!([preferred, preferred]),
+        json!([key(&peer)]),
+    ] {
+        assert_eq!(api.post(PLACEMENT, selected(keys)).await.0, 400);
+    }
+    assert_eq!(api.get(CONTACTS).await.1["relay_placements"], saved);
+    owner.shutdown().await;
+
+    let mut config = fast_daemon_config(&tmp.path().join("owner"), false);
+    config.media_relay_limit = Some(1);
+    config.automatic_relay_discovery = false;
+    let restarted = DaemonHandle::spawn(config).await.unwrap();
+    let api = IpcTestClient::from_handle(&restarted);
+    assert_eq!(
+        api.post("/api/v1/account/unlock", json!({"passphrase": PASSWORD}))
+            .await
+            .0,
+        200
+    );
+    assert_eq!(
+        api.get(CONTACTS).await.1["relay_placements"]["placements"],
+        saved["placements"]
+    );
+    for router in [&spare, &primary] {
+        assert_eq!(api.post(connect, pin(router)).await.0, 200);
+    }
+    let main = IpcTestClient::from_handle(&primary);
+    let backup = IpcTestClient::from_handle(&spare);
+    let dm = Some(contact.as_str());
+    upload(&api, dm, Some(2), 1).await;
+    upload(&api, None, Some(0), 0).await;
+    let only_spare = selected(json!([preferred]));
+    assert_eq!(api.post(PLACEMENT, only_spare.clone()).await.0, 200);
+    upload(&api, dm, Some(1), 1).await;
+    assert_eq!(
+        api.get(STATUS).await.1["relay_addr"],
+        primary.listen_addr_string()
+    );
+    assert_eq!(
+        backup.get(STATUS).await.1["media_storage"]["used_bytes"],
+        34
+    );
+    let deny = json!({"peer_spec": spare.peer_spec()});
+    assert_eq!(api.post("/api/v1/peers/deny-media", deny).await.0, 200);
+    upload(&api, dm, Some(1), 0).await;
+
+    let (code, local) = api.post(PLACEMENT, selected(json!([]))).await;
+    assert_eq!(code, 200);
+    assert_eq!(local["placements"], json!({(contact.as_str()): []}));
+    assert_eq!(api.post(PLACEMENT, only_spare).await.0, 400);
+    upload(&api, dm, Some(0), 0).await;
+    assert_eq!(main.get(STATUS).await.1["media_storage"]["used_bytes"], 0);
+    assert_eq!(
+        backup.get(STATUS).await.1["media_storage"]["used_bytes"],
+        34
+    );
+    let reset = json!({"contact_id": contact, "mode": "default"});
+    let (code, cleared) = api.post(PLACEMENT, reset).await;
+    assert_eq!(code, 200);
+    assert_eq!(cleared["placements"], json!({}));
+    assert_eq!(api.get(CONTACTS).await.1["relay_placements"], cleared);
+    upload(&api, None, None, 1).await;
+    assert_eq!(main.get(STATUS).await.1["media_storage"]["used_bytes"], 17);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

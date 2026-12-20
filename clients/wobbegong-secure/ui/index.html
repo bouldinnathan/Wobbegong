@@ -627,6 +627,26 @@
           <p id="dm-relay-copy-feedback" class="muted-note" role="status"></p>
         </form>
 
+        <details id="dm-placement" class="inspector-card hidden">
+          <summary>Where new files go</summary>
+          <form id="dm-placement-form" class="stack-form" autocomplete="off">
+            <label class="field-label" for="dm-placement-mode">New attachments in this DM</label>
+            <select id="dm-placement-mode" class="field-input" aria-describedby="dm-placement-help">
+              <option value="default">Use device defaults</option>
+              <option value="selected">Only selected routers</option>
+              <option value="local">This device only</option>
+            </select>
+            <div id="dm-placement-options" class="stack-form hidden">
+              <p class="muted-note" id="dm-placement-order">Check routers in priority order. Uncheck and recheck to move one to the end. Unavailable routers stay on your list. No others fill in.</p>
+              <div id="dm-placement-routers" role="group" aria-label="Upload priority" aria-describedby="dm-placement-order"></div>
+            </div>
+            <p id="dm-placement-local" class="muted-note hidden">Your contact may be unable to open files kept only on this device.</p>
+            <p id="dm-placement-help" class="muted-note">The device copy limit still applies. Saving affects files you attach next. Earlier drafts, existing copies, repairs and separate sharing actions stay unchanged.</p>
+            <button type="submit" id="dm-placement-save" class="btn btn-sm btn-secondary">Save upload settings</button>
+            <p id="dm-placement-feedback" class="muted-note" role="status"></p>
+          </form>
+        </details>
+
         <details class="inspector-card">
           <summary>Transport details</summary>
           <ul class="invariant-list">

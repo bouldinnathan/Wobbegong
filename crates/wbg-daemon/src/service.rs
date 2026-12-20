@@ -91,6 +91,10 @@ use crate::types::{
 };
 use crate::video::{MediaChunkCache, playable_video_type};
 
+#[path = "media_placement.rs"]
+mod media_placement;
+use media_placement::UploadPlacement;
+
 #[cfg(target_os = "linux")]
 #[path = "dm_files.rs"]
 pub(crate) mod dm_files;
@@ -175,6 +179,8 @@ pub(crate) struct UnlockedRuntime {
     dm_alerts_revision: u64,
     dm_blocks_revision: u64,
     relay_copy_goals_revision: u64,
+    relay_placements_revision: u64,
+    pub(crate) draft_audiences: HashMap<[u8; 32], (MessageScopeKind, String)>,
     /// Known Space co-members (`account_id -> KnownPeerEndpoint`).
     pub(crate) known_endpoints: BTreeMap<String, KnownPeerEndpoint>,
     /// Active call room participants (`room_id -> sorted AccountIds`).
@@ -225,6 +231,13 @@ impl UnlockedRuntime {
         let mut keys = Zeroizing::new(Vec::with_capacity(attachments.len()));
         for attachment in attachments {
             let cid = parse_wbg0_or_hex_32(&attachment.blob_cid)?;
+            if self
+                .draft_audiences
+                .get(&cid)
+                .is_some_and(|(kind, id)| *kind != scope || id != destination)
+            {
+                return Err(DaemonError::AttachmentAudienceMismatch);
+            }
             let key = Zeroizing::new(parse_wbg0_or_hex_32(&attachment.media_key)?);
             self.check_media_grant(&media_replica_handle(&cid, &MediaKey::from_bytes(*key)))?;
             cids.insert(cid);
@@ -242,6 +255,16 @@ impl UnlockedRuntime {
             return Err(DaemonError::AttachmentAudienceMismatch);
         }
         Ok(())
+    }
+
+    // The vault's committed attachment references take over the audience
+    // check after a successful send. Only pending drafts belong in memory.
+    pub(crate) fn finish_attachment_drafts(&mut self, attachments: &[AttachmentRef]) {
+        for attachment in attachments {
+            if let Ok(cid) = parse_wbg0_or_hex_32(&attachment.blob_cid) {
+                self.draft_audiences.remove(&cid);
+            }
+        }
     }
 
     pub(crate) fn ensure_dm_allowed(&self, contact_id: &str) -> Result<()> {
@@ -1643,6 +1666,8 @@ impl DaemonCore {
             dm_alerts_revision: 0,
             dm_blocks_revision: 0,
             relay_copy_goals_revision: 0,
+            relay_placements_revision: 0,
+            draft_audiences: HashMap::new(),
             known_endpoints: BTreeMap::new(),
             active_calls: BTreeMap::new(),
             joined_calls: BTreeSet::new(),
@@ -1914,6 +1939,8 @@ impl DaemonCore {
             dm_alerts_revision: 0,
             dm_blocks_revision: 0,
             relay_copy_goals_revision: 0,
+            relay_placements_revision: 0,
+            draft_audiences: HashMap::new(),
             known_endpoints: parsed_bundle.known_endpoints.clone(),
             active_calls: BTreeMap::new(),
             joined_calls: BTreeSet::new(),
@@ -4160,6 +4187,10 @@ impl DaemonCore {
                 revision: rt.relay_copy_goals_revision,
                 goals: rt.vault.relay_copy_goals()?,
             },
+            relay_placements: crate::types::RelayPlacementsSnapshot {
+                revision: rt.relay_placements_revision,
+                placements: rt.vault.relay_placements()?,
+            },
         })
     }
 
@@ -4637,7 +4668,7 @@ impl DaemonCore {
     }
 
     fn prepare_outbound_dm_locked(
-        rt: &UnlockedRuntime,
+        rt: &mut UnlockedRuntime,
         contact_id: &str,
         req: SendDmRequest,
         operation: Option<(&[u8; 16], &[u8; 32])>,
@@ -4732,6 +4763,7 @@ impl DaemonCore {
             &receipt_key.0,
             operation,
         )?;
+        rt.finish_attachment_drafts(&req.attachments);
 
         Ok((msg_id, dest_route, frame, Arc::clone(&rt.vault)))
     }
@@ -4780,8 +4812,8 @@ impl DaemonCore {
 
         let operation = operation.as_ref().map(|(id, digest)| (id, digest));
         let (msg_id, dest_route, frame, vault_arc) = {
-            let guard = self.unlocked.lock().await;
-            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            let mut guard = self.unlocked.lock().await;
+            let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
             rt.ensure_dm_allowed(contact_id)?;
             if let Some(message) = self.replay_dm_send(rt, contact_id, operation)? {
                 return Ok(MessageEnvelopeResponse { message });
@@ -6380,7 +6412,23 @@ impl DaemonCore {
             req.filename.trim().to_string()
         };
 
-        self.store_media_bytes(&session, &plaintext, mime, filename, None, None)
+        let scope = match (req.contact_id.as_deref(), req.channel_id.as_deref()) {
+            (Some(contact), None) => Some((MessageScopeKind::Dm, contact)),
+            (None, Some(channel)) => Some((MessageScopeKind::Channel, channel)),
+            (None, None) => None,
+            _ => {
+                return Err(DaemonError::InvalidInput(
+                    "choose one attachment destination".into(),
+                ));
+            }
+        };
+        let draft = MediaDraft {
+            scope,
+            mime,
+            filename,
+            commons_source: None,
+        };
+        self.store_media_bytes(&session, &plaintext, draft, None)
             .await
     }
 
@@ -6395,18 +6443,24 @@ impl DaemonCore {
         &self,
         session: &Weak<VaultDb>,
         plaintext: &[u8],
-        mime: String,
-        filename: String,
-        commons_source: Option<CommonsMediaSource>,
+        draft: MediaDraft<'_>,
         reservation: Option<BlockReservation>,
     ) -> Result<MediaUploadResponse> {
+        let MediaDraft {
+            scope,
+            mime,
+            filename,
+            commons_source,
+        } = draft;
         let media = EncryptedAttachment::new(plaintext, mime, filename, commons_source, None)?;
+        let placement;
         let draft_release_token = {
             let mut guard = self.unlocked.lock().await;
             let rt = guard
                 .as_mut()
                 .filter(|rt| session.ptr_eq(&Arc::downgrade(&rt.vault)))
                 .ok_or(DaemonError::VaultLocked)?;
+            placement = UploadPlacement::prepare(rt, scope)?;
             let draft = Some(&rt.media_draft_session);
             if let Some(reservation) = reservation {
                 self.blockstore.put_reserved_attachment_blob(
@@ -6419,6 +6473,7 @@ impl DaemonCore {
                 self.blockstore
                     .put_attachment_blob(&media.cid, &media.chunks, draft)?;
             }
+            placement.bind_draft(rt, media.cid);
             if let Some(source) = &media.attachment.commons_source {
                 rt.recent_commons_copies.retain(|existing| {
                     existing.commons_source.as_ref().is_none_or(|previous| {
@@ -6436,7 +6491,7 @@ impl DaemonCore {
         };
 
         let replication = self
-            .replicate_new_attachment(media.replica_handle, &media.chunks)
+            .replicate_new_attachment(media.replica_handle, &media.chunks, &placement)
             .await?;
 
         Ok(MediaUploadResponse {
@@ -6514,9 +6569,10 @@ impl DaemonCore {
         .await
         .map_err(|_| DaemonError::Io)??;
 
+        let placement;
         let (msg_id, dest_route, frame, vault_arc) = {
-            let guard = self.unlocked.lock().await;
-            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            let mut guard = self.unlocked.lock().await;
+            let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
             if !session.ptr_eq(&Arc::downgrade(&rt.vault)) {
                 return Err(DaemonError::VaultLocked);
             }
@@ -6526,6 +6582,8 @@ impl DaemonCore {
                 ));
             }
             require_share_destination(rt, &req.contact_id)?;
+            placement =
+                UploadPlacement::prepare(rt, Some((MessageScopeKind::Dm, &req.contact_id)))?;
             self.blockstore.put_reserved_attachment_blob(
                 &media.cid,
                 &media.chunks,
@@ -6545,7 +6603,7 @@ impl DaemonCore {
             }
         };
         let replication = self
-            .replicate_new_attachment(media.replica_handle, &media.chunks)
+            .replicate_new_attachment(media.replica_handle, &media.chunks, &placement)
             .await?;
         let sent = self
             .deliver_outbound_dm(&req.contact_id, msg_id, dest_route, frame, vault_arc)
@@ -6665,10 +6723,11 @@ impl DaemonCore {
         })
         .await
         .map_err(|_| DaemonError::Io)??;
+        let placement;
         let draft_release_token = {
-            let guard = self.unlocked.lock().await;
+            let mut guard = self.unlocked.lock().await;
             let rt = guard
-                .as_ref()
+                .as_mut()
                 .filter(|rt| session.ptr_eq(&Arc::downgrade(&rt.vault)))
                 .ok_or(DaemonError::VaultLocked)?;
             if dm_attachment(rt, message_id, index)? != source {
@@ -6677,19 +6736,22 @@ impl DaemonCore {
                 ));
             }
             require_share_destination(rt, &req.contact_id)?;
+            placement =
+                UploadPlacement::prepare(rt, Some((MessageScopeKind::Dm, &req.contact_id)))?;
             self.blockstore.put_reserved_attachment_blob(
                 &media.cid,
                 &media.chunks,
                 Some(&rt.media_draft_session),
                 reservation,
             )?;
+            placement.bind_draft(rt, media.cid);
             encode_wbg0_string(&media_draft_release_token(
                 &rt.media_draft_session,
                 &media.cid,
             ))
         };
         let replication = self
-            .replicate_new_attachment(media.replica_handle, &media.chunks)
+            .replicate_new_attachment(media.replica_handle, &media.chunks, &placement)
             .await?;
         Ok(MediaUploadResponse {
             attachment: media.attachment,
@@ -7107,11 +7169,13 @@ impl DaemonCore {
         &self,
         handle: [u8; 32],
         chunks: &[Vec<u8>],
+        placement: &UploadPlacement,
     ) -> Result<MediaReplicationReport> {
         let relay_limit = self.attachment_relay_limit();
-        if relay_limit == Some(0) {
+        if relay_limit == Some(0) || placement.count() == Some(0) {
             return Ok(MediaReplicationReport {
                 relay_copy_limit: relay_limit,
+                selected_router_count: placement.count(),
                 ..MediaReplicationReport::default()
             });
         }
@@ -7120,13 +7184,15 @@ impl DaemonCore {
             relays.sort_by_key(|hop| hop.addr != primary);
         }
         let mut relays = self.eligible_media_destinations(relays);
+        placement.restrict(&mut relays);
         if let Some(limit) = relay_limit {
             relays.truncate(usize::from(limit));
         }
         let mut report = self
-            .replicate_media_chunks(handle, chunks, &relays, None)
+            .transfer_replica_chunks(handle, chunks, &relays, None, Some(placement))
             .await?;
         report.relay_copy_limit = relay_limit;
+        report.selected_router_count = placement.count();
         Ok(report)
     }
 
@@ -7136,6 +7202,18 @@ impl DaemonCore {
         chunks: &[Vec<u8>],
         relays: &[RouteHop],
         repair: Option<&ReplicaRepairAccess<'_>>,
+    ) -> Result<MediaReplicationReport> {
+        self.transfer_replica_chunks(handle, chunks, relays, repair, None)
+            .await
+    }
+
+    async fn transfer_replica_chunks(
+        &self,
+        handle: [u8; 32],
+        chunks: &[Vec<u8>],
+        relays: &[RouteHop],
+        repair: Option<&ReplicaRepairAccess<'_>>,
+        placement: Option<&UploadPlacement>,
     ) -> Result<MediaReplicationReport> {
         let mut report = MediaReplicationReport::default();
         let ciphertext_bytes = chunks.iter().map(|chunk| chunk.len() as u64).sum();
@@ -7158,6 +7236,11 @@ impl DaemonCore {
                 // A user sending an attachment can reach the primary router.
                 // Extra destinations require a current allowance for each chunk.
                 if repair.is_none() && !self.may_send_copy(report.relays_attempted - 1) {
+                    break 'relay;
+                }
+                if let Some(policy) = placement
+                    && !policy.current(self).await
+                {
                     break 'relay;
                 }
                 if let Some(access) = repair {
@@ -7671,6 +7754,13 @@ pub(crate) fn media_replica_handle(blob_cid: &[u8; 32], media_key: &MediaKey) ->
     hasher.update(b"wbg.v0.media.replica-handle\0");
     hasher.update(blob_cid);
     *hasher.finalize().as_bytes()
+}
+
+pub(crate) struct MediaDraft<'a> {
+    pub scope: Option<(MessageScopeKind, &'a str)>,
+    pub mime: String,
+    pub filename: String,
+    pub commons_source: Option<CommonsMediaSource>,
 }
 
 struct EncryptedAttachment {

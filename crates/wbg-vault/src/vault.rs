@@ -11,6 +11,7 @@ use crate::models::{
     PreKeyRecord, ReactionSummary, ReceiptState, RelayRepairJob, SavedMessageMatch,
     SavedMessageSearchPage, SenderKeyRecord, SpaceRecord, SpaceSearchMatch, TombstoneRecord,
 };
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signer, SigningKey};
 use rand_core::OsRng;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
@@ -212,6 +213,14 @@ CREATE TABLE IF NOT EXISTS removed_dm_contacts (
 CREATE TABLE IF NOT EXISTS relay_copy_goals (
     contact_id TEXT PRIMARY KEY NOT NULL REFERENCES contacts(contact_id) ON DELETE CASCADE,
     copies INTEGER NOT NULL CHECK (copies BETWEEN 1 AND 32)
+);
+
+-- No row uses the device defaults. An empty list keeps new uploads local.
+CREATE TABLE IF NOT EXISTS relay_placements (
+    contact_id TEXT PRIMARY KEY NOT NULL REFERENCES contacts(contact_id) ON DELETE CASCADE,
+    router_keys BLOB NOT NULL CHECK (
+        typeof(router_keys) = 'blob' AND length(router_keys) <= 1024 AND length(router_keys) % 32 = 0
+    )
 );
 
 CREATE TABLE IF NOT EXISTS dm_verification_policy (
@@ -2232,6 +2241,101 @@ impl VaultDb {
         let goals = Self::read_relay_copy_goals(&tx)?;
         tx.commit()?;
         Ok(goals)
+    }
+
+    /// Lists ordered router keys for new DM uploads. An empty list means local only.
+    /// Contacts without an entry use the device's normal placement policy.
+    ///
+    /// # Errors
+    /// Returns an error on unreadable, orphaned or malformed placement records.
+    pub fn relay_placements(&self) -> Result<BTreeMap<String, Vec<String>>> {
+        let conn = self.lock_conn()?;
+        Self::read_relay_placements(&conn)
+    }
+
+    fn read_relay_placements(conn: &Connection) -> Result<BTreeMap<String, Vec<String>>> {
+        let mut stmt = conn.prepare(
+            "SELECT p.contact_id, p.router_keys, c.contact_id IS NOT NULL
+             FROM relay_placements p LEFT JOIN contacts c ON c.contact_id = p.contact_id",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut placements = BTreeMap::new();
+        while let Some(row) = rows.next()? {
+            let packed: Vec<u8> = row.get(1)?;
+            let mut seen = BTreeSet::new();
+            if !row.get::<_, bool>(2)?
+                || packed.len() > 32 * 32
+                || !packed.len().is_multiple_of(32)
+                || !packed.chunks_exact(32).all(|key| seen.insert(key))
+            {
+                return Err(VaultError::CorruptVault(
+                    "invalid DM router placement".into(),
+                ));
+            }
+            let keys = packed
+                .chunks_exact(32)
+                .map(|key| URL_SAFE_NO_PAD.encode(key))
+                .collect();
+            placements.insert(row.get(0)?, keys);
+        }
+        Ok(placements)
+    }
+
+    /// Restricts a DM's new uploads to the given keys in order. Pass `None`
+    /// to restore defaults or `Some(&[])` to keep uploads local.
+    ///
+    /// # Errors
+    /// Rejects unknown contacts, more than 32 keys, duplicates, noncanonical
+    /// unpadded base64url keys, and database or integrity failures.
+    pub fn set_relay_placement(
+        &self,
+        contact_id: &str,
+        keys: Option<&[String]>,
+    ) -> Result<BTreeMap<String, Vec<String>>> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM contacts WHERE contact_id = ?1)",
+            [contact_id],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Err(VaultError::NotFound("contact".into()));
+        }
+        let mut placements = Self::read_relay_placements(&tx)?;
+        if let Some(keys) = keys {
+            if keys.len() > 32 {
+                return Err(VaultError::InvalidInput("choose at most 32 routers".into()));
+            }
+            let mut packed = Vec::with_capacity(keys.len() * 32);
+            let mut seen = BTreeSet::new();
+            for key in keys {
+                let mut raw = [0_u8; 32];
+                if key.len() != 43
+                    || !seen.insert(key)
+                    || URL_SAFE_NO_PAD.decode_slice(key, &mut raw) != Ok(32)
+                    || URL_SAFE_NO_PAD.encode(raw) != *key
+                {
+                    return Err(VaultError::InvalidInput(
+                        "invalid or duplicate router key".into(),
+                    ));
+                }
+                packed.extend_from_slice(&raw);
+            }
+            tx.execute(
+                "INSERT INTO relay_placements (contact_id, router_keys) VALUES (?1, ?2)
+                 ON CONFLICT(contact_id) DO UPDATE SET router_keys = excluded.router_keys",
+                params![contact_id, packed],
+            )?;
+            placements.insert(contact_id.to_owned(), keys.to_vec());
+        } else {
+            tx.execute(
+                "DELETE FROM relay_placements WHERE contact_id = ?1",
+                [contact_id],
+            )?;
+            placements.remove(contact_id);
+        }
+        tx.commit()?;
+        Ok(placements)
     }
 
     /// Loads the last identity-verified route announcement and its rollback floor.
