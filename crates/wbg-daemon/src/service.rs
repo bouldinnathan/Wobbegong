@@ -73,20 +73,20 @@ use crate::spaces::CallReceiveState;
 use crate::types::{
     AcceptInviteRequest, AccountActivationResponse, AccountSummary, ActiveContactInvite,
     AttachmentRef, CommonsFileRevision, CommonsMediaSource, ConnectPeerRequest,
-    ConnectPeerResponse, ContactView, ContactsListResponse, CreateAccountRequest,
-    CreateInviteResponse, DaemonEvent, DirectX3dhBootstrap, DirectX3dhEnvelope, DmAlertsRequest,
-    DmAlertsSnapshot, DmBlockRequest, DmBlocksSnapshot, DmReceiptKey, DmWirePayload, EmbedPreview,
-    HandleDirectoryCard, InviteOfferPayload, InviteResponsePayload, InviteWireToken,
-    KnownPeerEndpoint, LockAccountResponse, MarkReadRequest, MarkReadResponse, MediaCacheFailure,
-    MediaDownloadRequest, MediaDownloadResponse, MediaReplicationReport, MediaStorageStatus,
-    MediaUploadRequest, MediaUploadResponse, MessageEnvelopeResponse, MessageView,
-    MessagesListResponse, OutboxJournalTask, PassphraseRequest, PendingContactInvite,
-    PersistedIdentityBundle, RelayConnectionRole, RelayConnectionStatus, RelayConnectionsStatus,
-    RelayCopyGoalRequest, RelayCopyGoalsSnapshot, RelayPinRequest, ResolveContactRequest,
-    RouterStatus, SelectServerRequest, SendDmRequest, ShareDmAttachmentRequest,
-    ShareDmAttachmentResponse, StatusResponse, VaultStatus, VerifyContactRequest,
-    VerifyContactResponse, WATCH_LINK_NO_ATTACHMENT, WatchSyncRequest, WatchSyncSignal,
-    format_receipt_pascal,
+    ConnectPeerResponse, ContactRemovalRequest, ContactView, ContactsListResponse,
+    CreateAccountRequest, CreateInviteResponse, DaemonEvent, DirectX3dhBootstrap,
+    DirectX3dhEnvelope, DmAlertsRequest, DmAlertsSnapshot, DmBlockRequest, DmBlocksSnapshot,
+    DmReceiptKey, DmWirePayload, EmbedPreview, HandleDirectoryCard, InviteOfferPayload,
+    InviteResponsePayload, InviteWireToken, KnownPeerEndpoint, LockAccountResponse,
+    MarkReadRequest, MarkReadResponse, MediaCacheFailure, MediaDownloadRequest,
+    MediaDownloadResponse, MediaReplicationReport, MediaStorageStatus, MediaUploadRequest,
+    MediaUploadResponse, MessageEnvelopeResponse, MessageView, MessagesListResponse,
+    OutboxJournalTask, PassphraseRequest, PendingContactInvite, PersistedIdentityBundle,
+    RelayConnectionRole, RelayConnectionStatus, RelayConnectionsStatus, RelayCopyGoalRequest,
+    RelayCopyGoalsSnapshot, RelayPinRequest, ResolveContactRequest, RouterStatus,
+    SelectServerRequest, SendDmRequest, ShareDmAttachmentRequest, ShareDmAttachmentResponse,
+    StatusResponse, VaultStatus, VerifyContactRequest, VerifyContactResponse,
+    WATCH_LINK_NO_ATTACHMENT, WatchSyncRequest, WatchSyncSignal, format_receipt_pascal,
 };
 use crate::video::{MediaChunkCache, playable_video_type};
 
@@ -4078,9 +4078,12 @@ impl DaemonCore {
         let guard = self.unlocked.lock().await;
         let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
         let rows = rt.vault.list_contacts()?;
+        let removed_contacts = rt.vault.removed_dm_contacts()?;
         let mut contacts = Vec::with_capacity(rows.len());
         for row in rows {
-            contacts.push(contact_record_to_view(&row)?);
+            if !removed_contacts.contains_key(&row.contact_id) {
+                contacts.push(contact_record_to_view(&row)?);
+            }
         }
         Ok(ContactsListResponse {
             contacts,
@@ -4091,6 +4094,7 @@ impl DaemonCore {
             dm_blocks: DmBlocksSnapshot {
                 revision: rt.dm_blocks_revision,
                 blocked_contacts: rt.vault.blocked_dm_contacts()?,
+                removed_contacts,
             },
             relay_copy_goals: RelayCopyGoalsSnapshot {
                 revision: rt.relay_copy_goals_revision,
@@ -4115,17 +4119,46 @@ impl DaemonCore {
         Ok(snapshot)
     }
 
+    pub(crate) async fn set_contact_removed(
+        &self,
+        req: ContactRemovalRequest,
+    ) -> Result<DmBlocksSnapshot> {
+        let mut guard = self.unlocked.lock().await;
+        let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
+        if !rt.vault.dm_blocked(&req.contact_id)? {
+            return Err(DaemonError::Conflict(
+                "Block DMs before removing a contact.".into(),
+            ));
+        }
+        rt.vault.set_dm_removed(&req.contact_id, req.removed)?;
+        rt.dm_blocks_revision += 1;
+        let snapshot = DmBlocksSnapshot {
+            revision: rt.dm_blocks_revision,
+            blocked_contacts: rt.vault.blocked_dm_contacts()?,
+            removed_contacts: rt.vault.removed_dm_contacts()?,
+        };
+        self.emit_event("dm_blocks_updated", json!(&snapshot));
+        Ok(snapshot)
+    }
+
     pub(crate) async fn set_dm_block(&self, req: DmBlockRequest) -> Result<DmBlocksSnapshot> {
         let mut guard = self.unlocked.lock().await;
         let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
         if rt.vault.get_contact(&req.contact_id)?.is_none() {
             return Err(DaemonError::NotFound("contact".into()));
         }
+        let removed_contacts = rt.vault.removed_dm_contacts()?;
+        if !req.blocked && removed_contacts.contains_key(&req.contact_id) {
+            return Err(DaemonError::Conflict(
+                "Restore this contact before unblocking DMs.".into(),
+            ));
+        }
         let blocked_contacts = rt.vault.set_dm_blocked(&req.contact_id, req.blocked)?;
         rt.dm_blocks_revision += 1;
         let snapshot = DmBlocksSnapshot {
             revision: rt.dm_blocks_revision,
             blocked_contacts,
+            removed_contacts,
         };
         if req.blocked {
             if let Some(room_id) = rt.stop_blocked_dm_call(&req.contact_id) {
@@ -4161,6 +4194,11 @@ impl DaemonCore {
         let view = {
             let guard = self.unlocked.lock().await;
             let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            if rt.vault.dm_removed(req.contact_id.trim())? {
+                return Err(DaemonError::Conflict(
+                    "Restore this contact before verifying it.".into(),
+                ));
+            }
             let safety_code = normalize_contact_safety_code(&req.safety_code)?;
             let matched = rt.vault.verify_contact_safety_code(
                 req.contact_id.trim(),
@@ -4416,13 +4454,14 @@ impl DaemonCore {
             ));
         }
         let before = before.map(parse_dm_before_cursor).transpose()?;
-        let (vault, mut session, space_before) = {
+        let (vault, mut session, space_before, blocks_before) = {
             let guard = self.unlocked.lock().await;
             let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
             (
                 Arc::clone(&rt.vault),
                 rt.session_lifetime.subscribe(),
                 scope.active_space_epoch(rt)?,
+                rt.dm_blocks_revision,
             )
         };
         let permit = Arc::clone(&self.history_search_slot)
@@ -4486,6 +4525,11 @@ impl DaemonCore {
         let guard = self.unlocked.lock().await;
         require_vault_session(&session)?;
         let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        if matches!(scope, SavedHistorySearch::Dms(_)) && blocks_before != rt.dm_blocks_revision {
+            return Err(DaemonError::Conflict(
+                "DM contacts changed during search.".into(),
+            ));
+        }
         if scope.active_space_epoch(rt)? != space_before {
             return Err(DaemonError::Conflict(
                 "Space membership changed during search".into(),

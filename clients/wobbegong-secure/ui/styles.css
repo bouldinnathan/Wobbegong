@@ -1890,6 +1890,7 @@ body.pairing {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+#removed-contacts,
 #request-limits {
   padding: 10px;
   border: 1px solid var(--border-subtle);
@@ -1910,10 +1911,12 @@ body.pairing {
   line-height: 1.45;
 }
 #public-handle > summary,
+#removed-contacts summary,
 #request-limits summary {
   cursor: pointer;
 }
 #public-handle-settings legend,
+#removed-contacts > summary,
 #request-limits > summary,
 #request-limits legend {
   font-weight: 600;
@@ -1936,6 +1939,10 @@ body.pairing {
   flex: 1 1 6rem;
   min-width: 0;
 }
+#removed-contacts > .muted-note {
+  margin: 6px 0;
+}
+#removed-contacts-list,
 #request-block-list {
   max-height: 14rem;
   overflow-y: auto;
@@ -1943,6 +1950,7 @@ body.pairing {
   padding: 0;
   list-style: none;
 }
+#removed-contacts-list li,
 #request-block-list li {
   display: flex;
   align-items: baseline;
@@ -1951,10 +1959,12 @@ body.pairing {
   padding: 6px 0;
   border-top: 1px solid var(--border-subtle);
 }
+#removed-contacts-list details,
 #request-block-list details {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+#removed-contacts-list .code-break,
 #request-block-list .code-break {
   display: block;
   user-select: all;

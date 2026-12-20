@@ -159,6 +159,19 @@ cannot be recalled. Messages delayed in a mailbox until after unblocking can
 still arrive. Shared spaces and signed deletions remain separate. Blocking
 does not prevent network traffic or tell the other person you blocked them.
 
+### Remove or restore a contact
+
+After blocking DMs, choose **Remove from contacts** and confirm. The contact
+leaves the active chat list, DM search and unread counts. This keeps the
+original messages, saved files, safety code, pending sends and keys in the
+vault. The unlocked owner can still access retained data, including through
+the local API. Removal does not erase data on either device.
+
+Open **Account and Vault → Removed contacts** and choose **Restore** to
+return the contact to the list. The block stays in place. If you want to
+resume contact, review any pending messages first, then choose **Unblock
+DMs** in **Inspector → Security**.
+
 ## Development build after v0.1.4 — private DM reports
 
 For a received DM, choose **Report** to preview its sender ID, message ID

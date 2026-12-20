@@ -479,6 +479,19 @@ pub struct DmBlocksSnapshot {
     pub revision: u64,
     /// Existing contacts with DMs blocked.
     pub blocked_contacts: Vec<String>,
+    /// Removed contact ID to saved alias, available only to the unlocked owner.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub removed_contacts: BTreeMap<String, String>,
+}
+
+/// Remove or restore a contact without clearing the DM block or deleting history.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContactRemovalRequest {
+    /// Full account ID of the blocked contact.
+    pub contact_id: String,
+    /// True to remove from contacts, false to restore.
+    pub removed: bool,
 }
 
 /// Explicit owner action on an existing contact.

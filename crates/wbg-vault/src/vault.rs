@@ -205,6 +205,10 @@ CREATE TABLE IF NOT EXISTS blocked_dm_contacts (
     contact_id TEXT PRIMARY KEY NOT NULL REFERENCES contacts(contact_id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS removed_dm_contacts (
+    contact_id TEXT PRIMARY KEY NOT NULL REFERENCES blocked_dm_contacts(contact_id) ON DELETE RESTRICT
+);
+
 CREATE TABLE IF NOT EXISTS relay_copy_goals (
     contact_id TEXT PRIMARY KEY NOT NULL REFERENCES contacts(contact_id) ON DELETE CASCADE,
     copies INTEGER NOT NULL CHECK (copies BETWEEN 1 AND 32)
@@ -1959,7 +1963,7 @@ impl VaultDb {
     /// Changes only this DM block, preserving sessions, history and queued messages.
     ///
     /// # Errors
-    /// Returns an error if the change or its updated contact list cannot be committed.
+    /// Rejects unblocking a removed contact or a database failure.
     pub fn set_dm_blocked(&self, contact_id: &str, blocked: bool) -> Result<Vec<String>> {
         let conn = self.lock_conn()?;
         let tx = conn.unchecked_transaction()?;
@@ -1970,6 +1974,12 @@ impl VaultDb {
                 [contact_id],
             )?;
         } else {
+            // Enforce the restore step even without SQLite foreign key checks.
+            if Self::read_dm_removed(&tx, contact_id)? {
+                return Err(VaultError::InvalidInput(
+                    "restore the contact before unblocking direct messages".into(),
+                ));
+            }
             tx.execute(
                 "DELETE FROM blocked_dm_contacts WHERE contact_id = ?1",
                 [contact_id],
@@ -1978,6 +1988,67 @@ impl VaultDb {
         let contacts = Self::read_blocked_dm_contacts(&tx)?;
         tx.commit()?;
         Ok(contacts)
+    }
+
+    /// Returns removed contact IDs and current aliases for the restore list.
+    ///
+    /// # Errors
+    /// Returns an error on database read failure.
+    pub fn removed_dm_contacts(&self) -> Result<BTreeMap<String, String>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT r.contact_id, c.alias FROM removed_dm_contacts r
+             JOIN contacts c ON c.contact_id = r.contact_id",
+        )?;
+        let contacts = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(contacts.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Checks whether this contact is hidden from the active DM list.
+    ///
+    /// # Errors
+    /// Returns an error on database read failure.
+    pub fn dm_removed(&self, contact_id: &str) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        Self::read_dm_removed(&conn, contact_id)
+    }
+
+    fn read_dm_removed(conn: &Connection, contact_id: &str) -> Result<bool> {
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM removed_dm_contacts WHERE contact_id = ?1)",
+            [contact_id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Hides a blocked contact or restores it with the DM block still in place.
+    /// Neither change touches the contact, session or message records.
+    ///
+    /// # Errors
+    /// Rejects removal without an existing DM block or a database failure.
+    pub fn set_dm_removed(&self, contact_id: &str, removed: bool) -> Result<()> {
+        let conn = self.lock_conn()?;
+        let tx = conn.unchecked_transaction()?;
+        if removed {
+            let changed = tx.execute(
+                "INSERT INTO removed_dm_contacts (contact_id)
+                 SELECT contact_id FROM blocked_dm_contacts WHERE contact_id = ?1
+                 ON CONFLICT(contact_id) DO NOTHING",
+                [contact_id],
+            )?;
+            if changed == 0 && !Self::read_dm_removed(&tx, contact_id)? {
+                return Err(VaultError::InvalidInput(
+                    "block direct messages before removing the contact".into(),
+                ));
+            }
+        } else {
+            tx.execute(
+                "DELETE FROM removed_dm_contacts WHERE contact_id = ?1",
+                [contact_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Reads the optional monitoring goal for a DM without changing placement.
@@ -3303,7 +3374,7 @@ impl VaultDb {
         self.list_messages(MessageScopeKind::Dm, contact_id)
     }
 
-    /// Counts unread messages from current DM contacts without reading message bodies.
+    /// Counts unread messages from active DM contacts without reading message bodies.
     ///
     /// # Errors
     /// Returns a vault error if the counts cannot be read.
@@ -3314,6 +3385,7 @@ impl VaultDb {
              JOIN contacts c ON c.contact_id = m.scope_id
              WHERE m.scope_kind = 'dm' AND m.sender_id = m.scope_id AND m.deleted = 0
                AND m.receipt_state <> 'read_by_recipient'
+               AND NOT EXISTS (SELECT 1 FROM removed_dm_contacts r WHERE r.contact_id = m.scope_id)
              GROUP BY m.scope_id",
         )?;
         let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
@@ -3471,7 +3543,7 @@ impl VaultDb {
         Ok(messages)
     }
 
-    /// Finds the 32 newest matching text DMs attached to saved contacts.
+    /// Finds the 32 newest matching text DMs attached to active contacts.
     ///
     /// `cancelled` is checked between rows so a locked or closed vault can stop the scan.
     ///
@@ -3490,7 +3562,7 @@ impl VaultDb {
 
     /// Finds up to 32 matching text DMs before the supplied boundary.
     ///
-    /// A contact filter narrows the scan within the same unlocked vault.
+    /// A contact filter narrows the scan to an active contact in the same unlocked vault.
     /// `cancelled` is checked between rows.
     ///
     /// # Errors
@@ -3583,12 +3655,14 @@ impl VaultDb {
                     m.created_at_ms, m.thread_root_id FROM messages m";
         let (scope_filter, scope_id) = match scope {
             SavedMessageScope::Dms(None) => (
-                "JOIN contacts c ON c.contact_id = m.scope_id WHERE m.scope_kind = 'dm'",
+                "JOIN contacts c ON c.contact_id = m.scope_id WHERE m.scope_kind = 'dm'
+                 AND NOT EXISTS (SELECT 1 FROM removed_dm_contacts r WHERE r.contact_id = m.scope_id)",
                 None,
             ),
             SavedMessageScope::Dms(Some(contact_id)) => (
                 "JOIN contacts c ON c.contact_id = m.scope_id
-                 WHERE m.scope_kind = 'dm' AND m.scope_id = ?",
+                 WHERE m.scope_kind = 'dm' AND m.scope_id = ?
+                 AND NOT EXISTS (SELECT 1 FROM removed_dm_contacts r WHERE r.contact_id = m.scope_id)",
                 Some(contact_id),
             ),
             SavedMessageScope::Channel(channel_id) => (

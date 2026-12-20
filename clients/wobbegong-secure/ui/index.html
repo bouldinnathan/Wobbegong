@@ -541,6 +541,16 @@
             </div>
           </div>
           <p id="dm-block-status" class="muted-note" role="status"></p>
+          <button type="button" id="btn-remove-contact" class="btn btn-sm btn-danger-outline hidden"
+                  aria-expanded="false" aria-controls="dm-remove-confirmation">Remove from contacts</button>
+          <div id="dm-remove-confirmation" class="stack-form hidden">
+            <p id="dm-remove-warning" class="muted-note"></p>
+            <div class="inline-row">
+              <button type="button" id="dm-remove-cancel" class="btn btn-sm btn-secondary">Cancel</button>
+              <button type="button" id="dm-remove-confirm" class="btn btn-sm btn-danger"
+                      aria-describedby="dm-remove-warning">Remove from contacts</button>
+            </div>
+          </div>
         </div>
 
         <form id="dm-relay-copy-form" class="inspector-card hidden" autocomplete="off">
@@ -614,6 +624,12 @@
             <input type="checkbox" id="require-verified-contacts">
             Require verified contacts for direct messages, files and calls
           </label>
+          <details id="removed-contacts" class="hidden">
+            <summary>Removed contacts</summary>
+            <p class="muted-note">Restore a contact to see your saved chat again. DMs and direct calls stay blocked until you choose Unblock DMs in Inspector → Security.</p>
+            <ul id="removed-contacts-list" aria-label="Removed contacts"></ul>
+            <p id="removed-contacts-status" class="muted-note" role="status"></p>
+          </details>
           <details id="request-limits" class="hidden">
             <summary>New requests</summary>
             <p id="request-limits-status" class="muted-note" role="status"></p>

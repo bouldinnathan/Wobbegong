@@ -69,6 +69,7 @@ class MockWbgdState:
         self.muted_dm_alerts: set[str] = set()
         self.dm_alerts_revision = 0
         self.blocked_dm_contacts: set[str] = set()
+        self.removed_dm_contacts: dict[str, str] = {}
         self.dm_blocks_revision = 0
         self.relay_copy_goals: dict[str, int] = {}
         self.relay_copy_revision = 0
@@ -98,7 +99,10 @@ class MockWbgdState:
         return {"revision": self.dm_alerts_revision, "muted_contacts": sorted(self.muted_dm_alerts)}
 
     def dm_blocks_snapshot(self) -> dict[str, object]:
-        return {"revision": self.dm_blocks_revision, "blocked_contacts": sorted(self.blocked_dm_contacts)}
+        snapshot = {"revision": self.dm_blocks_revision, "blocked_contacts": sorted(self.blocked_dm_contacts)}
+        if self.removed_dm_contacts:
+            snapshot["removed_contacts"] = self.removed_dm_contacts.copy()
+        return snapshot
 
     def relay_copy_snapshot(self) -> dict[str, object]:
         return {"revision": self.relay_copy_revision, "goals": self.relay_copy_goals.copy()}
@@ -225,7 +229,8 @@ class MockWbgdHandler(http.server.BaseHTTPRequestHandler):
 
         if path == "/api/v1/contacts":
             self._send_json(200, {
-                "contacts": list(st.contacts.values()), "dm_alerts": st.dm_alerts_snapshot(),
+                "contacts": [contact for cid, contact in st.contacts.items() if cid not in st.removed_dm_contacts],
+                "dm_alerts": st.dm_alerts_snapshot(),
                 "dm_blocks": st.dm_blocks_snapshot(),
                 "relay_copy_goals": st.relay_copy_snapshot(),
             })
@@ -549,6 +554,21 @@ class MockWbgdHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(200, st.relay_copy_snapshot())
             return
 
+        if path == "/api/v1/contacts/removal":
+            cid = str(body["contact_id"])
+            if cid not in st.blocked_dm_contacts:
+                self._send_json(409, {"error": "conflict"})
+                return
+            if body["removed"]:
+                st.removed_dm_contacts[cid] = str(st.contacts[cid]["alias"])
+            else:
+                st.removed_dm_contacts.pop(cid, None)
+            st.dm_blocks_revision += 1
+            snapshot = st.dm_blocks_snapshot()
+            st.publish_event("dm_blocks_updated", snapshot)
+            self._send_json(200, snapshot)
+            return
+
         if path == "/api/v1/contacts/dm-blocks":
             cid = str(body["contact_id"])
             if cid not in st.contacts or not isinstance(body.get("blocked"), bool):
@@ -556,6 +576,9 @@ class MockWbgdHandler(http.server.BaseHTTPRequestHandler):
                 return
             if body["blocked"]:
                 st.blocked_dm_contacts.add(cid)
+            elif cid in st.removed_dm_contacts:
+                self._send_json(409, {"error": "conflict"})
+                return
             else:
                 st.blocked_dm_contacts.discard(cid)
             st.dm_blocks_revision += 1
@@ -4563,6 +4586,29 @@ await blockDms.click();
 await blockConfirm.click();
 await waitForUi(() => blockDms.textContent === "Unblock DMs" && byId.get("btn-send-message").disabled,
   "Blocked DMs must disable the composer");
+const removeContact = byId.get("btn-remove-contact");
+if (removeContact.classList.contains("hidden")) throw new Error("A blocked contact should offer removal");
+await removeContact.click();
+if (byId.get("dm-remove-confirmation").classList.contains("hidden") || !contactButton("cara")) {
+  throw new Error("Contact removal needs separate confirmation");
+}
+await byId.get("dm-remove-confirm").click();
+await waitForUi(() => !contactButton("cara") && byId.get("conv-contact-id").textContent !== bobAlertsContact,
+  "A removed contact must leave the active list and conversation");
+await byId.get("btn-rail-vault").click();
+const removedPanel = byId.get("removed-contacts");
+removedPanel.open = true;
+await removedPanel.dispatch("toggle");
+const restoreButton = findNodes(byId.get("removed-contacts-list"),
+  node => node.tagName === "BUTTON" && node.textContent === "Restore")[0];
+if (!restoreButton || removedPanel.classList.contains("hidden")) throw new Error("Removed contacts must be restorable");
+await restoreButton.click();
+await waitForUi(() => contactButton("cara"), "Restoring a contact must return it to the active list");
+await closeModalBtns[0].click();
+await contactButton("cara").click();
+if (blockDms.textContent !== "Unblock DMs" || !byId.get("btn-send-message").disabled) {
+  throw new Error("Restoration must never grant permission to send or receive DMs");
+}
 await alertsFixturePost("/api/v1/contacts/dm-blocks", {contact_id: bobAlertsContact, blocked: false});
 await waitForUi(() => blockDms.textContent === "Block DMs" && !byId.get("btn-send-message").disabled,
   "An unblock from another browser must restore the composer");

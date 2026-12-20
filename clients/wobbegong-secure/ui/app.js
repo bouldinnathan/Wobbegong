@@ -749,6 +749,7 @@
   }
 
   function upsertContact(contact) {
+    if (dmRemoved(contact.contact_id)) return;
     const index = state.contacts.findIndex((item) => item.contact_id === contact.contact_id);
     if (index >= 0) {
       state.contacts[index] = Object.assign({}, state.contacts[index], contact);
@@ -1042,6 +1043,7 @@
 
   function upsertMessageInState(msg, fromHistory = false) {
     if (!msg || !msg.scope_id ||
+        (msg.scope_kind === "dm" && dmRemoved(msg.scope_id)) ||
         (msg.scope_kind === "channel" && !hasSpaceChannel(msg.scope_id))) {
       return false;
     }
@@ -1253,7 +1255,7 @@
   }
 
   function applyDmUnreadCounts(counts) {
-    const next = new Map(Object.entries(counts));
+    const next = new Map(Object.entries(counts).filter(([id]) => !dmRemoved(id)));
     for (const contactId of state.dmNotifications.keys()) {
       if (!next.get(contactId)) {
         closeDmNotification(contactId);
@@ -1611,6 +1613,7 @@
       }
     }
     if (modalId === "modal-vault") {
+      renderRemovedContacts();
       return refreshMediaStorageUsage();
     }
     if (modalId === "modal-mesh") {
@@ -1744,6 +1747,9 @@
 
   function clearVaultPanel() {
     clearPassphraseCheck();
+    el("removed-contacts").open = false;
+    el("removed-contacts-list").replaceChildren();
+    el("removed-contacts-status").textContent = "";
     el("modal-create-passphrase").value = "";
     clearPublicHandle();
     clearRequestLimits();
@@ -2490,6 +2496,7 @@
     state.dmBlockPrompt = null;
     state.dmBlockUpdate = null;
     renderDmBlockControls();
+    renderRemovedContacts();
     state.relayCopyGoals = null;
     state.relayGoalUpdate = null;
     state.spaces = [];
@@ -2711,7 +2718,42 @@
   }
 
   function dmBlocked(contactId) {
-    return state.dmBlocks?.blockedContacts.has(contactId) === true;
+    return state.dmBlocks?.blockedContacts.has(contactId) === true || dmRemoved(contactId);
+  }
+
+  function dmRemoved(contactId) {
+    return state.dmBlocks?.removedContacts.has(contactId) === true;
+  }
+
+  function hideRemovedContacts() {
+    state.contacts = state.contacts.filter(contact => !dmRemoved(contact.contact_id));
+    for (const id of state.dmBlocks.removedContacts.keys()) {
+      state.messagesByScope.delete(scopeKey("dm", id));
+      state.dmUnreadCounts.delete(id);
+      closeDmNotification(id);
+    }
+    updateDocumentTitleBadge();
+    renderSpaceRail();
+    renderSidebar();
+    renderInspectorMembersPane();
+    if (dmRemoved(state.activeContactId)) {
+      state.activeContactId = null;
+      state.dmHistory = null;
+      if (state.navMode === "dm") {
+        state.editingMessageId = null;
+        state.editingDraftText = "";
+        state.openEmojiPickerMsgId = null;
+        if (el("modal-vault").classList.contains("hidden")) closeModals();
+        renderComposeStaging();
+        renderTimeline();
+        renderConversationHeader();
+        renderTypingIndicatorBar();
+        updateSecurityInspector();
+        if (phoneLayout?.matches) showPhonePane("list");
+      }
+    }
+    if (attachmentShare || dmRemoved(el("verify-contact-form").dataset.contactId)) closeModals();
+    if (!el("modal-search").classList.contains("hidden")) openSearchModal();
   }
 
   function applyDmBlocks(snapshot) {
@@ -2722,7 +2764,12 @@
     const scope = currentScope();
     const previous = state.dmBlocks;
     const changed = id => dmBlocked(id) !== Boolean(previous?.blockedContacts.has(id));
-    state.dmBlocks = { revision: snapshot.revision, blockedContacts: new Set(snapshot.blocked_contacts) };
+    const removedContacts = new Map(Object.entries(snapshot.removed_contacts ?? {}));
+    const restored = previous && [...previous.removedContacts.keys()].some(id => !removedContacts.has(id));
+    const removed = [...removedContacts.keys()].some(id => !previous?.removedContacts.has(id));
+    state.dmBlocks = { revision: snapshot.revision, blockedContacts: new Set(snapshot.blocked_contacts), removedContacts };
+    if (removed) hideRemovedContacts();
+    if (removed || restored) renderRemovedContacts();
     for (const id of state.dmBlocks.blockedContacts) {
       closeDmNotification(id);
       clearSenderTyping("dm", id, id);
@@ -2746,6 +2793,7 @@
       updateYouTubeWatchControls(youtubeReview, "Playback controls are local.");
     }
     if (pendingDmsView) refreshPendingDms();
+    return restored;
   }
 
   function dmBlockContact() {
@@ -2760,10 +2808,12 @@
     const blocked = dmBlocked(id);
     const panel = el("dm-block-panel");
     panel.classList.toggle("hidden", !contact);
-    if (!contact || state.dmBlockPrompt?.contact_id !== id || state.dmBlockPrompt?.blocked === blocked) {
+    if (!contact || state.dmBlockPrompt?.contact_id !== id ||
+        (state.dmBlockPrompt.removed ? !blocked : state.dmBlockPrompt.blocked === blocked)) {
       state.dmBlockPrompt = null;
     }
-    const prompt = state.dmBlockPrompt;
+    const removing = state.dmBlockPrompt?.removed === true;
+    const prompt = state.dmBlockPrompt && !removing;
     const toggle = el("btn-toggle-dm-block");
     toggle.disabled = !contact || Boolean(state.dmBlockUpdate);
     toggle.textContent = blocked ? "Unblock DMs" : "Block DMs";
@@ -2785,6 +2835,14 @@
     }
     el("dm-block-status").textContent = !contact ? "" : state.dmBlockUpdate?.contact_id === id ?
       "Saving…" : blocked ? "DMs and direct calls are blocked. Queued sends are paused." : "";
+    const remove = el("btn-remove-contact");
+    remove.classList.toggle("hidden", !blocked || Boolean(prompt));
+    remove.disabled = !blocked || Boolean(state.dmBlockUpdate);
+    remove.setAttribute("aria-expanded", String(removing));
+    el("dm-remove-confirmation").classList.toggle("hidden", !removing);
+    el("dm-remove-confirm").disabled = !removing;
+    el("dm-remove-warning").textContent = removing ?
+      `Remove ${contact.alias} (${shortId(id)}) from contacts? Your saved history, keys, pending messages and shared spaces stay intact. Restore in Account and Vault → Removed contacts. DMs stay blocked until you unblock them.` : "";
   }
 
   function cancelDmBlockPrompt() {
@@ -2792,18 +2850,22 @@
     renderDmBlockControls();
   }
 
-  function toggleDmBlockPrompt() {
+  function toggleDmBlockPrompt(removing = false) {
     const contact = dmBlockContact();
     if (!contact || state.dmBlockUpdate) return;
     const id = contact.contact_id;
-    state.dmBlockPrompt = state.dmBlockPrompt ? null : { contact_id: id, blocked: !dmBlocked(id) };
+    if (removing && !dmBlocked(id)) return;
+    state.dmBlockPrompt = state.dmBlockPrompt && Boolean(state.dmBlockPrompt.removed) === removing
+      ? null : removing ? { contact_id: id, removed: true } : { contact_id: id, blocked: !dmBlocked(id) };
     renderDmBlockControls();
-    el(state.dmBlockPrompt ? "dm-block-cancel" : "btn-toggle-dm-block").focus();
+    const target = removing ? "btn-remove-contact" : "btn-toggle-dm-block";
+    const cancel = removing ? "dm-remove-cancel" : "dm-block-cancel";
+    el(state.dmBlockPrompt ? cancel : target).focus();
   }
 
   async function confirmDmBlock() {
     const update = state.dmBlockPrompt;
-    if (!update || state.dmBlockUpdate || dmBlockContact()?.contact_id !== update.contact_id ||
+    if (!update || update.removed || state.dmBlockUpdate || dmBlockContact()?.contact_id !== update.contact_id ||
         dmBlocked(update.contact_id) === update.blocked) return;
     state.dmBlockUpdate = update;
     cancelDmBlockPrompt();
@@ -2817,12 +2879,81 @@
       if (state.dmBlockUpdate === update) {
         state.dmBlockUpdate = null;
         renderDmBlockControls();
+        renderRemovedContacts();
         if (dmBlockContact()?.contact_id === update.contact_id) {
           if (failed && dmBlocked(update.contact_id) !== update.blocked) {
             el("dm-block-status").textContent = "Could not confirm the change. Check your connection and try again.";
           } else if (!dmBlocked(update.contact_id) && !update.blocked) {
             el("dm-block-status").textContent = "DMs unblocked. Queued sends can resume.";
           }
+        }
+      }
+    }
+  }
+
+  function renderRemovedContacts() {
+    const panel = el("removed-contacts");
+    const list = el("removed-contacts-list");
+    const contacts = state.dmBlocks?.removedContacts;
+    panel.classList.toggle("hidden", !contacts?.size);
+    if (!contacts?.size) panel.open = false;
+    list.replaceChildren();
+    el("removed-contacts-status").textContent = "";
+    if (!contacts?.size || el("modal-vault").classList.contains("hidden")) return;
+    for (const [id, alias] of contacts) {
+      const row = makeEl("li");
+      const identity = makeEl("details");
+      const summary = makeEl("summary");
+      summary.appendChild(makeEl("bdi", "", alias));
+      summary.appendChild(makeEl("code", "", " · " + shortId(id)));
+      identity.appendChild(summary);
+      identity.appendChild(makeEl("code", "code-break", id));
+      row.appendChild(identity);
+      const restore = makeEl("button", "btn btn-xs btn-secondary", "Restore");
+      restore.type = "button";
+      restore.disabled = Boolean(state.dmBlockUpdate);
+      restore.setAttribute("aria-label", "Restore " + alias + " " + shortId(id));
+      restore.addEventListener("click", () => {
+        if (list.contains(restore)) return changeContactRemoval({ contact_id: id, removed: false });
+      });
+      row.appendChild(restore);
+      list.appendChild(row);
+    }
+  }
+
+  async function changeContactRemoval(update) {
+    if (!state.unlocked || state.dmBlockUpdate || !update) return;
+    const { contact_id: id, removed } = update;
+    if (removed ? update !== state.dmBlockPrompt || dmBlockContact()?.contact_id !== id || !dmBlocked(id)
+      : !dmRemoved(id)) return;
+    state.dmBlockUpdate = update;
+    cancelDmBlockPrompt();
+    renderRemovedContacts();
+    let error = "";
+    try {
+      const snapshot = await apiRequest("POST", "/api/v1/contacts/removal", update);
+      if (state.dmBlockUpdate !== update) return;
+      const restored = applyDmBlocks(snapshot);
+      if (restored || (!removed && !dmRemoved(id) && !state.contacts.some(c => c.contact_id === id))) {
+        await refreshContacts(false);
+      }
+      if (state.dmBlockUpdate !== update) return;
+      if (dmRemoved(id) === removed) {
+        showToast(removed ? "Contact removed. Restore in Account and Vault." :
+          "Contact restored. DMs are still blocked.", "success");
+      }
+    } catch (_err) {
+      error = removed ? "Could not confirm removal. Check the contact list before retrying." :
+        "Could not confirm restoration. Check the contact list before retrying.";
+    } finally {
+      if (state.dmBlockUpdate === update) {
+        state.dmBlockUpdate = null;
+        renderDmBlockControls();
+        renderRemovedContacts();
+        if (error && removed && dmBlockContact()?.contact_id === id) el("dm-block-status").textContent = error;
+        if (error && !removed) {
+          if (dmRemoved(id)) el("removed-contacts-status").textContent = error;
+          else showToast("Contact restored. Reopen the app to refresh the list.", "info");
         }
       }
     }
@@ -2893,18 +3024,20 @@
     }
   }
 
-  async function refreshContacts() {
+  async function refreshContacts(selectFirst = true) {
     const session = state.mediaSession;
     const res = await apiRequest("GET", "/api/v1/contacts");
-    if (!state.unlocked || state.mediaSession !== session) {
+    if (!state.unlocked || state.mediaSession !== session ||
+        (state.dmBlocks && (res.dm_blocks?.revision ?? -1) < state.dmBlocks.revision)) {
       return;
     }
     const rawList = choose(Array.isArray(res.contacts), res.contacts, []);
-    state.contacts = rawList.map(normalizeContact).filter(Boolean);
+    const previousId = state.activeContactId;
     applyDmAlerts(res.dm_alerts);
     applyDmBlocks(res.dm_blocks);
+    state.contacts = rawList.map(normalizeContact).filter(contact => contact && !dmRemoved(contact.contact_id));
     applyRelayCopyGoals(res.relay_copy_goals);
-    if (state.navMode === "dm" && !state.activeContactId && state.contacts.length > 0) {
+    if (selectFirst && state.navMode === "dm" && !previousId && state.contacts.length > 0) {
       await selectDmContact(state.contacts[0].contact_id, false);
       return;
     }
@@ -3042,6 +3175,7 @@
   }
 
   async function selectDmContact(contactId, showOnPhone = true, anchor = null) {
+    if (!state.unlocked || dmRemoved(contactId)) return;
     if ((savedImagePreview && savedImagePreview.search.contactId !== contactId) ||
         [state.watchSession, youtubeReview?.watch].some((watch) => watch && watch.contactId !== contactId)) {
       closeModals();
@@ -3645,7 +3779,10 @@
       applyDmAlerts(data);
       renderConversationHeader();
     } else if (eventName === "dm_blocks_updated") {
-      applyDmBlocks(data);
+      const session = state.mediaSession;
+      if (applyDmBlocks(data)) void refreshContacts(false).catch(() => {
+        if (state.unlocked && session === state.mediaSession) showToast("Could not refresh restored contacts. Reopen the app to try again.", "error");
+      });
     } else if (eventName === "contact_updated") {
       const updated = normalizeContact(data.contact || data);
       if (updated) {
@@ -8757,6 +8894,10 @@
     const actions = makeEl("div", "inline-row");
     const open = makeEl("button", "btn btn-xs btn-secondary", "Open message");
     open.type = "button";
+    if (dmRemoved(message.contact_id)) {
+      open.disabled = true;
+      open.textContent = "Restore contact to open";
+    }
     open.addEventListener("click", () => jumpToSearchResult({
       kind: "message", scopeKind: "dm", scopeId: message.contact_id, messageId: message.message_id,
     }));
@@ -12905,7 +13046,7 @@
   }
 
   async function jumpToSearchResult(item) {
-    if (!item) {
+    if (!item || dmRemoved(item.contactId) || (item.scopeKind === "dm" && dmRemoved(item.scopeId))) {
       return;
     }
     closeModals();
@@ -13075,7 +13216,7 @@
     const { entries, next } = await apiRequest(
       "POST", path, { filename: filename || null, after },
     );
-    const matches = entries.map((attachment) => ({
+    const matches = entries.filter(entry => !dmRemoved(contactId || entry.contact_id)).map((attachment) => ({
       kind: "message",
       badge: "FILE",
       title: attachment.filename || "Attachment",
@@ -13101,7 +13242,7 @@
     const { matches, next } = await apiRequest("POST", "/api/v1/dms/search", {
       query, contact_id: contactId || null, before,
     });
-    const savedDms = matches.map((message) => ({
+    const savedDms = matches.filter(message => !dmRemoved(message.contact_id)).map((message) => ({
       kind: "message",
       badge: "DM MSG",
       title: resolveAuthorLabel(message.sender_id, message.sender_alias) +
@@ -14268,6 +14409,10 @@
     closeModals();
     await refreshContacts();
     const cid = (normalized && normalized.contact_id) || res.contact_id;
+    if (dmRemoved(cid)) {
+      showToast("Restore this contact in Account and Vault → Removed contacts.", "info");
+      return;
+    }
     if (cid) {
       await selectDmContact(cid);
     }
@@ -14799,7 +14944,8 @@
       }
     } catch (err) {
       if (isCurrent()) {
-        feedback.textContent = err.code === "request_sender_blocked" || err.code === "relay_tunnel_required" ? err.message :
+        feedback.textContent = err.code === "dm_contact_blocked" ? "This contact is blocked. Check Removed contacts in Account and Vault or unblock DMs in Inspector → Security." :
+          err.code === "request_sender_blocked" || err.code === "relay_tunnel_required" ? err.message :
           err.message === "invite_revoked" ? "This invite was revoked. Ask for a new code." :
           err.status === 410 ? "This invite expired. Ask for a new code." :
           err.status === 409 ? "This invite is already in use or conflicts with a saved contact. Ask for a new code." :
@@ -14820,6 +14966,10 @@
     }
     codeInput.value = "";
     aliasInput.value = "";
+    if (dmRemoved(contact.contact_id)) {
+      feedback.textContent = "Restore this contact in Account and Vault → Removed contacts.";
+      return;
+    }
     feedback.textContent = "";
     upsertContact(contact);
     if (inviteAcceptanceVisible()) {
@@ -15539,12 +15689,20 @@
       }
     });
     el("btn-toggle-dm-alerts").addEventListener("click", toggleDmAlerts);
-    el("btn-toggle-dm-block").addEventListener("click", toggleDmBlockPrompt);
+    el("btn-toggle-dm-block").addEventListener("click", () => toggleDmBlockPrompt());
     el("dm-block-cancel").addEventListener("click", () => {
       cancelDmBlockPrompt();
       el("btn-toggle-dm-block").focus();
     });
     el("dm-block-confirm").addEventListener("click", confirmDmBlock);
+    el("btn-remove-contact").addEventListener("click", () => toggleDmBlockPrompt(true));
+    el("dm-remove-cancel").addEventListener("click", () => {
+      cancelDmBlockPrompt();
+      el("btn-remove-contact").focus();
+    });
+    el("dm-remove-confirm").addEventListener("click", () => {
+      if (state.dmBlockPrompt?.removed) return changeContactRemoval(state.dmBlockPrompt);
+    });
     el("dm-report-include-text").addEventListener("change", renderDmReport);
     el("dm-report-copy").addEventListener("click", copyDmReport);
     el("dm-relay-copy-form").addEventListener("submit", saveRelayCopyGoal);

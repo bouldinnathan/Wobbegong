@@ -7607,6 +7607,7 @@ async fn media_dm_pair(root: &Path, passphrase: &str) -> (DaemonHandle, DaemonHa
 #[tokio::test]
 async fn dm_block_survives_restart_without_losing_history_or_ratchet() {
     const BLOCKS: &str = "/api/v1/contacts/dm-blocks";
+    const REMOVAL: &str = "/api/v1/contacts/removal";
     const WAIT: Duration = Duration::from_secs(4);
     let tmp = TempDir::new().unwrap();
     let passphrase = "dm-block-fixture";
@@ -7634,7 +7635,23 @@ async fn dm_block_survives_restart_without_losing_history_or_ratchet() {
     })
     .await;
 
+    let original = receiver_api.get("/api/v1/contacts").await.1;
+    assert_eq!(original["contacts"][0]["contact_id"], sender_id);
+    assert_eq!(
+        vault
+            .search_dm_messages("Keep this", || false)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(vault.unread_dm_counts().unwrap().get(&sender_id), Some(&1));
     let block = |blocked: bool| json!({"contact_id": sender_id, "blocked": blocked});
+    let remove = |removed: bool| json!({"contact_id": sender_id, "removed": removed});
+    let removed_snapshot = |revision: u64| {
+        json!({"revision": revision, "blocked_contacts": [sender_id],
+            "removed_contacts": {(sender_id.as_str()): "Owner"}})
+    };
+    assert_eq!(receiver_api.post(REMOVAL, remove(true)).await.0, 409);
     assert_eq!(
         receiver_api.post(BLOCKS, block(true)).await,
         (200, json!({"revision": 1, "blocked_contacts": [sender_id]}))
@@ -7643,6 +7660,21 @@ async fn dm_block_survives_restart_without_losing_history_or_ratchet() {
         receiver_api.post(&reply, json!({"body": "Held"})).await.0,
         403
     );
+    assert_eq!(
+        receiver_api.post(REMOVAL, remove(true)).await,
+        (200, removed_snapshot(2))
+    );
+    assert_eq!(
+        receiver_api.get("/api/v1/contacts").await.1["contacts"],
+        json!([])
+    );
+    assert!(
+        vault
+            .search_dm_messages("Keep this", || false)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(vault.unread_dm_counts().unwrap().is_empty());
     // Require evidence that the recipient handled the frame. An undelivered
     // packet would also be missing from history, but would leave the ratchet unchanged.
     let session = || vault.get_dm_session(&sender_id).unwrap().unwrap();
@@ -7672,17 +7704,29 @@ async fn dm_block_survives_restart_without_losing_history_or_ratchet() {
             .0,
         200
     );
-    assert_eq!(
-        api.get("/api/v1/contacts").await.1["dm_blocks"],
-        json!({"revision": 0, "blocked_contacts": [sender_id]})
-    );
+    let contacts = api.get("/api/v1/contacts").await.1;
+    assert_eq!(contacts["contacts"], json!([]));
+    assert_eq!(contacts["dm_blocks"], removed_snapshot(0));
+    assert_eq!(api.post(BLOCKS, block(false)).await.0, 409);
     let (status, retained) = api.get(&history).await;
     assert_eq!(status, 200);
     assert_eq!(retained["messages"].as_array().unwrap().len(), 1);
     assert_eq!(retained["messages"][0]["message_id"], first);
     assert_eq!(
+        api.post(REMOVAL, remove(false)).await,
+        (200, json!({"revision": 1, "blocked_contacts": [sender_id]}))
+    );
+    assert_eq!(
+        api.get("/api/v1/contacts").await.1["contacts"],
+        original["contacts"]
+    );
+    assert_eq!(
+        api.post(&reply, json!({"body": "Still blocked"})).await.0,
+        403
+    );
+    assert_eq!(
         api.post(BLOCKS, block(false)).await,
-        (200, json!({"revision": 1, "blocked_contacts": []}))
+        (200, json!({"revision": 2, "blocked_contacts": []}))
     );
     let (status, sent) = api.post(&reply, json!({"body": "Back in touch"})).await;
     assert_eq!(status, 200);
