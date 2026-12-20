@@ -220,20 +220,51 @@ fn validate(directory: DirectoryBody, now: u64) -> Result<VerifiedDirectory, &'s
 
 /// Install a private list against the profile's independently provisioned publisher.
 /// Returns false if the same signed issue is already installed. Cooperating
-/// installers serialize on the pinned key. Other local writers remain trusted.
+/// installers serialize on the directory. Other local writers remain trusted.
 ///
 /// # Errors
 /// Rejects unsafe profiles, unverified or expired input, older or conflicting
 /// issues, and an installed list that cannot be authenticated.
 #[cfg(target_os = "linux")]
 pub fn install_router_directory(profile: &Path, issue: &Path) -> Result<bool, &'static str> {
-    use std::io::Write as _;
+    update_directory(profile, issue, None)
+}
+
+/// Change a stopped profile's list publisher after independent verification
+/// of both public keys. The incoming folder supplies only the signed list.
+///
+/// # Errors
+/// Rejects a running or uninitialized profile, incorrect keys, an invalid
+/// installed pair and any replacement that is invalid or not strictly newer.
+/// Interrupted writes can leave a mismatched pair, disabling recommendations.
+#[cfg(target_os = "linux")]
+pub fn rotate_router_directory(
+    profile: &Path,
+    issue: &Path,
+    transit: bool,
+    old_key: &str,
+    new_key: &str,
+) -> Result<(), &'static str> {
+    check_private_directory(profile)?;
+    let _lease = crate::config::lock_initialized_profile(profile)
+        .map_err(|_| "Stop Wobbegong and choose its initialized profile directory before rotating the publisher.")?;
+    let target = if transit {
+        profile.join("transit")
+    } else {
+        profile.to_owned()
+    };
+    if old_key == new_key || old_key.len() != 43 || new_key.len() != 43 {
+        return Err("Enter two different full publisher public keys.");
+    }
+    update_directory(&target, issue, Some((old_key, new_key)))?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn check_private_directory(profile: &Path) -> Result<(), &'static str> {
     use std::os::unix::fs::MetadataExt as _;
 
     const PROFILE: &str = "Choose your existing private profile directory with mode 0700.";
-    const KEY: &str = "Install the independently verified publisher key in the profile first.";
-    const PREVIOUS: &str = "Cannot verify the installed list with the pinned key. Review the existing files before replacing them.";
-    const WRITE: &str = "Could not save the signed list. Check free space and profile permissions.";
     let metadata = profile.symlink_metadata().map_err(|_| PROFILE)?;
     if !metadata.is_dir()
         || metadata.uid() != rustix::process::geteuid().as_raw()
@@ -241,6 +272,28 @@ pub fn install_router_directory(profile: &Path, issue: &Path) -> Result<bool, &'
     {
         return Err(PROFILE);
     }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn update_directory(
+    profile: &Path,
+    issue: &Path,
+    rotation: Option<(&str, &str)>,
+) -> Result<bool, &'static str> {
+    use std::io::Write as _;
+
+    const KEY: &str = "Install the independently verified publisher key in the profile first.";
+    const PREVIOUS: &str = "Cannot verify the installed list with the pinned key. Review the existing files before replacing them.";
+    const WRITE: &str = "Could not save the signed list. Check free space and profile permissions.";
+    const INTERRUPTED: &str = "The router list may have changed. Keep the profile stopped and verify the publisher key and list before restarting.";
+    check_private_directory(profile)?;
+    // The public-key inode changes during rotation. Lock the directory
+    // across both renames and keep the key lock for older installers.
+    let folder = std::fs::File::open(profile).map_err(|_| WRITE)?;
+    folder
+        .try_lock()
+        .map_err(|_| "Another installation may be in progress. Retry later.")?;
     let publisher = open_local_setting_for_read(&profile.join(KEY_FILE), 128).map_err(|_| KEY)?;
     publisher
         .try_lock()
@@ -252,14 +305,26 @@ pub fn install_router_directory(profile: &Path, issue: &Path) -> Result<bool, &'
         .map_err(|_| KEY)?;
     let incoming = bounded_read(&issue.join(LIST_FILE), 4096)
         .map_err(|_| "Cannot read the incoming router-directory.json. Check the folder and file permissions.")?;
-    let next = authenticate(&key, &incoming)?;
+    let next_key = if let Some((expected, replacement)) = rotation {
+        let pinned = key.strip_suffix(b"\n").unwrap_or(&key);
+        if pinned.strip_suffix(b"\r").unwrap_or(pinned) != expected.as_bytes() {
+            return Err("The current publisher key does not match the selected profile.");
+        }
+        replacement.as_bytes()
+    } else {
+        key.as_slice()
+    };
+    let next = authenticate(next_key, &incoming)?;
     let target = profile.join(LIST_FILE);
     let previous = match bounded_read(&target, 4096) {
         Ok(bytes) => Some(authenticate(&key, &bytes).map_err(|_| PREVIOUS)?),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) if e.kind() == io::ErrorKind::NotFound && rotation.is_none() => None,
         Err(_) => return Err(PREVIOUS),
     };
     if let Some(old) = &previous {
+        if rotation.is_some() && next.issued_at <= old.issued_at {
+            return Err("The replacement publisher must sign a strictly newer issue.");
+        }
         if next.issued_at < old.issued_at {
             return Err(
                 "The incoming list is older than the installed issue. Request a newer list.",
@@ -276,13 +341,27 @@ pub fn install_router_directory(profile: &Path, issue: &Path) -> Result<bool, &'
     if unchanged {
         return Ok(false);
     }
-    let mut staged = tempfile::NamedTempFile::new_in(profile).map_err(|_| WRITE)?;
-    staged.write_all(&incoming).map_err(|_| WRITE)?;
-    staged.as_file().sync_all().map_err(|_| WRITE)?;
+    let stage = |bytes: &[u8]| {
+        let mut file = tempfile::NamedTempFile::new_in(profile).map_err(|_| WRITE)?;
+        file.write_all(bytes).map_err(|_| WRITE)?;
+        file.as_file().sync_all().map_err(|_| WRITE)?;
+        Ok::<_, &'static str>(file)
+    };
+    let staged = stage(&incoming)?;
+    let staged_key = rotation.map(|_| stage(next_key)).transpose()?;
     if previous.is_none() {
         staged.persist_noclobber(&target).map_err(|_| WRITE)?;
     } else {
         staged.persist(&target).map_err(|_| WRITE)?;
+    }
+    if let Some(replacement) = staged_key {
+        // A crash before the second rename leaves a mismatched pair.
+        // Both normal loading and ordinary renewal reject that pair.
+        folder.sync_all().map_err(|_| INTERRUPTED)?;
+        replacement
+            .persist(profile.join(KEY_FILE))
+            .map_err(|_| INTERRUPTED)?;
+        folder.sync_all().map_err(|_| INTERRUPTED)?;
     }
     Ok(true)
 }
@@ -420,6 +499,68 @@ mod tests {
             std::fs::read(profile.join(KEY_FILE)).unwrap(),
             key.as_bytes()
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rotation_requires_independent_keys_and_a_stopped_profile() {
+        use crate::config::{acquire_data_dir_lock, write_atomic_0600};
+
+        let profile = tempfile::tempdir().unwrap();
+        let issue = tempfile::tempdir().unwrap();
+        let profile = profile.path();
+        let issue = issue.path();
+        let transit = profile.join("transit");
+        crate::config::ensure_private_dir(&transit).unwrap();
+        let old = SigningKey::generate(&mut rand_core::OsRng);
+        let new = SigningKey::generate(&mut rand_core::OsRng);
+        let mut details = body(&[RouteHop::new("10.1.0.1:19410", [1; 32]).to_peer_spec()]);
+        details.issued_at -= 60;
+        details.expires_at = details.issued_at + 30;
+        let (old_key, expired) = sign_with(&old, &details);
+        for folder in [profile, transit.as_path()] {
+            write_atomic_0600(&folder.join(KEY_FILE), format!("{old_key}\n").as_bytes()).unwrap();
+            write_atomic_0600(&folder.join(LIST_FILE), &expired).unwrap();
+        }
+        details.expires_at += 3600;
+        let (new_key, same_time) = sign_with(&new, &details);
+        let unrelated = sign(&details).0;
+        // An adjacent key, even one matching the new signature, grants no authority.
+        write_atomic_0600(&issue.join(KEY_FILE), new_key.as_bytes()).unwrap();
+        write_atomic_0600(&issue.join(LIST_FILE), &same_time).unwrap();
+        let rotate = |from: &str, to: &str| rotate_router_directory(profile, issue, true, from, to);
+        let lease = acquire_data_dir_lock(profile).unwrap();
+        assert!(rotate(&old_key, &new_key).is_err_and(|e| e.contains("Stop")));
+        drop(lease);
+        assert!(rotate(&old_key, &new_key).is_err_and(|e| e.contains("strictly newer")));
+        details.issued_at += 1;
+        let current = sign_with(&new, &details).1;
+        write_atomic_0600(&issue.join(LIST_FILE), &current).unwrap();
+        assert!(rotate(&unrelated, &new_key).is_err());
+        assert!(rotate(&old_key, &unrelated).is_err());
+        assert!(rotate(&old_key, &old_key).is_err());
+        assert!(install_router_directory(&transit, issue).is_err());
+        assert_eq!(std::fs::read(transit.join(LIST_FILE)).unwrap(), expired);
+        let other_writer = std::fs::File::open(&transit).unwrap();
+        other_writer.try_lock().unwrap();
+        assert!(rotate(&old_key, &new_key).is_err_and(|e| e.contains("progress")));
+        drop(other_writer);
+        // Simulate a stop between committing the list and committing its key.
+        write_atomic_0600(&transit.join(LIST_FILE), &current).unwrap();
+        assert_eq!(load(&transit).status, "invalid");
+        assert!(rotate(&old_key, &new_key).is_err());
+        write_atomic_0600(&transit.join(LIST_FILE), &expired).unwrap();
+        write_atomic_0600(&issue.join(KEY_FILE), unrelated.as_bytes()).unwrap();
+        rotate(&old_key, &new_key).unwrap();
+        assert_eq!(load(&transit).status, "ready");
+        assert_eq!(install_router_directory(&transit, issue), Ok(false));
+        assert_eq!(std::fs::read(profile.join(LIST_FILE)).unwrap(), expired);
+        rotate_router_directory(profile, issue, false, &old_key, &new_key).unwrap();
+        assert_eq!(load(profile).status, "ready");
+        details.issued_at += 1;
+        write_atomic_0600(&issue.join(LIST_FILE), &sign_with(&old, &details).1).unwrap();
+        assert!(install_router_directory(profile, issue).is_err());
+        assert_eq!(std::fs::read(profile.join(LIST_FILE)).unwrap(), current);
     }
 
     #[test]

@@ -1663,6 +1663,11 @@ pub fn compact_media_store(dir: &Path) -> Result<BlockStoreCompaction> {
     Ok(BlockStore::compact_existing(&dir.join("blocks"))?)
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn lock_initialized_profile(dir: &Path) -> Result<File> {
+    lock_data_dir(dir, false)
+}
+
 fn lock_data_dir(dir: &Path, create: bool) -> Result<File> {
     let path = dir.join(DAEMON_LOCK_FILENAME);
     // The file stays in place so all contenders lock the same inode.

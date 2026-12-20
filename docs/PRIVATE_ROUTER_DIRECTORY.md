@@ -77,11 +77,43 @@ Even if the installed list has expired, the installer rejects an earlier
 only against the installed list. Deleting or manually replacing that
 file bypasses the rollback check.
 
-If the installed list is corrupt or the signer changes, stop the profile.
-Back up both files privately outside the profile. Independently confirm
-the intended signer's full public key before changing trust. Move the old
-list aside, provision the verified key, and install and check the current
-signed list before restarting. Repeat for each affected profile.
+## Rotate a private directory signer
+
+Linux development builds after v0.1.4 support offline rotation. Ordinary
+`directory install` keeps the trusted key unchanged. Rotation affects one
+private list. It neither changes mesh membership nor revokes separate
+router approvals. There is no public directory to update.
+
+1. Stop the client or router using the initialized profile. Back up
+   `router-directory.pub` and `router-directory.json` together in a private
+   folder outside the profile.
+2. Verify the full **43-character public keys** of the current and replacement
+   signers through trusted channels independent of the incoming files. Get a
+   current list signed by the replacement with a strictly later `issued_at`.
+   Rotation authenticates the installed list even if it has expired.
+3. Set `profile` and `incoming` as above. Run as the profile owner. Enter the
+   verified current public key, then the replacement public key. Type
+   `ROTATE` to confirm. Only the JSON is read from the incoming folder.
+
+   ```sh
+   wbg directory rotate "$profile" "$incoming" &&
+     wbg directory check "$profile"
+   ```
+
+For a [backup DM path](#use-a-backup-path-for-dms), back up the pair in
+`transit/` instead. Pass the **parent profile** to
+`wbg directory rotate "$profile" "$incoming" --transit`. This changes only
+`$profile/transit`. Check it with `wbg directory check "$profile/transit"`.
+
+**If interrupted**, keep the profile stopped and verify both files. The
+list is renamed first, then the key. A mismatch disables recommendations
+from that list. If the old signer is still trusted, restore both files
+from the verified private backup and retry. If the old signer is compromised
+or the backup cannot be verified, keep the suspect files aside. Provision
+the separately verified new public key and [install the current signed
+list](#verify-and-renew-the-list) in the affected directory. Check the
+issue date independently because a fresh install loses rollback history.
+Restart only after the intended key and list pass verification.
 
 ## Configure a client
 

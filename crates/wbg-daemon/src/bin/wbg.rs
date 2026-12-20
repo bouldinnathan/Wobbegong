@@ -2730,6 +2730,9 @@ fn usage_text() -> &'static str {
         "  doctor                  Check the selected client locally without printing private identifiers\n",
         "  directory check <DIR>   Validate private router list files locally without contacting routers\n",
         "  directory install <PROFILE> <ISSUE_DIR>  Install a private list against a pinned key on Linux\n",
+        "  directory rotate <PROFILE> <ISSUE_DIR> [--transit]  Replace the trusted publisher and list on Linux\n",
+        "    Stop the profile and back up both files first. Enter independently verified public keys at the prompts.\n",
+        "    Use --transit for the profile's separate list of intermediary routers.\n",
         "  storage usage            Measure local profile disk use by category in bytes\n",
         "  updates                  Show Linux update settings, versions and restart instructions\n",
         "  updates restart router MINUTES                 Schedule one router restart\n",
@@ -2885,8 +2888,84 @@ fn usage_text() -> &'static str {
     )
 }
 
+#[cfg(target_os = "linux")]
+fn rotate_directory(profile: &Path, issue: &Path, transit: bool) -> Result<ExitCode, String> {
+    fn prompt(label: &str) -> Result<Zeroizing<String>, &'static str> {
+        use std::io::BufRead as _;
+        const FAILED: &str = "Could not read a complete line. Rotation cancelled.";
+        print!("{label}");
+        io::stdout().flush().map_err(|_| FAILED)?;
+        let mut line = Zeroizing::new(String::new());
+        // Require the line ending within the limit. Never accept a truncated key.
+        io::stdin()
+            .lock()
+            .take(44)
+            .read_line(&mut line)
+            .map_err(|_| FAILED)?;
+        if line.pop() != Some('\n') {
+            return Err("Expected one line of at most 43 characters. Rotation cancelled.");
+        }
+        Ok(line)
+    }
+
+    fn public_key(label: &str) -> Result<Zeroizing<String>, &'static str> {
+        let key = prompt(label)?;
+        if key.len() != 43 || URL_SAFE_NO_PAD.decode_slice(key.as_bytes(), &mut [0; 32]) != Ok(32) {
+            return Err(
+                "Enter the full 43-character public key in unpadded base64url with no spaces.",
+            );
+        }
+        Ok(key)
+    }
+
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() || !io::stderr().is_terminal() {
+        return Err(
+            "Use a private interactive terminal without redirection to rotate a publisher.".into(),
+        );
+    }
+    println!(
+        "Stop this profile and privately back up router-directory.pub and router-directory.json first."
+    );
+    if transit {
+        println!(
+            "This changes only the transit list. Back up the files in the profile's transit folder."
+        );
+    }
+    println!(
+        "Verify both full publisher public keys independently of the incoming list. Input is visible. Never enter a private key."
+    );
+    let old_key = public_key("Current publisher PUBLIC key: ")?;
+    let new_key = public_key("New publisher PUBLIC key: ")?;
+    if *old_key == *new_key {
+        return Err("The keys are identical. Use wbg directory install to renew this list.".into());
+    }
+    if *prompt("Type ROTATE to replace the trusted publisher and list, or press Enter to cancel: ")?
+        != "ROTATE"
+    {
+        return Err("Rotation cancelled. No changes made.".into());
+    }
+    wbg_daemon::rotate_router_directory(profile, issue, transit, &old_key, &new_key)?;
+    println!("Trusted publisher and signed router list replaced. No routers were contacted.");
+    Ok(ExitCode::SUCCESS)
+}
+
 fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
     if args.first().is_some_and(|command| command == "directory") {
+        const USAGE: &str = "Usage: wbg directory check DIR, wbg directory install PROFILE ISSUE_DIR (Linux), or wbg directory rotate PROFILE ISSUE_DIR [--transit] (Linux).";
+        #[cfg(target_os = "linux")]
+        if let [_, action, profile, issue, flags @ ..] = args.as_slice()
+            && action == "rotate"
+            && [profile, issue]
+                .iter()
+                .all(|path| !path.is_empty() && !path.starts_with('-'))
+        {
+            let transit = match flags {
+                [] => false,
+                [flag] if flag == "--transit" => true,
+                _ => return Err(USAGE.into()),
+            };
+            return rotate_directory(Path::new(profile), Path::new(issue), transit);
+        }
         #[cfg(target_os = "linux")]
         if let [_, action, profile, issue] = args.as_slice()
             && action == "install"
@@ -2916,16 +2995,10 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
             );
         }
         let [_, action, dir] = args.as_slice() else {
-            return Err(
-                "Usage: wbg directory check DIR or wbg directory install PROFILE ISSUE_DIR (Linux)"
-                    .into(),
-            );
+            return Err(USAGE.into());
         };
         if action != "check" || dir.is_empty() {
-            return Err(
-                "Usage: wbg directory check DIR or wbg directory install PROFILE ISSUE_DIR (Linux)"
-                    .into(),
-            );
+            return Err(USAGE.into());
         }
         return Ok(
             match wbg_daemon::check_router_directory(std::path::Path::new(dir)) {

@@ -59,7 +59,7 @@ pub use error::{DaemonError, Result};
 pub use ipc::{CAPABILITY_HEADER, LOOPBACK_HOST, STRICT_UI_CSP, UI_CSRF_HEADER};
 pub use router_directory::check_router_directory;
 #[cfg(target_os = "linux")]
-pub use router_directory::install_router_directory;
+pub use router_directory::{install_router_directory, rotate_router_directory};
 #[cfg(target_os = "linux")]
 pub use service::dm_files::valid_offline_dm_id;
 pub use types::{
