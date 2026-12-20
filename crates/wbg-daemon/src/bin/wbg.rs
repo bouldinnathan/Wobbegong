@@ -2072,7 +2072,10 @@ fn execute_subcommand(
             }
 
             "spaces" => {
-                let sub = pop_positional(&mut rest, "create|list|channel|invite|join|revoke")?;
+                let sub = pop_positional(
+                    &mut rest,
+                    "create|list|channel|invite|join|revoke|lift-revocation",
+                )?;
                 match sub.as_str() {
                     "create" => {
                         let name = match take_opt(&mut rest, "--name")? {
@@ -2134,20 +2137,42 @@ fn execute_subcommand(
                             None,
                         )
                     }
-                    "revoke" => {
+                    "revoke" | "lift-revocation" => {
+                        let epoch = if sub == "lift-revocation" {
+                            let value = take_opt(&mut rest, "--epoch")?
+                                .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+                                .and_then(|s| s.parse::<u64>().ok())
+                                .filter(|&n| n > 0)
+                                .ok_or("Pass --epoch with the current positive epoch from 'wbg spaces list'.")?;
+                            Some(value)
+                        } else {
+                            None
+                        };
+                        let member = take_opt(&mut rest, "--member-id")?;
                         let sid = match take_opt(&mut rest, "--space-id")? {
                             Some(v) => v,
                             None => pop_positional(&mut rest, "space_id")?,
                         };
-                        let mid = match take_opt(&mut rest, "--member-id")? {
+                        let mid = match member {
                             Some(v) => v,
                             None => pop_positional(&mut rest, "member_id")?,
                         };
+                        let mut request = json!({ "member_id": mid });
+                        if let Some(epoch) = epoch {
+                            if !rest.is_empty()
+                                || [&sid, &mid]
+                                    .iter()
+                                    .any(|id| id.trim().is_empty() || id.starts_with('-'))
+                            {
+                                return Err("usage: wbg spaces lift-revocation SPACE_ID MEMBER_ID --epoch EPOCH".into());
+                            }
+                            request["expected_epoch"] = json!(epoch);
+                        }
                         let seg = percent_encode_segment(&sid);
                         (
                             "POST",
-                            format!("/api/v1/spaces/{seg}/revoke"),
-                            Some(json!({ "member_id": mid })),
+                            format!("/api/v1/spaces/{seg}/{sub}"),
+                            Some(request),
                             None,
                         )
                     }
@@ -2797,7 +2822,10 @@ fn usage_text() -> &'static str {
         "  dm import-file <CONTACT_ID> <DIRECTORY> --consent\n",
         "    On Linux, verify the contact first. Select Mesh > Offline with strict mode off and restart both clients.\n",
         "    Transfer the whole directory. Exporting a queued text DM does not confirm delivery.\n",
-        "  spaces <create|list|channel|invite|join|revoke>\n",
+        "  spaces <create|list|channel|invite|join|revoke|lift-revocation>\n",
+        "  spaces lift-revocation <SPACE_ID> <MEMBER_ID> --epoch <EPOCH>\n",
+        "    Use the current epoch from 'wbg spaces list'. Lifting a revocation grants no access.\n",
+        "    A separate invitation can share earlier messages.\n",
         "  channel <send|list>\n",
         "  react <MESSAGE_ID> <EMOJI> [--remove]\n",
         "  delete <MESSAGE_ID>\n",

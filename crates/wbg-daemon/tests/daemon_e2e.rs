@@ -12809,6 +12809,25 @@ async fn full_blind_relay_e2ee_protocol_and_revocation_flow() {
         last_seq = seq;
     }
 
+    // Only the owner can review or lift an exclusion, including after restart.
+    let lift = format!("/api/v1/spaces/{}/lift-revocation", pct_seg(&space_id));
+    let request = json!({"member_id": eve_id, "expected_epoch": rev_resp["new_epoch"]});
+    assert_eq!(bob_api.post(&lift, request).await.0, 403);
+    for (api, owner) in [(&bob_api, false), (&resumed_api, true)] {
+        let (code, list) = api.get("/api/v1/spaces").await;
+        assert_eq!(code, 200);
+        let space = list["spaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|space| space["space_id"] == space_id)
+            .unwrap();
+        if owner {
+            assert_eq!(space["revoked_members"], json!([eve_id]));
+        } else {
+            assert!(space.get("revoked_members").is_none());
+        }
+    }
     alice_restarted.shutdown().await;
     eve.shutdown().await;
     bob.shutdown().await;

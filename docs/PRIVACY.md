@@ -195,6 +195,24 @@ Changing the passphrase does not revoke a compromised identity.
 
 ## Development build after v0.1.4 — Space removal
 
+Removing someone rotates the Space keys and blocks invitations to that
+account in this Space. The restriction survives a restart. To reconsider,
+the owner opens **Inspector → Members → Excluded from this Space**, checks
+the person and Space, then selects **Allow invitations again** and confirms.
+This leaves the person outside the Space. A separate invitation grants
+membership immediately and may expose earlier messages.
+
+From the owner’s terminal, `wbg spaces list` shows the Space ID, current
+epoch and any `revoked_members`. Use
+`wbg spaces lift-revocation SPACE_ID MEMBER_ID --epoch EPOCH` with those
+values. Refresh the list if the epoch changes. Older clients that manage
+the owner’s vault can silently reinstate a member on invitation.
+
+New invitations and membership updates contain the active roster and omit
+the owner’s list of removed accounts. People who saw an older roster may
+still infer who left. Earlier packages, including queued ones, may contain
+the list. A restriction follows the account ID, not a person’s other accounts.
+
 When this vault receives an authenticated Space removal, it saves opaque
 identifiers for the attachments still in that Space's history. The same
 encrypted database transaction removes the managed history and Space keys.

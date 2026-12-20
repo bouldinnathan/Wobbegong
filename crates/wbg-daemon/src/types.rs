@@ -858,6 +858,9 @@ pub struct SpaceView {
     pub owner_id: String,
     /// Authorized active member `AccountId`s.
     pub members: Vec<String>,
+    /// Owner's local restrictions on future invitations. Omitted for other viewers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revoked_members: Vec<String>,
     /// Channels within this Space.
     pub channels: Vec<ChannelView>,
 }
@@ -1623,7 +1626,7 @@ pub struct SpaceSyncPackage {
     pub channels: Vec<ChannelView>,
     /// Active authorized member endpoints (`descriptor` + `PrivateRoute`).
     pub members: Vec<KnownPeerEndpoint>,
-    /// Cryptographically revoked `AccountId`s.
+    /// Former member IDs sent by older owners. Empty on new packages.
     pub revoked_ids: Vec<String>,
     /// Created timestamp (ms).
     pub created_at_ms: u64,

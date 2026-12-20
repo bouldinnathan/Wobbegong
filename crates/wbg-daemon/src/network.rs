@@ -1022,16 +1022,19 @@ mod tests {
 
     #[tokio::test]
     async fn queued_space_invitation_expires_on_removal_even_without_a_route() {
-        use crate::{CreateSpaceRequest, InviteSpaceMemberRequest, RevokeSpaceMemberRequest};
+        use crate::{
+            CreateSpaceRequest, InviteSpaceMemberRequest, PassphraseRequest,
+            RevokeSpaceMemberRequest,
+        };
+        use wbg_dht::{RecordCapability, SPACE_METADATA_SUBKEY};
 
         let root = tempfile::tempdir().unwrap();
-        let owner = DaemonHandle::spawn(DaemonConfig::new(root.path().join("owner")))
-            .await
-            .unwrap();
+        let config = DaemonConfig::new(root.path().join("owner"));
+        let owner = DaemonHandle::spawn(config.clone()).await.unwrap();
         let guest = DaemonHandle::spawn(DaemonConfig::new(root.path().join("guest")))
             .await
             .unwrap();
-        create(&owner, "Owner").await;
+        let owner_id = create(&owner, "Owner").await;
         create(&guest, "Guest").await;
         let invitation = guest.core.create_invite().await.unwrap();
         let contact = owner
@@ -1049,16 +1052,16 @@ mod tests {
         let core = &owner.core;
         let vault = Arc::clone(&core.unlocked.lock().await.as_ref().unwrap().vault);
         let mut queued = Vec::new();
+        let invite = || InviteSpaceMemberRequest {
+            contact_id: contact.contact_id.clone(),
+        };
         for name in ["Removed", "Retained"] {
             let space = core
                 .create_space(CreateSpaceRequest { name: name.into() })
                 .await
                 .unwrap()
                 .space;
-            let invite = InviteSpaceMemberRequest {
-                contact_id: contact.contact_id.clone(),
-            };
-            core.invite_space_member(&space.space_id, invite)
+            core.invite_space_member(&space.space_id, invite())
                 .await
                 .unwrap();
             let prefix = format!("space-inv:{}:", space.space_id);
@@ -1071,12 +1074,31 @@ mod tests {
             queued.push((space.space_id, entry));
         }
         let revoke = RevokeSpaceMemberRequest {
-            member_id: contact.contact_id,
+            member_id: contact.contact_id.clone(),
         };
         let (removed_space, stale) = &queued[0];
-        core.revoke_space_member(removed_space, revoke)
+        let epoch = core
+            .revoke_space_member(removed_space, revoke)
             .await
-            .unwrap();
+            .unwrap()
+            .new_epoch;
+        let prior_update = {
+            let removed = vault.get_space(removed_space).unwrap().unwrap();
+            let cap =
+                RecordCapability::decode_token(std::str::from_utf8(&removed.dht_cap).unwrap())
+                    .unwrap();
+            let signed = core
+                .dht
+                .get_subkey(cap.record_id, SPACE_METADATA_SUBKEY)
+                .unwrap();
+            let bytes = cap.open_subkey(&signed).unwrap();
+            let mut package: crate::types::SpaceSyncPackage =
+                crate::service::decode_cbor_slice(&bytes).unwrap();
+            assert!(package.revoked_ids.is_empty());
+            // Simulate an older owner package that included its exclusions.
+            package.revoked_ids.push(contact.contact_id.clone());
+            crate::service::encode_cbor_vec(&package).unwrap()
+        };
         core.flush_outbox_with_horizon(i64::MAX as u64, true)
             .await
             .unwrap();
@@ -1086,6 +1108,61 @@ mod tests {
         assert!(retry.attempts > current.attempts);
         drop(vault);
         owner.shutdown().await;
+
+        let restarted = DaemonHandle::spawn(config).await.unwrap();
+        let core = &restarted.core;
+        core.unlock_account(PassphraseRequest {
+            passphrase: "local fixture only".into(),
+        })
+        .await
+        .unwrap();
+        let member = &contact.contact_id;
+        assert!(matches!(
+            core.invite_space_member(removed_space, invite()).await,
+            Err(DaemonError::Forbidden(_))
+        ));
+        assert!(matches!(
+            core.lift_space_revocation(removed_space, member, epoch - 1)
+                .await,
+            Err(DaemonError::Conflict(_))
+        ));
+        let excluded = core
+            .list_spaces()
+            .await
+            .unwrap()
+            .spaces
+            .into_iter()
+            .find(|space| &space.space_id == removed_space)
+            .unwrap();
+        assert_eq!(
+            excluded.revoked_members.as_slice(),
+            std::slice::from_ref(member)
+        );
+        let lifted = core
+            .lift_space_revocation(removed_space, member, epoch)
+            .await
+            .unwrap()
+            .space;
+        assert_eq!(lifted.epoch, epoch);
+        assert!(lifted.revoked_members.is_empty());
+        assert_eq!(lifted.members, [owner_id]);
+        // An older package with the same signed roster cannot undo the lift.
+        assert!(matches!(
+            core.handle_space_invite_frame(&prior_update).await,
+            Err(DaemonError::Forbidden(_))
+        ));
+        core.sync_spaces_from_dht().await.unwrap();
+        let vault = Arc::clone(&core.unlocked.lock().await.as_ref().unwrap().vault);
+        let before = vault.get_space(removed_space).unwrap().unwrap();
+        assert!(before.revoked_ids().unwrap().is_empty());
+        assert!(!before.member_ids().unwrap().contains(member));
+        core.invite_space_member(removed_space, invite())
+            .await
+            .unwrap();
+        let after = vault.get_space(removed_space).unwrap().unwrap();
+        assert!(after.member_ids().unwrap().contains(member));
+        drop(vault);
+        restarted.shutdown().await;
     }
 
     #[tokio::test]

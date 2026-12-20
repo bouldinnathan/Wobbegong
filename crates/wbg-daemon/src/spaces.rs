@@ -246,7 +246,7 @@ impl DaemonCore {
                 &sync_pkg,
                 &bundle,
             )?;
-            let view = Self::build_space_view(&rt.vault, &space_rec)?;
+            let view = Self::build_space_view(rt, &space_rec)?;
             (view, publish)
         };
 
@@ -267,7 +267,7 @@ impl DaemonCore {
             .list_spaces()?
             .iter()
             .filter(|s| !s.epoch_key_bytes.is_empty())
-            .map(|s| Self::build_space_view(&rt.vault, s))
+            .map(|s| Self::build_space_view(rt, s))
             .collect::<Result<Vec<_>>>()?;
         Ok(SpacesListResponse { spaces })
     }
@@ -310,7 +310,7 @@ impl DaemonCore {
             rt.vault.put_channel(&channel_rec)?;
 
             let ch_view = channel_record_to_view(&channel_rec);
-            let sp_view = Self::build_space_view(&rt.vault, &space)?;
+            let sp_view = Self::build_space_view(rt, &space)?;
 
             let (owner_sync, targets) = if space.owner_id == rt.account_id_str {
                 let bundle = Self::seal_current_space_bundle(rt, &space)?;
@@ -382,6 +382,13 @@ impl DaemonCore {
                     "only the Space owner may issue Space member invites".to_string(),
                 ));
             }
+            Self::ensure_active_space_member(&space, &rt.account_id_str)?;
+            if space.revoked_ids()?.contains(&contact_id) {
+                return Err(DaemonError::Forbidden(
+                    "allow invitations again for this removed member before sending an invite"
+                        .into(),
+                ));
+            }
 
             let contact = rt
                 .vault
@@ -403,11 +410,7 @@ impl DaemonCore {
             if !members.contains(&contact_id) {
                 members.push(contact_id.clone());
             }
-            let mut revoked = space.revoked_ids()?;
-            revoked.retain(|m| m != &contact_id);
-
             space.member_ids_json = serde_json::to_string(&members)?;
-            space.revoked_ids_json = serde_json::to_string(&revoked)?;
             rt.vault.put_space(&space)?;
             Self::save_runtime_bundle(rt)?;
 
@@ -418,7 +421,7 @@ impl DaemonCore {
             let cap = decode_space_dht_cap(&space)?;
             let dht_items = Self::seal_owner_space_manifest_subkeys(rt, &cap, &sync_pkg, &bundle)?;
             let targets = Self::collect_member_routes(rt, &space, true)?;
-            let sp_view = Self::build_space_view(&rt.vault, &space)?;
+            let sp_view = Self::build_space_view(rt, &space)?;
 
             (
                 invite_code,
@@ -472,7 +475,7 @@ impl DaemonCore {
                 .get_space(&view.space_id)?
                 .ok_or_else(|| DaemonError::NotFound(view.space_id.clone()))?;
             Self::ensure_active_space_member(&space, &rt.account_id_str)?;
-            Self::build_space_view(&rt.vault, &space)?
+            Self::build_space_view(rt, &space)?
         };
         Ok(SpaceEnvelopeResponse { space: refreshed })
     }
@@ -568,7 +571,7 @@ impl DaemonCore {
             let pkg_bytes = encode_cbor_vec(&sync_pkg)?;
             // Push ONLY to remaining active members — NEVER to the revoked member!
             let targets = Self::collect_member_routes(rt, &space, true)?;
-            let sp_view = Self::build_space_view(&rt.vault, &space)?;
+            let sp_view = Self::build_space_view(rt, &space)?;
 
             (
                 next_epoch,
@@ -602,6 +605,45 @@ impl DaemonCore {
             space_id: space_id.to_string(),
             new_epoch,
         })
+    }
+
+    /// Lifting a restriction only permits a future invitation. No membership,
+    /// key, history, queued invitation or endpoint is restored here.
+    pub(crate) async fn lift_space_revocation(
+        &self,
+        space_id: &str,
+        member_id: &str,
+        expected_epoch: u64,
+    ) -> Result<SpaceEnvelopeResponse> {
+        let member_id = member_id.trim();
+        if member_id.is_empty() || expected_epoch == 0 {
+            return Err(DaemonError::InvalidInput(
+                "select a removed member and the current Space epoch".into(),
+            ));
+        }
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        let mut space = Self::active_space(rt, space_id)?;
+        if space.owner_id != rt.account_id_str {
+            return Err(DaemonError::Forbidden(
+                "only the Space owner may allow invitations again".into(),
+            ));
+        }
+        let mut revoked = space.revoked_ids()?;
+        if space.epoch != expected_epoch
+            || space.member_ids()?.iter().any(|id| id == member_id)
+            || !revoked.iter().any(|id| id == member_id)
+        {
+            return Err(DaemonError::Conflict(
+                "refresh the Space and check the removed member before trying again".into(),
+            ));
+        }
+        revoked.retain(|id| id != member_id);
+        space.revoked_ids_json = serde_json::to_string(&revoked)?;
+        let view = Self::build_space_view(rt, &space)?;
+        rt.vault.put_space(&space)?;
+        self.emit_event("space_updated", json!({ "space": view }));
+        Ok(SpaceEnvelopeResponse { space: view })
     }
 
     pub(crate) async fn handle_space_invite_frame(&self, payload: &[u8]) -> Result<()> {
@@ -643,6 +685,21 @@ impl DaemonCore {
             let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
 
             let existing = rt.vault.get_space(&pkg.space_id)?;
+            // Only this owner's local actions may change the owner roster.
+            // A cached package can have the same epoch but predate a new
+            // invitation or a lift. Its revoked_ids are outside the bundle.
+            if issuer_id == rt.account_id_str {
+                if source == SpaceSource::Sync
+                    && let Some(local) = existing.as_ref()
+                    && local.owner_id == issuer_id
+                {
+                    Self::ensure_active_space_member(local, &rt.account_id_str)?;
+                    return Self::build_space_view(rt, local);
+                }
+                return Err(DaemonError::Forbidden(
+                    "the owner cannot import their own Space invitation".into(),
+                ));
+            }
             if let Some(existing) = existing.as_ref() {
                 if existing.owner_id != pkg.owner_id {
                     return Err(DaemonError::Forbidden(
@@ -651,7 +708,7 @@ impl DaemonCore {
                 }
                 if bundle.epoch < existing.epoch {
                     Self::ensure_active_space_member(existing, &rt.account_id_str)?;
-                    return Self::build_space_view(&rt.vault, existing);
+                    return Self::build_space_view(rt, existing);
                 }
             }
 
@@ -698,14 +755,7 @@ impl DaemonCore {
 
             let prev_epoch = existing.as_ref().map_or(0, |prev| prev.epoch);
 
-            let dht_cap_bytes = if rt.account_id_str == pkg.owner_id {
-                existing.as_ref().map_or_else(
-                    || pkg.dht_member_cap_token.as_bytes().to_vec(),
-                    |s| s.dht_cap.clone(),
-                )
-            } else {
-                pkg.dht_member_cap_token.as_bytes().to_vec()
-            };
+            let dht_cap_bytes = pkg.dht_member_cap_token.as_bytes().to_vec();
 
             let space_rec = SpaceRecord {
                 space_id: pkg.space_id.clone(),
@@ -761,13 +811,13 @@ impl DaemonCore {
                     .prune_sender_keys_before_epoch(&pkg.space_id, epoch_key.epoch())?;
             }
 
-            let mut view = Self::build_space_view(&rt.vault, &space_rec)?;
+            let mut view = Self::build_space_view(rt, &space_rec)?;
             // Channels can change within an epoch. A peer may also list the
             // same channels in a different order from our local creation order.
             let channels_changed =
                 view.channels != pkg.channels && Self::merge_space_channels(&rt.vault, &pkg)?;
             if channels_changed {
-                view = Self::build_space_view(&rt.vault, &space_rec)?;
+                view = Self::build_space_view(rt, &space_rec)?;
             }
             if space_changed || channels_changed {
                 let ids: Vec<_> = view
@@ -3044,8 +3094,9 @@ impl DaemonCore {
     // Internal Space, Channel & Call Helpers
     // -------------------------------------------------------------------------
 
-    fn build_space_view(vault: &VaultDb, space: &SpaceRecord) -> Result<SpaceView> {
-        let channels = vault
+    fn build_space_view(rt: &UnlockedRuntime, space: &SpaceRecord) -> Result<SpaceView> {
+        let channels = rt
+            .vault
             .list_channels_for_space(&space.space_id)?
             .iter()
             .map(channel_record_to_view)
@@ -3056,6 +3107,11 @@ impl DaemonCore {
             epoch: space.epoch,
             owner_id: space.owner_id.clone(),
             members: space.member_ids()?,
+            revoked_members: if space.owner_id == rt.account_id_str {
+                space.revoked_ids()?
+            } else {
+                Vec::new()
+            },
             channels,
         })
     }
@@ -3245,7 +3301,9 @@ impl DaemonCore {
             dht_schema_cbor: cap.schema.to_canonical_cbor()?,
             channels,
             members: member_endpoints,
-            revoked_ids: space.revoked_ids()?,
+            // The signed roster already excludes former members. Keep the
+            // legacy field for compatibility without publishing the block list.
+            revoked_ids: Vec::new(),
             created_at_ms: space.created_at_ms,
             relay_hints,
         })

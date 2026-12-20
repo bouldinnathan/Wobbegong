@@ -536,7 +536,7 @@
             <label for="space-invite-contact-select" class="inspector-section-title">INVITE A CONTACT</label>
             <select id="space-invite-contact-select" class="field-input"></select>
             <input type="text" id="space-invite-contact-manual" class="field-input" aria-label="Contact account ID" placeholder="Or paste a contact’s account ID">
-            <p class="muted-note" id="space-invite-warning">Creating an invite immediately adds or reinstates this contact and can share earlier messages, even if you never copy the code.</p>
+            <p class="muted-note" id="space-invite-warning">Creating an invite immediately adds this contact and can share earlier messages, even if you never copy the code.</p>
             <button id="space-invite-submit" type="submit" class="btn btn-primary btn-sm btn-block" aria-describedby="space-invite-warning">Add member and create invite</button>
             <div id="space-invite-output-wrap" class="code-output-wrap hidden">
               <span class="field-label">Space invite code</span>
@@ -551,12 +551,17 @@
             <div class="inspector-section-title">WHO CAN READ THIS SPACE</div>
             <div id="space-members-list" class="space-members-list"></div>
             <form id="space-revoke-form" class="revoke-manual-form hidden" autocomplete="off">
-              <p class="muted-note">Revoking access rotates the Space keys. Members may keep earlier copies.</p>
+              <p class="muted-note">Revoking access rotates the Space keys and blocks new invitations to this member. They may keep earlier copies.</p>
               <label class="field-label" for="space-revoke-member-input">Remove by member account ID</label>
               <input type="text" id="space-revoke-member-input" class="field-input" placeholder="Member account ID" required>
               <button type="submit" class="btn btn-danger btn-sm btn-block">Revoke access and rotate keys</button>
             </form>
           </div>
+          <section id="space-exclusions" class="inspector-card hidden" aria-labelledby="space-exclusions-title">
+            <h4 id="space-exclusions-title" class="inspector-section-title">Excluded from this Space</h4>
+            <div id="space-excluded-list" class="space-members-list"></div>
+          </section>
+          <p id="space-lift-status" class="muted-note" role="status" tabindex="-1"></p>
         </div>
       </div>
 

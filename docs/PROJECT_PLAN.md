@@ -582,8 +582,10 @@ revocation across independent installations remain open.
   A router may already have accepted earlier traffic. A recorded
   [Space removal](PRIVACY.md#development-build-after-v014--space-removal)
   also blocks stale media reads and resends across restart. Separate DM
-  references survive. Linked-device enforcement and historical backfill
-  policy still need work.
+  references survive. Removed members stay excluded across an owner restart.
+  The owner must separately allow invitations again and then issue a fresh
+  invitation. Lifting alone grants no access. Linked-device enforcement and
+  historical backfill policy still need work.
 
 - [ ] COM-05 Record affirmative agreement to versioned rules. Enforce export, retention, erasure, moderation, appeals and audit permissions.
 - [x] COM-06 Preview selected Discord channels, omissions and duplicate counts. Resume interrupted imports and preserve observed versions and deletions.

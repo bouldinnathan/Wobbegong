@@ -2174,6 +2174,27 @@ body.pairing {
   margin-bottom: 10px;
 }
 
+#space-exclusions {
+  margin-top: 8px;
+}
+#space-exclusions-title {
+  margin-top: 0;
+}
+#space-exclusions .btn {
+  min-height: 36px;
+  white-space: normal;
+}
+#space-exclusions .muted-note,
+#space-lift-status {
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+#space-exclusions :focus-visible,
+#space-lift-status:focus-visible {
+  outline: 2px solid var(--text-info);
+  outline-offset: 2px;
+}
+
 .member-row {
   display: flex;
   flex-wrap: wrap;

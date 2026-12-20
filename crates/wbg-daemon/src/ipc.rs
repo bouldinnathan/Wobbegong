@@ -2696,6 +2696,19 @@ async fn dispatch_json_route(
             let req: RevokeSpaceMemberRequest = parse_json_body(body)?;
             to_val(core.revoke_space_member(space_id, req).await?)
         }
+        ("POST", ["api", "v1", "spaces", space_id, "lift-revocation"]) => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct LiftRevocation {
+                member_id: String,
+                expected_epoch: u64,
+            }
+            let req: LiftRevocation = parse_json_body(body)?;
+            to_val(
+                core.lift_space_revocation(space_id, &req.member_id, req.expected_epoch)
+                    .await?,
+            )
+        }
 
         ("GET", ["api", "v1", "channels", channel_id, "messages"]) => {
             to_val(core.list_channel_messages(channel_id).await?)

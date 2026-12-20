@@ -828,12 +828,16 @@
       typeof member === "string" ? member : member?.member_id || member?.account_id) : null;
     const members = ids?.every((id) => typeof id === "string" && id.trim())
       ? [...new Set(ids)] : [];
+    const ownerId = members.includes(raw.owner_id) ? raw.owner_id : null;
+    const excluded = ownerId && ownerId === state.account?.account_id && Array.isArray(raw.revoked_members)
+      ? raw.revoked_members.filter(id => typeof id === "string" && id.trim() && !members.includes(id)) : [];
     return {
       space_id: idStr,
       name: String(raw.name || (existing && existing.name) || "Space"),
       epoch: epochVal,
-      owner_id: members.includes(raw.owner_id) ? raw.owner_id : null,
+      owner_id: ownerId,
       members,
+      revoked_members: [...new Set(excluded)],
       channels,
     };
   }
@@ -14743,6 +14747,87 @@
       space.space_id === spaceId && space.owner_id === state.account.account_id);
   }
 
+  function renderSpaceExclusions(owner, reviewId = null) {
+    const scope = state.spaceInviteScope;
+    const list = el("space-excluded-list");
+    const status = el("space-lift-status");
+    list.replaceChildren();
+    el("space-exclusions").classList.toggle("hidden", !owner?.revoked_members.length);
+    if (!owner || !scope) {
+      status.textContent = "";
+      return;
+    }
+    for (const id of owner.revoked_members) {
+      const row = makeEl("div", "member-row");
+      const alias = state.contacts.find(contact => contact.contact_id === id)?.alias;
+      const name = alias ? alias + " · " + shortId(id) : shortId(id);
+      row.appendChild(makeEl("strong", "", name));
+      list.appendChild(row);
+      const current = () => scope === state.spaceInviteScope && !scope.lifting && list.contains(row) &&
+        inspectorVisible() && !el("inspector-members-pane").classList.contains("hidden") &&
+        currentOwnedSpace(scope.spaceId) === owner && scope.epoch === owner.epoch && owner.revoked_members.includes(id);
+      const action = (label, handler) => {
+        const button = makeEl("button", "btn btn-sm btn-secondary", label);
+        button.type = "button";
+        button.disabled = Boolean(scope.lifting);
+        button.setAttribute("aria-label", label + " for " + name);
+        button.addEventListener("click", () => { if (current()) return handler(); });
+        row.appendChild(button);
+        return button;
+      };
+      if (reviewId !== id) {
+        action("Allow invitations again", () => {
+          status.textContent = "";
+          renderSpaceExclusions(owner, id);
+        });
+        continue;
+      }
+      const warning = makeEl("p", "muted-note", "Allow invitations again in " + owner.name +
+        "? This grants no access and sends no invitation. Inviting this person later may share earlier messages.");
+      warning.id = "space-lift-warning";
+      row.appendChild(warning);
+      const cancel = action("Cancel", () => {
+        renderSpaceExclusions(owner);
+        list.querySelectorAll("button")[owner.revoked_members.indexOf(id)]?.focus();
+      });
+      const confirm = action("Confirm", () => liftSpaceRevocation(scope, owner, id));
+      confirm.setAttribute("aria-describedby", warning.id);
+      cancel.setAttribute("aria-describedby", warning.id);
+      cancel.focus();
+    }
+  }
+
+  async function liftSpaceRevocation(scope, owner, memberId) {
+    const status = el("space-lift-status");
+    scope.lifting = true;
+    status.textContent = "Updating invitation permissions…";
+    status.focus();
+    renderSpaceExclusions(owner);
+    const current = () => scope === state.spaceInviteScope && currentOwnedSpace(scope.spaceId)?.epoch === scope.epoch;
+    try {
+      const { space } = await apiRequest("POST", "/api/v1/spaces/" + encodeURIComponent(scope.spaceId) +
+        "/lift-revocation", { member_id: memberId, expected_epoch: scope.epoch });
+      if (!current()) return;
+      // A newer owner snapshot may have arrived on the event stream during the request.
+      if (currentOwnedSpace(scope.spaceId) === owner && space?.space_id === scope.spaceId &&
+          space.epoch === scope.epoch && space.owner_id === owner.owner_id) {
+        const updated = normalizeSpace(space);
+        if (updated?.owner_id === owner.owner_id) owner.revoked_members = updated.revoked_members;
+      }
+      status.textContent = currentOwnedSpace(scope.spaceId).revoked_members.includes(memberId)
+        ? "The exclusion is still listed. Check the current roster before trying again."
+        : "Invitations allowed again. No invitation sent or access granted.";
+    } catch (error) {
+      if (current() && [403, 409].includes(error.status)) await refreshSpaces().catch(() => {});
+      if (current()) status.textContent = "Change not confirmed. Check the current roster before trying again.";
+    } finally {
+      if (current()) {
+        scope.lifting = false;
+        renderInspectorMembersPane();
+      }
+    }
+  }
+
   function renderInspectorMembersPane() {
     const summary = el("inspector-epoch-summary");
     const controls = el("inspector-space-controls");
@@ -14757,6 +14842,7 @@
       clearSpaceInviteForm();
       if (owner) state.spaceInviteScope = { spaceId: owner.space_id, epoch: owner.epoch };
     }
+    renderSpaceExclusions(owner);
 
     const roster = el("space-members-list");
     roster.replaceChildren();
@@ -14796,7 +14882,11 @@
         const revoke = makeEl("button", "btn btn-xs btn-danger-outline", "Revoke");
         revoke.type = "button";
         revoke.setAttribute("aria-label", "Revoke access for " + name);
-        revoke.addEventListener("click", () => revokeSpaceMember(space.space_id, id));
+        revoke.addEventListener("click", () => {
+          if (roster.contains(revoke) && currentOwnedSpace(space.space_id) === owner) {
+            return revokeSpaceMember(space.space_id, id);
+          }
+        });
         row.appendChild(revoke);
       }
       roster.appendChild(row);
@@ -14808,12 +14898,13 @@
     const placeholder = makeEl("option", "", "Choose a contact");
     placeholder.value = "";
     select.replaceChildren(placeholder);
-    for (const c of state.contacts) {
+    const eligible = state.contacts.filter(contact => !owner.revoked_members.includes(contact.contact_id));
+    for (const c of eligible) {
       const opt = makeEl("option", "", c.alias + " (" + choose(c.verified, "Verified", "Unverified") + ")");
       opt.value = c.contact_id;
       select.appendChild(opt);
     }
-    select.value = state.contacts.some((contact) => contact.contact_id === selectedContact)
+    select.value = eligible.some((contact) => contact.contact_id === selectedContact)
       ? selectedContact : "";
     if (selectedContact !== select.value) clearSpaceInviteCode();
   }
@@ -14827,6 +14918,7 @@
 
   function clearSpaceInviteForm() {
     state.spaceInviteScope = null;
+    renderSpaceExclusions(null);
     clearSpaceInviteCode();
     el("space-invite-contact-select").replaceChildren();
     el("space-invite-contact-select").value = "";
@@ -16296,6 +16388,7 @@
       if (space === currentOwnedSpace(spaceId)) {
         space.epoch = Number(res.new_epoch ?? space.epoch + 1);
         space.members = space.members.filter((id) => id !== memberId);
+        if (!space.revoked_members.includes(memberId)) space.revoked_members.push(memberId);
       }
       renderSpaceRail();
       renderSidebar();
@@ -17404,7 +17497,8 @@
     el("space-invite-form").addEventListener("submit", async (ev) => {
       ev.preventDefault();
       const scope = state.spaceInviteScope;
-      if (!scope || !currentOwnedSpace(scope.spaceId) || el("space-invite-submit").disabled) {
+      const owner = scope && currentOwnedSpace(scope.spaceId);
+      if (!owner || scope.epoch !== owner.epoch || el("space-invite-submit").disabled) {
         return;
       }
       const target = () => el("space-invite-contact-manual").value.trim() || el("space-invite-contact-select").value;
@@ -17414,6 +17508,14 @@
         return;
       }
       clearSpaceInviteCode();
+      if (owner.revoked_members.includes(contactId)) {
+        el("space-invite-contact-manual").value = "";
+        el("space-invite-contact-select").value = "";
+        el("space-lift-status").textContent = "This person is excluded. Choose Allow invitations again before inviting them.";
+        el("space-lift-status").focus();
+        return;
+      }
+      if (!scope.lifting) el("space-lift-status").textContent = "";
       setSpaceInviteBusy(true);
       try {
         const res = await apiRequest(

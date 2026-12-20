@@ -883,11 +883,24 @@ class MockWbgdHandler(http.server.BaseHTTPRequestHandler):
             member_id = str(body.get("member_id", ""))
             space = st.spaces[space_id]
             space["members"] = [m for m in space["members"] if m != member_id]
+            space.setdefault("revoked_members", []).append(member_id)
             space["epoch"] = int(space["epoch"]) + 1
             st.publish_event("space_updated", {"space": space})
             self._send_json(
                 200, {"space_id": space_id, "new_epoch": space["epoch"]}
             )
+            return
+
+        if path.startswith("/api/v1/spaces/") and path.endswith("/lift-revocation"):
+            space = st.spaces[unquote(path.split("/")[-2])]
+            if body.get("expected_epoch") != space["epoch"] or body.get("member_id") not in space.get("revoked_members", []):
+                self._send_json(409, {"error": "conflict"})
+                return
+            space["revoked_members"].remove(body["member_id"])
+            if not space["revoked_members"]:
+                del space["revoked_members"]
+            st.publish_event("space_updated", {"space": space})
+            self._send_json(200, {"space": space})
             return
 
         if path.startswith(("/api/v1/channels/", "/api/v1/spaces/")) and path.endswith("/search"):
@@ -3661,7 +3674,7 @@ globalThis.window = {
         }));
       });
     }
-    if (path.startsWith("/api/v1/spaces/") && (path.endsWith("/invite") || path.endsWith("/revoke"))) {
+    if (path.startsWith("/api/v1/spaces/") && ["/invite", "/revoke", "/lift-revocation"].some(end => path.endsWith(end))) {
       spaceMembershipCalls.push({ path, body: JSON.parse(init.body) });
     }
     const headers = Object.assign({}, init.headers || {}, { Cookie: cookieHeader });
@@ -8858,13 +8871,46 @@ if (spaceControlHidden("inspector-members-pane") || spaceOwnerControls.some(spac
     spaceMembershipCalls.length) {
   throw new Error("Opening the owner's roster must show the audience without issuing an invite");
 }
+const excludedList = byId.get("space-excluded-list");
+const excludedAction = text => findNodes(excludedList, n => n.tagName === "BUTTON" && n.textContent === text)[0];
+const invitePicker = byId.get("space-invite-contact-select");
+const offersContact = () => invitePicker.children.some(option => option.value === bobAlertsContact);
+invitePicker.value = bobAlertsContact;
+await invitePicker.dispatch("change");
+await byId.get("space-invite-form").dispatch("submit");
+await waitForUi(() => spaceAudience.textContent.includes("All 2 Space members"), "Missing test Space member");
+await findNodes(spaceRoster, n => n.tagName === "BUTTON")[0].click();
+await waitForUi(() => excludedAction("Allow invitations again"), "Owner must see the excluded member");
+byId.get("space-invite-contact-manual").value = bobAlertsContact;
+await byId.get("space-invite-form").dispatch("submit");
+if (offersContact() || spaceMembershipCalls.length !== 2 || !byId.get("space-lift-status").textContent.includes("excluded")) {
+  throw new Error("The invite picker and pasted account ID must both respect a Space exclusion");
+}
+await excludedAction("Allow invitations again").click();
+const staleAllow = excludedAction("Confirm");
+if (!staleAllow || document.activeElement !== excludedAction("Cancel") ||
+    !collectText(excludedList).includes("grants no access") || !collectText(excludedList).includes("earlier messages")) {
+  throw new Error("Review must make later history disclosure clear and focus Cancel first");
+}
+await excludedAction("Cancel").click();
+await staleAllow.click();
+await excludedAction("Allow invitations again").click();
+if (spaceMembershipCalls.length !== 2) throw new Error("Review and cancellation must not change access");
+await excludedAction("Confirm").click();
+await waitForUi(() => offersContact() && !excludedList.children.length, "Lifting must restore the invitation option");
+const lift = spaceMembershipCalls.at(-1);
+if (spaceMembershipCalls.length !== 3 || !lift.path.endsWith("/lift-revocation") ||
+    lift.body.member_id !== bobAlertsContact || lift.body.expected_epoch !== 2 ||
+    !spaceAudience.textContent.includes("Only you") || byId.get("space-invite-code-out").textContent) {
+  throw new Error("Explicitly allowing invitations must not issue an invite or restore membership");
+}
 byId.get("space-invite-contact-manual").value = "WBG0:contact_fixture";
 await byId.get("space-invite-form").dispatch("submit");
 await waitForUi(() => spaceAudience.textContent.includes("All 2 Space members, including you"),
   "Inviting a contact must update the channel audience before copying a code");
 const staleRevoke = findNodes(spaceRoster, node => node.tagName === "BUTTON")[0];
 if (!staleRevoke || !byId.get("thread-audience").textContent.includes(spaceAudience.textContent) ||
-    spaceMembershipCalls.length !== 1 || spaceMembershipCalls[0].body.contact_id !== "WBG0:contact_fixture") {
+    spaceMembershipCalls.length !== 4 || spaceMembershipCalls.at(-1).body.contact_id !== "WBG0:contact_fixture") {
   throw new Error("The owner can remove the new member and threads share the channel's updated audience");
 }
 const spaceInvite = byId.get("space-invite-code-out");
@@ -8894,11 +8940,13 @@ if (!spaceRole.textContent.includes("You are a member") || !collectText(spaceRos
   throw new Error("Members need a read-only roster, an owner label, and ordinary channel controls");
 }
 await staleRevoke.click();
+await staleAllow.click();
 byId.get("space-invite-contact-manual").value = "WBG0:contact_fixture";
 byId.get("space-revoke-member-input").value = "WBG0:host_01";
 await byId.get("space-invite-form").dispatch("submit");
 await byId.get("space-revoke-form").dispatch("submit");
-if (spaceMembershipCalls.length !== 1) {
+if (spaceMembershipCalls.length !== 4 || !spaceControlHidden("space-exclusions") || excludedList.children.length ||
+    byId.get("space-lift-status").textContent) {
   throw new Error("Stale and hidden owner controls must not change membership");
 }
 
