@@ -42,11 +42,11 @@ verify_portable_signature() {
 portable_version() {
     # The caller authenticates channel indexes before either pass. An exact
     # or offline install also honors pauses already seen by this login.
-    python3 -I - "$work" "$channel" "$1" "$portable_signer" "$pause_dir" "${version-}" <<'INDEX'
+    python3 -I - "$work" "$channel" "$1" "$portable_signer" "$pause_dir" "${version-}" "${destination-}" "$release_prefix" <<'INDEX'
 import hashlib, json, os, re, secrets, stat, sys, time
 from pathlib import Path
 
-folder, channel, phase, publisher, directory, requested = sys.argv[1:]
+folder, channel, phase, publisher, directory, requested, destination, prefix = sys.argv[1:]
 folder = Path(folder)
 record = f"{channel or 'stable'}-x86_64-{publisher}.through"
 
@@ -101,7 +101,55 @@ def remember_pause(through):
         raise
 
 
+def installed_version():
+    # Compare the launcher's relative link without opening the vault or
+    # executing any of the installed programs.
+    def private(path):
+        info = path.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError
+
+    root = Path(destination)
+    try:
+        private(root)
+        target = os.readlink(root / "current")
+        if not target.startswith(prefix):
+            sys.exit("Portable channel or publisher mismatch. Check the selected directory.")
+        number = target[len(prefix):]
+        version(number)
+        private(root / target)
+        return number
+    except (ValueError, OSError):
+        sys.exit("Cannot identify the installed version. Choose an existing private portable directory.")
+
+
+def report(offer=None):
+    installed = installed_version()
+    newer = offer is not None and version(offer) > version(installed)
+    affected = floor and version(installed) <= version(floor)
+    if affected or offer is None:
+        print(f"Portable updates paused through {floor}.", file=sys.stderr)
+        if affected:
+            print(f"The installed version is affected ({installed}). Close the app, keep your data "
+                  "and check the publisher's security notice.", file=sys.stderr)
+        else:
+            print(f"Installed {installed} is above the paused range.", file=sys.stderr)
+        if newer:
+            print(f"Newer signed offer {offer} is available. Run the matching installer to update.", file=sys.stderr)
+        sys.exit(3)
+    if newer:
+        print(f"Installed {installed}. Newer signed offer {offer} is available.")
+        sys.exit(2)
+    if offer == installed:
+        print(f"Installed {installed} matches the signed offer.")
+    else:
+        print(f"Installed {installed} is newer than the signed offer {offer}. Keep the newer version.")
+    sys.exit(0)
+
+
 def stop(through):
+    if phase == "check":
+        report()
     sys.exit(f"Portable updates paused through {through}. Nothing was installed. "
              "Check the publisher's security notices before using an affected version. "
              "Keep your data and wait for a newer signed revision.")
@@ -145,6 +193,8 @@ try:
         raise ValueError
     if floor and offered <= version(floor):
         stop(floor)
+    if phase == "check":
+        report(index["version"])
     if phase == "payload":
         data = folder / "payload"
         digest = hashlib.sha256()
@@ -171,6 +221,10 @@ download_portable() {
         portable_fetch "$feed/portable/$channel/index.json" index.json 2048
         portable_fetch "$feed/portable/$channel/index.json.sig" index.json.sig 65536
         verify_portable_signature index.json
+        if [ "$check_only" = yes ]; then
+            portable_version check
+            return
+        fi
         version=$(portable_version metadata)
         package_version "$version"
         package="wobbegong-$version-x86_64.pkg.tar.zst"
@@ -220,8 +274,12 @@ portable_install() {
     umask 077
     [ "$(id -u)" -ne 0 ] || die 'Run portable setup as your regular desktop user.'
     channel=
+    check_only=no
     portable_signer=$publisher
     release_prefix=release-
+    case "$1" in
+        --check-portable|--check-portable-preview) check_only=yes ;;
+    esac
     case "$1" in
         --prepare-portable)
             [ "$#" -eq 3 ] && [ -n "$3" ] || die 'Use --prepare-portable VERSION NEW_DIRECTORY.' ;;
@@ -229,12 +287,15 @@ portable_install() {
             [ "$#" -ge 3 ] && [ "$#" -le 4 ] && [ -n "$3" ] ||
                 die 'Use --portable-offline VERSION TRANSFER [ABSOLUTE_DIRECTORY].'
             destination=${4-"$HOME/Wobbegong-portable"} ;;
-        --portable)
+        --check-portable|--portable)
+            if [ "$check_only" = yes ]; then
+                [ "$#" -le 3 ] && [ "${2-}" = stable ] || die 'Use --check-portable stable [ABSOLUTE_DIRECTORY].'
+            fi
             [ "$#" -ge 2 ] && [ "$#" -le 3 ] || die 'Use --portable VERSION or --portable stable, optionally followed by an absolute directory.'
             if [ "$2" = stable ]; then channel=stable; fi
             destination=${3-"$HOME/Wobbegong-portable"} ;;
-        --portable-preview)
-            [ "$#" -ge 2 ] && [ "$#" -le 3 ] || die 'Use --portable-preview FINGERPRINT [ABSOLUTE_DIRECTORY].'
+        --check-portable-preview|--portable-preview)
+            [ "$#" -ge 2 ] && [ "$#" -le 3 ] || die "Use $1 FINGERPRINT [ABSOLUTE_DIRECTORY]."
             case "$2" in ''|*[!A-F0-9]*) die 'Use the full uppercase preview publisher fingerprint.' ;; esac
             [ "${#2}" -eq 40 ] && [ "$2" != "$publisher" ] ||
                 die 'Preview requires an independently verified, distinct publisher fingerprint.'
@@ -276,10 +337,13 @@ portable_install() {
     fi
     case "$destination" in /*) ;; *) die 'Use an absolute path for the portable desktop.' ;; esac
     [ "$(uname -sm)" = "Linux x86_64" ] || die 'Portable setup requires Linux x86-64.'
-    for tool in gpg zstd; do
-        command -v "$tool" >/dev/null || die "Install $tool first, then retry portable setup."
-    done
+    command -v gpg >/dev/null || die 'Install gpg first, then retry portable setup.'
     mkdir -m 0700 "$work/gnupg"
+    if [ "$check_only" = yes ]; then
+        download_portable
+        return
+    fi
+    command -v zstd >/dev/null || die 'Install zstd first, then retry portable setup.'
     if [ "$1" = --portable-offline ]; then
         stage_portable_transfer "$3"
     else
@@ -542,7 +606,7 @@ download_offline_file() {
 }
 
 case "${1:-}" in
-    --portable|--portable-preview|--prepare-portable|--portable-offline)
+    --portable|--portable-preview|--prepare-portable|--portable-offline|--check-portable|--check-portable-preview)
         portable_install "$@"
         exit 0 ;;
     --prepare-offline|--offline-update)

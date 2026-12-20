@@ -773,7 +773,9 @@ separate offline v0.1.3 to staged v0.1.4 update reopened the original
 test identity. In an isolated feed, a [signed portable pause](../packaging/wobbegong-secure-linux/RELEASE.md#pause-a-portable-channel)
 stopped downloads and blocked a replay of the withdrawn index. Exact and
 offline installs honored the saved restriction. A higher signed revision
-preserved the profile. In isolated APT and pacman checks,
+preserved the profile. The [manual notice check](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-a-portable-update-notice)
+identified affected installs and a newer offer without downloading a
+package. Neither portable channel is public. In isolated APT and pacman checks,
 [package repair](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#repair-an-installed-linux-package)
 withheld restart guidance when the installed version was wrong or a required
 executable was missing. Recovery after a vault migration or interrupted

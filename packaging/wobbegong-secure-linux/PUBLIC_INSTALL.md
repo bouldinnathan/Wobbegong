@@ -147,6 +147,34 @@ different preview signer requires another directory. Preview cannot update
 a stable installation or use the stable offline transfer. Neither channel
 enables a background update service.
 
+### Check a portable update notice
+
+**Development only.** Once the publisher enables the channel, leave the
+portable desktop open and run the check from a trusted checkout.
+
+```sh
+sh packaging/wobbegong-secure-linux/install-release.sh --check-portable stable
+```
+
+For a preview installation, use its independently verified publisher.
+
+```sh
+printf 'Verified preview publisher fingerprint? ' && read -r signer && sh packaging/wobbegong-secure-linux/install-release.sh --check-portable-preview "$signer"
+```
+
+For a custom installation, append the absolute directory containing
+`current`. The command fetches the publisher key, index and index signature.
+It compares the selected version in the launcher link with the signed
+notice and saves any new pause. It leaves the program and vault alone.
+It cannot verify the contents of the installed files.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | The selected version matches or exceeds the signed offer. |
+| 1 | The check failed. Check the folder, connection, clock and publisher. |
+| 2 | A newer signed version is available. Close the app before updating. |
+| 3 | A pause affects the installed version or blocks the offer. Read the warning even if a newer revision is available. |
+
 ### If portable updates are paused
 
 When you see **Portable updates paused**, keep your data and check the

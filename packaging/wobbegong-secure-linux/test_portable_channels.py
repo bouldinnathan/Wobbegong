@@ -152,10 +152,14 @@ class PortableChannels(unittest.TestCase):
             if Path(directory).is_dir():
                 command.extend(["--ro-bind", directory, directory])
 
-        def install(*args, reject=None):
+        def invoke(*args, expected=0):
             result = subprocess.run([*command, "--", "sh", "/install", *args],
                                     input="", capture_output=True, text=True, timeout=10)
-            self.assertEqual(result.returncode, 1 if reject else 0, result.stderr)
+            self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+            return result
+
+        def install(*args, reject=None):
+            result = invoke(*args, expected=1 if reject else 0)
             if reject:
                 self.assertIn(reject, result.stderr)
                 if reject != "Portable updates paused":
@@ -177,15 +181,29 @@ class PortableChannels(unittest.TestCase):
         for profile in (main, beta):
             (profile / "data/sentinel").write_text(profile.name)
 
-        def intact():
-            self.assertEqual(os.readlink(main / "current"), "release-0.1.4-1")
+        def intact(installed="0.1.4-1"):
+            self.assertEqual(os.readlink(main / "current"), "release-" + installed)
             self.assertEqual(os.readlink(beta / "current"), f"preview-{preview}-0.1.5-1")
             for profile in (main, beta):
                 self.assertEqual((profile / "data/sentinel").read_text(), profile.name)
                 self.assertEqual(list((profile / "data").iterdir()), [profile / "data/sentinel"])
                 self.assertTrue((profile / "current/start").is_file())
 
-        intact()
+        fetched = home / "package-fetch"
+
+        def check(status, *messages, args=("--check-portable", "stable"), installed="0.1.4-1"):
+            fetched.unlink(missing_ok=True)
+            result = invoke(*args, expected=status)
+            output = result.stderr if status in (1, 3) else result.stdout
+            for message in messages:
+                self.assertIn(message, output)
+            self.assertFalse(fetched.exists(), "a check fetched the package or its signature")
+            intact(installed)
+
+        check(0, "matches the signed offer")
+        check(0, "matches the signed offer", args=("--check-portable-preview", preview))
+        check(1, "channel or publisher mismatch",
+              args=("--check-portable-preview", preview, "/home/user/Wobbegong-portable"))
         install("--portable-preview", stable, reject="distinct publisher")
         install("--portable-preview", preview, "/home/user/Wobbegong-portable", reject="publisher mismatch")
         intact()
@@ -200,15 +218,18 @@ class PortableChannels(unittest.TestCase):
                 portable_index(stable_dir, update, channel, key, issued)
 
         issue(key=preview)
+        check(1, "publisher verification")
         install("--portable", "stable", reject="publisher verification")
         intact()
         issue(issued=now - 32 * 86400)
+        check(1, "channel expired")
         install("--portable", "stable", reject="channel expired")
         intact()
         issue(channel="preview")
         install("--portable", "stable", reject="Invalid portable channel")
         intact()
         issue()
+        check(2, "Newer signed offer", "0.1.6-1")
         install("--portable", "stable", "/home/user/Wobbegong-preview", reject="publisher mismatch")
         intact()
         # Valid signature and version, but different bytes from the signed index.
@@ -221,21 +242,26 @@ class PortableChannels(unittest.TestCase):
         intact()
         self.assertFalse((main / "release-0.1.6-1").exists())
         active = {path: path.read_bytes() for path in stable_dir.glob("index.json*")}
-        fetched = home / "package-fetch"
         fetched.unlink()
         issue(paused=True, key=preview)
         install("--portable", "stable", reject="publisher verification")
         issue(paused=True, issued=now - 32 * 86400)
         install("--portable", "stable", reject="channel expired")
+        self.assertFalse(fetched.exists())
         issue(paused=True)
+        affected = ("Portable updates paused through 0.1.6-1", "installed version is affected")
+        check(3, *affected)
+        # Exact installs never consult the channel. The check alone must have saved the pause.
+        install("--portable", "0.1.6-1", reject="Portable updates paused")
         install("--portable", "stable", reject="Portable updates paused")
+        self.assertFalse(fetched.exists())
         intact()
         # Replaying the original signed index cannot resume the withdrawn revision.
         for path, data in active.items():
             path.write_bytes(data)
+        check(3, *affected)
         install("--portable", "stable", reject="Portable updates paused")
         self.assertFalse(fetched.exists(), "a pause must stop before fetching the package or signature")
-        install("--portable", "0.1.6-1", reject="Portable updates paused")
         install("--portable-offline", "0.1.6-1", "/feed/arch/x86_64", reject="Portable updates paused")
         self.assertFalse(fetched.exists())
         # The preview package is older, but authenticated by another publisher.
@@ -243,9 +269,9 @@ class PortableChannels(unittest.TestCase):
         intact()
         update = signed_package(arch, "0.1.6-2", stable)
         issue()
+        check(3, *affected, "Newer signed offer", "0.1.6-2")
         install("--portable", "stable")
-        self.assertEqual(os.readlink(main / "current"), "release-0.1.6-2")
-        self.assertEqual((main / "data/sentinel").read_text(), main.name)
+        check(0, "matches the signed offer", installed="0.1.6-2")
 
 
 if __name__ == "__main__":

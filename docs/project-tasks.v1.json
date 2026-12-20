@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-20T23:22:05Z",
+  "updated_at": "2026-12-20T23:24:19Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -85,7 +85,7 @@
       "milestone": "PRODUCTION",
       "title": "Complete independent security review and production hardening",
       "status": "in_progress",
-      "note": "Linux staging reconciled 220 registry components with the source lockfile and notices. Review two missing notice texts, seven missing workspace license declarations and the older private testing header. Independent build and distribution review remain open."
+      "note": "Dev portable update checks recognize signed pauses, reject invalid notices and identify a corrected revision without fetching packages. Stable and preview profiles stayed intact. Published channels, wider notifications and independent review remain open."
     },
     {
       "id": "P-02",
