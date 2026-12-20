@@ -64,8 +64,64 @@ For an installer-only fix compatible with the current packages, publish
 the same `install-release.sh` from an immutable source commit. Pin that
 full commit and the script's SHA-256 digest in all three README commands.
 Verify the downloaded bytes against the source. The installer already
-pins the public package key. Staging rejects a different signing key and
+pins the public package key. Stable staging rejects a different signing key and
 copies the script unchanged into the next release.
+
+## Signed portable channels
+
+Standard staging also writes `feed/portable/stable/index.json` and its
+detached signature `index.json.sig`. The index names the current package
+version, size and SHA-256 digest. Stable uses the existing signed package
+under `feed/arch/x86_64/` and `feed/wobbegong.gpg`. The generated release
+command still pins an exact version. With a trusted installer that supports
+channels, users can instead run `sh install-release.sh --portable stable`
+to install or update on demand.
+
+For preview, use a **dedicated preview-only OpenPGP key**. Confirm its
+full uppercase primary fingerprint independently with the publisher
+before sharing it. The feed cannot establish trust in its own key. Keep
+the preview secret key separate from the stable release key. A stable
+subkey does not qualify. Stage from the intended build in a new directory.
+
+```sh
+python3 -B packaging/wobbegong-secure-linux/stage-release.py \
+  --portable-preview --signing-key "$wbg_preview_fingerprint" \
+  --archive "$wbg_archive" --sbom "$wbg_archive.cdx.json" \
+  --commit "$wbg_source_commit" --version "$wbg_version" \
+  --arch-build-root "$wbg_arch_root" --license-file "$wbg_license" \
+  --output-dir "$wbg_preview_output"
+```
+
+Publish only the contents of `feed/portable/preview/` at the matching
+path on the packages branch. This directory holds its own key, package,
+index and both detached signatures. Keep previous versioned files.
+Preview staging produces no system feed or release instructions. Users
+opt in with `sh install-release.sh --portable-preview "$wbg_preview_fingerprint"`.
+Use the separate preview directory and keep real accounts out of preview.
+
+### Renew a portable index
+
+Both indexes expire after 30 days. Check the signing host's clock and
+renew before expiry if the channel still offers the same version. Use
+the currently approved package from your trusted release archive, with
+its original filename and adjacent `.sig`. Check the version against
+the latest approved release for that channel. Older packages can still
+have valid signatures.
+
+```sh
+python3 -B packaging/wobbegong-secure-linux/stage-release.py \
+  --renew-portable-index "$wbg_stable_package" \
+  --signing-key "$wbg_release_fingerprint" --output-dir "$wbg_renewal_output"
+```
+
+For preview renewal add `--portable-preview`, use the preview package and
+preview fingerprint, and choose a new output directory. Renewal verifies
+the original package signature against the selected channel's primary
+key. Publish just `index.json` and `index.json.sig` together under
+`portable/stable/` or `portable/preview/` in one packages-branch update.
+Leave the package, its signature, the key and versioned installers in
+place. If a key changes, distribute the new fingerprint independently
+and update the trusted installer for a stable key change.
 
 ## Manage updates
 

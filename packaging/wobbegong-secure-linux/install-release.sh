@@ -20,21 +20,89 @@ package_version() {
         die 'Choose an exact package version such as 0.1.3-1.'
 }
 
-download_portable() {
+portable_fetch() {
     command -v curl >/dev/null || die 'Install curl to download a portable release.'
-    artifact="$feed/arch/x86_64/$package"
-    for file in publisher.gpg payload.sig payload; do
-        case "$file" in
-            publisher.gpg) url=$feed/wobbegong.gpg; limit=262144 ;;
-            payload.sig) url=$artifact.sig; limit=65536 ;;
-            payload) url=$artifact; limit=134217728 ;;
-        esac
-        curl --disable --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 240 \
-            --max-filesize "$limit" -fsSL "$url" -o "$work/$file" ||
-            die 'Portable download failed. Check the approved package version and connection.'
-    done
+    curl --disable --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 240 \
+        --max-filesize "$3" -fsSL "$1" -o "$work/$2" &&
+        [ -s "$work/$2" ] && [ "$(wc -c <"$work/$2")" -le "$3" ] ||
+        die 'Portable download failed. Check the channel or approved package version and connection.'
 }
 
+verify_portable_signature() {
+    gpg --no-options --homedir "$work/gnupg" --batch --no-auto-key-retrieve \
+        --no-default-keyring --keyring "$work/publisher.gpg" --status-fd 1 \
+        --verify "$work/$1.sig" "$work/$1" >"$work/signature" 2>"$work/diagnostic" &&
+        awk -v key="$portable_signer" '
+            $1 == "[GNUPG:]" && $2 == "VALIDSIG" { count++; trusted = (NF == 12 && $12 == key) }
+            $1 == "[GNUPG:]" && $2 ~ /^(EXPKEYSIG|EXPSIG|REVKEYSIG|BADSIG|ERRSIG)$/ { bad = 1 }
+            END { exit !(count == 1 && trusted && !bad) }
+        ' "$work/signature" || die 'Portable package or channel failed publisher verification. Nothing was installed.'
+}
+
+portable_index_version() {
+    # Only called after checking the detached signature. No URL, command
+    # or publisher identity ever comes from the downloaded index.
+    python3 -I - "$work" "$channel" "$1" <<'INDEX'
+import hashlib, json, re, sys, time
+from pathlib import Path
+
+folder, channel, phase = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+
+
+def unique(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError
+    return fields
+
+
+try:
+    index = json.loads((folder / "index.json").read_text(encoding="utf-8"), object_pairs_hook=unique)
+    if (not isinstance(index, dict) or set(index) != {
+            "schema", "channel", "architecture", "version", "issued_at", "expires_at", "size", "sha256"
+        } or index["schema"] != "wobbegong-portable-v1" or index["channel"] != channel or
+            index["architecture"] != "x86_64" or
+            not re.fullmatch(r"(0|[1-9][0-9]{0,5})(\.(0|[1-9][0-9]{0,5})){2}-[1-9][0-9]{0,5}", index["version"]) or
+            not re.fullmatch("[0-9a-f]{64}", index["sha256"]) or
+            any(type(index[field]) is not int for field in ("issued_at", "expires_at", "size")) or
+            not 0 < index["size"] <= 134217728):
+        raise ValueError
+    issued, expires = index["issued_at"], index["expires_at"]
+    if not 0 <= issued <= time.time() < expires <= issued + 31 * 86400:
+        sys.exit("Portable channel expired or not yet valid. Check the clock and request a fresh signed index.")
+    if phase == "payload":
+        data = folder / "payload"
+        digest = hashlib.sha256()
+        with data.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        if data.stat().st_size != index["size"] or digest.hexdigest() != index["sha256"]:
+            sys.exit("The package does not match the signed portable channel.")
+    print(index["version"])
+except (TypeError, ValueError, RecursionError, OSError):
+    sys.exit("Invalid portable channel index. Check the selected channel and its publisher.")
+INDEX
+}
+
+download_portable() {
+    if [ "$channel" = preview ]; then
+        package_base=$feed/portable/preview
+        portable_fetch "$package_base/wobbegong.gpg" publisher.gpg 262144
+    else
+        package_base=$feed/arch/x86_64
+        portable_fetch "$feed/wobbegong.gpg" publisher.gpg 262144
+    fi
+    if [ -n "$channel" ]; then
+        portable_fetch "$feed/portable/$channel/index.json" index.json 2048
+        portable_fetch "$feed/portable/$channel/index.json.sig" index.json.sig 65536
+        verify_portable_signature index.json
+        version=$(portable_index_version metadata)
+        package_version "$version"
+        package="wobbegong-$version-x86_64.pkg.tar.zst"
+    fi
+    portable_fetch "$package_base/$package.sig" payload.sig 65536
+    portable_fetch "$package_base/$package" payload 134217728
+}
 stage_portable_transfer() {
     # Nothing on the transfer is executed. Copy through descriptors before
     # verification so replacing a file cannot change the verified payload.
@@ -76,6 +144,9 @@ portable_install() {
     export PATH
     umask 077
     [ "$(id -u)" -ne 0 ] || die 'Run portable setup as your regular desktop user.'
+    channel=
+    portable_signer=$publisher
+    release_prefix=release-
     case "$1" in
         --prepare-portable)
             [ "$#" -eq 3 ] && [ -n "$3" ] || die 'Use --prepare-portable VERSION NEW_DIRECTORY.' ;;
@@ -84,12 +155,24 @@ portable_install() {
                 die 'Use --portable-offline VERSION TRANSFER [ABSOLUTE_DIRECTORY].'
             destination=${4-"$HOME/Wobbegong-portable"} ;;
         --portable)
-            [ "$#" -ge 2 ] && [ "$#" -le 3 ] || die 'Use --portable VERSION [ABSOLUTE_DIRECTORY].'
+            [ "$#" -ge 2 ] && [ "$#" -le 3 ] || die 'Use --portable VERSION or --portable stable, optionally followed by an absolute directory.'
+            if [ "$2" = stable ]; then channel=stable; fi
             destination=${3-"$HOME/Wobbegong-portable"} ;;
+        --portable-preview)
+            [ "$#" -ge 2 ] && [ "$#" -le 3 ] || die 'Use --portable-preview FINGERPRINT [ABSOLUTE_DIRECTORY].'
+            case "$2" in ''|*[!A-F0-9]*) die 'Use the full uppercase preview publisher fingerprint.' ;; esac
+            [ "${#2}" -eq 40 ] && [ "$2" != "$publisher" ] ||
+                die 'Preview requires an independently verified, distinct publisher fingerprint.'
+            portable_signer=$2
+            channel=preview
+            release_prefix=preview-$portable_signer-
+            destination=${3-"$HOME/Wobbegong-preview"} ;;
     esac
-    version=$2
-    package_version "$version"
-    package="wobbegong-$version-x86_64.pkg.tar.zst"
+    if [ -z "$channel" ]; then
+        version=$2
+        package_version "$version"
+        package="wobbegong-$version-x86_64.pkg.tar.zst"
+    fi
     work=$(mktemp -d /tmp/wobbegong-portable.XXXXXXXX)
     trap 'rm -r -- "$work"' EXIT
     trap 'exit 1' HUP INT TERM
@@ -107,22 +190,18 @@ portable_install() {
     for tool in flock gpg python3 zstd; do
         command -v "$tool" >/dev/null || die "Install $tool first, then retry portable setup."
     done
+    mkdir -m 0700 "$work/gnupg"
     if [ "$1" = --portable-offline ]; then
         stage_portable_transfer "$3"
     else
         download_portable
     fi
-    mkdir -m 0700 "$work/gnupg"
-    gpg --no-options --homedir "$work/gnupg" --batch --no-auto-key-retrieve \
-        --no-default-keyring --keyring "$work/publisher.gpg" --status-fd 1 \
-        --verify "$work/payload.sig" "$work/payload" >"$work/signature" 2>"$work/diagnostic" &&
-        awk -v key="$publisher" '
-            $1 == "[GNUPG:]" && $2 == "VALIDSIG" { count++; trusted = ($3 == key || $NF == key) }
-            $1 == "[GNUPG:]" && $2 ~ /^(EXPKEYSIG|EXPSIG|REVKEYSIG|BADSIG|ERRSIG)$/ { bad = 1 }
-            END { exit !(count == 1 && trusted && !bad) }
-        ' "$work/signature" || die 'Portable package failed publisher verification. Nothing was installed.'
+    verify_portable_signature payload
+    if [ -n "$channel" ]; then
+        portable_index_version payload >/dev/null
+    fi
 
-    python3 -I - "$work" "$version" "$destination" "$1" <<'PORTABLE'
+    python3 -I - "$work" "$version" "$destination" "$1" "$release_prefix" <<'PORTABLE'
 import fcntl, json, os, re, resource, shutil, stat, subprocess, sys, tarfile, tempfile
 from pathlib import Path
 
@@ -219,6 +298,7 @@ def install():
         sys.exit("Choose a portable release from 0.1.3-1 onward.")
     current = root / "current"
     data = root / "data"
+    prefix = sys.argv[5]
     offline = sys.argv[4] == "--portable-offline"
     if not offline:
         root.mkdir(mode=0o700, exist_ok=True)
@@ -232,9 +312,9 @@ def install():
         sys.exit("Close the portable desktop or wait for the other installer, then retry.")
     if current.is_symlink():
         previous = os.readlink(current)
-        if not previous.startswith("release-"):
-            sys.exit("Unexpected portable installation. Choose a new directory.")
-        installed = release_number(previous.removeprefix("release-"))
+        if not previous.startswith(prefix):
+            sys.exit("Portable channel or publisher mismatch. Use a separate directory and profile.")
+        installed = release_number(previous.removeprefix(prefix))
         require_private(root / previous)
         require_private(data)
         if requested == installed:
@@ -245,7 +325,7 @@ def install():
         sys.exit("Offline updates require an existing portable installation.")
     elif any(root.iterdir()):
         sys.exit("Choose a new folder or an existing portable installation.")
-    release = root / ("release-" + version)
+    release = root / (prefix + version)
     with tempfile.TemporaryDirectory(dir=root) as directory:
         pending = Path(directory)
         stage = pending / "release"
@@ -300,7 +380,7 @@ download_offline_file() {
 }
 
 case "${1:-}" in
-    --portable|--prepare-portable|--portable-offline)
+    --portable|--portable-preview|--prepare-portable|--portable-offline)
         portable_install "$@"
         exit 0 ;;
     --prepare-offline|--offline-update)

@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-20T21:02:02Z",
+  "updated_at": "2026-12-20T21:09:47Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Dev installer qualified on Ubuntu 26.04 with live signed APT, unattended user services, locked restart, router identity preservation and removal. Firefox Snap desktop confirmation remains open."
+      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Dev portable stable and preview channels passed signer, expiry, isolation and offline recovery checks. A disposable key staged a working preview without modifying public feeds."
     },
     {
       "id": "B-02",

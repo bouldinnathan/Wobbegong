@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage signed APT and pacman feeds from an existing x86-64 Linux build."""
+"""Stage signed Linux feeds or an isolated portable preview from an x86-64 build."""
 
 import argparse
 from datetime import datetime, timezone
@@ -22,10 +22,95 @@ from native_layout import PACKAGE_DIR, PUBLIC, installed_files
 
 REPOSITORY = "https://github.com/bouldinnathan/Wobbegong"
 BUILD_HOME_PATH = re.compile(rb"/(?:home|Users)/[^/\x00\r\n]+/")
+PORTABLE_PACKAGE = re.compile(
+    r"wobbegong-((?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}-[1-9][0-9]{0,5})"
+    r"-x86_64\.pkg\.tar\.zst"
+)
 
 
 def gpg(fingerprint, *arguments):
     subprocess.run(["gpg", "--batch", "--local-user", fingerprint, *arguments], check=True)
+
+
+def check_signer(installer, fingerprint, preview):
+    pins = re.findall(r"^publisher='([A-F0-9]{40})'$", installer, re.MULTILINE)
+    if len(pins) != 1:
+        raise SystemExit("The Linux installer must pin exactly one stable publisher")
+    if not preview:
+        if fingerprint != pins[0]:
+            raise SystemExit("The Linux installer must pin the package signing key before publication")
+        return
+    if fingerprint == pins[0]:
+        raise SystemExit("Preview requires a separate signing key")
+    # A subkey of the stable signer also has a distinct fingerprint.
+    listing = subprocess.check_output(
+        ["gpg", "--batch", "--with-colons", "--fingerprint", "--list-keys", fingerprint],
+        text=True,
+    )
+    primary = next((row.split(":")[9] for row in listing.splitlines() if row.startswith("fpr:")), None)
+    if primary != fingerprint:
+        raise SystemExit("Use the full primary fingerprint of a dedicated preview key")
+
+
+def sign_file(path, fingerprint):
+    signature = path.with_name(path.name + ".sig")
+    gpg(fingerprint, "--no-armor", "--detach-sign", "--output", signature, path)
+    return signature
+
+
+def portable_package(package):
+    match = PORTABLE_PACKAGE.fullmatch(package.name)
+    if not match or package.is_symlink() or not package.is_file():
+        raise ValueError("Expected a regular, versioned x86-64 Wobbegong package")
+    size = package.stat().st_size
+    if not 1 <= size <= 134217728:
+        raise ValueError("Portable package must be between 1 byte and 128 MiB")
+    return match[1], size
+
+
+def portable_index(folder, package, channel, fingerprint, epoch):
+    """Sign only the selector for the exact package already staged for this channel."""
+    if channel not in ("stable", "preview"):
+        raise ValueError("Invalid portable channel")
+    version, size = portable_package(package)
+    with package.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    metadata = {
+        "schema": "wobbegong-portable-v1", "channel": channel, "architecture": "x86_64",
+        "version": version, "sha256": digest, "size": size,
+        "issued_at": epoch, "expires_at": epoch + 30 * 86400,
+    }
+    folder.mkdir(parents=True, exist_ok=True)
+    index = folder / "index.json"
+    with index.open("x", encoding="utf-8") as output:
+        json.dump(metadata, output, sort_keys=True, separators=(",", ":"))
+        output.write("\n")
+    sign_file(index, fingerprint)
+
+
+def renew_index(args, stage_dir):
+    source = args.renew_portable_index
+    portable_package(source)
+    signature = source.with_name(source.name + ".sig")
+    if signature.is_symlink() or not signature.is_file() or not 1 <= signature.stat().st_size <= 65536:
+        raise SystemExit("Expected the original detached package signature beside the package")
+    channel = "preview" if args.portable_preview else "stable"
+    with tempfile.TemporaryDirectory(dir=stage_dir) as directory:
+        # Hash the exact same private snapshot that GnuPG verified.
+        package = Path(directory) / source.name
+        shutil.copyfile(source, package)
+        status = subprocess.check_output([
+            "gpg", "--no-options", "--batch", "--no-auto-key-retrieve", "--status-fd", "1",
+            "--verify", "--", signature, package,
+        ], text=True)
+        records = [line.split() for line in status.splitlines() if line.startswith("[GNUPG:] ")]
+        signers = [row[11] if len(row) == 12 else None for row in records if row[1] == "VALIDSIG"]
+        if signers != [args.signing_key] or any(
+            row[1] in {"EXPKEYSIG", "EXPSIG", "REVKEYSIG", "BADSIG", "ERRSIG"} for row in records
+        ):
+            raise SystemExit("The package signature must verify under this channel's primary key")
+        portable_index(stage_dir / "feed/portable" / channel, package, channel,
+                       args.signing_key, int(datetime.now(timezone.utc).timestamp()))
 
 
 def read_payload(archive, commit):
@@ -88,8 +173,7 @@ def arch_feed(root, package, fingerprint):
     root.mkdir(parents=True)
     package_path = root / package.name
     shutil.copyfile(package, package_path)
-    signature = package_path.with_name(package_path.name + ".sig")
-    gpg(fingerprint, "--detach-sign", "--output", signature, package_path)
+    signature = sign_file(package_path, fingerprint)
     subprocess.run(
         ["repo-add", "--sign", "--key", fingerprint, "wobbegong.db.tar.gz", package_path.name],
         cwd=root, check=True,
@@ -105,8 +189,10 @@ def arch_feed(root, package, fingerprint):
 
 def stage(args, stage_dir):
     installer = (PACKAGE_DIR / "install-release.sh").read_text()
-    if f"publisher='{args.signing_key}'" not in installer.splitlines():
-        raise SystemExit("The Linux installer must pin the package signing key before publication")
+    check_signer(installer, args.signing_key, args.portable_preview)
+    if args.renew_portable_index:
+        renew_index(args, stage_dir)
+        return
     payload, manifest, notices = read_payload(args.archive, args.commit)
     license_text = args.license_file.read_bytes()
     manifest["release_version"] = args.version
@@ -114,18 +200,20 @@ def stage(args, stage_dir):
     manifest_bytes = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode()
     glibc = manifest["elf_glibc_minimum"]
     epoch = int(datetime.now(timezone.utc).timestamp())
-    release = stage_dir / "release"
-    release.mkdir()
     feed = stage_dir / "feed"
+    release = feed / "portable/preview" if args.portable_preview else stage_dir / "release"
+    release.mkdir(parents=True)
     package_version = f"{args.version}-{args.package_release}"
     deb = release / f"{PUBLIC.name}_{package_version}_amd64.deb"
     pac = release / f"{PUBLIC.name}-{package_version}-x86_64.pkg.tar.zst"
     with tempfile.TemporaryDirectory(dir=stage_dir) as directory:
         work = Path(directory)
-        debian.write_package(
-            work / deb.name, payload, manifest_bytes, license_text, package_version, epoch, notices,
-            profile=PUBLIC, minimum_glibc=glibc,
-        )
+        if not args.portable_preview:
+            debian.write_package(
+                work / deb.name, payload, manifest_bytes, license_text, package_version, epoch, notices,
+                profile=PUBLIC, minimum_glibc=glibc,
+            )
+            shutil.move(work / deb.name, deb)
         files = installed_files(
             payload, manifest_bytes, license_text, notices, profile=PUBLIC, family="arch",
         )
@@ -135,10 +223,17 @@ def stage(args, stage_dir):
             work / pac.name, archive, args.version, epoch, work, glibc, profile=PUBLIC,
             package_release=args.package_release, build_root=args.arch_build_root,
         )
-        shutil.move(work / deb.name, deb)
         shutil.move(work / pac.name, pac)
+    if args.portable_preview:
+        sign_file(pac, args.signing_key)
+        gpg(args.signing_key, "--no-armor", "--output", release / "wobbegong.gpg",
+            "--export", args.signing_key)
+        portable_index(release, pac, "preview", args.signing_key, epoch)
+        return
     apt_feed(feed / "apt", deb, args.signing_key)
     signature = arch_feed(feed / "arch/x86_64", pac, args.signing_key)
+    portable_index(feed / "portable/stable", feed / "arch/x86_64" / pac.name,
+                   "stable", args.signing_key, epoch)
     shutil.copyfile(signature, release / signature.name)
     gpg(args.signing_key, "--output", feed / "wobbegong.gpg", "--export", args.signing_key)
     shutil.copyfile(feed / "wobbegong.gpg", release / "wobbegong.gpg")
@@ -172,35 +267,51 @@ def write_install_instructions(stage_dir, version, bootstrap, package_version):
     (stage_dir / "install-command.txt").write_text(f"{download_line} --desktop)\n")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--archive", type=Path, required=True)
-    parser.add_argument("--sbom", type=Path, required=True)
-    parser.add_argument("--license-file", type=Path, required=True)
-    parser.add_argument("--commit", required=True)
-    parser.add_argument("--version", required=True)
-    parser.add_argument("--package-release", type=int, default=1)
-    parser.add_argument("--arch-build-root", type=Path, required=True, help="Clean Arch root with makepkg and fakeroot")
-    parser.add_argument("--signing-key", required=True, help="Full OpenPGP release key fingerprint")
-    parser.add_argument("--output-dir", type=Path, required=True)
-    args = parser.parse_args()
-    if not re.fullmatch(r"(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}", args.version):
-        parser.error("--version must be a stable major.minor.patch release number")
+def check_build_args(parser, args):
+    if not all((args.archive, args.sbom, args.license_file, args.commit, args.version, args.arch_build_root)):
+        parser.error("Building requires --archive, --sbom, --license-file, --commit, --version and --arch-build-root")
+    if args.package_release is None:
+        args.package_release = 1
+    if not PORTABLE_PACKAGE.fullmatch(f"wobbegong-{args.version}-{args.package_release}-x86_64.pkg.tar.zst"):
+        parser.error("Use major.minor.patch and a positive --package-release, at most six digits per part")
     if not re.fullmatch(r"[0-9a-f]{40}", args.commit):
         parser.error("--commit must be the full source commit ID")
-    if not re.fullmatch(r"[A-F0-9]{40}", args.signing_key):
-        parser.error("--signing-key must be a full uppercase OpenPGP fingerprint")
-    if args.package_release < 1:
-        parser.error("--package-release must be positive")
     args.arch_build_root = args.arch_build_root.resolve()
     if (args.arch_build_root == Path("/") or shutil.which("bwrap") is None
             or not all((args.arch_build_root / item).exists()
                        for item in ("usr/bin/makepkg", "usr/bin/fakeroot", "build", "out"))):
         parser.error("--arch-build-root requires bubblewrap and a separate Arch root with makepkg, fakeroot, /build and /out")
-    if args.output_dir.exists():
+    if not args.portable_preview:
+        debian.check_tools()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--archive", type=Path)
+    parser.add_argument("--sbom", type=Path)
+    parser.add_argument("--license-file", type=Path)
+    parser.add_argument("--commit")
+    parser.add_argument("--version")
+    parser.add_argument("--package-release", type=int)
+    parser.add_argument("--arch-build-root", type=Path, help="Clean Arch root with makepkg and fakeroot")
+    parser.add_argument("--signing-key", required=True, help="Full OpenPGP release key fingerprint")
+    parser.add_argument("--portable-preview", action="store_true",
+                        help="Stage only the portable preview feed with a dedicated preview key")
+    parser.add_argument("--renew-portable-index", type=Path, metavar="EXISTING_PACKAGE",
+                        help="Verify a signed package and stage only fresh metadata for its channel")
+    parser.add_argument("--output-dir", type=Path, required=True)
+    args = parser.parse_args()
+    if not re.fullmatch(r"[A-F0-9]{40}", args.signing_key):
+        parser.error("--signing-key must be a full uppercase OpenPGP fingerprint")
+    if args.output_dir.exists() or args.output_dir.is_symlink():
         parser.error("--output-dir must be new")
+    if args.renew_portable_index:
+        if any(x is not None for x in (args.archive, args.sbom, args.license_file, args.commit,
+                                       args.version, args.package_release, args.arch_build_root)):
+            parser.error("--renew-portable-index cannot be combined with build inputs")
+    else:
+        check_build_args(parser, args)
     args.output_dir.parent.mkdir(parents=True, exist_ok=True)
-    debian.check_tools()
     with tempfile.TemporaryDirectory(dir=args.output_dir.parent) as directory:
         work = Path(directory) / "output"
         work.mkdir()

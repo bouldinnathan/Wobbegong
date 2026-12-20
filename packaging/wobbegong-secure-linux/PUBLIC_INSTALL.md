@@ -106,6 +106,40 @@ It refuses downgrades and a switch while the launcher is running. The
 previous program directory stays on disk. Launch only through
 `current/start`. System services and package update settings stay unchanged.
 
+### Signed portable channels
+
+**Development only.** The public v0.1.3 feed has no signed channel index.
+Use the exact version above until a channel is announced. Once available,
+close the app and run the following from a trusted checkout to install or
+update the stable desktop.
+
+```sh
+sh packaging/wobbegong-secure-linux/install-release.sh --portable stable
+```
+
+The command checks a time-limited index against the trusted release key,
+then checks the package signature, size, digest and version before starting
+the installation. An unavailable, expired or inconsistent index stops the
+update. Check the system clock and try again when the publisher has a
+current index. You can still use your installed version. Reopen it with
+`"$HOME/Wobbegong-portable/current/start"`.
+
+**Preview is a separate test installation.** Only use it if you have
+verified the preview publisher's entire 40-character uppercase OpenPGP
+fingerprint through a separate trusted channel. That publisher can supply
+programs that run with your user permissions. Use a separate login or a
+disposable machine to isolate untrusted software.
+
+```sh
+printf 'Verified preview publisher fingerprint? ' && read -r signer && sh packaging/wobbegong-secure-linux/install-release.sh --portable-preview "$signer"
+```
+
+Start preview with `"$HOME/Wobbegong-preview/current/start"` and create
+a separate test account. Never copy your stable vault into preview. A
+different preview signer requires another directory. Preview cannot update
+a stable installation or use the stable offline transfer. Neither channel
+enables a background update service.
+
 ### Offline portable update
 
 Use the same development installer on both computers. The destination

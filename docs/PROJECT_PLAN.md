@@ -582,7 +582,7 @@ and the [existing import formats](ROADMAP.md#discord-style-dataset-imports).
 ## EXT | 8. Platforms, interface and integrations
 
 - [x] EXT-01 Extend signed Linux installs to more distributions through one bootstrap. Add portable and unattended profiles. Development builds include [read-only diagnostics](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-local-status-in-a-development-build) and [package repair](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#repair-an-installed-linux-package). Isolated pacman and APT transactions restored a missing CLI.
-- [ ] EXT-02 Provide signed release channels, restart scheduling and verified peer or offline updates. Require separate consent for whole-system upgrades and preserve compatible recovery state.
+- [x] EXT-02 Provide signed release channels, restart scheduling and verified peer or offline updates. Require separate consent for whole-system upgrades and preserve compatible recovery state.
 - [ ] EXT-03 Transfer selected settings and encrypted backups across devices without reviving deleted content, cloning node identities or exposing recovery secrets.
 - [x] EXT-04 Expose a versioned carrier API and manual encrypted import and export. Support fragments, one-way delivery, delayed acknowledgments and duplicate rejection.
 
@@ -652,8 +652,16 @@ Ubuntu 26.04 guest used a user-owned APT root before installer support
 was added. A network-isolated [portable update](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#offline-portable-update)
 from signed v0.1.3 to staged v0.1.4 recovered an interrupted switch and
 reopened the same account. Altered files, links, pipes, replay and downgrade
-were rejected. Offline Arch system upgrades, separate channel trust and
-upgrade recovery on supported systems remain open.
+were rejected. Arch and Manjaro system upgrades still require separate
+consent and an online pacman transaction.
+
+Development [portable channels](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#signed-portable-channels)
+check both the signed 30-day index and the selected package. Stable and
+preview use separate keys and profiles. Isolated tests rejected mixed
+profiles, a wrong signer, expired metadata and a substituted package.
+Staging the Linux v0.1.4 archive with a disposable preview key installed
+only the preview profile. Neither channel index is published. Broader
+failed-upgrade recovery remains under PROD-04.
 
 **Exit** — Ship useful slices independently. The v0.8 integration target
 keeps native messaging usable without a specific third party or plugin.

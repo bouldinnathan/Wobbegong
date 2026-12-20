@@ -1,0 +1,168 @@
+"""Exercise signed portable updates in a network-isolated, disposable desktop."""
+
+import io
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+
+HERE = Path(__file__).resolve().parent
+CURL = """#!/bin/sh
+set -eu
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        "$BASE"/*) source=/feed/${1#"$BASE"/} ;;
+        -o|--output) shift; output=$1 ;;
+        https://*|http://*) exit 1 ;;
+    esac
+    shift
+done
+exec cp -- "$source" "$output"
+"""
+
+
+def gpg(*args):
+    return subprocess.check_output(["gpg", "--batch", "--yes", "--quiet", *args], timeout=10)
+
+
+def signer(name):
+    uid = f"Fixture <{name}@example.invalid>"
+    gpg("--pinentry-mode", "loopback", "--passphrase", "", "--quick-generate-key", uid, "ed25519", "sign", "0")
+    records = gpg("--with-colons", "--list-keys", uid).decode().splitlines()
+    return next(row.split(":")[9] for row in records if row.startswith("fpr:"))
+
+
+def signed_package(folder, version, key, license_text="fixture"):
+    folder.mkdir(parents=True, exist_ok=True)
+    package = folder / f"wobbegong-{version}-x86_64.pkg.tar.zst"
+    release, revision = version.split("-")
+    files = {
+        ".PKGINFO": f"pkgname = wobbegong\npkgver = {version}\narch = x86_64\n",
+        "usr/share/doc/wobbegong/build.json": json.dumps({
+            "architecture": "x86_64", "release_version": release, "package_release": int(revision),
+            "elf_glibc_minimum": "2.17", "pinned_remote_relays": True,
+        }),
+        "usr/share/doc/wobbegong/THIRD_PARTY_NOTICES.txt": "fixture",
+        "usr/share/licenses/wobbegong/LICENSE": license_text,
+    }
+    for name in ("wobbegong", "wbg", "wbgd"):
+        files[f"usr/bin/{name}"] = '#!/bin/sh\n[ "$1" = --help ]\n'
+    plain = io.BytesIO()
+    with tarfile.open(fileobj=plain, mode="w") as tar:
+        for name, text in files.items():
+            entry = tarfile.TarInfo(name)
+            entry.size = len(text.encode())
+            tar.addfile(entry, io.BytesIO(text.encode()))
+    package.write_bytes(subprocess.check_output(["zstd", "-qc"], input=plain.getvalue(), timeout=5))
+    gpg("--local-user", key, "--detach-sign", "--output", str(package) + ".sig", package)
+    return package
+
+
+@unittest.skipUnless(shutil.which("bwrap"), "requires Bubblewrap network isolation")
+class PortableChannels(unittest.TestCase):
+    def test_signed_channels_remain_separate_and_rejected_updates_preserve_data(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        home, feed, keys = root / "home", root / "feed", root / "keys"
+        for folder in (home, feed, keys):
+            folder.mkdir(0o700)
+        self.enterContext(patch.dict(os.environ, GNUPGHOME=str(keys)))
+        self.addCleanup(subprocess.run, ["gpgconf", "--kill", "gpg-agent"], capture_output=True, timeout=5)
+        stable, preview = signer("stable"), signer("preview")
+        with patch.object(sys, "path", [str(HERE), *sys.path]):
+            portable_index = runpy.run_path(str(HERE / "stage-release.py"))["portable_index"]
+
+        installer = (HERE / "install-release.sh").read_text()
+        base = installer.split("feed='", 1)[1].split("'", 1)[0]
+        publisher = installer.split("publisher='", 1)[1].split("'", 1)[0]
+        (root / "installer").write_text(installer.replace(publisher, stable))
+        (root / "curl").write_text(CURL)
+        (root / "curl").chmod(0o755)
+        command = [
+            "bwrap", "--unshare-all", "--die-with-parent", "--new-session",
+            "--uid", "1000", "--gid", "1000", "--cap-drop", "ALL", "--clearenv",
+            "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin",
+            "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--dir", "/etc",
+            "--bind", home, "/home/user", "--ro-bind", feed, "/feed",
+            "--ro-bind", root / "curl", "/usr/bin/curl", "--ro-bind", root / "installer", "/install",
+            "--setenv", "BASE", base, "--setenv", "HOME", "/home/user", "--setenv", "PATH", "/usr/bin",
+        ]
+        for directory in ("/lib", "/lib64"):
+            if Path(directory).is_dir():
+                command.extend(["--ro-bind", directory, directory])
+
+        def install(*args, reject=None):
+            result = subprocess.run([*command, "--", "sh", "/install", *args],
+                                    input="", capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 1 if reject else 0, result.stderr)
+            if reject:
+                self.assertIn(reject, result.stderr)
+
+        now = int(time.time())
+        stable_dir, preview_dir = feed / "portable/stable", feed / "portable/preview"
+        arch = feed / "arch/x86_64"
+        first = signed_package(arch, "0.1.4-1", stable)
+        trial = signed_package(preview_dir, "0.1.5-1", preview)
+        # Serving a second key alongside the pinned key must not grant it authority.
+        (feed / "wobbegong.gpg").write_bytes(gpg("--export", stable, preview))
+        (preview_dir / "wobbegong.gpg").write_bytes(gpg("--export", preview))
+        portable_index(stable_dir, first, "stable", stable, now)
+        portable_index(preview_dir, trial, "preview", preview, now)
+        main, beta = home / "Wobbegong-portable", home / "Wobbegong-preview"
+        install("--portable", "stable")
+        install("--portable-preview", preview)
+        for profile in (main, beta):
+            (profile / "data/sentinel").write_text(profile.name)
+
+        def intact():
+            self.assertEqual(os.readlink(main / "current"), "release-0.1.4-1")
+            self.assertEqual(os.readlink(beta / "current"), f"preview-{preview}-0.1.5-1")
+            for profile in (main, beta):
+                self.assertEqual((profile / "data/sentinel").read_text(), profile.name)
+                self.assertTrue((profile / "current/start").is_file())
+
+        intact()
+        install("--portable-preview", stable, reject="distinct publisher")
+        install("--portable-preview", preview, "/home/user/Wobbegong-portable", reject="publisher mismatch")
+        intact()
+        update = signed_package(arch, "0.1.6-1", stable)
+
+        def issue(channel="stable", key=stable, issued=now):
+            for name in ("index.json", "index.json.sig"):
+                (stable_dir / name).unlink()
+            portable_index(stable_dir, update, channel, key, issued)
+
+        issue(key=preview)
+        install("--portable", "stable", reject="publisher verification")
+        intact()
+        issue(issued=now - 32 * 86400)
+        install("--portable", "stable", reject="channel expired")
+        intact()
+        issue(channel="preview")
+        install("--portable", "stable", reject="Invalid portable channel")
+        intact()
+        issue()
+        install("--portable", "stable", "/home/user/Wobbegong-preview", reject="publisher mismatch")
+        intact()
+        # Valid signature and version, but different bytes from the signed index.
+        signed_package(arch, "0.1.6-1", stable, "swapped")
+        install("--portable", "stable", reject="does not match the signed portable channel")
+        intact()
+        signed_package(arch, "0.1.6-1", stable)
+        install("--portable", "stable")
+        self.assertEqual(os.readlink(main / "current"), "release-0.1.6-1")
+        self.assertEqual((main / "data/sentinel").read_text(), main.name)
+
+
+if __name__ == "__main__":
+    unittest.main()
