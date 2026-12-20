@@ -391,9 +391,11 @@ impl DaemonCore {
                         continue;
                     };
                     commons_source = Some(source.clone());
-                } else if video || image {
+                } else {
+                    let gif = !video && !image;
                     if (video && playable_video_type(&attachment).is_err())
                         || (image && !is_saved_image_type(&attachment.mime))
+                        || (gif && attachment.mime != "image/gif")
                     {
                         continue;
                     }
@@ -403,7 +405,8 @@ impl DaemonCore {
                         .as_ref()
                         .filter(|source| {
                             saved_commons_page(&source.page_url).is_ok_and(|(kind, page_url)| {
-                                (video && kind == MediaKind::Webm
+                                (gif && kind == MediaKind::Gif
+                                    || video && kind == MediaKind::Webm
                                     || image && matches!(kind, MediaKind::Png | MediaKind::Jpeg))
                                     && saved_commons_source_matches(
                                         source,
@@ -418,8 +421,6 @@ impl DaemonCore {
                     if image && attachment.commons_source.is_some() && commons_source.is_none() {
                         continue;
                     }
-                } else if attachment.mime != "image/gif" {
-                    continue;
                 }
                 if attachment.mime.starts_with("image/") {
                     alt_text = attachment.alt_text.clone();

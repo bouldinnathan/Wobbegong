@@ -106,6 +106,7 @@
   };
   let commonsLinkPreview = null;
   let savedCommonsLink = null;
+  let alternateCommonsLink = null;
   let youtubeReview = null;
   let attachmentShare = null;
   let relayRepairView = null;
@@ -627,6 +628,8 @@
         message = DISK_FULL;
       } else if (detail === "relay_key_mismatch") {
         message = RELAY_KEY_MISMATCH;
+      } else if (detail === "attachment_audience_mismatch") {
+        message = "This attachment belongs to another conversation. Choose Share to another DM to send a separately encrypted copy.";
       } else if (detail === "router_only_hold") {
         message = "Router only paused this retry to protect your previous IP address.";
       } else if (detail === "relay_tunnel_required") {
@@ -8633,6 +8636,76 @@
     return null;
   }
 
+  // A reference can outlive its bytes. Search only the unlocked vault here,
+  // then require a second action before staging a fresh, separately keyed copy.
+  function offerAlternateCommonsCopy(container, source, contactId, focusKey = "") {
+    if (!commonsAttribution(source) || !Number.isSafeInteger(source.page_id) || source.page_id <= 0 ||
+        !/^[a-f0-9]{40}$/i.test(source.revision)) return;
+    const picker = Boolean(focusKey);
+    const root = el(picker ? "gif-results" : "commons-file-alternate");
+    const session = state.mediaSession;
+    const link = { url: source.page_url, contactId };
+    const panel = makeEl("div", "commons-alternate");
+    const note = makeEl("small", "muted-note");
+    note.setAttribute("role", "status");
+    const button = makeEl("button", "btn btn-xs btn-secondary", "Find another copy");
+    button.type = "button";
+    if (picker) button.dataset.gifFocus = focusKey + ":alternate";
+    const title = commonsFileTitle(commonsFileUrl(source.page_url));
+    button.setAttribute("aria-label", "Find another copy of " + title + " in your other DMs");
+    panel.appendChild(note);
+    panel.appendChild(button);
+    container.appendChild(panel);
+    let copy = null;
+    let busy = false;
+    const current = () => {
+      const scope = currentScope();
+      return state.unlocked && state.mediaSession === session && scope?.kind === "dm" &&
+        scope.id === contactId && root.contains(button);
+    };
+    // A double-click or held Enter on Find must not also grant permission.
+    button.addEventListener("keydown", event => {
+      if (event.key === "Enter" && event.repeat) event.preventDefault();
+    });
+    button.addEventListener("click", async event => {
+      if (event.detail > 1 || busy || !current()) return;
+      busy = true;
+      button.setAttribute("aria-disabled", "true");
+      try {
+        if (!copy) {
+          note.textContent = "Checking your other DMs for this version…";
+          const includeRelayCandidates = !picker || el("gif-include-relays").checked;
+          const match = await findSavedCommonsCopy(link, false, current, { source, includeRelayCandidates });
+          if (!current()) return;
+          if (!match) {
+            note.textContent = includeRelayCandidates ?
+              "No matching copy found. If the last copy is gone, ask the sender to share it again." :
+              "No matching local copy. Enable relay copies in the picker to look for other sources.";
+            return;
+          }
+          copy = match;
+          const relay = copy.stored_bytes === 0;
+          note.textContent = (relay ? "Try a relay copy from " : "Use the saved copy from ") +
+            copy.conversation + ". Wobbegong will encrypt it with a new key for this DM’s draft.";
+          button.textContent = relay ? "I have permission. Try relay" : "I have permission. Add copy";
+          button.setAttribute("aria-label", button.textContent + " for " + title + " from " + copy.conversation);
+          return;
+        }
+        note.textContent = "Verifying and encrypting a separate copy…";
+        const res = await requestSavedCommonsCopy(link, copy);
+        await finishComposerMediaPick(res, current, session, picker);
+      } catch (err) {
+        if (!current()) return;
+        note.textContent = err.status === 507 ? showMediaQuotaNotice(err.code) :
+          copy ? "That copy is unavailable. Try again or ask the sender to share the file again." :
+            "Could not check your saved copies. Try again.";
+      } finally {
+        busy = false;
+        button.removeAttribute("aria-disabled");
+      }
+    });
+  }
+
   async function lookupSavedCommonsLink(lookup) {
     const isCurrent = () => savedCommonsLinkIsCurrent(lookup);
     try {
@@ -8706,6 +8779,16 @@
       matchesCommonsSource(attachment, source, link.mime));
     const details = el("commons-file-details");
     const sourceRow = el("commons-file-source");
+    const alternate = el("commons-file-alternate");
+    if (!sameDm || staged) {
+      alternateCommonsLink = null;
+      alternate.replaceChildren();
+    } else if (!sameCommonsLink(alternateCommonsLink, link) ||
+               !sameCommonsRevision(alternateCommonsLink.source, source)) {
+      alternateCommonsLink = { ...link, source };
+      alternate.replaceChildren();
+      offerAlternateCommonsCopy(alternate, source, link.contactId);
+    }
     sourceRow.replaceChildren();
     el("compose-commons-file").classList.toggle("hidden", !link || Boolean(staged));
     if (!link || staged) {
@@ -8714,7 +8797,7 @@
     }
     const duration = Number.isFinite(choice?.duration) ? " · " + Math.ceil(choice.duration) + " sec" : "";
     details.textContent = active?.note || savedCommonsLink?.note || (sameDm ?
-      "Reuse the original attachment. Playback needs an available encrypted copy." :
+      "Reuse the original attachment. If the last encrypted copy is gone, this reference can’t open the file." :
       saved ? (saved.review ?
         (relayCopy ? "Try connected relays for the saved file and add a new encrypted copy to this draft." :
           "Add a new encrypted copy to this DM's draft.") :
@@ -9207,7 +9290,7 @@
         if (isCurrent()) {
           if (err.status === 507) {
             status.textContent = showMediaQuotaNotice(err.code,
-              "Media limit reached. Open Vault → Manage local copies to free space.");
+              "Wobbegong media limit reached. Open Vault → Manage local copies to free space.");
           } else if (err.status === 404) {
             status.textContent = "No verified " + type + " copy is available.";
           } else {
@@ -9415,6 +9498,9 @@
       : [add, status, preview, keep, review, imageArea];
     for (const child of children) {
       card.appendChild(child);
+    }
+    if (sameDm && !hasLocalCopy) {
+      offerAlternateCommonsCopy(card, entry.commons_source, search.contactId, focusKey);
     }
     return card;
   }
@@ -9678,16 +9764,17 @@
       card.appendChild(provider);
     } else {
       card.appendChild(makeEl("small", "muted-note", existing ? "Reuse from this DM" : "Looks for a saved copy first"));
+      if (existing) offerAlternateCommonsCopy(card, choice.source, search.contactId, focusKey);
     }
     provenance.children[0].dataset.gifFocus = focusKey + ":source";
     card.appendChild(provenance);
     return card;
   }
 
-  async function finishComposerMediaPick(res, isCurrent, session) {
+  async function finishComposerMediaPick(res, isCurrent, session, closePicker = true) {
     if (isCurrent()) {
       stageUploadedAttachment(res, currentScope());
-      closeModals();
+      if (closePicker) closeModals();
       renderComposeStaging();
       el("compose-input").focus();
     } else if (state.mediaSession === session) {
@@ -9771,6 +9858,9 @@
       }
     }
     card.appendChild(status);
+    if (sameDm && !storedLocally) {
+      offerAlternateCommonsCopy(card, entry.commons_source, search.contactId, focusKey);
+    }
     if (!image && (storedLocally || search.includeRelayCandidates)) {
       const play = makeEl("button", "btn btn-xs btn-secondary",
         storedLocally ? "Play saved video" : "Play from relay");
@@ -10057,6 +10147,9 @@
     card.appendChild(preview);
     card.appendChild(keep);
     card.appendChild(imageArea);
+    if (!hasLocalCopy && !offlineOnly) {
+      offerAlternateCommonsCopy(card, attachment.commons_source, source.contactId, focusKey);
+    }
     return card;
   }
 
@@ -13477,7 +13570,7 @@
             draft.revision === revision && bodyInput.value === text;
           showToast(canRetry ? "The send result is unknown. Send this draft unchanged to retry the same DM." :
             "The send result is unknown. Check the conversation before sending again.", "error");
-        } else if (err.code === "relay_tunnel_required") {
+        } else if (err.code === "relay_tunnel_required" || err.code === "attachment_audience_mismatch") {
           showToast(err.message, "error");
         } else if (err.status === 403 && scope.kind === "dm") {
           showToast("Check this contact’s safety code and your verification settings before sending.", "error");

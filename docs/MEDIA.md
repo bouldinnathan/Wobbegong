@@ -61,6 +61,13 @@ source. If the copy cannot fit, it leaves existing copies in place. A failed
 transfer releases its reservation. The send stays queued until the recipient
 confirms delivery, even when a relay has already stored the encrypted file.
 
+An attachment reference includes its decryption key. When you send, the
+daemon checks your local message history. If the key or encrypted file ID
+matches an undeleted message in another conversation, it rejects the send
+with HTTP 403 (`attachment_audience_mismatch`). Use **Share to another DM**
+to make a fresh copy when you have permission. This local check cannot stop
+recipients from saving the file.
+
 Headless clients can use
 `wbg media share-to-dm MESSAGE_ID ATTACHMENT_INDEX CONTACT_ID --consent`.
 The attachment index starts at zero.
@@ -591,43 +598,53 @@ frames. Saved GIF previews and opened GIF attachments also start with a still
 frame. Choose **Play animation** to see it move or **Stop animation** to return
 to the still frame. The controls use the same opened copy.
 
-In a DM, the GIF picker searches older messages in the current conversation
-by filename. Use the arrow keys to move between results. Focus stays on the
-same result as more matches load. Choose **More GIFs** to look further back.
-A result marked **From this DM** adds the existing encrypted attachment
-reference without uploading a new copy. Playback still depends on an available
-copy.
+Bob sends Alice a GIF. In their DM, Alice can search the GIF picker by
+filename and select the result marked **From this DM** to reuse the original
+attachment reference. To share it with Carol, Alice opens Carol's DM, finds
+Bob's GIF and chooses **I have permission. Add copy**. Wobbegong verifies
+Alice's saved file and encrypts a fresh copy for Carol's DM. Neither action
+contacts the original provider. Saved playback uses the encrypted attachment
+instead of embedding a provider URL or a public identifier for the viewer.
+An adjacent router can still see the client's network address.
+
+Use the arrow keys to move between results. Focus stays on the same result
+as more matches load. Choose **More GIFs** to look further back.
 
 Choose **Available offline only** to browse the bundled library and verified
 GIF copies saved on this device. The picker hides relay candidates and
 Wikimedia Commons search while this filter is on. Adding a GIF follows your
 configured relay-copy policy.
 
-The picker also searches by filename for complete copies saved from your
-other DMs. **Preview** reads the copy on this device. Select the
-GIF and confirm your permission to share it to put a freshly encrypted copy
-in the current draft. **Send Sealed** sends the message when you're ready.
-Adding the copy uses local media quota and can replicate ciphertext to connected
-relays. This flow uses the saved bytes without a new request to the provider.
+**Preview** reads a saved copy on this device. If you only have the message
+from another DM, select **Include copies that may be on connected relays**.
+This searches references in your unlocked vault. Choose a match and select
+**I have permission. Try relay** to fetch a verified copy without contacting
+the original provider. Wobbegong reserves local quota before the fetch.
+Adding a fresh copy to your draft can also replicate encrypted data to
+connected relays. Choose **Send Sealed** when you're ready.
 
-If you choose a Wikimedia Commons result, the picker checks the current DM's
-saved history for that exact revision, including messages outside the visible
-timeline. If it finds a matching attachment, it adds the existing reference
-without another request to Wikimedia or a new encrypted copy. Playback depends
-on an available copy of the original attachment.
-If the current DM has no match, the picker can offer the exact revision from
-another DM. Confirm permission to make a fresh encrypted copy from this
-device, or try a connected relay if you enabled **Include copies that may be
-on connected relays**. If the saved copy is unavailable, retry or choose
-**Check Wikimedia and add** to contact Wikimedia again.
+The message can outlive the file. If no verified copy is reachable, the
+reference alone cannot play the GIF or supply a fresh copy. Retry when a
+relay returns. If the last encrypted copy is gone, ask the sender to share
+the original again. A copy already encrypted for another DM has its own
+lifetime.
 
-If the GIF was shared in another DM and you no longer have the local bytes,
-select **Include copies that may be on connected relays**. This searches
-references in your unlocked vault. Choose a match and confirm permission
-to try connected relays. If an authenticated copy is available, Wobbegong
-adds a freshly encrypted attachment to your draft without contacting the
-original provider. The new copy uses your local media quota, reserved before
-the relay fetch starts.
+For a Commons link or result already shared in this DM, choose **Find
+another copy** to search your other DMs for the exact revision. This search
+stays on your device. In the picker, enable **Include copies that may be on
+connected relays** to include references without a local file. Confirm
+permission before making a fresh copy or trying a relay.
+
+Searching Wikimedia Commons sends your query and the host's IP address to
+Wikimedia. Selecting a result checks the current DM's saved history for that
+exact revision, even outside the visible timeline. A match reuses the
+reference without another provider request. Otherwise the picker may offer
+a saved copy from another DM. If that copy is unavailable, retry or choose
+**Check Wikimedia and add**. This tells Wikimedia which file you want and
+reveals the host's IP address. If no saved copy is offered, selecting the
+online result itself authorizes the check and any necessary download.
+Wobbegong stops if the selected revision is gone or no longer eligible for
+reuse.
 
 Choose **Preview from relay** on a saved result to see the GIF for this
 session. Wobbegong verifies the copy and can reuse small copies from its
@@ -648,9 +665,8 @@ To save a GIF without adding it to the draft, choose **Keep offline** in the
 picker. The app uses the saved message's attachment and can fetch a verified
 copy from connected relays. The GIF then previews locally and can be reused
 from the picker. If your vault is at its media quota, open **Vault → Manage
-local copies**, free space, and retry. Searching and enabling relay candidates
-read your local history. **Keep offline** makes no request to the original
-provider.
+local copies**, free space, and retry. **Keep offline** makes no request to
+the original provider.
 
 Where a source permits redistribution, the
 [media integration design](../MASTER_BUILD_PROMPT.md#13-youtube-and-media-provider-integration)

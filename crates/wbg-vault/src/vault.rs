@@ -290,6 +290,8 @@ CREATE TABLE IF NOT EXISTS messages (
     created_at_ms INTEGER NOT NULL CHECK (created_at_ms >= 0)
 );
 CREATE INDEX IF NOT EXISTS idx_messages_scope ON messages(scope_kind, scope_id, created_at_ms);
+CREATE INDEX IF NOT EXISTS idx_live_attachment_scopes ON messages(scope_kind, scope_id)
+    WHERE deleted = 0 AND attachments_json NOT IN ('', '[]');
 CREATE INDEX IF NOT EXISTS idx_messages_dm_history
     ON messages(scope_id, created_at_ms DESC, message_id DESC) WHERE scope_kind = 'dm';
 CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(scope_id, thread_root_id, created_at_ms);
@@ -2759,6 +2761,38 @@ impl VaultDb {
             });
         }
         Ok(out)
+    }
+
+    /// Check retained attachments belonging to other conversations, including
+    /// queued messages. The predicate borrows the encoded CID and media key
+    /// directly from the row and must not re-enter the vault.
+    ///
+    /// # Errors
+    ///
+    /// Returns a vault error if the database or attachment metadata is unreadable.
+    pub fn any_other_conversation_attachment(
+        &self,
+        scope: MessageScopeKind,
+        scope_id: &str,
+        mut matches: impl FnMut(&str, &str) -> bool,
+    ) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT json_extract(a.value, '$.blob_cid'), json_extract(a.value, '$.media_key')
+             FROM messages m CROSS JOIN json_each(m.attachments_json) a
+             WHERE m.deleted = 0 AND m.attachments_json NOT IN ('', '[]')
+               AND (m.scope_kind <> ?1 OR m.scope_id <> ?2)
+               AND a.type = 'object'",
+        )?;
+        let mut rows = stmt.query(params![scope.as_str(), scope_id])?;
+        while let Some(row) = rows.next()? {
+            let cid = row.get_ref(0)?.as_str().unwrap_or_default();
+            let key = row.get_ref(1)?.as_str().unwrap_or_default();
+            if matches(cid, key) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Returns distinct attachment digests retained by live messages, including

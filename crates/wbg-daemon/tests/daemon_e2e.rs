@@ -4359,6 +4359,10 @@ async fn saved_gif_is_previewed_locally_and_staged_for_another_dm() {
     assert_eq!(current["entries"][0]["from_current_dm"], true);
     assert_eq!(current["entries"][0]["blob_cid"], original["blob_cid"]);
     assert_eq!(current["entries"][0]["alt_text"], saved_gif["alt_text"]);
+    assert_eq!(
+        current["entries"][0]["commons_source"],
+        saved_gif["commons_source"]
+    );
     assert!(current["entries"][0].get("media_key").is_none());
     let mut offline_gif_filter = current_gif_filter.clone();
     offline_gif_filter["gif_filter"]["offline_only"] = json!(true);
@@ -4372,6 +4376,22 @@ async fn saved_gif_is_previewed_locally_and_staged_for_another_dm() {
     let reuse = json!({"reused_gifs": [{
         "message_id": message_id, "attachment_index": 0, "blob_cid": original["blob_cid"],
     }]});
+    // Neither pasting the original capability nor changing its encoding
+    // may bypass the audience check on the saved-reference route.
+    for field in ["media_key", "blob_cid"] {
+        let mut mixed = original.clone();
+        mixed["media_key"] = json!(hex::encode([17_u8; 32]));
+        mixed["blob_cid"] = json!(hex::encode([18_u8; 32]));
+        let decoded =
+            wbg_crypto::decode_wbg0_fixed::<32>(original[field].as_str().unwrap()).unwrap();
+        mixed[field] = json!(hex::encode_upper(decoded));
+        assert_eq!(
+            alice_api
+                .post(&format!("{cara_path}/send"), json!({"attachments":[mixed]}))
+                .await,
+            (403, json!({"error":"attachment_audience_mismatch"}))
+        );
+    }
     assert_eq!(
         alice_api
             .post(&format!("{cara_path}/send"), reuse.clone())
@@ -4768,6 +4788,37 @@ async fn saved_gif_is_previewed_locally_and_staged_for_another_dm() {
         before_image_preview["media_storage"]["used_bytes"],
         after_image_preview["media_storage"]["used_bytes"]
     );
+
+    // Bob reuses Alice's GIF in its original DM using only the message
+    // reference. The saved copy retains its provider attribution.
+    {
+        let relay_api = IpcTestClient::from_handle(&relay);
+        let used = |status: &Value| status["media_storage"]["used_bytes"].as_u64().unwrap();
+        let relay_bytes = used(&relay_api.get("/api/v1/status").await.1);
+        let send_back = format!("/api/v1/dms/{}/send", pct_seg(&ids[0]));
+        let (code, reply) = bob_api.post(&send_back, reuse.clone()).await;
+        assert_eq!(code, 200);
+        let reply = &reply["message"];
+        assert_ne!(reply["message_id"], message_id);
+        assert_eq!(reply["attachments"], json!([original]));
+        let history = format!("{bob_path}/messages");
+        wait_until(Duration::from_secs(3), || async {
+            alice_api.get(&history).await.1["messages"]
+                .as_array()
+                .is_some_and(|messages| {
+                    messages.iter().any(|message| {
+                        message["message_id"] == reply["message_id"]
+                            && message["attachments"] == reply["attachments"]
+                    })
+                })
+        })
+        .await;
+        assert_eq!(
+            used(&bob_api.get("/api/v1/status").await.1),
+            used(&after_image_preview)
+        );
+        assert_eq!(used(&relay_api.get("/api/v1/status").await.1), relay_bytes);
+    }
 
     assert_dm_copy_quota(&alice_api, &relay, &source_path, &ids[2], ciphertext_bytes).await;
     relay.shutdown().await;

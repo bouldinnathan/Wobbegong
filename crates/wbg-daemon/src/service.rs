@@ -180,6 +180,38 @@ pub(crate) struct UnlockedRuntime {
 }
 
 impl UnlockedRuntime {
+    /// Hold the session lock through the message commit. A raw attachment
+    /// may carry the same capability as a saved reference, even with a
+    /// different filename, attribution or identifier encoding.
+    pub(crate) fn check_attachment_audience(
+        &self,
+        scope: MessageScopeKind,
+        destination: &str,
+        attachments: &[AttachmentRef],
+    ) -> Result<()> {
+        if attachments.is_empty() {
+            return Ok(());
+        }
+        let mut cids = BTreeSet::new();
+        let mut keys = Zeroizing::new(Vec::with_capacity(attachments.len()));
+        for attachment in attachments {
+            cids.insert(parse_wbg0_or_hex_32(&attachment.blob_cid)?);
+            keys.push(parse_wbg0_or_hex_32(&attachment.media_key)?);
+        }
+        keys.sort_unstable();
+        if self
+            .vault
+            .any_other_conversation_attachment(scope, destination, |cid, key| {
+                parse_wbg0_or_hex_32(cid).is_ok_and(|id| cids.contains(&id))
+                    || parse_wbg0_or_hex_32(key)
+                        .is_ok_and(|bytes| keys.binary_search(&Zeroizing::new(bytes)).is_ok())
+            })?
+        {
+            return Err(DaemonError::AttachmentAudienceMismatch);
+        }
+        Ok(())
+    }
+
     pub(crate) fn authorized_dm_contact(&self, contact_id: &str) -> Result<ContactRecord> {
         let contact = self
             .vault
@@ -4239,6 +4271,7 @@ impl DaemonCore {
         operation: Option<(&[u8; 16], &[u8; 32])>,
     ) -> Result<(String, PrivateRoute, AppMessage, Arc<VaultDb>)> {
         let contact = rt.authorized_dm_contact(contact_id)?;
+        rt.check_attachment_audience(MessageScopeKind::Dm, contact_id, &req.attachments)?;
         let peer_account_id = AccountId::from_wbg0_string(&contact.contact_id)?;
         let dest_route = PrivateRoute::from_bytes(&contact.route_blob)?;
         let sess_rec = rt

@@ -927,6 +927,7 @@ impl DaemonCore {
                 .ok_or_else(|| DaemonError::NotFound(format!("space {}", channel.space_id)))?;
             Self::ensure_active_space_member(&space, &rt.account_id_str)?;
 
+            rt.check_attachment_audience(MessageScopeKind::Channel, channel_id, &req.attachments)?;
             let epoch_key = reconstruct_space_epoch_key(&space)?;
             let mut sender_state = if let Some(existing) = rt.vault.get_sender_key(
                 &space.space_id,

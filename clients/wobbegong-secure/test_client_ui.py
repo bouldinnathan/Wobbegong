@@ -2952,6 +2952,13 @@ globalThis.window = {
             body.commons_filter.current_contact_id === "WBG0:peer_bob_99" ? [archivedCommonsEntry] : [];
           return Response.json({ entries, next: null });
         }
+        if (body.commons_filter.url === archivedCommonsUrl) {
+          const other = { ...archivedCommonsEntry, from_current_dm: false, conversation: "navigator" };
+          return Response.json({ entries: [
+            { ...other, stored_bytes: 40, commons_source: { ...other.commons_source, revision: "5".repeat(40) } },
+            { ...other, message_id: "other-copy", stored_bytes: 0 },
+          ], next: null });
+        }
         if (body.commons_filter.url === sharedCommonsGif.commons_source.page_url) {
           const entries = sharedCommonsGifOnDisk || body.commons_filter.include_relay_candidates ?
             [{ ...sharedCommonsGif, stored_bytes: sharedCommonsGifOnDisk ? 40 : 0 }] : [];
@@ -5332,7 +5339,7 @@ await savePickerProgress.click();
 await keepPickerVideo.click();
 if (pickerVideoSaveCalls.at(-1).action !== "keep-offline" ||
     pickerVideoSaveCalls.at(-1).body.user_consented !== true ||
-    !pickerStorageNote.textContent.includes("Not enough local storage")) {
+    !pickerStorageNote.textContent.includes("media limit")) {
   throw new Error("Keeping a picker clip must request verified storage with consent and display a quota failure");
 }
 await savePickerProgress.click();
@@ -5492,6 +5499,15 @@ if (savedCommonsCalls.length !== beforeArchivedLookup + 1 ||
     savedCommonsCalls.at(-1).body.commons_filter.current_contact_id !== "WBG0:peer_bob_99" ||
     commonsCheck.textContent !== "Check current Commons revision") {
   throw new Error("An older current DM reference must be preferred before searching other conversations");
+}
+const findAlternate = findNodes(byId.get("commons-file-alternate"), (node) =>
+  node.tagName === "BUTTON" && node.textContent === "Find another copy")[0];
+await findAlternate.click();
+if (findAlternate.textContent !== "I have permission. Try relay" ||
+    savedCommonsCalls.length !== beforeArchivedLookup + 2 ||
+    savedCommonsCalls.at(-1).body.commons_filter.exclude_contact_id !== "WBG0:peer_bob_99" ||
+    commonsRequests.length !== beforeArchivedReuse) {
+  throw new Error("Find another copy must ignore a different revision and wait for consent before a relay read");
 }
 await commonsAttach.click();
 if (!collectText(byId.get("compose-attachments-list")).includes(archivedCommonsEntry.filename) ||
@@ -5852,7 +5868,7 @@ if (relayRequests.length !== 1 || relayRequests[0].body.user_consented !== true 
 await keepFestival().click();
 const saveFestivalPath = "/api/v1/messages/relay-gif-message/attachments/0/keep-offline";
 if (savedGifCalls.at(-1).path !== saveFestivalPath || !savedGifCalls.at(-1).body.user_consented ||
-    keepFestival().disabled || !collectText(gifResults).includes("Not enough local storage") || festivalGifOnDisk) {
+    keepFestival().disabled || !collectText(gifResults).includes("media limit") || festivalGifOnDisk) {
   throw new Error("Quota failure must keep the GIF eligible for an explicit retry");
 }
 await byId.get("btn-quota-dismiss").click();
@@ -6052,6 +6068,13 @@ if (firstGifTransfer.length !== 1 || firstGifTransfer[0].cache_on_disk !== true 
   throw new Error("The first open must request offline storage once and keep playback on a quota failure");
 }
 await byId.get("btn-quota-dismiss").click();
+offlineCacheFailure = "disk_full";
+await gifButton("Keep offline").click();
+if (quotaNotice.classList.contains("hidden") ||
+    !byId.get("media-quota-message").textContent.includes("out of disk space")) {
+  throw new Error("A full device must not suggest raising the media limit");
+}
+await byId.get("btn-quota-dismiss").click();
 offlineCacheFailure = "storage";
 await gifButton("Keep offline").click();
 if (!quotaNotice.classList.contains("hidden") ||
@@ -6120,7 +6143,7 @@ if (videoRetentionCalls[0]?.path !== "/api/v1/messages/seed-read-msg-1/attachmen
 }
 videoCopyStatus = { saved_chunks: 0, available_chunks: 2, total_chunks: 2, saving_while_playing: true, save_failure: "quota" };
 await sessionPlayer.dispatch("progress");
-if (!videoCopyNote.textContent.includes("Free up local storage") ||
+if (!videoCopyNote.textContent.includes("media limit") ||
     keepOffline.textContent !== "Retry saving offline") {
   throw new Error("Playback must explain that the completed session copy could not fit");
 }
@@ -6168,7 +6191,7 @@ await sessionPlayer.dispatch("error");
 await byId.get("btn-watch-open-full").click();
 if (!sessionPlayer.src.startsWith("blob:") || videoRequests().at(-1).cache_on_disk !== false ||
     !byId.get("btn-watch-open-full").classList.contains("hidden") ||
-    !videoCopyNote.textContent.includes("Free up local storage") || keepOffline.textContent !== "Retry saving offline") {
+    !videoCopyNote.textContent.includes("media limit") || keepOffline.textContent !== "Retry saving offline") {
   throw new Error("The full-file fallback must refresh the active offline save and show a quota retry");
 }
 const fullFileSource = sessionPlayer.src;
@@ -6373,7 +6396,7 @@ await byId.get("attachment-share-form").dispatch("submit");
 if (attachmentShareCalls.length !== 1 ||
     attachmentShareCalls[0].path !== "/api/v1/messages/seed-read-msg-1/attachments/2/share-to-dm-once" ||
     attachmentShareCalls[0].body.contact_id !== recipient || !attachmentShareCalls[0].body.user_consented ||
-    !byId.get("attachment-share-status").textContent.includes("Not enough local storage") ||
+    !byId.get("attachment-share-status").textContent.includes("media limit") ||
     videoRequests().length !== 2) {
   throw new Error("Resharing must send the approved destination and surface quota errors");
 }
