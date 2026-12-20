@@ -394,6 +394,18 @@ the publisher key system-wide, even if the transaction later fails. Press
 Enter to cancel before either change. On Ubuntu and Debian, repair selects
 Wobbegong from its own feed and refuses package removals.
 
+Wait for **Package repair complete**. The installer checks that APT
+installed the selected version or that pacman kept or increased the
+installed version. It also checks that `/usr/bin/wobbegong`, `/usr/bin/wbg`
+and `/usr/bin/wbgd` are nonempty, regular executable files. These checks
+do not run the apps or verify every installed byte.
+
+If those checks fail, leave running services open. Check the package with
+`dpkg --verify wobbegong` on Ubuntu or Debian, or `pacman -Qkk wobbegong`
+on Arch or Manjaro. Resolve package errors and retry repair before
+restarting. A completed package transaction keeps the signed feed
+configured so you can retry.
+
 The installer does not request a Wobbegong restart. Reopen the desktop
 when ready. For a service, run `systemctl --user daemon-reload` and follow
 the [restart instructions](#updates) when a brief interruption is acceptable.

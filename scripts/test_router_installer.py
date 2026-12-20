@@ -28,11 +28,26 @@ if [ -f "$HOME/migration" ]; then
     failure=$(cat "$HOME/migration")
     case "${0##*/} $*" in
         'dpkg-query -W -f=${db:Status-Status} ${Version} wobbegong')
+            if grep -q '^sudo apt-get install ' "$HOME/calls"; then
+                case "$failure" in
+                    missing-record) exit 1 ;;
+                    wrong-version) echo 'installed 0.1.4-1'; exit 0 ;;
+                esac
+            fi
             if [ "$failure" = missing ]; then echo 'config-files 0.1.3-1'; else echo 'installed 0.1.3-1'; fi
             exit 0 ;;
         'pacman -Q wobbegong')
             [ "$failure" != missing ] || exit 1
+            if grep -q '^sudo pacman -Syu ' "$HOME/calls"; then
+                case "$failure" in
+                    downgrade) echo 'wobbegong 0.1.2-1'; exit 0 ;;
+                    success) echo 'wobbegong 0.1.4-1'; exit 0 ;;
+                esac
+            fi
             echo 'wobbegong 0.1.3-1'; exit 0 ;;
+        'vercmp 0.1.2-1 0.1.3-1') echo -1; exit 0 ;;
+        'vercmp 0.1.3-1 0.1.3-1') echo 0; exit 0 ;;
+        'vercmp 0.1.4-1 0.1.3-1') echo 1; exit 0 ;;
         'apt-cache -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/wobbegong.sources -o Dir::Etc::sourceparts=- madison wobbegong')
             version=0.1.3-1
             if [ "$failure" = older ]; then version=0.1.2-1; fi
@@ -117,7 +132,7 @@ class RouterInstallerTests(unittest.TestCase):
         stub.write_text(STUB)
         stub.chmod(0o755)
 
-    def sandbox(self, *args, answers="", expected=0):
+    def sandbox(self, *args, answers="", expected=0, missing_wbgd=False):
         # Writable mounts are all inside the disposable test directory.
         command = [
             *self.base, "--bind", self.home, "/home/tester", "--chdir", "/home/tester",
@@ -126,7 +141,9 @@ class RouterInstallerTests(unittest.TestCase):
             "--ro-bind", self.home / "passwd", "/etc/passwd", "--ro-bind", INSTALLER, "/installer",
         ]
         (self.home / "etc").mkdir(exist_ok=True)
-        for name in "ip ss sudo systemctl curl gpg wbg wbgd wobbegong dpkg-query dpkg apt-cache apt-config pacman".split():
+        for name in "ip ss sudo systemctl curl gpg wbg wbgd wobbegong dpkg-query dpkg apt-cache apt-config pacman vercmp".split():
+            if missing_wbgd and name == "wbgd":
+                continue
             command.extend(["--ro-bind", self.home / "stub", f"/usr/bin/{name}"])
         command.extend(["--", "/bin/sh", *args])
         result = subprocess.run(command, input=answers, text=True, capture_output=True, timeout=5)
@@ -330,7 +347,6 @@ class RouterInstallerTests(unittest.TestCase):
             path.write_text(content)
         key = root / "apt/keyrings/wobbegong.gpg"
         key.parent.mkdir(parents=True)
-        key.write_text("original key")
         for arch in (False, True):
             source = root / ("pacman.d/wobbegong.conf" if arch else "apt/sources.list.d/wobbegong.sources")
             contents = (f"[wobbegong]\nSigLevel = Required DatabaseRequired TrustedOnly\nServer = {old}/arch/$arch\n"
@@ -340,27 +356,38 @@ class RouterInstallerTests(unittest.TestCase):
             (self.home / "os-release").write_text("ID=arch\n" if arch else "ID=debian\nVERSION_ID=13\n")
             role = "--router" if arch else "--headless"
             faults = ("key", "refresh", "signature", "cancel", "mixed", "success")
+            incomplete = ()
             if repair:
                 role = "--repair"
-                faults = (("missing", "decline", "new-key-failure", "success") if arch else
-                          ("missing", "older", "signature", "success"))
+                incomplete = (("downgrade", "missing-wbgd") if arch else
+                              ("missing-record", "wrong-version", "missing-wbgd"))
+                faults = (("missing", "decline", "new-key-failure") if arch else
+                          ("missing", "older", "signature")) + incomplete + ("success",)
             for fault in faults:
                 with self.subTest(arch=arch, fault=fault):
                     (self.home / "migration").write_text(fault)
                     (self.home / "calls").write_text("")
                     original = contents + ("extra repository\n" if fault == "mixed" else "")
                     source.write_text(original)
-                    before = key.read_text()
+                    # Start every case with the previous feed, key and pacman include list.
+                    before = "original key"
+                    key.write_text(before)
+                    (root / "pacman.conf").write_text(saved[root / "pacman.conf"])
                     ok = fault == "success"
+                    committed = ok or fault in incomplete
                     self.sandbox("/installer", role, answers="y\n\n" if arch and fault != "decline" else "\n",
-                                 expected=0 if ok else 1)
+                                 expected=0 if ok else 1, missing_wbgd=fault == "missing-wbgd")
                     calls = (self.home / "calls").read_text()
+                    if fault in incomplete:
+                        self.assertIn("before restarting", self.output)
+                    if fault == "missing-wbgd":
+                        self.assertIn("/usr/bin/wbgd", self.output)
                     self.assertEqual(source.read_text(), original.replace("wobbegong-releases", "Wobbegong")
-                                     if ok else original)
-                    self.assertEqual(key.read_text(), "public-key\n" if ok and not arch else before)
+                                     if committed else original)
+                    self.assertEqual(key.read_text(), "public-key\n" if committed and not arch else before)
                     for path, content in saved.items():
                         extra = "\nInclude = /etc/pacman.d/wobbegong.conf\n" if (
-                            ok and arch and path == root / "pacman.conf") else ""
+                            committed and arch and path == root / "pacman.conf") else ""
                         self.assertEqual(path.read_text(), content + extra)
                     if repair:
                         self.assert_repair_calls(calls, arch, fault)
@@ -418,6 +445,9 @@ class RouterInstallerTests(unittest.TestCase):
                    "-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/wobbegong.sources "
                    "-o Dir::Etc::sourceparts=- wobbegong=0.1.3-1")
         self.assertEqual(transactions, [command])
+        if arch and fault in ("downgrade", "success"):
+            current = "0.1.2-1" if fault == "downgrade" else "0.1.4-1"
+            self.assertIn(f"vercmp {current} 0.1.3-1", calls)
         if fault == "new-key-failure":
             # Feed files roll back, but pacman's local trust change survives.
             keys = [line for line in calls.splitlines() if line.startswith("sudo pacman-key ")]

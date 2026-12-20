@@ -695,17 +695,39 @@ for name in wobbegong wbg wbgd; do
         *) printf 'An earlier %s command may take precedence. Use /usr/bin/%s for this package.\n' "$name" "$name" ;;
     esac
 done
-if [ "$mode" = repair ]; then
-    # Package records still work when an executable is missing or damaged.
-    missing='Repair requires an installed public Wobbegong package.'
+installed_package_version() {
+    # Query the package database even if the launcher has been damaged.
     case "$manager" in
         apt)
-            record=$(dpkg-query -W -f='${db:Status-Status} ${Version}' wobbegong 2>/dev/null) || die "$missing"
-            case "$record" in "installed "?*) installed=${record#installed } ;; *) die "$missing" ;; esac ;;
+            record=$(dpkg-query -W -f='${db:Status-Status} ${Version}' wobbegong 2>/dev/null) || return 1
+            case "$record" in "installed "?*) found=${record#installed } ;; *) return 1 ;; esac ;;
         pacman)
-            record=$(pacman -Q wobbegong 2>/dev/null) || die "$missing"
-            case "$record" in "wobbegong "?*) installed=${record#wobbegong } ;; *) die "$missing" ;; esac ;;
+            record=$(pacman -Q wobbegong 2>/dev/null) || return 1
+            case "$record" in "wobbegong "?*) found=${record#wobbegong } ;; *) return 1 ;; esac ;;
     esac
+    case "$found" in -*|*[[:space:]]*) return 1 ;; esac
+    printf '%s\n' "$found"
+}
+
+verify_package_repair() {
+    # The transaction has committed. Keep the signed feed available for a retry.
+    advice='Keep running services open. Check the installed package before restarting.'
+    current=$(installed_package_version) || die "Could not confirm the installed version. $advice"
+    case "$manager" in
+        apt)
+            [ "$current" = "$candidate" ] || die "APT did not install the requested version. $advice" ;;
+        pacman)
+            order=$(vercmp "$current" "$installed") || die "Could not compare pacman versions. $advice"
+            case "$order" in 0|1) ;; *) die "Could not confirm a same-version or newer repair. $advice" ;; esac ;;
+    esac
+    for binary in /usr/bin/wobbegong /usr/bin/wbg /usr/bin/wbgd; do
+        [ -f "$binary" ] && [ ! -L "$binary" ] && [ -s "$binary" ] && [ -x "$binary" ] ||
+            die "Repair did not restore a usable executable at $binary. $advice"
+    done
+}
+
+if [ "$mode" = repair ]; then
+    installed=$(installed_package_version) || die 'Repair requires an installed public Wobbegong package.'
     printf '%s\n' 'Repair reinstalls the signed Wobbegong package or upgrades it to a newer version.' \
         'It keeps your vault, router settings and update choices. It does not request a Wobbegong restart.'
 elif [ "$mode" = desktop ]; then
@@ -1198,6 +1220,7 @@ fi
 check_vault after
 case "$mode" in
     repair)
+        verify_package_repair
         printf '%s\n' 'Package repair complete. Restart Wobbegong when ready to use the installed files.' \
             'For a headless or router service, run systemctl --user daemon-reload before restarting the service manually.' ;;
     desktop)
