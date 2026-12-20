@@ -31,6 +31,11 @@ preview can use memory only, with an option to keep newly fetched ciphertext
 on the device. An uploaded original, any existing ciphertext, and an explicit
 decrypted export have separate lifetimes.
 
+Recipients can reopen or save a file. Wobbegong currently offers no view-once
+or timed access to attachments. Opening a file for the session controls this
+device’s cache. A read receipt or an expired relay copy cannot erase a file
+someone already saved.
+
 Images, GIFs, and audio preview automatically only when a verified copy is
 already on the device. Choose **Open for this session** or **Open and keep
 offline** to fetch from an available relay when needed. The offline option
@@ -60,12 +65,21 @@ Headless clients can use
 `wbg media share-to-dm MESSAGE_ID ATTACHMENT_INDEX CONTACT_ID --consent`.
 The attachment index starts at zero.
 
-If a browser share loses its response, retry from the same dialog with the
-same recipient. The daemon returns the original message if it was saved,
-including after a daemon restart. If you close the dialog or lock the vault,
-check the destination DM before sharing the file again.
+### Avoid duplicate sends
 
-On the CLI, generate one ID before sharing:
+The API names `send-once` and `share-to-dm-once` refer to duplicate-send
+protection. When the browser has a send ID and loses the response, it can
+retry the unchanged draft or the same share in the open dialog. Keep the
+same recipient. The daemon returns the saved message if it already queued
+that operation, even after a daemon restart. A changed request with the same
+ID or a deleted operation is rejected.
+
+If the browser tells you to check the conversation, do so before sending
+again. Older daemons can lack duplicate protection. Closing a share dialog,
+reloading the page or locking the vault can discard the browser’s retry ID.
+Use **Retry delivery** for a message already in the conversation.
+
+On the CLI, generate one ID before sharing.
 
 ```sh
 wbg_share_id=$(wbg dm new-send-id)

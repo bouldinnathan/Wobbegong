@@ -989,6 +989,7 @@
           <button type="button" id="btn-refresh-pending-dms" class="btn btn-secondary btn-sm">Refresh</button>
           <button type="button" id="btn-older-pending-dms" class="btn btn-secondary btn-sm hidden">Older messages</button>
         </div>
+        <p class="muted-note">Retry delivery uses the same message to avoid duplicates. Recipients can read it again and save attachments.</p>
         <p class="muted-note">Messages can reach the recipient without being stored on a router. Older routers may not confirm storage.</p>
         <p id="pending-dms-status" class="muted-note" role="status"></p>
         <p id="pending-dms-routing-advice" class="muted-note hidden"></p>
@@ -1153,7 +1154,7 @@
         <label for="attachment-share-contact">Send to</label>
         <select id="attachment-share-contact" class="field-input" required></select>
         <p id="attachment-share-policy" class="muted-note" role="status"></p>
-        <p class="muted-note">Wobbegong uses a copy from this device or a connected relay and encrypts it for the selected DM with a fresh key. The filename and any source attribution travel with it.</p>
+        <p class="muted-note">Wobbegong encrypts a copy from this device or a connected relay with a fresh key for this DM. The recipient gets the filename and any source attribution, and can reopen or save the file.</p>
         <label><input id="attachment-share-consent" type="checkbox" required> I have permission to share this file with the selected contact.</label>
         <button type="submit" id="btn-attachment-share" class="btn btn-primary" disabled>Send encrypted copy</button>
         <p id="attachment-share-status" role="status"></p>

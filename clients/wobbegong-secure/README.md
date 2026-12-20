@@ -53,6 +53,10 @@ admitted for human or production use.
     These distinguish a local queue, a forwarding attempt and a router's
     confirmation that it saved an encrypted copy. Only a verified receipt
     from the recipient advances a DM to delivered or read.
+    If the send result is unknown, follow the retry prompt. An unchanged
+    draft can reuse its send ID to avoid a duplicate. After a lock or reload,
+    check the conversation first. Recipients can reread messages and save
+    attachments. [How retries and media copies work](../../docs/MEDIA.md#reusable-encrypted-attachments)
   - Pure-DOM zero-`innerHTML` Markdown & fenced code block renderer (with 1-click
     `Copy`), `Ctrl+K` / `Cmd+K` quick switcher & local message search, unread
     count badges + WebAudio notification chime, and 16-emoji reaction picker.

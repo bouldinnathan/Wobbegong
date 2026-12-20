@@ -2247,8 +2247,10 @@ fn execute_subcommand(
         }
     }
     let (status, resp_json) = response.map_err(|error| {
-        if path.ends_with("/send-once") {
+        if path.ends_with("/send-once") || path.ends_with("/share-to-dm-once") {
             format!("{error}. Retry with the same send ID and unchanged input.")
+        } else if path.ends_with("/share-to-dm") {
+            format!("{error}. Check the destination DM before sharing again.")
         } else {
             error
         }
@@ -2372,6 +2374,7 @@ fn usage_text() -> &'static str {
         "  dm <send|list|read>\n",
         "  dm new-send-id           Generate an ID for one retryable send\n",
         "  dm send-once <CONTACT_ID> <SEND_ID> [--reply-to <MESSAGE_ID>] < MESSAGE_FILE\n",
+        "    Retry unchanged input with the same ID to avoid a duplicate. Recipients can read it again.\n",
         "  dm retry <MESSAGE_ID>     Request an earlier retry of the saved message\n",
         "  dm pending [--before <CURSOR>]  List unconfirmed outgoing DMs and their retry state\n",
         "  spaces <create|list|channel|invite|join|revoke>\n",
@@ -2401,6 +2404,7 @@ fn usage_text() -> &'static str {
         "  media cancel-relay-repair <SCHEDULE_ID>\n",
         "  media handoff-relay-copies <MESSAGE_ID> <ATTACHMENT_INDEX> [...] --from HOST:PORT#KEY --to HOST:PORT#KEY --consent\n",
         "  media share-to-dm <MESSAGE_ID> <ATTACHMENT_INDEX> <CONTACT_ID> --consent [--operation-id SEND_ID]\n",
+        "    Use the same operation ID for retries of this share. Recipients can reopen or save the file.\n",
         "  embeds unfurl <URL> [--consent]\n",
         "  calls <active|join|leave|frame>\n"
     )

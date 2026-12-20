@@ -620,6 +620,9 @@ wbg dm send-once "${WBG_CONTACT_ID:?Set the recipient contact ID}" \
 If the response goes missing, repeat the second command with the same send
 ID, recipient, and file contents. The daemon returns the saved message
 if it already queued it. Generate a fresh ID for each intended message.
+The `send-once` command prevents a duplicate on retry. It sets no viewing
+limit or expiration time. The recipient can reread the message.
+
 Use **Retry delivery** or `wbg dm retry MESSAGE_ID` when the message is already
 visible and delivery is still unconfirmed.
 

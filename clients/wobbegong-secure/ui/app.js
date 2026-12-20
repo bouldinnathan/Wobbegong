@@ -3473,7 +3473,7 @@
       const path = "/api/v1/messages/" + encodeURIComponent(share.messageId) +
         "/attachments/" + share.index + (retryable ? "/share-to-dm-once" : "/share-to-dm");
       const res = await apiRequest("POST", path, request);
-      if (retryable && !res.message?.message_id) {
+      if (!res.message?.message_id) {
         throw new Error("attachment_share_result_unknown");
       }
       if (!state.unlocked || share.session !== state.mediaSession) {
@@ -3495,11 +3495,18 @@
         delivered && !availability ? "success" : "info");
     } catch (err) {
       if (attachmentShare === share) {
-        status.textContent = err.status === 507 ? showMediaQuotaNotice() :
-          err.status === 403 ? "Check the contact’s safety code and your verification settings before forwarding." :
-          err.status === 404 ? "A complete attachment copy or the destination DM is unavailable." :
-          err.status === 409 ? "Another attachment transfer is running or the source changed." :
-          "Could not share the attachment.";
+        if (sendResultUnknown(err)) {
+          status.textContent = share.operationIds.has(contactId)
+            ? "The share result is unknown. Retry here with the same recipient to avoid a duplicate. If you close this dialog, check that DM first."
+            : "The share result is unknown. Check the destination DM before sharing again.";
+        } else {
+          status.textContent = err.status === 507 ? showMediaQuotaNotice() :
+            ["relay_tunnel_required", "mesh_access_denied", "local_request_busy"].includes(err.code) ? err.message :
+            err.status === 403 ? "Check the contact’s safety code and your verification settings before forwarding." :
+            err.status === 404 ? "A complete attachment copy or the destination DM is unavailable." :
+            err.status === 409 ? "Another attachment transfer is running or the source changed." :
+            "Could not share the attachment.";
+        }
       }
     } finally {
       if (!attachmentShare || attachmentShare === share) {
@@ -13334,6 +13341,11 @@
     }
   }
 
+  function sendResultUnknown(err) {
+    return !Number.isInteger(err.status) ||
+      (err.status >= 500 && err.status !== 507 && err.code !== "local_request_busy");
+  }
+
   function newDmOperationId() {
     return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
       byte.toString(16).padStart(2, "0")).join("");
@@ -13452,10 +13464,9 @@
       }
     } catch (err) {
       if (session === state.mediaSession) {
-        const resultUnknown = !Number.isInteger(err.status) ||
-          (err.status >= 500 && err.status !== 507 && err.code !== "local_request_busy");
-        if (resultUnknown) {
-          const canRetry = scope.kind === "dm" && draft.dmSendAttempt;
+        if (sendResultUnknown(err)) {
+          const canRetry = scope.kind === "dm" && draft.dmSendAttempt && activeComposeDraft() === draft &&
+            draft.revision === revision && bodyInput.value === text;
           showToast(canRetry ? "The send result is unknown. Send this draft unchanged to retry the same DM." :
             "The send result is unknown. Check the conversation before sending again.", "error");
         } else if (err.code === "relay_tunnel_required") {
@@ -13464,7 +13475,7 @@
           showToast("Check this contact’s safety code and your verification settings before sending.", "error");
           void refreshDaemonStatus();
         } else {
-          showToast(references.length && [404, 409].includes(err.status)
+          showToast(Object.values(references).some((items) => items.length) && [404, 409].includes(err.status)
             ? "Could not reuse the saved attachment. Remove it and select a result again."
             : "Send failed: " + err.message, "error");
         }
@@ -14672,7 +14683,11 @@
     });
     el("btn-check-youtube").addEventListener("click", checkYouTubeReview);
     el("attachment-share-form").addEventListener("submit", sendAttachmentShare);
-    el("attachment-share-contact").addEventListener("change", updateAttachmentShareButton);
+    el("attachment-share-contact").addEventListener("change", () => {
+      el("attachment-share-status").textContent = "";
+      el("attachment-share-consent").checked = false;
+      updateAttachmentShareButton();
+    });
     el("attachment-share-consent").addEventListener("change", updateAttachmentShareButton);
     const youtubeDisabled = el("youtube-player-disabled");
     try {

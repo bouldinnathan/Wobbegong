@@ -429,7 +429,7 @@ keeps the same account through restarts, network changes and updates.
 - [ ] MEDIA-04 Synchronize play, pause, seek, late join and reconnect for uploads and authorized YouTube sessions.
 - [ ] MEDIA-05 Replace periodic capture frames with endpoint-encrypted, congestion-controlled audio and video. Verify native capture, consent and reconnect.
 - [ ] MEDIA-06 [implemented] Clear screen sharing on both ends after stop, permission loss or disconnect. Check stale frames across browsers and devices.
-- [ ] MEDIA-07 Distinguish duplicate-send protection from view-once access while preserving existing APIs.
+- [x] MEDIA-07 Distinguish duplicate-send protection from view-once access while preserving existing APIs.
 - [ ] MEDIA-08 Coordinate unopened, viewed, withdrawn and expired media across devices. Retire keys and disclose capture and deletion limits.
 - [ ] MEDIA-09 Provide quick device switching, mute, deafen, per-user volume and push-to-talk. Preserve mute through reconnect and device changes.
 - [ ] MEDIA-10 Run an encrypted group call. Show members, rotate access on joins and leaves and keep forwarding nodes unable to decrypt.

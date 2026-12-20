@@ -304,6 +304,8 @@ secret manager.
 
 To send a DM from the terminal and retry safely if the response goes missing,
 use `wbg dm send-once` with a saved send ID and the message on standard input.
+Retrying with the same ID, recipient and input avoids a duplicate. The
+recipient can read the message any number of times.
 [Terminal DM instructions](docs/PRIVATE_ALPHA_PLAN.md#retry-a-dm-from-the-terminal)
 
 ### Open the headless UI over SSH
