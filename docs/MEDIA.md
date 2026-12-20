@@ -244,6 +244,23 @@ as unchecked. The action sends the opaque replica handle and expected
 encrypted length. It downloads no file and makes no provider request.
 A relay reports availability. Opening the file verifies the downloaded data.
 
+Development builds after v0.1.4 also show the earliest expiry reported for
+a complete copy and each router's stated date. A blank or unknown date gives
+no guarantee of retention. Router clocks can differ, and a copy can disappear
+early. **Check relay copies** never renews a copy. Save a local copy before
+the deadline. In a DM you can also use **Relay copy** to place another copy
+on a different router. Check again to see what that router retained.
+
+The same check is available in the terminal.
+
+```sh
+wbg media check-relays MESSAGE_ID ATTACHMENT_INDEX --details
+```
+
+The optional `earliest_relay_expiry_ms` and each complete router's optional
+`expires_at_ms` are Unix times in milliseconds. Expired, incomplete, missing
+and unchecked copies have no future deadline in this report.
+
 For a direct conversation, open **Inspector → Security** and set **Relay
 copy goal for this DM**. Use 1–32 copies and choose **Save goal**, or set
 0 to clear it. This preference lives in your encrypted vault. It leaves

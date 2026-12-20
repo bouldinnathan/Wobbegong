@@ -602,6 +602,10 @@ pub enum AppReply {
             skip_serializing_if = "Vec::is_empty"
         )]
         present: Vec<u8>,
+        /// Advisory Unix time in milliseconds for a complete, timed copy.
+        /// An omitted deadline does not promise permanent retention.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expires_at_ms: Option<u64>,
     },
     /// Result of checking a relay forwarding link.
     RelayForwardStatus {

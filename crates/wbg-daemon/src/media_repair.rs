@@ -228,17 +228,17 @@ impl DaemonCore {
         let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
         Self::validate_repair_access(rt, access)?;
         let mut sources = Vec::new();
-        for (index, status, present) in reports {
-            let peer = &live[index];
+        for report in reports {
+            let peer = &live[report.index];
             rt.media_sources.observe(
                 handle,
                 peer.hop_pk,
                 access.attachment.chunk_count,
-                status,
-                present,
+                report.availability,
+                report.present,
             );
             if matches!(
-                status,
+                report.availability,
                 ReplicaAvailability::Complete | ReplicaAvailability::Partial
             ) {
                 sources.push(peer.clone());
@@ -611,8 +611,8 @@ impl DaemonCore {
             let reports = self
                 .probe_relay_availability(vec![destination.clone()], handle, ciphertext_bytes)
                 .await;
-            match reports.first() {
-                Some((_, ReplicaAvailability::Complete, _)) => return "reported_complete",
+            match reports.first().map(|report| report.availability) {
+                Some(ReplicaAvailability::Complete) => return "reported_complete",
                 None => return "destination_unchecked",
                 _ => {}
             }

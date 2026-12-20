@@ -199,6 +199,8 @@ pub(crate) struct MediaRelayStatus {
     expired: usize,
     missing: usize,
     unchecked: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    earliest_relay_expiry_ms: Option<u64>,
     /// Local monitoring preference. Never sent with the relay probe.
     #[serde(skip_serializing_if = "Option::is_none")]
     copy_goal: Option<u8>,
@@ -210,6 +212,15 @@ pub(crate) struct MediaRelayStatus {
 struct RelayProbeReport {
     relay_spec: String,
     status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expires_at_ms: Option<u64>,
+}
+
+pub(crate) struct RelayObservation {
+    pub(crate) index: usize,
+    pub(crate) availability: ReplicaAvailability,
+    pub(crate) present: Vec<u8>,
+    expires_at_ms: Option<u64>,
 }
 
 impl VideoPlayback {
@@ -749,6 +760,7 @@ impl DaemonCore {
                     .map(|hop| RelayProbeReport {
                         relay_spec: hop.to_peer_spec(),
                         status: "unchecked",
+                        expires_at_ms: None,
                     })
                     .collect()
             }),
@@ -781,7 +793,13 @@ impl DaemonCore {
         let count =
             u32::try_from(ciphertext_bytes.div_ceil((MEDIA_CHUNK_BYTES + TAG_BYTES) as u64))
                 .map_err(|_| DaemonError::InvalidInput("invalid attachment size".into()))?;
-        for (index, availability, present) in reports {
+        for RelayObservation {
+            index,
+            availability,
+            present,
+            expires_at_ms,
+        } in reports
+        {
             // Only an existing user-requested probe can supply range hints.
             // They never enter the browser response or durable storage.
             rt.media_sources
@@ -794,8 +812,14 @@ impl DaemonCore {
                 ReplicaAvailability::Missing => (&mut status.missing, "missing"),
             };
             *count += 1;
+            if let Some(expiry) = expires_at_ms {
+                let previous = status.earliest_relay_expiry_ms;
+                status.earliest_relay_expiry_ms =
+                    Some(previous.map_or(expiry, |earlier| earlier.min(expiry)));
+            }
             if let Some(relays) = status.relays.as_mut() {
                 relays[index].status = label;
+                relays[index].expires_at_ms = expires_at_ms;
             }
         }
         if let Some(relays) = status.relays.as_mut() {
@@ -809,7 +833,7 @@ impl DaemonCore {
         relays: Vec<RouteHop>,
         handle: [u8; 32],
         ciphertext_bytes: u64,
-    ) -> Vec<(usize, ReplicaAvailability, Vec<u8>)> {
+    ) -> Vec<RelayObservation> {
         let mut reports = Vec::with_capacity(relays.len());
         let probes = stream::iter(
             relays
@@ -835,9 +859,21 @@ impl DaemonCore {
             if let Ok(AppReply::ReplicaProbeResult {
                 availability,
                 present,
+                expires_at_ms,
             }) = reply
             {
-                reports.push((index, availability, present));
+                // Display only representable dates on complete copies.
+                // Remote clock claims never trigger retrieval or renewal.
+                let expires_at_ms = expires_at_ms.filter(|date| {
+                    availability == ReplicaAvailability::Complete
+                        && (1..=8_640_000_000_000_000).contains(date)
+                });
+                reports.push(RelayObservation {
+                    index,
+                    availability,
+                    present,
+                    expires_at_ms,
+                });
             }
         }
         reports

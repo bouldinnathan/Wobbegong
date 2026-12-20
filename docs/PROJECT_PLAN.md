@@ -512,6 +512,13 @@ no credit. Keep payouts, markets and outside compute disabled.
 - [ ] STORE-12 Allow voluntary personal or pooled sponsorship. Count physical replica or coding cost once, plus overhead and a configurable 10% reserve. Separate sponsorship from earned work.
 - [ ] STORE-13 Select independent replicas or erasure coding per conversation. [Per-DM goals and manual availability checks](MEDIA.md#encrypted-media-storage) show one reported copy out of three requested. Distinguish independent protection from reports by distinct keys.
 - [ ] STORE-14 Start repair on confirmed removal or critical loss. Handle temporary outages, grace, sponsorship and export before expiry without resurrecting erased data.
+
+  The development [relay copy check](MEDIA.md#encrypted-media-storage)
+  shows the earliest reported expiry and per-router dates so a reader can
+  keep or transfer a file before expiry. Uploads and later checks agreed
+  on the same deadline. A missing date promises no retention. Sponsorship,
+  grace and coordinated handoff still need work.
+
 - [ ] STORE-15 Support separate quotas on disks, NAS and authorized cloud stores. Check actual retrieval, owner withdrawal and correlated failures, including a whole operator going offline.
 - [ ] STORE-16 Enforce conversation retention, edit and retraction windows across managed quotes, indexes and restores. Keep independent grants separate from revocable references.
 

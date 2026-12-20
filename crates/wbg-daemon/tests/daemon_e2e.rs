@@ -5626,6 +5626,7 @@ async fn owner_can_pause_new_relay_uploads_without_interrupting_existing_copies(
         AppReply::ReplicaProbeResult {
             availability: wbg_overlay::ReplicaAvailability::Missing,
             present: Vec::new(),
+            expires_at_ms: None,
         }
     );
     assert_eq!(
@@ -5680,6 +5681,7 @@ async fn owner_can_pause_new_relay_uploads_without_interrupting_existing_copies(
         AppReply::ReplicaProbeResult {
             availability: wbg_overlay::ReplicaAvailability::Complete,
             present: Vec::new(),
+            expires_at_ms: None,
         }
     );
     assert_eq!(
@@ -5998,7 +6000,8 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
     assert_eq!(stored["replicas_stored"], 1);
     assert_eq!(stored["relays_attempted"], 1);
     assert_eq!(stored["relays_without_space"], 0);
-    assert!(stored["earliest_relay_expiry_ms"].as_u64().unwrap() > 0);
+    let expiry = stored["earliest_relay_expiry_ms"].as_u64().unwrap();
+    assert!(expiry > 0);
     let (_, sender_status) = sender_api.get("/api/v1/status").await;
     let usage = &sender_status["media_storage"];
     assert_eq!(usage["quota_bytes"], 100);
@@ -6100,6 +6103,7 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
                 probe,
                 AppReply::ReplicaProbeResult {
                     availability: wbg_overlay::ReplicaAvailability::Missing,
+                    expires_at_ms: None,
                     ..
                 }
             ));
@@ -6488,7 +6492,10 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
         recipient_api.post(&check_relays, json!({})).await,
         (
             200,
-            json!({"complete": 1, "partial": 0, "expired": 0, "missing": 0, "unchecked": 0, "copy_goal": 3})
+            json!({
+                "complete": 1, "partial": 0, "expired": 0, "missing": 0, "unchecked": 0,
+                "copy_goal": 3, "earliest_relay_expiry_ms": expiry,
+            })
         )
     );
     let check_file_relays = format!(
@@ -7187,6 +7194,10 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
         .await;
     assert_eq!(code, 200);
     assert_eq!(details["unchecked"], 1);
+    assert_eq!(details["earliest_relay_expiry_ms"], expiry);
+    assert!(details["relays"].as_array().unwrap().contains(&json!({
+        "relay_spec": source_spec, "status": "complete", "expires_at_ms": expiry,
+    })));
     assert!(details["relays"].as_array().unwrap().contains(&json!({
         "relay_spec": corrupted_spec, "status": "unchecked",
     })));
@@ -8054,6 +8065,7 @@ async fn partial_repair_source(
                     AppCall::ReplicaProbe { .. } => AppReply::ReplicaProbeResult {
                         availability: wbg_overlay::ReplicaAvailability::Partial,
                         present: vec![1 << part.chunk_index],
+                        expires_at_ms: None,
                     },
                     AppCall::ReplicaGetChunk { chunk_index, .. } => {
                         if chunk_index == part.chunk_index && chunk_index == 1 {
@@ -8114,6 +8126,7 @@ async fn scheduled_repair_combines_partial_sources_and_honors_in_flight_deletion
             AppCall::ReplicaProbe { .. } => AppReply::ReplicaProbeResult {
                 availability: wbg_overlay::ReplicaAvailability::Missing,
                 present: Vec::new(),
+                expires_at_ms: None,
             },
             AppCall::ReplicaStageChunk {
                 chunk_index,
@@ -8229,6 +8242,7 @@ async fn stalled_video_relay(
                         return AppReply::ReplicaProbeResult {
                             availability: wbg_overlay::ReplicaAvailability::Partial,
                             present: vec![1 << 2],
+                            expires_at_ms: None,
                         };
                     }
                     if let AppCall::ReplicaGetChunk { chunk_index, .. } = call {

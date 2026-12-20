@@ -7414,21 +7414,22 @@
   function describeRelayCopies(status, contactId = null) {
     const goal = contactId && state.relayCopyGoals
       ? state.relayCopyGoals.goals.get(contactId) : status.copy_goal;
+    const complete = status.complete || 0;
+    const retention = complete > 0 ? relayRetentionAdvice(status, Boolean(contactId)) : "";
     if (goal > 0) {
-      const complete = status.complete || 0;
       const totals = [complete + " of " + goal + " requested relay copies reported complete"];
       if (status.unchecked) totals.push(status.unchecked + " unchecked");
       if (status.partial) totals.push(status.partial + " incomplete");
       if (status.expired) totals.push(status.expired + " expired");
       if (status.missing) totals.push(status.missing + " missing");
-      const next = complete < goal ? " Use Relay copy to place another copy." : "";
+      const next = retention || " Use Relay copy to place another copy.";
       return totals.join(" · ") + ". Independent storage is unverified." + next;
     }
-    if (status.complete > 1) {
-      return status.complete + " relays report complete copies.";
+    if (complete > 1) {
+      return complete + " relays report complete copies." + retention;
     }
-    if (status.complete) {
-      return "A connected relay reports a complete copy.";
+    if (complete) {
+      return "A connected relay reports a complete copy." + retention;
     }
     const descriptions = [];
     if (status.partial) {
@@ -7444,6 +7445,21 @@
       descriptions.push("Some connected relays could not be checked.");
     }
     return descriptions.join(" ") || "No relays connected.";
+  }
+
+  function relayRetentionAdvice(status, isDm) {
+    let earliest = relayExpiryDate(status.earliest_relay_expiry_ms);
+    for (const relay of status.relays || []) {
+      if (relay.status !== "complete") continue;
+      const date = relayExpiryDate(relay.expires_at_ms);
+      if (date && (!earliest || date < earliest)) earliest = date;
+    }
+    const action = isDm ? "Keep offline or copy to another relay" : "Save a local copy";
+    if (!earliest) return " Expiry unknown. Copies can disappear. " + action + ".";
+    const expiry = " Earliest reported expiry " + earliest.toLocaleString() + ".";
+    return expiry + (earliest.getTime() <= Date.now()
+      ? " That date has passed. Check again before relying on this copy."
+      : " " + action + " before then. Copies can disappear sooner.");
   }
 
   function relayAttachmentPath(messageId, attachmentIndex) {
@@ -7467,9 +7483,11 @@
   }
 
   function renderRelayProbeDetails(list, relays) {
-    const entries = (relays || []).map(({ relay_spec: spec, status }) => {
-      return makeEl("li", "", relayDisplayName(spec) + " · " +
-        (RELAY_COPY_LABELS[status] ?? "Unchecked"));
+    const entries = (relays || []).map(({ relay_spec: spec, status, expires_at_ms }) => {
+      const label = Object.hasOwn(RELAY_COPY_LABELS, status) ? RELAY_COPY_LABELS[status] : "Unchecked";
+      const expiry = status === "complete" ? relayExpiryDate(expires_at_ms) : null;
+      const note = status !== "complete" ? "" : expiry ? " · Reported expiry " + expiry.toLocaleString() : " · Expiry unknown";
+      return makeEl("li", "", relayDisplayName(spec) + " · " + label + note);
     });
     list.replaceChildren(...entries);
     list.classList.toggle("hidden", !entries.length);
@@ -8351,13 +8369,15 @@
     return paused > 0 ? paused + (paused === 1 ? " relay paused uploads" : " relays paused uploads") : "";
   }
 
-  function relayExpiryNotice(report) {
-    const deadline = report.earliest_relay_expiry_ms;
-    if (!Number.isSafeInteger(deadline) || deadline <= 0) {
-      return "";
-    }
+  function relayExpiryDate(deadline) {
+    if (!Number.isSafeInteger(deadline) || deadline <= 0) return null;
     const date = new Date(deadline);
-    return Number.isFinite(date.getTime()) ? "Earliest stated relay expiry " + date.toLocaleString() + "." : "";
+    return Number.isFinite(date.getTime()) ? date : null;
+  }
+
+  function relayExpiryNotice(report) {
+    const date = relayExpiryDate(report.earliest_relay_expiry_ms);
+    return date ? "Earliest stated relay expiry " + date.toLocaleString() + "." : "";
   }
 
   function relayCopyNotice(report) {

@@ -2575,6 +2575,7 @@ const videoSaveRetries = [];
 let retryVideoSaveFits = false;
 const videoRelayChecks = [];
 const attachmentRelayChecks = [];
+let nextRelayCheck = null;
 const relayGoalChanges = [];
 const attachmentShareCalls = [];
 const watchSyncCalls = [];
@@ -3442,6 +3443,11 @@ globalThis.window = {
     if (path.endsWith("/check-video-relays") || path.endsWith("/check-relays")) {
       const calls = path.endsWith("/check-video-relays") ? videoRelayChecks : attachmentRelayChecks;
       calls.push({ path, method: init.method, body: JSON.parse(init.body || "{}") });
+      if (nextRelayCheck) {
+        const result = nextRelayCheck;
+        nextRelayCheck = null;
+        return Response.json(result);
+      }
       if (path === "/api/v1/messages/seed-read-msg-1/attachments/2/check-relays" &&
           relayGoalChanges.at(-1)?.copies === 3) {
         return Response.json({ complete: 1, partial: 0, expired: 0, missing: 0, unchecked: 1, copy_goal: 3, relays: [
@@ -6602,6 +6608,32 @@ if (videoRelayChecks[0]?.path !== "/api/v1/messages/seed-read-msg-1/attachments/
     !relayCopyNote.textContent.includes("could not be checked") || videoRequests().length) {
   throw new Error("An explicit relay check should report expiry and unanswered peers without a download");
 }
+const relayDeadline = Date.now() + 86400000;
+const statedDate = new Date(relayDeadline).toLocaleString();
+nextRelayCheck = { complete: 1, unchecked: 1, earliest_relay_expiry_ms: relayDeadline, relays: [
+  { relay_spec: restoreRelaySpec, status: "complete", expires_at_ms: relayDeadline },
+  { relay_spec: handoffDestinationSpec, status: "unchecked", expires_at_ms: relayDeadline - 3600000 },
+] };
+await checkVideoRelays.click();
+if (!relayCopyNote.textContent.includes("Earliest reported expiry " + statedDate) ||
+    !relayCopyNote.textContent.includes("Keep offline or copy to another relay") ||
+    !collectText(watchRelayDetails.children[0]).includes("Reported expiry " + statedDate) ||
+    collectText(watchRelayDetails.children[1]).includes("expiry") || videoRequests().length) {
+  throw new Error("Only complete copies can report an advisory expiry in Watch");
+}
+nextRelayCheck = { complete: 1, earliest_relay_expiry_ms: -1, relays: [
+  { relay_spec: restoreRelaySpec, status: "complete", expires_at_ms: Number.MAX_SAFE_INTEGER },
+] };
+await checkVideoRelays.click();
+if (!relayCopyNote.textContent.includes("Expiry unknown") || relayCopyNote.textContent.includes(statedDate) ||
+    !collectText(watchRelayDetails).includes("Expiry unknown") || videoRequests().length ||
+    relayRestoreCalls.length || relayScheduleCalls.length) {
+  throw new Error("An invalid date must clear the earlier deadline without starting a transfer or repair");
+}
+await checkVideoRelays.click();
+if (!relayCopyNote.textContent.includes("expired copy") || relayCopyNote.textContent.includes("Expiry unknown")) {
+  throw new Error("A later check with no complete copies must replace the earlier expiry advice");
+}
 const saveWatchVideo = byId.get("btn-watch-save-progress");
 if (videoRetentionCalls.length || saveWatchVideo.classList.contains("hidden")) {
   throw new Error("Saving while watching must be offered without starting implicitly");
@@ -6732,6 +6764,7 @@ const checkOfflineRelays = findNodes(attachmentCard("offline.webm"), (node) =>
 await checkOfflineRelays.click();
 const goalReport = collectText(attachmentCard("offline.webm"));
 if (!goalReport.includes("1 of 3") || !goalReport.includes("1 unchecked") ||
+    !goalReport.includes("Expiry unknown. Copies can disappear.") ||
     attachmentRelayChecks.length + videoRelayChecks.length !== checksBeforeGoal + 1 ||
     !attachmentRelayChecks.at(-1).body.include_details || mediaDownloads.length !== downloadsBeforeGoal) {
   throw new Error("Only complete relay copies count toward the goal, even when a copy is available offline");
@@ -6742,6 +6775,13 @@ if (relayGoalChanges.length !== 2 || relayGoalChanges[1].contact_id !== bobAlert
     relayGoalChanges[1].copies !== 0 || attachmentRelayChecks.length + videoRelayChecks.length !== checksBeforeGoal + 1 ||
     mediaDownloads.length !== downloadsBeforeGoal || relayRestoreCalls.length || relayScheduleCalls.length) {
   throw new Error("Clearing the DM copy goal must not start another check or transfer");
+}
+nextRelayCheck = { complete: 1, earliest_relay_expiry_ms: relayDeadline };
+await findNodes(attachmentCard("offline.webm"), node =>
+  node.tagName === "BUTTON" && node.textContent === "Check relay copies")[0].click();
+if (!collectText(attachmentCard("offline.webm")).includes("Earliest reported expiry " + statedDate) ||
+    mediaDownloads.length !== downloadsBeforeGoal || relayRestoreCalls.length || relayScheduleCalls.length) {
+  throw new Error("A summary-only expiry must be visible on the attachment without fetching or renewing it");
 }
 const restoreRelay = findNodes(attachmentCard("offline.webm"), (node) =>
   node.tagName === "BUTTON" && node.textContent === "Restore relay copy")[0];

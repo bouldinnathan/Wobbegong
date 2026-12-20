@@ -7596,9 +7596,10 @@ fn handle_overlay_rpc_call(call: AppCall, core: &DaemonCore) -> AppReply {
                 || AppReply::Error {
                     message: "replica status unavailable".into(),
                 },
-                |(availability, present)| AppReply::ReplicaProbeResult {
+                |(availability, present, expires_at_ms)| AppReply::ReplicaProbeResult {
                     availability,
                     present,
+                    expires_at_ms,
                 },
             ),
         AppCall::RouteDescriptorFetch { target_id } => AppReply::RouteDescriptorResult {
