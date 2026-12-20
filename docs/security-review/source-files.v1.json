@@ -59,6 +59,7 @@
     "crates/wbg-daemon/src/bin/wbg/discord_package/zip_input.rs",
     "crates/wbg-daemon/src/bin/wbg/discrub.rs",
     "crates/wbg-daemon/src/bin/wbg/media_handoff.rs",
+    "crates/wbg-daemon/src/bin/wbg/update_status.rs",
     "crates/wbg-daemon/src/bin/wbgd.rs",
     "crates/wbg-daemon/src/bin/wobbegong.rs",
     "crates/wbg-daemon/src/bin/wobbegong/systemd.rs",

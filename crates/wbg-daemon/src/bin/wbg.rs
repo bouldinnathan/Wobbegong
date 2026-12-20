@@ -42,6 +42,9 @@ mod discord_package;
 mod discrub;
 #[path = "wbg/media_handoff.rs"]
 mod media_handoff;
+#[cfg(target_os = "linux")]
+#[path = "wbg/update_status.rs"]
+mod update_status;
 
 const MAX_PASSPHRASE_INPUT_BYTES: usize = 4096;
 const MAX_ARCHIVE_SEARCH_INPUT_BYTES: usize = 16 * 1024;
@@ -2049,6 +2052,7 @@ fn usage_text() -> &'static str {
         "  --service-vault          Use the vault explicitly selected for the Linux user service\n\n",
         "Commands:\n",
         "  status\n",
+        "  updates                  Show Linux update settings, versions and restart instructions\n",
         "  ui url [--port]          Print the headless browser URL or its port\n",
         "  ui access-code           Generate a one-time headless browser code\n",
         "  ui cancel-code           Cancel the unused code and keep paired browsers connected\n",
@@ -2130,6 +2134,14 @@ fn usage_text() -> &'static str {
     )
 }
 
+fn default_router_directory() -> Option<PathBuf> {
+    env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
+        .map(|state| state.join("wobbegong-router"))
+}
+
 fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
     if let [group, action, host] = args.as_slice()
         && group == "relay"
@@ -2150,14 +2162,10 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
     let mut explicit = take_opt(&mut args, "--data-dir")?.map(PathBuf::from);
     if args.first().is_some_and(|group| group == "router") {
         if explicit.is_none() {
-            let state = env::var_os("XDG_STATE_HOME")
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-                .or_else(|| {
-                    env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))
-                })
-                .ok_or("Use --data-dir to select your router's state directory.")?;
-            explicit = Some(state.join("wobbegong-router"));
+            explicit = Some(
+                default_router_directory()
+                    .ok_or("Use --data-dir to select your router's state directory.")?,
+            );
         }
         if args.get(1).is_some_and(|cmd| cmd == "fingerprint") && args.len() == 2 {
             args[0] = "relay".into();
@@ -2282,6 +2290,15 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     let config = DaemonConfig::with_discovered_vault(explicit, profile.as_deref());
+    if matches!(args.as_slice(), [command] if command == "updates") {
+        #[cfg(target_os = "linux")]
+        {
+            update_status::show(&config);
+            return Ok(ExitCode::SUCCESS);
+        }
+        #[cfg(not(target_os = "linux"))]
+        return Err("Update status is available on Linux.".into());
+    }
     if let Some(error) = config.vault_selection_error()
         && args.first().is_some_and(|arg| {
             !matches!(

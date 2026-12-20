@@ -132,7 +132,7 @@ To skip automatic connections once, quit the running app and use
 `/usr/bin/wobbegong --offline`. Reopen the normal menu entry to use a remote relay.
 Desktop clients need no inbound firewall rule.
 
-## Automatic connections in development
+## Automatic connections
 
 With an updated client and router, leave **Relay host** blank. Unlock your
 account and choose **Review nearby router**. Check the fingerprint with its
@@ -196,13 +196,36 @@ the `WBG_ROUTER_BOOTSTRAP` line in `~/.config/wobbegong/router.env`,
 replacing `none`. If you set `XDG_CONFIG_HOME`, use that directory in place
 of `~/.config`. Run `systemctl --user restart wobbegong-router.service`.
 
-Use the same command with `status` instead of `relay fingerprint` to see
+## Messaging across two routers
+
+From v0.1.3, only one router needs to accept the connection. Update and
+restart both routers and clients. Each client can stay connected to its
+own router. On the router that initiated the link, run
+`wbg router fingerprint`. Share the fingerprint with the upstream operator
+over a trusted channel. That operator runs `wbg router links` and then
+`wbg router approve`, checking the fingerprint before accepting.
+
+Run `wbg router links` again on both hosts. Look for **return forwarding
+available**. If a DM is pending, open **Mesh → Network diagnostics** to
+see whether it is queued on this device or waiting for the recipient’s
+receipt. Check for missing approval or an older router before changing
+network settings. A retry keeps the original message.
+
+Use the earlier fingerprint command with `status` instead of `relay fingerprint` to see
 `mailbox_pending`, `mailbox_evicted_since_start` and
 `mailbox_expired_since_start`. Counts refer to encrypted frames. A queue
 expires after 30 days with no new frame for that destination. Only a
 recipient receipt confirms delivery.
 
 ## Updates
+
+Run `wbg updates` to check automatic updates, the last scheduled run when
+available, and installed and running versions. This command only reads
+status. A successful system update can leave an older process running.
+
+If switching from the old package repository, use the current install
+command for the same role. A failed refresh or rejected package restores
+the previous feed settings. Setup preserves your router identity and vault.
 
 Ubuntu and Debian use `sudo apt-get update && sudo apt-get install --only-upgrade wobbegong`.
 Arch and Manjaro use `sudo pacman -Syu`, which upgrades the entire system.

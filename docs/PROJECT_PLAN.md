@@ -127,7 +127,7 @@ browser access behind SSH. Review protocol changes independently.
 - [x] REL-08 Correct the v0.1.0 headless notes, move private build instructions out of the quick start and give OS-specific prerequisite fixes.
 - [x] REL-09 [released] Check privileges, session readiness, locked or ambiguous vaults and shadowed launchers before setup. Give a usable pairing fallback.
 - [x] REL-10 Preserve role, keys and settings on feed migration. Simulate cancellation, invalid signatures and failed refresh without breaking unrelated updates.
-- [ ] REL-11 Show effective update settings, last result and running versus installed versions. Offer safe restart choices and warn about vault locking.
+- [ ] REL-11 [implemented] Show effective update settings, last result and running versus installed versions. Offer safe restart choices and warn about vault locking.
 - [x] REL-12 Remove only project services, timers and feed entries on request. Preserve data by default and document separate permanent deletion.
 - [ ] REL-13 Verify fresh install and upgrade on Ubuntu 24.04, including APT migration and update preferences.
 - [ ] REL-14 Verify fresh install and upgrade on Debian 13, including removal, reinstall and same-account unlock.

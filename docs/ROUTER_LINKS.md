@@ -1,7 +1,7 @@
 # Send direct messages through two Wobbegong routers
 
-These commands apply to the development build after Linux v0.1.2. Update both
-routers and clients before using them. The desktop clients can stay on their own routers.
+These commands require Linux v0.1.3 or later. Update both routers and
+clients before using them. Desktop clients can stay on their own routers.
 Only one router needs to accept a connection from the other. Keep the network
 on a trusted LAN or VPN during the trial.
 

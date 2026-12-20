@@ -71,6 +71,11 @@ receipt can mean that the return path is down.
 
 ## Updates
 
+Run `wbg updates` to compare installed and running versions and check
+automatic updates. After an upgrade, reopen the desktop or restart your
+service. A headless restart locks the vault. Restarting a router briefly
+interrupts forwarding.
+
 If you installed from the former release repository, rerun the command for
 your install type once to switch your package feed to this repository.
 

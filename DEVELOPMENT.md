@@ -26,8 +26,8 @@ check a local router’s fingerprint with its operator and choose **Trust and
 connect**. You can also enter a host under **Mesh**. Wobbegong reconnects to
 approved routers automatically. A first router can run on its own.
 
-This development build adds [automatic connections and privacy settings](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#automatic-connections-in-development).
-The published v0.1.2 packages still require a host on first use. There is
+See [automatic connections and privacy settings](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#automatic-connections).
+The older v0.1.2 packages require a host on first use. There is
 currently no public list of recommended routers.
 
 The commands below are for private test packages and source builds.
