@@ -536,8 +536,10 @@ no credit. Keep payouts, markets and outside compute disabled.
   The development [relay copy check](MEDIA.md#encrypted-media-storage)
   shows the earliest reported expiry and per-router dates so a reader can
   keep or transfer a file before expiry. Uploads and later checks agreed
-  on the same deadline. A missing date promises no retention. Sponsorship,
-  grace and coordinated handoff still need work.
+  on the same deadline. A missing date promises no retention. When a copy
+  would expire just after a scheduled probe, the next check can wait up to
+  one extra minute to verify the loss. The date alone never starts an upload.
+  Sponsorship, grace and coordinated handoff still need work.
 
 - [ ] STORE-15 Support separate quotas on disks, NAS and authorized cloud stores. Check actual retrieval, owner withdrawal and correlated failures, including a whole operator going offline.
 - [ ] STORE-16 Enforce conversation retention, edit and retraction windows across managed quotes, indexes and restores. Keep independent grants separate from revocable references.

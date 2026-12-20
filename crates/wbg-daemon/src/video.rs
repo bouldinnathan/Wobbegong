@@ -220,7 +220,7 @@ pub(crate) struct RelayObservation {
     pub(crate) index: usize,
     pub(crate) availability: ReplicaAvailability,
     pub(crate) present: Vec<u8>,
-    expires_at_ms: Option<u64>,
+    pub(crate) expires_at_ms: Option<u64>,
 }
 
 impl VideoPlayback {

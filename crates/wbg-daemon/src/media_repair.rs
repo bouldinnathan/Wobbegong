@@ -22,6 +22,32 @@ use crate::types::{AttachmentRef, MediaReplicationReport};
 const REPAIR_RECHECK_MS: u64 = 10 * 60 * 1000;
 const REPAIR_TICK: Duration = Duration::from_secs(15);
 
+// A check just before expiry could miss the loss for another ten minutes.
+// A relay can postpone one probe by at most one minute. It cannot shorten
+// the interval, suppress later checks or authorize an upload with a date.
+fn next_repair_check(normal_ms: u64, expires_at_ms: Option<u64>) -> u64 {
+    expires_at_ms
+        .and_then(|expiry| expiry.checked_add(1_000))
+        .filter(|&probe| probe > normal_ms && probe <= normal_ms.saturating_add(60_000))
+        .unwrap_or(normal_ms)
+}
+
+#[test]
+fn relay_expiry_cannot_accelerate_or_suppress_a_scheduled_check() {
+    let due = REPAIR_RECHECK_MS;
+    for expiry in [
+        None,
+        Some(0),
+        Some(due - 1_000),
+        Some(due + 60_000),
+        Some(u64::MAX),
+    ] {
+        assert_eq!(next_repair_check(due, expiry), due);
+    }
+    assert_eq!(next_repair_check(due, Some(due)), due + 1_000);
+    assert_eq!(next_repair_check(due, Some(due + 59_000)), due + 60_000);
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RestoreRelayCopyRequest {
@@ -552,8 +578,8 @@ impl DaemonCore {
         };
         let cap = repair_capability(&access.attachment)?;
         let handle = media_replica_handle(cap.blob_cid.as_bytes(), &cap.media_key);
-        let outcome = if job.attachment_handle != handle {
-            "attachment_changed"
+        let (outcome, expiry) = if job.attachment_handle != handle {
+            ("attachment_changed", None)
         } else {
             self.check_scheduled_destination(&job.relay_spec, &access, &cap, handle, false)
                 .await
@@ -566,7 +592,8 @@ impl DaemonCore {
             if outcome == "attachment_changed" {
                 rt.vault.cancel_relay_repair(job.id)?;
             } else {
-                rt.vault.record_relay_repair(job.id, next, outcome)?;
+                rt.vault
+                    .record_relay_repair(job.id, next_repair_check(next, expiry), outcome)?;
             }
         }
         Ok(())
@@ -596,7 +623,8 @@ impl DaemonCore {
                 handle,
                 seed.attempts == 1,
             )
-            .await)
+            .await
+            .0)
     }
 
     async fn check_scheduled_destination(
@@ -606,22 +634,22 @@ impl DaemonCore {
         cap: &AttachmentCapability,
         handle: [u8; 32],
         initial_seed: bool,
-    ) -> &'static str {
+    ) -> (&'static str, Option<u64>) {
         let relays = self.client_routers().await;
         let Ok(destination) = connected_relay(&relays, spec) else {
-            return "destination_unavailable";
+            return ("destination_unavailable", None);
         };
         if !self.media_upload_allowed(&destination) {
-            return "destination_unavailable";
+            return ("destination_unavailable", None);
         }
         let Ok(_permit) = self.attachment_transfer_slot.try_acquire() else {
-            return "transfer_busy";
+            return ("transfer_busy", None);
         };
         if self.check_replica_repair(access).await.is_err() {
-            return "interrupted";
+            return ("interrupted", None);
         }
         let Ok(ciphertext_bytes) = validate_replica_extent(&access.attachment) else {
-            return "attachment_changed";
+            return ("attachment_changed", None);
         };
         // First verify and offer the entire local original. A router's
         // availability report alone never triggers a private announcement.
@@ -629,14 +657,16 @@ impl DaemonCore {
             let reports = self
                 .probe_relay_availability(vec![destination.clone()], handle, ciphertext_bytes)
                 .await;
-            match reports.first().map(|report| report.availability) {
-                Some(ReplicaAvailability::Complete) => return "reported_complete",
-                None => return "destination_unchecked",
+            match reports.first() {
+                Some(report) if report.availability == ReplicaAvailability::Complete => {
+                    return ("reported_complete", report.expires_at_ms);
+                }
+                None => return ("destination_unchecked", None),
                 _ => {}
             }
         }
         if self.check_replica_repair(access).await.is_err() {
-            return "interrupted";
+            return ("interrupted", None);
         }
         let source = if access.seed_id.is_some() {
             RepairSource::Local
@@ -652,11 +682,13 @@ impl DaemonCore {
             .transfer_repair(source, &[destination], access, cap, handle)
             .await
         {
-            Ok((report, _)) if report.replicas_stored == 1 => "confirmed",
-            Ok((report, _)) if report.relays_paused == Some(1) => "destination_paused",
-            Ok((report, _)) if report.relays_without_space == 1 => "destination_full",
-            Err(DaemonError::NotFound(_)) => "source_unavailable",
-            _ => "unconfirmed",
+            Ok((report, _)) if report.replicas_stored == 1 => {
+                ("confirmed", report.earliest_relay_expiry_ms)
+            }
+            Ok((report, _)) if report.relays_paused == Some(1) => ("destination_paused", None),
+            Ok((report, _)) if report.relays_without_space == 1 => ("destination_full", None),
+            Err(DaemonError::NotFound(_)) => ("source_unavailable", None),
+            _ => ("unconfirmed", None),
         }
     }
 }

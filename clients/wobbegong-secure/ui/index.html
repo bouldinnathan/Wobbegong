@@ -1488,7 +1488,7 @@
           <h4>Scheduled repair</h4>
           <label for="relay-repair-destination">Destination relay</label>
           <select id="relay-repair-destination" class="field-input" required></select>
-          <p class="muted-note">Until you cancel, Wobbegong can check this relay every ten minutes while unlocked and upload a verified copy when one is missing, incomplete or expired.</p>
+          <p class="muted-note">Until you cancel, Wobbegong can check this relay while unlocked, at most once every ten minutes. A check may wait up to one extra minute for a copy to expire. Wobbegong uploads a verified copy only if the relay reports it missing, incomplete or expired.</p>
           <button type="submit" id="btn-schedule-relay-repair" class="btn btn-primary" disabled>Schedule repair</button>
         </form>
         <div class="inline-row">

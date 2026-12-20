@@ -8316,6 +8316,11 @@ async fn scheduled_repair_combines_partial_sources_and_honors_in_flight_deletion
     }
     let destination = wbg_overlay::OverlayNode::bind_loopback(true).await.unwrap();
     let (writes, mut received) = mpsc::unbounded_channel();
+    let last_part = chunks.last().unwrap().chunk_index;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let expiry = u64::try_from(now.as_millis()).unwrap() + 630_000;
     destination
         .set_sync_call_handler(move |call| match call {
             AppCall::ReplicaProbe { .. } => AppReply::ReplicaProbeResult {
@@ -8330,13 +8335,13 @@ async fn scheduled_repair_combines_partial_sources_and_honors_in_flight_deletion
                 ..
             } => {
                 writes.send((chunk_index, data, part_hashes)).unwrap();
-                // A legacy destination accepts the part without negotiating unordered staging.
+                // Legacy sequential staging reports expiry only on the final acknowledgment.
                 AppReply::ReplicaStageChunkAck {
                     accepted: true,
                     verified_complete: None,
                     refusal: None,
                     uploads_paused: false,
-                    expires_at_ms: None,
+                    expires_at_ms: (chunk_index == last_part).then_some(expiry),
                 }
             }
             _ => AppReply::Error {
@@ -8369,6 +8374,10 @@ async fn scheduled_repair_combines_partial_sources_and_honors_in_flight_deletion
         jobs["jobs"][0]["id"] == job["id"] && jobs["jobs"][0]["last_result"] == "confirmed"
     })
     .await;
+    assert_eq!(
+        api.get(JOBS).await.1["jobs"][0]["next_check_ms"],
+        expiry + 1_000
+    );
     let mut offered: Vec<u8> = chunks
         .iter()
         .flat_map(|part| *blake3::hash(&part.ciphertext).as_bytes())
