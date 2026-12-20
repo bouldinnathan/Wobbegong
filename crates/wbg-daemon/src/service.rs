@@ -103,6 +103,8 @@ mod membership;
 mod network;
 #[path = "node_links.rs"]
 pub(crate) mod node_links;
+#[path = "offline_saves.rs"]
+mod offline_saves;
 #[path = "relay_replace.rs"]
 mod relay_replace;
 #[path = "request_limits.rs"]
@@ -321,6 +323,7 @@ pub(crate) struct DaemonCore {
     media_limit_reload: StdMutex<()>,
     pub(crate) attachment_transfer_slot: Semaphore,
     pub(crate) relay_repair_notify: Notify,
+    offline_saves: offline_saves::SaveWorker,
     pub(crate) youtube_metadata: Option<crate::youtube::YouTubeMetadata>,
     pub(crate) history_search_slot: Arc<Semaphore>,
     /// Vaultless persistent zero-knowledge DHT store (`<data-dir>/relay-dht/dht.sqlite`) when `relay_enabled`.
@@ -468,6 +471,7 @@ impl DaemonCore {
             media_limit_reload: StdMutex::new(()),
             attachment_transfer_slot: Semaphore::new(1),
             relay_repair_notify: Notify::new(),
+            offline_saves: offline_saves::SaveWorker::default(),
             youtube_metadata: crate::youtube::YouTubeMetadata::from_environment(),
             history_search_slot: Arc::new(Semaphore::new(1)),
             relay_dht,
@@ -511,6 +515,7 @@ impl DaemonCore {
             Self::spawn_metadata_sync_worker(Arc::clone(&core), shutdown_rx.clone()),
             Self::spawn_outbox_worker(Arc::clone(&core), shutdown_rx.clone()),
             Self::spawn_relay_repair_worker(Arc::clone(&core), shutdown_rx.clone()),
+            Self::spawn_offline_save_worker(Arc::clone(&core), shutdown_rx.clone()),
         ];
         // Enabling a private profile requires a restart, so every listener
         // and discovery worker starts under the same admission policy.
@@ -1886,6 +1891,7 @@ impl DaemonCore {
         self.set_unlocked_vault_mirror(Some(Arc::clone(&runtime.vault)));
         *guard = Some(runtime);
         drop(guard);
+        self.offline_saves.wake.notify_one();
         self.check_local_enrollment().await;
         self.network.wake.notify_one();
     }
@@ -6789,6 +6795,7 @@ impl DaemonCore {
             .get(attachment_index)
             .ok_or_else(|| DaemonError::NotFound("message attachment".to_string()))?;
         let cid = parse_wbg0_or_hex_32(&attachment.blob_cid)?;
+        self.stop_offline_saves_for_copy(rt, &cid)?;
         let removed = self.blockstore.delete_attachment_copy(&cid)?;
         rt.media_chunks.cancel_video_retention(&cid);
         Ok(removed)

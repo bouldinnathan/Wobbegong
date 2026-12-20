@@ -471,6 +471,11 @@ impl DaemonCore {
         let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
         video.check_access(rt)?;
         let (_, attachment) = dm_attachment(rt, message_id, index)?;
+        if action != VideoSaveAction::Cancel && Self::offline_save_pending(rt, video.handle)? {
+            return Err(DaemonError::Conflict(
+                "this video is already queued for offline saving".into(),
+            ));
+        }
         let cache = &mut rt.media_chunks;
         let current = cache
             .retention

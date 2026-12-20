@@ -38,9 +38,9 @@ pub use kdf::{
 pub use models::{
     ChannelKind, ChannelRecord, ContactRecord, DhtRecordHeader, DhtSubkeyEntry, DmSearchCursor,
     DmSearchMatch, DmSearchPage, DmSessionRecord, LocalAccountRecord, MessageRecord,
-    MessageScopeKind, OutboxEntry, PreKeyKind, PreKeyRecord, ReactionSummary, ReceiptState,
-    RelayRepairJob, SavedMessageMatch, SavedMessageSearchPage, SenderKeyRecord, SpaceRecord,
-    SpaceSearchMatch, TombstoneRecord,
+    MessageScopeKind, OfflineSaveJob, OutboxEntry, PreKeyKind, PreKeyRecord, ReactionSummary,
+    ReceiptState, RelayRepairJob, SavedMessageMatch, SavedMessageSearchPage, SenderKeyRecord,
+    SpaceRecord, SpaceSearchMatch, TombstoneRecord,
 };
 pub use relay_dht::{RELAY_DHT_DB_FILENAME, RelayDhtStore};
 pub use vault::{VAULT_DB_FILENAME, VAULT_SALT_FILENAME, VaultDb, VaultFiles};

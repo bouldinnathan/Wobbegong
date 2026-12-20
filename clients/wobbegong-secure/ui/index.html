@@ -632,7 +632,17 @@
           <div id="profile-disk-use" class="muted-note" role="status" aria-atomic="true"></div>
           <button type="button" id="btn-manage-local-media" class="btn btn-secondary btn-sm"
                   aria-expanded="false" aria-controls="local-media-inventory">Manage local copies</button>
+          <button type="button" id="btn-offline-saves" class="btn btn-secondary btn-sm hidden"
+                  aria-expanded="false" aria-controls="offline-save-queue">Offline saves</button>
           <button type="button" id="btn-manage-relay-repairs" class="btn btn-secondary btn-sm">Manage relay repairs</button>
+          <section id="offline-save-queue" class="stack-form hidden" aria-labelledby="btn-offline-saves">
+            <p class="muted-note">Encrypted parts count toward your media limit. Saves resume after you unlock. Cancel removes unfinished parts. Dismiss keeps the saved file.</p>
+            <div class="inline-row">
+              <span id="offline-save-status" class="muted-note" role="status"></span>
+              <button type="button" class="btn btn-secondary btn-xs" id="btn-refresh-offline-saves">Refresh</button>
+            </div>
+            <ul id="offline-save-jobs" aria-label="Offline saves"></ul>
+          </section>
           <div id="local-media-inventory" class="stack-form hidden">
             <p class="muted-note">Copies from saved conversations. Removing the only copy can make a file unavailable.</p>
             <form id="local-media-search-form" class="inline-row">

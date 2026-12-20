@@ -7,9 +7,9 @@ use crate::kdf::{
 use crate::models::{
     ChannelKind, ChannelRecord, ContactRecord, DhtRecordHeader, DhtSubkeyEntry, DmSearchCursor,
     DmSearchMatch, DmSearchPage, DmSessionRecord, LocalAccountRecord, MessageRecord,
-    MessageScopeKind, OutboxEntry, PendingDm, PendingDmRetry, PreKeyKind, PreKeyRecord,
-    ReactionSummary, ReceiptState, RelayRepairJob, SavedMessageMatch, SavedMessageSearchPage,
-    SenderKeyRecord, SpaceRecord, SpaceSearchMatch, TombstoneRecord,
+    MessageScopeKind, OfflineSaveJob, OutboxEntry, PendingDm, PendingDmRetry, PreKeyKind,
+    PreKeyRecord, ReactionSummary, ReceiptState, RelayRepairJob, SavedMessageMatch,
+    SavedMessageSearchPage, SenderKeyRecord, SpaceRecord, SpaceSearchMatch, TombstoneRecord,
 };
 use ed25519_dalek::{Signer, SigningKey};
 use rand_core::OsRng;
@@ -321,6 +321,19 @@ CREATE INDEX IF NOT EXISTS idx_messages_unread_dm_by_time
     WHERE scope_kind = 'dm' AND sender_id = scope_id AND deleted = 0
       AND receipt_state <> 'read_by_recipient';
 DROP INDEX IF EXISTS idx_messages_unread_dm;
+
+-- Keep the staging key until the worker can discard unfinished ciphertext,
+-- even when the source message is removed in the meantime.
+CREATE TABLE IF NOT EXISTS offline_saves (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id TEXT NOT NULL,
+    attachment_index INTEGER NOT NULL CHECK (attachment_index >= 0),
+    attachment_handle BLOB NOT NULL UNIQUE CHECK (length(attachment_handle) = 32),
+    stage_key BLOB NOT NULL UNIQUE CHECK (length(stage_key) = 32),
+    saved_bytes INTEGER NOT NULL DEFAULT 0 CHECK (saved_bytes >= 0),
+    status TEXT NOT NULL DEFAULT 'queued',
+    next_attempt_ms INTEGER NOT NULL DEFAULT 0 CHECK (next_attempt_ms >= 0)
+);
 
 CREATE TABLE IF NOT EXISTS relay_repairs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -845,6 +858,114 @@ impl VaultDb {
             return Err(VaultError::NotFound("router link".into()));
         }
         Ok(())
+    }
+
+    /// Queues an offline save, returning the existing ID for a duplicate attachment.
+    /// Returns `None` when all 32 slots are taken by other attachments.
+    ///
+    /// # Errors
+    ///
+    /// Returns a vault error on a failed write, reused staging key or invalid index.
+    pub fn queue_offline_save(
+        &self,
+        message_id: &str,
+        attachment_index: usize,
+        attachment_handle: &[u8; 32],
+        stage_key: &[u8; 32],
+    ) -> Result<Option<i64>> {
+        const MAX_JOBS: i64 = 32;
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing = tx
+            .query_row(
+                "SELECT id FROM offline_saves WHERE attachment_handle = ?1",
+                params![attachment_handle],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if existing.is_some() {
+            return Ok(existing);
+        }
+        let count: i64 =
+            tx.query_row("SELECT count(*) FROM offline_saves", [], |row| row.get(0))?;
+        if count >= MAX_JOBS {
+            return Ok(None);
+        }
+        let index = i64::try_from(attachment_index)
+            .map_err(|_| VaultError::InvalidInput("attachment index out of range".into()))?;
+        tx.execute(
+            "INSERT INTO offline_saves (message_id, attachment_index, attachment_handle, stage_key)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![message_id, index, attachment_handle, stage_key],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(Some(id))
+    }
+
+    /// Lists offline saves in the order they were queued.
+    ///
+    /// # Errors
+    ///
+    /// Returns a vault error if the queue cannot be read.
+    pub fn list_offline_saves(&self) -> Result<Vec<OfflineSaveJob>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, message_id, attachment_index, attachment_handle, stage_key,
+                    saved_bytes, status, next_attempt_ms FROM offline_saves ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], read_offline_save)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Looks up a single queued save, returning `None` after removal.
+    ///
+    /// # Errors
+    ///
+    /// Returns a vault error if the queue cannot be read.
+    pub fn offline_save(&self, id: i64) -> Result<Option<OfflineSaveJob>> {
+        let conn = self.lock_conn()?;
+        Ok(conn
+            .query_row(
+                "SELECT id, message_id, attachment_index, attachment_handle, stage_key,
+                    saved_bytes, status, next_attempt_ms FROM offline_saves WHERE id = ?1",
+                [id],
+                read_offline_save,
+            )
+            .optional()?)
+    }
+
+    /// Records progress only if the original job is still queued.
+    ///
+    /// # Errors
+    ///
+    /// Returns a vault error if the write fails or a counter exceeds the database range.
+    pub fn update_offline_save(
+        &self,
+        id: i64,
+        saved_bytes: u64,
+        status: &str,
+        next_attempt_ms: u64,
+    ) -> Result<()> {
+        let saved_bytes = u64_to_sql(saved_bytes, "saved_bytes")?;
+        let next_attempt_ms = u64_to_sql(next_attempt_ms, "next_attempt_ms")?;
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE offline_saves SET saved_bytes = ?2, status = ?3, next_attempt_ms = ?4
+             WHERE id = ?1",
+            params![id, saved_bytes, status, next_attempt_ms],
+        )?;
+        Ok(())
+    }
+
+    /// Removes a job after the worker has handled its staged ciphertext.
+    ///
+    /// # Errors
+    ///
+    /// Returns a vault error if deletion fails.
+    pub fn remove_offline_save(&self, id: i64) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        Ok(conn.execute("DELETE FROM offline_saves WHERE id = ?1", [id])? != 0)
     }
 
     /// Records recurring consent, returning the existing ID on an identical retry.
@@ -4652,6 +4773,25 @@ fn sql_to_u32(value: i64, field: &str) -> Result<u32> {
 fn sql_to_u16(value: i64, field: &str) -> Result<u16> {
     u16::try_from(value)
         .map_err(|_| VaultError::CorruptVault(format!("out-of-range u16 {value} in {field}")))
+}
+
+fn read_offline_save(row: &rusqlite::Row<'_>) -> rusqlite::Result<OfflineSaveJob> {
+    let unsigned = |index: usize| {
+        let value: i64 = row.get(index)?;
+        u64::try_from(value).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(index, value))
+    };
+    let index: i64 = row.get(2)?;
+    Ok(OfflineSaveJob {
+        id: row.get(0)?,
+        message_id: row.get(1)?,
+        attachment_index: usize::try_from(index)
+            .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(2, index))?,
+        attachment_handle: row.get(3)?,
+        stage_key: row.get(4)?,
+        saved_bytes: unsigned(5)?,
+        status: row.get(6)?,
+        next_attempt_ms: unsigned(7)?,
+    })
 }
 
 fn query_reaction_counts_conn(conn: &Connection, message_id: &str) -> Result<Vec<ReactionSummary>> {

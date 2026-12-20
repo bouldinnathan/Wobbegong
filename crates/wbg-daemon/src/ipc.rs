@@ -2579,6 +2579,23 @@ async fn dispatch_json_route(
             };
             to_val(status)
         }
+        ("GET", ["api", "v1", "offline-saves"]) => core.list_offline_saves().await,
+        (
+            "POST",
+            [
+                "api",
+                "v1",
+                "offline-saves",
+                id,
+                action @ ("retry" | "cancel"),
+            ],
+        ) => {
+            let id = id
+                .parse::<i64>()
+                .map_err(|_| DaemonError::InvalidInput("invalid offline save ID".into()))?;
+            core.change_offline_save(id, *action == "retry").await?;
+            Ok(json!({"ok": true}))
+        }
         (
             "POST",
             [
@@ -2588,7 +2605,7 @@ async fn dispatch_json_route(
                 msg_id,
                 "attachments",
                 index,
-                "keep-offline",
+                action @ ("keep-offline" | "queue-offline"),
             ],
         ) => {
             #[derive(serde::Deserialize)]
@@ -2601,6 +2618,12 @@ async fn dispatch_json_route(
                 .parse::<usize>()
                 .map_err(|_| DaemonError::InvalidInput("invalid attachment index".into()))?;
             let request: KeepOfflineRequest = parse_json_body(body)?;
+            if *action == "queue-offline" {
+                let id = core
+                    .queue_offline_save(msg_id, index, request.user_consented)
+                    .await?;
+                return Ok(json!({"id":id}));
+            }
             core.keep_dm_attachment_offline(msg_id, index, request.user_consented)
                 .await?;
             Ok(json!({ "available_offline": true }))

@@ -39,6 +39,15 @@ CREATE TABLE IF NOT EXISTS encrypted_blocks (
     ciphertext BLOB NOT NULL,
     PRIMARY KEY (blob_cid, chunk_index)
 );
+CREATE TABLE IF NOT EXISTS offline_stage_chunks (
+    stage BLOB NOT NULL CHECK (length(stage) = 32),
+    chunk_index INTEGER NOT NULL CHECK (chunk_index >= 0),
+    ciphertext BLOB NOT NULL CHECK (length(ciphertext) > 0),
+    PRIMARY KEY (stage, chunk_index)
+) WITHOUT ROWID;
+CREATE VIEW IF NOT EXISTS blockstore_usage AS
+SELECT (SELECT COALESCE(SUM(byte_len), 0) FROM encrypted_blocks)
+     + (SELECT COALESCE(SUM(length(ciphertext)), 0) FROM offline_stage_chunks) AS used_bytes;
 CREATE TABLE IF NOT EXISTS relay_replica_deadlines (
     storage_key BLOB PRIMARY KEY NOT NULL CHECK (length(storage_key) = 32),
     expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms > 0)
@@ -402,6 +411,15 @@ impl BlockStore {
         bytes: u64,
         local_reserve: u64,
     ) -> Result<BlockReservation> {
+        self.check_growth(conn, bytes, local_reserve)?;
+        self.reserved_bytes.fetch_add(bytes, Ordering::Relaxed);
+        Ok(BlockReservation {
+            reserved_bytes: Arc::clone(&self.reserved_bytes),
+            bytes,
+        })
+    }
+
+    fn check_growth(&self, conn: &Connection, bytes: u64, local_reserve: u64) -> Result<()> {
         if bytes > 0 {
             let available = self
                 .unreserved_limit()
@@ -411,11 +429,7 @@ impl BlockStore {
                 return Err(VaultError::QuotaExceeded);
             }
         }
-        self.reserved_bytes.fetch_add(bytes, Ordering::Relaxed);
-        Ok(BlockReservation {
-            reserved_bytes: Arc::clone(&self.reserved_bytes),
-            bytes,
-        })
+        Ok(())
     }
 
     fn unreserved_limit(&self) -> u64 {
@@ -561,7 +575,7 @@ impl BlockStore {
         blob_cid: &[u8; 32],
         chunks: &[B],
     ) -> Result<()> {
-        self.write_offline_attachment(blob_cid, chunks, None)
+        self.write_offline_attachment(blob_cid, chunks, None, None)
     }
 
     /// Holds the extra space needed to save a complete offline copy.
@@ -600,7 +614,102 @@ impl BlockStore {
         reservation: OfflineAttachmentReservation,
     ) -> Result<()> {
         let blob_cid = reservation.blob_cid;
-        self.write_offline_attachment(&blob_cid, chunks, Some(reservation))
+        self.write_offline_attachment(&blob_cid, chunks, Some(reservation), None)
+    }
+
+    /// Reads unfinished ciphertext by the opaque ID of a consented offline save.
+    /// The caller must authenticate the chunk again before using it.
+    ///
+    /// # Errors
+    /// Returns an error if the staging table cannot be read.
+    pub fn offline_stage_chunk(&self, stage: &[u8; 32], index: u32) -> Result<Option<Vec<u8>>> {
+        let conn = self.lock_conn()?;
+        Ok(conn
+            .query_row(
+                "SELECT ciphertext FROM offline_stage_chunks WHERE stage = ?1 AND chunk_index = ?2",
+                params![stage.as_slice(), index],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Persists one authenticated encrypted part without exposing it to normal
+    /// reads. Replacing a damaged part consumes quota only for net growth.
+    ///
+    /// # Errors
+    /// Rejects invalid chunk sizes, insufficient unreserved quota or a failed write.
+    pub fn put_offline_stage_chunk(
+        &self,
+        stage: &[u8; 32],
+        index: u32,
+        bytes: &[u8],
+    ) -> Result<()> {
+        self.validate_blob_chunks(&[bytes])?;
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing: i64 = tx
+            .query_row(
+                "SELECT length(ciphertext) FROM offline_stage_chunks WHERE stage = ?1 AND chunk_index = ?2",
+                params![stage.as_slice(), index],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        let growth = (bytes.len() as u64)
+            .saturating_sub(u64::try_from(existing).map_err(|_| VaultError::CounterOverflow)?);
+        self.check_growth(&tx, growth, 0)?;
+        tx.execute(
+            "INSERT INTO offline_stage_chunks (stage, chunk_index, ciphertext) VALUES (?1, ?2, ?3)
+             ON CONFLICT(stage, chunk_index) DO UPDATE SET ciphertext = excluded.ciphertext",
+            params![stage.as_slice(), index, bytes],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Releases the quota of one cancelled save while preserving completed copies.
+    ///
+    /// # Errors
+    /// Returns an error if the staged chunks cannot be deleted.
+    pub fn discard_offline_stage(&self, stage: &[u8; 32]) -> Result<()> {
+        self.lock_conn()?.execute(
+            "DELETE FROM offline_stage_chunks WHERE stage = ?1",
+            [stage.as_slice()],
+        )?;
+        Ok(())
+    }
+
+    /// Removes unfinished ciphertext outside the unlocked vault's active save queue.
+    ///
+    /// # Errors
+    /// Returns an error if cleanup cannot be committed.
+    pub fn prune_offline_stages(&self, keep: &[[u8; 32]]) -> Result<()> {
+        let conn = self.lock_conn()?;
+        if keep.is_empty() {
+            conn.execute("DELETE FROM offline_stage_chunks", [])?;
+        } else {
+            let slots = vec!["?"; keep.len()].join(",");
+            conn.execute(
+                &format!("DELETE FROM offline_stage_chunks WHERE stage NOT IN ({slots})"),
+                rusqlite::params_from_iter(keep.iter().map(|stage| stage.as_slice())),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Verifies a complete copy assembled from staged and existing chunks.
+    /// Commits the copy and releases the stage in the same transaction.
+    ///
+    /// # Errors
+    /// Leaves the stage intact on invalid input, quota failure, a relay key
+    /// conflict or a failed write.
+    pub fn finish_offline_stage<B: AsRef<[u8]>>(
+        &self,
+        stage: &[u8; 32],
+        cid: &[u8; 32],
+        chunks: &[B],
+    ) -> Result<()> {
+        self.write_offline_attachment(cid, chunks, None, Some(stage))
     }
 
     fn write_offline_attachment<B: AsRef<[u8]>>(
@@ -608,6 +717,7 @@ impl BlockStore {
         blob_cid: &[u8; 32],
         chunks: &[B],
         reservation: Option<OfflineAttachmentReservation>,
+        stage: Option<&[u8; 32]>,
     ) -> Result<()> {
         self.verify_blob_cid(blob_cid, chunks)?;
         let expected_size = chunks.iter().try_fold(0u64, |size, chunk| {
@@ -627,16 +737,27 @@ impl BlockStore {
         drop(reservation);
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let previous_size = offline_attachment_bytes(&tx, blob_cid)?;
-        let growth = expected_size.saturating_sub(previous_size);
-        if growth > 0
-            && growth
-                > self
-                    .unreserved_limit()
-                    .saturating_sub(query_used_bytes_conn(&tx)?)
-        {
-            return Err(VaultError::QuotaExceeded);
-        }
+        let staged = if let Some(stage) = stage {
+            let bytes: i64 = tx.query_row(
+                "SELECT COALESCE(SUM(length(ciphertext)), 0) FROM offline_stage_chunks WHERE stage = ?1",
+                [stage.as_slice()],
+                |row| row.get(0),
+            )?;
+            u64::try_from(bytes).map_err(|_| VaultError::CounterOverflow)?
+        } else {
+            0
+        };
+        let growth = expected_size
+            .saturating_sub(previous_size)
+            .saturating_sub(staged);
+        self.check_growth(&tx, growth, 0)?;
 
+        if let Some(stage) = stage {
+            tx.execute(
+                "DELETE FROM offline_stage_chunks WHERE stage = ?1",
+                [stage.as_slice()],
+            )?;
+        }
         let key = blob_cid.as_slice();
         tx.execute("DELETE FROM encrypted_blocks WHERE blob_cid = ?1", [key])?;
         {
@@ -1563,7 +1684,7 @@ impl BlockStore {
                 FROM relay_replica_deadlines d JOIN encrypted_blocks b ON b.blob_cid = d.storage_key
                 WHERE d.expires_at_ms <= ?1
              )
-             SELECT (SELECT COALESCE(SUM(byte_len), 0) FROM encrypted_blocks),
+             SELECT (SELECT used_bytes FROM blockstore_usage),
                     (SELECT copies FROM expired), (SELECT bytes FROM expired),
                     (SELECT MIN(expires_at_ms) FROM relay_replica_deadlines WHERE expires_at_ms > ?1),
                     COUNT(DISTINCT k.storage_key), COALESCE(SUM(b.byte_len), 0)
@@ -1773,11 +1894,9 @@ fn init_blockstore_conn(conn: &Connection) -> Result<()> {
 }
 
 fn query_used_bytes_conn(conn: &Connection) -> Result<u64> {
-    let sum_i64: i64 = conn.query_row(
-        "SELECT COALESCE(SUM(byte_len), 0) FROM encrypted_blocks",
-        [],
-        |row| row.get(0),
-    )?;
+    let sum_i64: i64 = conn.query_row("SELECT used_bytes FROM blockstore_usage", [], |row| {
+        row.get(0)
+    })?;
     u64::try_from(sum_i64)
         .map_err(|_| VaultError::CorruptVault("negative total byte_len in BlockStore".to_string()))
 }
@@ -1806,6 +1925,47 @@ fn set_file_permissions_0600(path: &Path) -> Result<()> {
 #[cfg(not(unix))]
 fn set_file_permissions_0600(_path: &Path) -> Result<()> {
     Ok(())
+}
+
+#[test]
+fn offline_stage_survives_restart_and_commits_only_verified_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let stage = [1; 32];
+    let other = [2; 32];
+    let cid = *blake3::hash(b"abcdef").as_bytes();
+    let store = BlockStore::open(dir.path(), 6, 4).unwrap();
+    store.put_offline_stage_chunk(&stage, 1, b"cdef").unwrap();
+    store.put_offline_stage_chunk(&other, 0, b"xy").unwrap();
+    drop(store);
+
+    let store = BlockStore::open(dir.path(), 6, 4).unwrap();
+    assert_eq!(store.used_bytes().unwrap(), 6);
+    assert_eq!(store.chunk_count().unwrap(), 0);
+    assert!(store.get_chunk(&stage, 1).unwrap().is_none());
+    assert_eq!(store.relay_storage_usage(0).unwrap().active_copies, 0);
+    assert!(matches!(
+        store.put_chunk(&cid, 0, b"ab"),
+        Err(VaultError::QuotaExceeded)
+    ));
+    store.prune_offline_stages(&[stage]).unwrap();
+    assert!(store.offline_stage_chunk(&other, 0).unwrap().is_none());
+    store.put_offline_stage_chunk(&other, 0, b"xy").unwrap();
+    store.discard_offline_stage(&other).unwrap();
+    store.put_chunk(&cid, 0, b"ab").unwrap();
+    let chunks = [b"ab".as_slice(), b"cdef".as_slice()];
+    assert!(matches!(
+        store.finish_offline_stage(&stage, &cid, &[chunks[0], b"xxxx"]),
+        Err(VaultError::BlobCidMismatch)
+    ));
+    assert!(store.get_chunk(&cid, 1).unwrap().is_none());
+    assert_eq!(
+        store.offline_stage_chunk(&stage, 1).unwrap().as_deref(),
+        Some(chunks[1])
+    );
+    store.finish_offline_stage(&stage, &cid, &chunks).unwrap();
+    assert!(store.offline_stage_chunk(&stage, 1).unwrap().is_none());
+    assert_eq!(store.verified_blob_size(&cid).unwrap(), Some(6));
+    assert_eq!(store.used_bytes().unwrap(), 6);
 }
 
 #[test]

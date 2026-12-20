@@ -1397,6 +1397,57 @@ body.pairing {
   margin-top: 6px;
 }
 
+.offline-save-option,
+#offline-save-queue .inline-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.offline-save-option {
+  margin-top: 6px;
+}
+
+.offline-save-option .muted-note {
+  flex: 1 1 13rem;
+}
+
+#offline-save-queue {
+  margin-top: 8px;
+}
+
+#offline-save-jobs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: min(45vh, 24rem);
+  overflow-y: auto;
+}
+
+#offline-save-jobs li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  border-top: 1px solid var(--border-subtle);
+  padding: 8px 3px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+#offline-save-jobs progress {
+  width: 100%;
+  height: 7px;
+  accent-color: var(--accent-signal);
+}
+
+@media (pointer: coarse) {
+  .offline-save-option .btn,
+  #offline-save-queue .btn {
+    min-height: 40px;
+  }
+}
+
 .relay-copy-details {
   margin: 6px 0;
   padding-inline-start: 1.25em;

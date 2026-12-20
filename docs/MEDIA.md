@@ -123,8 +123,29 @@ reservation is active.
 **Save as you watch** reserves room for the missing encrypted bytes when
 possible. A matching full download can use that reservation. Cancel the
 save, delete the message or lock the vault to release it. A restart clears
-unfinished transfers and their reservations. Completed offline copies and
+this temporary save and its reservation. Completed offline copies and
 message history stay in place. Playback can continue if the copy cannot fit.
+
+### Resume an offline save
+
+Choose **Queue offline save** on a DM attachment to keep downloading after
+you close the player. Open **Account and Vault → Offline saves** to see each
+file, its progress and any problem. Up to 32 entries can be listed, including
+completed ones. Selecting the same attachment twice creates one job. One
+transfer runs at a time. A missing source lets the next file take its turn.
+
+Locking pauses the queue. After a restart, unlock the same vault to resume.
+Wobbegong rechecks the parts already here and requests missing parts from
+connected routers. Encrypted partial copies count toward your media quota
+as they arrive. Only the fully verified file is available offline. Each
+queued attachment can contain up to 64 MiB of encrypted data.
+
+- **Cancel save** removes the unfinished parts for that job. It leaves
+  complete local files and independent router copies alone.
+- If the quota or disk fills up, free space and choose **Retry**. Unavailable
+  router copies retry automatically while connected.
+- **Dismiss** removes a completed entry. Use **Manage local copies** to
+  delete the file from this device.
 
 When Wobbegong reaches its media limit, remove an unneeded local copy or
 raise the limit. If the device reports a full disk, free space on that

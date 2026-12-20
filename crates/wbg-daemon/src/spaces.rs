@@ -1620,6 +1620,7 @@ impl DaemonCore {
             rt.vault
                 .apply_tombstone(message_id, &rt.account_id_str, unix_ms())?;
             rt.media_chunks.cancel_video_for_message(message_id);
+            self.offline_message_removed();
 
             let scope_kind = msg.scope_kind.as_str().to_string();
             let scope_id = msg.scope_id.clone();
@@ -1726,6 +1727,7 @@ impl DaemonCore {
             rt.vault
                 .apply_tombstone(msg_id, &sender_id_str, unix_ms())?;
             rt.media_chunks.cancel_video_for_message(msg_id);
+            self.offline_message_removed();
             deleted_scope_kind
         };
 

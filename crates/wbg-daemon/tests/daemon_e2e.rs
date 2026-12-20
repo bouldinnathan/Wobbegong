@@ -7469,13 +7469,21 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
     sender.shutdown().await;
 }
 
-async fn assert_video_ranges_share_relay_fetch(
+struct StalledVideoRelay {
+    video: Vec<u8>,
+    message_id: String,
+    relay: wbg_overlay::OverlayNode,
+    requested: mpsc::UnboundedReceiver<u32>,
+    release: Arc<Semaphore>,
+}
+
+async fn stalled_video_relay(
     client: &DaemonHandle,
     api: &IpcTestClient,
     contact_id: &str,
-) {
-    // The quota fixture's original video fits in one part. Send a reference to
-    // real encrypted parts kept only on this loopback relay, outside both quotas.
+    stalled_part: u32,
+) -> StalledVideoRelay {
+    // The encrypted parts exist only on this loopback relay.
     let mut video = vec![7; wbg_crypto::MEDIA_CHUNK_BYTES];
     video.extend_from_slice(&[8; 24]);
     let (chunks, cap) = wbg_crypto::encrypt_media(&video, "video/webm").unwrap();
@@ -7492,10 +7500,8 @@ async fn assert_video_ranges_share_relay_fetch(
         .await;
     assert_eq!(code, 200);
     let message_id = pct_seg(sent["message"]["message_id"].as_str().unwrap());
-    let video_path = format!("/media/video/{message_id}/0");
-    let status = format!("/api/v1/messages/{message_id}/attachments/0/video-copy-status");
     let relay = wbg_overlay::OverlayNode::bind_loopback(true).await.unwrap();
-    let (requests, mut requested) = mpsc::unbounded_channel();
+    let (requests, requested) = mpsc::unbounded_channel();
     let release = Arc::new(Semaphore::new(0));
     relay
         .set_call_handler({
@@ -7508,7 +7514,7 @@ async fn assert_video_ranges_share_relay_fetch(
                 Box::pin(async move {
                     if let AppCall::ReplicaGetChunk { chunk_index, .. } = call {
                         requests.send(chunk_index).unwrap();
-                        if chunk_index == 0 {
+                        if chunk_index == stalled_part {
                             let _ = release.acquire().await;
                         }
                         return AppReply::ReplicaGetChunkResult {
@@ -7530,6 +7536,29 @@ async fn assert_video_ranges_share_relay_fetch(
         .connect_relay(&relay.peer_spec())
         .await
         .unwrap();
+    StalledVideoRelay {
+        video,
+        message_id,
+        relay,
+        requested,
+        release,
+    }
+}
+
+async fn assert_video_ranges_share_relay_fetch(
+    client: &DaemonHandle,
+    api: &IpcTestClient,
+    contact_id: &str,
+) {
+    let StalledVideoRelay {
+        video,
+        message_id,
+        relay,
+        mut requested,
+        release,
+    } = stalled_video_relay(client, api, contact_id, 0).await;
+    let video_path = format!("/media/video/{message_id}/0");
+    let status = format!("/api/v1/messages/{message_id}/attachments/0/video-copy-status");
     tokio::time::timeout(Duration::from_secs(3), async {
         let local = format!("{video_path}/local");
         assert_eq!(api.get(&local).await.0, 404);
@@ -7565,6 +7594,126 @@ async fn assert_video_ranges_share_relay_fetch(
     .await
     .expect("a disconnected seek must release its read gate before the relay answers");
     relay.shutdown();
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn queued_offline_save_cancels_and_resumes_missing_parts_after_restart() {
+    const SAVES: &str = "/api/v1/offline-saves";
+    const STATUS: &str = "/api/v1/status";
+    const WAIT: Duration = Duration::from_secs(3);
+    async fn control(api: &IpcTestClient, id: i64, action: &str) {
+        let path = format!("{SAVES}/{id}/{action}");
+        assert_eq!(api.post(&path, json!({})).await, (200, json!({"ok": true})));
+    }
+
+    async fn queue_partial(
+        api: &IpcTestClient,
+        queue: &str,
+        requests: &mut mpsc::UnboundedReceiver<u32>,
+    ) -> i64 {
+        let consent = json!({"user_consented": true});
+        let (code, job) = api.post(queue, consent.clone()).await;
+        assert_eq!(code, 200);
+        let id = job["id"].as_i64().unwrap();
+        assert_eq!(api.post(queue, consent).await, (200, job));
+        tokio::time::timeout(WAIT, async {
+            assert_eq!(requests.recv().await, Some(0));
+            assert_eq!(requests.recv().await, Some(1));
+        })
+        .await
+        .expect("the second part should be in flight");
+        let jobs = api.get(SAVES).await.1;
+        assert_eq!(jobs["jobs"].as_array().unwrap().len(), 1);
+        assert_eq!(jobs["jobs"][0]["id"], id);
+        assert_eq!(jobs["jobs"][0]["status"], "saving");
+        assert_eq!(
+            jobs["jobs"][0]["saved_bytes"],
+            wbg_crypto::MEDIA_CHUNK_BYTES
+        );
+        let storage = api.get(STATUS).await.1;
+        assert!(storage["media_storage"]["used_bytes"].as_u64().unwrap() > 0);
+        id
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("owner");
+    let client = DaemonHandle::spawn(fast_daemon_config(&dir, false))
+        .await
+        .unwrap();
+    let peer = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join("peer"), false))
+        .await
+        .unwrap();
+    let api = IpcTestClient::from_handle(&client);
+    let other = IpcTestClient::from_handle(&peer);
+    let passphrase = "offline-save-test";
+    for (host, alias) in [(&api, "Owner"), (&other, "Peer")] {
+        let account = json!({"alias": alias, "passphrase": passphrase});
+        assert_eq!(host.post("/api/v1/account/create", account).await.0, 200);
+    }
+    let (code, invite) = other.post("/api/v1/invites/create", json!({})).await;
+    assert_eq!(code, 200);
+    let (code, contact) = api
+        .post(
+            "/api/v1/invites/accept",
+            json!({"invite_code": invite["invite_code"]}),
+        )
+        .await;
+    assert_eq!(code, 200);
+    let mut source =
+        stalled_video_relay(&client, &api, contact["contact_id"].as_str().unwrap(), 1).await;
+    let queue = format!(
+        "/api/v1/messages/{}/attachments/0/queue-offline",
+        source.message_id
+    );
+    let local = format!("/media/video/{}/0/local", source.message_id);
+    assert_eq!(api.post(&queue, json!({})).await.0, 403);
+    assert_eq!(api.get(SAVES).await.1["jobs"], json!([]));
+    assert!(source.requested.is_empty());
+
+    let first = queue_partial(&api, &queue, &mut source.requested).await;
+    assert_eq!(api.get(&local).await.0, 404);
+    control(&api, first, "cancel").await;
+    assert_eq!(api.get(SAVES).await.1["jobs"], json!([]));
+    assert_eq!(api.get(STATUS).await.1["media_storage"]["used_bytes"], 0);
+
+    let id = queue_partial(&api, &queue, &mut source.requested).await;
+    client.shutdown().await;
+    source.release.close();
+    let restarted = DaemonHandle::spawn(fast_daemon_config(&dir, false))
+        .await
+        .unwrap();
+    let api = IpcTestClient::from_handle(&restarted);
+    assert_eq!(api.get(SAVES).await.0, 403);
+    let unlock = json!({"passphrase": passphrase});
+    assert_eq!(api.post("/api/v1/account/unlock", unlock).await.0, 200);
+    wait_until(WAIT, || async {
+        api.get(SAVES).await.1["jobs"][0]["status"] == "waiting"
+    })
+    .await;
+    restarted
+        .overlay()
+        .connect_relay(&source.relay.peer_spec())
+        .await
+        .unwrap();
+    control(&api, id, "retry").await;
+    wait_until(WAIT, || async {
+        api.get(SAVES).await.1["jobs"][0]["status"] == "complete"
+    })
+    .await;
+    assert_eq!(source.requested.try_recv().unwrap(), 1);
+    assert!(
+        source.requested.is_empty(),
+        "resume must reuse the first part"
+    );
+    source.relay.shutdown();
+    control(&api, id, "cancel").await;
+    assert_eq!(api.get(SAVES).await.1["jobs"], json!([]));
+    let (headers, bytes) = api.video_range(&local, "bytes=65530-65541").await;
+    assert!(headers.starts_with("HTTP/1.1 206 Partial Content"));
+    assert_eq!(bytes, source.video[65530..=65541]);
+    restarted.shutdown().await;
+    peer.shutdown().await;
 }
 
 #[cfg(not(feature = "experimental-remote"))]

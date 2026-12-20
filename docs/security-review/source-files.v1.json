@@ -89,6 +89,7 @@
     "crates/wbg-daemon/src/mesh_access.rs",
     "crates/wbg-daemon/src/network.rs",
     "crates/wbg-daemon/src/node_links.rs",
+    "crates/wbg-daemon/src/offline_saves.rs",
     "crates/wbg-daemon/src/relay_replace.rs",
     "crates/wbg-daemon/src/relay_trust.rs",
     "crates/wbg-daemon/src/replicas.rs",

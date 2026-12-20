@@ -508,6 +508,27 @@ pub struct PendingDmRetry {
     pub next_retry_ms: u64,
 }
 
+/// A consented offline save. Its staging key stays inside the vault and worker.
+#[derive(Clone)]
+pub struct OfflineSaveJob {
+    /// Local identifier that is never reused after cancellation.
+    pub id: i64,
+    /// Message carrying the authorized attachment.
+    pub message_id: String,
+    /// Zero-based position in the message's attachment list.
+    pub attachment_index: usize,
+    /// Stable identifier used to deduplicate requests for this attachment.
+    pub attachment_handle: [u8; 32],
+    /// Private identifier for this job's unfinished ciphertext.
+    pub stage_key: [u8; 32],
+    /// Number of bytes saved so far.
+    pub saved_bytes: u64,
+    /// Most recent worker state.
+    pub status: String,
+    /// Earliest retry time in Unix milliseconds, or zero for immediate work.
+    pub next_attempt_ms: u64,
+}
+
 /// Owner-approved background maintenance for one relay copy of a saved attachment.
 #[derive(Serialize)]
 pub struct RelayRepairJob {

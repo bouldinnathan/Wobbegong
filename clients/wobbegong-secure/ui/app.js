@@ -115,6 +115,8 @@
   let publicHandleRequest = null;
   let requestLimitsView = null;
   let localMediaInventory = null;
+  let offlineSaveView = null;
+  const offlineSaveSubmissions = new Map();
   let savedMediaSearch = null;
   let savedMediaSearchTimer = null;
   let savedVideoPreview = null;
@@ -1684,6 +1686,7 @@
     clearRequestLimits();
     clearProfileDiskUse();
     clearLocalMediaInventory();
+    clearOfflineSaves();
   }
 
   function clearPassphraseCheck() {
@@ -1977,6 +1980,141 @@
     }
   }
 
+  const OFFLINE_SAVE_LABELS = new Map([
+    ["queued", "Queued"],
+    ["saving", "Saving"],
+    ["waiting", "Waiting for a copy. Retrying automatically."],
+    ["quota", "Media limit reached. Free space in Manage local copies, then retry."],
+    ["disk_full", "Device full. Free disk space, then retry."],
+    ["failed", "Save failed. Retry when a copy is available."],
+    ["complete", "Saved offline"],
+  ]);
+
+  function clearOfflineSaveSubmissions() {
+    for (const controller of offlineSaveSubmissions.values()) controller.abort();
+    offlineSaveSubmissions.clear();
+  }
+
+  function clearOfflineSaves() {
+    if (!offlineSaveView) return;
+    window.clearTimeout(offlineSaveView.timer);
+    offlineSaveView.request?.abort();
+    offlineSaveView = null;
+    el("btn-offline-saves").setAttribute("aria-expanded", "false");
+    el("offline-save-queue").classList.add("hidden");
+    el("offline-save-status").textContent = "";
+    el("offline-save-jobs").replaceChildren();
+  }
+
+  function toggleOfflineSaves() {
+    if (offlineSaveView) return clearOfflineSaves();
+    if (!state.unlocked || el("modal-vault").classList.contains("hidden")) return;
+    offlineSaveView = { session: state.mediaSession, rows: new Map(), pending: 0 };
+    el("btn-offline-saves").setAttribute("aria-expanded", "true");
+    el("offline-save-queue").classList.remove("hidden");
+    el("offline-save-status").textContent = "Checking offline saves…";
+    return updateOfflineSaves(offlineSaveView);
+  }
+
+  function offlineSaveRow(view, id) {
+    const row = makeEl("li");
+    const name = makeEl("strong");
+    const progress = makeEl("progress");
+    const detail = makeEl("span", "muted-note");
+    const actions = makeEl("div", "inline-row");
+    const action = (verb) => {
+      const button = makeEl("button", "btn btn-secondary btn-xs");
+      button.type = "button";
+      button.addEventListener("click", () => updateOfflineSaves(view, id + "/" + verb));
+      actions.appendChild(button);
+      return button;
+    };
+    for (const node of [name, detail, progress, actions]) row.appendChild(node);
+    el("offline-save-jobs").appendChild(row);
+    return { row, name, detail, progress, retry: action("retry"), cancel: action("cancel") };
+  }
+
+  function renderOfflineSaves(view, jobs) {
+    if (!Array.isArray(jobs) || jobs.length > 32 || jobs.some(job =>
+      !Number.isSafeInteger(job?.id) || job.id < 0 || !OFFLINE_SAVE_LABELS.has(job.status) ||
+      !Number.isSafeInteger(job.saved_bytes) || !Number.isSafeInteger(job.total_bytes) ||
+      job.saved_bytes < 0 || job.total_bytes < job.saved_bytes)) {
+      throw new Error("invalid_offline_saves");
+    }
+    // Keep the same buttons in place while progress updates, including when
+    // a keyboard user is about to cancel a transfer.
+    for (const [id, item] of view.rows) {
+      if (jobs.some(job => job.id === id)) continue;
+      if (item.row.contains(document.activeElement)) el("btn-refresh-offline-saves").focus();
+      item.row.remove();
+      view.rows.delete(id);
+    }
+    let pending = 0;
+    for (const job of jobs) {
+      const item = view.rows.get(job.id) || offlineSaveRow(view, job.id);
+      view.rows.set(job.id, item);
+      const filename = job.filename || "Attachment";
+      const complete = job.status === "complete";
+      if (["saving", "queued", "waiting"].includes(job.status)) pending++;
+      item.name.textContent = filename;
+      item.detail.textContent = OFFLINE_SAVE_LABELS.get(job.status) + " · " +
+        formatByteSize(job.saved_bytes) + " of " + formatByteSize(job.total_bytes);
+      item.progress.max = Math.max(1, job.total_bytes);
+      item.progress.value = complete ? item.progress.max : job.saved_bytes;
+      item.progress.setAttribute("aria-label", "Offline save progress for " + filename);
+      item.cancel.textContent = complete ? "Dismiss" : "Cancel save";
+      item.retry.textContent = job.status === "waiting" ? "Retry now" : "Retry";
+      for (const button of [item.retry, item.cancel]) {
+        button.setAttribute("aria-label", button.textContent + " for " + filename);
+      }
+      const retry = ["waiting", "quota", "disk_full", "failed"].includes(job.status);
+      if (!retry && document.activeElement === item.retry) el("btn-refresh-offline-saves").focus();
+      item.retry.classList.toggle("hidden", !retry);
+    }
+    const status = el("offline-save-status");
+    const text = jobs.length ? jobs.length + " of 32 entries · " + pending + " pending" : "No offline saves queued.";
+    if (status.textContent !== text) status.textContent = text;
+    if (pending < view.pending) void refreshMediaStorageUsage();
+    view.pending = pending;
+  }
+
+  async function updateOfflineSaves(view, action) {
+    if (!view || view !== offlineSaveView || !state.unlocked || view.session !== state.mediaSession ||
+        document.hidden || view.changing || (view.request && !action)) return;
+    window.clearTimeout(view.timer);
+    view.request?.abort();
+    const request = new AbortController();
+    view.request = request;
+    view.changing = Boolean(action);
+    const current = () => view === offlineSaveView && view.request === request &&
+      state.unlocked && state.mediaSession === view.session && !document.hidden;
+    const status = el("offline-save-status");
+    try {
+      if (action) {
+        status.textContent = "Updating offline saves…";
+        await apiRequest("POST", "/api/v1/offline-saves/" + action, {}, request.signal);
+        view.changing = false;
+        if (!current()) return;
+      }
+      const { jobs } = await apiRequest("GET", "/api/v1/offline-saves", undefined, request.signal);
+      if (!current()) return;
+      renderOfflineSaves(view, jobs);
+      if (view.pending) view.timer = window.setTimeout(() => updateOfflineSaves(view), 3000);
+    } catch (error) {
+      if (!current()) return;
+      if (error.code === "vault_locked") return clearBrowserVault();
+      status.textContent = "Couldn’t confirm offline saves. Refresh to check again.";
+      if (view.pending && (!error.status || error.status >= 500)) {
+        view.timer = window.setTimeout(() => updateOfflineSaves(view), 10000);
+      }
+    } finally {
+      if (view.request === request) {
+        view.request = null;
+        view.changing = false;
+      }
+    }
+  }
+
   function clearLocalMediaInventory() {
     if (!localMediaInventory) {
       return;
@@ -2226,6 +2364,7 @@
   function purgeUnlockedClientState() {
     showPhonePane("list");
     state.mediaSession += 1;
+    clearOfflineSaveSubmissions();
     state.networkRequest += 1;
     window.clearTimeout(state.networkTimer);
     state.network = null;
@@ -2374,6 +2513,7 @@
     }
     if (status.account !== undefined) {
       if (state.account?.account_id !== status.account?.account_id) {
+        clearOfflineSaveSubmissions();
         clearVaultPanel();
       }
       state.account = state.unlocked ? status.account || null : null;
@@ -5653,6 +5793,7 @@
     el("public-handle").classList.toggle("hidden", !state.unlocked);
     el("request-limits").classList.toggle("hidden", !state.unlocked);
     el("btn-profile-disk-use").classList.toggle("hidden", !state.unlocked);
+    el("btn-offline-saves").classList.toggle("hidden", !state.unlocked);
     renderBrowserSessionControls();
     if (state.unlocked) {
       gate.classList.add("hidden");
@@ -7484,6 +7625,59 @@
     return details;
   }
 
+  function renderOfflineSaveOption(messageId, attachmentIndex, filename, isVideo) {
+    const path = relayAttachmentPath(messageId, attachmentIndex) + "/queue-offline";
+    const session = state.mediaSession;
+    const account = state.account?.account_id;
+    const current = () => state.unlocked && session === state.mediaSession && account === state.account?.account_id;
+    const option = makeEl("div", "offline-save-option");
+    const queue = makeEl("button", "btn btn-xs btn-secondary", "Queue offline save");
+    const view = makeEl("button", "btn btn-xs btn-secondary hidden", "View queue");
+    const note = makeEl("span", "muted-note",
+      "Encrypted parts count toward your media limit. Saving resumes after unlock.");
+    note.setAttribute("role", "status");
+    queue.setAttribute("aria-label", "Queue offline save for " + filename);
+    queue.setAttribute("aria-description", note.textContent);
+    queue.type = view.type = "button";
+    view.addEventListener("click", () => {
+      if (!current()) return;
+      openModal("modal-vault");
+      if (!offlineSaveView) void toggleOfflineSaves();
+      el("btn-offline-saves").focus();
+    });
+    queue.addEventListener("click", async () => {
+      if (!current() || offlineSaveSubmissions.has(path)) return;
+      const request = new AbortController();
+      offlineSaveSubmissions.set(path, request);
+      queue.disabled = true;
+      note.textContent = "Adding to offline saves…";
+      try {
+        const result = await apiRequest("POST", path, { user_consented: true }, request.signal);
+        if (!current() || request.signal.aborted) return;
+        if (!Number.isSafeInteger(result.id)) throw new Error("invalid_offline_save");
+        note.textContent = "Added to Offline saves in Account and Vault.";
+        view.classList.remove("hidden");
+        if (!option.isConnected) showToast(note.textContent, "success");
+        if (offlineSaveView) void updateOfflineSaves(offlineSaveView);
+      } catch (error) {
+        if (!current() || request.signal.aborted) return;
+        if (error.code === "vault_locked") return clearBrowserVault();
+        note.textContent = error.status === 409 ? (isVideo ?
+          "This video may be saving as you watch, or the queue is full. Check the queue and dismiss finished saves." :
+          "The queue is full. Dismiss a finished save or cancel an unfinished one.") :
+          error.code === "disk_full" ? DISK_FULL :
+          error.status === 404 ? "This attachment is unavailable." : "Couldn’t queue this save. Try again.";
+        if (error.status === 409) view.classList.remove("hidden");
+        if (!option.isConnected) showToast(note.textContent, "error");
+      } finally {
+        if (offlineSaveSubmissions.get(path) === request) offlineSaveSubmissions.delete(path);
+        if (current()) queue.disabled = false;
+      }
+    });
+    for (const node of [queue, view, note]) option.appendChild(node);
+    return option;
+  }
+
   function renderAttachmentElement(att, message, attachmentIndex) {
     const card = makeEl("div", "attachment-card");
     const revision = state.channelRemovalRevisions.get(message.scope_id);
@@ -7598,6 +7792,10 @@
         fetchDecryptedAttachment(att, { localOnly: true, isCurrent });
       }
       card.appendChild(renderAttachmentOpenControls(att, null, isCurrent));
+    }
+    if (state.unlocked && message.scope_kind === "dm" && message.message_id &&
+        att.blob_cid && att.media_key && !decrypted?.availableOffline) {
+      card.appendChild(renderOfflineSaveOption(message.message_id, attachmentIndex, filename, mime.startsWith("video/")));
     }
     return card;
   }
@@ -13435,6 +13633,7 @@
     }
     // Ignore status responses requested before this browser opened the vault.
     state.mediaSession += 1;
+    clearOfflineSaveSubmissions();
     clearVaultPanel();
     state.vaultViewRequiresUnlock = false;
     state.account = account;
@@ -14409,6 +14608,8 @@
     });
     el("btn-profile-disk-use").addEventListener("click", checkProfileDiskUse);
     el("btn-manage-local-media").addEventListener("click", toggleLocalMediaInventory);
+    el("btn-offline-saves").addEventListener("click", toggleOfflineSaves);
+    el("btn-refresh-offline-saves").addEventListener("click", () => updateOfflineSaves(offlineSaveView));
     el("btn-manage-relay-repairs").addEventListener("click", () => openRelayRepairView());
     el("relay-repair-form").addEventListener("submit", scheduleRelayRepair);
     el("relay-repair-destination").addEventListener("change", () => {
@@ -14847,11 +15048,19 @@
     el("btn-youtube-watch-stop").addEventListener("click", () => stopYouTubeWatch(youtubeReview));
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) {
+        if (offlineSaveView) {
+          window.clearTimeout(offlineSaveView.timer);
+          if (!offlineSaveView.changing) {
+            offlineSaveView.request?.abort();
+            offlineSaveView.request = null;
+          }
+        }
         stopPushToTalk();
         clearRemoteScreenView();
         void stopCallCamera();
         clearCallCameraView();
       } else {
+        if (offlineSaveView) void updateOfflineSaves(offlineSaveView);
         renderCallCamera();
         if (!state.network || !state.relayAddr || !el("modal-mesh").classList.contains("hidden")) void refreshNetwork();
         void markVisibleConversationRead();
@@ -14866,6 +15075,7 @@
       }
     });
     window.addEventListener("pagehide", () => {
+      clearOfflineSaves();
       closeDmNotifications();
       stopScreenSharingOnDisconnect();
       stopCallCamera(false);

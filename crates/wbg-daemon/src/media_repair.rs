@@ -108,7 +108,7 @@ pub(crate) fn validate_replica_extent(attachment: &AttachmentRef) -> Result<u64>
     Ok(ciphertext_bytes)
 }
 
-fn repair_capability(attachment: &AttachmentRef) -> Result<AttachmentCapability> {
+pub(crate) fn repair_capability(attachment: &AttachmentRef) -> Result<AttachmentCapability> {
     validate_replica_extent(attachment)?;
     let cid = parse_wbg0_or_hex_32(&attachment.blob_cid)?;
     let key = Zeroizing::new(parse_wbg0_or_hex_32(&attachment.media_key)?);
