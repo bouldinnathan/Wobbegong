@@ -12376,6 +12376,7 @@ async fn public_handle_directory_requires_explicit_opt_in() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn private_default_does_not_republish_cached_public_handle_to_new_relay() {
     let tmp = TempDir::new().unwrap();
     let relay_one = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join("relay-one"), true))
@@ -12403,24 +12404,30 @@ async fn private_default_does_not_republish_cached_public_handle_to_new_relay() 
     );
     let cap = wbg_dht::derive_handle_lookup_capability(&format!("alice@{relay_one_addr}")).unwrap();
     let relay_one_hop = public.overlay().relay_peers().await[0].clone();
-    assert!(matches!(
-        public
-            .overlay()
-            .call_direct(
-                &relay_one_hop,
-                wbg_overlay::AppCall::DhtGet {
-                    record_id: cap.record_id.to_bytes(),
-                    subkey: wbg_dht::HANDLE_DIRECTORY_SUBKEY,
-                }
-            )
-            .await
-            .unwrap(),
-        wbg_overlay::AppReply::DhtGetResult {
-            signed_subkey_cbor: Some(_),
-            ..
-        }
-    ));
+    let handle_path = "/api/v1/account/public-handle";
+    assert_eq!(
+        public_api.get(handle_path).await.1["tracked_destinations"],
+        1
+    );
+    let wbg_overlay::AppReply::DhtGetResult {
+        signed_subkey_cbor: Some(original),
+        ..
+    } = public
+        .overlay()
+        .call_direct(
+            &relay_one_hop,
+            wbg_overlay::AppCall::DhtGet {
+                record_id: cap.record_id.to_bytes(),
+                subkey: wbg_dht::HANDLE_DIRECTORY_SUBKEY,
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("missing public card")
+    };
     public.shutdown().await;
+    relay_one.shutdown().await;
 
     let relay_two = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join("relay-two"), true))
         .await
@@ -12451,6 +12458,18 @@ async fn private_default_does_not_republish_cached_public_handle_to_new_relay() 
         200
     );
     let relay_two_hop = private.overlay().relay_peers().await[0].clone();
+    let (code, pending) = private_api
+        .post(handle_path, json!({"action":"withdraw"}))
+        .await;
+    assert_eq!(code, 200);
+    assert_eq!(pending["pending_withdrawals"], 1);
+    assert_eq!(
+        private_api
+            .post(handle_path, json!({"action":"publish"}))
+            .await
+            .0,
+        403
+    );
     assert!(matches!(
         private
             .overlay()
@@ -12470,6 +12489,100 @@ async fn private_default_does_not_republish_cached_public_handle_to_new_relay() 
     ));
     private.shutdown().await;
     relay_two.shutdown().await;
+
+    // A restart with the original launch flag must not undo a withdrawal.
+    let renewed = DaemonHandle::spawn(public_handle_daemon_config(&account_dir))
+        .await
+        .unwrap();
+    let api = IpcTestClient::from_handle(&renewed);
+    let (code, account) = api
+        .post(
+            "/api/v1/account/unlock",
+            json!({
+                "passphrase":"alice-handle-passphrase"
+            }),
+        )
+        .await;
+    assert_eq!(code, 200);
+    assert!(account["address"].is_null());
+    assert_eq!(api.get(handle_path).await.1["pending_withdrawals"], 1);
+    let mut config = fast_daemon_config(&tmp.path().join("relay-one"), true);
+    config.listen_addr = relay_one_addr.parse().unwrap();
+    let relay_one = DaemonHandle::spawn(config).await.unwrap();
+    assert_eq!(
+        api.post(
+            "/api/v1/peers/reconnect",
+            json!({"peer_spec":relay_one.peer_spec()})
+        )
+        .await
+        .0,
+        200
+    );
+    let (code, status) = api.post(handle_path, json!({"action":"retry"})).await;
+    assert_eq!(code, 200);
+    assert_eq!(status["withdrawn"], true);
+    assert_eq!(status["publishing"], false);
+    assert_eq!(status["pending_withdrawals"], 0);
+    let wbg_overlay::AppReply::DhtGetResult {
+        signed_subkey_cbor: Some(replacement),
+        ..
+    } = renewed
+        .overlay()
+        .call_direct(
+            &relay_one_hop,
+            wbg_overlay::AppCall::DhtGet {
+                record_id: cap.record_id.to_bytes(),
+                subkey: wbg_dht::HANDLE_DIRECTORY_SUBKEY,
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("missing signed withdrawal")
+    };
+    let before = wbg_dht::SignedSubkey::from_cbor_bytes(&original).unwrap();
+    let after = wbg_dht::SignedSubkey::from_cbor_bytes(&replacement).unwrap();
+    assert!(after.seq > before.seq);
+    assert_eq!(after.writer_pk, before.writer_pk);
+    let plain = cap.open_subkey(&after).unwrap();
+    let card: wbg_daemon::types::HandleDirectoryCard =
+        ciborium::from_reader(plain.as_slice()).unwrap();
+    assert!(
+        card.alias.is_empty()
+            && card.route_bytes.is_empty()
+            && card.prekey_bundle_bytes.is_empty()
+            && card.relay_hints.is_empty()
+    );
+    let replay = renewed
+        .overlay()
+        .call_direct(
+            &relay_one_hop,
+            wbg_overlay::AppCall::DhtPut {
+                record_id: cap.record_id.to_bytes(),
+                subkey: before.subkey,
+                seq: before.seq,
+                signed_subkey_cbor: original,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        replay,
+        wbg_overlay::AppReply::DhtPutAck {
+            accepted: false,
+            ..
+        }
+    ));
+    assert_eq!(
+        api.post(
+            "/api/v1/contacts/resolve",
+            json!({"address":format!("alice@{relay_one_addr}")})
+        )
+        .await
+        .0,
+        404
+    );
+    renewed.shutdown().await;
     relay_one.shutdown().await;
 }
 

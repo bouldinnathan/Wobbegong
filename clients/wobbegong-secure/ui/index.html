@@ -588,6 +588,27 @@
               <ul id="request-block-list" aria-labelledby="request-block-title"></ul>
             </fieldset>
           </details>
+          <details id="public-handle" class="hidden">
+            <summary>Public handle</summary>
+            <div class="stack-form">
+              <p id="public-handle-status" role="status"></p>
+              <p class="muted-note">When you publish, anyone who guesses <code>user@host</code> can look up your display name, public keys, routing information and last publication time. Router operators can observe lookups.</p>
+              <p class="muted-note">Publishing requires an unlocked account, an approved connected router and the <code>--publish-public-handles</code> launch option.</p>
+              <fieldset id="public-handle-settings" class="stack-form hidden" disabled>
+                <legend>Public discovery</legend>
+                <p class="muted-note">Withdrawal stops renewal here until you publish again. Wobbegong retries signed withdrawals when approved routers reconnect. Updated clients reject records after 24 hours. Older clients and anyone who copied a record may keep it.</p>
+                <button type="button" id="public-handle-withdraw" class="btn btn-danger-outline btn-sm hidden">Withdraw public handle</button>
+                <button type="button" id="public-handle-retry" class="btn btn-secondary btn-sm hidden">Retry pending withdrawals</button>
+                <div id="public-handle-consent" class="stack-form hidden">
+                  <label class="checkbox-row">
+                    <input id="public-handle-confirm" type="checkbox" autocomplete="off">
+                    I want anyone who guesses my handle to find my account again.
+                  </label>
+                  <button type="button" id="public-handle-publish" class="btn btn-secondary btn-sm" disabled>Publish handle again</button>
+                </div>
+              </fieldset>
+            </div>
+          </details>
           <label>
             <input type="checkbox" id="cache-downloaded-media">
             Highlight the option to keep opened attachments offline

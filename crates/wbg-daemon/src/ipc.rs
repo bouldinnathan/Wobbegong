@@ -2131,6 +2131,19 @@ async fn dispatch_json_route(
             let req: PassphraseRequest = parse_json_body(body)?;
             to_val(core.unlock_account(req).await?)
         }
+        ("GET", ["api", "v1", "account", "public-handle"]) => {
+            core.public_handle_control(None, paired_generation).await
+        }
+        ("POST", ["api", "v1", "account", "public-handle"]) => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Change {
+                action: String,
+            }
+            let change: Change = parse_json_body(body)?;
+            core.public_handle_control(Some(&change.action), paired_generation)
+                .await
+        }
         ("GET", ["api", "v1", "account", "request-limits"]) => {
             core.request_limits(None, paired_generation).await
         }

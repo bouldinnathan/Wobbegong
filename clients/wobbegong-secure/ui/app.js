@@ -110,6 +110,7 @@
   let attachmentShare = null;
   let relayRepairView = null;
   let profileDiskRequest = null;
+  let publicHandleRequest = null;
   let requestLimitsView = null;
   let localMediaInventory = null;
   let savedMediaSearch = null;
@@ -1483,6 +1484,7 @@
       clearPendingDms();
     }
     if (modalId !== "modal-vault") {
+      clearPublicHandle();
       clearRequestLimits();
       clearProfileDiskUse();
       clearLocalMediaInventory();
@@ -1650,6 +1652,89 @@
       // Usage is unavailable when the local daemon cannot report its blockstore.
     }
     label.textContent = "Encrypted block storage usage unavailable.";
+  }
+
+  function resetHandleConsent() {
+    el("public-handle-confirm").checked = false;
+    el("public-handle-publish").disabled = true;
+  }
+
+  function clearPublicHandle() {
+    publicHandleRequest?.abort();
+    publicHandleRequest = null;
+    el("public-handle").open = false;
+    el("public-handle-status").textContent = "";
+    el("public-handle-settings").classList.add("hidden");
+    el("public-handle-settings").disabled = true;
+    el("public-handle-withdraw").classList.add("hidden");
+    el("public-handle-retry").classList.add("hidden");
+    el("public-handle-consent").classList.add("hidden");
+    resetHandleConsent();
+  }
+
+  function renderPublicHandle(info) {
+    const { launch_enabled: enabled, withdrawn, publishing, pending_withdrawals: pending, tracked_destinations: tracked } = info;
+    if (![enabled, withdrawn, publishing].every(value => typeof value === "boolean") ||
+        ![pending, tracked].every(value => Number.isSafeInteger(value) && value >= 0)) {
+      throw new Error("invalid_handle_status");
+    }
+    const note = withdrawn ? "Withdrawn on this device. Renewal is off." :
+      publishing ? "Public handle renewal is enabled." :
+      enabled ? "Public discovery is enabled for this launch. The handle is currently inactive." :
+      "Public discovery is off for this launch. You can still share a personal invitation.";
+    const history = tracked > 0 || pending > 0;
+    el("public-handle-status").textContent = note + (history ?
+      " Tracking " + tracked + (tracked === 1 ? " destination. " : " destinations. ") +
+      pending + (pending === 1 ? " withdrawal pending." : " withdrawals pending.") : "");
+    el("public-handle-settings").classList.toggle("hidden", !enabled && !history && !withdrawn);
+    el("public-handle-withdraw").classList.toggle("hidden", withdrawn);
+    el("public-handle-retry").classList.toggle("hidden", !pending);
+    el("public-handle-consent").classList.toggle("hidden", !enabled || !withdrawn);
+  }
+
+  async function updatePublicHandle(action) {
+    const panel = el("public-handle");
+    const settings = el("public-handle-settings");
+    const status = el("public-handle-status");
+    if (!state.unlocked || !panel.open || publicHandleRequest || (action && settings.disabled)) return;
+    if (action === "publish" && (el("public-handle-consent").classList.contains("hidden") ||
+        !el("public-handle-confirm").checked)) return;
+    const session = state.mediaSession;
+    const account = state.account?.account_id;
+    const sameAccount = () => state.unlocked && session === state.mediaSession && account === state.account?.account_id;
+    const controller = new AbortController();
+    publicHandleRequest = controller;
+    const current = () => sameAccount() && publicHandleRequest === controller && panel.open;
+    settings.disabled = true;
+    resetHandleConsent();
+    status.textContent = action ? "Updating public discovery…" : "Checking public discovery…";
+    try {
+      // Closing a panel can cancel a read, but a submitted change can still
+      // commit. Refresh this account's visible address even after closing.
+      const info = await apiRequest(action ? "POST" : "GET", "/api/v1/account/public-handle",
+        action ? { action } : undefined, action ? undefined : controller.signal);
+      if (sameAccount() && info.withdrawn === true && state.account?.address) {
+        state.account.address = null;
+        renderLocalAccountFooter();
+        updateSecurityInspector();
+      }
+      if (current()) renderPublicHandle(info);
+    } catch (error) {
+      if (current() && error.code === "vault_locked") {
+        clearBrowserVault();
+      } else if (current()) {
+        status.textContent = error.code === "relay_pins_unavailable" ? RELAY_PINS_UNAVAILABLE :
+          action === "publish" && ["forbidden", "conflict"].includes(error.code) ?
+            "Check that Wobbegong started with --publish-public-handles and an approved router is connected. Reopen Public handle to check status." :
+            "Couldn’t confirm public discovery settings. Close and reopen Public handle to check again.";
+      }
+    } finally {
+      if (action && sameAccount()) void refreshDaemonStatus();
+      if (publicHandleRequest === controller) {
+        publicHandleRequest = null;
+        settings.disabled = settings.classList.contains("hidden");
+      }
+    }
   }
 
   function clearRequestLimits() {
@@ -1951,6 +2036,7 @@
     clearPendingDms();
     clearComposerMediaPicker();
     clearVoiceNote();
+    clearPublicHandle();
     clearRequestLimits();
     clearProfileDiskUse();
     clearLocalMediaInventory();
@@ -2075,6 +2161,7 @@
     clearTimelineSearch();
     clearPendingDms();
     dismissMediaQuotaNotice();
+    clearPublicHandle();
     clearRequestLimits();
     clearProfileDiskUse();
     clearLocalMediaInventory();
@@ -2211,6 +2298,7 @@
     }
     if (status.account !== undefined) {
       if (state.account?.account_id !== status.account?.account_id) {
+        clearPublicHandle();
         clearRequestLimits();
         clearProfileDiskUse();
       }
@@ -5476,6 +5564,7 @@
     const gate = el("vault-gate-panel");
     const conv = el("conversation-panel");
     document.body.classList.toggle("vault-locked", !state.unlocked);
+    el("public-handle").classList.toggle("hidden", !state.unlocked);
     el("request-limits").classList.toggle("hidden", !state.unlocked);
     el("btn-profile-disk-use").classList.toggle("hidden", !state.unlocked);
     renderBrowserSessionControls();
@@ -13131,6 +13220,7 @@
     }
     // Ignore status responses requested before this browser opened the vault.
     state.mediaSession += 1;
+    clearPublicHandle();
     clearRequestLimits();
     clearProfileDiskUse();
     state.vaultViewRequiresUnlock = false;
@@ -14052,6 +14142,19 @@
     });
     el("btn-modal-lock").addEventListener("click", lockVault);
     el("require-verified-contacts").addEventListener("change", changeVerificationPolicy);
+    el("public-handle").addEventListener("toggle", () => {
+      if (!el("public-handle").open || !state.unlocked || el("modal-vault").classList.contains("hidden")) {
+        clearPublicHandle();
+        return;
+      }
+      return updatePublicHandle();
+    });
+    el("public-handle-confirm").addEventListener("change", event => {
+      el("public-handle-publish").disabled = !event.target.checked;
+    });
+    for (const action of ["withdraw", "publish", "retry"]) {
+      el("public-handle-" + action).addEventListener("click", () => updatePublicHandle(action));
+    }
     el("request-limits").addEventListener("toggle", () => {
       if (!el("request-limits").open || !state.unlocked || el("modal-vault").classList.contains("hidden")) {
         clearRequestLimits();

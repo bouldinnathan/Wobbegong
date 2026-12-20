@@ -197,6 +197,17 @@ CREATE TABLE IF NOT EXISTS dm_verification_policy (
     require_verified INTEGER NOT NULL CHECK (require_verified IN (0, 1))
 );
 
+CREATE TABLE IF NOT EXISTS public_handle_policy (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    withdrawn INTEGER NOT NULL CHECK (withdrawn IN (0, 1))
+);
+
+CREATE TABLE IF NOT EXISTS public_handle_targets (
+    address TEXT NOT NULL,
+    peer_spec TEXT NOT NULL,
+    PRIMARY KEY (address, peer_spec)
+);
+
 CREATE TABLE IF NOT EXISTS request_limits (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     hourly INTEGER NOT NULL CHECK (hourly BETWEEN 0 AND 1000),
@@ -1446,6 +1457,97 @@ impl VaultDb {
             "INSERT INTO dm_verification_policy VALUES (1, ?1)
              ON CONFLICT(singleton) DO UPDATE SET require_verified = excluded.require_verified",
             params![required],
+        )?;
+        Ok(())
+    }
+
+    /// Whether this vault has withdrawn its public handles. A false value
+    /// still requires the daemon's separate publication opt-in.
+    ///
+    /// # Errors
+    /// Returns an error if the preference cannot be read.
+    pub fn handles_withdrawn(&self) -> Result<bool> {
+        Ok(self.lock_conn()?.query_row(
+            "SELECT COALESCE((SELECT withdrawn FROM public_handle_policy WHERE singleton = 1), 0)",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Changes the withdrawal preference without clearing any pending targets.
+    ///
+    /// # Errors
+    /// Returns an error if the change cannot be committed.
+    pub fn set_handles_withdrawn(&self, withdrawn: bool) -> Result<()> {
+        self.lock_conn()?.execute(
+            "INSERT INTO public_handle_policy (singleton, withdrawn) VALUES (1, ?1)
+             ON CONFLICT(singleton) DO UPDATE SET withdrawn = excluded.withdrawn",
+            [withdrawn],
+        )?;
+        Ok(())
+    }
+
+    /// Reserve a destination before publishing to it. Keep the exact canonical
+    /// handle and authenticated relay pin so a key change cannot redirect withdrawal.
+    ///
+    /// # Errors
+    /// Rejects malformed or oversized entries, a 65th distinct pair, or a failed write.
+    pub fn remember_handle_target(&self, address: &str, peer_spec: &str) -> Result<()> {
+        let valid_pair = |value: &str, separator: char| {
+            value.len() <= 512
+                && !value.chars().any(char::is_control)
+                && value.split_once(separator).is_some_and(|(left, right)| {
+                    !left.is_empty() && !right.is_empty() && !right.contains(separator)
+                })
+        };
+        if !valid_pair(address, '@') || !valid_pair(peer_spec, '#') {
+            return Err(VaultError::InvalidInput(
+                "invalid public handle target".into(),
+            ));
+        }
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // A retry still succeeds at capacity. No previous destination is evicted.
+        let others: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM public_handle_targets WHERE address <> ?1 OR peer_spec <> ?2",
+            [address, peer_spec],
+            |row| row.get(0),
+        )?;
+        if others >= 64 {
+            return Err(VaultError::InvalidInput(
+                "public handle target limit reached".into(),
+            ));
+        }
+        tx.execute(
+            "INSERT INTO public_handle_targets (address, peer_spec) VALUES (?1, ?2)
+             ON CONFLICT(address, peer_spec) DO NOTHING",
+            [address, peer_spec],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Lists known publication destinations in stable handle and relay order.
+    ///
+    /// # Errors
+    /// Returns an error if the encrypted list cannot be read.
+    pub fn handle_targets(&self) -> Result<Vec<(String, String)>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT address, peer_spec FROM public_handle_targets ORDER BY address, peer_spec",
+        )?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Remove only the exact destination that acknowledged a withdrawal.
+    ///
+    /// # Errors
+    /// Returns an error if the deletion cannot be committed.
+    pub fn forget_handle_target(&self, address: &str, peer_spec: &str) -> Result<()> {
+        self.lock_conn()?.execute(
+            "DELETE FROM public_handle_targets WHERE address = ?1 AND peer_spec = ?2",
+            [address, peer_spec],
         )?;
         Ok(())
     }

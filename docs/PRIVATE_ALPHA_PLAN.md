@@ -223,10 +223,11 @@ the chosen relay. Lock takes effect while that relay setup is still running.
 Only a subsequent unlock can open the saved vault again.
 Public `user@domain` handle claims are off by default. Starting `wobbegong`
 or `wbgd` with `--publish-public-handles` opts into publishing a guessable
-card containing identity and route metadata. Turning the option off stops
-future writes and replication from the local vault but cannot retract cards
-already held by other relays. Invitation codes and verified-contact routes
-do not require public handle publication.
+card containing identity and route metadata. Removing the flag stops renewal.
+Development builds can also [withdraw a handle](ALPHA_SECURITY_BOUNDARIES.md#public-handles-in-development-builds)
+from previously tracked routers. Updated readers reject cards after 24 hours.
+Invitation codes and verified-contact routes do not require public handle
+publication.
 If the request ends during preparation, account creation can be retried.
 Once account creation commits, the saved identity and its initial keys are
 ready to unlock even if the browser missed the response.

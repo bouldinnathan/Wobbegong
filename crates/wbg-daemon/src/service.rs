@@ -88,6 +88,10 @@ use crate::types::{
 };
 use crate::video::{MediaChunkCache, playable_video_type};
 
+#[path = "handle_lookup.rs"]
+mod handle_lookup;
+#[path = "handle_publication.rs"]
+mod handle_publication;
 #[cfg(test)]
 #[path = "managed_mesh_tests.rs"]
 mod managed_mesh_tests;
@@ -200,7 +204,9 @@ impl UnlockedRuntime {
             alias: self.alias.clone(),
             identity_pk: self.descriptor.to_wbg0_string()?,
             address: home_domain
-                .filter(|_| publish_public_handles)
+                .filter(|_| {
+                    publish_public_handles && !self.vault.handles_withdrawn().unwrap_or(true)
+                })
                 .map(|domain| format_canonical_handle(&self.alias, domain)),
         })
     }
@@ -260,6 +266,8 @@ impl RelayRetries {
 
 /// Shared headless daemon state coordinating overlay, DHT, `BlockStore`, and `VaultDb`.
 pub(crate) struct DaemonCore {
+    handle_publish_lock: Mutex<()>,
+    handle_changes: watch::Sender<()>,
     router_controls: StdRwLock<router_controls::RouterControls>,
     members: Arc<StdRwLock<crate::mesh_access::Members>>,
     pub(crate) config: DaemonConfig,
@@ -343,7 +351,7 @@ impl DaemonCore {
         if policy.access.is_restricted() {
             config.advertise_on_lan = false;
         }
-        if policy.members.managed() {
+        if policy.members.managed() || config.relay_enabled {
             config.publish_public_handles = false;
         }
         let blockstore = Arc::new(BlockStore::open(
@@ -399,6 +407,8 @@ impl DaemonCore {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
         let core = Arc::new(Self {
+            handle_publish_lock: Mutex::new(()),
+            handle_changes: watch::channel(()).0,
             router_controls: StdRwLock::new(controls),
             members: Arc::new(StdRwLock::new(policy.members.clone())),
             config,
@@ -655,6 +665,7 @@ impl DaemonCore {
                             // Renew contact announcements before their 24-hour expiry.
                             () = tokio::time::sleep(Duration::from_secs(12 * 3600)) => {
                                 let _ = core.publish_verified_dm_routes(None).await;
+                                let _ = core.publish_local_handle_claims().await;
                                 return;
                             }
                         }
@@ -984,16 +995,24 @@ impl DaemonCore {
         let relay_connections = self
             .relay_connections(&peers_entries, relay_addr.as_deref())
             .await;
-        let (account, vault_lock_generation, require_verified_contacts) = {
+        let (account, vault_lock_generation, require_verified_contacts, publishing) = {
             let guard = self.unlocked.lock().await;
-            let account = guard.as_ref().and_then(|rt| {
-                rt.account_summary(home_domain.as_deref(), self.config.publish_public_handles)
-                    .ok()
-            });
+            let publishing = self.config.publish_public_handles
+                && guard
+                    .as_ref()
+                    .is_some_and(|rt| !rt.vault.handles_withdrawn().unwrap_or(true));
+            let account = guard
+                .as_ref()
+                .and_then(|rt| rt.account_summary(home_domain.as_deref(), publishing).ok());
             let required = guard
                 .as_ref()
                 .is_some_and(|rt| rt.vault.require_verified_contacts().unwrap_or(true));
-            (account, *self.vault_lock_generation.borrow(), required)
+            (
+                account,
+                *self.vault_lock_generation.borrow(),
+                required,
+                publishing,
+            )
         };
         let peers: Vec<String> = peers_entries.into_iter().map(|p| p.addr).collect();
         let vault_status = self.vault_status();
@@ -1011,7 +1030,7 @@ impl DaemonCore {
                 && self.config.overlay_interface.is_none(),
             build_version: Some(crate::BUILD_VERSION.to_owned()),
             build_source_commit: crate::BUILD_SOURCE_COMMIT.map(str::to_owned),
-            public_handle_publication_enabled: self.config.publish_public_handles,
+            public_handle_publication_enabled: publishing,
             unlocked: account.is_some(),
             vault_lock_generation,
             vault_exists: vault_status == VaultStatus::Found,
@@ -1605,18 +1624,21 @@ impl DaemonCore {
         // A relay already restored its bounded store at startup. Importing a
         // personal cache here would resurrect expired or unmetered records.
         if self.relay_dht.is_none() {
+            let mut private_records = BTreeSet::new();
             for rec in vault.list_dht_records()? {
                 if let Ok(schema) = DhtSchema::from_canonical_cbor(&rec.schema_cbor) {
-                    if !self.config.publish_public_handles
-                        && matches!(schema, DhtSchema::FirstClaimant { .. })
-                    {
+                    // Handle checkpoints belong only to the local vault.
+                    if matches!(schema, DhtSchema::FirstClaimant { .. }) {
                         continue;
                     }
+                    private_records.insert(rec.record_id_hex);
                     let _ = self.dht.register_record(rec.owner_pk, schema);
                 }
             }
             for sub in vault.list_all_dht_subkeys()? {
-                if let Ok(entry) = SignedSubkey::from_cbor_bytes(&sub.signed_subkey_cbor) {
+                if private_records.contains(&sub.record_id_hex)
+                    && let Ok(entry) = SignedSubkey::from_cbor_bytes(&sub.signed_subkey_cbor)
+                {
                     let _ = self.dht.put_subkey(entry);
                 }
             }
@@ -1634,6 +1656,7 @@ impl DaemonCore {
             private_route = saved;
         }
         let _ = vault.update_local_route_secret(&private_route.to_bytes()?);
+        let publish_address = self.config.publish_public_handles && !vault.handles_withdrawn()?;
 
         let runtime = UnlockedRuntime {
             members: Arc::clone(&self.members),
@@ -1667,7 +1690,7 @@ impl DaemonCore {
         let (home_domain, _) = self.compute_home_and_relay().await;
         let address = home_domain
             .as_deref()
-            .filter(|_| self.config.publish_public_handles)
+            .filter(|_| publish_address)
             .map(|dom| format_canonical_handle(&local.alias, dom));
 
         Ok(AccountSummary {
@@ -1739,6 +1762,13 @@ impl DaemonCore {
         owner_pk: [u8; 32],
         schema: DhtSchema,
     ) -> Result<OpaqueRecordId> {
+        // Also covers descriptors returned by a peer during an unrelated fetch.
+        // Clients keep handle history in their vault, outside the served DHT.
+        if (self.managed_mesh() || !self.config.relay_enabled)
+            && matches!(schema, DhtSchema::FirstClaimant { .. })
+        {
+            return Err(membership::denied());
+        }
         self.expire_relay_directory()?;
         let bytes = schema.to_canonical_cbor()?;
         self.dht
@@ -2703,105 +2733,6 @@ impl DaemonCore {
         })
     }
 
-    pub(crate) async fn publish_local_handle_claims(&self) -> Result<()> {
-        if !self.config.publish_public_handles {
-            return Ok(());
-        }
-        let is_unlocked = self.unlocked.lock().await.is_some();
-        if !is_unlocked {
-            return Ok(());
-        }
-
-        let mut candidate_domains: Vec<String> = Vec::new();
-        let (home_dom, primary_relay) = self.compute_home_and_relay().await;
-        if let Some(dom) = home_dom {
-            candidate_domains.push(dom);
-        }
-        if let Some(ref r_addr) = primary_relay
-            && let Ok((_, disp)) = normalize_relay_endpoint(r_addr)
-            && !candidate_domains.iter().any(|d| d == &disp)
-        {
-            candidate_domains.push(disp);
-        }
-        if candidate_domains.is_empty() {
-            for peer in self.overlay.available_peers().await {
-                if peer.relay_capable
-                    && let Ok((_, disp)) = normalize_relay_endpoint(&peer.addr)
-                    && !candidate_domains.iter().any(|d| d == &disp)
-                {
-                    candidate_domains.push(disp);
-                }
-            }
-        }
-        if candidate_domains.is_empty() {
-            return Ok(());
-        }
-
-        let relay_hints = self.active_relay_hints().await;
-
-        let items = {
-            let mut guard = self.unlocked.lock().await;
-            let Some(rt) = guard.as_mut() else {
-                return Ok(());
-            };
-            let spk_rec = rt
-                .vault
-                .latest_signed_prekey()?
-                .ok_or_else(|| DaemonError::InvalidInput("missing signed prekey".to_string()))?;
-            let spk = reconstruct_signed_prekey(&spk_rec)?;
-            let prekey_bundle = PreKeyBundle::new(rt.descriptor.clone(), &spk, None);
-            let prekey_bundle_bytes = prekey_bundle.to_bytes()?;
-            let descriptor_bytes = rt.descriptor.to_bytes()?;
-            let route_bytes = rt.private_route.to_bytes()?;
-
-            let secret = rt.identity.to_secret_bytes();
-            let mut ed_sk_bytes = [0u8; 32];
-            ed_sk_bytes.copy_from_slice(&secret[..32]);
-            let real_owner_sk = SigningKey::from_bytes(&ed_sk_bytes);
-            ed_sk_bytes.zeroize();
-
-            let mut to_publish = Vec::with_capacity(candidate_domains.len());
-            for domain in candidate_domains {
-                let canonical_address = format_canonical_handle(&rt.alias, &domain);
-                let cap = derive_handle_lookup_capability(&canonical_address)?;
-                let updated_at_ms = unix_ms();
-                let transcript = handle_claim_signing_transcript(
-                    &canonical_address,
-                    &descriptor_bytes,
-                    &route_bytes,
-                    updated_at_ms,
-                );
-                let claim_sig = rt.identity.sign(&transcript).to_vec();
-                let card = HandleDirectoryCard {
-                    canonical_address,
-                    alias: rt.alias.clone(),
-                    descriptor_bytes: descriptor_bytes.clone(),
-                    prekey_bundle_bytes: prekey_bundle_bytes.clone(),
-                    route_bytes: route_bytes.clone(),
-                    relay_hints: relay_hints.clone(),
-                    updated_at_ms,
-                    claim_sig,
-                };
-                let prev_seq = self
-                    .dht
-                    .get_subkey(cap.record_id, HANDLE_DIRECTORY_SUBKEY)
-                    .map_or(0, |e| e.seq);
-                let local_seq = rt.vault.next_local_seq()?;
-                let seq = updated_at_ms.max(local_seq).max(prev_seq.saturating_add(1));
-                let plain = encode_cbor_vec(&card)?;
-                let entry =
-                    cap.seal_subkey(HANDLE_DIRECTORY_SUBKEY, seq, &real_owner_sk, &plain)?;
-                to_publish.push((cap.owner_pk, cap.schema.clone(), entry));
-            }
-            to_publish
-        };
-
-        for (owner_pk, schema, entry) in items {
-            self.publish_dht_subkey(owner_pk, &schema, &entry).await?;
-        }
-        Ok(())
-    }
-
     async fn publish_local_directory_record(&self) -> Result<()> {
         if self.managed_mesh() {
             return Ok(());
@@ -2911,22 +2842,14 @@ impl DaemonCore {
             };
             let mut hdrs = rt.vault.list_dht_records()?;
             let mut subs = rt.vault.list_all_dht_subkeys()?;
-            if !self.config.publish_public_handles {
-                // A vault created by an older build may cache public handle claims.
-                // Do not republish them after the operator returns to the private default.
-                let hidden: BTreeSet<_> = hdrs
-                    .iter()
-                    .filter(|rec| {
-                        matches!(
-                            DhtSchema::from_canonical_cbor(&rec.schema_cbor),
-                            Ok(DhtSchema::FirstClaimant { .. })
-                        )
-                    })
-                    .map(|rec| rec.record_id_hex.clone())
-                    .collect();
-                subs.retain(|sub| !hidden.contains(&sub.record_id_hex));
-                hdrs.retain(|rec| !hidden.contains(&rec.record_id_hex));
-            }
+            // Never fan out public cards or lookup checkpoints. A separate
+            // publisher checks consent, the vault session and the live pin.
+            hdrs.retain(|rec| {
+                DhtSchema::from_canonical_cbor(&rec.schema_cbor)
+                    .is_ok_and(|schema| !matches!(schema, DhtSchema::FirstClaimant { .. }))
+            });
+            let permitted: BTreeSet<_> = hdrs.iter().map(|rec| &rec.record_id_hex).collect();
+            subs.retain(|sub| permitted.contains(&sub.record_id_hex));
             (hdrs, subs)
         };
         for peer in &peers {
@@ -3504,70 +3427,9 @@ impl DaemonCore {
         let (canonical_address, dial_addr, _display_domain) =
             parse_handle_address(req.address.trim())?;
 
-        let cap = derive_handle_lookup_capability(&canonical_address)?;
-        let slot0_entry = during_vault_session(&mut session, async {
-            let needs_connection = {
-                let _pins = self.relay_pins.read().await;
-                let saved = read_saved_relays(&self.config.data_dir)?;
-                let spec = relay_spec_with_saved_key(&dial_addr, &saved)?;
-                let (addr, pin) = parse_peer_spec(&spec)?;
-                self.overlay.listen_addr_string() != addr
-                    && !self.overlay.available_peers().await.iter().any(|p| {
-                        p.relay_capable
-                            && p.addr == addr
-                            && pin.is_none_or(|key| p.hop_x25519_pk == key)
-                    })
-            };
-            if needs_connection {
-                let _ = self
-                    .connect_peer_inner(&dial_addr, Some(true), false, false)
-                    .await?;
-            }
-
-            self.fetch_dht_subkey_from_peers(cap.record_id, HANDLE_DIRECTORY_SUBKEY)
-                .await?
-                .ok_or_else(|| {
-                    DaemonError::NotFound(format!("handle {canonical_address} not found"))
-                })
-        })
-        .await?;
-
-        let plain = cap.open_subkey(&slot0_entry)?;
-        let card: HandleDirectoryCard = decode_cbor_slice(&plain)?;
-        if card.canonical_address != canonical_address {
-            return Err(DaemonError::InvalidInput(
-                "handle directory card address mismatch".to_string(),
-            ));
-        }
-
-        let peer_desc = IdentityDescriptor::from_bytes(&card.descriptor_bytes)?;
-        if slot0_entry.writer_pk != peer_desc.ed25519_pk {
-            return Err(DaemonError::Forbidden(
-                "handle FirstClaimant writer_pk does not match inner IdentityDescriptor"
-                    .to_string(),
-            ));
-        }
-        let prekey_bundle = PreKeyBundle::from_bytes(&card.prekey_bundle_bytes)?;
-        if prekey_bundle.identity != peer_desc || prekey_bundle.one_time_prekey.is_some() {
-            return Err(DaemonError::InvalidInput(
-                "invalid handle directory PreKeyBundle".to_string(),
-            ));
-        }
-        let peer_route = PrivateRoute::from_bytes(&card.route_bytes)?;
-
-        let sig_arr: [u8; 64] = card
-            .claim_sig
-            .as_slice()
-            .try_into()
-            .map_err(|_| DaemonError::InvalidInput("invalid handle claim sig length".into()))?;
-        let transcript = handle_claim_signing_transcript(
-            &canonical_address,
-            &card.descriptor_bytes,
-            &card.route_bytes,
-            card.updated_at_ms,
-        );
-        peer_desc.verify_message(&transcript, &sig_arr)?;
-
+        let (card, peer_desc, prekey_bundle, peer_route) = self
+            .lookup_handle_card(&canonical_address, &dial_addr, &mut session)
+            .await?;
         self.check_new_contact(&peer_desc.account_id().to_wbg0_string(), &session)
             .await?;
         let (my_fresh_route, my_relay_hints) = during_vault_session(&mut session, async {
@@ -6769,9 +6631,6 @@ fn directory_reply_error(error: &DaemonError) -> String {
 fn handle_dht_register_call(owner_pk: [u8; 32], schema_cbor: &[u8], core: &DaemonCore) -> AppReply {
     let register = || -> Result<OpaqueRecordId> {
         let schema = DhtSchema::from_canonical_cbor(schema_cbor)?;
-        if core.managed_mesh() && matches!(schema, DhtSchema::FirstClaimant { .. }) {
-            return Err(membership::denied());
-        }
         let id = OpaqueRecordId::derive(&owner_pk, &schema)?;
         core.store_dht_record(id, owner_pk, schema)
     };

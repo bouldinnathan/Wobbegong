@@ -1092,6 +1092,34 @@ fn router_links_command(data_dir: &Path, args: &[String]) -> Result<ExitCode, St
     Ok(ExitCode::SUCCESS)
 }
 
+fn public_handle_body(args: &[String]) -> Result<Option<Value>, String> {
+    let action = match args {
+        [] => return Ok(None),
+        [action] if action == "status" => return Ok(None),
+        [action] if matches!(action.as_str(), "withdraw" | "retry" | "publish") => action,
+        _ => return Err("Use wbg handles [status|withdraw|publish|retry].".into()),
+    };
+    if action == "publish" {
+        if !io::stdin().is_terminal() {
+            return Err("Confirm public discovery in a terminal or in Account and Vault.".into());
+        }
+        eprintln!(
+            "Anyone who guesses user@host can look up your name, public keys, routing information and update time.\n\
+             Router operators can observe lookups. Copies may remain after withdrawal.\n\
+             Publishing needs an unlocked account, --publish-public-handles and an approved live router."
+        );
+        eprint!("Type PUBLISH to enable public discovery again, or press Enter to cancel. ");
+        let mut answer = String::new();
+        io::stdin()
+            .read_line(&mut answer)
+            .map_err(|_| "Could not read publication confirmation")?;
+        if answer.trim() != "PUBLISH" {
+            return Err("Publication cancelled. No settings changed.".into());
+        }
+    }
+    Ok(Some(json!({ "action": action })))
+}
+
 fn request_limits_body(args: &[String]) -> Result<Option<Value>, String> {
     let limit = |value: &str| {
         value
@@ -1146,6 +1174,11 @@ fn execute_subcommand(
             "status" => ("GET", "/api/v1/status".to_string(), None, None),
             "storage" if rest == ["usage"] => ("GET", "/api/v1/storage/usage".into(), None, None),
             "storage" => return Err("Usage: wbg storage usage".into()),
+            "handles" => {
+                let body = public_handle_body(&rest)?;
+                let method = if body.is_some() { "POST" } else { "GET" };
+                (method, "/api/v1/account/public-handle".into(), body, None)
+            }
             "requests" => {
                 let body = request_limits_body(&rest)?;
                 let method = if body.is_some() { "POST" } else { "GET" };
@@ -2249,6 +2282,12 @@ fn usage_text() -> &'static str {
         "  account unlock [--passphrase-stdin]\n",
         "  account lock\n",
         "    Create and unlock prompt in a terminal. Use --passphrase-stdin for a pipe.\n",
+        "  handles [status]          Show public discovery and pending withdrawals for this unlocked account\n",
+        "  handles withdraw          Stop renewal locally and send signed withdrawals to approved routers\n",
+        "  handles retry             Retry pending withdrawals on approved live routers\n",
+        "  handles publish           Confirm public discovery again in a terminal\n",
+        "    Publishing requires --publish-public-handles and an approved live router.\n",
+        "    Updated clients reject records after 24 hours. Old or copied records can remain.\n",
         "  requests [limits]          Show request limits and blocked senders for the unlocked account\n",
         "  requests limits HOURLY DAILY  Set rolling limits (0–1000 each, defaults 10 and 50)\n",
         "    Either zero stops unsolicited first contacts and new space invitations.\n",

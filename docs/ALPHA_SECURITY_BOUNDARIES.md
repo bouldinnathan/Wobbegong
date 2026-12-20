@@ -72,20 +72,49 @@ the guessable `user@domain` string. A handle claim can reveal the canonical
 handle, alias, identity descriptor and prekey bundle, current route and relay
 hints, and a timestamp to anyone who knows or guesses the handle. Its relay
 record contains owner and writer keys, an ID, sequence, and ciphertext.
-Records persist across relay restart; no expiry or deletion policy is
-implemented. The Alpha candidate must not claim that public handles are
-private or erasable. Publishing a public handle requires
-`--publish-public-handles`; turning it off stops future local publication and
-replication but cannot retract cards already held by remote relays. Private
-invitation and verified DM route publication are separate.
+Operators can correlate requests for the same record with IP addresses and
+times, even if they never guess the name. Private invitations and verified
+DM routes are separate. Neither requires publishing a handle.
+
+### Public handles in development builds
+
+Publication starts off. Launching a client with `--publish-public-handles`
+allows renewal on its connected, pinned home router. General replication
+skips these records. A remote lookup requires a live connection to the
+approved router for that address. Typing a handle cannot approve a remote
+connection. An explicitly entered loopback address also works for local
+testing. Managed groups disable public discovery.
+
+Updated clients reject cards at 24 hours and timestamps more than five
+minutes in the future. The unlocked publisher attempts renewal every 12
+hours and when the route changes. Readers remember the signing key and
+sequence in their vault. An old cached answer cannot stand in for a live
+lookup. Verify the identity independently before trusting a new contact.
+
+In **Account and Vault → Public handle**, choose **Withdraw**, or run
+`wbg handles withdraw`. This stops renewal across restarts, even with the
+launch flag. The client replaces each tracked card with a newer signed
+withdrawal containing the address, identity and timestamp, with no alias,
+prekey, route or router hints. It remembers up to 64 distinct address and
+pinned-router pairs. It refuses further destinations at capacity. Check
+`wbg handles` for pending acknowledgments. Reconnect the original approved
+router and use `wbg handles retry` if necessary. To opt back in, launch with
+the flag and confirm `wbg handles publish`.
+
+Removing the launch flag only stops renewal. Withdrawal cannot erase a
+copy held by an operator, an existing contact or an untracked destination
+from an older version. Older clients may still accept an old card. Updated
+readers stop accepting that card when its original timestamp expires.
 
 Relays and adjacent peers can observe network addresses, timing, packet
 sizes, and routing adjacency despite sealed content. A two-relay route can
 fall back to the recipient's entry relay when an independent relay is not
 available, so the present path has no guaranteed two-hop privacy floor.
-The public relay DHT has no global record-count or byte quota, and its
-retention policy is incomplete. Public relay hosting and public WBG0
-connections remain closed.
+The router directory stores at most 16,384 rows and 64 MiB of encoded
+data, with limits of 1,024 rows and 4 MiB per writer. Empty registrations
+expire after an hour. Populated records have a 30-day lease. These limits
+cover directory data, including withdrawals, and exclude database overhead.
+Public relay hosting and public WBG0 connections remain closed.
 
 ## Review result
 

@@ -1348,6 +1348,8 @@ pub struct InviteResponsePayload {
 }
 
 /// Self-certifying handle directory card sealed inside slot `0` of `derive_handle_lookup_capability`.
+/// A signed withdrawal retains the identity and address but clears the alias,
+/// prekey, route and relay hints. It cannot bootstrap a new contact.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct HandleDirectoryCard {
     /// Canonical lowercase `"user@domain"` handle.
