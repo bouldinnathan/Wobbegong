@@ -9,7 +9,11 @@ The [development installer](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.m
 also accepts Ubuntu 26.04 on x86-64. A disposable guest installed the
 signed v0.1.3 APT package and started both user services without prompts.
 After restart the headless client was locked and the router kept its
-identity. Desktop pairing with Firefox Snap still needs confirmation.
+identity. The v0.1.3 desktop created a private file accessible across Snap
+revisions. In a headless guest Firefox Snap 155.0.1-1 started but did not
+reach a plain local test page or finish pairing. Automatic pairing still
+needs a graphical Ubuntu session. For [manual pairing](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#manual-browser-pairing),
+keep the launcher open.
 
 ## Private-alpha test scope — 2026-10-18
 

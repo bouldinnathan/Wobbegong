@@ -66,6 +66,38 @@ impl Report {
         }
     }
 
+    fn pairing(&mut self, status: &Value, service_vault: bool) {
+        let (Some(pending), Some(paired), Some(live)) = (
+            status["desktop_pending"].as_bool(),
+            status["paired"].as_bool(),
+            status["live"].as_bool(),
+        ) else {
+            return;
+        };
+        if live && !paired {
+            return;
+        }
+        if pending {
+            self.note(
+                "Desktop pairing is waiting. Keep Wobbegong running and check the browser window.",
+            );
+        }
+        if live {
+            self.note("A paired browser has a live connection to this vault.");
+        } else if paired {
+            self.note("A browser is paired without a live connection. For updates, return to the paired tab and unlock the vault.");
+        } else if !pending {
+            self.note("No browser is paired. This is normal for command-line use.");
+        }
+        if pending || !live {
+            self.note(if service_vault {
+                "To pair manually, open the local address from 'wbg --service-vault ui url'. If asked for a code, run 'wbg --service-vault ui access-code' privately."
+            } else {
+                "To pair manually, open the local address from 'wbg ui url'. If asked for a code, run 'wbg ui access-code' privately. Keep any vault options before 'ui'."
+            });
+        }
+    }
+
     fn routing(&mut self, status: &Value, network: &Value) {
         let diagnostics = &network["diagnostics"];
         if network["settings_unavailable"] == true {
@@ -213,7 +245,12 @@ pub(super) fn client(config: &DaemonConfig, service_vault: bool) -> ExitCode {
     report.runtime(&status);
     if status["router"].is_object() {
         report.check("This process is a router. Use wbg router doctor or choose your chat vault.");
-    } else if status["unlocked"] == true {
+        return report.print();
+    }
+    if let Ok((200, pairing)) = send_ipc_to(&ipc, "GET", "/api/v1/ui/pairing-status", None) {
+        report.pairing(&pairing, service_vault);
+    }
+    if status["unlocked"] == true {
         report.note("The vault is unlocked.");
         match send_ipc_to(&ipc, "GET", "/api/v1/network", None) {
             Ok((200, network)) if network.is_object() => report.routing(&status, &network),
@@ -257,5 +294,45 @@ mod tests {
         let mut recovered = Report::default();
         recovered.routing(&status, &network);
         assert!(!recovered.attention);
+
+        let mut pairing = json!({
+            "desktop_pending": true, "paired": true, "live": true,
+            "url": "http://192.0.2.33/", "code": "PRIVATE", "session_id": "PRIVATE"
+        });
+        let mut desktop = Report::default();
+        desktop.pairing(&pairing, false);
+        let text = desktop.lines.join("\n");
+        assert!(text.contains("pairing is waiting") && text.contains("has a live connection"));
+        assert!(text.contains("wbg ui url") && text.contains("wbg ui access-code"));
+        assert!(!desktop.attention && !text.contains("PRIVATE") && !text.contains("192.0.2.33"));
+
+        pairing["desktop_pending"] = json!(false);
+        let mut live = Report::default();
+        live.pairing(&pairing, false);
+        assert_eq!(
+            live.lines,
+            ["A paired browser has a live connection to this vault."]
+        );
+        pairing["live"] = json!(false);
+        let mut service = Report::default();
+        service.pairing(&pairing, true);
+        let text = service.lines.join("\n");
+        assert!(!service.attention && text.contains("paired without a live connection"));
+        assert!(
+            text.contains("wbg --service-vault ui url")
+                && text.contains("wbg --service-vault ui access-code")
+        );
+
+        pairing["paired"] = json!(false);
+        let mut cli = Report::default();
+        cli.pairing(&pairing, false);
+        assert!(!cli.attention && cli.lines[0].contains("No browser is paired"));
+        let mut invalid = Report::default();
+        invalid.pairing(&json!({}), false);
+        pairing["live"] = json!("PRIVATE");
+        invalid.pairing(&pairing, false);
+        pairing["live"] = json!(true);
+        invalid.pairing(&pairing, false);
+        assert!(invalid.lines.is_empty() && !invalid.attention);
     }
 }

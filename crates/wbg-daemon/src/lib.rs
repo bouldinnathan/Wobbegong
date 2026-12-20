@@ -973,6 +973,15 @@ mod tests {
         let cancel_code = owner_request("POST", "/api/v1/ui/cancel-code", "");
         let revoke = owner_request("POST", "/api/v1/ui/revoke-access", "");
         let list = owner_request("GET", "/api/v1/ui/sessions", "");
+        let pairing_status = owner_request("GET", "/api/v1/ui/pairing-status", "");
+        let check_pairing = async |paired: bool, live: bool| {
+            let response = raw_http(ipc, &pairing_status).await;
+            assert!(response.starts_with("HTTP/1.1 200 "));
+            assert_eq!(
+                json_body(&response),
+                serde_json::json!({"desktop_pending": false, "paired": paired, "live": live})
+            );
+        };
         let address = raw_http(ipc, &owner_request("GET", "/api/v1/ui/url", "")).await;
         assert!(address.starts_with("HTTP/1.1 200 "));
         assert_eq!(
@@ -994,6 +1003,7 @@ mod tests {
             )
         };
         let code = access_code(&raw_http(ipc, &mint).await);
+        check_pairing(false, false).await;
         let pair = |code: &str, origin: &str| {
             format!(
                 "POST /pair HTTP/1.1\r\nHost: {authority}\r\nOrigin: {origin}\r\n\
@@ -1006,6 +1016,7 @@ mod tests {
         let origin = format!("http://{authority}");
         let paired = raw_http(ui, &pair(&code, &origin)).await;
         assert!(paired.starts_with("HTTP/1.1 200 "));
+        check_pairing(true, false).await;
         let cookie = browser_auth(&paired);
         let cookie = cookie.as_str();
         let retry = raw_http(ui, &pair(&code, &origin)).await;
@@ -1043,6 +1054,7 @@ mod tests {
         for (method, path) in [
             ("GET", "/api/v1/ui/url"),
             ("GET", "/api/v1/ui/sessions"),
+            ("GET", "/api/v1/ui/pairing-status"),
             ("POST", "/api/v1/ui/revoke-session"),
             ("POST", "/api/v1/ui/handoff"),
             ("POST", "/api/v1/ui/cancel-code"),
@@ -1201,6 +1213,7 @@ mod tests {
         )
         .await;
         assert!(reopened.starts_with("HTTP/1.1 200 "));
+        check_pairing(true, false).await;
         let lock = |cookie| request("/api/v1/account/lock", cookie, "POST");
         for (paired_cookie, session_id) in [(cookie, first_id.as_str()), (second_cookie, second_id)]
         {
@@ -1278,6 +1291,7 @@ mod tests {
             tokio::join!(open_events(cookie), open_events(second_cookie));
         let latest = read_event(&mut second_events, "peer_status").await;
         assert_eq!(latest["vault_lock_generation"], generation);
+        check_pairing(true, true).await;
 
         let disconnect = request("/api/v1/ui/disconnect-browser", cookie, "DELETE");
         let bad_origin =
@@ -1365,6 +1379,7 @@ mod tests {
         .await
         .expect("revocation closes the active event stream")
         .unwrap();
+        check_pairing(false, false).await;
 
         let index = raw_http(ui, &request("/", second_cookie, "GET")).await;
         assert!(index.contains("Connect this browser"));

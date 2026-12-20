@@ -17,10 +17,9 @@ development checkout, run one command for your role.
 | Headless | `sh packaging/wobbegong-secure-linux/install-release.sh --headless` |
 | Router | `sh packaging/wobbegong-secure-linux/install-release.sh --router` |
 
-These commands install the signed stable package. If the desktop opens
-Firefox Snap without pairing, keep Wobbegong running. In another terminal,
-run `/usr/bin/wbg ui url` and then `/usr/bin/wbg ui access-code`. Enter
-the code only at the local address the first command printed.
+These commands install the signed stable package. If Firefox Snap opens
+without connecting, keep Wobbegong running and use
+[manual pairing](#manual-browser-pairing).
 
 ## What starts for each role
 
@@ -205,16 +204,25 @@ Chrome, Chromium, Brave and Firefox can open the desktop window. You do not
 need Thunderbird, Signal or any specific browser. Reopen the app from the menu
 after a package upgrade.
 
-If the browser asks for a code, run `/usr/bin/wbg ui access-code` as the same
-user with the same vault options. This code expires in five minutes. For a
-headless service with an explicitly selected vault, add `--service-vault`
-before `ui`. Use `ui url` to get the current address. Tunnel the loopback
-port over SSH for remote access. Never forward the browser interface publicly.
-Allow browser session storage for pairing. If the window does not appear,
-keep the launcher running and run `/usr/bin/wbg ui url` in another terminal.
-Open the printed address locally. A new tab may need a fresh code. Video
-range playback requires service workers. Keep the original browser account
-vault and passphrase. Another device cannot reset them.
+### Manual browser pairing
+
+If the window never opens or asks for a code, leave Wobbegong running.
+Open a private terminal as the same Linux user. Keep the same vault options
+before `ui` in both commands. For a headless service with an explicitly
+selected vault, put `--service-vault` before `ui`.
+
+```sh
+/usr/bin/wbg ui url
+/usr/bin/wbg ui access-code
+```
+
+Open the local address from the first command. Enter the second command's
+one-time code only on that page within five minutes. Allow browser session
+storage. A new tab may need a fresh code. For remote access, tunnel the
+loopback port over SSH. Never forward the browser interface publicly.
+
+Video range playback requires service workers. Keep the original browser
+account vault and passphrase. Another device cannot reset them.
 
 ### Check before locking your last open vault
 
@@ -367,6 +375,13 @@ Run one command as the user running Wobbegong.
 | Selected desktop vault or default headless vault | `wbg doctor` |
 | Headless service with an explicitly selected vault only | `wbg --service-vault doctor` |
 | Managed router | `wbg router doctor` |
+
+The client reports whether desktop pairing is waiting, a browser is paired,
+and any paired browser has a live connection to this vault. A closed tab
+or a locked vault can leave a browser paired with no live connection.
+For a stalled launch, try [manual pairing](#manual-browser-pairing).
+No browser is required for command-line use. The check never creates
+or displays a pairing code.
 
 The report uses fixed messages for daemon and vault status, connections,
 pending delivery and whether there is room for uploads. It suggests local

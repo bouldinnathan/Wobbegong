@@ -143,6 +143,12 @@ struct PairedBrowser {
     event_streams: Arc<()>,
 }
 
+impl PairedBrowser {
+    fn live_in(&self, generation: u64) -> bool {
+        self.vault_generation == generation && Arc::strong_count(&self.event_streams) > 1
+    }
+}
+
 #[derive(Serialize)]
 struct BrowserSessionSummary {
     id: String,
@@ -422,9 +428,7 @@ a{{color:inherit}}form{{display:none}}
         // authenticated connection to the current open vault and do both
         // lookups under the same registry lock as the removal.
         let ready = state.sessions.iter().any(|session| {
-            session.id.eq_ignore_ascii_case(&request.keep_id)
-                && session.vault_generation == generation
-                && Arc::strong_count(&session.event_streams) > 1
+            session.id.eq_ignore_ascii_case(&request.keep_id) && session.live_in(generation)
         });
         let old = state
             .sessions
@@ -441,6 +445,17 @@ a{{color:inherit}}form{{display:none}}
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let index = state.session_index(candidate)?;
         Some(state.sessions[index].id.clone())
+    }
+
+    // Host diagnostics need no session identifiers and must leave both
+    // the manual code and the desktop handoff untouched.
+    fn pairing_status(&self, generation: u64) -> serde_json::Value {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        json!({
+            "desktop_pending": state.desktop.as_ref().is_some_and(|(_, expiry, _)| Instant::now() < *expiry),
+            "paired": !state.sessions.is_empty(),
+            "live": state.sessions.iter().any(|s| s.live_in(generation)),
+        })
     }
 
     fn list_sessions(&self) -> Vec<BrowserSessionSummary> {
@@ -1876,6 +1891,11 @@ async fn handle_ipc_connection(
             .await;
     }
 
+    let pairing_status = parsed.method == "GET"
+        && segments
+            .iter()
+            .map(String::as_str)
+            .eq(["api", "v1", "ui", "pairing-status"]);
     let list_sessions = parsed.method == "GET"
         && segments
             .iter()
@@ -1891,11 +1911,16 @@ async fn handle_ipc_connection(
             .iter()
             .map(String::as_str)
             .eq(["api", "v1", "ui", "handoff"]);
-    if list_sessions || revoke_session || handoff {
+    if pairing_status || list_sessions || revoke_session || handoff {
         let Some(ui) = pairing.get() else {
             return write_error_response(&mut stream, &DaemonError::NotFound("headless UI".into()))
                 .await;
         };
+        if pairing_status {
+            let generation = *core.subscribe_vault_locks().borrow();
+            let status = ui.pairing.pairing_status(generation);
+            return write_json_response(&mut stream, 200, "OK", &status).await;
+        }
         if list_sessions {
             return write_json_response(
                 &mut stream,
@@ -3878,9 +3903,11 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let pairing = Arc::new(UiPairing::default());
         let manual = pairing.issue().unwrap();
+        assert_eq!(pairing.pairing_status(0)["desktop_pending"], false);
         let url = pairing
             .desktop_launch("127.0.0.1:18420".parse().unwrap(), &std::env::temp_dir())
             .unwrap();
+        assert_eq!(pairing.pairing_status(0)["desktop_pending"], true);
         let path = reqwest::Url::parse(&url).unwrap().to_file_path().unwrap();
         assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
         let ticket = pairing
@@ -3912,6 +3939,7 @@ mod tests {
                 .is_some()
         );
         assert!(!path.exists());
+        assert_eq!(pairing.pairing_status(0)["desktop_pending"], false);
         assert!(
             pairing
                 .redeem(ticket.as_bytes(), None, 0, true)

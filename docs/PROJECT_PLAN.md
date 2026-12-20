@@ -80,11 +80,13 @@ Four checks remain open in the release view.
 
 - **DAY-01** — The menu entries started the published binaries in separate
   Manjaro and Ubuntu 26.04 guests. The CLI reopened a 0.1.1 account on
-  Manjaro and created a fresh account on Ubuntu. The released desktop
-  paired automatically on Manjaro. Ubuntu's Firefox Snap could not see
-  the temporary file. The development build uses a private Snap handoff
-  directory. Live confirmation of that fix and two physical devices remain
-  open. Ubuntu 26.04 requires the newer development installer.
+  Manjaro and created a fresh account on Ubuntu. Manjaro paired automatically.
+  After the earlier Ubuntu file visibility issue, v0.1.3 created its private
+  handoff file in Firefox Snap's shared directory. Headless Firefox Snap 155
+  reached neither the pairing page nor a plain local test page. A graphical
+  Ubuntu session and two physical devices still need verification. Ubuntu
+  26.04 requires the development installer. Development builds include
+  [local browser diagnostics](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-local-status-in-a-development-build).
 - **DAY-06** — Restart, unlock and saved history passed. The
   [open-vault passphrase check](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-before-locking-your-last-open-vault)
   helps protect a user's last working session. This account still needs
