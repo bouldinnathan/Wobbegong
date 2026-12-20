@@ -9466,8 +9466,12 @@ process.exit(0);
             "scope_id": contact_id, "scope_kind": "dm", "receipt_state": "ReadByRecipient",
             "created_at_ms": 100, "attachments": [attachment, image],
         }
-        daemon.dm_messages[contact_id] = [message]
-        daemon.messages_index[message["message_id"]] = message
+        missed = dict(message, message_id="missed-delete", body="Another reference",
+                      created_at_ms=101, attachments=[image])
+        last = dict(missed, message_id="last-reference", body="Last reference", created_at_ms=102)
+        daemon.dm_messages[contact_id] = [message, missed, last]
+        for item in daemon.dm_messages[contact_id]:
+            daemon.messages_index[item["message_id"]] = item
 
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(
@@ -9481,6 +9485,9 @@ process.exit(0);
             # encoded bytes from Chromium's simulated microphone before Stop.
             page.add_init_script("""
                 window.fixtureCopies = [];
+                window.fixtureRevoked = [];
+                const revoke = URL.revokeObjectURL.bind(URL);
+                URL.revokeObjectURL = url => { window.fixtureRevoked.push(url); revoke(url); };
                 Object.defineProperty(navigator, "clipboard", {
                   value: { writeText: async text => window.fixtureCopies.push(text) }
                 });
@@ -9643,11 +9650,30 @@ process.exit(0);
             message.update(deleted=True, body="", attachments=[])
             daemon.publish_event("message_deleted", {"message_id": message["message_id"]})
             expect(shared).to_contain_text("Message deleted")
-            expect(lightbox).to_be_hidden()
-            self.assertIsNone(lightbox.get_attribute("src"))
-            self.assertIsNone(page.locator("#lightbox-download").get_attribute("href"))
-            self.assertIsNone(page.locator("#lightbox-download").get_attribute("download"))
-            expect(page.locator("#lightbox-title")).to_be_empty()
+
+            def check_closed():
+                expect(lightbox).to_be_hidden()
+                self.assertIsNone(lightbox.get_attribute("src"))
+                self.assertIsNone(page.locator("#lightbox-download").get_attribute("href"))
+                self.assertIsNone(page.locator("#lightbox-download").get_attribute("download"))
+                expect(page.locator("#lightbox-title")).to_be_empty()
+
+            check_closed()
+            # Only the refreshed history carries these deletions. A second message
+            # with the same media key can still open its own independent preview.
+            for item in (missed, last):
+                card = page.locator(f'[data-message-id="{item["message_id"]}"]')
+                card.get_by_role("button", name="Open image motion.png", exact=True).click()
+                expect(lightbox).to_be_visible()
+                expect(lightbox).to_have_js_property("naturalWidth", 420)
+                url = lightbox.get_attribute("src")
+                expect(page.locator("#lightbox-download")).to_have_attribute("href", url)
+                item.update(deleted=True, body="", attachments=[])
+                with page.expect_response(lambda response: response.url.endswith("/messages")):
+                    daemon.close_subscribers()
+                expect(card).to_contain_text("Message deleted")
+                check_closed()
+            self.assertIn(url, page.evaluate("window.fixtureRevoked"))
             expect(page.get_by_role("img", name=draft_description)).to_be_visible()
             self.assertEqual(unexpected, [])
             page.close()

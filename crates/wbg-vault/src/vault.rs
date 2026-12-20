@@ -527,6 +527,26 @@ fn media_handles(
         })
 }
 
+// Record opaque handles before their last stored attachment references are
+// redacted. The same transaction must commit both changes or neither.
+fn revoke_media_handles(
+    tx: &rusqlite::Transaction<'_>,
+    mut saved: rusqlite::Rows<'_>,
+    normalize: &impl Fn(&str, &str) -> Option<[u8; 32]>,
+) -> Result<()> {
+    let mut mark = tx.prepare(
+        "INSERT INTO revoked_space_media(handle) VALUES (?1)
+         ON CONFLICT(handle) DO NOTHING",
+    )?;
+    while let Some(row) = saved.next()? {
+        let raw = row.get_ref(0)?.as_str().unwrap_or_default();
+        for id in media_handles(raw, normalize) {
+            mark.execute([id.as_slice()])?;
+        }
+    }
+    Ok(())
+}
+
 impl fmt::Debug for VaultDb {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("VaultDb")
@@ -2906,17 +2926,7 @@ impl VaultDb {
                      WHERE scope_kind = 'channel' AND attachments_json NOT IN ('', '[]')
                        AND scope_id IN (SELECT channel_id FROM channels WHERE space_id = ?1)",
                 )?;
-                let mut mark = tx.prepare(
-                    "INSERT INTO revoked_space_media(handle) VALUES (?1)
-                     ON CONFLICT(handle) DO NOTHING",
-                )?;
-                let mut rows = saved.query([space_id])?;
-                while let Some(row) = rows.next()? {
-                    let raw = row.get_ref(0)?.as_str().unwrap_or_default();
-                    for id in media_handles(raw, &handle) {
-                        mark.execute([id.as_slice()])?;
-                    }
-                }
+                revoke_media_handles(&tx, saved.query([space_id])?, &handle)?;
             }
             tx.execute(
                 "DELETE FROM reactions WHERE message_id IN (
@@ -2943,8 +2953,8 @@ impl VaultDb {
         Ok(())
     }
 
-    /// A revoked handle remains usable only while an independent conversation
-    /// still grants access. A match never clears the revocation marker.
+    /// After deletion or Space revocation a handle remains usable only while
+    /// another live message grants access. A match never clears the marker.
     ///
     /// # Errors
     /// Returns a vault error if the marker or saved grants cannot be read.
@@ -4348,7 +4358,7 @@ impl VaultDb {
     }
 
     /// Records a deletion tombstone `(message_id, deleted_by, deleted_at_ms)`,
-    /// immediately redacts any stored message `body` / `attachments_json` / `embed_json`,
+    /// marks opaque media handles before redacting the message and attachment data,
     /// clears reactions on `message_id`, and permanently blocks future resurrection.
     ///
     /// # Errors
@@ -4359,11 +4369,21 @@ impl VaultDb {
         message_id: &str,
         deleted_by: &str,
         deleted_at_ms: u64,
+        handle: impl Fn(&str, &str) -> Option<[u8; 32]>,
     ) -> Result<TombstoneRecord> {
         let ts = u64_to_sql(deleted_at_ms, "deleted_at_ms")?;
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
+        {
+            // Only use references already stored with this message. An incoming
+            // deletion cannot supply handles for other files.
+            let mut saved = tx.prepare(
+                "SELECT attachments_json FROM messages
+                 WHERE message_id = ?1 AND deleted = 0 AND attachments_json NOT IN ('', '[]')",
+            )?;
+            revoke_media_handles(&tx, saved.query([message_id])?, &handle)?;
+        }
         tx.execute(
             "INSERT INTO tombstones (message_id, deleted_by, deleted_at_ms)
              VALUES (?1, ?2, ?3)

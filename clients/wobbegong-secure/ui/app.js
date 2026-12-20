@@ -1107,6 +1107,50 @@
     return changed;
   }
 
+  // A reconnect can deliver a tombstone only in history. Wait for the whole
+  // page before checking for another message that still grants the same file.
+  function clearDeletedReferences(removed) {
+    if (!removed.size) return;
+    const keys = new Set();
+    for (const [id, attachments] of removed) {
+      for (const changes of state.pendingHistoryReads) changes.set(id, { deleted: true });
+      for (const attachment of attachments) keys.add(attachmentKey(attachment));
+      updateReplyDrafts(id, { deleted: true });
+      state.consentedMessageEmbeds.delete(id);
+    }
+    for (const [key, entry] of state.decryptedMediaCache) {
+      for (const id of entry.pagedSources?.keys() || []) {
+        if (removed.has(id)) {
+          entry.pagedSources.delete(id);
+          keys.add(key);
+        }
+      }
+    }
+    if (removed.has(state.sharedVideoActivity?.messageId)) clearSharedVideoActivity();
+    if ([lightboxMessageId, youtubeReview?.watch?.messageId, dmReport?.id, offlineDm?.id,
+         relayRepairView?.target?.messageId, attachmentShare?.messageId, state.watchSession?.messageId]
+        .some(id => removed.has(id))) closeModals();
+    if (removed.has(state.editingMessageId)) {
+      state.editingMessageId = null;
+      state.editingDraftText = "";
+    }
+    if (removed.has(savedImagePreview?.entry.message_id)) clearSavedImagePreview();
+    if (removed.has(savedVideoPreview?.messageId)) clearSavedVideoPreview();
+    if (savedMediaSearch && (savedMediaSearch.busy ||
+        savedMediaSearch.entries.some(entry => removed.has(entry.message_id)))) {
+      searchSavedMedia();
+    } else if (savedMediaSearch && composerMediaKind === "gif" &&
+        Array.from(el("gif-results").children).some(card => removed.has(card.dataset.sourceMessage))) {
+      // In-chat GIFs can also appear directly from the timeline.
+      renderMediaPickerResults();
+    }
+    state.stagedAttachments = state.stagedAttachments.filter(entry =>
+      !removed.has(entry.source?.messageId) && !removed.has(entry.reusedAttachment?.message_id));
+    invalidateMessageSearch(removed);
+    evictUnreferencedMedia(keys);
+    renderComposeStaging();
+  }
+
   function applyMessageChange(data, deleted) {
     const id = String(data.message_id || "");
     if (!state.unlocked || !id) return;
@@ -1114,47 +1158,36 @@
     const change = deleted ? { deleted: true } :
       { body: String(data.body ?? ""), edited_at_ms: Number(data.edited_at_ms || Date.now()) };
     if (!deleted && (target?.deleted || target?.edited_at_ms > change.edited_at_ms)) return;
-    for (const changes of state.pendingHistoryReads) {
-      const previous = changes.get(id);
-      if (!previous) changes.set(id, { ...change });
-      else mergeMessageChange(previous, change);
-    }
-    const removedKeys = deleted && target?.attachments.length
-      ? new Set(target.attachments.map(attachmentKey)) : null;
+    const attachments = target?.attachments || [];
     if (target) mergeMessageChange(target, change);
-    const draftChanged = updateReplyDrafts(id, change);
-    invalidateMessageSearch(id);
-    if (state.sharedVideoActivity?.messageId === id) hideSharedVideo();
-    if (youtubeReview?.watch?.messageId === id || dmReport?.id === id || offlineDm?.id === id) closeModals();
     if (deleted) {
-      state.consentedMessageEmbeds.delete(id);
-      if (lightboxMessageId === id) closeModals();
-      if (removedKeys) evictUnreferencedMedia(removedKeys);
+      clearDeletedReferences(new Map([[id, attachments]]));
       refreshPendingDms(id);
       if (data.scope_kind === "dm" || target?.scope_kind === "dm") void refreshDmUnreadCounts();
-      if (state.editingMessageId === id) {
-        state.editingMessageId = null;
-        state.editingDraftText = "";
+    } else {
+      for (const changes of state.pendingHistoryReads) {
+        const previous = changes.get(id);
+        if (!previous) changes.set(id, { ...change });
+        else mergeMessageChange(previous, change);
       }
-      if (relayRepairView?.target?.messageId === id || attachmentShare?.messageId === id ||
-          state.watchSession?.messageId === id) closeModals();
-      if (savedImagePreview?.entry.message_id === id) clearSavedImagePreview();
-      if (savedVideoPreview?.messageId === id) clearSavedVideoPreview();
-      if (savedMediaSearch && (savedMediaSearch.busy ||
-          savedMediaSearch.entries.some(entry => entry.message_id === id))) {
-        searchSavedMedia();
-      }
-      state.stagedAttachments = state.stagedAttachments.filter(entry =>
-        entry.source?.messageId !== id && entry.reusedAttachment?.message_id !== id);
+      if (updateReplyDrafts(id, change)) renderComposeStaging();
+      invalidateMessageSearch(new Set([id]));
+      if (state.sharedVideoActivity?.messageId === id) hideSharedVideo();
+      if (youtubeReview?.watch?.messageId === id || dmReport?.id === id || offlineDm?.id === id) closeModals();
     }
-    if (draftChanged || deleted) renderComposeStaging();
     if (target) {
       renderTimeline();
       renderThreadDrawer();
     }
   }
 
-  function upsertMessageInState(msg, fromHistory = false) {
+  function mergeHistoryPage(messages) {
+    const removed = new Map();
+    for (const msg of messages) upsertMessageInState(msg, removed);
+    clearDeletedReferences(removed);
+  }
+
+  function upsertMessageInState(msg, historyRemovals = null) {
     if (!msg || !msg.scope_id ||
         (msg.scope_kind === "dm" && dmRemoved(msg.scope_id)) ||
         (msg.scope_kind === "channel" && !hasSpaceChannel(msg.scope_id))) {
@@ -1166,11 +1199,12 @@
     }
     const key = scopeKey(msg.scope_kind, msg.scope_id);
     const history = state.dmHistory;
-    if (!fromHistory && msg.scope_kind === "dm" && history?.contactId === msg.scope_id && !history.anchor) {
+    if (!historyRemovals && msg.scope_kind === "dm" && history?.contactId === msg.scope_id && !history.anchor) {
       history.messageIds.add(msg.message_id);
     }
     const list = state.messagesByScope.get(key) || [];
     const idx = list.findIndex((m) => m.message_id === msg.message_id);
+    const previousAttachments = list[idx]?.attachments || [];
     let isBrandNew = false;
     if (idx >= 0) {
       const prev = list[idx];
@@ -1178,7 +1212,7 @@
       const previousEdit = Number(prev.edited_at_ms) || 0;
       const incomingEdit = Number(msg.edited_at_ms) || 0;
       const preserveEdit = previousEdit > incomingEdit
-        || (fromHistory && previousEdit > 0 && previousEdit === incomingEdit);
+        || (historyRemovals && previousEdit > 0 && previousEdit === incomingEdit);
       const mergedEdited = Math.max(previousEdit, incomingEdit) || null;
       list[idx] = Object.assign({}, prev, msg, {
         receipt_state: maxReceiptState(prev.receipt_state, msg.receipt_state),
@@ -1196,7 +1230,10 @@
     }
     state.messagesByScope.set(key, list);
     const current = idx >= 0 ? list[idx] : msg;
-    if ((current.deleted || current.edited_at_ms) && updateReplyDrafts(current.message_id, current)) {
+    if (msg.deleted) {
+      if (historyRemovals) historyRemovals.set(msg.message_id, previousAttachments);
+      else clearDeletedReferences(new Map([[msg.message_id, previousAttachments]]));
+    } else if (current.edited_at_ms && updateReplyDrafts(current.message_id, current)) {
       renderComposeStaging();
     }
     if (msg.scope_kind === "dm" && savedImagePreview?.entry.message_id === msg.message_id) {
@@ -3285,11 +3322,25 @@
 
   function hideRemovedContacts() {
     state.contacts = state.contacts.filter(contact => !dmRemoved(contact.contact_id));
+    const evicted = new Set();
+    for (const [key, entry] of state.decryptedMediaCache) {
+      for (const [messageId, contactId] of entry.pagedSources || []) {
+        if (dmRemoved(contactId)) {
+          entry.pagedSources.delete(messageId);
+          evicted.add(key);
+        }
+      }
+    }
     for (const id of state.dmBlocks.removedContacts.keys()) {
-      state.messagesByScope.delete(scopeKey("dm", id));
+      const key = scopeKey("dm", id);
+      for (const msg of state.messagesByScope.get(key) || []) {
+        for (const attachment of msg.attachments) evicted.add(attachmentKey(attachment));
+      }
+      state.messagesByScope.delete(key);
       state.dmUnreadCounts.delete(id);
       closeDmNotification(id);
     }
+    evictUnreferencedMedia(evicted);
     updateDocumentTitleBadge();
     renderSpaceRail();
     renderSidebar();
@@ -3931,7 +3982,16 @@
     const inConversation = () => state.navMode === "dm" && state.activeContactId === contactId;
     history.loading = true;
     if (before === null) {
-      state.messagesByScope.delete(scopeKey("dm", contactId));
+      // Pages are replaceable. Keep just the sources of cached URLs so a
+      // later explicit deletion can revoke them even while the row is absent.
+      const key = scopeKey("dm", contactId);
+      for (const message of state.messagesByScope.get(key) || []) {
+        for (const attachment of message.attachments) {
+          const entry = state.decryptedMediaCache.get(attachmentKey(attachment));
+          if (entry) (entry.pagedSources ??= new Map()).set(message.message_id, contactId);
+        }
+      }
+      state.messagesByScope.delete(key);
       renderTimeline();
     } else {
       renderDmHistoryControls(history);
@@ -3948,10 +4008,8 @@
       const messages = choose(Array.isArray(res.messages), res.messages, [])
         .map((m) => normalizeMessage(m, "dm", contactId))
         .filter(Boolean);
-      for (const message of messages) {
-        history.messageIds.add(message.message_id);
-        upsertMessageInState(message, true);
-      }
+      for (const message of messages) history.messageIds.add(message.message_id);
+      mergeHistoryPage(messages);
       history.next = res.next_before ?? null;
       history.failed = false;
       history.loading = false;
@@ -4125,9 +4183,8 @@
     if (!isCurrent()) {
       return;
     }
-    for (const item of (Array.isArray(res.messages) ? res.messages : [])) {
-      upsertMessageInState(normalizeMessage(item, "channel", channelId));
-    }
+    mergeHistoryPage((Array.isArray(res.messages) ? res.messages : [])
+      .map(item => normalizeMessage(item, "channel", channelId)));
     if (state.navMode === "space" && state.activeChannelId === channelId) {
       renderTimeline();
       renderThreadDrawer();
@@ -4522,7 +4579,7 @@
     }
     for (const key of keys) {
       const entry = state.decryptedMediaCache.get(key);
-      if (entry) {
+      if (entry && !entry.pagedSources?.size) {
         if (el("lightbox-img").src === entry.url) {
           closeModals();
         }
@@ -12586,6 +12643,7 @@
 
   function sharedGifResult(attachment, source, name, search, hasLocalCopy) {
     const card = makeEl("div", "gif-result");
+    card.dataset.sourceMessage = source.messageId;
     const offlineOnly = search?.offlineOnly === true;
     const focusKey = `shared:${source.messageId}:${attachment.blob_cid}`;
     const add = makeEl("button", "btn btn-secondary", name);
@@ -14727,8 +14785,8 @@
   let timelineSearchOnOlderPage = false;
   let timelineSearchKind = null;
 
-  function invalidateMessageSearch(id) {
-    const matches = timelineSearchMatches.filter(item => item.messageId !== id);
+  function invalidateMessageSearch(changed) {
+    const matches = timelineSearchMatches.filter(item => !changed.has(item.messageId));
     if (matches.length === timelineSearchMatches.length && pendingTimelineSearch !== timelineSearchRevision) return;
     timelineSearchRevision += 1;
     resetTimelineSearchPager();
@@ -15006,15 +15064,12 @@
   function renderThreadDrawer() {
     const emptyState = el("thread-empty-state");
     const activeWrap = el("thread-active-wrap");
-    if (!state.activeThreadRootId || state.navMode !== "space" || !state.activeChannelId) {
-      emptyState.classList.remove("hidden");
-      activeWrap.classList.add("hidden");
-      return;
-    }
-
     const msgs = state.messagesByScope.get(scopeKey("channel", state.activeChannelId)) || [];
-    const rootMsg = msgs.find((m) => m.message_id === state.activeThreadRootId);
+    const rootMsg = state.activeThreadRootId && state.navMode === "space" && state.activeChannelId &&
+      msgs.find((m) => m.message_id === state.activeThreadRootId);
     if (!rootMsg) {
+      el("thread-root-container").replaceChildren();
+      el("thread-replies-list").replaceChildren();
       emptyState.classList.remove("hidden");
       activeWrap.classList.add("hidden");
       return;

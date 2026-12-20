@@ -206,7 +206,17 @@ else’s channel post. When the browser receives the deletion, it closes the
 message’s image preview and removes draft attachments that reference that
 message. An independent message can still authorize the same file. Saved
 downloads, copied text and screenshots can survive deletion. A disconnected
-browser needs to learn of the change before it can apply it.
+browser needs to learn of the change before it can apply it. If it missed
+the live event, the browser applies the same cleanup when refreshed history
+marks the message deleted. A message missing from a page may simply be older.
+
+When the vault processes a DM or Space deletion, it records opaque file
+identifiers and clears the message in one transaction. Old attachment
+references then stop working for previews, downloads and resending unless
+another accessible message still grants access. Deleting that last message
+closes access, even if encrypted parts are cached on disk. This does not
+erase those parts, affect copies already exported, or reconstruct identifiers
+that older versions discarded before recording the deletion.
 
 ## Development build after v0.1.4 — Space removal
 

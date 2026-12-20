@@ -12560,11 +12560,20 @@ async fn full_blind_relay_e2ee_protocol_and_revocation_flow() {
         .await;
     assert_eq!(unauth_del, 403);
 
-    // Authorized delete tombstone: Alice posts an ephemeral message and deletes it -> redacted on Bob!
+    // Delete a separate file while both parties are still active Space members.
+    let (code, upload) = alice_api
+        .post(
+            "/api/v1/media/upload",
+            json!({"filename": "gone.txt", "mime": "text/plain", "data_b64": "R29uZQ=="}),
+        )
+        .await;
+    assert_eq!(code, 200);
+    let deleted_file = &upload["attachment"];
+    assert_ne!(deleted_file["blob_cid"], channel_file["blob_cid"]);
     let (_, temp_msg) = alice_api
         .post(
             &format!("/api/v1/channels/{}/send", pct_seg(&general_id)),
-            json!({ "body": "Delete me cleanly" }),
+            json!({ "body": "Delete me cleanly", "attachments": [deleted_file] }),
         )
         .await;
     let del_id = temp_msg["message"]["message_id"]
@@ -12582,9 +12591,18 @@ async fn full_blind_relay_e2ee_protocol_and_revocation_flow() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|m| m["message_id"] == del_id)
+            .any(|m| m["message_id"] == del_id && &m["attachments"][0] == deleted_file)
     })
     .await;
+    let (code, cached) = bob_api
+        .post(
+            "/api/v1/media/download",
+            json!({"attachment": deleted_file, "cache_on_disk": true}),
+        )
+        .await;
+    assert_eq!(code, 200);
+    assert_eq!(cached["available_offline"], true);
+    assert_eq!(cached["data_b64"], "R29uZQ==");
 
     let (tombstone_code, _) = alice_api
         .post(
@@ -12612,6 +12630,9 @@ async fn full_blind_relay_e2ee_protocol_and_revocation_flow() {
         .unwrap();
     assert_eq!(redacted_entry["deleted"], true);
     assert_eq!(redacted_entry["body"], "");
+    assert_eq!(redacted_entry["attachments"], json!([]));
+    assert_space_media_revoked(&alice_api, deleted_file).await;
+    assert_space_media_revoked(&bob_api, deleted_file).await;
     let (status, deleted_search) = bob_api
         .post(&general_search, json!({ "query": "delete" }))
         .await;
@@ -13134,7 +13155,12 @@ async fn owner_cli_lists_unconfirmed_direct_messages() {
         assert!(vault.put_message(&excluded).unwrap());
         if deleted {
             vault
-                .apply_tombstone(&excluded.message_id, &excluded.sender_id, created_at_ms)
+                .apply_tombstone(
+                    &excluded.message_id,
+                    &excluded.sender_id,
+                    created_at_ms,
+                    |_, _| None,
+                )
                 .unwrap();
         }
     }

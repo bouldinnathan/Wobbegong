@@ -686,9 +686,32 @@ fn space_revocation_preserves_only_independent_media_grants() {
     let normalize = |cid: &str, key: &str| match (cid, key) {
         ("aa", "CANARY_ATTACHMENT_MEDIA_KEY_5566") => Some([1; 32]),
         ("bb", "other") => Some([2; 32]),
+        ("cc", "post") => Some([4; 32]),
+        ("dd", "shared") => Some([5; 32]),
+        ("ee", "dm") => Some([6; 32]),
         _ => None,
     };
     let allowed = |id| vault.media_handle_allowed(&[id; 32], normalize).unwrap();
+    // Redaction removes the original key before a later Space removal can see it.
+    let mut post = sample_message("post", MessageScopeKind::Channel, "chan-ops", "");
+    post.attachments_json =
+        r#"[null,{"blob_cid":"cc","media_key":"post"},{"blob_cid":"dd","media_key":"shared"}]"#
+            .into();
+    let mut dm = sample_message("dm", MessageScopeKind::Dm, "WBG0:bob_id", "");
+    dm.attachments_json =
+        r#"[{"blob_cid":"dd","media_key":"shared"},{"blob_cid":"ee","media_key":"dm"}]"#.into();
+    vault.put_message(&post).unwrap();
+    vault.put_message(&dm).unwrap();
+    assert!(allowed(4) && allowed(5) && allowed(6));
+    vault
+        .apply_tombstone("post", &post.sender_id, 1_700_000_097_000, normalize)
+        .unwrap();
+    assert!(!allowed(4) && allowed(5) && allowed(6));
+    vault
+        .apply_tombstone("dm", &dm.sender_id, 1_700_000_098_000, normalize)
+        .unwrap();
+    assert!(!allowed(5) && !allowed(6));
+
     let mut original = sample_message("original", MessageScopeKind::Channel, "chan-ops", "");
     original.attachments_json = r#"[null,{"blob_cid":"aa","media_key":"CANARY_ATTACHMENT_MEDIA_KEY_5566"},{"blob_cid":"bb","media_key":"other"}]"#.into();
     vault.put_message(&original).unwrap();
@@ -711,9 +734,15 @@ fn space_revocation_preserves_only_independent_media_grants() {
         .unwrap();
     assert!(vault.get_message("original").unwrap().is_none());
     assert!(allowed(1) && allowed(2));
+    assert!(!allowed(4) && !allowed(5) && !allowed(6));
 
     vault
-        .apply_tombstone("msg-canary-1", &original.sender_id, 1_700_000_099_000)
+        .apply_tombstone(
+            "msg-canary-1",
+            &original.sender_id,
+            1_700_000_099_000,
+            normalize,
+        )
         .unwrap();
     assert!(!allowed(1));
     other.revoked_ids_json = "invalid".into();
@@ -836,7 +865,7 @@ fn dm_attachment_search_uses_current_contacts_and_excludes_other_messages() {
         vault.put_message(&message).unwrap();
     }
     vault
-        .apply_tombstone("deleted-file", alice, 1_700_000_099_000)
+        .apply_tombstone("deleted-file", alice, 1_700_000_099_000, |_, _| None)
         .unwrap();
     let search = |contact_id| {
         vault
@@ -899,7 +928,7 @@ fn reactions_and_tombstones_block_out_of_order_message_resurrection() {
     );
 
     vault
-        .apply_tombstone("msg-del-1", "WBG0:alice", 1_700_000_099_000)
+        .apply_tombstone("msg-del-1", "WBG0:alice", 1_700_000_099_000, |_, _| None)
         .expect("apply tombstone");
     let redacted = vault.get_message("msg-del-1").unwrap().unwrap();
     assert!(redacted.deleted && redacted.body.is_empty());
@@ -934,7 +963,12 @@ fn reactions_and_tombstones_block_out_of_order_message_resurrection() {
 
     // Tombstone arriving BEFORE message on out-of-order sync:
     vault
-        .apply_tombstone("msg-pre-tombstoned", "WBG0:alice", 1_700_000_100_000)
+        .apply_tombstone(
+            "msg-pre-tombstoned",
+            "WBG0:alice",
+            1_700_000_100_000,
+            |_, _| None,
+        )
         .unwrap();
     assert!(
         !vault
@@ -1077,7 +1111,12 @@ fn outbound_dm_rolls_back_before_retry_packet_can_be_stored() {
         .unwrap();
     assert!(vault.has_outbox_entry(&outbox.entry_id).unwrap());
     vault
-        .apply_tombstone(&msg.message_id, &msg.sender_id, msg.created_at_ms)
+        .apply_tombstone(
+            &msg.message_id,
+            &msg.sender_id,
+            msg.created_at_ms,
+            |_, _| None,
+        )
         .unwrap();
     assert!(!vault.has_outbox_entry(&outbox.entry_id).unwrap());
     assert!(vault.get_message(&msg.message_id).unwrap().unwrap().deleted);
@@ -1677,6 +1716,7 @@ fn message_edit_checks_author_and_refuses_tombstoned_messages() {
             "msg-edit-1",
             "WBG0:acct_alice_self_certifying_id",
             1_700_000_030_000,
+            |_, _| None,
         )
         .unwrap();
     let redacted = vault.get_message("msg-edit-1").unwrap().unwrap();

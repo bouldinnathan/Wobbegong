@@ -1705,8 +1705,12 @@ impl DaemonCore {
             }
 
             let targets = Self::resolve_message_scope_routes(rt, &msg)?;
-            rt.vault
-                .apply_tombstone(message_id, &rt.account_id_str, unix_ms())?;
+            rt.vault.apply_tombstone(
+                message_id,
+                &rt.account_id_str,
+                unix_ms(),
+                crate::service::saved_media_handle,
+            )?;
             rt.media_chunks.cancel_video_for_message(message_id);
             self.offline_message_removed();
 
@@ -1774,6 +1778,21 @@ impl DaemonCore {
             sender_desc.verify_message(&transcript, &sig_arr)?;
 
             let deleted_scope_kind = if let Some(existing_msg) = rt.vault.get_message(msg_id)? {
+                // A DM sender addresses our account. Both sides use the same
+                // channel ID for a Space message.
+                let matches_scope = match existing_msg.scope_kind {
+                    MessageScopeKind::Dm => {
+                        scope_kind == "dm"
+                            && scope_id == rt.account_id_str
+                            && existing_msg.scope_id == sender_id_str
+                    }
+                    MessageScopeKind::Channel => {
+                        scope_kind == "channel" && scope_id == existing_msg.scope_id
+                    }
+                };
+                if !matches_scope {
+                    return Err(DaemonError::Forbidden("deletion scope mismatch".into()));
+                }
                 let is_author = existing_msg.sender_id == sender_id_str;
                 let is_space_owner = if existing_msg.scope_kind == MessageScopeKind::Channel {
                     rt.vault
@@ -1794,7 +1813,9 @@ impl DaemonCore {
                 // delayed message replay cannot resurrect deleted content!
                 match scope_kind {
                     "dm" => {
-                        if rt.vault.get_contact(&sender_id_str)?.is_none() {
+                        if scope_id != rt.account_id_str
+                            || rt.vault.get_contact(&sender_id_str)?.is_none()
+                        {
                             return Err(DaemonError::Forbidden("unknown DM sender".into()));
                         }
                     }
@@ -1812,8 +1833,12 @@ impl DaemonCore {
                 scope_kind
             };
 
-            rt.vault
-                .apply_tombstone(msg_id, &sender_id_str, unix_ms())?;
+            rt.vault.apply_tombstone(
+                msg_id,
+                &sender_id_str,
+                unix_ms(),
+                crate::service::saved_media_handle,
+            )?;
             rt.media_chunks.cancel_video_for_message(msg_id);
             self.offline_message_removed();
             deleted_scope_kind
@@ -2515,11 +2540,12 @@ impl DaemonCore {
                 match rt.vault.get_message(&hm.message_id)? {
                     None => {
                         if hm.deleted {
-                            let _ = rt.vault.apply_tombstone(
+                            rt.vault.apply_tombstone(
                                 &hm.message_id,
                                 &hm.sender_id,
                                 snapshot.updated_at_ms,
-                            );
+                                crate::service::saved_media_handle,
+                            )?;
                         }
                         let rec = MessageRecord {
                             message_id: hm.message_id.clone(),
@@ -2561,19 +2587,29 @@ impl DaemonCore {
                         }
                     }
                     Some(existing) => {
+                        // A history snapshot cannot change grants or content
+                        // belonging to a different channel or conversation.
+                        if existing.scope_kind != MessageScopeKind::Channel
+                            || existing.scope_id != hm.channel_id
+                            || existing.sender_id != hm.sender_id
+                        {
+                            continue;
+                        }
                         if hm.deleted && !existing.deleted {
                             rt.vault.apply_tombstone(
                                 &hm.message_id,
                                 &hm.sender_id,
                                 snapshot.updated_at_ms,
+                                crate::service::saved_media_handle,
                             )?;
+                            rt.media_chunks.cancel_video_for_message(&hm.message_id);
+                            self.offline_message_removed();
                             new_deletes.push(hm.message_id);
                         } else if !existing.deleted && !hm.deleted {
                             if let Some(remote_edit_ts) = hm.edited_at_ms
                                 && existing
                                     .edited_at_ms
                                     .is_none_or(|local_ts| remote_edit_ts > local_ts)
-                                && hm.sender_id == existing.sender_id
                                 && rt.vault.edit_message(
                                     &hm.message_id,
                                     &hm.sender_id,

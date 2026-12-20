@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-20T22:44:14Z",
+  "updated_at": "2026-12-20T22:52:08Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Dev Android original video exports passed JVM and Linux-hosted engine checks for the tap, original bytes, lock and cancellation. Physical picker, offline DM and Wi-Fi checks remain open."
+      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Dev closes stale attachment previews and downloads after the last permitted message is deleted. Vault, relay and reconnect checks passed. Retention windows and restoration remain open."
     },
     {
       "id": "B-02",
