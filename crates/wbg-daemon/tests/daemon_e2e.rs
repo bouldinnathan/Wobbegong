@@ -2072,14 +2072,74 @@ async fn two_router_dms_and_receipts_recover_once_after_outage_and_restart() {
     })
     .await;
     let queued = send_trial_dm(&a, &ab, "while B is down").await;
-    assert_eq!(queued["receipt_state"], "QueuedLocal");
-    assert_eq!(queued["retry_pending"], true);
+    let vault = VaultDb::open_existing(&alice_dir, b"two-router-fixture").unwrap();
+    let next = send_trial_dm(&a, &ab, "second while B is down").await;
+    let mut incoming = b.subscribe_ndjson().await;
+    let entries = [&queued, &next].map(|message| {
+        assert_eq!(message["receipt_state"], "QueuedLocal");
+        assert_eq!(message["retry_pending"], true);
+        format!("dm:{}", message["message_id"].as_str().unwrap())
+    });
+    // Simulate a long backoff in the real journal. No retry can become due
+    // during the test unless a recovered route wakes this contact's queue.
+    let deferred = i64::MAX as u64;
+    let mut retries = 0;
+    for entry in &entries {
+        let retry = vault.mark_outbox_attempt(entry, deferred).unwrap().unwrap();
+        assert_eq!(retry.next_retry_ms, deferred);
+        retries += retry.attempts - 1;
+    }
+    assert!(retries >= 2);
+
+    // Check the complete public shape. Only the local router address,
+    // forwarding result, timestamps and aggregate counts may appear here.
+    let check_report = |response: &Value, forwarding: &str, pending: u32, attempts: u32| {
+        let report = &response["diagnostics"];
+        let success = report["last_success_ms"].as_u64().unwrap();
+        let failure = report["last_failure_ms"].as_u64().unwrap();
+        let expected = json!({
+            "links": [{"address": a_hop.addr, "direction": "outgoing", "forwarding": forwarding}],
+            "pending_dms": pending, "waiting_for_receipt": 0, "retry_attempts": attempts,
+            "last_success_ms": success, "last_failure_ms": failure, "last_failure": "no_route"
+        });
+        assert!(
+            report == &expected,
+            "unexpected network diagnostics while forwarding is {forwarding}"
+        );
+        (success, failure)
+    };
+    let (code, waiting) = a.get("/api/v1/network").await;
+    assert_eq!(code, 200);
+    let (last_success, failure) = check_report(&waiting, "no_route", 2, retries);
+    assert!(failure >= last_success);
     let (leaf, restored) = start_leaf_router(&leaf_dir, leaf_addr, &hub_pin).await;
     assert_eq!(restored, leaf_pin);
-    wait_for_trial_receipt(&a, &ab, &queued, delivered).await;
-    let entry = format!("dm:{}", queued["message_id"].as_str().unwrap());
-    let vault = VaultDb::open_existing(&alice_dir, b"two-router-fixture").unwrap();
-    assert!(!vault.has_outbox_entry(&entry).unwrap());
+    wait_until(Duration::from_secs(3), || async {
+        entries.iter().all(|id| {
+            vault
+                .get_outbox_entry(id)
+                .unwrap()
+                .is_none_or(|entry| entry.next_retry_ms < deferred)
+        })
+    })
+    .await;
+    for (message, entry) in [&queued, &next].into_iter().zip(&entries) {
+        let event = recv_matching_event(&mut incoming, Duration::from_secs(5), |event| {
+            event["event"] == "dm_message"
+        })
+        .await;
+        assert_eq!(
+            event["data"]["message"]["message_id"],
+            message["message_id"]
+        );
+        wait_for_trial_receipt(&a, &ab, message, delivered).await;
+        assert!(!vault.has_outbox_entry(entry).unwrap());
+    }
+    let (code, recovered) = a.get("/api/v1/network").await;
+    assert_eq!(code, 200);
+    let (success, last_failure) = check_report(&recovered, "available", 0, 0);
+    assert!(success >= last_failure && last_failure >= failure);
+    assert_eq!(recovered["single_relay"], false);
     drop(vault);
 
     drop(leaf);
@@ -2095,10 +2155,10 @@ async fn two_router_dms_and_receipts_recover_once_after_outage_and_restart() {
     for (api, scope) in [(&a, &ab), (&b, &ba)] {
         let (_, page) = api.get(&format!("{scope}/messages")).await;
         let history = page["messages"].as_array().unwrap();
-        assert_eq!(history.len(), 5);
+        assert_eq!(history.len(), 6);
         for (actual, sent) in history
             .iter()
-            .zip([&first, &reply, &queued, &after, &answer])
+            .zip([&first, &reply, &queued, &next, &after, &answer])
         {
             assert_eq!(actual["message_id"], sent["message_id"]);
             assert_eq!(actual["body"], sent["body"]);

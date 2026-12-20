@@ -2675,6 +2675,39 @@ body.pairing {
 #network-status, #network-restart { color: var(--text-secondary); line-height: 1.45; }
 #network-form select { min-width: 0; }
 #network-form .checkbox-row { align-items: flex-start; }
+.network-diagnostics {
+  padding: 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.network-diagnostics summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.network-diagnostics .kv-list {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+.network-diagnostics .kv-list dd {
+  white-space: normal;
+}
+#network-diagnostics-advice {
+  color: var(--text-secondary);
+}
+#network-router-links {
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+#network-router-links li {
+  padding: 8px 0;
+  border-top: 1px solid var(--border-subtle);
+}
+#network-router-links p { margin: 4px 0 0; }
+#network-router-links .forwarding-available { color: var(--text-success); }
+#network-refresh { margin-top: 10px; }
 .ribbon-center, #mesh-status-pill { min-width: 0; }
 #mesh-status-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #mesh-route-status { overflow-wrap: anywhere; }

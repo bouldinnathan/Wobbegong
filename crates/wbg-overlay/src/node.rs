@@ -30,13 +30,13 @@ use crate::error::{OverlayError, Result};
 use crate::mailbox::TunnelMailboxStore;
 pub use crate::mailbox::{MAX_TUNNEL_MAILBOX_DISK_BYTES, MAX_TUNNEL_MAILBOX_FRAMES};
 use crate::onion::{
-    MAX_GOSSIPED_RELAYS, PeelOutcome, PrivateRoute, RouteHop, SafetyRoute, TUNNEL_ADDR_PREFIX,
-    build_onion_envelope_with_route_id, compose_route_hops, format_tunnel_addr, parse_peer_spec,
-    parse_tunnel_addr, peel_onion_layer, seal_relay_directory_query,
+    MAX_GOSSIPED_RELAYS, PeelOutcome, PrivateRoute, ROUTER_SESSION_ADDR, RouteHop, SafetyRoute,
+    TUNNEL_ADDR_PREFIX, build_onion_envelope_with_route_id, compose_route_hops, format_tunnel_addr,
+    parse_peer_spec, parse_tunnel_addr, peel_onion_layer, seal_relay_directory_query,
     seal_relay_directory_query_with_announce, seal_relay_directory_reply, seal_tunnel_bind,
     seal_tunnel_keepalive, seal_tunnel_mailbox_receipt, seal_tunnel_mailbox_window,
 };
-use crate::packet::{AppCall, AppMessage, AppReply, OverlayPacket, ReplyRoute};
+use crate::packet::{AppCall, AppMessage, AppReply, ForwardingStatus, OverlayPacket, ReplyRoute};
 use crate::quic::{QUIC_CARRIER_SNI, bind_quic_endpoint};
 
 /// Default socket frame read/write timeout.
@@ -59,6 +59,7 @@ const MAILBOX_WINDOW_FRAMES: u8 = 8;
 
 /// Time available to check a configured safety relay for a downstream link.
 const RELAY_FORWARD_CHECK_TIMEOUT: Duration = Duration::from_millis(500);
+const RELAY_FORWARD_WAIT: Duration = Duration::from_secs(4);
 
 /// Time allowed to complete tunnel registration after a bootstrap reply.
 const RELAY_BIND_CHALLENGE_TTL: Duration = Duration::from_secs(30);
@@ -258,6 +259,7 @@ struct ActiveTunnelWriter {
     id: u64,
     sender: mpsc::Sender<SealedEnvelope>,
     router: Option<(SocketAddr, mpsc::Sender<PendingRelayForward>)>,
+    legacy_router: Option<SocketAddr>,
     abort: tokio::task::AbortHandle,
 }
 
@@ -406,17 +408,30 @@ impl RateWindow {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum RelayDestination {
     Tunnel([u8; 32]),
     Tcp(SocketAddr),
+    RouterSession,
 }
 
 impl RelayDestination {
     pub(crate) fn parse(next_addr: &str) -> Option<Self> {
+        if next_addr == ROUTER_SESSION_ADDR {
+            return Some(Self::RouterSession);
+        }
         if let Some(key) = parse_tunnel_addr(next_addr) {
             return Some(Self::Tunnel(key));
         }
         numeric_relay_socket(next_addr).map(Self::Tcp)
+    }
+
+    fn matches_router(self, bound: SocketAddr) -> bool {
+        match self {
+            Self::Tcp(requested) => requested == bound,
+            Self::RouterSession => true,
+            Self::Tunnel(_) => false,
+        }
     }
 }
 
@@ -453,6 +468,8 @@ struct OutboundRelayTunnel {
     slot: OutboundRelaySlot,
     endpoint: String,
     numeric_addr: Option<SocketAddr>,
+    // A discovered or unpinned dial cannot authorize key-only forwarding.
+    pinned_session: bool,
     writer: watch::Receiver<Option<mpsc::Sender<PendingRelayForward>>>,
     task: JoinHandle<()>,
 }
@@ -535,6 +552,8 @@ struct NodeState {
     next_tunnel_conn_id: AtomicU64,
     tunnel_senders: Mutex<TunnelSenderMap>,
     inbound_router_pins: RwLock<Vec<RouteHop>>,
+    forwarding_changed: Notify,
+    forwarding_waiters: Semaphore,
     tunnel_mailboxes: Mutex<TunnelMailboxStore>,
     relay_bind_gates: StdMutex<HashMap<[u8; 32], Weak<Mutex<()>>>>,
     relay_selection: Mutex<()>,
@@ -610,7 +629,7 @@ impl NodeState {
 
     async fn relay_forward_writer(
         &self,
-        addr: SocketAddr,
+        destination: RelayDestination,
         key: &[u8; 32],
     ) -> Option<mpsc::Sender<PendingRelayForward>> {
         if !self.relay_enabled {
@@ -621,19 +640,27 @@ impl NodeState {
             .lock()
             .await
             .get(key)
-            .filter(|tunnel| tunnel.numeric_addr == Some(addr))
+            .filter(|tunnel| match destination {
+                RelayDestination::Tcp(addr) => tunnel.numeric_addr == Some(addr),
+                RelayDestination::RouterSession => {
+                    tunnel.pinned_session && tunnel.slot.discovery.is_none()
+                }
+                RelayDestination::Tunnel(_) => false,
+            })
             .and_then(OutboundRelayTunnel::live_writer)
         {
             return Some(writer);
         }
         // Never dial an advertised address. A return path is valid only on
         // this router's authenticated, currently bound stream.
-        if !self.inbound_router_allowed(addr, key).await {
+        let (bound, writer) = {
+            let senders = self.tunnel_senders.lock().await;
+            senders.get(key)?.router.clone()?
+        };
+        if !destination.matches_router(bound) || !self.inbound_router_allowed(bound, key).await {
             return None;
         }
-        let senders = self.tunnel_senders.lock().await;
-        let (bound, writer) = senders.get(key)?.router.as_ref()?;
-        (*bound == addr && !writer.is_closed()).then(|| writer.clone())
+        (!writer.is_closed()).then_some(writer)
     }
 
     async fn inbound_router_allowed(&self, addr: SocketAddr, key: &[u8; 32]) -> bool {
@@ -679,6 +706,9 @@ impl NodeState {
     }
 
     async fn connect_tcp(&self, addr: &str) -> Result<TcpStream> {
+        if addr.starts_with("router://") {
+            return Err(OverlayError::InvalidPeerAddress);
+        }
         let numeric = addr.parse().ok();
         self.check_outbound_target(numeric)?;
         timeout(self.io_timeout, async {
@@ -701,6 +731,7 @@ impl NodeState {
     }
 
     fn record_tunnel_bind_ack(&self) {
+        self.forwarding_changed.notify_waiters();
         self.tunnel_bind_tx
             .send_modify(|epoch| *epoch = epoch.saturating_add(1));
     }
@@ -847,6 +878,8 @@ impl OverlayNode {
             next_tunnel_conn_id: AtomicU64::new(1),
             tunnel_senders: Mutex::new(HashMap::new()),
             inbound_router_pins: RwLock::new(Vec::new()),
+            forwarding_changed: Notify::new(),
+            forwarding_waiters: Semaphore::new(8),
             tunnel_mailboxes: Mutex::new(mailbox_store),
             relay_bind_gates: StdMutex::new(HashMap::new()),
             relay_selection: Mutex::new(()),
@@ -1418,6 +1451,7 @@ impl OverlayNode {
                     slot,
                     endpoint,
                     numeric_addr: numeric_relay_socket(&entry.addr),
+                    pinned_session: offer_return_path,
                     writer,
                     task,
                 };
@@ -1791,6 +1825,7 @@ impl OverlayNode {
     /// a pin. Withdrawal also applies to already connected routers.
     pub async fn set_inbound_router_pins(&self, pins: Vec<RouteHop>) {
         *self.state.inbound_router_pins.write().await = pins;
+        self.state.forwarding_changed.notify_waiters();
     }
 
     /// Router roles proven on live streams, including those awaiting approval.
@@ -1806,22 +1841,66 @@ impl OverlayNode {
             .collect()
     }
 
-    /// Checks for a live address-and-key match at the safety relay. The result is
-    /// a routing hint. The relay rechecks its live writer when forwarding.
+    /// Connected routers that did not bind their role to this session.
+    /// They cannot be approved for incoming forwarding.
+    pub async fn legacy_router_links(&self) -> Vec<RouteHop> {
+        self.state
+            .tunnel_senders
+            .lock()
+            .await
+            .iter()
+            .filter_map(|(key, tunnel)| {
+                let addr = tunnel.legacy_router?;
+                (!tunnel.sender.is_closed()).then(|| RouteHop::new(addr.to_string(), *key))
+            })
+            .collect()
+    }
+
+    /// Checks for a matching endpoint and key or an approved bound router
+    /// session. The relay rechecks its live writer when forwarding.
     pub async fn relay_can_forward(&self, safety: &RouteHop, next_hop: &RouteHop) -> bool {
-        matches!(
-            timeout(
-                RELAY_FORWARD_CHECK_TIMEOUT,
-                self.call_direct(
-                    safety,
-                    AppCall::RelayForwardCheck {
-                        next_hop: next_hop.clone(),
-                    },
-                ),
-            )
-            .await,
-            Ok(Ok(AppReply::RelayForwardStatus { available: true }))
+        self.relay_forward_status(safety, next_hop, false).await == ForwardingStatus::Available
+    }
+
+    /// The optional wait is for background retries only. A pre-upgrade
+    /// router's affirmative response still describes a usable outbound path.
+    pub async fn relay_forward_status(
+        &self,
+        safety: &RouteHop,
+        next_hop: &RouteHop,
+        wait: bool,
+    ) -> ForwardingStatus {
+        let extra = if wait {
+            RELAY_FORWARD_WAIT
+        } else {
+            Duration::ZERO
+        };
+        match timeout(
+            RELAY_FORWARD_CHECK_TIMEOUT + extra,
+            self.call_direct(
+                safety,
+                AppCall::RelayForwardCheck {
+                    next_hop: next_hop.clone(),
+                    wait,
+                },
+            ),
         )
+        .await
+        {
+            Ok(Ok(AppReply::RelayForwardStatus {
+                available: true, ..
+            })) => ForwardingStatus::Available,
+            Ok(Ok(AppReply::RelayForwardStatus {
+                available: false,
+                status: None,
+            })) => ForwardingStatus::UpdateLocal,
+            Ok(Ok(AppReply::RelayForwardStatus {
+                status: Some(status),
+                ..
+            })) if status != ForwardingStatus::Available => status,
+            Err(_) => ForwardingStatus::Timeout,
+            _ => ForwardingStatus::NoRoute,
+        }
     }
 
     /// Executes a correlated `AppCall` RPC across a multi-hop `RouteHop` slice,
@@ -2200,7 +2279,7 @@ async fn handle_inbound_tunnel_bind<W>(
     client_hop_pk: [u8; 32],
     challenge: [u8; 16],
     mailbox_receipts: bool,
-    router_addr: Option<SocketAddr>,
+    announcement: Option<(SocketAddr, bool)>,
 ) -> Result<()>
 where
     W: AsyncWrite + Unpin + Send + 'static,
@@ -2212,6 +2291,9 @@ where
         return Err(OverlayError::RelayDisabled);
     }
 
+    let router_addr = announcement
+        .filter(|(_, current)| *current)
+        .map(|(addr, _)| addr);
     let ack_env = seal_tunnel_keepalive(&client_hop_pk, &challenge)?;
     write_envelope_frame_shared(writer_mutex, &ack_env, state.io_timeout).await?;
     let (tx, mut rx) = mpsc::channel::<SealedEnvelope>(TUNNEL_CHANNEL_CAPACITY);
@@ -2248,10 +2330,13 @@ where
                         // Transit frames retain the shared forwarding permit and
                         // must never be stored in a router's client mailbox.
                         let Some(addr) = router_addr else { continue };
-                        if !state_clone.inbound_router_allowed(addr, &client_hop_pk).await {
+                        let mut writer = writer_clone.lock().await;
+                        let current = state_clone.tunnel_senders.lock().await
+                            .get(&client_hop_pk).is_some_and(|link| link.id == conn_id);
+                        if !current || !state_clone.inbound_router_allowed(addr, &client_hop_pk).await {
                             continue;
                         }
-                        if write_envelope_frame_shared(&writer_clone, &job.envelope, io_timeout).await.is_err() {
+                        if write_envelope_frame(&mut *writer, &job.envelope, io_timeout).await.is_err() {
                             break;
                         }
                     }
@@ -2278,10 +2363,16 @@ where
             id: conn_id,
             sender: tx,
             router: router_addr.map(|addr| (addr, forward_tx)),
+            legacy_router: announcement
+                .filter(|(_, current)| !current)
+                .map(|(addr, _)| addr),
             abort: writer_task.abort_handle(),
         },
     ) {
         previous.abort.abort();
+    }
+    if announcement.is_some() {
+        state.forwarding_changed.notify_waiters();
     }
     *bound_tunnel = Some(BoundInboundTunnel {
         hop_pk: client_hop_pk,
@@ -2406,7 +2497,7 @@ where
 {
     let mut bound_tunnel = None;
     let mut pending_bind = None;
-    let mut announced_router: Option<RouteHop> = None;
+    let mut announced_router: Option<(RouteHop, bool)> = None;
     let mut rate_window = RateWindow::new(state.max_frames_per_sec_per_conn);
 
     let result = async {
@@ -2467,8 +2558,10 @@ where
                         mailbox_receipts,
                         announced_router
                             .take()
-                            .filter(|hop| hop.hop_pk == client_hop_pk)
-                            .and_then(|hop| numeric_relay_socket(&hop.addr)),
+                            .filter(|(hop, _)| hop.hop_pk == client_hop_pk)
+                            .and_then(|(hop, current)| {
+                                numeric_relay_socket(&hop.addr).map(|addr| (addr, current))
+                            }),
                     )
                     .await?;
                 }
@@ -2506,16 +2599,14 @@ where
                         // The existing authenticated announcement covers both the
                         // endpoint and nonce. Only the fresh challenge on this
                         // stream grants a role, never gossip or an old proof.
-                        if pending_bind
-                            .as_ref()
-                            .is_some_and(|grant| grant.challenge == nonce)
-                        {
+                        if let Some(grant) = &pending_bind {
                             announced_router = sanitize_relay_spec(
                                 &sender_spec,
                                 state.local_addr.ip().to_canonical().is_loopback()
                                     && peer_ip.is_some_and(|ip| ip.to_canonical().is_loopback()),
                                 &state.hop_keypair.public_key(),
-                            );
+                            )
+                            .map(|hop| (hop, grant.challenge == nonce));
                         }
                         accept_verified_relay_announcement(state, peer_ip, &sender_spec).await;
                     }
@@ -2563,15 +2654,14 @@ where
                     };
                     match destination {
                         RelayDestination::Tunnel(target) => {
-                            let forward_state = Arc::clone(state);
-                            tokio::spawn(async move {
-                                let PendingRelayForward { envelope, _permit } = pending;
-                                forward_to_tunnel(&forward_state, target, envelope).await;
-                            });
+                            // Queue in stream order. Spawning one task per
+                            // envelope lets later DMs win the mailbox lock.
+                            let PendingRelayForward { envelope, _permit } = pending;
+                            forward_to_tunnel(state, target, envelope).await;
                         }
-                        RelayDestination::Tcp(addr) => {
+                        RelayDestination::Tcp(_) | RelayDestination::RouterSession => {
                             let writer = match next_hop_pk {
-                                Some(key) => state.relay_forward_writer(addr, &key).await,
+                                Some(key) => state.relay_forward_writer(destination, &key).await,
                                 None => None,
                             };
                             let Some(writer) = writer else {
@@ -2742,17 +2832,58 @@ async fn dispatch_local_packet<W: AsyncWrite + Unpin>(
     Ok(())
 }
 
+async fn forwarding_status(state: &NodeState, hop: &RouteHop) -> ForwardingStatus {
+    let Some(destination) = RelayDestination::parse(&hop.addr) else {
+        return ForwardingStatus::NoRoute;
+    };
+    if state
+        .relay_forward_writer(destination, &hop.hop_pk)
+        .await
+        .is_some()
+    {
+        return ForwardingStatus::Available;
+    }
+    let senders = state.tunnel_senders.lock().await;
+    if let Some(sender) = senders.get(&hop.hop_pk) {
+        if !sender.sender.is_closed()
+            && sender
+                .legacy_router
+                .is_some_and(|addr| destination.matches_router(addr))
+        {
+            return ForwardingStatus::UpdateRemote;
+        }
+        if sender.router.as_ref().is_some_and(|(bound, writer)| {
+            destination.matches_router(*bound) && !writer.is_closed()
+        }) {
+            return ForwardingStatus::ApprovalRequired;
+        }
+    }
+    ForwardingStatus::NoRoute
+}
+
 async fn execute_call_handler(state: &NodeState, request: AppCall) -> AppReply {
-    if let AppCall::RelayForwardCheck { next_hop } = request {
-        let available = if let Some(addr) = numeric_relay_socket(&next_hop.addr) {
-            state
-                .relay_forward_writer(addr, &next_hop.hop_pk)
-                .await
-                .is_some()
-        } else {
-            false
+    if let AppCall::RelayForwardCheck { next_hop, wait } = request {
+        // Register before checking to avoid missing an approval or reconnect.
+        // One bounded wait holds no forwarding, mailbox or session lock.
+        let changed = state.forwarding_changed.notified();
+        tokio::pin!(changed);
+        changed.as_mut().enable();
+        let mut status = forwarding_status(state, &next_hop).await;
+        if wait
+            && state.relay_enabled
+            && matches!(
+                status,
+                ForwardingStatus::NoRoute | ForwardingStatus::ApprovalRequired
+            )
+            && let Ok(_slot) = state.forwarding_waiters.try_acquire()
+            && timeout(RELAY_FORWARD_WAIT, changed).await.is_ok()
+        {
+            status = forwarding_status(state, &next_hop).await;
+        }
+        return AppReply::RelayForwardStatus {
+            available: status == ForwardingStatus::Available,
+            status: Some(status),
         };
-        return AppReply::RelayForwardStatus { available };
     }
     let custom_opt = state.call_handler.read().await.clone();
     if let Some(handler) = custom_opt {
@@ -2872,8 +3003,35 @@ async fn send_packet_along_hops(
         .addr
         .clone();
 
+    // Each DM uses its own anonymous first-hop connection. Wait for the
+    // first relay to finish reading it before advancing the same journal.
+    // EOF is a sequencing barrier only, never a storage or delivery receipt.
+    let ordered = hops.len() >= 2
+        && matches!(
+            packet,
+            OverlayPacket::Message {
+                message: AppMessage::DmRatchetFrame { .. },
+                ..
+            }
+        );
+    let send = async |envelope: &SealedEnvelope| {
+        if !ordered {
+            return send_tcp_envelope(&first_addr, envelope, state).await;
+        }
+        let mut stream = state.connect_tcp(&first_addr).await?;
+        write_envelope_frame(&mut stream, envelope, state.io_timeout).await?;
+        timeout(state.io_timeout, async {
+            stream.shutdown().await.map_err(frame_io_error)?;
+            if stream.read(&mut [0u8; 1]).await.map_err(frame_io_error)? != 0 {
+                return Err(OverlayError::Transport("unexpected first-hop response"));
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| OverlayError::TransportTimeout)?
+    };
     match build_onion_envelope_with_route_id(hops, route_id, &serialized) {
-        Ok(env) => send_tcp_envelope(&first_addr, &env, state).await,
+        Ok(env) => send(&env).await,
         Err(OverlayError::PayloadTooLarge(_)) if hops.len() >= 2 => {
             let chunks: Vec<&[u8]> = serialized.chunks(MULTIHOP_FRAGMENT_CHUNK_BYTES).collect();
             let total_u16 = u16::try_from(chunks.len())
@@ -2895,7 +3053,7 @@ async fn send_packet_along_hops(
                 };
                 let frag_bytes = frag_packet.to_bytes()?;
                 let env = build_onion_envelope_with_route_id(hops, route_id, &frag_bytes)?;
-                send_tcp_envelope(&first_addr, &env, state).await?;
+                send(&env).await?;
             }
             Ok(())
         }
@@ -2914,6 +3072,9 @@ async fn send_tcp_envelope(addr: &str, envelope: &SealedEnvelope, state: &NodeSt
 /// # Errors
 /// Returns an error on timeout, invalid proof, or a non-relay endpoint.
 pub async fn preview_relay_key(addr: &str) -> Result<[u8; 32]> {
+    if addr.starts_with("router://") {
+        return Err(OverlayError::InvalidPeerAddress);
+    }
     timeout(DEFAULT_IO_TIMEOUT, async {
         let mut stream = TcpStream::connect(addr)
             .await

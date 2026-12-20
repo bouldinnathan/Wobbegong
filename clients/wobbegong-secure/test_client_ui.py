@@ -2512,6 +2512,10 @@ const confirmedPendingDms = new Set();
 let holdPendingDms = false;
 let releasePendingDms = null;
 const pendingDmCursor = "1200:seed-pending-dm";
+const networkFixture = {
+  mode: "saved_only", active_mode: "saved_only", strict: true, active_strict: true,
+  single_relay: true, nearby: [], discovery_enabled: false,
+};
 let dropWatchRequests = 0;
 const savedDiscordCalls = [];
 let archiveStorageFull = false;
@@ -2720,6 +2724,9 @@ globalThis.window = {
       browserDisconnects.push({ method: init.method, hasBody: init.body !== undefined });
       browserAccessRevoked = true;
       return Response.json({ disconnected: true });
+    }
+    if (path === "/api/v1/network" && init.method === "GET") {
+      return Response.json(networkFixture);
     }
     if (path === "/api/v1/status") {
       await initialStatusGate;
@@ -4042,6 +4049,61 @@ const pendingDmsList = byId.get("pending-dms-list");
 const olderPendingDms = byId.get("btn-older-pending-dms");
 const pendingDmActions = (label) => findNodes(pendingDmsList, (node) =>
   node.tagName === "BUTTON" && node.textContent === label);
+const diagnostics = byId.get("network-diagnostics");
+const routerLinks = byId.get("network-router-links");
+const diagnosticsAdvice = byId.get("network-diagnostics-advice");
+const diagnosticsRefresh = byId.get("network-refresh");
+const diagnosticsButton = byId.get("pending-dms-diagnostics");
+if (!diagnostics.classList.contains("hidden") || !diagnosticsButton.classList.contains("hidden")) {
+  throw new Error("Older hosts without diagnostics must keep the ordinary Mesh and pending controls");
+}
+networkFixture.diagnostics = {
+  links: [
+    {address: "first.test:19410#hidden-key", direction: "outgoing", forwarding: "available"},
+    {address: "second.test:19410", direction: "incoming", forwarding: "approval_required"},
+    {address: "private-token@example.com:19410", direction: "other", forwarding: "not-a-public-error"},
+  ],
+  pending_dms: 1, waiting_for_receipt: 1, retry_attempts: 3,
+  last_success_ms: 1000, last_failure: "timeout", last_failure_ms: 2000,
+  message: "private-message", contact_id: "private-contact",
+};
+await byId.get("mesh-status-pill").click();
+const linkText = collectText(routerLinks);
+if (diagnostics.classList.contains("hidden") || !linkText.includes("first.test:19410") ||
+    !linkText.includes("second.test:19410") || !linkText.includes("Opened by this host") ||
+    !linkText.includes("Opened by the router") || !linkText.includes("Forwarding available") ||
+    !linkText.includes("approve") || /hidden-key|private-|not-a-public-error/.test(linkText) ||
+    !diagnosticsAdvice.textContent.includes("recipient confirmation") ||
+    byId.get("network-pending").textContent !== "1" || byId.get("network-receipts").textContent !== "1" ||
+    byId.get("network-retries").textContent !== "3" || byId.get("network-queued").textContent !== "0" ||
+    !byId.get("network-failure").textContent.includes("timed out") ||
+    byId.get("network-success").textContent === "None recorded" ||
+    !byId.get("compose-connection").classList.contains("hidden") || byId.get("btn-send-message").disabled ||
+    /waiting for a second|needs another/i.test(byId.get("mesh-status-label").textContent + byId.get("network-status").textContent)) {
+  throw new Error("An approved onward path must work with one local connection and keep diagnostics free of secrets");
+}
+for (const [problem, action] of [
+  ["update_local", "your router’s operator"],
+  ["update_remote", "other router’s operator"],
+  ["timeout", "timed out"],
+  ["no_route", "No permitted route"],
+  ["approval_required", "approve"],
+]) {
+  Object.assign(networkFixture.diagnostics, {
+    waiting_for_receipt: 0, last_failure: problem, last_failure_ms: 3000,
+  });
+  await diagnosticsRefresh.click();
+  if (!diagnosticsAdvice.textContent.includes(action) || byId.get("network-queued").textContent !== "1" ||
+      !byId.get("compose-connection-status").textContent.includes(action) || byId.get("btn-send-message").disabled) {
+    throw new Error("Queued DMs need actionable network advice while sends remain available for " + problem);
+  }
+}
+networkFixture.diagnostics.last_success_ms = 4000;
+await diagnosticsRefresh.click();
+if (!byId.get("compose-connection").classList.contains("hidden")) {
+  throw new Error("A recovered route must clear stale warnings");
+}
+await closeModalBtns[0].click();
 await openPendingDms.click();
 if (openPendingDms.disabled || pendingDmsModal.classList.contains("hidden") ||
     olderPendingDms.classList.contains("hidden") || pendingDmRequests[0]?.method !== "POST" ||
@@ -4128,7 +4190,12 @@ if (pendingDmsList.children.length || pendingDmRequests.at(-1)?.before !== null)
 releasePendingDms();
 await waitForUi(() => pendingStatus.textContent === "No messages are awaiting confirmation.",
   "The refreshed first page must show that no messages remain pending");
-await byId.get("btn-close-pending-dms").click();
+await diagnosticsButton.click();
+if (!diagnostics.open || !pendingDmsModal.classList.contains("hidden") ||
+    byId.get("modal-mesh").classList.contains("hidden") || document.activeElement !== byId.get("network-diagnostics-title")) {
+  throw new Error("Pending delivery must open network diagnostics with keyboard focus");
+}
+await closeModalBtns[0].click();
 
 // 4b. Safe Rich Markdown & Fenced Code Block pure-DOM rendering + Message Editing
 byId.get("compose-input").value = "```rust\nlet sealed = true;\n```\n> cipher quote\nUse `blake3` **bold** *italic*";
@@ -7524,6 +7591,10 @@ if (byId.get("compose-input").value || byId.get("thread-compose-input").value) {
 }
 if (!composerConnection.classList.contains("hidden") || composerConnectionStatus.textContent) {
   throw new Error("A vault lock must clear DM composer connection feedback");
+}
+if (!diagnostics.classList.contains("hidden") || !diagnosticsButton.classList.contains("hidden") ||
+    routerLinks.children.length || diagnosticsAdvice.textContent || byId.get("network-failure").textContent) {
+  throw new Error("Router metadata and retry status must clear when the vault locks");
 }
 if (generated.value || byId.get("generated-invite-expiry").textContent) {
   throw new Error("Invite code and deadline must clear on lock");

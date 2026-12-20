@@ -5211,8 +5211,8 @@
     const peers = state.peerCount + (state.peerCount === 1 ? " peer" : " peers");
     const route = !state.unlocked ? "Vault locked" :
       !state.streamConnected ? "Refreshing connection status…" :
-      state.relayAddr ? "Blind Relay · " + (state.network?.single_relay ?
-        (state.network.active_strict ? "Strict · Waiting for a second router" : "Single relay · Reduced privacy") : peers) +
+      state.relayAddr ? "Blind Relay · " + (state.network?.active_strict ? "Strict routing" :
+        state.network?.single_relay ? "Single-router path possible" : peers) +
         " · " + state.relayAddr.split("#")[0] :
       state.peerCount ? "Direct connection · " + peers :
       state.network?.active_mode === "offline" ? "Offline · Mesh connections off" :
@@ -8045,12 +8045,14 @@
     const direct = state.unlocked && currentScope()?.kind === "dm";
     const noPeers = direct && state.streamConnected && state.peerCount === 0;
     const reconnecting = direct && !state.streamConnected;
-    const needsRouter = direct && state.relayAddr && state.network?.single_relay && state.network.active_strict;
+    // A single local connection can carry an approved two-router route.
+    // A network-wide failure is not proof of a problem with this contact.
+    const issue = direct && state.relayAddr && currentRoutingIssue(state.network?.diagnostics);
     const message = noPeers ? "No peers connected. Encrypted DMs queue here and retry when a route is available."
       : reconnecting ? "Live updates are reconnecting. Delivery status may be delayed."
-      : needsRouter ? "Strict mode is waiting for a second router. You can add one in Mesh." : "";
+      : issue ? "Pending DMs · " + issue : "";
     el("compose-connection").classList.toggle("hidden", !message);
-    el("btn-compose-pending-dms").classList.toggle("hidden", !noPeers && !needsRouter);
+    el("btn-compose-pending-dms").classList.toggle("hidden", !noPeers && (!issue || reconnecting));
     const status = el("compose-connection-status");
     if (status.textContent !== message) {
       status.textContent = message;
@@ -12028,6 +12030,12 @@
     } catch (error) {
       if (request !== state.networkRequest) return;
       if (first && [404, 405].includes(error.status)) state.networkUnavailable = true;
+      if (state.network?.diagnostics) {
+        delete state.network.diagnostics;
+        renderNetworkDiagnostics(null);
+        renderComposeConnection();
+      }
+      if (action === "diagnostics") showToast("Could not refresh diagnostics. Reopen Mesh to try again.", "error");
       if (saving || scan) showToast("Network request failed. " + error.message, "error");
     } finally {
       if (request === state.networkRequest) {
@@ -12035,7 +12043,8 @@
         el("network-mode").disabled = el("network-strict").disabled = el("scan-routers").disabled = false;
         el("save-network").disabled = !networkChanged();
         if (state.network && !document.hidden &&
-            ((!state.relayAddr && state.network.lan_enabled) || !el("modal-mesh").classList.contains("hidden"))) {
+            ((!state.relayAddr && state.network.lan_enabled) || currentRoutingIssue(state.network.diagnostics) ||
+             !el("modal-mesh").classList.contains("hidden"))) {
           state.networkTimer = window.setTimeout(() => refreshNetwork(), scan || first ? 1500 : 15000);
         }
       }
@@ -12069,8 +12078,72 @@
     }
   }
 
+  const ROUTING_FAILURES = new Map([
+    ["approval_required", { reason: "Approval required", advice: "Ask the operator to verify and approve the incoming router." }],
+    ["update_local", { reason: "Your router needs an update", advice: "Ask your router’s operator to update Wobbegong." }],
+    ["update_remote", { reason: "The other router needs an update", advice: "Ask the other router’s operator to update Wobbegong." }],
+    ["no_route", { reason: "No permitted route", advice: "No permitted route was found. Check that both routers allow forwarding." }],
+    ["timeout", { reason: "Forwarding check timed out", advice: "The forwarding check timed out. Check the connection and try again." }],
+  ]);
+
+  function currentRoutingIssue(report) {
+    if (!report || !(report.pending_dms > report.waiting_for_receipt) ||
+        !(report.last_failure_ms > (report.last_success_ms || 0))) return "";
+    return ROUTING_FAILURES.get(report.last_failure)?.advice || "";
+  }
+
+  function renderNetworkDiagnostics(report) {
+    const panel = el("network-diagnostics");
+    const list = el("network-router-links");
+    const visible = state.unlocked && Array.isArray(report?.links);
+    panel.classList.toggle("hidden", !visible);
+    el("pending-dms-diagnostics").classList.toggle("hidden", !visible);
+    list.replaceChildren();
+    const title = el("network-diagnostics-title");
+    title.textContent = "Network diagnostics";
+    if (!visible) {
+      panel.open = false;
+      for (const id of ["network-diagnostics-advice", "network-pending", "network-queued", "network-receipts",
+        "network-retries", "network-success", "network-failure"]) el(id).textContent = "";
+      return;
+    }
+    const count = value => Number.isSafeInteger(value) && value >= 0 ? String(value) : "Unknown";
+    const date = ms => Number.isSafeInteger(ms) && ms > 0 && ms <= 8640000000000000
+      ? new Date(ms).toLocaleString() : "None recorded";
+    const queued = report.pending_dms - report.waiting_for_receipt;
+    const problem = currentRoutingIssue(report);
+    if (problem) title.textContent += " · Check routing";
+    el("network-diagnostics-advice").textContent = problem ||
+      (queued > 0 ? "Some DMs are still queued here. Saved copies retry when a permitted route becomes available." :
+        report.waiting_for_receipt > 0 ? "Waiting for recipient confirmation. A receipt can arrive after the message." :
+        "No pending DMs were reported.");
+    el("network-pending").textContent = count(report.pending_dms);
+    el("network-queued").textContent = count(queued);
+    el("network-receipts").textContent = count(report.waiting_for_receipt);
+    el("network-retries").textContent = count(report.retry_attempts);
+    el("network-success").textContent = date(report.last_success_ms);
+    el("network-failure").textContent = report.last_failure ?
+      date(report.last_failure_ms) + " · " + (ROUTING_FAILURES.get(report.last_failure)?.reason || "Reason unavailable") :
+      "None recorded";
+    for (const link of report.links) {
+      // Only display an endpoint, never a relay specification, identity or token.
+      const address = typeof link?.address === "string" ? link.address.split("#", 1)[0] : "";
+      const host = /^(?:[a-z0-9._-]{1,253}|\[[a-f0-9:.]+\]):\d{1,5}$/i.test(address) ? address : "Router";
+      const direction = link?.direction === "outgoing" ? "Outgoing · Opened by this host" :
+        link?.direction === "incoming" ? "Incoming · Opened by the router" : "Direction unknown";
+      const available = link?.forwarding === "available";
+      const label = available ? "Forwarding available" :
+        ROUTING_FAILURES.get(link?.forwarding)?.advice || "Forwarding has not been confirmed.";
+      const row = makeEl("li", "", host + " · " + direction);
+      row.appendChild(makeEl("p", available ? "forwarding-available" : "muted-note", label));
+      list.appendChild(row);
+    }
+    if (!report.links.length) list.appendChild(makeEl("li", "muted-note", "No router links reported."));
+  }
+
   function renderNetwork() {
     const data = state.network;
+    renderNetworkDiagnostics(data?.diagnostics);
     el("mesh-network").classList.toggle("hidden", !data);
     const offline = data?.active_mode === "offline";
     el("mesh-home-connect").classList.toggle("hidden", offline);
@@ -12109,8 +12182,7 @@
       if (data.lan_enabled && !nearby.length) notes.push("Looking for nearby routers.");
     }
     if (nearby.length) notes.push("Only approve a nearby router after checking its fingerprint with the operator.");
-    if (data.single_relay) notes.push(data.active_strict ?
-      "Strict mode needs another router to send." : "With one router, an operator can link more of your traffic.");
+    if (data.single_relay && !data.active_strict) notes.push("A single-router path can expose more traffic metadata to one operator.");
     el("network-status").textContent = notes.join(" ");
   }
 
@@ -12838,7 +12910,7 @@
       if (session === state.mediaSession) {
         renderComposeStaging();
         // A send can reveal a missing forwarding link without changing the peer count.
-        if (state.network && state.relayAddr && state.peerCount > 1) void refreshNetwork();
+        if (scope.kind === "dm" && state.network && state.relayAddr) void refreshNetwork();
       }
     }
   }
@@ -13319,6 +13391,13 @@
       button.addEventListener("click", () => openPendingDms(button));
     }
     el("btn-refresh-pending-dms").addEventListener("click", () => loadPendingDms(pendingDmsView, null));
+    el("pending-dms-diagnostics").addEventListener("click", () => {
+      if (!state.unlocked || !state.network?.diagnostics) return;
+      openModal("modal-mesh");
+      el("network-diagnostics").open = true;
+      el("network-diagnostics-title").focus();
+    });
+    el("network-refresh").addEventListener("click", () => refreshNetwork("diagnostics"));
     el("btn-older-pending-dms").addEventListener("click", () => {
       if (pendingDmsView?.next) {
         return loadPendingDms(pendingDmsView, pendingDmsView.next);

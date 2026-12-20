@@ -3442,7 +3442,7 @@ impl VaultDb {
     }
 
     /// Returns all outbox entries whose `next_retry_ms <= now_ms`, ordered by
-    /// `next_retry_ms ASC, created_at_ms ASC, entry_id ASC`.
+    /// creation time and insertion order, even when retries had different delays.
     ///
     /// # Errors
     ///
@@ -3454,7 +3454,7 @@ impl VaultDb {
             "SELECT entry_id, target_id, packet_bytes, attempts, next_retry_ms, created_at_ms
              FROM outbox_journal
              WHERE next_retry_ms <= ?1
-             ORDER BY next_retry_ms ASC, created_at_ms ASC, entry_id ASC",
+             ORDER BY created_at_ms ASC, rowid ASC",
         )?;
         let rows = stmt.query_map(params![now_sql], read_outbox_tuple)?;
         let mut out = Vec::new();
@@ -3462,6 +3462,25 @@ impl VaultDb {
             out.push(tuple_to_outbox(row?)?);
         }
         Ok(out)
+    }
+
+    /// Aggregate queued DMs, messages awaiting receipts and retries without
+    /// loading message text, contact identifiers or encrypted packets.
+    ///
+    /// # Errors
+    /// Returns an error if the journal cannot be read.
+    pub fn dm_delivery_counts(&self, sender_id: &str) -> Result<(i64, i64, i64)> {
+        let conn = self.lock_conn()?;
+        Ok(conn.query_row(
+            "SELECT COUNT(*), COUNT(CASE WHEN m.receipt_state = 'accepted_by_carrier' THEN 1 END),
+                    COALESCE(SUM(MAX(COALESCE(o.attempts, 0) - 1, 0)), 0)
+             FROM messages m
+             LEFT JOIN outbox_journal o ON o.entry_id = 'dm:' || m.message_id AND o.target_id = m.scope_id
+             WHERE m.sender_id = ?1 AND m.scope_kind = 'dm' AND m.deleted = 0
+               AND m.receipt_state IN ('queued_local', 'accepted_by_carrier')",
+            [sender_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?)
     }
 
     /// Wake only unconfirmed DMs and receipts for a verified contact whose route recovered.
@@ -3473,7 +3492,8 @@ impl VaultDb {
         let conn = self.lock_conn()?;
         Ok(conn.execute(
             "UPDATE outbox_journal SET next_retry_ms = 0
-             WHERE target_id = ?1 AND (entry_id GLOB 'dm:*' OR entry_id GLOB 'ack-[23]:*')",
+             WHERE target_id = ?1 AND (entry_id GLOB 'dm:*' OR entry_id GLOB 'ack-[23]:*'
+                                      OR entry_id GLOB 'route:*')",
             [target_id],
         )? != 0)
     }

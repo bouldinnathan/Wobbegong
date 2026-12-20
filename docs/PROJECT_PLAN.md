@@ -191,8 +191,8 @@ targets. Publishing a signed update still requires owner approval.
 
 - [x] NET-19 Let two approved routers use one authenticated connection for encrypted forwarding in both directions, whichever router opened it. Support a router behind NAT without a new inbound port. Bind permission to the verified router and live session. Reject client-only connections, wrong keys and revoked permissions.
 - [x] NET-20 Exchange only the verified route information needed for DMs and receipts between approved routers. Refresh stale contact routes after a reconnect, address change or primary switch. Reject expired or replayed updates and keep private routes inside their mesh.
-- [ ] NET-21 Wake queued messages and receipts as soon as an approved route returns. Preserve order across outages and restarts, suppress duplicates and back off when no path works. Keep strict, offline and private routing choices intact.
-- [ ] NET-22 Negotiate forwarding support with older routers. Preserve compatible routes and queued messages. If a required feature is missing, identify which router needs an update without silently changing trust or privacy settings.
+- [x] NET-21 Wake queued messages and receipts as soon as an approved route returns. Preserve order across outages and restarts, suppress duplicates and back off when no path works. Keep strict, offline and private routing choices intact.
+- [x] NET-22 Negotiate forwarding support with older routers. Preserve compatible routes and queued messages. If a required feature is missing, identify which router needs an update without silently changing trust or privacy settings.
 - [x] NET-23 Pass the six-step, two-router check in `./watch_coverage --plan`. Confirm encrypted DMs and receipts both ways, one copy after an outage and automatic recovery after both routers restart. Each client must use only its own router.
 - [ ] NET-28 Repeat the two-router DM check on installed packages across separate networks. Router B dials a verified hostname and forwarded port for router A while A's client uses its LAN address and TCP 19410. Require messages and receipts both ways with no inbound port on B. Keep messages queued on a key mismatch.
 
@@ -224,7 +224,7 @@ verifies the replacement. Leave real firewalls and user conversations alone.
 ### Round 2 — Delivery status and recovery (target v0.1.4)
 
 - [ ] NET-24 Show queued locally, forwarded, stored remotely, delivered and read as distinct DM states. Require a storage acknowledgment for remote storage and authenticated recipient receipts for delivery and read. Explain when no route exists or a router is incompatible and suggest the next action.
-- [ ] NET-25 Add Network Diagnostics showing connected routers, who initiated each link, which directions can forward, pending DM counts, retries, last success and failure reasons. Distinguish waiting for a path from waiting for a receipt. Exclude message contents, keys, tokens and private contact details.
+- [x] NET-25 Add Network Diagnostics showing connected routers, who initiated each link, which directions can forward, pending DM counts, retries, last success and failure reasons. Distinguish waiting for a path from waiting for a receipt. Exclude message contents, keys, tokens and private contact details.
 
 Reuse the receipt rules in REL-06 and the router counters in NODE-03 and
 NODE-07. A successful socket write alone cannot confirm storage or delivery.

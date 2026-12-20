@@ -41,6 +41,11 @@ admitted for human or production use.
   - Server Manager & blind onion relay mesh modal (`POST /api/v1/servers`,
     `POST /api/v1/servers/select`, `SealedEnvelope` fixed-bucket status bar, and
     automatic 2-hop split-trust routing across discovered mesh relays).
+  - **Mesh and routers → Network diagnostics** shows who opened each router
+    link, its last forwarding check, pending DMs, receipt waits and retries.
+    Open it from **Pending delivery** for guidance on timeouts, approval and
+    older routers. A single local connection can reach a second router.
+    A successful forwarding check does not confirm storage or delivery.
   - Zero-blob `@ Handle` contact lookup (`POST /api/v1/contacts/resolve`) plus
     1-shot X3DH cryptographic invites, Double Ratchet DMs, 60-digit safety code
     out-of-band comparison & Verified Shield toggle, author-signed inline message

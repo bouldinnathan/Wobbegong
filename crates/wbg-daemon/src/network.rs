@@ -1,5 +1,6 @@
 //! Local routing preferences and best-effort router selection. LAN replies
 //! are UI suggestions only. Only independently authorized pins can be dialed.
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
 use std::path::Path;
 use std::sync::Arc;
@@ -9,9 +10,9 @@ use std::time::{Duration, Instant};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, Notify, watch};
+use tokio::sync::{Mutex, Notify, broadcast, watch};
 use tokio::task::JoinHandle;
-use wbg_overlay::RouteHop;
+use wbg_overlay::{ForwardingStatus, PrivateRoute, RouteHop};
 
 use super::{DaemonCore, RelayRetries, during_vault_session, require_vault_session};
 use crate::config::{open_local_setting_for_read, read_saved_relays, write_atomic_0600};
@@ -23,6 +24,22 @@ const MAX_SETTINGS: u64 = 512;
 const SCAN_INTERVAL: Duration = Duration::from_secs(45);
 const MIN_SCAN_INTERVAL: Duration = Duration::from_secs(5);
 const RECHECK: Duration = Duration::from_secs(5);
+const MAX_PATH_WATCHES: usize = 4;
+
+#[derive(Clone)]
+struct PathWatch {
+    target: String,
+    entry: RouteHop,
+    session: watch::Receiver<()>,
+}
+
+#[derive(Default)]
+struct Diagnostics {
+    paths: HashMap<String, ForwardingStatus>,
+    stalled: HashSet<([u8; 32], [u8; 32])>,
+    last_success: Option<u64>,
+    failure: Option<(u64, ForwardingStatus)>,
+}
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -60,6 +77,8 @@ pub(super) struct NetworkState {
     pub(super) wake: Notify,
     scan_requested: AtomicBool,
     nearby: Mutex<Vec<String>>,
+    diagnostics: Mutex<Diagnostics>,
+    watches: broadcast::Sender<PathWatch>,
 }
 
 impl NetworkState {
@@ -90,6 +109,8 @@ impl NetworkState {
             wake: Notify::new(),
             scan_requested: AtomicBool::new(false),
             nearby: Mutex::new(Vec::new()),
+            diagnostics: Mutex::new(Diagnostics::default()),
+            watches: broadcast::channel(32).0,
         }
     }
 
@@ -107,6 +128,187 @@ impl NetworkState {
 }
 
 impl DaemonCore {
+    /// Try the original endpoint first for old routers. A translated address
+    /// may instead use a pinned, already bound session at the safety router.
+    pub(crate) async fn forwarding_hop(
+        &self,
+        local: &RouteHop,
+        entry: &RouteHop,
+        session_route: bool,
+    ) -> Option<RouteHop> {
+        let mut next = entry.clone();
+        let mut status = if entry.addr.parse::<std::net::SocketAddr>().is_ok() {
+            self.overlay.relay_forward_status(local, entry, false).await
+        } else {
+            ForwardingStatus::NoRoute
+        };
+        if status == ForwardingStatus::NoRoute && session_route {
+            next = entry.router_session();
+            status = self.overlay.relay_forward_status(local, &next, false).await;
+        }
+        self.record_forwarding(local, entry, status).await;
+        (status == ForwardingStatus::Available).then_some(next)
+    }
+
+    async fn record_forwarding(
+        &self,
+        local: &RouteHop,
+        entry: &RouteHop,
+        status: ForwardingStatus,
+    ) {
+        let mut history = self.network.diagnostics.lock().await;
+        let pair = (local.hop_pk, entry.hop_pk);
+        if matches!(
+            status,
+            ForwardingStatus::NoRoute
+                | ForwardingStatus::ApprovalRequired
+                | ForwardingStatus::Timeout
+        ) {
+            if history.stalled.len() >= 64 {
+                history.stalled.clear();
+            }
+            history.stalled.insert(pair);
+        } else {
+            history.stalled.remove(&pair);
+        }
+        if history.paths.len() >= 32 && !history.paths.contains_key(&local.addr) {
+            history.paths.clear();
+        }
+        history.paths.insert(local.addr.clone(), status);
+        if status == ForwardingStatus::Available {
+            history.last_success = Some(super::unix_ms());
+        } else {
+            history.failure = Some((super::unix_ms(), status));
+        }
+    }
+
+    pub(super) async fn clear_forwarding_history(&self) {
+        *self.network.diagnostics.lock().await = Diagnostics::default();
+    }
+
+    pub(crate) async fn watch_dm_path(&self, target: &str, route: &PrivateRoute) {
+        if !self.relay_forwarding_allowed()
+            || !crate::dm_route::is_relay_tunnel_route(route, self.config.allows_remote_overlay())
+        {
+            return;
+        }
+        let entry = &route.hops[0];
+        let stalled = self
+            .network
+            .diagnostics
+            .lock()
+            .await
+            .stalled
+            .iter()
+            .any(|(_, remote)| *remote == entry.hop_pk);
+        if stalled && let Ok(session) = self.vault_session().await {
+            let _ = self.network.watches.send(PathWatch {
+                target: target.to_owned(),
+                entry: entry.clone(),
+                session,
+            });
+        }
+    }
+
+    async fn wait_for_dm_path(&self, job: PathWatch) -> String {
+        // Limit every wait to one normal backoff period. A closed vault
+        // cancels the wait immediately. The durable journal owns all retries.
+        let work = async {
+            let mut probes = FuturesUnordered::new();
+            for local in self
+                .overlay
+                .relay_peers()
+                .await
+                .into_iter()
+                .filter(|hop| hop.hop_pk != job.entry.hop_pk)
+                .take(super::MAX_SAFETY_RELAY_CHECKS)
+            {
+                // Only an observed failure can trigger an immediate retry.
+                // Repeated writes failing on a healthy route keep their backoff.
+                if !self
+                    .network
+                    .diagnostics
+                    .lock()
+                    .await
+                    .stalled
+                    .contains(&(local.hop_pk, job.entry.hop_pk))
+                {
+                    continue;
+                }
+                let entry = job.entry.router_session();
+                probes.push(async move {
+                    loop {
+                        let started = tokio::time::Instant::now();
+                        let status = self
+                            .overlay
+                            .relay_forward_status(&local, &entry, true)
+                            .await;
+                        if !matches!(
+                            status,
+                            ForwardingStatus::NoRoute | ForwardingStatus::ApprovalRequired
+                        ) {
+                            break (local, status);
+                        }
+                        // When the router has no wait slots, avoid a hot loop.
+                        tokio::time::sleep_until(
+                            started + Duration::from_millis(super::OUTBOX_PUSH_RETRY_MS),
+                        )
+                        .await;
+                        if !self.overlay.relay_peers().await.contains(&local) {
+                            break (local, ForwardingStatus::NoRoute);
+                        }
+                    }
+                });
+            }
+            while let Some((local, status)) = probes.next().await {
+                if status == ForwardingStatus::Available {
+                    self.record_forwarding(&local, &job.entry, status).await;
+                    let guard = self.unlocked.lock().await;
+                    if let Some(rt) = guard.as_ref()
+                        && job.session.same_channel(&rt.session_lifetime.subscribe())
+                        && rt.vault.wake_dm_outbox(&job.target)?
+                    {
+                        self.outbox_notify.notify_one();
+                    }
+                    break;
+                }
+            }
+            Ok(())
+        };
+        let mut session = job.session.clone();
+        let _ = tokio::time::timeout(
+            Duration::from_millis(super::MAX_DM_RETRY_MS),
+            during_vault_session(&mut session, work),
+        )
+        .await;
+        job.target
+    }
+
+    pub(super) fn spawn_path_watcher(
+        core: Arc<Self>,
+        mut stop: watch::Receiver<bool>,
+    ) -> JoinHandle<()> {
+        let mut requests = core.network.watches.subscribe();
+        tokio::spawn(async move {
+            let mut waiting = FuturesUnordered::new();
+            let mut targets = HashSet::new();
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = stop.changed() => break,
+                    Some(target) = waiting.next(), if !waiting.is_empty() => {
+                        targets.remove(&target);
+                    }
+                    request = requests.recv(), if waiting.len() < MAX_PATH_WATCHES => {
+                        if let Ok(job) = request && targets.insert(job.target.clone()) {
+                            waiting.push(core.wait_for_dm_path(job));
+                        }
+                    }
+                }
+            }
+        })
+    }
+
     pub(super) fn discovery_allowed(&self) -> bool {
         self.config.automatic_relay_discovery
             && self.config.reconnect_saved_relays
@@ -143,8 +345,30 @@ impl DaemonCore {
         } else {
             Vec::new()
         };
+        let (pending, awaiting, retries) = {
+            let guard = self.unlocked.lock().await;
+            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            rt.vault.dm_delivery_counts(&rt.account_id_str)?
+        };
+        let history = self.network.diagnostics.lock().await;
+        let links: Vec<_> = relays
+            .iter()
+            .map(|hop| {
+                let forwarding = history
+                    .paths
+                    .get(&hop.addr)
+                    .map_or_else(|| json!("unknown"), |status| json!(status));
+                json!({"address":hop.addr, "direction":"outgoing", "forwarding":forwarding})
+            })
+            .collect();
         require_vault_session(&session)?;
         Ok(json!({
+            "diagnostics": {
+                "links": links, "pending_dms": pending, "waiting_for_receipt": awaiting,
+                "retry_attempts": retries, "last_success_ms": history.last_success,
+                "last_failure": history.failure.map(|(_, status)| status),
+                "last_failure_ms": history.failure.map(|(when, _)| when),
+            },
             "mode": prefs.mode, "strict": prefs.strict,
             "active_mode": self.network.active.mode, "active_strict": self.network.active.strict,
             "restart_required": *prefs != self.network.active,
@@ -154,7 +378,9 @@ impl DaemonCore {
             "nearby": nearby,
             "recommendations": directory.pins.len(),
             "directory_status": directory.status,
-            "single_relay": relays.len() == 1 || self.network.degraded.load(Ordering::Relaxed),
+            "single_relay": (relays.len() == 1 &&
+                history.paths.get(&relays[0].addr) != Some(&ForwardingStatus::Available)) ||
+                self.network.degraded.load(Ordering::Relaxed),
         }))
     }
 

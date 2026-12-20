@@ -2136,7 +2136,194 @@ fn relay_advertisement_uses_the_connected_interface_and_listener_port() {
     );
 }
 
+#[test]
+fn router_compatibility_preserves_legacy_forward_checks_and_replies() {
+    use crate::ForwardingStatus;
+
+    #[derive(serde::Serialize, serde::Deserialize)]
+    enum LegacyCall {
+        RelayForwardCheck { next_hop: RouteHop },
+    }
+    #[derive(serde::Serialize, serde::Deserialize)]
+    enum LegacyReply {
+        RelayForwardStatus { available: bool },
+    }
+
+    fn transcode<T: serde::de::DeserializeOwned>(value: &impl serde::Serialize) -> T {
+        let mut wire = Vec::new();
+        ciborium::into_writer(value, &mut wire).unwrap();
+        ciborium::from_reader(wire.as_slice()).unwrap()
+    }
+
+    let hop = RouteHop::new("127.0.0.1:19410", [4; 32]);
+    let old = LegacyCall::RelayForwardCheck {
+        next_hop: hop.clone(),
+    };
+    assert_eq!(
+        transcode::<AppCall>(&old),
+        AppCall::RelayForwardCheck {
+            next_hop: hop.clone(),
+            wait: false,
+        }
+    );
+    let LegacyCall::RelayForwardCheck { next_hop } = transcode(&AppCall::RelayForwardCheck {
+        next_hop: hop.clone(),
+        wait: true,
+    });
+    assert_eq!(next_hop, hop);
+    for (available, status) in [
+        (true, ForwardingStatus::Available),
+        (false, ForwardingStatus::UpdateRemote),
+    ] {
+        assert_eq!(
+            transcode::<AppReply>(&LegacyReply::RelayForwardStatus { available }),
+            AppReply::RelayForwardStatus {
+                available,
+                status: None,
+            }
+        );
+        let LegacyReply::RelayForwardStatus { available: old_bit } =
+            transcode(&AppReply::RelayForwardStatus {
+                available,
+                status: Some(status),
+            });
+        assert_eq!(old_bit, available);
+    }
+}
+
 #[tokio::test]
+async fn router_compatibility_keeps_legacy_outbound_only_until_role_is_bound() {
+    use crate::ForwardingStatus;
+
+    let hub = OverlayNode::bind_loopback(true).await.unwrap();
+    let leaf = OverlayNode::bind_loopback(true).await.unwrap();
+    let alice = OverlayNode::bind_loopback(false).await.unwrap();
+    let bob = OverlayNode::bind_loopback(false).await.unwrap();
+    let upstream = hub.local_route_hop();
+    let downstream = leaf.local_route_hop();
+    // An unpinned dial uses the legacy announcement with an independent
+    // nonce. Even a saved approval cannot grant that stream a return path.
+    hub.set_inbound_router_pins(vec![downstream.clone()]).await;
+    leaf.connect_relay(&hub.listen_addr_string()).await.unwrap();
+    alice.connect_relay(&hub.peer_spec()).await.unwrap();
+    bob.connect_relay(&leaf.peer_spec()).await.unwrap();
+    assert_eq!(hub.legacy_router_links().await, [downstream.clone()]);
+    assert!(hub.inbound_router_links().await.is_empty());
+    assert_eq!(
+        alice
+            .relay_forward_status(&upstream, &downstream, false)
+            .await,
+        ForwardingStatus::UpdateRemote
+    );
+    assert!(!alice.relay_can_forward(&upstream, &downstream).await);
+    assert!(bob.relay_can_forward(&downstream, &upstream).await);
+    assert!(
+        !alice
+            .relay_can_forward(&upstream, &downstream.router_session())
+            .await
+    );
+    assert!(
+        !bob.relay_can_forward(&downstream, &upstream.router_session())
+            .await
+    );
+
+    let destination = alice.allocate_private_route(vec![upstream]).await.unwrap();
+    let message = AppMessage::DmRatchetFrame {
+        sender_id: [2; 32],
+        recipient_id: [1; 32],
+        msg_id: "legacy-outbound".into(),
+        payload: b"sealed DM".to_vec(),
+    };
+    bob.send_message_route(
+        Some(&SafetyRoute::new(vec![downstream])),
+        &destination,
+        message.clone(),
+    )
+    .await
+    .unwrap();
+    let delivered = alice
+        .recv_message_timeout(Duration::from_secs(1))
+        .await
+        .expect("the established outbound forwarding direction must remain usable");
+    assert_eq!(delivered.message, message);
+    assert_eq!(leaf.relayed_envelopes(), 1);
+    assert_eq!(hub.relayed_envelopes(), 1);
+    for node in [hub, leaf, alice, bob] {
+        node.shutdown();
+    }
+}
+
+async fn assert_router_session_delivery(
+    sender: &OverlayNode,
+    recipient: &OverlayNode,
+    safety: RouteHop,
+) {
+    let mut destination = recipient
+        .allocate_private_route(recipient.relay_peers().await)
+        .await
+        .unwrap();
+    let entry = destination.hops[0].router_session();
+    assert_eq!(entry.addr, "router://bound");
+    assert_eq!(entry.hop_pk, destination.hops[0].hop_pk);
+    assert!(sender.relay_can_forward(&safety, &entry).await);
+    destination.hops[0] = entry;
+    let message = AppMessage::DmRatchetFrame {
+        sender_id: sender.hop_public_key(),
+        recipient_id: recipient.hop_public_key(),
+        msg_id: "bound-session".into(),
+        payload: b"sealed DM".to_vec(),
+    };
+    // A session selector is meaningful only after an actual first router.
+    assert!(
+        sender
+            .send_message_route(Some(&SafetyRoute::empty()), &destination, message.clone())
+            .await
+            .is_err()
+    );
+    sender
+        .send_message_route(
+            Some(&SafetyRoute::new(vec![safety])),
+            &destination,
+            message.clone(),
+        )
+        .await
+        .unwrap();
+    let received = recipient
+        .recv_message_timeout(Duration::from_secs(1))
+        .await
+        .unwrap();
+    assert_eq!(received.route_id, Some(destination.route_id));
+    assert_eq!(received.message, message);
+}
+
+#[tokio::test]
+async fn incoming_router_link_discovery_does_not_authorize_session_forwarding() {
+    let hub = OverlayNode::bind_loopback(true).await.unwrap();
+    let leaf = OverlayNode::bind_loopback(true).await.unwrap();
+    let client = OverlayNode::bind_loopback(false).await.unwrap();
+    let upstream = hub.local_route_hop();
+    let downstream = leaf.local_route_hop();
+    hub.set_inbound_router_pins(vec![downstream.clone()]).await;
+    leaf.connect_discovered_relay(&hub.peer_spec())
+        .await
+        .unwrap();
+    assert!(
+        !client
+            .relay_can_forward(&downstream, &upstream.router_session())
+            .await
+    );
+    assert!(
+        !client
+            .relay_can_forward(&upstream, &downstream.router_session())
+            .await
+    );
+    for node in [hub, leaf, client] {
+        node.shutdown();
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn incoming_router_link_carries_a_dm_back_to_its_initiator() {
     let hub = OverlayNode::bind_loopback(true).await.unwrap();
     // Model a NAT boundary. The approved address is unreachable from the
@@ -2152,18 +2339,45 @@ async fn incoming_router_link_carries_a_dm_back_to_its_initiator() {
     .unwrap();
     let alice = OverlayNode::bind_loopback(false).await.unwrap();
     let bob = OverlayNode::bind_loopback(false).await.unwrap();
-    leaf.connect_peer(&hub.peer_spec()).await.unwrap();
+    // Bob's router connects to a pinned hostname and forwarded port. Alice
+    // knows only the hub's internal address. Allow exactly one upstream TCP link.
+    let external = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let public_addr = format!("localhost:{}", external.local_addr().unwrap().port());
+    let public_hop = RouteHop::new(public_addr, hub.hop_public_key());
+    let internal = hub.local_addr();
+    let proxy = tokio::spawn(async move {
+        let (mut front, _) = external.accept().await.unwrap();
+        drop(external);
+        let mut back = TcpStream::connect(internal).await.unwrap();
+        let _ = tokio::io::copy_bidirectional(&mut front, &mut back).await;
+    });
+    leaf.connect_peer(&public_hop.to_peer_spec()).await.unwrap();
     alice.connect_peer(&hub.peer_spec()).await.unwrap();
     bob.connect_peer(&leaf.local_route_hop().to_peer_spec())
         .await
         .unwrap();
     let safety = hub.local_route_hop();
     let entry = RouteHop::from_peer_spec(&leaf.peer_spec()).unwrap();
+    let leaf_local = leaf.local_route_hop();
     assert!(!hub.known_relay_specs().await.contains(&leaf.peer_spec()));
     assert!(!alice.relay_can_forward(&safety, &entry).await);
+    assert!(
+        !alice
+            .relay_can_forward(&safety, &entry.router_session())
+            .await
+    );
     hub.set_inbound_router_pins(vec![entry.clone(), alice.local_route_hop()])
         .await;
     assert!(alice.relay_can_forward(&safety, &entry).await);
+    assert!(!bob.relay_can_forward(&leaf_local, &safety).await);
+    assert!(!alice.relay_can_forward(&safety, &leaf_local).await);
+    for invalid in [alice.local_route_hop(), bob.local_route_hop()] {
+        assert!(
+            !alice
+                .relay_can_forward(&safety, &invalid.router_session())
+                .await
+        );
+    }
     assert!(
         !alice
             .relay_can_forward(&safety, &alice.local_route_hop())
@@ -2210,10 +2424,19 @@ async fn incoming_router_link_carries_a_dm_back_to_its_initiator() {
     assert!(
         matches!(received.message, AppMessage::DmRatchetFrame { msg_id, .. } if msg_id == "return-path")
     );
+    assert_router_session_delivery(&alice, &bob, safety.clone()).await;
+    assert_router_session_delivery(&bob, &alice, leaf_local).await;
     assert_eq!(alice.peer_count().await, 1);
     assert_eq!(bob.peer_count().await, 1);
     hub.set_inbound_router_pins(Vec::new()).await;
     assert!(!alice.relay_can_forward(&safety, &entry).await);
+    assert!(
+        !alice
+            .relay_can_forward(&safety, &entry.router_session())
+            .await
+    );
+    proxy.abort();
+    let _ = proxy.await;
     for node in [hub, leaf, alice, bob] {
         node.shutdown();
     }

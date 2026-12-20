@@ -22,6 +22,10 @@ pub const MAX_GOSSIPED_RELAYS: usize = 16;
 /// outbound NAT-traversing relay tunnel (`"tunnel://<64-hex-hop-pk>"`).
 pub const TUNNEL_ADDR_PREFIX: &str = "tunnel://";
 
+/// Forwarding-only selector. An already bound router stream supplies the
+/// endpoint, and the existing next-hop key selects its authenticated identity.
+pub(crate) const ROUTER_SESSION_ADDR: &str = "router://bound";
+
 const TUNNEL_KDF_CONTEXT: &str = "wbg.v0.relay-tunnel-bind-v2";
 const TUNNEL_MAC_DOMAIN: &[u8] = b"WBG0-TUNNEL-BIND-V2\0";
 const RELAY_ANNOUNCE_KDF_CONTEXT: &str = "wbg.v0.relay-directory-announce-v1";
@@ -30,7 +34,7 @@ const RELAY_ANNOUNCE_MAC_DOMAIN: &[u8] = b"WBG0-RELAY-ANNOUNCE\0";
 /// Single carrier hop along an outbound `SafetyRoute` or inbound `PrivateRoute`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Zeroize)]
 pub struct RouteHop {
-    /// Carrier socket endpoint (`"host:port"`).
+    /// Carrier socket endpoint or forwarding selector.
     pub addr: String,
     /// Hop `X25519` public key used to seal this hop's concentric onion layer.
     pub hop_pk: [u8; 32],
@@ -44,6 +48,13 @@ impl RouteHop {
             addr: addr.into(),
             hop_pk,
         }
+    }
+
+    /// Select this router's approved, live session at a preceding relay.
+    /// Use only on a temporary forwarding route. This cannot be dialed.
+    #[must_use]
+    pub fn router_session(&self) -> Self {
+        Self::new(ROUTER_SESSION_ADDR, self.hop_pk)
     }
 
     /// Formats this hop as `"host:port#<b64url_hop_pk>"`.
@@ -218,7 +229,8 @@ pub enum PeelOutcome {
     Forward {
         /// Next carrier socket address (`"host:port"` or `"tunnel://<hex_pk>"`).
         next_addr: String,
-        /// Relay link key for a numeric next hop. Older layers omitted this field.
+        /// Relay link key for a numeric hop or a bound router session.
+        /// Older layers omitted this field.
         next_hop_pk: Option<[u8; 32]>,
         /// Inner `SealedEnvelope` sealed to the next hop's `X25519` public key.
         envelope: SealedEnvelope,
@@ -802,7 +814,7 @@ fn verify_relay_announce(
 /// Returns [`OverlayError::InvalidPeerAddress`] if the address is empty or `#<pk>` is malformed.
 pub fn parse_peer_spec(spec: &str) -> Result<(String, Option<[u8; 32]>)> {
     let trimmed = spec.trim();
-    if trimmed.is_empty() || trimmed.contains('?') {
+    if trimmed.is_empty() || trimmed.contains('?') || trimmed.starts_with("router://") {
         return Err(OverlayError::InvalidPeerAddress);
     }
 

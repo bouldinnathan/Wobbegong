@@ -2,12 +2,14 @@
 
 ## Watch the current checklist
 
-Run `./watch_coverage` from the repository root. The dashboard refreshes
+Run `./watch_coverage` or `./watch-coverage` from the repository root.
+Both names start the same watcher. The dashboard refreshes
 when the [delivery plan](PROJECT_PLAN.md) changes. Press Ctrl+C to leave.
 Use `--once` for a snapshot or `--watch` to keep watching when piping output.
 
 Start with `./watch_coverage --list ROUTING` for the next three updates.
-NET-19 through NET-23 cover two-router delivery, NET-24 and NET-25 cover
+NET-19 through NET-23 cover two-router delivery. NET-28 checks the installed
+services across separate networks and a forwarded port. NET-24 and NET-25 cover
 diagnostics, and the remaining entries cover automatic mesh formation.
 The six steps for NET-23 are in the [delivery plan](PROJECT_PLAN.md#round-1--reliable-two-router-dms-target-v013).
 Use `--list DAILY` for everyday client checks and

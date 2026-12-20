@@ -8,15 +8,16 @@ use futures_util::{StreamExt, stream::FuturesUnordered};
 use serde::{Deserialize, Serialize};
 use wbg_crypto::{AccountId, IdentityDescriptor, IdentityKeyPair};
 use wbg_dht::{DhtSchema, RecordCapability, SignedSubkey};
-use wbg_overlay::{
-    AppCall, AppMessage, AppReply, PrivateRoute, RouteHop, format_tunnel_addr, parse_peer_spec,
-};
-use wbg_vault::{ContactRecord, VaultDb};
+use wbg_overlay::{AppCall, AppMessage, AppReply, PrivateRoute, RouteHop, format_tunnel_addr};
+use wbg_vault::{ContactRecord, OutboxEntry, VaultDb};
 use zeroize::Zeroizing;
 
 use crate::config::is_loopback_peer_spec;
 use crate::error::{DaemonError, Result};
-use crate::service::{DaemonCore, UnlockedRuntime, decode_cbor_slice, encode_cbor_vec, unix_ms};
+use crate::service::{
+    DaemonCore, OUTBOX_PUSH_RETRY_MS, UnlockedRuntime, decode_cbor_slice, dm_retry_delay_ms,
+    encode_cbor_vec, unix_ms,
+};
 
 const ROUTE_SLOT: u16 = 0;
 const ROUTE_IO_TIMEOUT: Duration = Duration::from_secs(2);
@@ -114,6 +115,7 @@ fn seal_route(
     Ok(cap.seal_subkey(ROUTE_SLOT, seq, writer, &plaintext)?)
 }
 
+#[cfg(test)]
 fn open_route(
     cap: &RecordCapability,
     author: &IdentityDescriptor,
@@ -163,12 +165,13 @@ fn open_route_at(
     is_relay_tunnel_route(&route, allow_remote).then_some(route)
 }
 
-fn is_relay_tunnel_route(route: &PrivateRoute, allow_remote: bool) -> bool {
+pub(crate) fn is_relay_tunnel_route(route: &PrivateRoute, allow_remote: bool) -> bool {
     let [relay, terminal] = route.hops.as_slice() else {
         return false;
     };
     let relay_allowed = if allow_remote {
-        parse_peer_spec(&relay.addr).is_ok_and(|(addr, pin)| addr == relay.addr && pin.is_none())
+        crate::config::is_pinned_remote_peer_spec(&relay.to_peer_spec())
+            && !relay.addr.contains('#')
     } else {
         is_loopback_peer_spec(&relay.addr)
     };
@@ -191,13 +194,53 @@ fn cached_verified_dm_route(
         return None;
     }
     let (cap, _) = route_keys(&rt.identity, &peer, peer.account_id(), rt.account_id).ok()?;
-    open_route(&cap, &peer, &entry, allow_remote)
+    // A legacy record has no lifetime. Only a fresh directory lookup may use
+    // one, never an old local cache in preference to the contact's own route.
+    open_route_at(&cap, &peer, &entry, allow_remote, unix_ms(), true)
+}
+
+fn update_destination(
+    rt: &UnlockedRuntime,
+    contact: &ContactRecord,
+    allow_remote: bool,
+) -> Option<PrivateRoute> {
+    let local = rt.private_route.hops.first()?;
+    cached_verified_dm_route(rt, &contact.contact_id, allow_remote)
+        .or_else(|| PrivateRoute::from_bytes(&contact.route_blob).ok())
+        .filter(|route| {
+            is_relay_tunnel_route(route, allow_remote) && route.hops[0].hop_pk != local.hop_pk
+        })
+}
+
+fn current_update_destination(
+    rt: &UnlockedRuntime,
+    contact: &ContactRecord,
+    message: &AppMessage,
+    allow_remote: bool,
+) -> Option<PrivateRoute> {
+    let AppMessage::DmRouteUpdate {
+        sender_id,
+        signed_record,
+    } = message
+    else {
+        return None;
+    };
+    if *sender_id != rt.account_id.to_bytes() || signed_record.len() > 8192 {
+        return None;
+    }
+    let peer = verified_descriptor(contact)?;
+    let (cap, _) = route_keys(&rt.identity, &peer, rt.account_id, peer.account_id()).ok()?;
+    let entry = SignedSubkey::from_cbor_bytes(signed_record).ok()?;
+    let advertised = open_route_at(&cap, &rt.descriptor, &entry, allow_remote, unix_ms(), true)?;
+    if advertised != rt.private_route {
+        return None;
+    }
+    update_destination(rt, contact, allow_remote)
 }
 
 struct PublishedRoute {
     owner_pk: [u8; 32],
     entry: SignedSubkey,
-    push: Option<(PrivateRoute, [u8; 32])>,
 }
 
 impl PublishedRoute {
@@ -257,18 +300,29 @@ impl DaemonCore {
                 let entry = seal_route(&cap, &writer, &rt.identity, seq, route_bytes.clone())?;
                 // Separate routers need not share a DHT. Send the encrypted
                 // record only to this contact over an approved forwarding path.
-                let remote = self.config.allows_remote_overlay();
-                let push = cached_verified_dm_route(rt, &contact.contact_id, remote)
-                    .or_else(|| PrivateRoute::from_bytes(&contact.route_blob).ok())
-                    .filter(|route| {
-                        is_relay_tunnel_route(route, remote)
-                            && route.hops[0].hop_pk != first_hop.hop_pk
-                    })
-                    .map(|route| (route, rt.account_id.to_bytes()));
+                // Replace the last unsent announcement while holding the
+                // session lock that assigned its sequence. A slower earlier
+                // publication must never overwrite a later primary switch.
+                if self.relay_forwarding_allowed()
+                    && let Some(route) =
+                        update_destination(rt, &contact, self.config.allows_remote_overlay())
+                {
+                    let pending = Self::route_push_outbox_entry(
+                        format!("route:{}", contact.contact_id),
+                        Some(contact.contact_id.clone()),
+                        &route,
+                        AppMessage::DmRouteUpdate {
+                            sender_id: rt.account_id.to_bytes(),
+                            signed_record: entry.to_cbor_bytes()?,
+                        },
+                        0,
+                    )?;
+                    rt.vault.enqueue_outbox(&pending)?;
+                    self.outbox_notify.notify_one();
+                }
                 updates.push(PublishedRoute {
                     owner_pk: cap.owner_pk,
                     entry,
-                    push,
                 });
             }
             (updates, Arc::downgrade(&rt.vault))
@@ -276,15 +330,6 @@ impl DaemonCore {
         for update in &updates {
             if !self.current_route_vault(&session).await {
                 break;
-            }
-            if let Some((route, sender_id)) = &update.push {
-                let message = AppMessage::DmRouteUpdate {
-                    sender_id: *sender_id,
-                    signed_record: update.entry.to_cbor_bytes()?,
-                };
-                let _ =
-                    tokio::time::timeout(ROUTE_IO_TIMEOUT, self.send_route_message(route, message))
-                        .await;
             }
             let mut jobs = FuturesUnordered::new();
             for relay in &relays {
@@ -304,6 +349,70 @@ impl DaemonCore {
             .await
             .as_ref()
             .is_some_and(|rt| session.ptr_eq(&Arc::downgrade(&rt.vault)))
+    }
+
+    pub(crate) async fn flush_dm_route_update(
+        &self,
+        vault: &Arc<VaultDb>,
+        pending: &OutboxEntry,
+        message: AppMessage,
+    ) -> Result<()> {
+        let still_pending = || -> Result<bool> {
+            Ok(vault
+                .get_outbox_entry(&pending.entry_id)?
+                .is_some_and(|current| current.packet_bytes == pending.packet_bytes))
+        };
+        let route = {
+            let guard = self.unlocked.lock().await;
+            let Some(rt) = guard.as_ref().filter(|rt| Arc::ptr_eq(&rt.vault, vault)) else {
+                return Ok(());
+            };
+            if !still_pending()? {
+                return Ok(());
+            }
+            // Resolve again in case the recipient also moved during the outage.
+            // Neither a saved journal entry nor an old route constitutes consent.
+            let route = vault
+                .get_contact(&pending.target_id)?
+                .filter(|_| self.relay_forwarding_allowed())
+                .and_then(|contact| {
+                    current_update_destination(
+                        rt,
+                        &contact,
+                        &message,
+                        self.config.allows_remote_overlay(),
+                    )
+                });
+            let Some(route) = route else {
+                vault.ack_outbox_entry(&pending.entry_id)?;
+                return Ok(());
+            };
+            route
+        };
+        let sent = matches!(
+            tokio::time::timeout(ROUTE_IO_TIMEOUT, self.send_route_message(&route, message)).await,
+            Ok(Ok(()))
+        );
+        {
+            // A rebind may have replaced this packet during the send. Only
+            // remove or reschedule the exact announcement that was attempted.
+            let guard = self.unlocked.lock().await;
+            if !guard
+                .as_ref()
+                .is_some_and(|rt| Arc::ptr_eq(&rt.vault, vault))
+                || !still_pending()?
+            {
+                return Ok(());
+            }
+            if sent {
+                vault.ack_outbox_entry(&pending.entry_id)?;
+                return Ok(());
+            }
+            let delay = dm_retry_delay_ms(pending.attempts, OUTBOX_PUSH_RETRY_MS);
+            vault.mark_outbox_attempt(&pending.entry_id, unix_ms().saturating_add(delay))?;
+        }
+        self.watch_dm_path(&pending.target_id, &route).await;
+        Ok(())
     }
 
     pub(crate) async fn receive_dm_route(&self, sender_id: [u8; 32], bytes: &[u8]) -> Option<bool> {
@@ -341,11 +450,15 @@ impl DaemonCore {
         if relays.contains(entry) {
             return true;
         }
-        if !self.config.automatic_relay_discovery {
+        // Asking an already connected router about an authenticated next
+        // hop does not open a connection to that hop or enable discovery.
+        if !self.relay_forwarding_allowed() {
             return false;
         }
         for local in relays.iter().take(ROUTE_RELAY_LIMIT) {
-            if local.hop_pk != entry.hop_pk && self.overlay.relay_can_forward(local, entry).await {
+            if local.hop_pk != entry.hop_pk
+                && self.forwarding_hop(local, entry, true).await.is_some()
+            {
                 return true;
             }
         }
@@ -359,33 +472,43 @@ impl DaemonCore {
         frame: AppMessage,
         vault: &Arc<VaultDb>,
     ) -> Result<()> {
-        let session = Arc::downgrade(vault);
+        let replacement = self.preferred_dm_route(peer_id, stored, vault).await?;
+        self.send_route_message(replacement.as_ref().unwrap_or(stored), frame)
+            .await
+    }
+
+    pub(crate) async fn preferred_dm_route(
+        &self,
+        peer_id: &str,
+        stored: &PrivateRoute,
+        vault: &VaultDb,
+    ) -> Result<Option<PrivateRoute>> {
         let relays = self.overlay.relay_peers().await;
         let allow_remote = self.config.allows_remote_overlay();
-        let replacement = if is_relay_tunnel_route(stored, allow_remote) {
-            let cached = {
-                let guard = self.unlocked.lock().await;
-                let rt = guard
-                    .as_ref()
-                    .filter(|rt| Arc::ptr_eq(&rt.vault, vault))
-                    .ok_or(DaemonError::VaultLocked)?;
-                cached_verified_dm_route(rt, peer_id, allow_remote)
-            };
-            match cached {
-                Some(route) if self.reachable_dm_entry(&relays, &route.hops[0]).await => {
-                    Some(route)
-                }
-                None if relays.contains(&stored.hops[0]) => None,
-                _ => self.refresh_verified_dm_route(peer_id).await,
+        let (session, cached) = {
+            let guard = self.unlocked.lock().await;
+            let rt = guard
+                .as_ref()
+                .filter(|rt| std::ptr::eq(rt.vault.as_ref(), vault))
+                .ok_or(DaemonError::VaultLocked)?;
+            (
+                Arc::downgrade(&rt.vault),
+                cached_verified_dm_route(rt, peer_id, allow_remote),
+            )
+        };
+        let replacement = match cached {
+            Some(route) if self.reachable_dm_entry(&relays, &route.hops[0]).await => Some(route),
+            None if !is_relay_tunnel_route(stored, allow_remote)
+                || self.reachable_dm_entry(&relays, &stored.hops[0]).await =>
+            {
+                None
             }
-        } else {
-            None
+            _ => self.refresh_verified_dm_route(peer_id).await,
         };
         if !self.current_route_vault(&session).await {
             return Err(DaemonError::VaultLocked);
         }
-        self.send_route_message(replacement.as_ref().unwrap_or(stored), frame)
-            .await
+        Ok(replacement)
     }
 
     pub(crate) async fn refresh_verified_dm_route(&self, peer_id: &str) -> Option<PrivateRoute> {
@@ -430,17 +553,20 @@ impl DaemonCore {
             }
             let cache = rt.vault.verified_dm_route(peer_id).ok()?;
             let cache_seq = cache.as_ref().map_or(0, |(seq, _)| *seq);
-            let candidates = replies.iter().chain(cache.iter().map(|(_, bytes)| bytes));
+            let candidates = replies
+                .iter()
+                .map(|bytes| (bytes, false))
+                .chain(cache.iter().map(|(_, bytes)| (bytes, true)));
             let allow_remote = self.config.allows_remote_overlay();
             let (seq, route, cbor) = candidates
-                .filter_map(|bytes| {
+                .filter_map(|(bytes, from_cache)| {
                     let entry = SignedSubkey::from_cbor_bytes(bytes).ok()?;
                     if entry.seq == 0 || entry.seq < cache_seq || entry.seq > i64::MAX as u64 {
                         return None;
                     }
                     Some((
                         entry.seq,
-                        open_route(&cap, &peer, &entry, allow_remote)?,
+                        open_route_at(&cap, &peer, &entry, allow_remote, unix_ms(), from_cache)?,
                         bytes,
                     ))
                 })

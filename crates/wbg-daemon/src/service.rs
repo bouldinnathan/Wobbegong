@@ -110,7 +110,7 @@ const MAX_ACTIVE_OUTBOX_TARGETS: usize = 4;
 const WATCH_SYNC_LIFETIME_MS: u64 = 15_000;
 const WATCH_SYNC_CLOCK_SKEW_MS: u64 = 5_000;
 const MAX_WATCH_POSITION_MS: u64 = 24 * 60 * 60 * 1_000;
-const OUTBOX_PUSH_RETRY_MS: u64 = 800;
+pub(crate) const OUTBOX_PUSH_RETRY_MS: u64 = 800;
 const MAX_DM_RETRY_MS: u64 = 30_000;
 const MAX_CONTROL_PUSH_ATTEMPTS: u32 = 64;
 const DM_RECEIPT_DOMAIN: &[u8] = b"wbg.v0.dm-receipt-v1\0";
@@ -288,7 +288,7 @@ pub(crate) struct DaemonCore {
     pub(crate) sync_notify: Notify,
     directory_publish_notify: Notify,
     replicate_dht_on_publish: AtomicBool,
-    outbox_notify: Notify,
+    pub(crate) outbox_notify: Notify,
     retry_outbox_after_rebind: AtomicBool,
     last_manual_dm_retry: Mutex<Option<Instant>>,
     shutdown_tx: watch::Sender<bool>,
@@ -444,6 +444,12 @@ impl DaemonCore {
             ));
         }
         if !core.config.relay_enabled {
+            if core.relay_forwarding_allowed() {
+                tasks.push(Self::spawn_path_watcher(
+                    Arc::clone(&core),
+                    shutdown_rx.clone(),
+                ));
+            }
             tasks.push(Self::spawn_relay_maintenance_worker(
                 Arc::clone(&core),
                 shutdown_rx,
@@ -1098,16 +1104,42 @@ impl DaemonCore {
             )?;
             self.overlay.set_inbound_router_pins(pins.clone()).await;
         }
-        let links: Vec<_> = live
+        let legacy = self.overlay.legacy_router_links().await;
+        let mut links: Vec<_> = live
             .iter()
-            .chain(pins.iter().filter(|h| !live.contains(h)))
+            .chain(legacy.iter())
+            .chain(pins.iter().filter(|h| !live.contains(h) && !legacy.contains(h)))
             .map(|hop| {
                 json!({
                     "address": hop.addr, "fingerprint": fingerprint(&hop.hop_pk),
-                    "connected": live.contains(hop), "approved": pins.contains(hop),
+                    "connected": live.contains(hop) || legacy.contains(hop), "approved": pins.contains(hop),
+                    "update_required": legacy.contains(hop), "direction": "incoming",
+                    "can_forward_back": live.contains(hop) && pins.contains(hop),
                 })
             })
             .collect();
+        drop(_guard);
+        // An upstream may be reachable before it has granted us a return
+        // path. Only query each live upstream about our own identity.
+        let own = RouteHop::new(
+            self.overlay.listen_addr_string(),
+            self.overlay.hop_public_key(),
+        )
+        .router_session();
+        let upstreams = self.overlay.relay_peers().await;
+        let mut probes = stream::iter(upstreams)
+            .map(|hop| {
+                let own = &own;
+                async move {
+                    let status = self.overlay.relay_forward_status(&hop, own, false).await;
+                    json!({"address": hop.addr, "fingerprint": fingerprint(&hop.hop_pk),
+                        "connected": true, "direction": "outgoing", "return_status": status})
+                }
+            })
+            .buffered(MAX_SAFETY_RELAY_CHECKS);
+        while let Some(link) = probes.next().await {
+            links.push(link);
+        }
         Ok(json!({"links": links}))
     }
 
@@ -1391,6 +1423,7 @@ impl DaemonCore {
         let mut guard = self.unlocked.lock().await;
         self.set_unlocked_vault_mirror(None);
         if guard.take().is_some() {
+            self.clear_forwarding_history().await;
             self.vault_lock_generation
                 .send_modify(|generation| *generation = generation.saturating_add(1));
         }
@@ -2079,10 +2112,13 @@ impl DaemonCore {
         let self_pk = self.overlay.hop_public_key();
         let first_hop = dest.hops.first();
         let connected_entry = first_hop.is_some_and(|hop| relay_hops.contains(hop));
+        let session_route = self.relay_forwarding_allowed()
+            && crate::dm_route::is_relay_tunnel_route(dest, self.config.allows_remote_overlay());
         let entry = first_hop.filter(|h| {
-            h.addr
-                .parse::<SocketAddr>()
-                .is_ok_and(wbg_overlay::node::is_relay_advertise_addr)
+            session_route
+                || h.addr
+                    .parse::<SocketAddr>()
+                    .is_ok_and(wbg_overlay::node::is_relay_advertise_addr)
         });
         let target_pk = dest.target_pk;
         if self.network.saved_only() && !connected_entry {
@@ -2114,13 +2150,17 @@ impl DaemonCore {
             if entry.hop_pk == target_pk {
                 break;
             }
-            if !self.overlay.relay_can_forward(&safety_hop, entry).await {
+            let Some(next) = self.forwarding_hop(&safety_hop, entry, session_route).await else {
                 continue;
-            }
+            };
+            // Keep the signed contact address intact. Only the safety
+            // router sees the selector for its authenticated live session.
+            let mut outbound = dest.clone();
+            outbound.hops[0] = next;
             let safety = SafetyRoute::new(vec![safety_hop]);
             if self
                 .overlay
-                .send_message_route(Some(&safety), dest, message.clone())
+                .send_message_route(Some(&safety), &outbound, message.clone())
                 .await
                 .is_ok()
             {
@@ -4288,6 +4328,7 @@ impl DaemonCore {
                 &format!("dm:{msg_id}"),
                 now_ms.saturating_add(OUTBOX_PUSH_RETRY_MS),
             );
+            self.watch_dm_path(contact_id, &dest_route).await;
         }
 
         let guard = self.unlocked.lock().await;
@@ -4985,19 +5026,7 @@ impl DaemonCore {
         };
         // A retried DM keeps its original encrypted reply route. When our
         // tunnel to that relay has gone away, use the contact's signed update.
-        let refreshed_route = if route.hops.len() == 2
-            && self
-                .overlay
-                .peers()
-                .await
-                .iter()
-                .any(|peer| peer.relay_capable && peer.to_route_hop() == route.hops[0])
-            && !self.overlay.relay_peers().await.contains(&route.hops[0])
-        {
-            self.refresh_verified_dm_route(peer_id_str).await
-        } else {
-            None
-        };
+        let refreshed_route = self.preferred_dm_route(peer_id_str, route, vault).await?;
         self.deliver_or_queue_route_push(
             vault,
             format!("ack-{state_code}:{msg_id}"),
@@ -5084,7 +5113,11 @@ impl DaemonCore {
     // Outbox Journal Delivery & Inbound Message Dispatch
     // -------------------------------------------------------------------------
 
-    fn route_push_outbox_entry(
+    pub(crate) fn relay_forwarding_allowed(&self) -> bool {
+        !self.network.offline() && !self.network.saved_only()
+    }
+
+    pub(crate) fn route_push_outbox_entry(
         entry_id: String,
         peer_id: Option<String>,
         route: &PrivateRoute,
@@ -5125,8 +5158,12 @@ impl DaemonCore {
             let _ = vault.ack_outbox_entry(&entry_id);
             return;
         }
-        if let Ok(entry) = Self::route_push_outbox_entry(entry_id, peer_id, route, msg, 1) {
-            let _ = vault.enqueue_outbox(&entry);
+        let receipt = matches!(&msg, AppMessage::DmReceiptAck { .. });
+        if let Ok(entry) = Self::route_push_outbox_entry(entry_id, peer_id, route, msg, 1)
+            && vault.enqueue_outbox(&entry).is_ok()
+            && receipt
+        {
+            self.watch_dm_path(&entry.target_id, route).await;
         }
     }
 
@@ -5151,7 +5188,7 @@ impl DaemonCore {
             )
         };
 
-        // Start with the earliest due targets. Keep each target's entries in journal order.
+        // Preserve insertion order for each target even after a long outage.
         let mut by_target = HashMap::new();
         let mut batches: Vec<Vec<OutboxEntry>> = Vec::new();
         for entry in due_entries {
@@ -5229,8 +5266,8 @@ impl DaemonCore {
                     if !self.outbox_attempt_is_current(vault_arc, entry_id).await? {
                         continue;
                     }
-                    let sent_ok = if let Some(route) = maybe_route {
-                        self.send_route_message(&route, message).await.is_ok()
+                    let sent_ok = if let Some(route) = maybe_route.as_ref() {
+                        self.send_route_message(route, message).await.is_ok()
                     } else {
                         false
                     };
@@ -5253,12 +5290,20 @@ impl DaemonCore {
                     let delay = dm_retry_delay_ms(entry.attempts, base_delay);
                     let _ =
                         vault_arc.mark_outbox_attempt(entry_id, unix_ms().saturating_add(delay));
+                    if !sent_ok && let Some(route) = &maybe_route {
+                        self.watch_dm_path(&contact_id, route).await;
+                    }
                 }
                 OutboxJournalTask::RoutePush {
                     route_bytes,
                     peer_id,
                     message,
                 } => {
+                    if matches!(&message, AppMessage::DmRouteUpdate { .. }) {
+                        self.flush_dm_route_update(vault_arc, &entry, message)
+                            .await?;
+                        continue;
+                    }
                     let is_receipt = matches!(&message, AppMessage::DmReceiptAck { .. });
                     let valid_receipt = matches!(&message, AppMessage::DmReceiptAck { proof, .. } if proof.len() == 32);
                     if (is_receipt && !valid_receipt)
@@ -5301,8 +5346,8 @@ impl DaemonCore {
                         vault_arc.ack_outbox_entry(entry_id)?;
                         continue;
                     }
-                    let sent_ok = if let Some(r) = route {
-                        self.send_route_message(&r, message).await.is_ok()
+                    let sent_ok = if let Some(r) = route.as_ref() {
+                        self.send_route_message(r, message).await.is_ok()
                     } else {
                         false
                     };
@@ -5316,6 +5361,9 @@ impl DaemonCore {
                         };
                         let _ = vault_arc
                             .mark_outbox_attempt(entry_id, unix_ms().saturating_add(delay));
+                        if valid_receipt && let Some(route) = &route {
+                            self.watch_dm_path(&entry.target_id, route).await;
+                        }
                     }
                 }
             }
@@ -6625,7 +6673,10 @@ fn handle_overlay_rpc_call(call: AppCall, core: &DaemonCore) -> AppReply {
             nonce,
             relay_capable,
         },
-        AppCall::RelayForwardCheck { .. } => AppReply::RelayForwardStatus { available: false },
+        AppCall::RelayForwardCheck { .. } => AppReply::RelayForwardStatus {
+            available: false,
+            status: None,
+        },
     }
 }
 
@@ -6850,7 +6901,7 @@ pub(crate) fn unix_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-fn dm_retry_delay_ms(attempts: u32, base_delay_ms: u64) -> u64 {
+pub(crate) fn dm_retry_delay_ms(attempts: u32, base_delay_ms: u64) -> u64 {
     base_delay_ms
         .saturating_mul(1 << attempts.min(6))
         .min(MAX_DM_RETRY_MS)

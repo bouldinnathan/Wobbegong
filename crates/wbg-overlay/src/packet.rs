@@ -8,6 +8,19 @@ use crate::envelope::{decode_cbor, encode_cbor, fill_random};
 use crate::error::Result;
 use crate::onion::{PrivateRoute, RouteHop};
 
+/// Last observed result for a specific pair of routers. No identity or
+/// destination information is included in the status itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForwardingStatus {
+    Available,
+    ApprovalRequired,
+    UpdateLocal,
+    UpdateRemote,
+    NoRoute,
+    Timeout,
+}
+
 /// Unidirectional sealed push messages delivered to endpoint nodes.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AppMessage {
@@ -294,6 +307,9 @@ pub enum AppCall {
     RelayForwardCheck {
         /// Proposed downstream relay endpoint and hop key.
         next_hop: RouteHop,
+        /// Allow one bounded wait for this route to become available.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        wait: bool,
     },
 }
 
@@ -449,6 +465,9 @@ pub enum AppReply {
     RelayForwardStatus {
         /// The relay has an active, authenticated connection to the requested hop.
         available: bool,
+        /// A legacy relay only returns the availability bit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<ForwardingStatus>,
     },
 }
 

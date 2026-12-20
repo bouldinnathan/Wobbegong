@@ -1,7 +1,7 @@
 # Send direct messages through two Wobbegong routers
 
 These commands apply to the development build after Linux v0.1.2. Update both
-routers before using them. The desktop clients can stay on their own routers.
+routers and clients before using them. The desktop clients can stay on their own routers.
 Only one router needs to accept a connection from the other. Keep the network
 on a trusted LAN or VPN during the trial.
 
@@ -27,9 +27,32 @@ doesn't need a port forward, a second upstream or another account.
    wbg router links
    ```
 
-3. Look for **connected** and **approved**. Exchange a DM in each direction.
+3. Run `wbg router links` on both computers. Alice should see an **incoming**
+   link marked **connected** and **approved**. Bob should see **outgoing**
+   and **return forwarding available**. Exchange a DM in each direction.
    A delivery receipt confirms that the recipient received it. If Bob’s
    router goes offline, queued messages can retry when it reconnects.
+
+## If a message is still pending
+
+Open **Mesh → Network diagnostics** on the sending client. A queued DM
+is waiting on this device. A DM waiting for confirmation may already have
+arrived. Ask the recipient whether they saw it before resending. Pending
+messages retry automatically. A forwarding check only describes a path.
+
+| What you see | Next step |
+| --- | --- |
+| Awaiting approval | Alice compares Bob’s fingerprint and approves the incoming router. |
+| Update the incoming router | Bob updates and restarts his router, then verifies the saved upstream. |
+| Update the upstream router | Alice updates and restarts her router. Keep the existing pins. |
+| Return check timed out | Check the upstream service and its port, then run `wbg router links` again. |
+| No permitted route | Check both links, network mode and approvals. Leave strict mode enabled if you require two routers. |
+
+Bob can use a hostname and a different port to reach Alice’s router while
+Alice uses its local address. Forwarding uses the live connection to the
+verified router. A changed key needs a separate identity check.
+
+## Withdraw approval
 
 The approval is specific to the router address and identity. It survives a
 restart. If the address or key changes, verify the new fingerprint with Bob,

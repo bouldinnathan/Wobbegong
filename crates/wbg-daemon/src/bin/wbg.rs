@@ -860,17 +860,40 @@ fn router_links_command(data_dir: &Path, args: &[String]) -> Result<ExitCode, St
     if status == 404 {
         return Err("Update the local router to use return paths.".into());
     }
-    let links = result["links"].as_array().filter(|_| status == 200).ok_or(
-        "Could not list incoming links. Check the router service and its saved approvals.",
-    )?;
+    let links = result["links"]
+        .as_array()
+        .filter(|_| status == 200)
+        .ok_or("Could not list router links. Check the router service and its saved approvals.")?;
     let mut matched = false;
     for link in links {
         let fingerprint = link["fingerprint"]
             .as_str()
             .ok_or("Missing router fingerprint")?;
         let address = link["address"].as_str().ok_or("Missing router address")?;
+        if link["direction"] == "outgoing" {
+            if wanted.is_none() {
+                matched = true;
+                let back = match link["return_status"].as_str() {
+                    Some("available") => "return forwarding available",
+                    Some("approval_required") => "ask the upstream operator to approve this router",
+                    Some("update_local") => "update the upstream router",
+                    Some("update_remote") => "update this router and verify its upstream pin",
+                    Some("timeout") => "return check timed out",
+                    _ => "return forwarding unavailable",
+                };
+                println!("{address}  {fingerprint}  outgoing  connected  {back}");
+            }
+            continue;
+        }
         let approved = link["approved"] == true;
         let connected = link["connected"] == true;
+        if link["update_required"] == true && wanted != Some(false) {
+            matched |= wanted.is_none();
+            println!(
+                "{address}  {fingerprint}  Update the incoming router and verify its pinned upstream before approving a return path."
+            );
+            continue;
+        }
         if supplied.is_some_and(|value| value != fingerprint)
             || wanted.is_some_and(|allow| allow == approved || (allow && !connected))
         {
@@ -878,9 +901,11 @@ fn router_links_command(data_dir: &Path, args: &[String]) -> Result<ExitCode, St
         }
         matched = true;
         println!(
-            "{address}  {fingerprint}  {}  {}",
+            "{address}  {fingerprint}  incoming  {}  {}",
             if connected { "connected" } else { "offline" },
-            if approved {
+            if link["can_forward_back"] == true {
+                "approved, return forwarding available"
+            } else if approved {
                 "approved"
             } else {
                 "awaiting approval"
@@ -2043,7 +2068,7 @@ fn usage_text() -> &'static str {
         "  relay trust <HOST[:PORT]>  Inspect and approve an upstream relay for router setup\n",
         "  relay fingerprint          Show this router's address and public fingerprint\n",
         "  router fingerprint         Show the installed router's fingerprint\n",
-        "  router links               List incoming router links and approvals\n",
+        "  router links               List incoming and outgoing links and return paths\n",
         "  router approve [FINGERPRINT]  Allow a verified router to receive return traffic\n",
         "  router revoke [FINGERPRINT]   Withdraw return forwarding, including while offline\n",
         "  peers save <HOST:PORT#KEY>  Save a connected relay for reconnect\n",

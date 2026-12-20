@@ -57,9 +57,17 @@ trusted LAN or VPN peers.
 
 To join an existing network, enter the other Wobbegong router's host at the
 second prompt and verify its fingerprint with its operator. The service uses its own
-node identity and starts at boot. Compare the public fingerprint with
-`/usr/bin/wbg --data-dir "${XDG_STATE_HOME:-$HOME/.local/state}/wobbegong-router" relay fingerprint`.
+node identity and starts at boot. Display its public fingerprint with
+`/usr/bin/wbg router fingerprint`.
 Check it with `systemctl --user status wobbegong-router.service`.
+
+For DMs between two routers, update and restart both routers and their
+clients. Run `wbg router links` on both hosts. The operator who sees
+**incoming** checks the other router’s fingerprint over a trusted channel
+and runs `wbg router approve`. Check for **return forwarding available**
+on the outgoing side. Only the upstream needs to accept a connection.
+If messages are pending, check **Mesh → Network diagnostics**. A missing
+receipt can mean that the return path is down.
 
 ## Updates
 
@@ -87,3 +95,10 @@ sudo pacman -Syu
 Disable Wobbegong's automatic update setting on Ubuntu or Debian with
 `sudo rm -f /etc/apt/apt.conf.d/52wobbegong-updates`. On Arch or Manjaro, run
 `sudo systemctl disable --now wobbegong-arch-updates.timer`.
+
+## Removal
+
+Close Wobbegong and run `wobbegong-uninstall --check` to preview removal.
+Run `wobbegong-uninstall` as the service user to remove the package and
+its update settings after confirmation. Your vault and router identity stay
+on the computer.

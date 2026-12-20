@@ -660,6 +660,22 @@
         <p id="mesh-route-status" class="muted-note" role="status"></p>
         <div id="mesh-network" class="modal-section hidden">
           <p id="network-status" class="muted-note" role="status"></p>
+          <details id="network-diagnostics" class="network-diagnostics hidden">
+            <summary id="network-diagnostics-title">Network diagnostics</summary>
+            <p id="network-diagnostics-advice" role="status"></p>
+            <dl class="kv-list">
+              <dt>Pending DMs</dt><dd id="network-pending"></dd>
+              <dt>Queued locally</dt><dd id="network-queued"></dd>
+              <dt>Waiting for a receipt</dt><dd id="network-receipts"></dd>
+              <dt>Retry attempts</dt><dd id="network-retries"></dd>
+              <dt>Last success</dt><dd id="network-success"></dd>
+              <dt>Last failure</dt><dd id="network-failure"></dd>
+            </dl>
+            <h4>Router connections</h4>
+            <ul id="network-router-links"></ul>
+            <p class="muted-note">The last forwarding check describes a route. Only the recipient can confirm delivery.</p>
+            <button type="button" class="btn btn-secondary btn-sm" id="network-refresh">Refresh diagnostics</button>
+          </details>
           <div id="nearby-routers" class="relay-options"></div>
           <button type="button" class="btn btn-secondary btn-xs hidden" id="scan-routers">Find nearby routers</button>
           <form id="network-form" class="stack-form">
@@ -673,7 +689,7 @@
               <input type="checkbox" id="network-strict">
               Require two different routers for outgoing routed messages
             </label>
-            <p class="muted-note">Strict mode holds messages if a second router is unavailable. Downloads, incoming traffic and metadata are outside this setting.</p>
+            <p class="muted-note">Strict mode holds messages until two different routers can carry them. Your router can reach the second one through an approved link. Downloads, incoming traffic and metadata are outside this setting.</p>
             <button type="submit" class="btn btn-secondary btn-sm" id="save-network" disabled>Save for next launch</button>
             <p id="network-restart" class="muted-note hidden" role="status">Quit and reopen Wobbegong to apply your changes. Current connections are unchanged.</p>
           </form>
@@ -901,6 +917,7 @@
           <button type="button" id="btn-older-pending-dms" class="btn btn-secondary btn-sm hidden">Older messages</button>
         </div>
         <p id="pending-dms-status" class="muted-note" role="status"></p>
+        <button type="button" id="pending-dms-diagnostics" class="btn btn-secondary btn-sm hidden">Check network diagnostics</button>
         <ul id="pending-dms-list" class="pending-dms-list" aria-label="Unconfirmed direct messages"></ul>
       </div>
     </div>

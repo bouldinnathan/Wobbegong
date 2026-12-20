@@ -51,7 +51,7 @@ pub use onion::{
     seal_tunnel_bind, seal_tunnel_keepalive,
 };
 pub use packet::{
-    AppCall, AppMessage, AppReply, OverlayPacket, ReplicaAvailability, ReplicaStageRefusal,
-    ReplyRoute,
+    AppCall, AppMessage, AppReply, ForwardingStatus, OverlayPacket, ReplicaAvailability,
+    ReplicaStageRefusal, ReplyRoute,
 };
 pub use quic::{QUIC_CARRIER_SNI, bind_quic_endpoint};
