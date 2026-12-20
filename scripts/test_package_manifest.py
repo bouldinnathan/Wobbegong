@@ -22,7 +22,7 @@ import install_linux
 import package_manifest
 from package_manifest import SIGNATURE_NAMESPACE, system_ssh_keygen, write_manifest
 from package_sbom import (
-    LinuxAbi, cargo_build_packages, normalize_spdx_expression, read_linux_abi, read_native_imports,
+    CRATES_IO, LinuxAbi, cargo_build_packages, normalize_spdx_expression, read_linux_abi, read_native_imports,
     render_third_party_notices, sbom_path, write_sbom,
 )
 
@@ -1762,6 +1762,63 @@ class PackageSignatureTests(unittest.TestCase):
             self.assertIn("Apache-2.0 Section 4(b) Modification Notice (vodozemac 0.10.0)", notices)
             self.assertIn("third_party/VODOZEMAC_PATCH.md", notices)
             self.assertIn("libc.so.6, libpam.so.0", notices)
+
+    def test_rc_zip_notices_require_pinned_versions_revisions_and_texts(self):
+        with tempfile.TemporaryDirectory(prefix="wbg-rc-zip-") as directory:
+            root = Path(directory)
+            (root / "Cargo.toml").write_text('[workspace.package]\nversion = "0.1.0"\n')
+            licenses = root / "licensing/rc-zip"
+            licenses.mkdir(parents=True)
+            names = ("LICENSE-APACHE", "LICENSE-MIT")
+            for name in names:
+                shutil.copyfile(SCRIPT.parents[1] / "licensing/rc-zip" / name, licenses / name)
+
+            packages = {}
+            pinned = (
+                ("rc-zip", "5.4.1", "373fa9bbbdef30d006e2b025e5be8c8ea1bc49dd"),
+                ("rc-zip-sync", "4.4.2", "f46af6f1dec292ec9570fc74079ce0a9b99359f6"),
+            )
+            for name, version, revision in (*pinned, ("rc-zip", "5.4.2", pinned[0][2])):
+                crate = root / "registry" / f"{name}-{version}"
+                crate.mkdir(parents=True)
+                manifest = crate / "Cargo.toml"
+                manifest.write_text(
+                    f'[package]\nname = "{name}"\nversion = "{version}"\n'
+                    'license = "Apache-2.0 OR MIT"\nrepository = "https://github.com/bearcove/rc-zip"\n'
+                )
+                (crate / ".cargo_vcs_info.json").write_text(json.dumps({
+                    "git": {"sha1": revision}, "path_in_vcs": name,
+                }))
+                packages[CRATES_IO + f"{name}@{version}"] = manifest
+
+            def render():
+                return render_third_party_notices(
+                    {"x86_64-unknown-linux-gnu": packages}, root=root,
+                    artifact_name="fixture.tar.gz", revision=REVISION,
+                ).decode("utf-8")
+
+            notices = render()
+            for name, version, revision in pinned:
+                entry = notices.split(f"Crate: {name} {version}\n", 1)[1].split("\n\n", 1)[0]
+                self.assertEqual(entry.count(" -> [TEXT-"), 2)
+                for filename in names:
+                    self.assertIn(f"{revision}/{filename} -> [TEXT-", entry)
+            newer = notices.split("Crate: rc-zip 5.4.2\n", 1)[1].split("\n\n", 1)[0]
+            self.assertIn("none bundled", newer)
+            self.assertIn("(2 unique texts)", notices)
+            for filename in names:
+                self.assertEqual(notices.count((licenses / filename).read_text(encoding="utf-8").rstrip()), 1)
+
+            for name, version, revision in pinned:
+                metadata = packages[CRATES_IO + f"{name}@{version}"].with_name(".cargo_vcs_info.json")
+                original = metadata.read_text()
+                metadata.write_text(original.replace(revision, "0" * 40))
+                with self.subTest(crate=name), self.assertRaises(ValueError):
+                    render()
+                metadata.write_text(original)
+            (licenses / "LICENSE-MIT").write_text("Altered license\n")
+            with self.assertRaises(ValueError):
+                render()
 
 
 if __name__ == "__main__":

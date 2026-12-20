@@ -57,6 +57,12 @@ review. Warnings leave the original notices intact. These checks cannot
 establish license compatibility or prove that the build captured every
 dependency. The lockfile also lists crates for other platforms.
 
+The notice generator includes the [upstream license files for two rc-zip
+packages](../../licensing/rc-zip/README.md) omitted from their Cargo archives.
+Keep those files in the build checkout. If the pinned metadata or text
+differs, review the dependency and its recorded upstream revision before
+changing the mapping.
+
 Upload the whole `release/` directory, including `release.json` and
 `release.json.sig`, as assets of the GitHub release at `v$wbg_version`.
 Commit the contents of `feed/` to the `packages` branch of the distribution

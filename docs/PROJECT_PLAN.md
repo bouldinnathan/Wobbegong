@@ -771,11 +771,14 @@ source commit and package revision. Using a disposable key and the same
 `5ead7d1` archive, two staging runs produced byte-identical Debian and Arch
 packages and fresh feed metadata. [Linux staging](../packaging/wobbegong-secure-linux/RELEASE.md#prepare-a-release)
 matched 220 registry entries to the source lockfile and notice index.
-The archive lacks bundled notice text for `rc-zip` and `rc-zip-sync`.
-Seven workspace crates lack a Cargo license declaration, and the older
-notice header mentions private testing. Independent builds from source
-and the license and update trust reviews remain open. The public and
-staged releases are unchanged.
+The older archive lacks notice text for `rc-zip` and `rc-zip-sync`, and
+its header mentions private testing. The development notice generator
+now includes both [upstream license texts](../licensing/rc-zip/README.md)
+for these exact versions. Regenerating the index for the same 220 registry
+entries left no missing third-party text. Seven workspace crates still
+lack a Cargo license declaration. Independent builds from source and the
+license and update trust reviews remain open. The public and staged
+releases are unchanged.
 
 The development [portable installer](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#signed-portable-channels)
 starts the signed desktop offline with a disposable profile before it

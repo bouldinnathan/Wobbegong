@@ -52,6 +52,9 @@ ALPHA_SOURCE_TREES = (
 # Exact additions to the normal source-file types. This is not a tree export.
 ALPHA_REVIEW_ASSETS = frozenset({
     "README.md",
+    "licensing/rc-zip/LICENSE-APACHE",
+    "licensing/rc-zip/LICENSE-MIT",
+    "licensing/rc-zip/README.md",
     "rust-toolchain.toml",
     "clients/wobbegong-android/AndroidManifest.xml",
     "clients/wobbegong-android/README.md",

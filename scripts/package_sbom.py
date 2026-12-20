@@ -22,6 +22,17 @@ NOTICE_FILE_PREFIXES = (
 )
 IGNORED_NOTICE_SUFFIXES = (".rs", ".py", ".sh", ".toml", ".json", ".lock", ".c", ".h")
 
+# The registry archives omit their workspace's two license files. Both
+# upstream revisions contain identical texts. Never infer a future version.
+RC_ZIP_REVISIONS = {
+    ("rc-zip", "5.4.1"): "373fa9bbbdef30d006e2b025e5be8c8ea1bc49dd",
+    ("rc-zip-sync", "4.4.2"): "f46af6f1dec292ec9570fc74079ce0a9b99359f6",
+}
+RC_ZIP_LICENSES = {
+    "LICENSE-APACHE": "3c160092b8035532532ee61cb3f8a4b8d4f3d31438db0992c0ec845bc2dd820f",
+    "LICENSE-MIT": "21a2121221d2a35df2d8d333d00a61ed240446b6107092741ff996941acdc919",
+}
+
 
 def normalize_spdx_expression(expression):
     """Normalize legacy Cargo slash-separated expressions to SPDX OR syntax."""
@@ -59,6 +70,30 @@ def _discover_notice_files(crate_dir, declared_license_file=None):
     return sorted(files.items())
 
 
+def _upstream_zip_notices(package_id, package, crate_dir, root):
+    name, version = package["name"], package["version"]
+    if not package_id.startswith(CRATES_IO) or not isinstance(version, str):
+        return []
+    commit = RC_ZIP_REVISIONS.get((name, version))
+    if commit is None:
+        return []
+    vcs_path = crate_dir / ".cargo_vcs_info.json"
+    vcs = json.loads(vcs_path.read_text(encoding="utf-8"))
+    if (package_id != f"{CRATES_IO}{name}@{version}"
+            or package.get("repository") != "https://github.com/bearcove/rc-zip"
+            or package.get("license") != "Apache-2.0 OR MIT"
+            or vcs != {"git": {"sha1": commit}, "path_in_vcs": name}):
+        raise ValueError(f"Review the upstream notice source for {name} {version}")
+    files = []
+    for filename, expected in RC_ZIP_LICENSES.items():
+        path = root / "licensing" / "rc-zip" / filename
+        if (path.is_symlink() or not path.is_file()
+                or hashlib.sha256(path.read_bytes()).hexdigest() != expected):
+            raise ValueError(f"Missing or changed upstream {filename} for {name} {version}")
+        files.append((f"upstream {commit}/{filename}", path))
+    return files
+
+
 def render_third_party_notices(builds, *, root, artifact_name, revision, native_imports=None, payload=None):
     """Render a deterministic THIRD_PARTY_NOTICES.txt for all non-workspace Cargo packages."""
     workspace = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]
@@ -91,6 +126,7 @@ def render_third_party_notices(builds, *, root, artifact_name, revision, native_
             local_rel = manifest_path.parent.resolve().relative_to(root.resolve()).as_posix()
             source = f"vendored in repository ({local_rel})"
         notice_files = _discover_notice_files(manifest_path.parent, license_file)
+        notice_files.extend(_upstream_zip_notices(package_id, package, manifest_path.parent, root))
         third_party.append({
             "name": name,
             "version": version,
