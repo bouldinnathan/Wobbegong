@@ -9,12 +9,29 @@ const DAY_MS: u64 = 86_400_000;
 
 #[derive(Default)]
 pub(super) struct History {
-    saved: RouterTraffic,
+    media: MediaTotals,
+    saved: Snapshot,
     next_save: Option<Instant>,
     incomplete: bool,
 }
 
-fn delta(now: RouterTraffic, before: RouterTraffic, day: u64, claimed: bool) -> RouterTrafficDay {
+#[derive(Clone, Copy, Default)]
+struct MediaTotals {
+    stored: u64,
+    stored_bytes: u64,
+    reads: u64,
+    read_bytes: u64,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Snapshot {
+    messages: RouterTraffic,
+    media: MediaTotals,
+}
+
+fn delta(snapshot: Snapshot, baseline: Snapshot, day: u64, claimed: bool) -> RouterTrafficDay {
+    let (now, before) = (snapshot.messages, baseline.messages);
+    let (media, saved) = (snapshot.media, baseline.media);
     RouterTrafficDay {
         day,
         claimed,
@@ -27,6 +44,10 @@ fn delta(now: RouterTraffic, before: RouterTraffic, day: u64, claimed: bool) -> 
             .saturating_sub(before.mailbox_collected),
         expired: now.expired.saturating_sub(before.expired),
         evicted: now.evicted.saturating_sub(before.evicted),
+        replicas_stored: media.stored.saturating_sub(saved.stored),
+        replica_bytes_stored: media.stored_bytes.saturating_sub(saved.stored_bytes),
+        replica_chunks_read: media.reads.saturating_sub(saved.reads),
+        replica_bytes_read: media.read_bytes.saturating_sub(saved.read_bytes),
     }
 }
 
@@ -39,14 +60,25 @@ fn totals(row: &RouterTrafficDay) -> Value {
         "mailbox_collected": row.mailbox_collected,
         "expired": row.expired,
         "evicted": row.evicted,
+        "replicas_stored": row.replicas_stored,
+        "replica_bytes_stored": row.replica_bytes_stored,
+        "replica_chunks_read": row.replica_chunks_read,
+        "replica_bytes_read": row.replica_bytes_read,
     })
 }
 
 impl History {
+    fn snapshot(&self, core: &DaemonCore) -> Snapshot {
+        Snapshot {
+            messages: core.overlay.router_traffic(),
+            media: self.media,
+        }
+    }
+
     fn store(
         &mut self,
         core: &DaemonCore,
-        snapshot: RouterTraffic,
+        snapshot: Snapshot,
         day: u64,
         claimed: bool,
     ) -> Result<()> {
@@ -58,7 +90,7 @@ impl History {
     }
 
     pub(super) fn change_owner(&mut self, core: &DaemonCore, previously_claimed: bool) {
-        let snapshot = core.overlay.router_traffic();
+        let snapshot = self.snapshot(core);
         if self
             .store(core, snapshot, unix_ms() / DAY_MS, previously_claimed)
             .is_err()
@@ -72,6 +104,24 @@ impl History {
 }
 
 impl DaemonCore {
+    // Only take the owner lock once staging and blockstore operations return.
+    // Counts are local observations and never change a storage response.
+    pub(crate) fn record_replica_commit(&self, bytes: u64) {
+        if let Ok(mut owner) = self.locked_owner() {
+            let media = &mut owner.traffic.media;
+            media.stored = media.stored.saturating_add(1);
+            media.stored_bytes = media.stored_bytes.saturating_add(bytes);
+        }
+    }
+
+    pub(crate) fn record_replica_read(&self, bytes: u64) {
+        if let Ok(mut owner) = self.locked_owner() {
+            let media = &mut owner.traffic.media;
+            media.reads = media.reads.saturating_add(1);
+            media.read_bytes = media.read_bytes.saturating_add(bytes);
+        }
+    }
+
     pub(crate) fn checkpoint_router_traffic(&self, force: bool) {
         let Ok(mut owner) = self.locked_owner() else {
             return;
@@ -85,7 +135,7 @@ impl DaemonCore {
             return;
         }
         let claimed = owner.controller.is_some();
-        let now = self.overlay.router_traffic();
+        let now = owner.traffic.snapshot(self);
         // On failure keep the baseline for a later retry. Diagnostic writes
         // must not disable the router or block service shutdown.
         if owner
@@ -104,7 +154,7 @@ impl DaemonCore {
         let (pending, _, _) = self.overlay.mailbox_counts().await;
         let mut owner = self.locked_owner()?;
         let claimed = owner.controller.is_some();
-        let now = self.overlay.router_traffic();
+        let now = owner.traffic.snapshot(self);
         let day = unix_ms() / DAY_MS;
         owner.traffic.store(self, now, day, claimed)?;
         let mut days = Vec::new();
@@ -117,7 +167,7 @@ impl DaemonCore {
         Ok(json!({
             "claimed": claimed,
             "mailbox_pending": pending,
-            "since_start": totals(&delta(now, RouterTraffic::default(), day, claimed)),
+            "since_start": totals(&delta(now, Snapshot::default(), day, claimed)),
             "daily": days,
             "history_incomplete_since_start": owner.traffic.incomplete,
             "verified_for_credit": false,

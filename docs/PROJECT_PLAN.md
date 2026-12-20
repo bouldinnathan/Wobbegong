@@ -490,6 +490,12 @@ can see whether content is temporary, saved or provider-hosted.
 - [ ] NODE-10 Provide separately limited headless, container, NAS and Home Assistant deployment. Verify upgrades preserve node identity, configured limits and user storage.
 - [ ] NODE-11 Show private per-device contributions by service and time. Separate verified capacity, assigned work and sponsorship. Avoid double credit and allow disputes.
 
+NODE-11 has a [private seven-day report](ROUTER_LINKS.md#check-whether-the-router-is-doing-work)
+on each router. It separates message forwarding, mailbox activity, complete
+encrypted copies and part reads, grouped by claim state. These counts cannot
+verify capacity or award credit. Independent receipts, account views,
+sponsorship and disputes remain open.
+
 NODE-09 covers Linux computers explicitly set up as managed routers.
 [Router Settings](ROUTER_LINKS.md#change-router-limits) shows the running
 rates, storage limits and pause controls. Power and local link speed inform

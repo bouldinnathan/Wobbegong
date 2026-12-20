@@ -5552,6 +5552,35 @@ async fn owner_can_apply_saved_media_limit_without_restarting() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn owner_can_pause_new_relay_uploads_without_interrupting_existing_copies() {
+    async fn check_traffic(host: &IpcTestClient, since_start: [u64; 4], history: [u64; 4]) {
+        let (code, report) = host.get("/api/v1/host/router-traffic").await;
+        assert_eq!(code, 200);
+        assert_eq!(report["claimed"], false);
+        assert_eq!(report["verified_for_credit"], false);
+        let days = report["daily"].as_array().unwrap();
+        assert!(days.iter().all(|day| day["claimed"] == false));
+        for (index, key) in [
+            "replicas_stored",
+            "replica_bytes_stored",
+            "replica_chunks_read",
+            "replica_bytes_read",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                report["since_start"][key].as_u64(),
+                Some(since_start[index]),
+                "{key}"
+            );
+            let sum = days
+                .iter()
+                .map(|day| day[key].as_u64().unwrap())
+                .sum::<u64>();
+            assert_eq!(sum, history[index], "{key}");
+        }
+    }
+
     let tmp = TempDir::new().unwrap();
     let relay_dir = tmp.path().join("relay");
     let config = fast_daemon_config(&relay_dir, true);
@@ -5693,6 +5722,7 @@ async fn owner_can_pause_new_relay_uploads_without_interrupting_existing_copies(
             data: None,
         }
     );
+    check_traffic(&owner, [0; 4], [0; 4]).await;
     let pending = owner.get("/api/v1/status").await.1;
     assert_eq!(pending["media_storage"]["relay_free_upload_slots"], 31);
     assert_eq!(
@@ -5741,6 +5771,8 @@ async fn owner_can_pause_new_relay_uploads_without_interrupting_existing_copies(
         owner.get("/api/v1/status").await.1["media_storage"]["relay_active_copies"],
         1
     );
+    // All three committed parts count once, including after a retried tail.
+    check_traffic(&owner, [1, total, 0, 0], [1, total, 0, 0]).await;
 
     relay.shutdown().await;
     let relay = DaemonHandle::spawn(config).await.unwrap();
@@ -5764,23 +5796,22 @@ async fn owner_can_pause_new_relay_uploads_without_interrupting_existing_copies(
         .await
         .unwrap()
         .to_route_hop();
-    assert_eq!(
-        sender
-            .overlay()
-            .call_direct(
-                &hop,
-                AppCall::ReplicaGetChunk {
-                    handle: [1; 32],
-                    chunk_index: 2,
-                }
-            )
-            .await
-            .unwrap(),
-        AppReply::ReplicaGetChunkResult {
+    for _ in 0..2 {
+        let read = AppCall::ReplicaGetChunk {
+            handle: [1; 32],
             chunk_index: 2,
-            data: Some(tail)
-        }
-    );
+        };
+        assert_eq!(
+            sender.overlay().call_direct(&hop, read).await.unwrap(),
+            AppReply::ReplicaGetChunkResult {
+                chunk_index: 2,
+                data: Some(tail.clone())
+            }
+        );
+    }
+    // The restart clears session counts. Both successful reads served ciphertext.
+    let served = 2 * tail.len() as u64;
+    check_traffic(&owner, [0, 0, 2, served], [1, total, 2, served]).await;
     assert_eq!(
         sender
             .overlay()

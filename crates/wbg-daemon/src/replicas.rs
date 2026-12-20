@@ -67,6 +67,25 @@ pub(crate) enum StageRefusal {
     UploadsPaused,
 }
 
+/// A retry can acknowledge an existing part without storing a new copy.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum StageOutcome {
+    Existing(Option<u64>),
+    Pending { verified: bool },
+    Committed { expiry: Option<u64>, verified: bool },
+}
+
+impl StageOutcome {
+    /// Only an upload pinned to a part manifest can attest to completion.
+    pub(crate) fn acknowledgement(&self) -> (Option<u64>, Option<bool>) {
+        match *self {
+            Self::Existing(expiry) => (expiry, None),
+            Self::Pending { verified } => (None, verified.then_some(false)),
+            Self::Committed { expiry, verified } => (expiry, verified.then_some(true)),
+        }
+    }
+}
+
 struct PendingReplica {
     last_progress: Instant,
     ciphertext_bytes: usize,
@@ -174,11 +193,9 @@ impl ReplicaStaging {
         now_ms: u64,
     ) -> Result<Option<u64>, StageRefusal> {
         self.stage_with_space(store, chunk, now, now_ms, HostSpace::Unmanaged)
-            .map(|(expiry, _)| expiry)
+            .map(|result| result.acknowledgement().0)
     }
 
-    /// The second result is present only for an upload whose manifest is
-    /// pinned in memory. It becomes true only after the complete write commits.
     pub(crate) fn stage_with_space(
         &mut self,
         store: &BlockStore,
@@ -186,7 +203,7 @@ impl ReplicaStaging {
         now: Instant,
         now_ms: u64,
         space: HostSpace,
-    ) -> Result<(Option<u64>, Option<bool>), StageRefusal> {
+    ) -> Result<StageOutcome, StageRefusal> {
         use StageRefusal::{Rejected, StorageQuota, UploadsPaused};
 
         self.expire(now);
@@ -239,7 +256,9 @@ impl ReplicaStaging {
             .get_chunk(&undated_key, chunk_index)
             .map_err(|_| Rejected)?
         {
-            return (existing == data).then_some((None, None)).ok_or(Rejected);
+            return (existing == data)
+                .then_some(StageOutcome::Existing(None))
+                .ok_or(Rejected);
         }
 
         let expiring_key = expiring_replica_storage_key(&handle);
@@ -254,7 +273,7 @@ impl ReplicaStaging {
                     .map_err(|_| Rejected)?;
             } else {
                 return (existing == data && accept_expiring)
-                    .then_some((Some(deadline), None))
+                    .then_some(StageOutcome::Existing(Some(deadline)))
                     .ok_or(Rejected);
             }
         }
@@ -312,14 +331,14 @@ impl ReplicaStaging {
         let slot = &mut replica.chunks[index];
         if !slot.is_empty() {
             return (*slot == data)
-                .then_some((None, verified.then_some(false)))
+                .then_some(StageOutcome::Pending { verified })
                 .ok_or(Rejected);
         }
         *slot = data;
         replica.received += 1;
         replica.last_progress = now;
         if replica.received != count {
-            return Ok((None, verified.then_some(false)));
+            return Ok(StageOutcome::Pending { verified });
         }
         let replica = self.pending.remove(&handle).ok_or(Rejected)?;
         // Other programs may have consumed the free space since admission.
@@ -341,7 +360,7 @@ impl ReplicaStaging {
                 deadline,
                 replica.reservation,
             )
-            .map(|expiry| (expiry, verified.then_some(true)))
+            .map(|expiry| StageOutcome::Committed { expiry, verified })
             .map_err(replica_storage_refusal)
     }
 }
@@ -507,7 +526,7 @@ mod tests {
                 HostSpace::Unmanaged,
             )
         };
-        let pending = Ok((None, Some(false)));
+        let pending = Ok(StageOutcome::Pending { verified: true });
         assert_eq!(
             send(&mut staging, 0, &chunks[0], &hashes[1..]),
             Err(Rejected)
@@ -517,7 +536,10 @@ mod tests {
         assert_eq!(staging.reserved_bytes(), 0);
 
         // A legacy upload cannot be upgraded midstream or skip its next part.
-        assert_eq!(send(&mut staging, 0, &chunks[0], &[]), Ok((None, None)));
+        assert_eq!(
+            send(&mut staging, 0, &chunks[0], &[]),
+            Ok(StageOutcome::Pending { verified: false })
+        );
         assert_eq!(send(&mut staging, 0, &chunks[0], &hashes), Err(Rejected));
         assert_eq!(send(&mut staging, 2, &chunks[2], &[]), Err(Rejected));
         staging.expire(now + STAGE_IDLE);
@@ -546,7 +568,10 @@ mod tests {
 
         assert_eq!(
             send(&mut staging, 1, &chunks[1], &[]),
-            Ok((Some(200), Some(true)))
+            Ok(StageOutcome::Committed {
+                expiry: Some(200),
+                verified: true
+            })
         );
         assert_eq!(store.quota_usage().unwrap(), (total, total, 0));
         for (index, part) in chunks.iter().enumerate() {
@@ -558,7 +583,7 @@ mod tests {
         // A retry against disk alone cannot claim a fresh manifest verification.
         assert_eq!(
             send(&mut staging, 0, &chunks[0], &hashes),
-            Ok((Some(200), None))
+            Ok(StageOutcome::Existing(Some(200)))
         );
         assert_eq!(replica_chunk(&store, &handle, 2, 200), None);
     }
@@ -599,7 +624,10 @@ mod tests {
             assert_eq!(send(&mut staging, first, 0, space), Err(StorageQuota));
             assert_eq!(staging.reserved_bytes(), 0);
         }
-        assert_eq!(send(&mut staging, first, 0, room), Ok((None, None)));
+        assert_eq!(
+            send(&mut staging, first, 0, room),
+            Ok(StageOutcome::Pending { verified: false })
+        );
         assert_eq!(send(&mut staging, second, 0, room), Err(StorageQuota));
         assert_eq!(send(&mut staging, first, 1, low), Err(StorageQuota));
         assert_eq!(staging.reserved_bytes(), 0);
@@ -608,11 +636,20 @@ mod tests {
 
         // A new attempt can complete when space returns. Reads and
         // idempotent retries remain available during another shortage.
-        assert_eq!(send(&mut staging, second, 0, room), Ok((None, None)));
-        assert_eq!(send(&mut staging, second, 1, room), Ok((None, None)));
+        assert_eq!(
+            send(&mut staging, second, 0, room),
+            Ok(StageOutcome::Pending { verified: false })
+        );
+        assert_eq!(
+            send(&mut staging, second, 1, room),
+            Ok(StageOutcome::Committed {
+                expiry: None,
+                verified: false
+            })
+        );
         assert_eq!(
             send(&mut staging, second, 0, HostSpace::Unknown),
-            Ok((None, None))
+            Ok(StageOutcome::Existing(None))
         );
         assert_eq!(
             replica_chunk(&store, &second, 1, 100),

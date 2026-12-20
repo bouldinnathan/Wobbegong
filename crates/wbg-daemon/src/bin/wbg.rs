@@ -1014,9 +1014,10 @@ fn router_traffic_command(dir: &Path, args: &[String]) -> Result<ExitCode, Strin
         println!("{report}");
         return Ok(ExitCode::SUCCESS);
     }
-    let row = |label: &str, data: &serde_json::Value| {
+    let media_available = report["since_start"]["replicas_stored"].is_u64();
+    let row = |label: &str, data: &Value| {
         println!(
-            "{label}    accepted {}    forwarded {} ({} sealed bytes)    mailbox writes {}    collected {}    expired {}    evicted {}",
+            "{label}    accepted {}    forwarded {} ({} sealed bytes)\n  Mailbox    writes {}    collected {}    expired {}    evicted {}",
             data["accepted"],
             data["forwarded"],
             data["forwarded_bytes"],
@@ -1025,11 +1026,34 @@ fn router_traffic_command(dir: &Path, args: &[String]) -> Result<ExitCode, Strin
             data["expired"],
             data["evicted"]
         );
+        if media_available {
+            let count = |key: &str| {
+                data[key]
+                    .as_u64()
+                    .map_or_else(|| "—".to_owned(), |n| n.to_string())
+            };
+            println!(
+                "  Media      replicas committed {} ({} bytes)    parts read {} ({} bytes)",
+                count("replicas_stored"),
+                count("replica_bytes_stored"),
+                count("replica_chunks_read"),
+                count("replica_bytes_read")
+            );
+        }
     };
     println!(
-        "Waiting in mailbox {}. Local counts only. No credit has been verified.",
+        "Waiting in mailbox {}. Local activity only. These counts do not verify delivery or credit.\n\
+         Forwarded counts successful writes. Collected means a device acknowledged a mailbox batch.",
         report["mailbox_pending"]
     );
+    if media_available {
+        println!(
+            "Media totals cover encrypted bytes. A stored copy counts once. Repeat reads count again.\n\
+             For current disk use, run wbg router storage usage."
+        );
+    } else {
+        println!("The running router does not report media activity.");
+    }
     row("Since startup", &report["since_start"]);
     if report["history_incomplete_since_start"] == true {
         println!("Some totals could not be saved during this run. History may be incomplete.");
@@ -1052,9 +1076,6 @@ fn router_traffic_command(dir: &Path, args: &[String]) -> Result<ExitCode, Strin
         };
         row(&format!("{when} ({state})"), day);
     }
-    println!(
-        "Forwarded counts successful writes, including retries. Collected means a device acknowledged a mailbox batch. Check Network Diagnostics on the sender for confirmed DM delivery."
-    );
     Ok(ExitCode::SUCCESS)
 }
 
@@ -2765,7 +2786,7 @@ fn usage_text() -> &'static str {
         "  router links               Show uptime, peer activity, retries, links and return paths\n",
         "  router status              Inspect the router without selecting a chat vault\n",
         "  router doctor              Check local routing, mailbox and media status privately\n",
-        "  router traffic [--json]    Show local forwarding and mailbox totals for seven days\n",
+        "  router traffic [--json]    Show seven days of local forwarding, mailbox and media activity\n",
         "  router settings            Manage the installed Linux router and new media copies\n",
         "  router limits [suggested|default]  Show configured limits, preview suggestions or save fixed defaults\n",
         "  router limits [--media-mib N] [--local-reserve-mib N] [--retention-hours N] [--forward-kib-s N] [--serve-kib-s N]\n",

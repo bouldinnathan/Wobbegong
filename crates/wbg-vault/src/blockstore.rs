@@ -80,6 +80,21 @@ CREATE TABLE IF NOT EXISTS router_traffic (
     evicted INTEGER NOT NULL CHECK (evicted >= 0),
     PRIMARY KEY (day, claimed)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS router_media_traffic (
+    day INTEGER NOT NULL CHECK (day >= 0),
+    claimed INTEGER NOT NULL CHECK (claimed IN (0, 1)),
+    replicas_stored INTEGER NOT NULL CHECK (replicas_stored >= 0),
+    replica_bytes_stored INTEGER NOT NULL CHECK (replica_bytes_stored >= 0),
+    replica_chunks_read INTEGER NOT NULL CHECK (replica_chunks_read >= 0),
+    replica_bytes_read INTEGER NOT NULL CHECK (replica_bytes_read >= 0),
+    PRIMARY KEY (day, claimed)
+) WITHOUT ROWID;
+-- Older versions also prune router_traffic, without enabling foreign keys.
+CREATE TRIGGER IF NOT EXISTS prune_router_media_traffic
+AFTER DELETE ON router_traffic
+BEGIN
+    DELETE FROM router_media_traffic WHERE day = OLD.day AND claimed = OLD.claimed;
+END;
 CREATE TABLE IF NOT EXISTS expired_relay_replicas (
     storage_key BLOB PRIMARY KEY NOT NULL CHECK (length(storage_key) = 32),
     expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms > 0)
@@ -140,6 +155,14 @@ pub struct RouterTrafficDay {
     pub expired: u64,
     /// Mailbox envelopes evicted before expiry.
     pub evicted: u64,
+    /// Complete encrypted replica writes committed by this router.
+    pub replicas_stored: u64,
+    /// Ciphertext bytes in those committed writes.
+    pub replica_bytes_stored: u64,
+    /// Successful reads of stored replica chunks.
+    pub replica_chunks_read: u64,
+    /// Ciphertext bytes in those reads.
+    pub replica_bytes_read: u64,
 }
 
 /// Ciphertext usage and relay retention from one blockstore snapshot.
@@ -1453,12 +1476,17 @@ impl BlockStore {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let day = prune_router_traffic(&tx, delta.day)?;
         let count = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
+        let has_media = delta.replicas_stored != 0
+            || delta.replica_bytes_stored != 0
+            || delta.replica_chunks_read != 0
+            || delta.replica_bytes_read != 0;
         // Clamp before the addition so SQLite never promotes an overflow to REAL.
         tx.execute(
             "INSERT INTO router_traffic
              (day, claimed, accepted, forwarded, forwarded_bytes, mailbox_written,
               mailbox_collected, expired, evicted)
-             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9 WHERE MAX(?3, ?4, ?5, ?6, ?7, ?8, ?9) > 0
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
+             WHERE MAX(?3, ?4, ?5, ?6, ?7, ?8, ?9) > 0 OR ?11
              ON CONFLICT(day, claimed) DO UPDATE SET
                accepted = accepted + MIN(?10 - accepted, excluded.accepted),
                forwarded = forwarded + MIN(?10 - forwarded, excluded.forwarded),
@@ -1477,9 +1505,31 @@ impl BlockStore {
                 count(delta.mailbox_collected),
                 count(delta.expired),
                 count(delta.evicted),
-                i64::MAX
+                i64::MAX,
+                has_media,
             ],
         )?;
+        if has_media {
+            tx.execute(
+                "INSERT INTO router_media_traffic
+                 (day, claimed, replicas_stored, replica_bytes_stored, replica_chunks_read, replica_bytes_read)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(day, claimed) DO UPDATE SET
+                   replicas_stored = replicas_stored + MIN(?7 - replicas_stored, excluded.replicas_stored),
+                   replica_bytes_stored = replica_bytes_stored + MIN(?7 - replica_bytes_stored, excluded.replica_bytes_stored),
+                   replica_chunks_read = replica_chunks_read + MIN(?7 - replica_chunks_read, excluded.replica_chunks_read),
+                   replica_bytes_read = replica_bytes_read + MIN(?7 - replica_bytes_read, excluded.replica_bytes_read)",
+                params![
+                    day,
+                    delta.claimed,
+                    count(delta.replicas_stored),
+                    count(delta.replica_bytes_stored),
+                    count(delta.replica_chunks_read),
+                    count(delta.replica_bytes_read),
+                    i64::MAX,
+                ],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -1497,8 +1547,11 @@ impl BlockStore {
         {
             let mut stmt = tx.prepare(
                 "SELECT day, claimed, accepted, forwarded, forwarded_bytes, mailbox_written,
-                        mailbox_collected, expired, evicted
-                 FROM router_traffic ORDER BY day, claimed",
+                        mailbox_collected, expired, evicted,
+                        COALESCE(replicas_stored, 0), COALESCE(replica_bytes_stored, 0),
+                        COALESCE(replica_chunks_read, 0), COALESCE(replica_bytes_read, 0)
+                 FROM router_traffic LEFT JOIN router_media_traffic USING (day, claimed)
+                 ORDER BY day, claimed",
             )?;
             let mut rows = stmt.query([])?;
             while let Some(row) = rows.next()? {
@@ -1516,6 +1569,10 @@ impl BlockStore {
                     mailbox_collected: count(6)?,
                     expired: count(7)?,
                     evicted: count(8)?,
+                    replicas_stored: count(9)?,
+                    replica_bytes_stored: count(10)?,
+                    replica_chunks_read: count(11)?,
+                    replica_bytes_read: count(12)?,
                 });
             }
         }
@@ -1972,6 +2029,20 @@ fn offline_stage_survives_restart_and_commits_only_verified_copies() {
 fn router_traffic_merges_bounds_and_prunes_across_restart() {
     let dir = tempfile::tempdir().unwrap();
     let store = BlockStore::open_default(dir.path()).unwrap();
+    // Simulate a pre-upgrade blockstore with an envelope-only checkpoint.
+    let legacy = RouterTrafficDay {
+        accepted: 1,
+        ..Default::default()
+    };
+    store.add_router_traffic(legacy).unwrap();
+    store
+        .lock_conn()
+        .unwrap()
+        .execute_batch("DROP TRIGGER prune_router_media_traffic; DROP TABLE router_media_traffic;")
+        .unwrap();
+    drop(store);
+    let store = BlockStore::open_default(dir.path()).unwrap();
+    assert_eq!(store.router_traffic_days(0).unwrap(), [legacy]);
     let delta = RouterTrafficDay {
         day: 7,
         claimed: true,
@@ -1982,6 +2053,10 @@ fn router_traffic_merges_bounds_and_prunes_across_restart() {
         mailbox_collected: 1,
         expired: 1,
         evicted: 1,
+        replicas_stored: 2,
+        replica_bytes_stored: 90,
+        replica_chunks_read: 3,
+        replica_bytes_read: 64,
     };
     for day in 0..=7 {
         for claimed in [false, true] {
@@ -1997,6 +2072,7 @@ fn router_traffic_merges_bounds_and_prunes_across_restart() {
     store
         .add_router_traffic(RouterTrafficDay {
             forwarded_bytes: u64::MAX,
+            replica_bytes_read: u64::MAX,
             ..delta
         })
         .unwrap();
@@ -2023,19 +2099,42 @@ fn router_traffic_merges_bounds_and_prunes_across_restart() {
             mailbox_collected: 2,
             expired: 2,
             evicted: 2,
+            replicas_stored: 4,
+            replica_bytes_stored: 180,
+            replica_chunks_read: 6,
+            replica_bytes_read: i64::MAX as u64,
             ..delta
         }
     );
     // Rollback removes future totals permanently, without reassigning them.
     assert_eq!(reopened.router_traffic_days(6).unwrap().len(), 12);
     assert_eq!(reopened.router_traffic_days(7).unwrap().len(), 12);
+    let media_only = RouterTrafficDay {
+        day: 7,
+        replica_chunks_read: 1,
+        replica_bytes_read: 16,
+        ..Default::default()
+    };
+    reopened.add_router_traffic(media_only).unwrap();
+    assert_eq!(
+        reopened.router_traffic_days(7).unwrap().last(),
+        Some(&media_only)
+    );
     reopened
         .add_router_traffic(RouterTrafficDay {
-            day: 13,
+            day: 14,
             ..Default::default()
         })
         .unwrap();
-    assert!(reopened.router_traffic_days(13).unwrap().is_empty());
+    assert!(reopened.router_traffic_days(14).unwrap().is_empty());
+    let rows: i64 = reopened
+        .lock_conn()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM router_media_traffic", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(rows, 0);
 }
 
 #[test]

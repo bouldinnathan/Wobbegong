@@ -275,7 +275,7 @@ Uptime and reconnect attempts reset when the process restarts. The attempt
 count covers existing tunnels reconnecting. Initial connections to a pinned
 upstream and retries from a private list have separate status messages.
 
-To see forwarding and mailbox activity, run this on the router computer
+To see forwarding, mailbox and encrypted media activity, run this on the router computer
 with a development build after v0.1.4.
 
 ```sh
@@ -283,7 +283,7 @@ wbg router traffic
 ```
 
 The first row covers this run. The remaining rows cover the last seven
-UTC days with activity. **Unclaimed** and **linked** describe whether
+UTC days, skipping days without activity. **Unclaimed** and **linked** describe whether
 an account controlled the router when the totals were saved. A day can
 have both rows. Use `wbg router traffic --json` for scripts.
 
@@ -295,6 +295,18 @@ have both rows. Use `wbg router traffic --json` for scripts.
 | Collected | Stored envelopes removed after a device acknowledged its mailbox batch on the current connection. Older clients may collect without a receipt. |
 | Expired | Envelopes removed after a mailbox was idle too long. |
 | Evicted | Envelopes removed to keep mailboxes within capacity. |
+| Replicas committed | Complete encrypted copies written to this router and their total ciphertext bytes. A partial upload or a retry against an existing copy adds nothing. |
+| Parts read | Encrypted parts read successfully for remote requests and their total ciphertext bytes. Reading the same part twice counts twice. Failed reads and availability checks add nothing. |
+
+For example, a three-part file adds one replica once all parts are stored.
+Reading just the last part twice adds two reads. A read can be for playback
+or repair. It does not prove delivery. Older versions did not record media
+activity, so their history contributes zero to the media totals. Use
+`wbg router storage usage` to see current disk use, which changes as copies
+expire or are withdrawn.
+
+In JSON, `since_start` and each `daily` row include `replicas_stored`,
+`replica_bytes_stored`, `replica_chunks_read` and `replica_bytes_read`.
 
 The counts overlap. For example, a queued envelope can count once as
 accepted, twice as forwarded after a retry, and once as collected. A

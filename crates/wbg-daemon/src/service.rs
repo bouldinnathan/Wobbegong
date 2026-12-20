@@ -67,8 +67,8 @@ use crate::error::{DaemonError, Result};
 use crate::media_repair::{ReplicaRepairAccess, dm_attachment, validate_replica_extent};
 use crate::media_seeds::MediaSeeds;
 use crate::replicas::{
-    HostSpace, ReplicaChunk, ReplicaStaging, StageRefusal, replica_chunk, replica_part_hashes,
-    replica_probe,
+    HostSpace, ReplicaChunk, ReplicaStaging, StageOutcome, StageRefusal, replica_chunk,
+    replica_part_hashes, replica_probe,
 };
 use crate::spaces::CallReceiveState;
 use crate::types::{
@@ -7679,7 +7679,15 @@ fn handle_overlay_rpc_call(call: AppCall, core: &DaemonCore) -> AppReply {
                 Err(StageRefusal::Rejected)
             };
             let (expires_at_ms, verified_complete, refusal, uploads_paused) = match result {
-                Ok((expiry, complete)) => (expiry, complete, None, false),
+                Ok(outcome) => {
+                    // Admission and disk locks have been released. A retry of
+                    // an already stored part is a successful response only.
+                    if matches!(outcome, StageOutcome::Committed { .. }) {
+                        core.record_replica_commit(ciphertext_bytes);
+                    }
+                    let (expiry, complete) = outcome.acknowledgement();
+                    (expiry, complete, None, false)
+                }
                 Err(StageRefusal::StorageQuota) => {
                     (None, None, Some(ReplicaStageRefusal::StorageQuota), false)
                 }
@@ -7701,12 +7709,15 @@ fn handle_overlay_rpc_call(call: AppCall, core: &DaemonCore) -> AppReply {
         AppCall::ReplicaGetChunk {
             handle,
             chunk_index,
-        } => AppReply::ReplicaGetChunkResult {
-            chunk_index,
-            data: relay_capable
+        } => {
+            let data = relay_capable
                 .then(|| replica_chunk(blockstore, &handle, chunk_index, unix_ms()))
-                .flatten(),
-        },
+                .flatten();
+            if let Some(chunk) = &data {
+                core.record_replica_read(chunk.len() as u64);
+            }
+            AppReply::ReplicaGetChunkResult { chunk_index, data }
+        }
         AppCall::ReplicaProbe {
             handle,
             ciphertext_bytes,
