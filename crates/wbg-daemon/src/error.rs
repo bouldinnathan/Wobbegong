@@ -148,6 +148,12 @@ pub enum DaemonError {
     #[error("local_request_busy")]
     LocalRequestBusy,
 
+    /// A router temporarily lacks capacity to serve stored data.
+    #[error(
+        "A router is busy serving stored data. The copy may still be available. Try again shortly."
+    )]
+    RelayReadBusy,
+
     /// A local API read or write exceeded its deadline.
     #[error("request_timeout")]
     RequestTimeout,
@@ -314,6 +320,7 @@ impl DaemonError {
             Self::InvalidVault => (422, "Unprocessable Content", "invalid_vault"),
             Self::PayloadTooLarge => (413, "Payload Too Large", "payload_too_large"),
             Self::LocalRequestBusy => (503, "Service Unavailable", "local_request_busy"),
+            Self::RelayReadBusy => (503, "Service Unavailable", "relay_read_busy"),
             Self::MediaStorageFull => (507, "Insufficient Storage", "media_storage_full"),
             Self::DiskFull => (507, "Insufficient Storage", "disk_full"),
             Self::MediaLimitInUse => (409, "Conflict", "media_limit_in_use"),

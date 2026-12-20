@@ -258,7 +258,7 @@ or stop the system service.
 | `resume` | Accept new encrypted media copies within the router's configured quota. |
 | `drain` | Refuse new forwarding, mailbox deposits, media uploads and directory registrations. Leave the service running so recipients can collect queued mail. |
 | `cancel` | End a drain and restore the previous media pause setting. |
-| `limits` | Edit storage, retention and forwarding limits. Press Enter to keep a value. After saving, you can restart a running router to apply the changes. |
+| `limits` | Edit storage, retention and separate rates for forwarding and serving stored data. Press Enter to keep a value. After saving, you can restart a running router to apply the changes. |
 | `refresh` | Show the current status again. |
 
 The menu shows only the applicable choices. Pause and drain both survive
@@ -282,7 +282,7 @@ Restarting briefly interrupts forwarding and starts a stopped service.
 If you want the router to stay off, save the limits without restarting.
 Existing data and expiry dates stay intact. See the
 [router limits guide](https://github.com/bouldinnathan/Wobbegong/blob/dev/docs/ROUTER_LINKS.md#change-router-limits)
-for defaults, reserved space and forwarding allowances.
+for defaults, reserved space and bandwidth allowances.
 
 ## Share a router invitation
 

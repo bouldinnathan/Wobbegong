@@ -1381,6 +1381,99 @@ async fn encrypted_64kib_chunk_transfer_direct_in_single_131072_bucket() {
 }
 
 #[tokio::test]
+async fn router_read_budget_is_shared_across_clients_and_keeps_ping_responsive() {
+    let relay = OverlayNode::bind(OverlayConfig {
+        relay_enabled: true,
+        relay_serve_bytes_per_sec: Some(128 * 1024),
+        ..OverlayConfig::default()
+    })
+    .await
+    .unwrap();
+    let alice = OverlayNode::bind_loopback(false).await.unwrap();
+    let bob = OverlayNode::bind_loopback(false).await.unwrap();
+    let (handle, chunk) = make_encrypted_64kib_chunk(0);
+    let expected = AppReply::ReplicaGetChunkResult {
+        chunk_index: 0,
+        data: Some(chunk),
+    };
+    let sample = OverlayPacket::Reply {
+        call_id: 1,
+        response: expected.clone(),
+    };
+    let sealed =
+        SealedEnvelope::seal_to_x25519(&alice.hop_public_key(), &sample.to_bytes().unwrap())
+            .unwrap();
+    let frame_bytes = u32::try_from(sealed.bucket_size() + 4).unwrap();
+    assert_eq!(frame_bytes, 131_076);
+    let refill = Duration::from_secs(1) * frame_bytes / (128 * 1024);
+
+    // Both independent streams must reach the router before either read can reply.
+    let ready = Arc::new(tokio::sync::Barrier::new(2));
+    let reply = expected.clone();
+    relay
+        .set_call_handler(Arc::new(move |request| {
+            let ready = Arc::clone(&ready);
+            let reply = reply.clone();
+            Box::pin(async move {
+                match request {
+                    AppCall::ReplicaGetChunk { .. } => {
+                        ready.wait().await;
+                        reply
+                    }
+                    AppCall::Ping { nonce } => AppReply::Pong {
+                        nonce,
+                        relay_capable: true,
+                    },
+                    _ => unreachable!(),
+                }
+            })
+        }))
+        .await;
+
+    let started = tokio::time::Instant::now();
+    let mut reads = JoinSet::new();
+    for client in [alice.clone(), bob.clone()] {
+        let hop = relay.local_route_hop();
+        reads.spawn(async move {
+            let get = AppCall::ReplicaGetChunk {
+                handle,
+                chunk_index: 0,
+            };
+            client.call_direct(&hop, get).await.unwrap()
+        });
+    }
+    let first = timeout(Duration::from_millis(750), reads.join_next())
+        .await
+        .expect("one full framed reply must fit the initial burst")
+        .unwrap()
+        .unwrap();
+    assert_eq!(first, expected);
+    let hop = relay.local_route_hop();
+    let pong = timeout(
+        Duration::from_millis(500),
+        alice.call_direct(&hop, AppCall::Ping { nonce: 71 }),
+    )
+    .await
+    .expect("a queued media read must not block control traffic")
+    .unwrap();
+    assert!(matches!(pong, AppReply::Pong { nonce: 71, .. }));
+    assert!(
+        reads.try_join_next().is_none(),
+        "ping must beat the second read"
+    );
+    let second = timeout(Duration::from_secs(2), reads.join_next())
+        .await
+        .expect("the waiting read must complete when the budget refills")
+        .unwrap()
+        .unwrap();
+    assert!(started.elapsed() >= refill, "both streams share one budget");
+    assert_eq!(second, expected);
+    alice.shutdown();
+    bob.shutdown();
+    relay.shutdown();
+}
+
+#[tokio::test]
 async fn encrypted_64kib_chunk_transfer_across_multihop_blind_relay() {
     let relay = OverlayNode::bind_loopback(true).await.expect("bind relay");
     let storage = OverlayNode::bind(OverlayConfig {
@@ -1891,6 +1984,7 @@ async fn restart_relay_after_corrupt_tail(
             listen_addr: relay_addr,
             relay_enabled: true,
             router_draining: true,
+            relay_serve_bytes_per_sec: Some(128 * 1024),
             hop_keypair: Some(relay_kp.clone()),
             mailbox_dir: Some(mailbox_path.to_path_buf()),
             ..OverlayConfig::default()

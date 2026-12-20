@@ -189,6 +189,9 @@ pub struct RouterStatus {
     /// Active forwarding admission budget in KiB per second.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forward_kib_s: Option<u32>,
+    /// Shared rate for hosted media, directory reads and queued mail in KiB per second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serve_kib_s: Option<u32>,
     /// Display name derived from the persistent public hop key.
     pub name: String,
     /// Envelopes accepted for forwarding, including frames awaiting delivery.

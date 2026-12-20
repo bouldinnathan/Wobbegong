@@ -57,6 +57,27 @@ pub struct RouterLimits {
     pub retention_hours: u32,
     /// Aggregate forwarding admission budget in KiB per second.
     pub forward_kib_s: u32,
+    /// Shared budget for hosted media, directory reads and queued mail in KiB per second.
+    #[serde(default = "default_serve_kib_s")]
+    pub serve_kib_s: u32,
+}
+
+const fn default_serve_kib_s() -> u32 {
+    1024
+}
+
+fn validate_router_rates(forward_kib_s: u32, serve_kib_s: u32) -> Result<()> {
+    if !(128..=1024).contains(&forward_kib_s) {
+        return Err(DaemonError::InvalidInput(
+            "Router forwarding must be between 128 and 1024 KiB/s.".into(),
+        ));
+    }
+    if !(128..=1024).contains(&serve_kib_s) {
+        return Err(DaemonError::InvalidInput(
+            "Serving stored data must be between 128 and 1024 KiB/s.".into(),
+        ));
+    }
+    Ok(())
 }
 
 impl Default for RouterLimits {
@@ -66,6 +87,7 @@ impl Default for RouterLimits {
             local_reserve_mib: 0,
             retention_hours: 24,
             forward_kib_s: 1024,
+            serve_kib_s: default_serve_kib_s(),
         }
     }
 }
@@ -78,12 +100,12 @@ impl RouterLimits {
                     .into(),
             ));
         }
-        if self.retention_hours == 0 || !(128..=1024).contains(&self.forward_kib_s) {
+        if self.retention_hours == 0 {
             return Err(DaemonError::InvalidInput(
-                "Choose at least one hour of retention and 128 to 1024 KiB/s of forwarding.".into(),
+                "Choose at least one hour of retention.".into(),
             ));
         }
-        Ok(())
+        validate_router_rates(self.forward_kib_s, self.serve_kib_s)
     }
 
     /// Load one complete policy, honoring an older saved media cap until
@@ -373,6 +395,8 @@ pub struct DaemonConfig {
     pub relay_local_reserve_bytes: u64,
     /// Aggregate admission budget for forwarded encrypted envelopes.
     pub relay_forward_kib_s: u32,
+    /// Aggregate rate for serving hosted media, directory reads and queued mail.
+    pub relay_serve_kib_s: u32,
     /// Maximum relays contacted for each automatically replicated attachment.
     /// `None` tries all connected relays. `Some(0)` stores the upload locally only.
     pub media_relay_limit: Option<u8>,
@@ -415,6 +439,7 @@ impl DaemonConfig {
             media_quota_bytes: DEFAULT_BLOCKSTORE_QUOTA_BYTES,
             relay_local_reserve_bytes: 0,
             relay_forward_kib_s: RouterLimits::default().forward_kib_s,
+            relay_serve_kib_s: RouterLimits::default().serve_kib_s,
             media_relay_limit: None,
             sync_interval: DEFAULT_SYNC_INTERVAL,
             bootstrap_relays: Vec::new(),
@@ -757,10 +782,8 @@ impl DaemonConfig {
     /// or non-loopback overlay unless `allow_pinned_remote_relays` (with `#KEY`-pinned
     /// remote bootstrap relays) or `experimental-remote` is enabled.
     pub fn validate(&self) -> Result<()> {
-        if self.relay_enabled && !(128..=1024).contains(&self.relay_forward_kib_s) {
-            return Err(DaemonError::InvalidInput(
-                "Router forwarding must be between 128 and 1024 KiB/s.".into(),
-            ));
+        if self.relay_enabled {
+            validate_router_rates(self.relay_forward_kib_s, self.relay_serve_kib_s)?;
         }
         if self.managed_router && (!self.relay_enabled || !self.allow_pinned_remote_relays) {
             return Err(DaemonError::InvalidInput(

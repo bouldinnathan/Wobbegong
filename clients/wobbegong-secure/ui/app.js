@@ -666,6 +666,8 @@
         message = "This relay needs an update before it can accept a connection from this client.";
       } else if (detail === "local_request_busy") {
         message = "The local daemon is handling other large requests. Try again when they finish.";
+      } else if (detail === "relay_read_busy") {
+        message = "A router is busy serving stored data. The copy may still be available. Try again shortly.";
       }
       const err = new Error(message);
       err.status = response.status;
@@ -677,6 +679,10 @@
       throw new Error("vault_session_changed");
     }
     return parsed || {};
+  }
+
+  function mediaReadBusy(err) {
+    return err.code === "relay_read_busy" || err.code === "local_request_busy";
   }
 
   /* Data Normalizers */
@@ -3503,13 +3509,15 @@
         delivered && !availability ? "success" : "info");
     } catch (err) {
       if (attachmentShare === share) {
-        if (sendResultUnknown(err)) {
+        if (mediaReadBusy(err)) {
+          status.textContent = err.message;
+        } else if (sendResultUnknown(err)) {
           status.textContent = share.operationIds.has(contactId)
             ? "The share result is unknown. Retry here with the same recipient to avoid a duplicate. If you close this dialog, check that DM first."
             : "The share result is unknown. Check the destination DM before sharing again.";
         } else {
           status.textContent = err.status === 507 ? showMediaQuotaNotice(err.code) :
-            ["relay_tunnel_required", "mesh_access_denied", "local_request_busy"].includes(err.code) ? err.message :
+            ["relay_tunnel_required", "mesh_access_denied"].includes(err.code) ? err.message :
             err.status === 403 ? "Check the contact’s safety code and your verification settings before forwarding." :
             err.status === 404 ? "A complete attachment copy or the destination DM is unavailable." :
             err.status === 409 ? "Another attachment transfer is running or the source changed." :
@@ -3813,7 +3821,7 @@
       return entry;
     } catch (err) {
       if (!localOnly && state.mediaSession === mediaSession && isCurrent()) {
-        if (err.code === "local_request_busy") {
+        if (mediaReadBusy(err)) {
           showToast(err.message, "info");
         } else if (err.status === 404 || err.code === "media_provider_unavailable") {
           showToast("No copy of this attachment is available. Check relay copies or ask the sender to share it again.", "error");
@@ -7449,7 +7457,8 @@
         }
       } catch (err) {
         if (state.mediaSession === session) {
-          showToast(err.code === "relay_key_mismatch" ? "A selected relay is unavailable or its key changed. Choose a connected relay." :
+          showToast(mediaReadBusy(err) ? err.message :
+            err.code === "relay_key_mismatch" ? "A selected relay is unavailable or its key changed. Choose a connected relay." :
             err.status === 404 && autoSource ? "No complete, verified copy was available on this device or another relay." :
             err.status === 404 && handoff ? "The source relay did not provide a complete, verified copy." :
             err.status === 404 ? "A complete local copy is required to restore this attachment." :
@@ -8696,7 +8705,8 @@
         await finishComposerMediaPick(res, current, session, picker);
       } catch (err) {
         if (!current()) return;
-        note.textContent = err.status === 507 ? showMediaQuotaNotice(err.code) :
+        note.textContent = mediaReadBusy(err) ? err.message :
+          err.status === 507 ? showMediaQuotaNotice(err.code) :
           copy ? "That copy is unavailable. Try again or ask the sender to share the file again." :
             "Could not check your saved copies. Try again.";
       } finally {
@@ -8933,7 +8943,9 @@
         await releaseDraftCopy(res.attachment.blob_cid, res.draft_release_token);
       }
     } catch (err) {
-      if (err.status === 404 && allowRelay) {
+      if (mediaReadBusy(err)) {
+        lookup.note = err.message;
+      } else if (err.status === 404 && allowRelay) {
         lookup.review = false;
         lookup.note = "No verified relay copy is available. Try again or check the current Commons revision.";
       } else if (err.status === 404 || err.status === 409) {
@@ -9165,7 +9177,8 @@
       }
     } catch (err) {
       if (savedVideoPreview === preview) {
-        preview.storageNote = err.status === 507 ? showMediaQuotaNotice(err.code) :
+        preview.storageNote = mediaReadBusy(err) ? err.message :
+          err.status === 507 ? showMediaQuotaNotice(err.code) :
           "Could not update the offline copy. Try again.";
       }
     } finally {
@@ -9288,7 +9301,9 @@
         onSaved();
       } catch (err) {
         if (isCurrent()) {
-          if (err.status === 507) {
+          if (mediaReadBusy(err)) {
+            status.textContent = err.message;
+          } else if (err.status === 507) {
             status.textContent = showMediaQuotaNotice(err.code,
               "Wobbegong media limit reached. Open Vault → Manage local copies to free space.");
           } else if (err.status === 404) {
@@ -9351,7 +9366,9 @@
         preview.setAttribute("aria-label", previewLabel);
       };
       opened.reportError = (err) => {
-        if (err.status === 404) {
+        if (mediaReadBusy(err)) {
+          status.textContent = err.message;
+        } else if (err.status === 404) {
           status.textContent = relayPreview ? "No verified " + type + " copy is available from connected relays." :
             "No offline copy on this device.";
           if (!search.offlineOnly) {
@@ -9479,7 +9496,9 @@
         }
       } catch (err) {
         if (active()) {
-          if (err.status === 507) {
+          if (mediaReadBusy(err)) {
+            status.textContent = err.message;
+          } else if (err.status === 507) {
             status.textContent = showMediaQuotaNotice(err.code);
           } else if (err.status === 404) {
             status.textContent = relayCopy ? "No verified copy was found on connected relays." :
@@ -9700,7 +9719,9 @@
       await finishComposerMediaPick(res, isCurrent, session);
     } catch (err) {
       if (isCurrent()) {
-        if (err.status === 507) {
+        if (mediaReadBusy(err)) {
+          search.note = err.message;
+        } else if (err.status === 507) {
           search.note = showMediaQuotaNotice(err.code);
         } else if (copy) {
           search.note = "Could not add the saved " + format.name + ". Retry or choose Check Wikimedia and add.";
@@ -9838,7 +9859,8 @@
         await finishComposerMediaPick(res, active, session);
       } catch (err) {
         if (active()) {
-          status.textContent = err.status === 507 ? showMediaQuotaNotice(err.code) :
+          status.textContent = mediaReadBusy(err) ? err.message :
+            err.status === 507 ? showMediaQuotaNotice(err.code) :
             "Could not add the saved " + type + ". Try another copy.";
         }
       } finally {

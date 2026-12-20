@@ -941,9 +941,12 @@ fn print_router_activity(result: &serde_json::Value) {
 }
 
 fn router_limits_command(data_dir: &Path, args: &[String]) -> Result<ExitCode, String> {
-    const USAGE: &str = "wbg router limits [--media-mib N] [--local-reserve-mib N] [--retention-hours N] [--forward-kib-s N]\n       wbg router limits default";
+    const USAGE: &str = "wbg router limits [--media-mib N] [--local-reserve-mib N] [--retention-hours N] [--forward-kib-s N] [--serve-kib-s N]\n       wbg router limits default";
     if args == ["--help"] || args == ["-h"] {
         println!("Usage: {USAGE}");
+        println!(
+            "Forwarding and serving each allow 128 to 1024 KiB/s. Hosted media, directory reads and queued mail share the serving rate."
+        );
         return Ok(ExitCode::SUCCESS);
     }
     let limits = if args == ["default"] {
@@ -956,6 +959,7 @@ fn router_limits_command(data_dir: &Path, args: &[String]) -> Result<ExitCode, S
             ("--local-reserve-mib", &mut limits.local_reserve_mib),
             ("--retention-hours", &mut limits.retention_hours),
             ("--forward-kib-s", &mut limits.forward_kib_s),
+            ("--serve-kib-s", &mut limits.serve_kib_s),
         ] {
             if let Some(value) = take_opt(&mut rest, flag)? {
                 *field = value
@@ -2448,8 +2452,9 @@ fn usage_text() -> &'static str {
         "  router status              Inspect the router without selecting a chat vault\n",
         "  router settings            Manage the installed Linux router and new media copies\n",
         "  router limits [default]    Show saved managed router limits or restore defaults\n",
-        "  router limits [--media-mib N] [--local-reserve-mib N] [--retention-hours N] [--forward-kib-s N]\n",
-        "    Save any subset for the next restart. Forwarding admission is 128 to 1024 KiB/s.\n",
+        "  router limits [--media-mib N] [--local-reserve-mib N] [--retention-hours N] [--forward-kib-s N] [--serve-kib-s N]\n",
+        "    Save any subset for the next restart. Forwarding and serving each allow 128 to 1024 KiB/s.\n",
+        "    Hosted media, directory reads and queued mail share the serving rate.\n",
         "  router storage usage       Measure the router's disk use by category\n",
         "  router drain [start|cancel]  Show progress, refuse new forwards, mail and uploads, or resume\n",
         "    Existing mail can still be collected. Draining never withdraws media or stops the service.\n",

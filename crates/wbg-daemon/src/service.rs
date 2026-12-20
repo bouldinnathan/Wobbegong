@@ -425,6 +425,9 @@ impl DaemonCore {
             relay_forward_bytes_per_sec: config
                 .relay_enabled
                 .then_some(config.relay_forward_kib_s as usize * 1024),
+            relay_serve_bytes_per_sec: config
+                .relay_enabled
+                .then_some(config.relay_serve_kib_s as usize * 1024),
             allow_routed_rpc_replies: false,
             loopback_only: !config.allows_remote_overlay(),
             hop_keypair: Some(hop_keypair),
@@ -1075,6 +1078,7 @@ impl DaemonCore {
             relay_connections: Some(relay_connections),
             router: self.config.relay_enabled.then(|| RouterStatus {
                 forward_kib_s: Some(self.config.relay_forward_kib_s),
+                serve_kib_s: Some(self.config.relay_serve_kib_s),
                 draining: self.overlay.router_draining(),
                 mailbox_pending,
                 mailbox_evicted_since_start,
@@ -6769,12 +6773,10 @@ impl DaemonCore {
         relay_hops: &[RouteHop],
         handle: [u8; 32],
         chunk_index: u32,
-    ) -> Option<Vec<u8>> {
+    ) -> Result<Option<Vec<u8>>> {
+        let mut busy = false;
         for hop in relay_hops {
-            if let Ok(AppReply::ReplicaGetChunkResult {
-                chunk_index: returned_index,
-                data: Some(chunk),
-            }) = self
+            match self
                 .overlay
                 .call_direct(
                     hop,
@@ -6784,12 +6786,24 @@ impl DaemonCore {
                     },
                 )
                 .await
-                && returned_index == chunk_index
             {
-                return Some(chunk);
+                Ok(AppReply::ReplicaGetChunkResult {
+                    chunk_index: returned_index,
+                    data: Some(chunk),
+                }) if returned_index == chunk_index => return Ok(Some(chunk)),
+                Ok(AppReply::Error { message })
+                    if message == wbg_overlay::node::RELAY_READ_BUSY =>
+                {
+                    busy = true
+                }
+                _ => {}
             }
         }
-        None
+        if busy {
+            Err(DaemonError::RelayReadBusy)
+        } else {
+            Ok(None)
+        }
     }
 
     pub(crate) async fn fetch_authenticated_media_chunk<F>(
@@ -6803,15 +6817,25 @@ impl DaemonCore {
     where
         F: Future<Output = Result<()>> + Send,
     {
+        let mut busy = false;
         for relay in relays {
             check_access().await?;
-            if let Some(ciphertext) = self
+            match self
                 .fetch_media_replica_chunk(std::slice::from_ref(relay), handle, index)
                 .await
-                && let Ok(plaintext) = decrypt_media_chunk(cap, index, &ciphertext)
             {
-                return Ok((ciphertext, Zeroizing::new(plaintext)));
+                Ok(Some(ciphertext)) => {
+                    if let Ok(plaintext) = decrypt_media_chunk(cap, index, &ciphertext) {
+                        return Ok((ciphertext, Zeroizing::new(plaintext)));
+                    }
+                }
+                Ok(None) => {}
+                Err(DaemonError::RelayReadBusy) => busy = true,
+                Err(err) => return Err(err),
             }
+        }
+        if busy {
+            return Err(DaemonError::RelayReadBusy);
         }
         Err(DaemonError::NotFound(format!(
             "authenticated media chunk {index}"

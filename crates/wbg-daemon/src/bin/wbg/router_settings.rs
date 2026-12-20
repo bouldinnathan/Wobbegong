@@ -148,7 +148,8 @@ fn change_limits(dir: &Path) -> Result<(), String> {
     let mut limits = saved;
     println!("Press Enter to keep each saved value in brackets. Type cancel to discard changes.");
     println!("New media copies cannot use the reserve. Existing copies keep their deadlines.");
-    println!("The rate controls how much encrypted data the router accepts for forwarding.");
+    println!("Forwarding limits new traffic passing through this router.");
+    println!("Hosted media, directory reads and queued mail share a separate serving rate.");
     for (label, field) in [
         ("Media quota in MiB, at least 1", &mut limits.media_mib),
         (
@@ -162,6 +163,10 @@ fn change_limits(dir: &Path) -> Result<(), String> {
         (
             "Forwarding admission in KiB/s, 128 to 1024",
             &mut limits.forward_kib_s,
+        ),
+        (
+            "Serving stored data in KiB/s, 128 to 1024",
+            &mut limits.serve_kib_s,
         ),
     ] {
         loop {
@@ -261,7 +266,7 @@ pub(super) fn run() -> Result<ExitCode, String> {
         if can_disable {
             println!("  off     Stop forwarding and disable automatic startup. Delivery may pause");
         }
-        println!("  limits  View or change media quota, reserve, retention and forwarding limits");
+        println!("  limits  Edit media quota, reserve, retention, forwarding and serving rates");
         match draining {
             Some(false) => {
                 println!(

@@ -51,6 +51,9 @@ pub const DEFAULT_IO_TIMEOUT: Duration = Duration::from_secs(8);
 /// Default correlated `AppCall` RPC timeout.
 pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Retryable reply for a router whose stored-data read allowance is busy.
+pub const RELAY_READ_BUSY: &str = "relay_read_busy";
+
 /// Default maximum concurrent inbound connections per non-loopback `IpAddr`.
 pub const DEFAULT_MAX_CONNS_PER_IP: usize = 64;
 
@@ -155,6 +158,8 @@ pub struct OverlayConfig {
     pub max_frames_per_sec_per_conn: u32,
     /// Optional relay-wide byte allowance for accepting forwarded envelopes per second.
     pub relay_forward_bytes_per_sec: Option<usize>,
+    /// Aggregate allowance for replayed mail and stored data sent in stream replies.
+    pub relay_serve_bytes_per_sec: Option<usize>,
     /// Per-frame socket I/O timeout.
     pub io_timeout: Duration,
     /// Correlated `AppCall` response timeout.
@@ -181,6 +186,7 @@ impl Default for OverlayConfig {
             max_conns_per_ip: DEFAULT_MAX_CONNS_PER_IP,
             max_frames_per_sec_per_conn: DEFAULT_MAX_FRAMES_PER_SEC_PER_CONN,
             relay_forward_bytes_per_sec: None,
+            relay_serve_bytes_per_sec: None,
             io_timeout: DEFAULT_IO_TIMEOUT,
             rpc_timeout: DEFAULT_RPC_TIMEOUT,
         }
@@ -521,6 +527,40 @@ impl OutboundRelayTunnel {
     }
 }
 
+// One fair queue for all sockets. Only its head sleeps and it holds no
+// mailbox, forwarding or socket lock. Cancelling a waiter leaves no debt.
+// Charge the sealed bucket and its frame prefix before each write.
+struct ReadPacer {
+    bytes_per_second: usize,
+    next: Mutex<tokio::time::Instant>,
+}
+
+impl ReadPacer {
+    fn new(bytes_per_second: usize) -> Self {
+        Self {
+            bytes_per_second,
+            next: Mutex::new(tokio::time::Instant::now()),
+        }
+    }
+
+    async fn admit(&self, envelope: &SealedEnvelope, wait: Duration) -> bool {
+        if self.bytes_per_second == 0 {
+            return false;
+        }
+        let bytes = envelope.as_wire_bytes().len() + size_of::<u32>();
+        let nanos = (bytes as u64 * 1_000_000_000).div_ceil(self.bytes_per_second as u64);
+        timeout(wait, async {
+            let mut next = self.next.lock().await;
+            if *next > tokio::time::Instant::now() {
+                tokio::time::sleep_until(*next).await;
+            }
+            *next = tokio::time::Instant::now() + Duration::from_nanos(nanos);
+        })
+        .await
+        .is_ok()
+    }
+}
+
 struct ForwardBudget {
     allowance: usize,
     used: usize,
@@ -638,7 +678,9 @@ struct NodeState {
     max_frames_per_sec_per_conn: u32,
     ip_limiter: Arc<IpConnLimiter>,
     forward_slots: Arc<Semaphore>,
+    mailbox_slots: Arc<Semaphore>,
     forward_window: StdMutex<ForwardWindow>,
+    read_pacer: Option<ReadPacer>,
     link_forward_limit: Option<usize>,
     io_timeout: Duration,
     rpc_timeout: Duration,
@@ -710,6 +752,18 @@ impl NodeState {
 
     fn router_draining(&self) -> bool {
         self.forward_window().draining
+    }
+
+    async fn admit_read(&self, envelope: &SealedEnvelope) -> bool {
+        let Some(pacer) = &self.read_pacer else {
+            return true;
+        };
+        let wait = (self.io_timeout / 2).min(Duration::from_secs(4));
+        if pacer.admit(envelope, wait).await {
+            return true;
+        }
+        self.dropped_rate_limited.fetch_add(1, Ordering::Relaxed);
+        false
     }
 
     // One-based seconds distinguish an event in the startup second from
@@ -996,6 +1050,9 @@ impl OverlayNode {
             max_frames_per_sec_per_conn: config.max_frames_per_sec_per_conn,
             ip_limiter: IpConnLimiter::new(config.max_inbound_connections, config.max_conns_per_ip),
             forward_slots: Arc::new(Semaphore::new(MAX_RELAY_FORWARD_JOBS)),
+            // Slow reads must not consume the permits used by live DMs.
+            mailbox_slots: Arc::new(Semaphore::new(MAX_RELAY_FORWARD_JOBS)),
+            read_pacer: config.relay_serve_bytes_per_sec.map(ReadPacer::new),
             forward_window: StdMutex::new(ForwardWindow {
                 budget: config.relay_forward_bytes_per_sec.map(ForwardBudget::new),
                 draining: config.relay_enabled && config.router_draining,
@@ -2796,10 +2853,17 @@ async fn flush_tunnel_mailbox<W: AsyncWrite + Unpin>(
         return Ok(());
     };
     let mut after = 0;
+    // A marker promises contiguous frames. Wait before the marker, never
+    // inside the promised window or while holding a socket or mailbox lock.
+    let window_size = if state.read_pacer.is_some() {
+        1
+    } else {
+        MAILBOX_WINDOW_FRAMES
+    };
     loop {
         let _window_slots = timeout(
             state.io_timeout,
-            Arc::clone(&state.forward_slots).acquire_many_owned(u32::from(MAILBOX_WINDOW_FRAMES)),
+            Arc::clone(&state.mailbox_slots).acquire_many_owned(u32::from(window_size)),
         )
         .await
         .map_err(|_| OverlayError::Transport("mailbox forwarding budget busy"))?
@@ -2808,13 +2872,24 @@ async fn flush_tunnel_mailbox<W: AsyncWrite + Unpin>(
             &target,
             after,
             end,
-            usize::from(MAILBOX_WINDOW_FRAMES),
+            usize::from(window_size),
         );
         if window.is_empty() {
             break;
         }
+        if !state.admit_read(&window[0].1).await {
+            // The batch remains unacknowledged for the next connection.
+            return Err(OverlayError::Transport(RELAY_READ_BUSY));
+        }
         let mut stream = writer.lock().await;
-        if !state.device_allowed(&target) {
+        if !state.device_allowed(&target)
+            || !state
+                .tunnel_senders
+                .lock()
+                .await
+                .get(&target)
+                .is_some_and(|link| link.id == conn_id)
+        {
             return Err(OverlayError::MeshAccessDenied);
         }
         if let Some((_, bind_nonce)) = &receipts {
@@ -3575,11 +3650,28 @@ async fn send_call_reply<W: AsyncWrite + Unpin>(
     reply_route: ReplyRoute,
     stream_writer: &Arc<Mutex<W>>,
 ) -> Result<()> {
+    let stored_read = matches!(
+        &response,
+        AppReply::BlockGetChunkResult { .. }
+            | AppReply::ReplicaGetChunkResult { .. }
+            | AppReply::DhtGetResult { .. }
+            | AppReply::DhtGetSinceResult { .. }
+            | AppReply::RouteDescriptorResult { .. }
+    );
     let reply_packet = OverlayPacket::Reply { call_id, response };
     match reply_route {
         ReplyRoute::StreamEphemeral { reply_pk } => {
             let reply_bytes = reply_packet.to_bytes()?;
-            let env = SealedEnvelope::seal_to_x25519(&reply_pk, &reply_bytes)?;
+            let mut env = SealedEnvelope::seal_to_x25519(&reply_pk, &reply_bytes)?;
+            if stored_read && !state.admit_read(&env).await {
+                let busy = OverlayPacket::Reply {
+                    call_id,
+                    response: AppReply::Error {
+                        message: RELAY_READ_BUSY.into(),
+                    },
+                };
+                env = SealedEnvelope::seal_to_x25519(&reply_pk, &busy.to_bytes()?)?;
+            }
             write_envelope_frame_shared(stream_writer, &env, state.io_timeout).await
         }
         ReplyRoute::Direct(hop) => {

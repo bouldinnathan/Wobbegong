@@ -2359,7 +2359,7 @@ impl DaemonCore {
             }
             let Some(chunk_bytes) = self
                 .fetch_media_replica_chunk(&peers, replica_handle, chunk_index)
-                .await
+                .await?
             else {
                 return Ok(());
             };

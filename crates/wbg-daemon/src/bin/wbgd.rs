@@ -309,6 +309,7 @@ where
         cfg.relay_retention_hours =
             retention_hours.or(std::num::NonZeroU32::new(limits.retention_hours));
         cfg.relay_forward_kib_s = limits.forward_kib_s;
+        cfg.relay_serve_kib_s = limits.serve_kib_s;
         local_reserve =
             Some(local_reserve.unwrap_or(u64::from(limits.local_reserve_mib) * 1024 * 1024));
     } else if quota_bytes.is_none() && !cfg.requires_explicit_vault() {

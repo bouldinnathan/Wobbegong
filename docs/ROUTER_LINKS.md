@@ -91,16 +91,24 @@ an earlier saved media quota still applies.
 | `--local-reserve-mib` | 0 MiB | Part of that quota kept free from incoming copies. Choose any whole number from zero to the media quota. |
 | `--retention-hours` | 24 hours | Lifetime of each new copy, at least one hour. Existing copies keep their expiry dates. |
 | `--forward-kib-s` | 1024 KiB/s | This router's allowance for forwarding envelopes, from 128 to 1024 KiB/s. Each link may use up to 75% of it. |
+| `--serve-kib-s` | 1024 KiB/s | Shared by all clients reading hosted media, directory entries and queued mail. Choose 128 to 1024 KiB/s. |
+
+The two rates are independent. A router can use both allowances at once.
+Stored reads count the encrypted frame and its length prefix. One frame
+can leave immediately. Further reads wait their turn across connections.
+If the wait is too long, the router reports that it is busy. Unacknowledged
+mail stays queued for a later connection. Discovery, connection setup,
+keepalives and acknowledgments can still use the network.
 
 Supply any subset of the options. Omitted settings keep their saved values.
 This example reserves 16 MiB within a 128 MiB quota, keeps new copies for
-two days and halves the default forwarding allowance.
+two days and halves both default bandwidth allowances.
 
 ```sh
-wbg router limits --media-mib 128 --local-reserve-mib 16 --retention-hours 48 --forward-kib-s 512
+wbg router limits --media-mib 128 --local-reserve-mib 16 --retention-hours 48 --forward-kib-s 512 --serve-kib-s 512
 ```
 
-To restore all four defaults, run `wbg router limits default`. Neither
+To restore all five defaults, run `wbg router limits default`. Neither
 saving nor resetting deletes data or restarts the service. To apply the
 saved settings now, run the following command. It briefly interrupts
 forwarding and starts the router if stopped. Skip it to keep the router off.
