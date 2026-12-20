@@ -2167,6 +2167,7 @@ async fn dispatch_json_route(
                     &req.domain,
                     Some(&core.config),
                     Some(&core.overlay),
+                    core.managed_mesh(),
                 )
                 .await?,
             )

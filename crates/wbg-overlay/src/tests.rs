@@ -665,6 +665,7 @@ fn debug_redacts_secrets_routes_identities_and_payloads() {
         hop_proof: [0; 32],
         relay_bind_challenge: Some([0xfe; 16]),
         submission_challenge: None,
+        managed_mesh: false,
         mailbox_receipts: true,
         known_relays: vec!["198.51.100.77:8080#SECRET_RELAY_SPEC".to_string()],
     };
@@ -715,6 +716,7 @@ fn bootstrap_reply_rejects_a_forged_hop_key_and_relay_role() {
         hop_proof: [0; 32],
         relay_bind_challenge: None,
         submission_challenge: None,
+        managed_mesh: false,
         mailbox_receipts: false,
         known_relays: Vec::new(),
     };
@@ -747,6 +749,14 @@ fn bootstrap_reply_rejects_a_forged_hop_key_and_relay_role() {
     ));
 
     reply.descriptor.relay_capable = false;
+    reply.managed_mesh = true;
+    let forged_mesh = SealedEnvelope::seal_bootstrap_reply(&initiator.public_key(), &reply)
+        .expect("seal forged mesh mode");
+    assert!(matches!(
+        forged_mesh.open_bootstrap_reply_full(initiator.secret_bytes(), &challenge),
+        Err(OverlayError::BootstrapVerificationFailed)
+    ));
+    reply.managed_mesh = false;
     reply.known_relays.push("127.0.0.1:45000#forged".into());
     let forged_gossip = SealedEnvelope::seal_bootstrap_reply(&initiator.public_key(), &reply)
         .expect("seal forged gossip");
@@ -2810,6 +2820,7 @@ async fn non_loopback_per_ip_connection_cap_raii_guard_and_per_conn_frame_rate_l
     let hello_env = SealedEnvelope::seal_bootstrap_hello(&BootstrapHello {
         reply_ephemeral_pk: eph.public_key(),
         challenge: [0x77; 16],
+        managed_mesh: false,
     })
     .expect("seal hello");
     let mut framed = Vec::with_capacity(4 + hello_env.as_wire_bytes().len());

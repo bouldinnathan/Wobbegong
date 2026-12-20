@@ -197,6 +197,7 @@ fn cached_verified_dm_route(
     // A legacy record has no lifetime. Only a fresh directory lookup may use
     // one, never an old local cache in preference to the contact's own route.
     open_route_at(&cap, &peer, &entry, allow_remote, unix_ms(), true)
+        .filter(|route| rt.check_mesh_route(peer_id, route).is_ok())
 }
 
 fn update_destination(
@@ -207,6 +208,7 @@ fn update_destination(
     let local = rt.private_route.hops.first()?;
     cached_verified_dm_route(rt, &contact.contact_id, allow_remote)
         .or_else(|| PrivateRoute::from_bytes(&contact.route_blob).ok())
+        .filter(|route| rt.check_mesh_route(&contact.contact_id, route).is_ok())
         .filter(|route| {
             is_relay_tunnel_route(route, allow_remote) && route.hops[0].hop_pk != local.hop_pk
         })
@@ -288,6 +290,9 @@ impl DaemonCore {
             let mut updates = Vec::new();
             let route_bytes = rt.private_route.to_bytes()?;
             for contact in &contacts {
+                if rt.check_mesh_contact(contact).is_err() {
+                    continue;
+                }
                 let Some(peer) = verified_descriptor(contact) else {
                     continue;
                 };
@@ -432,7 +437,7 @@ impl DaemonCore {
             return None;
         }
         let (cap, _) = route_keys(&rt.identity, &peer, peer.account_id(), rt.account_id).ok()?;
-        open_route_at(
+        let route = open_route_at(
             &cap,
             &peer,
             &entry,
@@ -440,6 +445,7 @@ impl DaemonCore {
             unix_ms(),
             true,
         )?;
+        rt.check_mesh_route(&peer_id, &route).ok()?;
         rt.vault
             .remember_verified_dm_route(&peer_id, entry.seq, bytes)
             .ok()?;
@@ -498,6 +504,9 @@ impl DaemonCore {
         stored: &PrivateRoute,
         vault: &VaultDb,
     ) -> Result<Option<PrivateRoute>> {
+        if !self.mesh_route_allowed(peer_id, stored) {
+            return Err(wbg_overlay::OverlayError::MeshAccessDenied.into());
+        }
         let relays = self.overlay.relay_peers().await;
         let allow_remote = self.config.allows_remote_overlay();
         let (session, cached) = {
@@ -530,6 +539,7 @@ impl DaemonCore {
         let (cap, peer, session) = {
             let guard = self.unlocked.lock().await;
             let rt = guard.as_ref()?;
+            rt.check_mesh_account(peer_id).ok()?;
             let peer = verified_descriptor(&rt.vault.get_contact(peer_id).ok()??)?;
             let (cap, _) =
                 route_keys(&rt.identity, &peer, peer.account_id(), rt.account_id).ok()?;
@@ -585,6 +595,7 @@ impl DaemonCore {
                         bytes,
                     ))
                 })
+                .filter(|(_, route, _)| rt.check_mesh_route(peer_id, route).is_ok())
                 .max_by_key(|(seq, _, _)| *seq)?;
             if seq > cache_seq {
                 rt.vault

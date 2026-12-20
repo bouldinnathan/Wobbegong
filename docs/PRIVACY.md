@@ -93,6 +93,16 @@ Each profile has its own local rules. Revoking a device closes connections
 and stops new mailbox access. Existing ciphertext can remain on disk
 until normal retention or eviction removes it.
 
+In the [managed group pilot](PRIVATE_ROUTER_DIRECTORY.md#run-a-managed-group-pilot),
+client administrators and members with access to the local policy can
+read the group's account IDs and device keys. The router policy uses
+public device keys without account IDs. The initial handshake reveals
+that a peer requested managed routing. The signed, encrypted invitation
+contains the group label. Public handle publication, outside relay hints
+and automatic directory replication are disabled. Each member still needs
+to check the contact's safety code. Rules take effect on each machine
+when its own copy changes. Never reuse an identity between groups.
+
 ## Development build after v0.1.4 — optional middle routers
 
 A [separate signed list](PRIVATE_ROUTER_DIRECTORY.md#use-a-backup-path-for-dms)

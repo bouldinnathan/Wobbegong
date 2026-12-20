@@ -88,6 +88,11 @@ use crate::types::{
 };
 use crate::video::{MediaChunkCache, playable_video_type};
 
+#[cfg(test)]
+#[path = "managed_mesh_tests.rs"]
+mod managed_mesh_tests;
+#[path = "membership.rs"]
+mod membership;
 #[path = "network.rs"]
 mod network;
 
@@ -129,6 +134,7 @@ struct ContactDirectoryPayload {
 
 /// Unlocked in-memory cryptographic state dropped and zeroized on `account/lock` or shutdown.
 pub(crate) struct UnlockedRuntime {
+    members: Arc<StdRwLock<crate::mesh_access::Members>>,
     pub(crate) vault: Arc<VaultDb>,
     // Clients can observe the session ending without retaining the old vault.
     pub(crate) session_lifetime: watch::Sender<()>,
@@ -169,6 +175,7 @@ impl UnlockedRuntime {
             .vault
             .get_contact(contact_id)?
             .ok_or_else(|| DaemonError::NotFound(format!("contact {contact_id}")))?;
+        self.check_mesh_contact(&contact)?;
         if !contact.verified && self.vault.require_verified_contacts()? {
             return Err(DaemonError::Forbidden(
                 "Verify this contact's safety code before sending or calling.".to_owned(),
@@ -247,6 +254,7 @@ impl RelayRetries {
 
 /// Shared headless daemon state coordinating overlay, DHT, `BlockStore`, and `VaultDb`.
 pub(crate) struct DaemonCore {
+    members: Arc<StdRwLock<crate::mesh_access::Members>>,
     pub(crate) config: DaemonConfig,
     pub(crate) overlay: OverlayNode,
     pub(crate) dht: DhtEngine,
@@ -304,10 +312,6 @@ impl DaemonCore {
     ) -> Result<(Arc<Self>, Vec<JoinHandle<()>>)> {
         config.validate()?;
         let data_dir_lock = acquire_data_dir_lock(&config.data_dir)?;
-        let mut mesh_access = crate::mesh_access::startup(&config.data_dir)?;
-        if mesh_access.is_restricted() {
-            config.advertise_on_lan = false;
-        }
         let network = network::NetworkState::load(&mut config);
         let vault_status = config.vault_status();
         if config.managed_router && vault_status != VaultStatus::Missing {
@@ -323,6 +327,17 @@ impl DaemonCore {
         }
 
         let hop_keypair = load_or_create_hop_key(&config.data_dir)?;
+        let mut policy = crate::mesh_access::startup(
+            &config.data_dir,
+            hop_keypair.public_key(),
+            config.relay_enabled,
+        )?;
+        if policy.access.is_restricted() {
+            config.advertise_on_lan = false;
+        }
+        if policy.members.managed() {
+            config.publish_public_handles = false;
+        }
         let blockstore = Arc::new(BlockStore::open(
             &config.data_dir.join("blocks"),
             config.media_quota_bytes,
@@ -360,7 +375,7 @@ impl DaemonCore {
             quic_listen_addr: None,
             relay_enabled: config.relay_enabled,
             private_router_directory: config.private_router_directory,
-            mesh_access: mesh_access.clone(),
+            mesh_access: policy.access.clone(),
             relay_forward_bytes_per_sec: config
                 .managed_router
                 .then_some(MANAGED_ROUTER_FORWARD_BYTES_PER_SEC),
@@ -376,6 +391,7 @@ impl DaemonCore {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
         let core = Arc::new(Self {
+            members: Arc::new(StdRwLock::new(policy.members.clone())),
             config,
             overlay,
             dht,
@@ -435,7 +451,7 @@ impl DaemonCore {
         ];
         // Enabling a private profile requires a restart, so every listener
         // and discovery worker starts under the same admission policy.
-        if mesh_access.is_restricted() {
+        if policy.access.is_restricted() {
             let core = Arc::clone(&core);
             let mut stop = shutdown_rx.clone();
             tasks.push(tokio::spawn(async move {
@@ -448,10 +464,12 @@ impl DaemonCore {
                     if crate::mesh_access::refresh(
                         &core.config.data_dir,
                         &core.overlay,
-                        &mut mesh_access,
+                        &mut policy,
+                        &core.members,
                     )
                     .await
                     {
+                        core.check_local_enrollment().await;
                         core.network.wake.notify_one();
                         core.outbox_notify.notify_one();
                     }
@@ -1119,7 +1137,7 @@ impl DaemonCore {
                 .as_ref()
                 .is_none_or(|d| d.pins.contains(&hop.to_peer_spec()))
         };
-        let allowed = |hop: &RouteHop| listed(hop) && self.overlay.mesh_allows(&hop.hop_pk);
+        let allowed = |hop: &RouteHop| listed(hop) && self.overlay.mesh_router_allowed(&hop.hop_pk);
         let live = self.overlay.inbound_router_links().await;
         if let Some((identity, approved)) = change {
             if approved {
@@ -1352,6 +1370,7 @@ impl DaemonCore {
         self.existing_vault_seen.store(true, Ordering::Relaxed);
 
         let runtime = UnlockedRuntime {
+            members: Arc::clone(&self.members),
             vault,
             session_lifetime: watch::channel(()).0,
             discord_archives_changed: watch::channel(()).0,
@@ -1561,10 +1580,21 @@ impl DaemonCore {
             }
         }
 
-        let private_route = self.allocate_active_private_route().await?;
+        let mut private_route = self.allocate_active_private_route().await?;
+        // An offline restart must not advertise the direct listener to a
+        // private group. Keep the last approved return route for queued DMs.
+        if self.managed_mesh()
+            && !self.mesh_route_allowed(&account_id_str, &private_route)
+            && let Ok(saved) = PrivateRoute::from_bytes(&local.route_secret_blob)
+            && saved.target_pk == self.overlay.hop_public_key()
+            && self.mesh_route_allowed(&account_id_str, &saved)
+        {
+            private_route = saved;
+        }
         let _ = vault.update_local_route_secret(&private_route.to_bytes()?);
 
         let runtime = UnlockedRuntime {
+            members: Arc::clone(&self.members),
             vault,
             session_lifetime: watch::channel(()).0,
             discord_archives_changed: watch::channel(()).0,
@@ -1610,6 +1640,8 @@ impl DaemonCore {
         let mut guard = self.unlocked.lock().await;
         self.set_unlocked_vault_mirror(Some(Arc::clone(&runtime.vault)));
         *guard = Some(runtime);
+        drop(guard);
+        self.check_local_enrollment().await;
         self.network.wake.notify_one();
     }
 
@@ -1931,6 +1963,9 @@ impl DaemonCore {
     }
 
     pub(crate) async fn connect_relay_hints(&self, hints: &[String]) {
+        if self.managed_mesh() {
+            return;
+        }
         if hints.is_empty() || self.config.relay_enabled || !self.config.automatic_relay_discovery {
             return;
         }
@@ -1970,7 +2005,8 @@ impl DaemonCore {
     }
 
     pub(crate) async fn connect_verified_route_relay(&self, hop: &RouteHop) -> bool {
-        if !self.config.reconnect_saved_relays
+        if self.managed_mesh()
+            || !self.config.reconnect_saved_relays
             || !self.config.automatic_relay_discovery
             || self.config.relay_enabled
         {
@@ -2024,6 +2060,9 @@ impl DaemonCore {
     }
 
     pub(crate) async fn discover_and_connect_mesh_relays(&self, force: bool) -> usize {
+        if self.overlay.mesh_restricted() {
+            return 0;
+        }
         if !self.config.automatic_relay_discovery || (self.config.relay_enabled && !force) {
             return 0;
         }
@@ -2180,6 +2219,7 @@ impl DaemonCore {
         if self.network.offline() {
             return Err(DaemonError::RemoteTransportDisabled);
         }
+        self.check_managed_send(dest, &message).await?;
         if self.overlay.mesh_restricted() {
             for hop in &dest.hops {
                 crate::mesh_access::check(&self.overlay, Some(&hop.hop_pk))?;
@@ -2275,7 +2315,10 @@ impl DaemonCore {
         }
         // A cached route may outlive its router's authorization. Do not dial
         // a withdrawn recommendation as the direct fallback for a message.
-        if (self.discovery_allowed() || self.config.allow_pinned_remote_relays) && !connected_entry
+        if (self.managed_mesh()
+            || self.discovery_allowed()
+            || self.config.allow_pinned_remote_relays)
+            && !connected_entry
         {
             return Err(DaemonError::RemoteTransportDisabled);
         }
@@ -2726,6 +2769,9 @@ impl DaemonCore {
     }
 
     async fn publish_local_directory_record(&self) -> Result<()> {
+        if self.managed_mesh() {
+            return Ok(());
+        }
         let (owner_pk, schema, entry) = {
             let guard = self.unlocked.lock().await;
             let Some(rt) = guard.as_ref() else {
@@ -2814,6 +2860,9 @@ impl DaemonCore {
     }
 
     async fn replicate_all_local_dht_to_peers(&self) -> Result<()> {
+        if self.managed_mesh() {
+            return Ok(());
+        }
         if self.relay_dht.is_some() {
             return Ok(());
         }
@@ -2948,7 +2997,12 @@ impl DaemonCore {
         let (fresh_route, relay_hints) = during_vault_session(&mut session, async {
             self.ensure_configured_relays_connected(false).await;
             let route = self.allocate_active_private_route().await?;
-            Ok((route, self.active_relay_hints().await))
+            let hints = if self.managed_mesh() {
+                Vec::new()
+            } else {
+                self.active_relay_hints().await
+            };
+            Ok((route, hints))
         })
         .await?;
 
@@ -2956,6 +3010,7 @@ impl DaemonCore {
             let mut guard = self.unlocked.lock().await;
             require_vault_session(&session)?;
             let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
+            rt.check_mesh_route(&rt.account_id_str, &fresh_route)?;
             let issued_at_ms = unix_ms();
             Self::prune_expired_contact_invites(rt, issued_at_ms)?;
             if rt.pending_invites.len() >= MAX_ACTIVE_CONTACT_INVITES {
@@ -2978,6 +3033,7 @@ impl DaemonCore {
             let seq = rt.vault.next_local_seq()?;
 
             let offer = InviteOfferPayload {
+                mesh: rt.roster().mesh().map(str::to_owned),
                 inviter_alias: rt.alias.clone(),
                 prekey_bundle_bytes: prekey_bundle.to_bytes()?,
                 inviter_route_bytes: rt.private_route.to_bytes()?,
@@ -2997,6 +3053,7 @@ impl DaemonCore {
             let schema_cbor = invite_bundle.schema.to_canonical_cbor()?;
 
             let wire_token = InviteWireToken {
+                managed_mesh: rt.roster().managed(),
                 invitee_cap_token: invite_bundle.invitee_capability.encode_token()?,
                 schema_cbor,
                 fallback_slot0_cbor: slot0_cbor,
@@ -3229,6 +3286,11 @@ impl DaemonCore {
         let record_id_bytes = invitee_cap.record_id.to_bytes();
         let inviter_id = prekey_bundle.identity.account_id();
         let inviter_id_str = inviter_id.to_wbg0_string();
+        rt.check_mesh_route(
+            &inviter_id_str,
+            &PrivateRoute::from_bytes(&offer.inviter_route_bytes)?,
+        )?;
+        rt.check_mesh_route(&rt.account_id_str, &my_fresh_route)?;
         if inviter_id == rt.account_id {
             return Err(DaemonError::InvalidInput(
                 "cannot accept own contact invite".to_string(),
@@ -3253,6 +3315,7 @@ impl DaemonCore {
         let prime_ratchet = session.encrypt(&prime_payload)?;
 
         let resp_payload = InviteResponsePayload {
+            mesh: rt.roster().mesh().map(str::to_owned),
             responder_alias: rt.alias.clone(),
             responder_descriptor_bytes: rt.descriptor.to_bytes()?,
             responder_route_bytes: my_route_bytes,
@@ -3315,6 +3378,9 @@ impl DaemonCore {
         let mut session = self.vault_session().await?;
         let wire: InviteWireToken = decode_wbg0_cbor_string(trimmed_code)
             .map_err(|_| DaemonError::InvalidInput("malformed WBG0 invite_code".to_string()))?;
+        if wire.managed_mesh != self.managed_mesh() {
+            return Err(membership::denied());
+        }
         let invitee_cap =
             RecordCapability::decode_token(&wire.invitee_cap_token).map_err(|_| {
                 DaemonError::InvalidInput("invalid invite capability token".to_string())
@@ -3340,6 +3406,11 @@ impl DaemonCore {
         }
         let inviter_route = PrivateRoute::from_bytes(&offer.inviter_route_bytes)?;
         let inviter_id_str = prekey_bundle.identity.account_id().to_wbg0_string();
+        if offer.mesh.as_deref() != self.roster().mesh()
+            || !self.mesh_route_allowed(&inviter_id_str, &inviter_route)
+        {
+            return Err(membership::denied());
+        }
         let my_fresh_route = during_vault_session(&mut session, async {
             self.connect_relay_hints(&wire.relay_hints).await;
             self.ensure_contact_invite_not_revoked(&invitee_cap, slot0_entry.seq)
@@ -3391,6 +3462,9 @@ impl DaemonCore {
     /// a 3-DH `X3DH` + `DoubleRatchetSession` without manual invite codes.
     #[allow(clippy::too_many_lines)]
     pub(crate) async fn resolve_contact(&self, req: ResolveContactRequest) -> Result<ContactView> {
+        if self.managed_mesh() {
+            return Err(membership::denied());
+        }
         let mut session = self.vault_session().await?;
         let (canonical_address, dial_addr, _display_domain) =
             parse_handle_address(req.address.trim())?;
@@ -3626,6 +3700,9 @@ impl DaemonCore {
 
         let plain = Zeroizing::new(open_invite_response(&inviter_cap, slot1_entry)?);
         let resp: InviteResponsePayload = decode_cbor_slice(&plain)?;
+        if resp.mesh.as_deref() != rt.roster().mesh() {
+            return Err(membership::denied());
+        }
         let responder_desc = IdentityDescriptor::from_bytes(&resp.responder_descriptor_bytes)?;
         if resp.x3dh_header.sender_identity != responder_desc {
             return Err(DaemonError::InvalidInput(
@@ -3639,7 +3716,8 @@ impl DaemonCore {
                 "self handshake rejected".to_string(),
             ));
         }
-        let _ = PrivateRoute::from_bytes(&resp.responder_route_bytes)?;
+        let responder_route = PrivateRoute::from_bytes(&resp.responder_route_bytes)?;
+        rt.check_mesh_route(&responder_id_str, &responder_route)?;
         if resp.x3dh_header.signed_prekey_id != pending.signed_prekey_id
             || resp.x3dh_header.one_time_prekey_id != Some(pending.one_time_prekey_id)
         {
@@ -3680,6 +3758,13 @@ impl DaemonCore {
         let prime_msg = RatchetMessage::from_bytes(&resp.prime_ratchet_bytes)?;
         let prime_plain = Zeroizing::new(session.decrypt(&prime_msg)?);
         let prime_wire: DmWirePayload = decode_cbor_slice(&prime_plain)?;
+        if rt.roster().managed()
+            && !matches!(&prime_wire,
+            DmWirePayload::SessionPrime { sender_route_bytes, .. }
+                if *sender_route_bytes == resp.responder_route_bytes)
+        {
+            return Err(membership::denied());
+        }
         if !matches!(prime_wire, DmWirePayload::SessionPrime { .. }) {
             return Err(DaemonError::InvalidInput(
                 "invalid invitation session confirmation".into(),
@@ -4602,6 +4687,12 @@ impl DaemonCore {
                 sender_route_bytes, ..
             } => sender_route_bytes,
         };
+        if rt.roster().managed() {
+            rt.check_mesh_route(
+                &contact.contact_id,
+                &PrivateRoute::from_bytes(sender_route)?,
+            )?;
+        }
         if PrivateRoute::from_bytes(sender_route).is_ok() {
             contact.route_blob.clone_from(sender_route);
             contact.updated_at_ms = session.updated_at_ms;
@@ -4929,8 +5020,15 @@ impl DaemonCore {
             if rt.account_id.to_bytes() != recipient_id_bytes {
                 return Ok(());
             }
+            rt.check_mesh_account(&sender_id_str)?;
+            if rt.roster().managed() && direct_x3dh_env.is_some() {
+                return Err(membership::denied());
+            }
 
             let existing_contact = rt.vault.get_contact(&sender_id_str)?;
+            if let Some(contact) = &existing_contact {
+                rt.check_mesh_contact(contact)?;
+            }
             let has_session = rt.vault.get_dm_session(&sender_id_str)?.is_some();
 
             if existing_contact.is_none() || !has_session {
@@ -5140,6 +5238,9 @@ impl DaemonCore {
         else {
             return Ok(());
         };
+        if !self.mesh_route_allowed(peer_id_str, route) {
+            return Err(membership::denied());
+        }
         // A retried DM keeps its original encrypted reply route. When our
         // tunnel to that relay has gone away, use the contact's signed update.
         let refreshed_route = self.preferred_dm_route(peer_id_str, route, vault).await?;
@@ -5179,7 +5280,8 @@ impl DaemonCore {
             let Some(msg) = rt.vault.get_message(msg_id)? else {
                 return Ok(());
             };
-            // Only the intended DM recipient contact may advance our sent DM's receipt!
+            rt.check_mesh_account(&ack_sender)?;
+            // Only the intended DM recipient can confirm delivery.
             if msg.scope_kind != MessageScopeKind::Dm
                 || msg.scope_id != ack_sender
                 || msg.sender_id != rt.account_id_str
@@ -5454,7 +5556,12 @@ impl DaemonCore {
                         vault_arc.ack_outbox_entry(entry_id)?;
                         continue;
                     }
-                    let sent_ok = if let Some(r) = route.as_ref() {
+                    let sent_ok = if let Some(r) = route.as_ref()
+                        && (!self.managed_mesh()
+                            || peer_id
+                                .as_ref()
+                                .is_some_and(|id| self.mesh_route_allowed(id, r)))
+                    {
                         self.send_route_message(r, message).await.is_ok()
                     } else {
                         false
@@ -5488,13 +5595,16 @@ impl DaemonCore {
             let refreshed = self.refresh_verified_dm_route(peer_id).await;
             refreshed_routes.insert(peer_id.to_owned(), refreshed);
         }
-        if let Some(Some(refreshed)) = refreshed_routes.get(peer_id) {
+        if let Some(Some(refreshed)) = refreshed_routes.get(peer_id)
+            && self.mesh_route_allowed(peer_id, refreshed)
+        {
             return Some(refreshed.clone());
         }
         let guard = self.unlocked.lock().await;
         let rt = guard.as_ref()?;
         if let Ok(Some(contact)) = rt.vault.get_contact(peer_id)
             && let Ok(route) = PrivateRoute::from_bytes(&contact.route_blob)
+            && rt.check_mesh_route(peer_id, &route).is_ok()
         {
             return Some(route);
         }
@@ -5533,6 +5643,18 @@ impl DaemonCore {
     }
 
     async fn process_unlocked_app_message(&self, message: AppMessage) {
+        // The managed pilot admits only contact invitations and encrypted DMs.
+        if self.managed_mesh()
+            && !matches!(
+                message,
+                AppMessage::DmRouteUpdate { .. }
+                    | AppMessage::DmRatchetFrame { .. }
+                    | AppMessage::DmReceiptAck { .. }
+                    | AppMessage::InviteHandshake { .. }
+            )
+        {
+            return;
+        }
         match message {
             AppMessage::DmRouteUpdate {
                 sender_id,
@@ -6605,6 +6727,9 @@ fn directory_reply_error(error: &DaemonError) -> String {
 fn handle_dht_register_call(owner_pk: [u8; 32], schema_cbor: &[u8], core: &DaemonCore) -> AppReply {
     let register = || -> Result<OpaqueRecordId> {
         let schema = DhtSchema::from_canonical_cbor(schema_cbor)?;
+        if core.managed_mesh() && matches!(schema, DhtSchema::FirstClaimant { .. }) {
+            return Err(membership::denied());
+        }
         let id = OpaqueRecordId::derive(&owner_pk, &schema)?;
         core.store_dht_record(id, owner_pk, schema)
     };
@@ -6642,6 +6767,11 @@ fn handle_dht_put_call(
 }
 
 fn handle_overlay_rpc_call(call: AppCall, core: &DaemonCore) -> AppReply {
+    if core.managed_mesh() && !core.config.relay_enabled {
+        return AppReply::Error {
+            message: "managed clients do not host records".into(),
+        };
+    }
     let dht = &core.dht;
     let blockstore = &core.blockstore;
     let relay_capable = core.config.relay_enabled;

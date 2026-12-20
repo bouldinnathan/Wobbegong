@@ -96,10 +96,10 @@ Four checks remain open in the release view.
 
 ### What to work on next
 
-1. **Bind private accounts to approved devices.** The installed trial
-   covered two routers. Development builds passed three-router failover,
-   mailbox confirmation and per-profile device controls. Check enrollment,
-   user revocation and isolation from outside nodes next.
+1. **Review public routing before recommending operators.** The installed
+   trial covered two routers. Development builds passed three-router
+   failover and a managed group trial. Keep public recommendations off
+   until operators, abuse controls and shutdown procedures are ready.
 2. Follow **Daily usability** in order. Fix the first thing that actually
    stops the conversation. Start using the private text path as soon as it
    works. Keep another way to contact the other person during the trial.
@@ -322,7 +322,14 @@ describes the development build's router and device controls. A block
 closed existing links and followed the same key to a different IP.
 Anonymous submissions and blocked mailbox writes failed. Allowed
 traffic succeeded. Losing the policy denied access across restart.
-Account membership and group isolation remain NET-17 and NET-18.
+The [managed group trial](PRIVATE_ROUTER_DIRECTORY.md#run-a-managed-group-pilot)
+used two enrolled accounts, a private router and an outside personal
+profile on loopback. It delivered encrypted text and receipts both ways.
+Both profiles rejected cross-group invitations, even after removal of
+the compatibility hint. A suggested outside router received no bootstrap
+requests. Losing the router kept a DM queued. Revoking a device closed
+its link and prevented delivery after restart while preserving history.
+This is a development pilot with manually distributed membership files.
 Complete the public exposure review in NET-10
 before enabling public recommendations through NET-07 and NET-12.
 Independent and private installations must keep working without a public list.
@@ -356,8 +363,8 @@ the router identity and the client reconnected on TCP 19410.
 - [x] NET-14 Support outbound-only helpers and isolated LANs without port forwarding. Mark reachability separately and keep private traffic off unapproved paths.
 - [ ] NET-15 Let recipients set hourly and daily limits on unsolicited requests. Bound relay traffic separately. Preserve valid personal invitations and explicit blocks without public identity tracking.
 - [x] NET-16 Give each mesh its own router and node allowlists and blocklists based on verified identity. Blocks take precedence. Close blocked sessions and enforce the same rules on incoming and outgoing connections, saved peers, discovery and retries. Check that a change of IP address cannot bypass a block.
-- [ ] NET-17 Pilot an optional private mesh for a company or group. Enroll approved routers, devices and users through a trusted invitation or managed profile. Reject outsiders by default. Enforce membership at endpoints and routers for messages, invitations, forwarding and storage in both directions. Support revocation and keep personal profiles separate.
-- [ ] NET-18 Verify private isolation with two company members and an outside node. Check internal delivery, outside contact in both directions, a public route suggested by a member, a revoked device and a restart. When all private routers fail, queue messages or show an error. Never contact public discovery, publish private records, bridge meshes or fall back to public routes.
+- [x] NET-17 Pilot an optional private mesh for a company or group. Enroll approved routers, devices and users through a trusted invitation or managed profile. Reject outsiders by default. Enforce membership at endpoints and routers for messages, invitations, forwarding and storage in both directions. Support revocation and keep personal profiles separate.
+- [x] NET-18 Verify private isolation with two company members and an outside node. Check internal delivery, outside contact in both directions, a public route suggested by a member, a revoked device and a restart. When all private routers fail, queue messages or show an error. Never contact public discovery, publish private records, bridge meshes or fall back to public routes.
 
 **Exit** — Two users on different routers can exchange encrypted messages
 and receipts after an outage without trusting an unknown key, changing

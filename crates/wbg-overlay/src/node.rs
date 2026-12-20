@@ -696,7 +696,7 @@ impl NodeState {
         destination: RelayDestination,
         key: &[u8; 32],
     ) -> Option<mpsc::Sender<PendingRelayForward>> {
-        if !self.relay_enabled || !self.admits(key) {
+        if !self.relay_enabled || !self.router_allowed(key) {
             return None;
         }
         if let Some(writer) = self
@@ -729,11 +729,11 @@ impl NodeState {
     }
 
     async fn inbound_router_allowed(&self, addr: SocketAddr, key: &[u8; 32]) -> bool {
-        self.inbound_router_pins
-            .read()
-            .await
-            .iter()
-            .any(|hop| hop.hop_pk == *key && numeric_relay_socket(&hop.addr) == Some(addr))
+        let pins = self.inbound_router_pins.read().await;
+        self.router_allowed(key)
+            && pins
+                .iter()
+                .any(|hop| hop.hop_pk == *key && numeric_relay_socket(&hop.addr) == Some(addr))
     }
 
     async fn retire_disconnected_discovery_tunnel(
@@ -904,7 +904,12 @@ impl OverlayNode {
             local_addr,
             relay_advertise_addr: config.relay_advertise_addr,
             private_router_directory: config.private_router_directory,
-            mesh_access: watch::channel(config.mesh_access).0,
+            mesh_access: watch::channel(
+                config
+                    .mesh_access
+                    .for_node(&hop_keypair.public_key(), config.relay_enabled),
+            )
+            .0,
             quic_addr,
             quic_endpoint: quic_endpoint.clone(),
             relay_enabled: config.relay_enabled,
@@ -1119,7 +1124,9 @@ impl OverlayNode {
     ) -> Result<()> {
         let mut stream = self.state.connect_tcp(&self.listen_addr_string()).await?;
         let io_timeout = self.state.io_timeout;
-        let reply = perform_bootstrap_client_handshake_full(&mut stream, io_timeout).await?;
+        let reply =
+            perform_bootstrap_client_handshake_full(&mut stream, io_timeout, self.state.managed())
+                .await?;
         assert!(reply.mailbox_receipts);
         let bind_nonce = perform_client_tunnel_bind(
             &mut stream,
@@ -1373,11 +1380,14 @@ impl OverlayNode {
         check: impl FnOnce(&PeerEntry) -> std::result::Result<(), E>,
     ) -> std::result::Result<PeerEntry, E> {
         let (addr, pinned_pk_opt) = parse_peer_spec(peer_spec)?;
-        self.state.check_mesh(pinned_pk_opt.as_ref())?;
+        self.state.check_router(pinned_pk_opt.as_ref())?;
+        let managed = self.state.managed();
         // A private managed router may offer its own return path to a
         // signed-list peer. Ordinary recommendations remain client-only.
         let offer_return_path = pinned_pk_opt.is_some()
-            && (mode != TcpPeerDial::DiscoveredRelay || self.state.private_router_directory);
+            && (mode != TcpPeerDial::DiscoveredRelay
+                || self.state.private_router_directory
+                || managed);
         let endpoint = canonical_relay_endpoint(&addr);
         let selected = matches!(mode, TcpPeerDial::Selected { .. });
         let replacement_endpoint =
@@ -1396,10 +1406,15 @@ impl OverlayNode {
 
         let negotiate = async {
             let mut stream = self.state.connect_tcp(&addr).await?;
-            let reply =
-                perform_bootstrap_client_handshake_full(&mut stream, self.state.io_timeout).await?;
+            let reply = perform_bootstrap_client_handshake_full(
+                &mut stream,
+                self.state.io_timeout,
+                managed,
+            )
+            .await?;
             let descriptor = reply.descriptor;
-            self.state.check_mesh(Some(&descriptor.hop_x25519_pk))?;
+            self.state
+                .check_router_session(&descriptor.hop_x25519_pk, managed)?;
             if self.mesh_restricted() && reply.submission_challenge.is_none() {
                 return Err(OverlayError::MeshAccessDenied);
             }
@@ -1416,6 +1431,9 @@ impl OverlayNode {
             };
             let remote_relay = entry.relay_capable
                 && !bool::from(entry.hop_x25519_pk.ct_eq(&self.hop_public_key()));
+            if managed && !remote_relay {
+                return Err(OverlayError::MeshAccessDenied.into());
+            }
             if !matches!(
                 mode,
                 TcpPeerDial::AnyPeer
@@ -1440,6 +1458,8 @@ impl OverlayNode {
                 .state
                 .reserve_outbound_relay(&entry.hop_x25519_pk, mode, replacement_endpoint)
                 .await?;
+            self.state
+                .check_router_session(&entry.hop_x25519_pk, managed)?;
             if self.state.relay_enabled {
                 let _ = announce_and_query_relay_directory(
                     &mut stream,
@@ -1450,6 +1470,8 @@ impl OverlayNode {
                 )
                 .await;
             }
+            self.state
+                .check_router_session(&entry.hop_x25519_pk, managed)?;
             let mailbox_nonce = perform_client_tunnel_bind(
                 &mut stream,
                 &self.state.hop_keypair,
@@ -1480,7 +1502,8 @@ impl OverlayNode {
                 let mut tunnels = self.state.outbound_tunnels.lock().await;
                 // Confirm the slot and persist the pin before removing any
                 // live state. No await separates persistence and installation.
-                self.state.check_mesh(Some(&entry.hop_x25519_pk))?;
+                self.state
+                    .check_router_session(&entry.hop_x25519_pk, managed)?;
                 let (mut slot, previous) = match reservation {
                     OutboundRelayReservation::New(slot) => {
                         check(&entry)?;
@@ -1547,7 +1570,10 @@ impl OverlayNode {
         }
 
         let mut peers = self.state.peers.write().await;
-        self.state.check_mesh(Some(&entry.hop_x25519_pk))?;
+        self.state.check_router(Some(&entry.hop_x25519_pk))?;
+        if self.state.managed() {
+            return Err(OverlayError::MeshAccessDenied.into());
+        }
         check(&entry)?;
         Self::upsert_peer(&mut peers, &entry);
         Ok(entry)
@@ -1670,12 +1696,16 @@ impl OverlayNode {
         let hello_env = SealedEnvelope::seal_bootstrap_hello(&BootstrapHello {
             reply_ephemeral_pk: reply_eph.public_key(),
             challenge,
+            managed_mesh: false,
         })?;
         write_envelope_frame(&mut send, &hello_env, self.state.io_timeout).await?;
         let _ = send.finish();
 
         let reply_env = read_client_envelope_frame(&mut recv, self.state.io_timeout).await?;
         let reply = reply_env.open_bootstrap_reply_full(reply_eph.secret_bytes(), &challenge)?;
+        if reply.managed_mesh || self.mesh_restricted() {
+            return Err(OverlayError::MeshAccessDenied);
+        }
         let descriptor = reply.descriptor;
 
         if let Some(expected_pk) = pinned_pk_opt
@@ -1722,6 +1752,7 @@ impl OverlayNode {
         let tunnels = self.state.outbound_tunnels.lock().await;
         peers
             .iter()
+            .filter(|peer| self.mesh_router_allowed(&peer.hop_x25519_pk))
             .filter(|peer| {
                 tunnels
                     .get(&peer.hop_x25519_pk)
@@ -1797,6 +1828,9 @@ impl OverlayNode {
         remote_addr: SocketAddr,
         envelope: &SealedEnvelope,
     ) -> Result<()> {
+        if self.state.managed() {
+            return Err(OverlayError::MeshAccessDenied);
+        }
         self.state.check_outbound_target(Some(remote_addr))?;
         let endpoint = self
             .state
@@ -1920,6 +1954,7 @@ impl OverlayNode {
         write_envelope_frame(&mut stream, &outbound_env, self.state.io_timeout).await?;
 
         let reply_env = read_client_envelope_frame(&mut stream, self.state.rpc_timeout).await?;
+        self.state.check_router(Some(&peer.hop_pk))?;
         let reply_bytes = reply_env.open_with_x25519(reply_eph.secret_bytes())?;
         let decoded = OverlayPacket::from_bytes(&reply_bytes)?;
         match decoded {
@@ -1933,8 +1968,11 @@ impl OverlayNode {
 
     /// Replace local approvals for return paths. This never dials or advertises
     /// a pin. Withdrawal also applies to already connected routers.
-    pub async fn set_inbound_router_pins(&self, pins: Vec<RouteHop>) {
+    pub async fn set_inbound_router_pins(&self, mut pins: Vec<RouteHop>) {
         let mut current = self.state.inbound_router_pins.write().await;
+        if self.state.managed() {
+            pins.retain(|hop| self.mesh_router_allowed(&hop.hop_pk));
+        }
         if *current == pins {
             return;
         }
@@ -1951,7 +1989,8 @@ impl OverlayNode {
             .iter()
             .filter_map(|(key, tunnel)| {
                 let (addr, writer) = tunnel.router.as_ref()?;
-                (!writer.is_closed()).then(|| RouteHop::new(addr.to_string(), *key))
+                (!writer.is_closed() && self.mesh_router_allowed(key))
+                    .then(|| RouteHop::new(addr.to_string(), *key))
             })
             .collect()
     }
@@ -1966,7 +2005,10 @@ impl OverlayNode {
             .iter()
             .filter_map(|(key, tunnel)| {
                 let addr = tunnel.legacy_router?;
-                (!tunnel.sender.is_closed()).then(|| RouteHop::new(addr.to_string(), *key))
+                (!tunnel.sender.is_closed()
+                    && !self.state.managed()
+                    && self.mesh_router_allowed(key))
+                .then(|| RouteHop::new(addr.to_string(), *key))
             })
             .collect()
     }
@@ -2017,6 +2059,9 @@ impl OverlayNode {
         next_hop: &RouteHop,
         wait: bool,
     ) -> ForwardingStatus {
+        if !self.mesh_router_allowed(&next_hop.hop_pk) {
+            return ForwardingStatus::NoRoute;
+        }
         let extra = if wait {
             RELAY_FORWARD_WAIT
         } else {
@@ -2204,6 +2249,10 @@ fn spawn_quic_accept_loop(
                     let Some(incoming) = incoming_opt else {
                         break;
                     };
+                    if state.managed() {
+                        incoming.refuse();
+                        continue;
+                    }
                     let peer_ip = incoming.remote_address().ip().to_canonical();
                     let Some(ip_guard) = state.ip_limiter.try_acquire(peer_ip) else {
                         state.dropped_rate_limited.fetch_add(1, Ordering::SeqCst);
@@ -2217,6 +2266,9 @@ fn spawn_quic_accept_loop(
                             return;
                         };
                         while let Ok((send, mut recv)) = conn.accept_bi().await {
+                            if conn_state.managed() {
+                                break;
+                            }
                             let stream_state = Arc::clone(&conn_state);
                             let conn_handle = conn.clone();
                             tokio::spawn(async move {
@@ -2438,6 +2490,7 @@ where
         return Err(OverlayError::RelayDisabled);
     }
 
+    state.check_binding(&client_hop_pk, announcement)?;
     let router_addr = announcement
         .filter(|(_, current)| *current)
         .map(|(addr, _)| addr);
@@ -2451,7 +2504,7 @@ where
     let state_clone = Arc::clone(state);
     let io_timeout = state.io_timeout;
     let mut senders = state.tunnel_senders.lock().await;
-    state.check_mesh(Some(&client_hop_pk))?;
+    state.check_binding(&client_hop_pk, announcement)?;
     let writer_task = tokio::spawn(async move {
         let receipts = mailbox_receipts.then_some((&mut receipt_rx, challenge));
         let mut undelivered = Vec::new();
@@ -2469,6 +2522,10 @@ where
                 tokio::select! {
                     message = rx.recv() => {
                         let Some(env) = message else { break };
+                        if !state_clone.device_allowed(&client_hop_pk)
+                            || (state_clone.managed() && router_addr.is_some()) {
+                            break;
+                        }
                         if write_envelope_frame_shared(&writer_clone, &env, io_timeout).await.is_err() {
                             undelivered.push(env);
                             break;
@@ -2495,7 +2552,7 @@ where
         while let Some(env) = rx.recv().await {
             undelivered.push(env);
         }
-        if !undelivered.is_empty() {
+        if !undelivered.is_empty() && state_clone.device_allowed(&client_hop_pk) {
             state_clone
                 .tunnel_mailboxes
                 .lock()
@@ -2539,6 +2596,9 @@ async fn flush_tunnel_mailbox<W: AsyncWrite + Unpin>(
     conn_id: u64,
     receipts: Option<(&mut mpsc::Receiver<[u8; 16]>, [u8; 16])>,
 ) -> Result<()> {
+    if !state.device_allowed(&target) {
+        return Ok(());
+    }
     let Some(end) = state.tunnel_mailboxes.lock().await.batch_end(&target) else {
         return Ok(());
     };
@@ -2561,6 +2621,9 @@ async fn flush_tunnel_mailbox<W: AsyncWrite + Unpin>(
             break;
         }
         let mut stream = writer.lock().await;
+        if !state.device_allowed(&target) {
+            return Err(OverlayError::MeshAccessDenied);
+        }
         if let Some((_, bind_nonce)) = &receipts {
             let frames = u8::try_from(window.len())
                 .map_err(|_| OverlayError::Transport("invalid mailbox window size"))?;
@@ -2623,6 +2686,7 @@ async fn send_bootstrap_reply<W: AsyncWrite + Unpin>(
         hop_proof: [0; 32],
         relay_bind_challenge,
         submission_challenge,
+        managed_mesh: hello.managed_mesh,
         mailbox_receipts: relay_bind_challenge.is_some(),
         known_relays,
     };
@@ -2647,6 +2711,7 @@ where
     let mut pending_submission = None;
     let mut submission_key = None;
     let mut access = state.mesh_access.subscribe();
+    let initial_access = access.borrow().clone();
     let mut announced_router: Option<(RouteHop, bool)> = None;
     let mut rate_window = RateWindow::new(state.max_frames_per_sec_per_conn);
     let mut link_budget = state.link_forward_limit.map(ForwardBudget::new);
@@ -2667,17 +2732,16 @@ where
                 .or(submission_key);
             let read = read_hard_gated_frame(state, reader, idle_timeout);
             // Never cancel a partial frame for an unrelated policy change.
-            let frame = if let Some(key) = peer {
-                tokio::select! {
-                    biased;
-                    _ = access.wait_for(|policy| !policy.allows(&key)) => {
-                        return Err(OverlayError::MeshAccessDenied);
-                    }
-                    frame = read => frame?,
+            let frame = tokio::select! {
+                biased;
+                _ = access.wait_for(|policy| !policy.keeps_session(&initial_access, peer.as_ref())) => {
+                    return Err(OverlayError::MeshAccessDenied);
                 }
-            } else {
-                read.await?
+                frame = read => frame?,
             };
+            if !access.borrow().keeps_session(&initial_access, peer.as_ref()) {
+                return Err(OverlayError::MeshAccessDenied);
+            }
             if matches!(frame, VerifiedFrame::CleanEof) {
                 return Ok(());
             }
@@ -2699,7 +2763,9 @@ where
             match frame {
                 VerifiedFrame::CleanEof => return Ok(()),
                 VerifiedFrame::Bootstrap(hello) => {
-                    if state.restricted() && (peer.is_some() || peer_ip.is_none()) {
+                    if hello.managed_mesh != state.managed()
+                        || (hello.managed_mesh && !state.router_allowed(&state.hop_keypair.public_key()))
+                        || (state.restricted() && (peer.is_some() || peer_ip.is_none())) {
                         return Err(OverlayError::MeshAccessDenied);
                     }
                     announced_router = None;
@@ -2779,6 +2845,9 @@ where
                     .await?;
                 }
                 VerifiedFrame::Onion(PeelOutcome::TunnelMailboxWindow { bind_nonce, frames }) => {
+                    if state.managed() && !state.device_allowed(&state.hop_keypair.public_key()) {
+                        return Err(OverlayError::MeshAccessDenied);
+                    }
                     if let Some((_, expected)) = outbound_mailbox
                         && bool::from(expected.ct_eq(&bind_nonce))
                     {
@@ -2806,6 +2875,9 @@ where
                     reply_pk,
                     verified_sender_relay_spec,
                 }) => {
+                    if state.managed() {
+                        announced_router = None;
+                    }
                     if state.relay_enabled
                         && let Some(sender_spec) = verified_sender_relay_spec
                     {
@@ -2819,12 +2891,15 @@ where
                                     && peer_ip.is_some_and(|ip| ip.to_canonical().is_loopback()),
                                 &state.hop_keypair.public_key(),
                             )
-                            .filter(|hop| state.admits(&hop.hop_pk))
+                            .filter(|hop| state.router_allowed(&hop.hop_pk))
                             .map(|hop| (hop, grant.challenge == nonce));
                         }
                         if !state.private_router_directory && !state.restricted() {
                             accept_verified_relay_announcement(state, peer_ip, &sender_spec).await;
                         }
+                    }
+                    if state.managed() && !matches!(announced_router, Some((_, true))) {
+                        return Err(OverlayError::MeshAccessDenied);
                     }
                     let specs = if state.relay_enabled {
                         collect_known_relay_specs(state, MAX_GOSSIPED_RELAYS).await
@@ -2853,14 +2928,22 @@ where
                         continue;
                     };
                     let submitting_peer = peer;
+                    // Devices submit on a fresh authenticated stream. Only a
+                    // bound router may carry transit traffic on a persistent link.
+                    if state.managed() && submission_key.is_none()
+                        && !peer.is_some_and(|key| state.router_allowed(&key))
+                    {
+                        return Err(OverlayError::MeshAccessDenied);
+                    }
                     let target = match destination {
-                        RelayDestination::Tunnel(key) => Some(key),
-                        RelayDestination::Tcp(_) | RelayDestination::RouterSession => next_hop_pk,
+                        RelayDestination::Tunnel(key) => state.device_allowed(&key).then_some(key),
+                        RelayDestination::Tcp(_) | RelayDestination::RouterSession => {
+                            next_hop_pk.filter(|key| state.router_allowed(key))
+                        }
                     };
                     if target.is_none()
                         || target == Some(state.hop_keypair.public_key())
                         || target == submitting_peer
-                        || target.is_some_and(|key| !state.admits(&key))
                     {
                         state
                             .dropped_disallowed_relays
@@ -3021,6 +3104,7 @@ where
                                 .or_else(|| outbound_mailbox.map(|(pk, _)| *pk));
                             if let Some(peer) = peer
                                 && route_id.is_none()
+                                && state.router_allowed(&peer)
                             {
                                 state.storage_reports.resolve(peer, ticket, confirmation);
                             }
@@ -3077,17 +3161,22 @@ async fn forward_to_tunnel(
     envelope: SealedEnvelope,
     request_storage: bool,
 ) -> bool {
+    if !state.device_allowed(&target_hop_pk) {
+        return false;
+    }
     // A slow disk must not hold up live tunnels. Check again after waiting
     // for the mailbox so a newly registered tunnel cannot miss the frame.
     let try_live = |senders: &TunnelSenderMap, env| match senders.get(&target_hop_pk) {
-        Some(tunnel) => tunnel.sender.try_send(env).err().map(|e| e.into_inner()),
-        None => Some(env),
+        Some(tunnel) if !state.managed() || tunnel.router.is_none() => {
+            tunnel.sender.try_send(env).err().map(|e| e.into_inner())
+        }
+        _ => Some(env),
     };
     let Some(envelope) = try_live(&*state.tunnel_senders.lock().await, envelope) else {
         return false;
     };
     let mut store = Arc::clone(&state.tunnel_mailboxes).lock_owned().await;
-    if !state.admits(&target_hop_pk) {
+    if !state.device_allowed(&target_hop_pk) {
         return false;
     }
     let Some(envelope) = try_live(&*state.tunnel_senders.lock().await, envelope) else {
@@ -3141,6 +3230,9 @@ async fn dispatch_local_packet<W: AsyncWrite + Unpin>(
             return_route,
             message,
         } => {
+            if state.managed() && !state.device_allowed(&state.hop_keypair.public_key()) {
+                return Err(OverlayError::MeshAccessDenied);
+            }
             let inbound = InboundAppMessage {
                 route_id,
                 return_route,
@@ -3166,6 +3258,9 @@ async fn dispatch_local_packet<W: AsyncWrite + Unpin>(
             reply_to,
             request,
         } => {
+            if state.managed() && !state.router_allowed(&state.hop_keypair.public_key()) {
+                return Err(OverlayError::MeshAccessDenied);
+            }
             if !state.allow_routed_rpc_replies
                 && matches!(
                     reply_to,
@@ -3186,6 +3281,9 @@ async fn dispatch_local_packet<W: AsyncWrite + Unpin>(
 }
 
 async fn forwarding_status(state: &NodeState, hop: &RouteHop) -> ForwardingStatus {
+    if !state.router_allowed(&hop.hop_pk) {
+        return ForwardingStatus::NoRoute;
+    }
     let Some(destination) = RelayDestination::parse(&hop.addr) else {
         return ForwardingStatus::NoRoute;
     };
@@ -3351,9 +3449,7 @@ async fn send_packet_along_hops(
 ) -> Result<()> {
     let serialized = packet.to_bytes()?;
     let first = hops.first().ok_or(OverlayError::InvalidRouteLength(0))?;
-    for hop in hops {
-        state.check_mesh(Some(&hop.hop_pk))?;
-    }
+    state.check_route(hops, packet)?;
 
     // Each DM uses its own first-hop connection. Wait for the
     // first relay to finish reading it before advancing the same journal.
@@ -3368,6 +3464,7 @@ async fn send_packet_along_hops(
         );
     let send = async |envelope: &SealedEnvelope| {
         let mut stream = state.submission_stream(first).await?;
+        state.check_route(hops, packet)?;
         write_envelope_frame(&mut stream, envelope, state.io_timeout).await?;
         if !ordered {
             return Ok(());
@@ -3431,6 +3528,18 @@ async fn send_tcp_envelope(addr: &str, envelope: &SealedEnvelope, state: &NodeSt
 /// # Errors
 /// Returns an error on timeout, invalid proof, or a non-relay endpoint.
 pub async fn preview_relay_key(addr: &str) -> Result<[u8; 32]> {
+    preview_relay(addr, false).await
+}
+
+/// Inspect a pre-authorized router requiring managed membership on both ends.
+///
+/// # Errors
+/// Rejects an ordinary or v1 service, invalid proof, or unavailable router.
+pub async fn preview_managed_relay_key(addr: &str) -> Result<[u8; 32]> {
+    preview_relay(addr, true).await
+}
+
+async fn preview_relay(addr: &str, managed: bool) -> Result<[u8; 32]> {
     if addr.starts_with("router://") {
         return Err(OverlayError::InvalidPeerAddress);
     }
@@ -3439,7 +3548,8 @@ pub async fn preview_relay_key(addr: &str) -> Result<[u8; 32]> {
             .await
             .map_err(|error| OverlayError::TcpConnect(error.kind()))?;
         let reply =
-            perform_bootstrap_client_handshake_full(&mut stream, DEFAULT_IO_TIMEOUT).await?;
+            perform_bootstrap_client_handshake_full(&mut stream, DEFAULT_IO_TIMEOUT, managed)
+                .await?;
         if !reply.descriptor.relay_capable {
             return Err(OverlayError::RelayDisabled);
         }
@@ -3452,6 +3562,7 @@ pub async fn preview_relay_key(addr: &str) -> Result<[u8; 32]> {
 async fn perform_bootstrap_client_handshake_full(
     stream: &mut TcpStream,
     io_timeout: Duration,
+    managed_mesh: bool,
 ) -> Result<BootstrapReply> {
     let reply_eph = HopKeyPair::generate()?;
     let mut challenge = [0u8; 16];
@@ -3460,11 +3571,22 @@ async fn perform_bootstrap_client_handshake_full(
     let hello_env = SealedEnvelope::seal_bootstrap_hello(&BootstrapHello {
         reply_ephemeral_pk: reply_eph.public_key(),
         challenge,
+        managed_mesh,
     })?;
 
     write_envelope_frame(stream, &hello_env, io_timeout).await?;
     let reply_env = read_client_envelope_frame(stream, io_timeout).await?;
-    reply_env.open_bootstrap_reply_full(reply_eph.secret_bytes(), &challenge)
+    let reply = reply_env.open_bootstrap_reply_full(reply_eph.secret_bytes(), &challenge)?;
+    if reply.managed_mesh != managed_mesh
+        || (managed_mesh
+            && (!reply.descriptor.relay_capable
+                || !reply.mailbox_receipts
+                || reply.relay_bind_challenge.is_none()
+                || reply.submission_challenge.is_none()))
+    {
+        return Err(OverlayError::MeshAccessDenied);
+    }
+    Ok(reply)
 }
 
 fn is_loopback_host_port(addr: &str) -> bool {
@@ -3697,6 +3819,7 @@ async fn announce_and_query_relay_directory(
 }
 
 async fn query_remote_relay_directory(state: &NodeState, target: &RouteHop) -> Result<()> {
+    state.check_mesh(None)?;
     let mut stream = state.connect_tcp(&target.addr).await?;
     let reply_eph = HopKeyPair::generate()?;
     let mut nonce = [0u8; 16];
@@ -3803,16 +3926,18 @@ fn spawn_outbound_relay_tunnel_task(
             }
 
             reconnect_attempts = reconnect_attempts.saturating_add(1);
-            if !state.admits(&relay_hop_pk) {
+            if !state.router_allowed(&relay_hop_pk) {
                 return;
             }
+            let managed = state.managed();
             let Ok(mut stream) = state.connect_tcp(&relay_addr).await else {
                 backoff = (backoff * 2).min(Duration::from_secs(5));
                 continue;
             };
 
             let Ok(reply) =
-                perform_bootstrap_client_handshake_full(&mut stream, state.io_timeout).await
+                perform_bootstrap_client_handshake_full(&mut stream, state.io_timeout, managed)
+                    .await
             else {
                 backoff = (backoff * 2).min(Duration::from_secs(5));
                 continue;
@@ -3821,7 +3946,7 @@ fn spawn_outbound_relay_tunnel_task(
             if !bool::from(desc.hop_x25519_pk.ct_eq(&relay_hop_pk))
                 || !desc.relay_capable
                 || (state.restricted() && reply.submission_challenge.is_none())
-                || !state.admits(&relay_hop_pk)
+                || state.check_router_session(&relay_hop_pk, managed).is_err()
             {
                 backoff = (backoff * 2).min(Duration::from_secs(5));
                 continue;
@@ -3839,6 +3964,9 @@ fn spawn_outbound_relay_tunnel_task(
 
             let (pending, mailbox_nonce) = {
                 let _bind_guard = state.relay_bind_gate(relay_hop_pk).lock_owned().await;
+                if state.check_router_session(&relay_hop_pk, managed).is_err() {
+                    return;
+                }
                 let Ok(mailbox_nonce) = perform_client_tunnel_bind(
                     &mut stream,
                     &state.hop_keypair,
@@ -3853,6 +3981,9 @@ fn spawn_outbound_relay_tunnel_task(
                     continue;
                 };
                 ingest_gossiped_relays(&state, &relay_addr, &reply.known_relays).await;
+                if state.check_router_session(&relay_hop_pk, managed).is_err() {
+                    return;
+                }
                 let (sender, pending) = mpsc::channel(MAX_RELAY_FORWARD_JOBS);
                 live_writer.send_replace(Some(sender));
                 state.record_tunnel_bind_ack();

@@ -4,7 +4,10 @@ use super::*;
 /// An omitted policy preserves normal service. Restricted profiles admit
 /// listed identities independently of their current addresses.
 #[derive(Clone, Default, PartialEq, Eq)]
-pub struct MeshAccess(Option<Arc<HashSet<[u8; 32]>>>);
+pub struct MeshAccess {
+    admitted: Option<Arc<HashSet<[u8; 32]>>>,
+    routers: Option<Arc<HashSet<[u8; 32]>>>,
+}
 
 impl MeshAccess {
     /// Build the effective set with blocks taking precedence.
@@ -13,17 +16,72 @@ impl MeshAccess {
         for key in block {
             admitted.remove(&key);
         }
-        Self(Some(Arc::new(admitted)))
+        Self {
+            admitted: Some(Arc::new(admitted)),
+            routers: None,
+        }
+    }
+
+    /// Managed membership requires exactly one role per key. Blocks override both.
+    pub fn managed(routers: Vec<[u8; 32]>, devices: Vec<[u8; 32]>, block: Vec<[u8; 32]>) -> Self {
+        let mut routers: HashSet<_> = routers.into_iter().collect();
+        let devices: HashSet<_> = devices.into_iter().collect();
+        let mut admitted: HashSet<_> = routers.symmetric_difference(&devices).copied().collect();
+        for key in block {
+            admitted.remove(&key);
+        }
+        routers.retain(|key| admitted.contains(key));
+        Self {
+            admitted: Some(Arc::new(admitted)),
+            routers: Some(Arc::new(routers)),
+        }
     }
 
     /// Whether anonymous submissions are disabled.
     pub fn is_restricted(&self) -> bool {
-        self.0.is_some()
+        self.admitted.is_some()
     }
 
     /// Whether this peer may participate in the current profile.
     pub fn allows(&self, key: &[u8; 32]) -> bool {
-        self.0.as_ref().is_none_or(|keys| keys.contains(key))
+        self.admitted.as_ref().is_none_or(|keys| keys.contains(key))
+    }
+
+    /// Whether connections must negotiate distinct router and device roles.
+    pub fn is_managed(&self) -> bool {
+        self.routers.is_some()
+    }
+
+    /// Whether this hop can offer routing and storage in this profile.
+    pub fn allows_router(&self, key: &[u8; 32]) -> bool {
+        self.routers
+            .as_ref()
+            .map_or_else(|| self.allows(key), |routers| routers.contains(key))
+    }
+
+    /// Whether this hop can receive a device mailbox in this profile.
+    pub fn allows_device(&self, key: &[u8; 32]) -> bool {
+        self.allows(key)
+            && self
+                .routers
+                .as_ref()
+                .is_none_or(|routers| !routers.contains(key))
+    }
+
+    // Unenrolled or reversed local roles retain offline access to their vaults.
+    pub(super) fn for_node(self, key: &[u8; 32], relay: bool) -> Self {
+        if self.is_managed() && (!self.allows(key) || self.allows_router(key) != relay) {
+            return Self::managed(Vec::new(), Vec::new(), Vec::new());
+        }
+        self
+    }
+
+    pub(super) fn keeps_session(&self, old: &Self, key: Option<&[u8; 32]>) -> bool {
+        self.is_managed() == old.is_managed()
+            && key.is_none_or(|key| {
+                self.allows(key)
+                    && (!self.is_managed() || old.allows_router(key) == self.allows_router(key))
+            })
     }
 }
 
@@ -36,6 +94,67 @@ impl NodeState {
         self.mesh_access.borrow().allows(key)
     }
 
+    pub(super) fn managed(&self) -> bool {
+        self.mesh_access.borrow().is_managed()
+    }
+
+    pub(super) fn router_allowed(&self, key: &[u8; 32]) -> bool {
+        self.mesh_access.borrow().allows_router(key)
+    }
+
+    pub(super) fn device_allowed(&self, key: &[u8; 32]) -> bool {
+        self.mesh_access.borrow().allows_device(key)
+    }
+
+    pub(super) fn check_router(&self, key: Option<&[u8; 32]>) -> Result<()> {
+        let policy = self.mesh_access.borrow();
+        if policy.is_restricted() && !key.is_some_and(|k| policy.allows_router(k)) {
+            return Err(OverlayError::MeshAccessDenied);
+        }
+        Ok(())
+    }
+
+    // Recheck the negotiated mode after waiting for a bind slot or remote I/O.
+    pub(super) fn check_router_session(&self, key: &[u8; 32], managed: bool) -> Result<()> {
+        let policy = self.mesh_access.borrow();
+        if managed != policy.is_managed() || !policy.allows_router(key) {
+            return Err(OverlayError::MeshAccessDenied);
+        }
+        Ok(())
+    }
+
+    /// A managed message terminates at a device mailbox behind one or more
+    /// authorized routers. Direct RPCs may terminate at a router.
+    pub(super) fn check_route(&self, hops: &[RouteHop], packet: &OverlayPacket) -> Result<()> {
+        let policy = self.mesh_access.borrow();
+        if !policy.is_managed() {
+            return if hops.iter().all(|hop| policy.allows(&hop.hop_pk)) {
+                Ok(())
+            } else {
+                Err(OverlayError::MeshAccessDenied)
+            };
+        }
+        let routers = if let Some((last, rest)) = hops.split_last()
+            && parse_tunnel_addr(&last.addr) == Some(last.hop_pk)
+            && policy.allows_device(&last.hop_pk)
+            && !matches!(packet, OverlayPacket::Call { .. })
+        {
+            rest
+        } else if matches!(packet, OverlayPacket::Message { .. }) {
+            return Err(OverlayError::MeshAccessDenied);
+        } else {
+            hops
+        };
+        if routers.is_empty()
+            || routers.iter().any(|hop| {
+                !policy.allows_router(&hop.hop_pk) || hop.addr.starts_with(TUNNEL_ADDR_PREFIX)
+            })
+        {
+            return Err(OverlayError::MeshAccessDenied);
+        }
+        Ok(())
+    }
+
     pub(super) fn check_mesh(&self, key: Option<&[u8; 32]>) -> Result<()> {
         let policy = self.mesh_access.borrow();
         if policy.is_restricted() && !key.is_some_and(|k| policy.allows(k)) {
@@ -44,18 +163,40 @@ impl NodeState {
         Ok(())
     }
 
+    /// A device cannot claim a router announcement. A managed router must
+    /// prove its role on this stream and cannot bind a device mailbox.
+    pub(super) fn check_binding(
+        &self,
+        key: &[u8; 32],
+        announcement: Option<(SocketAddr, bool)>,
+    ) -> Result<()> {
+        let policy = self.mesh_access.borrow();
+        let permitted = match announcement {
+            _ if !policy.is_managed() => policy.allows(key),
+            Some((_, true)) => policy.allows_router(key),
+            Some((_, false)) => false,
+            None => policy.allows_device(key),
+        };
+        if !permitted {
+            return Err(OverlayError::MeshAccessDenied);
+        }
+        Ok(())
+    }
+
     /// Verify the server before disclosing a stable client identity.
     /// Ordinary profiles retain anonymous submission streams.
     pub(super) async fn submission_stream(&self, peer: &RouteHop) -> Result<TcpStream> {
-        self.check_mesh(Some(&peer.hop_pk))?;
+        self.check_router(Some(&peer.hop_pk))?;
+        let managed = self.managed();
         let mut stream = self.connect_tcp(&peer.addr).await?;
         if self.restricted() {
             let reply =
-                perform_bootstrap_client_handshake_full(&mut stream, self.io_timeout).await?;
+                perform_bootstrap_client_handshake_full(&mut stream, self.io_timeout, managed)
+                    .await?;
             if reply.descriptor.hop_x25519_pk != peer.hop_pk {
                 return Err(OverlayError::BootstrapVerificationFailed);
             }
-            self.check_mesh(Some(&peer.hop_pk))?;
+            self.check_router_session(&peer.hop_pk, managed)?;
             perform_client_tunnel_bind(
                 &mut stream,
                 &self.hop_keypair,
@@ -65,8 +206,8 @@ impl NodeState {
                 self.io_timeout,
             )
             .await?;
-            self.check_mesh(Some(&peer.hop_pk))?;
         }
+        self.check_router_session(&peer.hop_pk, managed)?;
         Ok(stream)
     }
 }
@@ -82,20 +223,28 @@ impl OverlayNode {
         self.state.admits(key)
     }
 
+    /// Check a router identity before dialing, suggesting or retaining a relay.
+    pub fn mesh_router_allowed(&self, key: &[u8; 32]) -> bool {
+        self.state.router_allowed(key)
+    }
+
     /// Retire revoked sessions while preserving credentials and queued data.
     pub async fn set_mesh_access(&self, policy: MeshAccess) {
         let state = &self.state;
+        let policy = policy.for_node(&self.hop_public_key(), state.relay_enabled);
         if *state.mesh_access.borrow() == policy {
             return;
         }
         // Idle readers watch this channel, including submission streams.
-        state.mesh_access.send_replace(policy);
+        let old = state.mesh_access.send_replace(policy.clone());
+        let keep_router =
+            |key: &[u8; 32]| policy.keeps_session(&old, Some(key)) && policy.allows_router(key);
         let retired: Vec<_> = {
             let mut peers = state.peers.write().await;
             let mut tunnels = state.outbound_tunnels.lock().await;
-            peers.retain(|p| state.admits(&p.hop_x25519_pk));
+            peers.retain(|p| keep_router(&p.hop_x25519_pk));
             tunnels
-                .extract_if(|key, _| !state.admits(key))
+                .extract_if(|key, _| !keep_router(key))
                 .map(|(_, tunnel)| {
                     tunnel.task.abort();
                     tunnel.task
@@ -103,13 +252,20 @@ impl OverlayNode {
                 .collect()
         };
         state.tunnel_senders.lock().await.retain(|key, link| {
-            if state.admits(key) {
+            if policy.keeps_session(&old, Some(key)) {
                 true
             } else {
                 link.abort.abort();
                 false
             }
         });
+        if policy.is_managed() {
+            state
+                .inbound_router_pins
+                .write()
+                .await
+                .retain(|hop| policy.allows_router(&hop.hop_pk));
+        }
         state.gossiped_relays.write().await.clear();
         for task in retired {
             let _ = task.await;

@@ -199,6 +199,9 @@ pub struct BootstrapHello {
     pub reply_ephemeral_pk: [u8; 32],
     /// Random 16-byte challenge echoed in `BootstrapReply` to bind freshness.
     pub challenge: [u8; 16],
+    /// The client requires managed router and device roles on this stream.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub managed_mesh: bool,
 }
 
 impl fmt::Debug for BootstrapHello {
@@ -225,6 +228,9 @@ pub struct BootstrapReply {
     /// Independent single-use challenge for a restricted submission stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub submission_challenge: Option<[u8; 16]>,
+    /// Authenticated opt-in to managed router and device roles.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub managed_mesh: bool,
     /// The relay supports receipts for queued frames after tunnel registration.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mailbox_receipts: bool,
@@ -287,11 +293,11 @@ fn bootstrap_hop_proof(shared: &[u8; 32], reply: &BootstrapReply) -> Result<[u8;
         reply.mailbox_receipts,
         &reply.known_relays,
     );
-    // Preserve the original wire proof on ordinary profiles. Include the
-    // submission challenge in the authenticated transcript when present.
-    let fields = match reply.submission_challenge {
-        Some(challenge) => encode_cbor(&(common, challenge))?,
-        None => encode_cbor(&common)?,
+    // Keep both earlier transcripts byte-for-byte on ordinary and v1 profiles.
+    let fields = match (reply.managed_mesh, reply.submission_challenge) {
+        (true, challenge) => encode_cbor(&(common, challenge, true))?,
+        (false, Some(challenge)) => encode_cbor(&(common, challenge))?,
+        (false, None) => encode_cbor(&common)?,
     };
     let key = Zeroizing::new(blake3::derive_key(BOOTSTRAP_HOP_PROOF_DOMAIN, shared));
     Ok(*blake3::keyed_hash(&key, &fields).as_bytes())

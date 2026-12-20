@@ -2878,6 +2878,7 @@ async fn discovery_connects_healthy_standby_while_another_relay_stalls() {
             hop_proof: [0; 32],
             relay_bind_challenge: Some([0x44; 16]),
             submission_challenge: None,
+            managed_mesh: false,
             mailbox_receipts: false,
             known_relays: Vec::new(),
         };

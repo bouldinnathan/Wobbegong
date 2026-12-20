@@ -146,12 +146,17 @@ pub(super) async fn probe(
         &query.to_bytes()?,
         Some(request),
     )?;
-    state.check_mesh(Some(&middle.hop_pk))?;
-    state.check_mesh(Some(&entry.hop_pk))?;
+    state.check_router(Some(&middle.hop_pk))?;
+    state.check_router(Some(&entry.hop_pk))?;
     let mut stream = state.submission_stream(first).await?;
+    state.check_router(Some(&middle.hop_pk))?;
+    state.check_router(Some(&entry.hop_pk))?;
     write_envelope_frame(&mut stream, &env, state.io_timeout).await?;
     stream.shutdown().await.map_err(frame_io_error)?;
     let response = read_client_envelope_frame(&mut stream, SENDER_WAIT).await?;
+    for hop in [first, middle, entry] {
+        state.check_router(Some(&hop.hop_pk))?;
+    }
     Ok(check(&response, &key, &ticket, &confirmation))
 }
 
@@ -190,14 +195,14 @@ pub(super) async fn send(
         Err(OverlayError::PayloadTooLarge(_)) => return Ok(None),
         Err(error) => return Err(error),
     };
-    for hop in hops {
-        state.check_mesh(Some(&hop.hop_pk))?;
-    }
+    state.check_route(hops, packet)?;
     let mut stream = state.submission_stream(&hops[0]).await?;
+    state.check_route(hops, packet)?;
     write_envelope_frame(&mut stream, &env, state.io_timeout).await?;
     stream.shutdown().await.map_err(frame_io_error)?;
     // Old routers ignore the optional request and close without a reply.
     let response = read_client_envelope_frame(&mut stream, SENDER_WAIT).await;
+    state.check_route(hops, packet)?;
     Ok(Some(
         response.is_ok_and(|env| check(&env, &key, &ticket, &proof)),
     ))

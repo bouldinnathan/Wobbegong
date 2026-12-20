@@ -139,7 +139,9 @@ impl DaemonCore {
         entry: &RouteHop,
         session_route: bool,
     ) -> Option<RouteHop> {
-        if !self.overlay.mesh_allows(&local.hop_pk) || !self.overlay.mesh_allows(&entry.hop_pk) {
+        if !self.overlay.mesh_router_allowed(&local.hop_pk)
+            || !self.overlay.mesh_router_allowed(&entry.hop_pk)
+        {
             return None;
         }
         let mut next = entry.clone();
@@ -158,7 +160,7 @@ impl DaemonCore {
 
     fn transit_first_allowed(&self, first: &RouteHop) -> bool {
         let spec = first.to_peer_spec();
-        self.overlay.mesh_allows(&first.hop_pk)
+        self.overlay.mesh_router_allowed(&first.hop_pk)
             && self.config.peer_spec_allowed(&spec)
             && (read_saved_relays(&self.config.data_dir)
                 .is_ok_and(|saved| self.is_explicitly_pinned_remote_relay(&spec, &saved))
@@ -181,7 +183,7 @@ impl DaemonCore {
         let local_key = self.overlay.hop_public_key();
         if entry.hop_pk == local_key
             || dest.target_pk == local_key
-            || !self.overlay.mesh_allows(&entry.hop_pk)
+            || !self.overlay.mesh_router_allowed(&entry.hop_pk)
             || !self.overlay.mesh_allows(&dest.target_pk)
         {
             return None;
@@ -427,7 +429,8 @@ impl DaemonCore {
         let mut directory = router_directory::load(dir);
         if self.overlay.mesh_restricted() {
             directory.pins.retain(|pin| {
-                RouteHop::from_peer_spec(pin).is_ok_and(|hop| self.overlay.mesh_allows(&hop.hop_pk))
+                RouteHop::from_peer_spec(pin)
+                    .is_ok_and(|hop| self.overlay.mesh_router_allowed(&hop.hop_pk))
             });
         }
         directory

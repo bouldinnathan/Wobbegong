@@ -76,13 +76,14 @@ pub fn connection_pin(data_dir: &Path, raw: &str) -> Result<Option<String>> {
 /// Reject malformed endpoints, unreadable trust records and disabled remote
 /// access before making a network request.
 pub async fn preview(raw: &str, config: Option<&DaemonConfig>) -> Result<RelayPreview> {
-    preview_with_access(raw, config, None).await
+    preview_with_access(raw, config, None, false).await
 }
 
 pub(crate) async fn preview_with_access(
     raw: &str,
     config: Option<&DaemonConfig>,
     node: Option<&wbg_overlay::OverlayNode>,
+    managed: bool,
 ) -> Result<RelayPreview> {
     let spec = setup_endpoint(raw)?;
     let (address, requested) = parse_peer_spec(&spec)?;
@@ -109,9 +110,15 @@ pub(crate) async fn preview_with_access(
     if let Some(node) = node {
         crate::mesh_access::check(node, expected.as_ref())?;
     }
-    let key = preview_relay_key(&address)
-        .await
-        .map_err(DaemonError::RelaySetup)?;
+    let key = if managed {
+        if !expected.is_some_and(|key| node.is_some_and(|n| n.mesh_router_allowed(&key))) {
+            return Err(wbg_overlay::OverlayError::MeshAccessDenied.into());
+        }
+        wbg_overlay::node::preview_managed_relay_key(&address).await
+    } else {
+        preview_relay_key(&address).await
+    }
+    .map_err(DaemonError::RelaySetup)?;
     if let Some(node) = node {
         crate::mesh_access::check(node, Some(&key))?;
     }

@@ -128,6 +128,91 @@ and receives updates separately. A local block does not recall copies
 already sent. Account enrollment and organization-wide revocation remain
 separate work. Keep personal accounts in a different profile.
 
+## Run a managed group pilot
+
+Use version 2 of `mesh-access.json` for a private group on development
+builds after v0.1.4. The pilot covers contact invitations and encrypted
+direct messages. Use one account per device, a new data directory per
+group and separate personal profiles. Never share a profile, a router
+identity, a vault or a signing key between groups.
+
+### Enroll two people and a router
+
+1. Start fresh profiles on loopback with discovery off. Create and unlock
+   each account locally. Leave any upstream blank. An empty managed
+   membership list also permits local enrollment without network access.
+2. Each member privately gives the administrator two **public** values
+   from their own profile. Run these commands in the development checkout
+   with `profile` set to the active data directory. The second command
+   extracts only the account ID from the unlocked client's local status.
+
+   ```sh
+   target/debug/wbg --data-dir "${profile:?Set profile to your group data directory}" mesh key
+   target/debug/wbg --data-dir "${profile:?Set profile to your group data directory}" status | python3 -c 'import json,sys; print(json.load(sys.stdin)["account"]["account_id"])'
+   ```
+
+3. The router operator supplies its public device key using the first
+   command. Verify the values with each person over an independent
+   channel. Keep passphrases, private key files and IPC credentials local.
+4. Stop the profiles and install the appropriate file on each computer
+   with mode 0600. Replace the labels in the following templates. Use the
+   same group name on every profile. The name is a local label, while
+   the approved keys and verified accounts establish membership.
+
+**Each client** gets account-to-device bindings, including its own.
+
+```json
+{
+  "version": 2,
+  "mesh": "office-a",
+  "routers": ["ROUTER_KEY"],
+  "members": [
+    {"account": "ALICE_ACCOUNT_ID", "device": "ALICE_DEVICE_KEY"},
+    {"account": "BOB_ACCOUNT_ID", "device": "BOB_DEVICE_KEY"}
+  ],
+  "block": []
+}
+```
+
+**Each router** gets the router and device keys, including its own router
+key. Leave account identifiers off the router.
+
+```json
+{
+  "version": 2,
+  "mesh": "office-a",
+  "routers": ["ROUTER_KEY"],
+  "devices": ["ALICE_DEVICE_KEY", "BOB_DEVICE_KEY"],
+  "block": []
+}
+```
+
+Restart the router on the group's trusted LAN or VPN. Share the pinned
+router invitation with both clients. Restart the clients, unlock and
+connect. Exchange a Wobbegong contact invitation and verify safety codes.
+In a one-router pilot, leave strict two-router routing off. Losing the
+only router queues a DM locally. A group invitation cannot add an unknown
+device or authorize a different network.
+
+### Revoke access
+
+Add the departing device's public key to `block` on **every** router
+and client. Update routers first. Use atomic file replacement and allow
+two seconds for each running profile to reload. Check the router's
+connections. A blocked member retains local history. The other person's
+unconfirmed messages stay queued. Previously received copies remain with
+their recipients.
+
+The group name uses 1–32 lowercase letters, digits or interior hyphens.
+Keep the files within the size and entry limits above. A device key cannot
+hold both roles. Provision a fresh identity for a replacement user.
+The process remembers prior assignments until shutdown. Across a restart
+the local marker pins the group and role, and the administrator's current
+file determines membership. Keep replacements current on every machine.
+The pilot has no central revocation service or protection against an
+administrator restoring an old policy. A group name alone provides no
+isolation if an operator reuses device keys.
+
 ## Use a backup path for DMs
 
 This option requires the development build after Linux v0.1.4 on the

@@ -1289,6 +1289,9 @@ pub struct PendingContactInvite {
 /// Self-contained `"WBG0:<b64url>"` 1-shot invitation token.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct InviteWireToken {
+    /// Early compatibility hint. The signed inner offer identifies the group.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub managed_mesh: bool,
     /// Invitee `RecordCapability` token (contains `RecordSecret` + slot-`1` `writer_secret`).
     pub invitee_cap_token: String,
     /// Canonical CBOR `DhtSchema` for registering slot `1` on connected relays.
@@ -1303,6 +1306,9 @@ pub struct InviteWireToken {
 /// Plaintext offer sealed inside DHT slot `0` of a 1-shot Contact Invite.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct InviteOfferPayload {
+    /// Local administrator's group, protected by the signed encrypted offer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh: Option<String>,
     /// Inviter's display alias.
     pub inviter_alias: String,
     /// `PreKeyBundle::to_bytes()` (`WBG0` + CBOR).
@@ -1320,6 +1326,9 @@ pub struct InviteOfferPayload {
 /// Plaintext response sealed inside DHT slot `1` (and pushed via `InviteHandshake`).
 #[derive(Clone, Serialize, Deserialize)]
 pub struct InviteResponsePayload {
+    /// Must agree with the inviter's current profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh: Option<String>,
     /// Responder's display alias.
     pub responder_alias: String,
     /// Responder's `IdentityDescriptor::to_bytes()`.
