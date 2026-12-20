@@ -34,7 +34,7 @@ class NativeLayoutTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for filename in ("native-headless.service.in", "public.desktop.in",
-                             "public-router.service.in", "PUBLIC_INSTALL.md"):
+                             "public-router.service.in", "uninstall-release.sh", "PUBLIC_INSTALL.md"):
                 (root / filename).write_bytes((PACKAGE_DIR / filename).read_bytes())
             with patch.object(native_layout, "PACKAGE_DIR", root):
                 debian, arch = layout(PUBLIC, "debian"), layout(PUBLIC, "arch")
@@ -43,6 +43,8 @@ class NativeLayoutTests(unittest.TestCase):
         self.assertEqual(debian, arch)
         guide = debian["usr/share/doc/wobbegong/INSTALL.md"][0]
         self.assertEqual(guide, (PACKAGE_DIR / "PUBLIC_INSTALL.md").read_bytes())
+        self.assertEqual(debian["usr/bin/wobbegong-uninstall"],
+                         ((PACKAGE_DIR / "uninstall-release.sh").read_bytes(), 0o755))
         self.assertNotIn(b"wobbegong-secure-private", guide)
         for setting in (b"--allow-pinned-remote-relays", b"--choose-vault", b"--offline",
                         b"--no-open", b"28421", b"headless-vault.path", b"--managed-router",
@@ -86,6 +88,7 @@ class NativeLayoutTests(unittest.TestCase):
                 self.assertEqual(entry["Desktop Action ChooseVault"]["Exec"],
                                  "/usr/bin/wobbegong --offline --choose-vault")
                 self.assertNotIn("usr/lib/systemd/user/wobbegong-router.service", files)
+                self.assertNotIn("usr/bin/wobbegong-uninstall", files)
                 _, settings = headless(files)
                 self.assertEqual(settings["WBG_HEADLESS_OFFLINE_FLAG"], "--offline")
                 self.assertEqual(files["usr/share/doc/wobbegong-secure-private/INSTALL.md"][0],

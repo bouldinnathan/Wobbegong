@@ -86,6 +86,9 @@ def installed_files(payload, manifest, license_text, third_party_notices=None, *
     if third_party_notices is not None:
         files[f"{doc_dir}/THIRD_PARTY_NOTICES.txt"] = (third_party_notices, 0o644)
     if profile.router_source is not None:
+        files["usr/bin/wobbegong-uninstall"] = (
+            (PACKAGE_DIR / "uninstall-release.sh").read_bytes(), 0o755,
+        )
         files["usr/lib/systemd/user/wobbegong-router.service"] = (
             (PACKAGE_DIR / profile.router_source).read_bytes(), 0o644,
         )

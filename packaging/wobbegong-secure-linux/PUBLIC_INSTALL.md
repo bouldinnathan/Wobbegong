@@ -211,5 +211,58 @@ Restart a running service after upgrading with
 `systemctl --user restart wobbegong-router.service`. The headless vault
 starts locked. Open the paired browser to unlock it again.
 
-For setup, removal and release status see the
+## Remove Wobbegong
+
+Close Wobbegong on all accounts. This removes the package for **everyone
+on this machine**. If several Linux users enabled Wobbegong services, each
+additional user should first run `systemctl --user disable --now` with the
+name of their service, `wobbegong-headless.service` or `wobbegong-router.service`.
+
+Sign in as the service user. Run `/usr/bin/wobbegong-uninstall --check`
+for a preview, then run `/usr/bin/wobbegong-uninstall` and type `remove`
+when ready. The tool requests administrator access. It stops this user's
+Wobbegong services, removes the public package and its feed, and removes
+Wobbegong's unattended update settings or Arch timer. It leaves shared APT
+timers, login lingering, signing keyrings, other repositories and your data
+in place. Reinstall with the same Linux user to reuse your data.
+
+The v0.1.2 packages have no removal tool. With a trusted checkout containing
+the tool, run `sh packaging/wobbegong-secure-linux/uninstall-release.sh`
+from its root. For package-only removal, first disable the services as
+above and turn off [Wobbegong's scheduled updates](https://github.com/bouldinnathan/Wobbegong#updates).
+Then run `sudo apt-get remove wobbegong` on Ubuntu or Debian, or
+`sudo pacman -R wobbegong` on Arch or Manjaro. This leaves the feed configured.
+
+If the tool reports a modified file, review it with your administrator.
+Keep any unrelated settings. If removal fails after services stop, the
+package may still be installed. Run `systemctl --user enable --now` with
+the name of each service you want to resume.
+
+### Permanently delete local data
+
+**This can permanently lock you out of your account and change your
+router identity.** Skip these steps if you plan to reinstall.
+
+1. Before uninstalling, run `/usr/bin/wbg vault list` as the account owner.
+   Record the exact vault folder for each profile you intend to erase,
+   including any custom locations. Check the account and device first.
+2. Stop all instances and complete removal. If you want to retain access,
+   verify a separate backup of the full vault and your passphrase before
+   proceeding. Keep the router state if you want to preserve its identity.
+3. In your file manager, select only the intended vault folder containing
+   the matching `vault.db` and `vault.salt`. Check for other profiles,
+   shared files and linked directories before deleting anything. Delete
+   only the selected account's files. Never delete the entire parent
+   directory just because it contains a vault.
+4. To discard the router separately, remove only its confirmed state
+   folder, normally `~/.local/state/wobbegong-router`. Review
+   `~/.config/wobbegong` and the router's
+   `~/.config/systemd/user/wobbegong-router.service.d/20-address.conf`
+   before removing unwanted settings. Respect custom `XDG_STATE_HOME`
+   and `XDG_CONFIG_HOME` locations.
+5. Review the selected items in Trash before deleting them permanently.
+   Local deletion leaves other devices, backups and other people's copies
+   untouched.
+
+For setup and release status see the
 [public README](https://github.com/bouldinnathan/Wobbegong#readme).

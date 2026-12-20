@@ -151,14 +151,17 @@ Disable Wobbegong's automatic update setting on Ubuntu or Debian with
 
 ## Removal
 
-Close the desktop app. If you enabled a service, stop it first with
-`systemctl --user disable --now wobbegong-headless.service` or
-`systemctl --user disable --now wobbegong-router.service`. Disable the
-Wobbegong update setting above if you enabled it. Use
-`sudo apt-get remove wobbegong` on Ubuntu or Debian, or
-`sudo pacman -R wobbegong` on Arch or Manjaro. Keep your vault, node
-identity and configuration for reinstallation. These commands leave the
-signed package feed configured.
+Close the app. On packages that include the removal tool, run this as the
+user who installed Wobbegong. It asks for confirmation before stopping
+your services and removing the system-wide package, update settings and
+feed. **Your vault, router identity and settings stay on disk.**
+
+```sh
+/usr/bin/wobbegong-uninstall
+```
+
+The v0.1.2 packages predate this tool. See the [Linux removal guide](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#remove-wobbegong)
+for older installations, a preview and separate permanent deletion steps.
 
 ## Find your vault after reinstall
 
