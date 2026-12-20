@@ -431,7 +431,7 @@ keeps the same account through restarts, network changes and updates.
 - [ ] MEDIA-06 [implemented] Clear screen sharing on both ends after stop, permission loss or disconnect. Check stale frames across browsers and devices.
 - [x] MEDIA-07 Distinguish duplicate-send protection from view-once access while preserving existing APIs.
 - [ ] MEDIA-08 Coordinate unopened, viewed, withdrawn and expired media across devices. Retire keys and disclose capture and deletion limits.
-- [ ] MEDIA-09 Provide quick device switching, mute, deafen, per-user volume and push-to-talk. Preserve mute through reconnect and device changes.
+- [x] MEDIA-09 Provide quick device switching, mute, deafen, per-user volume and push-to-talk. Preserve mute through reconnect and device changes.
 - [ ] MEDIA-10 Run an encrypted group call. Show members, rotate access on joins and leaves and keep forwarding nodes unable to decrypt.
 - [ ] MEDIA-11 Let users select a screen, application, audio and quality. Offer simultaneous shares, a visible stop button and privacy protection for presentations.
 - [x] MEDIA-12 Search authorized shared collections before contacting a provider. Strip known tracking from links without breaking signatures, offer the original and fetch previews only with permission.

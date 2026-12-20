@@ -961,7 +961,9 @@ Audio capture indicators and OS permissions remain visible. Muting must stop
 media at the earliest reliable capture/encode boundary and update authenticated
 call state; it cannot prevent a compromised OS or device from recording.
 
-While waiting for browser microphone permission, the call button reads
+Choose **Unmute microphone** to speak continuously and **Mute microphone**
+to release the input. A browser without microphone capture offers a labelled
+test tone instead. While waiting for browser microphone permission, the call button reads
 **Cancel microphone request**. Canceling, leaving the call, or locking the
 vault closes the microphone stream even if permission arrives later. Denying
 permission leaves call audio off.
@@ -980,6 +982,12 @@ the selected device. If it fails, the microphone stays off. Browsers with
 audio output switching can apply a speaker during a call. If the browser
 reports the selected speaker is unavailable, choose an output to resume
 call audio. Device choices last until you leave the call or lock the vault.
+
+Losing the live event connection stops the microphone and cancels pending
+permission requests. When the call reconnects, choose **Unmute microphone**
+or hold **Hold to talk** again. Selecting a microphone while muted keeps
+capture off. Speaker and participant mute settings stay in effect while
+you remain in the same call.
 
 Open **Participant audio** in a joined call and select a participant to set
 their playback volume or choose **Mute participant**. The controls affect

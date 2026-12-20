@@ -1684,7 +1684,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
 
                 # Activate audible WBGPCM1 stream on Kestrel + send encrypted screen frame -> verify RX on Marlin
                 page_alice.locator("#btn-call-audio-toggle").click()
-                expect(page_alice.locator("#btn-call-audio-toggle")).to_have_text("Mic / Tone Live")
+                expect(page_alice.locator("#btn-call-audio-toggle")).to_have_text("Mute microphone")
                 page_alice.locator("#btn-call-screen-toggle").click()
 
                 page_bob.wait_for_function(
@@ -1719,7 +1719,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                 expect(page_bob.locator("#lightbox-img")).not_to_have_attribute("src", re.compile(".+"))
                 # Stop mic stream cleanly before taking steady screenshot
                 page_alice.locator("#btn-call-audio-toggle").click()
-                expect(page_alice.locator("#btn-call-audio-toggle")).to_have_text("Mic / Tone Off")
+                expect(page_alice.locator("#btn-call-audio-toggle")).to_have_text("Unmute microphone")
 
                 # Exercise `Ctrl+K` Quick Switcher & Decrypted Timeline Search on Marlin!
                 page_bob.keyboard.press("Control+k")

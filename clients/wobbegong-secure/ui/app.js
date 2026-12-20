@@ -3185,7 +3185,7 @@
             state.streamConnected = true;
             state.eventBackoffMs = 500;
             renderTopRibbon();
-            renderCallCamera();
+            renderCallDeck();
             refreshFollowingPlayback();
             for (const event of pendingEvents) {
               handleNdjsonEvent(event);
@@ -3248,10 +3248,17 @@
               setWatchSyncStatus(watch, WATCH_DISCONNECTED_NOTE);
             }
           }
-          stopPushToTalk();
+          // The roster can change while updates are unavailable. Stop both
+          // continuous and held capture, including outstanding device grants.
+          const wasSending = state.call.audioActive || state.call.micCapture;
+          if (wasSending) {
+            stopMicCaptureNodes();
+            showToast("Call audio stopped. Unmute when you reconnect.", "info");
+          }
           stopScreenSharingOnDisconnect();
           void stopCallCamera();
           clearCallCameraView();
+          renderCallDeck();
           renderTopRibbon();
           scheduleEventReconnect();
         }
@@ -4953,7 +4960,7 @@
   }
 
   async function transmitAudioPacket(encodedPacket) {
-    if (!state.unlocked || !state.call.joinedRoomId || !state.call.audioActive) {
+    if (!state.unlocked || !state.streamConnected || !state.call.joinedRoomId || !state.call.audioActive) {
       return;
     }
     el("call-audio-meter").style.width = encodedPacket.levelPct + "%";
@@ -4980,6 +4987,7 @@
       renderCallDeck();
       return;
     }
+    if (!state.streamConnected) return;
 
     if (typeof navigator.mediaDevices?.getUserMedia !== "function") {
       call.audioActive = true;
@@ -4996,7 +5004,7 @@
 
   async function startPushToTalk(trigger) {
     const call = state.call;
-    if (!state.unlocked || !call.joinedRoomId || !call.deckOpen || document.hidden ||
+    if (!state.unlocked || !state.streamConnected || !call.joinedRoomId || !call.deckOpen || document.hidden ||
         !el("modal-backdrop").classList.contains("hidden") || call.audioActive || call.micCapture ||
         typeof navigator.mediaDevices?.getUserMedia !== "function") {
       return;
@@ -5014,6 +5022,7 @@
 
   async function startCallMicrophone() {
     const call = state.call;
+    if (!state.unlocked || !state.streamConnected || !call.joinedRoomId) return;
     const capture = {};
     call.micCapture = capture;
     renderCallDeck();
@@ -6214,7 +6223,8 @@
     const joined = Boolean(state.call.joinedRoomId);
     const roomLabel = state.call.joinedRoomId || resolvedCallRoomId();
     el("call-room-id").textContent = roomLabel.length > 32 ? shortId(roomLabel) : roomLabel;
-    const restriction = joined ? "" : callRestriction(roomLabel);
+    const restriction = joined ? (state.streamConnected ? "" :
+      "Reconnecting. Your microphone is off until you unmute.") : callRestriction(roomLabel);
     el("call-access-note").textContent = restriction;
     el("call-access-note").classList.toggle("hidden", !restriction);
 
@@ -6232,7 +6242,7 @@
     if (joined) {
       joinBtn.classList.add("hidden");
       leaveBtn.classList.remove("hidden");
-      audioBtn.disabled = false;
+      audioBtn.disabled = !state.streamConnected;
       deafenBtn.disabled = false;
       testFrameBtn.disabled = false;
     } else {
@@ -6243,12 +6253,14 @@
       testFrameBtn.disabled = true;
     }
 
+    const microphone = typeof navigator.mediaDevices?.getUserMedia === "function";
     audioBtn.textContent = state.call.micCapture && !state.call.audioActive
       ? "Cancel microphone request"
-      : choose(state.call.audioActive, "Mic / Tone Live", "Mic / Tone Off");
+      : state.call.audioTimer ? "Stop test tone" : state.call.audioActive ? "Mute microphone" :
+        microphone ? "Unmute microphone" : "Send test tone";
     audioBtn.className = "btn btn-xs " + choose(state.call.audioActive, "btn-emerald", "btn-secondary");
     const holdingTalk = state.call.pushToTalk !== null;
-    talkBtn.disabled = !joined || typeof navigator.mediaDevices?.getUserMedia !== "function" ||
+    talkBtn.disabled = !joined || !state.streamConnected || !microphone ||
       (!holdingTalk && Boolean(state.call.micCapture || state.call.audioActive));
     talkBtn.className = "btn btn-xs " + choose(holdingTalk && state.call.audioActive, "btn-emerald", "btn-secondary");
     el("call-devices").classList.toggle("hidden", !joined ||
@@ -6256,7 +6268,8 @@
     el("call-audio-input").disabled = !joined || typeof navigator.mediaDevices?.getUserMedia !== "function";
     el("call-audio-output").disabled = !joined || Boolean(state.call.audioOutputSwitch) ||
       typeof state.call.playbackCtx?.setSinkId !== "function";
-    deafenBtn.textContent = choose(state.call.deafened, "Deafened", "Deafen Off");
+    deafenBtn.textContent = choose(state.call.deafened, "Deafened", "Deafen");
+    deafenBtn.setAttribute("aria-pressed", String(state.call.deafened));
     deafenBtn.className = "btn btn-xs " + choose(state.call.deafened, "btn-amber", "btn-secondary");
 
     const partWrap = el("call-participants");

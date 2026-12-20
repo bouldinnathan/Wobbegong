@@ -7131,7 +7131,7 @@ await byId.get("btn-call-leave").click();
 resumeMicrophone();
 await nextCapture;
 if (startingMicrophone.track.readyState !== "ended" || startingContext.state !== "closed" ||
-    attachedMicrophone || audioToggle.textContent !== "Mic / Tone Off") {
+    attachedMicrophone || audioToggle.textContent !== "Unmute microphone") {
   throw new Error("Leaving must stop microphone startup even if the audio context finishes resuming");
 }
 window.AudioContext = FakeAudioContext;
@@ -7139,7 +7139,7 @@ await byId.get("btn-call-join").click();
 const deniedCapture = audioToggle.click();
 microphoneRequests[2].reject(new Error("Microphone permission denied"));
 await deniedCapture;
-if (audioToggle.textContent !== "Mic / Tone Off" ||
+if (audioToggle.textContent !== "Unmute microphone" ||
     !collectText(byId.get("toast-container")).includes("Microphone unavailable. Audio is off.")) {
   throw new Error("Denying microphone permission must leave the call audio off");
 }
@@ -7268,7 +7268,7 @@ const pendingTalk = talkButton.dispatch("pointerdown", { button: 0, pointerId: 7
 await talkButton.dispatch("pointerup", { pointerId: 7 });
 grantTalkPermission(lateTalkMic.stream);
 await pendingTalk;
-if (lateTalkMic.track.readyState !== "ended" || audioToggle.textContent !== "Mic / Tone Off" ||
+if (lateTalkMic.track.readyState !== "ended" || audioToggle.textContent !== "Unmute microphone" ||
     audioFramesSent.length !== beforeTalk + 1) {
   throw new Error("Granting microphone permission after a pointer release must leave the microphone off");
 }
@@ -7335,13 +7335,13 @@ await audioToggle.click();
 micDevice.value = "input-desk";
 await micDevice.dispatch("change");
 if (selectedInputs.map(({ id }) => id).join() !== "input-headset,input-desk" ||
-    selectedInputs[0].track.readyState !== "ended" || audioToggle.textContent !== "Mic / Tone Live") {
+    selectedInputs[0].track.readyState !== "ended" || audioToggle.textContent !== "Mute microphone") {
   throw new Error("Switching live microphones must stop the old stream and request only the chosen device");
 }
 micDevice.value = "input-failed";
 await micDevice.dispatch("change");
 if (selectedInputs.length !== 3 || selectedInputs.at(-1).id !== "input-failed" ||
-    selectedInputs[1].track.readyState !== "ended" || audioToggle.textContent !== "Mic / Tone Off") {
+    selectedInputs[1].track.readyState !== "ended" || audioToggle.textContent !== "Unmute microphone") {
   throw new Error("A failed microphone switch must leave capture off");
 }
 
@@ -7370,6 +7370,42 @@ const restoreSpeaker = speakerDevice.dispatch("change");
 speakerChange.resolve();
 await restoreSpeaker;
 if (speakerGain.gain.value !== 1) throw new Error("Explicitly choosing the default speaker must resume playback");
+micDevice.value = "input-headset";
+await micDevice.dispatch("change");
+await audioToggle.click();
+const liveBeforeGap = selectedInputs.at(-1).track;
+if (liveBeforeGap.readyState !== "live" || audioToggle.textContent !== "Mute microphone") {
+  throw new Error("The selected microphone must be live before the event gap");
+}
+await byId.get("btn-call-deafen-toggle").click();
+const micStream = fixtureEventStream;
+const inputCount = selectedInputs.length;
+holdNextSpacesSnapshot = true;
+micStream.abort();
+await waitForUi(() => releaseSpacesSnapshot && liveBeforeGap.readyState === "ended",
+  "The microphone must stop before the reconnect snapshot finishes", 2500);
+if (!audioToggle.disabled || !talkButton.disabled) throw new Error("Capture must wait for reconnect");
+await audioToggle.click();
+micDevice.value = "input-desk";
+await micDevice.dispatch("change");
+releaseSpacesSnapshot();
+releaseSpacesSnapshot = null;
+await waitForUi(() => !audioToggle.disabled && fixtureEventStream !== micStream,
+  "Explicit unmute must be available after the call reconnects", 2500);
+if (selectedInputs.length !== inputCount || audioToggle.textContent !== "Unmute microphone" ||
+    speakerGain.gain.value !== 0 || byId.get("btn-call-deafen-toggle").getAttribute("aria-pressed") !== "true") {
+  throw new Error("A device change and reconnect must keep capture off and speakers deafened");
+}
+await audioToggle.click();
+if (selectedInputs.length !== inputCount + 1 || selectedInputs.at(-1).id !== "input-desk") {
+  throw new Error("Only an explicit unmute may resume with the chosen device");
+}
+await audioToggle.click();
+micDevice.value = "input-headset";
+await micDevice.dispatch("change");
+if (selectedInputs.at(-1).track.readyState !== "ended" || selectedInputs.length !== inputCount + 1) {
+  throw new Error("Switching a muted input must never reopen the microphone");
+}
 await byId.get("btn-call-leave").click();
 if (callDevices.open || micDevice.children.length !== 1 || speakerDevice.children.length !== 1) {
   throw new Error("Leaving a call must clear the old device names and choices");
@@ -7680,6 +7716,8 @@ await byId.get("btn-open-gifs").click();
 byId.get("gif-query").value = "sprinting";
 await byId.get("gif-query").dispatch("input");
 byId.get("thread-compose-input").value = "A private reply draft";
+navigator.mediaDevices = pendingMicrophoneMediaDevices;
+const captureAcrossLock = audioToggle.click();
 holdNextSpacesSnapshot = true;
 fixtureEventStream.abort();
 await waitForUi(() => releaseSpacesSnapshot, "The reconnect snapshot must remain in flight", 2500);
@@ -7689,8 +7727,6 @@ await waitForUi(() => releaseVaultStatus, "The old unlocked status must remain i
 await byId.get("btn-open-gifs").click();
 byId.get("gif-query").value = "sprinting";
 await byId.get("gif-query").dispatch("input");
-navigator.mediaDevices = pendingMicrophoneMediaDevices;
-const captureAcrossLock = audioToggle.click();
 await openPendingDms.click();
 holdPendingDms = true;
 const pendingDmsAcrossLock = byId.get("btn-refresh-pending-dms").click();
