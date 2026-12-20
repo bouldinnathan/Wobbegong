@@ -12,9 +12,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify, broadcast, watch};
 use tokio::task::JoinHandle;
-use wbg_overlay::{ForwardingStatus, PrivateRoute, RouteHop};
+use wbg_overlay::{ForwardingStatus, PrivateRoute, RouteHop, SafetyRoute};
 
-use super::{DaemonCore, RelayRetries, during_vault_session, require_vault_session};
+use super::{
+    DaemonCore, RelayRetries, during_vault_session, relay_pin_address, require_vault_session,
+};
 use crate::config::{open_local_setting_for_read, read_saved_relays, write_atomic_0600};
 use crate::router_directory::{self, Directory};
 use crate::{DaemonConfig, DaemonError, Result, lan_discovery};
@@ -25,11 +27,12 @@ const SCAN_INTERVAL: Duration = Duration::from_secs(45);
 const MIN_SCAN_INTERVAL: Duration = Duration::from_secs(5);
 const RECHECK: Duration = Duration::from_secs(5);
 const MAX_PATH_WATCHES: usize = 4;
+const MAX_CONCURRENT_TRANSIT_CHECKS: usize = 2;
 
 #[derive(Clone)]
 struct PathWatch {
     target: String,
-    entry: RouteHop,
+    route: PrivateRoute,
     session: watch::Receiver<()>,
 }
 
@@ -150,6 +153,89 @@ impl DaemonCore {
         (status == ForwardingStatus::Available).then_some(next)
     }
 
+    fn transit_first_allowed(&self, first: &RouteHop) -> bool {
+        let spec = first.to_peer_spec();
+        self.config.peer_spec_allowed(&spec)
+            && (read_saved_relays(&self.config.data_dir)
+                .is_ok_and(|saved| self.is_explicitly_pinned_remote_relay(&spec, &saved))
+                || self.recommendations().pins.contains(&spec))
+    }
+
+    /// Use the separate signed transit list only for an intermediate session.
+    /// It never authorizes a connection to a new endpoint.
+    pub(crate) async fn approved_dm_transit(
+        &self,
+        firsts: &[RouteHop],
+        dest: &PrivateRoute,
+    ) -> Option<SafetyRoute> {
+        if !self.relay_forwarding_allowed()
+            || !crate::dm_route::is_relay_tunnel_route(dest, self.config.allows_remote_overlay())
+        {
+            return None;
+        }
+        let entry = &dest.hops[0];
+        let local_key = self.overlay.hop_public_key();
+        if entry.hop_pk == local_key || dest.target_pk == local_key {
+            return None;
+        }
+        let dir = self.config.data_dir.join("transit");
+        let pins = router_directory::load(&dir).pins;
+        if pins.is_empty() {
+            return None;
+        }
+        let mut checks = Vec::new();
+        // At most two connected first hops and eight independently signed
+        // candidates. Keep selection stable in list order across successive DMs.
+        for first in firsts
+            .iter()
+            .filter(|hop| {
+                ![local_key, entry.hop_pk, dest.target_pk].contains(&hop.hop_pk)
+                    && relay_pin_address(&hop.addr) != relay_pin_address(&entry.addr)
+                    && self.transit_first_allowed(hop)
+            })
+            .take(super::MAX_SAFETY_RELAY_CHECKS)
+        {
+            for pin in &pins {
+                let middle = RouteHop::from_peer_spec(pin).ok()?;
+                if !self.config.peer_spec_allowed(pin)
+                    || [local_key, first.hop_pk, entry.hop_pk, dest.target_pk]
+                        .contains(&middle.hop_pk)
+                    || relay_pin_address(&middle.addr) == relay_pin_address(&first.addr)
+                    || relay_pin_address(&middle.addr) == relay_pin_address(&entry.addr)
+                {
+                    continue;
+                }
+                checks.push(async move {
+                    self.overlay
+                        .relay_can_forward_via(first, &middle, entry)
+                        .await
+                        .then_some((first, middle))
+                });
+            }
+        }
+        let mut probes = futures_util::stream::iter(checks).buffered(MAX_CONCURRENT_TRANSIT_CHECKS);
+        while let Some(candidate) = probes.next().await {
+            let Some((first, middle)) = candidate else {
+                continue;
+            };
+            // A list can expire or be replaced while a probe is in flight.
+            if self.overlay.relay_peers().await.contains(first)
+                && self.transit_first_allowed(first)
+                && router_directory::load(&dir)
+                    .pins
+                    .contains(&middle.to_peer_spec())
+            {
+                self.record_forwarding(first, entry, ForwardingStatus::Available)
+                    .await;
+                return Some(SafetyRoute::new(vec![
+                    first.clone(),
+                    middle.router_session(),
+                ]));
+            }
+        }
+        None
+    }
+
     async fn record_forwarding(
         &self,
         local: &RouteHop,
@@ -204,7 +290,7 @@ impl DaemonCore {
         if stalled && let Ok(session) = self.vault_session().await {
             let _ = self.network.watches.send(PathWatch {
                 target: target.to_owned(),
-                entry: entry.clone(),
+                route: route.clone(),
                 session,
             });
         }
@@ -215,12 +301,14 @@ impl DaemonCore {
         // cancels the wait immediately. The durable journal owns all retries.
         let work = async {
             let mut probes = FuturesUnordered::new();
+            let route = &job.route;
+            let remote = &route.hops[0];
             for local in self
                 .overlay
                 .relay_peers()
                 .await
                 .into_iter()
-                .filter(|hop| hop.hop_pk != job.entry.hop_pk)
+                .filter(|hop| hop.hop_pk != remote.hop_pk)
                 .take(super::MAX_SAFETY_RELAY_CHECKS)
             {
                 // Only an observed failure can trigger an immediate retry.
@@ -231,11 +319,11 @@ impl DaemonCore {
                     .lock()
                     .await
                     .stalled
-                    .contains(&(local.hop_pk, job.entry.hop_pk))
+                    .contains(&(local.hop_pk, remote.hop_pk))
                 {
                     continue;
                 }
-                let entry = job.entry.router_session();
+                let entry = remote.router_session();
                 probes.push(async move {
                     loop {
                         let started = tokio::time::Instant::now();
@@ -248,6 +336,15 @@ impl DaemonCore {
                             ForwardingStatus::NoRoute | ForwardingStatus::ApprovalRequired
                         ) {
                             break (local, status);
+                        }
+                        // A restored middle link cannot satisfy a direct
+                        // long poll. Recheck only this client's approved list.
+                        if self
+                            .approved_dm_transit(std::slice::from_ref(&local), route)
+                            .await
+                            .is_some()
+                        {
+                            break (local, ForwardingStatus::Available);
                         }
                         // When the router has no wait slots, avoid a hot loop.
                         tokio::time::sleep_until(
@@ -262,7 +359,7 @@ impl DaemonCore {
             }
             while let Some((local, status)) = probes.next().await {
                 if status == ForwardingStatus::Available {
-                    self.record_forwarding(&local, &job.entry, status).await;
+                    self.record_forwarding(&local, remote, status).await;
                     let guard = self.unlocked.lock().await;
                     if let Some(rt) = guard.as_ref()
                         && job.session.same_channel(&rt.session_lifetime.subscribe())
@@ -567,6 +664,10 @@ impl DaemonCore {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "transit_tests.rs"]
+mod transit_tests;
 
 #[cfg(test)]
 mod tests {

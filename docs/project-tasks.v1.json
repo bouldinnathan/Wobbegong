@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-20T12:14:29Z",
+  "updated_at": "2026-12-20T12:23:28Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "All six Linux installation checks passed for v0.1.3, including Ubuntu 24.04 and Debian 13 upgrade, change of automatic update preference, removal, reinstall and account unlock. Signed v0.1.4 candidate 5ead7d1 passed the two-network upgrade and offline mailbox check. Public approval pending. NET-27 verified on dev. NET-26 automatic route selection is next."
+      "note": "Linux v0.1.3 passed all six installation checks. Signed v0.1.4 candidate 5ead7d1 passed the two-network upgrade and offline mailbox trial. Public approval pending. On dev NET-26 and NET-27 passed. Three approved routers delivered encrypted DMs and receipts with automatic failover, ordered recovery and a separate storage confirmation."
     },
     {
       "id": "B-02",

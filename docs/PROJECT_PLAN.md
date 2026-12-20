@@ -297,7 +297,7 @@ new inbound TCP connections were blocked. Each upstream approved a return
 path. Withdrawing one list disconnected that helper while the other group
 kept its route. User and device membership controls are tracked separately.
 
-- [ ] NET-26 Route encrypted DMs and receipts across at least three approved routers. Choose a healthy path automatically and fail over when a middle router disappears. Preserve ordering, avoid duplicates and queue when no permitted route remains.
+- [x] NET-26 Route encrypted DMs and receipts across at least three approved routers. Choose a healthy path automatically and fail over when a middle router disappears. Preserve ordering, avoid duplicates and queue when no permitted route remains.
 - [x] NET-27 Prevent routing loops and excessive forwarding. Limit hops, repeated traffic, queue size and forwarding rate. Check a cyclic mesh and confirm ordinary traffic can still pass without exposing message contents.
 
 The development build rejects repeated router identities, including aliases,
@@ -306,7 +306,16 @@ smaller than its enclosing frame. A relay checks a ten-second window
 of up to 8,192 sealed frame fingerprints in memory. It drops exact replays
 and applies per-link and shared forwarding limits. In a three-router cycle
 an exact replay was dropped at the first router and a fresh DM frame
-reached the recipient. Automatic route choice and failover remain NET-26.
+reached the recipient.
+
+With [signed middle routers](PRIVATE_ROUTER_DIRECTORY.md#use-a-backup-path-for-dms),
+two strict clients each stayed on their own router. Encrypted DMs and
+receipts crossed a third router in both directions. A backup took over
+when that router stopped. With both middle routers down, two DMs queued.
+Restarting the backup woke both before the scheduled retry and delivered
+them once in order. An offline DM showed remote storage until the
+recipient returned and confirmed delivery. This was a local development
+trial. The published v0.1.3 and staged v0.1.4 use the two-router path.
 
 Enforce private membership, allowlists, blocklists and isolation in
 NET-16 through NET-18. Complete the public exposure review in NET-10

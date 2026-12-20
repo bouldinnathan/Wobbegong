@@ -84,6 +84,7 @@
     "crates/wbg-daemon/src/router_directory.rs",
     "crates/wbg-daemon/src/service.rs",
     "crates/wbg-daemon/src/spaces.rs",
+    "crates/wbg-daemon/src/transit_tests.rs",
     "crates/wbg-daemon/src/types.rs",
     "crates/wbg-daemon/src/unfurl.rs",
     "crates/wbg-daemon/src/video.rs",

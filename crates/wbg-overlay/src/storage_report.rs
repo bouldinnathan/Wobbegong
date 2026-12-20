@@ -12,16 +12,16 @@ struct PendingReply {
     sender: Option<oneshot::Sender<Proof>>,
 }
 
-#[derive(Default)]
-pub(super) struct Pending(StdMutex<HashMap<Ticket, PendingReply>>);
+#[derive(Clone, Default)]
+pub(super) struct Pending(Arc<StdMutex<HashMap<Ticket, PendingReply>>>);
 
-pub(super) struct Wait<'a> {
-    table: &'a Pending,
+pub(super) struct Wait {
+    table: Pending,
     ticket: Ticket,
     receiver: oneshot::Receiver<Proof>,
 }
 
-impl Drop for Wait<'_> {
+impl Drop for Wait {
     fn drop(&mut self) {
         self.table
             .0
@@ -32,7 +32,7 @@ impl Drop for Wait<'_> {
 }
 
 impl Pending {
-    pub(super) fn reserve(&self, request: StorageRequest, peer: [u8; 32]) -> Option<Wait<'_>> {
+    pub(super) fn reserve(&self, request: StorageRequest, peer: [u8; 32]) -> Option<Wait> {
         if request.confirmation.is_some() {
             return None;
         }
@@ -49,7 +49,7 @@ impl Pending {
             },
         );
         Some(Wait {
-            table: self,
+            table: self.clone(),
             ticket: request.ticket,
             receiver,
         })
@@ -67,9 +67,27 @@ impl Pending {
     }
 }
 
-impl Wait<'_> {
-    pub(super) async fn response(mut self) -> Option<Proof> {
-        timeout(TRANSIT_WAIT, &mut self.receiver).await.ok()?.ok()
+impl Wait {
+    async fn response(&mut self, limit: Duration) -> Option<Proof> {
+        timeout(limit, &mut self.receiver).await.ok()?.ok()
+    }
+
+    pub(super) async fn forward<W: AsyncWrite + Unpin>(
+        mut self,
+        stream: Arc<Mutex<W>>,
+        request: StorageRequest,
+        anonymous: bool,
+        io: Duration,
+    ) -> Result<()> {
+        // Leave time for the first router to relay the response. Keep the
+        // reservation through the write so the slot limit also bounds tasks.
+        let limit = if anonymous {
+            TRANSIT_WAIT
+        } else {
+            Duration::from_millis(900)
+        };
+        let confirmation = self.response(limit).await;
+        reply(&stream, request, confirmation, io).await
     }
 }
 
@@ -99,6 +117,42 @@ pub(super) async fn reply<W: AsyncWrite + Unpin>(
     write_envelope_frame_shared(stream, &env, io).await
 }
 
+/// A fresh challenge addressed to the signed middle router. A can relay the
+/// answer, but cannot read the requested next key or guess the success value.
+pub(super) async fn probe(
+    state: &NodeState,
+    first: &RouteHop,
+    middle: &RouteHop,
+    entry: &RouteHop,
+) -> Result<bool> {
+    let key = HopKeyPair::generate()?;
+    let mut ticket = [0; 16];
+    let mut confirmation = [0; 32];
+    fill_random(&mut ticket)?;
+    fill_random(&mut confirmation)?;
+    let query = OverlayPacket::TransitCheck {
+        next_key: entry.hop_pk,
+        ticket,
+        confirmation,
+    };
+    let request = StorageRequest {
+        ticket,
+        reply_pk: key.public_key(),
+        confirmation: None,
+    };
+    let env = build_with_storage(
+        &[first.clone(), middle.router_session()],
+        None,
+        &query.to_bytes()?,
+        Some(request),
+    )?;
+    let mut stream = state.connect_tcp(&first.addr).await?;
+    write_envelope_frame(&mut stream, &env, state.io_timeout).await?;
+    stream.shutdown().await.map_err(frame_io_error)?;
+    let response = read_client_envelope_frame(&mut stream, SENDER_WAIT).await?;
+    Ok(check(&response, &key, &ticket, &confirmation))
+}
+
 /// Some(true) is a positive acknowledgment, Some(false) an unconfirmed
 /// send, and None asks the caller to use the existing fragment transport.
 pub(super) async fn send(
@@ -107,7 +161,7 @@ pub(super) async fn send(
     route_id: [u8; 16],
     packet: &OverlayPacket,
 ) -> Result<Option<bool>> {
-    if !(2..=3).contains(&hops.len())
+    if !(2..=4).contains(&hops.len())
         || parse_tunnel_addr(&hops[hops.len() - 1].addr) != Some(hops[hops.len() - 1].hop_pk)
         || !matches!(
             packet,
@@ -167,13 +221,14 @@ async fn only_the_expected_peer_and_attempt_can_confirm_storage() {
         reply_pk: key.public_key(),
     };
     let pending = Pending::default();
-    let wait = pending.reserve(request, [2; 32]).unwrap();
+    let mut wait = pending.reserve(request, [2; 32]).unwrap();
     pending.resolve([3; 32], request.ticket, [4; 32]);
     pending.resolve([2; 32], [9; 16], [4; 32]);
     pending.resolve([2; 32], request.ticket, [5; 32]);
     pending.resolve([2; 32], request.ticket, [4; 32]);
     assert!(pending.reserve(request, [2; 32]).is_none());
-    assert_eq!(wait.response().await, Some([5; 32]));
+    assert_eq!(wait.response(TRANSIT_WAIT).await, Some([5; 32]));
+    drop(wait);
     let (mut reader, writer) = tokio::io::duplex(8192);
     let writer = Arc::new(Mutex::new(writer));
     for proof in [Some([5; 32]), None] {

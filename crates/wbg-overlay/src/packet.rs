@@ -535,6 +535,15 @@ impl fmt::Debug for ReplyRoute {
 /// Top-level application frame carried inside the terminal `DeliverLocal` layer of an onion route.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OverlayPacket {
+    /// Sealed check for an existing, approved onward router session.
+    TransitCheck {
+        /// Expected public key of the next router.
+        next_key: [u8; 32],
+        /// Single-use identifier for the reply on this stream.
+        ticket: [u8; 16],
+        /// Random value to return only when both links are authorized.
+        confirmation: [u8; 32],
+    },
     /// A one-use mailbox reply, carried only over the submitting stream.
     StorageResult {
         /// Opaque correlation identifier, fresh on each send.
@@ -614,6 +623,7 @@ impl OverlayPacket {
 impl fmt::Debug for OverlayPacket {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let kind = match self {
+            Self::TransitCheck { .. } => "TransitCheck",
             Self::StorageResult { .. } => "StorageResult",
             Self::Message { .. } => "Message",
             Self::Call { .. } => "Call",

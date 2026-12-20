@@ -85,6 +85,32 @@ mode could share an announced address with other peers. These controls
 govern router introductions and return paths. Keep listeners on trusted
 networks. Full user and device membership enforcement remains open.
 
+## Use a backup path for DMs
+
+This option requires the development build after Linux v0.1.4 on the
+clients and routers. Suppose Alice connects to A and Bob connects to C.
+They normally use A and C directly. If those routers cannot reach each
+other, a third router B can carry encrypted traffic between them.
+
+1. Connect A to B and B to C. Verify the router fingerprints and approve
+   the return direction on each link. Connect a second middle router D
+   to the same two routers if you want automatic failover.
+2. In **each client's** data directory, create a private `transit/` folder.
+   Follow the [client instructions](#configure-a-client) for its
+   `router-directory.pub` and `router-directory.json`. List B first and D
+   second. Use a separate signer if different people manage these lists.
+   Keep the client's normal first router unchanged.
+3. Choose automatic mode. Strict routing can stay on. The clients check
+   existing links through their own approved first router and try the
+   middle routers in list order. They never connect to B or D directly
+   based on this list. Both directions need a working path for receipts.
+
+The client checks up to two connected first routers and eight middle
+routers, with at most two checks in flight per selection. A missing,
+invalid or expired transit list disables this fallback. **Offline** and
+**Only routers I choose** also disable it. Without a permitted path the
+sender keeps the encrypted DM in its local queue until a route returns.
+
 ## Signed document
 
 The following example shows the format. Placeholder values are not valid

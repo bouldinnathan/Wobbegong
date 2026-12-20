@@ -80,6 +80,18 @@ can share those details. A connection can outlive removal from the list
 until the next local refresh. Keep group listeners on a trusted network.
 Account and device membership checks remain separate work.
 
+## Development build after v0.1.4 — optional middle routers
+
+A [separate signed list](PRIVATE_ROUTER_DIRECTORY.md#use-a-backup-path-for-dms)
+can authorize a third router when the two usual routers have no direct
+link. The first router can learn the destination router during the initial
+direct check. The middle router learns the adjacent router identities and
+can observe timing, direction and padded sizes. A client with an approved
+path can check whether a named onward router is connected. Checks carry
+no contact names, message text or callback address. Replies follow the
+same connections. An affirmative answer describes a momentary path.
+It cannot confirm storage or delivery.
+
 ## Development build after v0.1.4 — forwarding limits
 
 Relays keep a short in-memory record of sealed frame fingerprints to

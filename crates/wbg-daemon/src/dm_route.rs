@@ -446,7 +446,10 @@ impl DaemonCore {
         rt.vault.wake_dm_outbox(&peer_id).ok()
     }
 
-    async fn reachable_dm_entry(&self, relays: &[RouteHop], entry: &RouteHop) -> bool {
+    async fn reachable_dm_entry(&self, relays: &[RouteHop], route: &PrivateRoute) -> bool {
+        let Some(entry) = route.hops.first() else {
+            return false;
+        };
         if relays.contains(entry) {
             return true;
         }
@@ -462,7 +465,7 @@ impl DaemonCore {
                 return true;
             }
         }
-        false
+        self.approved_dm_transit(relays, route).await.is_some()
     }
 
     pub(crate) async fn send_dm_frame(
@@ -509,9 +512,9 @@ impl DaemonCore {
             )
         };
         let replacement = match cached {
-            Some(route) if self.reachable_dm_entry(&relays, &route.hops[0]).await => Some(route),
+            Some(route) if self.reachable_dm_entry(&relays, &route).await => Some(route),
             None if !is_relay_tunnel_route(stored, allow_remote)
-                || self.reachable_dm_entry(&relays, &stored.hops[0]).await =>
+                || self.reachable_dm_entry(&relays, stored).await =>
             {
                 None
             }
@@ -592,7 +595,7 @@ impl DaemonCore {
         };
         let relay = &route.hops[0];
         let connected = self.overlay.relay_peers().await;
-        if !self.reachable_dm_entry(&connected, relay).await
+        if !self.reachable_dm_entry(&connected, &route).await
             && !self.connect_verified_route_relay(relay).await
         {
             return None;

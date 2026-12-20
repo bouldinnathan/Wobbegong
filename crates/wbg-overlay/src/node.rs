@@ -1958,6 +1958,38 @@ impl OverlayNode {
         self.relay_forward_status(safety, next_hop, false).await == ForwardingStatus::Available
     }
 
+    /// Verify a signed middle candidate over existing links. The client only
+    /// connects to its own live first router, never to a suggested endpoint.
+    pub async fn relay_can_forward_via(
+        &self,
+        first: &RouteHop,
+        middle: &RouteHop,
+        entry: &RouteHop,
+    ) -> bool {
+        let keys = [
+            self.hop_public_key(),
+            first.hop_pk,
+            middle.hop_pk,
+            entry.hop_pk,
+        ];
+        if keys
+            .iter()
+            .enumerate()
+            .any(|(i, key)| keys[..i].contains(key))
+            || !self.relay_peers().await.contains(first)
+        {
+            return false;
+        }
+        matches!(
+            timeout(
+                Duration::from_secs(2),
+                storage_report::probe(&self.state, first, middle, entry)
+            )
+            .await,
+            Ok(Ok(true))
+        )
+    }
+
     /// The optional wait is for background retries only. A pre-upgrade
     /// router's affirmative response still describes a usable outbound path.
     pub async fn relay_forward_status(
@@ -2818,7 +2850,7 @@ where
                             };
                             // Never wait while reading a router tunnel. Its
                             // reader may itself be needed to return the report.
-                            let waiter = request.filter(|_| anonymous).and_then(|r| {
+                            let waiter = request.and_then(|r| {
                                 state
                                     .storage_reports
                                     .reserve(r, next_hop_pk?)
@@ -2829,14 +2861,17 @@ where
                                 continue;
                             }
                             if let Some((report, wait)) = waiter {
-                                let confirmed = wait.response().await;
-                                storage_report::reply(
-                                    writer_mutex,
+                                let relay = wait.forward(
+                                    Arc::clone(writer_mutex),
                                     report,
-                                    confirmed,
+                                    anonymous,
                                     state.io_timeout,
-                                )
-                                .await?;
+                                );
+                                if anonymous {
+                                    relay.await?;
+                                } else {
+                                    tokio::spawn(relay);
+                                }
                             }
                         }
                     }
@@ -2847,6 +2882,48 @@ where
                         .delivered_local_envelopes
                         .fetch_add(1, Ordering::SeqCst);
                     if let Ok(packet) = OverlayPacket::from_bytes(&payload) {
+                        if let OverlayPacket::TransitCheck {
+                            next_key,
+                            ticket,
+                            confirmation,
+                        } = packet
+                        {
+                            let origin = bound_tunnel
+                                .as_ref()
+                                .map(|t| t.hop_pk)
+                                .or_else(|| outbound_mailbox.map(|(pk, _)| *pk));
+                            if let Some(origin) = origin
+                                && route_id.is_none()
+                                && state.relay_enabled
+                                && state
+                                    .relay_forward_writer(RelayDestination::RouterSession, &origin)
+                                    .await
+                                    .is_some()
+                            {
+                                let allowed = next_key != origin
+                                    && next_key != state.hop_keypair.public_key()
+                                    && state
+                                        .relay_forward_writer(
+                                            RelayDestination::RouterSession,
+                                            &next_key,
+                                        )
+                                        .await
+                                        .is_some();
+                                let request = crate::onion::StorageRequest {
+                                    ticket,
+                                    reply_pk: origin,
+                                    confirmation: None,
+                                };
+                                storage_report::reply(
+                                    writer_mutex,
+                                    request,
+                                    allowed.then_some(confirmation),
+                                    state.io_timeout,
+                                )
+                                .await?;
+                            }
+                            continue;
+                        }
                         if let OverlayPacket::StorageResult {
                             ticket,
                             confirmation,
@@ -2970,7 +3047,7 @@ async fn dispatch_local_packet<W: AsyncWrite + Unpin>(
 
     match resolved_packet {
         // Only unfragmented replies on a live router link can satisfy a wait.
-        OverlayPacket::StorageResult { .. } => {}
+        OverlayPacket::StorageResult { .. } | OverlayPacket::TransitCheck { .. } => {}
         OverlayPacket::Message {
             return_route,
             message,
@@ -3220,7 +3297,14 @@ async fn send_packet_along_hops(
     match build_onion_envelope_with_route_id(hops, route_id, &serialized) {
         Ok(env) => send(&env).await,
         Err(OverlayError::PayloadTooLarge(_)) if hops.len() >= 2 => {
-            let chunks: Vec<&[u8]> = serialized.chunks(MULTIHOP_FRAGMENT_CHUNK_BYTES).collect();
+            // Each enclosing relay needs one larger bucket. Reserve room in
+            // the terminal bucket for the fragment header and serialization.
+            let bucket = ENVELOPE_BUCKETS
+                .len()
+                .checked_sub(hops.len())
+                .ok_or(OverlayError::PayloadTooLarge(serialized.len()))?;
+            let chunk_size = (ENVELOPE_BUCKETS[bucket] * 3 / 4).min(MULTIHOP_FRAGMENT_CHUNK_BYTES);
+            let chunks: Vec<&[u8]> = serialized.chunks(chunk_size).collect();
             let total_u16 = u16::try_from(chunks.len())
                 .map_err(|_| OverlayError::PayloadTooLarge(serialized.len()))?;
             if !(2..=MAX_PACKET_FRAGMENTS).contains(&total_u16) {

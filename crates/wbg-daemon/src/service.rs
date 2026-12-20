@@ -2121,9 +2121,8 @@ impl DaemonCore {
         Ok(changed)
     }
 
-    /// Sends `message` to `dest` using 2-hop split-trust routing
-    /// (`Sender -> Relay A (SafetyRoute) -> Relay B (PrivateRoute / tunnel) -> Recipient`)
-    /// when a safety relay has an authenticated link to the recipient's entry relay.
+    /// Prefer two linked routers. For DM traffic a signed transit list may
+    /// authorize an intermediate router between the safety and entry relays.
     /// Only use a single entry relay when the sender's privacy policy permits it.
     pub(crate) async fn send_route_message(
         &self,
@@ -2179,22 +2178,20 @@ impl DaemonCore {
             distinct_safety_hops.sort_by_key(|h| usize::from(h.addr != *pref));
         }
 
-        for safety_hop in distinct_safety_hops
-            .into_iter()
-            .take(MAX_SAFETY_RELAY_CHECKS)
-        {
+        distinct_safety_hops.truncate(MAX_SAFETY_RELAY_CHECKS);
+        for safety_hop in &distinct_safety_hops {
             let Some(entry) = entry else { break };
             if entry.hop_pk == target_pk {
                 break;
             }
-            let Some(next) = self.forwarding_hop(&safety_hop, entry, session_route).await else {
+            let Some(next) = self.forwarding_hop(safety_hop, entry, session_route).await else {
                 continue;
             };
             // Keep the signed contact address intact. Only the safety
             // router sees the selector for its authenticated live session.
             let mut outbound = dest.clone();
             outbound.hops[0] = next;
-            let safety = SafetyRoute::new(vec![safety_hop]);
+            let safety = SafetyRoute::new(vec![safety_hop.clone()]);
             if let Ok(stored) = self
                 .overlay
                 .send_message_route_report(Some(&safety), &outbound, message.clone())
@@ -2203,6 +2200,26 @@ impl DaemonCore {
                 self.network.degraded.store(false, Ordering::Relaxed);
                 return Ok(stored);
             }
+        }
+
+        if session_route
+            && matches!(
+                message,
+                AppMessage::DmRatchetFrame { .. }
+                    | AppMessage::DmReceiptAck { .. }
+                    | AppMessage::DmRouteUpdate { .. }
+                    | AppMessage::InviteHandshake { .. }
+            )
+            && let Some(safety) = self.approved_dm_transit(&distinct_safety_hops, dest).await
+        {
+            let mut outbound = dest.clone();
+            outbound.hops[0] = dest.hops[0].router_session();
+            let stored = self
+                .overlay
+                .send_message_route_report(Some(&safety), &outbound, message)
+                .await?;
+            self.network.degraded.store(false, Ordering::Relaxed);
+            return Ok(stored);
         }
 
         if matches!(message, AppMessage::DmRouteUpdate { .. }) {
