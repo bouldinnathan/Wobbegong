@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-20T11:00:46Z",
+  "updated_at": "2026-12-20T11:12:42Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Two approved routers carried DMs and receipts both ways. Two queued DMs woke in order on reconnect and survived restarts without duplicates. Live mixed v0.1.2 routers identified which end to update. Mesh and CLI diagnostics show blocked paths. A local proxy covered translated ports. NET-28 still needs installed packages on separate networks. Android signing, Firefox Snap, recovery and physical devices remain open."
+      "note": "Linux 0.1.3 candidate 0d8c678. Signed pacman upgrade and six ordered DMs passed on two isolated networks. Kept both router keys, identified the older router, recovered after outage and wrong key, verified delivery and read receipts. Running versus installed versions reported correctly. Still open: host reboot, Debian, Ubuntu, Arch, storage acknowledgments, recovery and mobile."
     },
     {
       "id": "B-02",

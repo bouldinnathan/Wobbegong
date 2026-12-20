@@ -13,7 +13,7 @@ services across separate networks and a forwarded port. NET-24 and NET-25 cover
 diagnostics, and the remaining entries cover automatic mesh formation.
 The six steps for NET-23 are in the [delivery plan](PROJECT_PLAN.md#round-1--reliable-two-router-dms-target-v013).
 Use `--list DAILY` for everyday client checks and
-`--list RELEASE` for the patch. Use `--list NETWORK` and `--list MOBILE`
+`--list PATCH` for the Linux v0.1.3 trial. Use `--list NETWORK` and `--list MOBILE`
 for parallel work, `--list INFRA` for nodes and storage, `--list READY`
 for Beta and production reviews, or `--list FULL` for every task.
 A section such as `REL` lists its own steps only. The `RELEASE` view

@@ -13,11 +13,27 @@ non-sensitive messages during the experimental trial. No public port,
 paid service, shared storage or automatic discovery is needed for this path.
 
 From the repository root, run `./watch_coverage` (also `./watch-coverage`)
-for progress, `./watch_coverage --list ROUTING` for
-the next three updates, `./watch_coverage --list DAILY` for the first session
+for progress, `./watch_coverage --list ROUTING` for the three routing rounds,
+`./watch_coverage --list PATCH` for the Linux v0.1.3 checklist,
+`./watch_coverage --list DAILY` for the first session
 and `./watch_coverage --plan` for this file. Mark a verified
 result with `./watch_coverage --check DAY-01`. See the
 [tracker guide](PROJECT_TRACKER.md) for implementation, publication and blockers.
+
+### Linux v0.1.3 candidate
+
+The signed packages built from `0d8c678fa27c` passed the NET-28 trial on
+an isolated Manjaro installation. Four network namespaces separated
+the two clients and their routers. Each client could reach only its own
+router. The outgoing router used a hostname on TCP 8080 forwarded to
+TCP 19410. The test blocked new inbound connections to that router.
+
+The trial upgraded from v0.1.2 one router at a time, preserved both
+identities and identified the older peer. Both clients received all six
+messages in order, including the queued messages after an outage and
+after rejecting a replacement key. Delivery and read receipts worked
+in both directions. Both router processes restarted. A complete host
+reboot and the separate Debian, Ubuntu and Arch checks remain open.
 
 ### Linux v0.1.2 release check
 
@@ -46,11 +62,10 @@ Four checks remain open in the release view.
 
 ### What to work on next
 
-1. **Make DMs work through two routers first.** Start with NET-19 through
-   NET-23, then check the installed routers in NET-28. Each person should
-   need only their own router. Verify that a
-   single connection initiated by either router carries messages and
-   receipts both ways. Then add diagnostics and extend the mesh.
+1. **Make delivery status clear.** Two-router delivery and diagnostics
+   passed the installed trial. In NET-24 distinguish a local send attempt
+   from confirmed storage and recipient delivery. Next, extend forwarding
+   to a third approved router and test failure of the middle router.
 2. Follow **Daily usability** in order. Fix the first thing that actually
    stops the conversation. Start using the private text path as soon as it
    works. Keep another way to contact the other person during the trial.
@@ -72,6 +87,7 @@ verified work in this plan, never elapsed effort or security assurance.
 | View | Dashboard label | Steps in order |
 | --- | --- | --- |
 | ROUTING | DM routing updates | NET-19 NET-20 NET-21 NET-22 NET-23 NET-28 NET-24 NET-25 NET-13 NET-14 NET-26 NET-27 NET-16 NET-17 NET-18 NET-10 NET-07 NET-12 |
+| PATCH | Linux v0.1.3 trial | NET-19 NET-20 NET-21 NET-22 NET-23 NET-28 NET-25 DAY-09 NET-01 NET-06 REL-07 REL-08 REL-10 REL-11 REL-12 REL-20 |
 | DAILY | Daily usability | DAY-01 DAY-09 DAY-02 DAY-03 REL-05 DAY-04 REL-06 NET-11 DAY-05 DAY-06 REL-03 |
 | RELEASE | Linux release v0.1.2 | DAY-01 DAY-02 DAY-03 REL-05 DAY-04 REL-06 NET-11 DAY-05 DAY-06 REL-03 REL-01 REL-02 REL-04 REL-09 REL-17 NET-02 NET-08 DAY-07 DAY-08 MEDIA-06 REL-16 REL-19 |
 | NETWORK | Networking | ROUTING NET |
@@ -127,7 +143,7 @@ browser access behind SSH. Review protocol changes independently.
 - [x] REL-08 Correct the v0.1.0 headless notes, move private build instructions out of the quick start and give OS-specific prerequisite fixes.
 - [x] REL-09 [released] Check privileges, session readiness, locked or ambiguous vaults and shadowed launchers before setup. Give a usable pairing fallback.
 - [x] REL-10 Preserve role, keys and settings on feed migration. Simulate cancellation, invalid signatures and failed refresh without breaking unrelated updates.
-- [ ] REL-11 [implemented] Show effective update settings, last result and running versus installed versions. Offer safe restart choices and warn about vault locking.
+- [x] REL-11 Show effective update settings, last result and running versus installed versions. Offer safe restart choices and warn about vault locking.
 - [x] REL-12 Remove only project services, timers and feed entries on request. Preserve data by default and document separate permanent deletion.
 - [ ] REL-13 Verify fresh install and upgrade on Ubuntu 24.04, including APT migration and update preferences.
 - [ ] REL-14 Verify fresh install and upgrade on Debian 13, including removal, reinstall and same-account unlock.
@@ -194,7 +210,7 @@ targets. Publishing a signed update still requires owner approval.
 - [x] NET-21 Wake queued messages and receipts as soon as an approved route returns. Preserve order across outages and restarts, suppress duplicates and back off when no path works. Keep strict, offline and private routing choices intact.
 - [x] NET-22 Negotiate forwarding support with older routers. Preserve compatible routes and queued messages. If a required feature is missing, identify which router needs an update without silently changing trust or privacy settings.
 - [x] NET-23 Pass the six-step, two-router check in `./watch_coverage --plan`. Confirm encrypted DMs and receipts both ways, one copy after an outage and automatic recovery after both routers restart. Each client must use only its own router.
-- [ ] NET-28 Repeat the two-router DM check on installed packages across separate networks. Router B dials a verified hostname and forwarded port for router A while A's client uses its LAN address and TCP 19410. Require messages and receipts both ways with no inbound port on B. Keep messages queued on a key mismatch.
+- [x] NET-28 Repeat the two-router DM check on installed packages across separate networks. Router B dials a verified hostname and forwarded port for router A while A's client uses its LAN address and TCP 19410. Require messages and receipts both ways with no inbound port on B. Keep messages queued on a key mismatch.
 
 **NET-23 acceptance check** — Use one bounded run with disposable accounts.
 The existing single-router result in NET-11 remains valid for that setup.
