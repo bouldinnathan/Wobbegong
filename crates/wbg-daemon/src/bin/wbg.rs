@@ -2534,6 +2534,7 @@ fn usage_text() -> &'static str {
         "Commands:\n",
         "  status\n",
         "  doctor                  Check the selected client locally without printing private identifiers\n",
+        "  directory check <DIR>   Validate private router list files locally without contacting routers\n",
         "  storage usage            Measure local profile disk use by category in bytes\n",
         "  updates                  Show Linux update settings, versions and restart instructions\n",
         "  ui url [--port]          Print the headless browser URL or its port\n",
@@ -2669,6 +2670,29 @@ fn usage_text() -> &'static str {
 }
 
 fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
+    if args.first().is_some_and(|command| command == "directory") {
+        let [_, action, dir] = args.as_slice() else {
+            return Err("Usage: wbg directory check DIR".into());
+        };
+        if action != "check" || dir.is_empty() {
+            return Err("Usage: wbg directory check DIR".into());
+        }
+        return Ok(
+            match wbg_daemon::check_router_directory(std::path::Path::new(dir)) {
+                Ok((count, remaining)) => {
+                    println!(
+                        "Signature matches the local publisher key. Router entries: {count}. Valid for {remaining} more seconds."
+                    );
+                    println!("Verify the publisher independently. No routers were contacted.");
+                    ExitCode::SUCCESS
+                }
+                Err(reason) => {
+                    eprintln!("{reason}");
+                    ExitCode::FAILURE
+                }
+            },
+        );
+    }
     #[cfg(target_os = "linux")]
     if args == ["router", "settings"] {
         return router_settings::run();

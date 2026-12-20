@@ -6,6 +6,85 @@ automatic connections from first unlock. The Linux v0.1.3 client supports
 a local list. There is no public directory, default signing key or online
 update service.
 
+## Prepare a private list offline
+
+On an offline Linux computer with Python 3.10+ and the `cryptography`
+package, open a private terminal in the development checkout.
+Use a separate signer for each group. Keep all working files outside the
+checkout in a directory you own, with no symlinks in its path.
+
+Run once per signer. Enter a strong passphrase at the prompt. The script
+creates a new encrypted Ed25519 private key in PKCS#8 format. Keep it
+offline, mode 0600, separate from account and router keys.
+
+```sh
+(
+  set -eu
+  umask 077
+  work="$HOME/.local/share/wobbegong-signing/group-a"
+  install -d -m 700 "$work"
+  python3 scripts/sign_router_directory.py init "$work/signer.pem"
+)
+```
+
+Save `routers.json` alongside the key as a UTF-8 array of 1–8 entries
+(maximum 4096 bytes, mode 0600). Replace this placeholder with the
+operator's verified pin. Use an RFC 1918 IPv4 address and a nonzero TCP
+port. Check each operator's identity, independence and reachability
+separately. See the [document limits](#signed-document).
+
+```json
+[{"operator":"site-a","pin":"192.168.1.50:19410#ROUTER_PUBLIC_KEY"}]
+```
+
+Choose a **new** output directory for each issue. The default lifetime
+is one hour. Append `--hours N` to choose 1–24 whole hours.
+
+```sh
+work="$HOME/.local/share/wobbegong-signing/group-a"
+python3 scripts/sign_router_directory.py sign "$work/signer.pem" "$work/routers.json" "$work/issue-001"
+```
+
+The new folder contains only `router-directory.pub` and
+`router-directory.json`. Share these only with the intended group.
+Anyone with the list can read its private addresses and operator names.
+
+## Verify and renew the list
+
+Before first use, compare the **entire signer public key** through an
+independent trusted channel. Install that verified key in the chosen
+profile as described below. A signature checked against a key supplied
+in the same folder cannot establish who signed the list.
+
+On the receiving computer, use the development `wbg` CLI. Its read-only
+`wbg directory check DIR` prints only the router count and expiry on
+success, exits nonzero on failure and never probes routers. Keep the
+system clock accurate.
+
+Set `profile` to the existing data directory and `incoming` to the new
+issue folder. For initial installation and renewal, verify the incoming
+list against the pinned key, then atomically replace **only the list**.
+
+```sh
+(
+  set -eu
+  : "${profile:?Set profile to the receiving data directory}"
+  : "${incoming:?Set incoming to the new issue folder}"
+  stage=$(mktemp -d -- "$profile/.directory-check.XXXXXX")
+  trap 'rm -r -- "$stage"' EXIT
+  install -m 600 -- "$profile/router-directory.pub" "$stage/router-directory.pub"
+  install -m 600 -- "$incoming/router-directory.json" "$stage/router-directory.json"
+  wbg directory check "$stage"
+  mv -fT -- "$stage/router-directory.json" "$profile/router-directory.json"
+)
+```
+
+Renew before expiry. A still-valid older list can pass verification, so
+confirm the expected issue before replacing the list. For signer rotation,
+stop the profile, independently verify and provision the new public key,
+then check and install the newly signed list before restarting. Repeat
+on every affected profile.
+
 ## Configure a client
 
 1. Verify each operator and the router's full address and public key through
@@ -15,6 +94,7 @@ update service.
    base64url and an optional line ending. Keep the private signing key off
    the client. A list cannot authorize its own signer.
 3. Put the signed document in `router-directory.json` in the same directory.
+   The development CLI can [verify it first](#verify-and-renew-the-list).
    Both files must be regular files owned by the account running the client.
    On Linux use mode 0600. Replace files atomically when updating them.
 4. Start the client and unlock the vault. For a new account, keep the

@@ -200,6 +200,7 @@
     "scripts/package_sbom.py",
     "scripts/packaged_ui.py",
     "scripts/security_review_packet.py",
+    "scripts/sign_router_directory.py",
     "scripts/smoke_desktop_package.py",
     "scripts/test_package_manifest.py"
   ]
