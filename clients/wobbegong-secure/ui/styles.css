@@ -1966,6 +1966,7 @@ body.pairing {
   overflow-wrap: anywhere;
 }
 
+#local-identity-details :focus-visible,
 #dm-placement :focus-visible,
 #dm-block-panel :focus-visible {
   outline: 2px solid var(--text-info);
@@ -1974,6 +1975,18 @@ body.pairing {
 
 #dm-placement summary {
   cursor: pointer;
+}
+#local-identity-details summary,
+#mesh-connection-details summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+#local-identity-details .kv-list,
+#mesh-connection-details .kv-list {
+  margin-top: 8px;
+  overflow-wrap: anywhere;
 }
 #dm-placement-form {
   margin-top: 8px;
@@ -2443,9 +2456,18 @@ body.pairing {
   justify-content: space-between;
 }
 .vault-session-heading,
+.browser-layout-row,
 #quiet-hours-form .inline-row,
 #vault-passphrase-form .inline-row {
   flex-wrap: wrap;
+}
+#browser-layout {
+  flex: 1 1 9rem;
+  min-width: 0;
+}
+#browser-layout-help,
+#browser-layout-status {
+  color: var(--text-secondary);
 }
 #quiet-hours-form {
   margin-top: 10px;

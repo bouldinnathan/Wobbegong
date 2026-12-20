@@ -639,8 +639,10 @@ separate native v1 carrier still needs production integration and review.
 - [ ] EXT-07 Add an optional unified inbox, verified links between platform identities, independent clients, accessible exports and provider-specific permissions.
 - [ ] EXT-08 Build a light native desktop experience with optional browser access. Offer simple and advanced layouts, declarative themes, search, quiet hours and per-device privacy controls.
 
-  The shared UI now supports [quiet hours](PRIVACY.md#development-build-after-v014--quiet-hours)
-  per browser address. The native desktop and additional layouts remain open.
+  The shared UI has [Simple and Advanced layouts](PRIVACY.md#browser-layout)
+  and [quiet hours](PRIVACY.md#development-build-after-v014--quiet-hours)
+  per browser address. Chromium checked Inspector access at desktop, tablet
+  and phone widths. A native desktop and custom declarative themes remain open.
 
 - [ ] EXT-09 Measure idle CPU, memory and battery use. Reduce background work under load. Verify keyboard, screen-reader, touch, contrast, motion and localization support.
 

@@ -79,6 +79,7 @@
   const DM_BLOCKED_NOTE = "DMs blocked. To resume messages and calls, choose Unblock DMs in Inspector → Security.";
   const PREF_KEY_NOTIFY = "wbg_ui_pref_notify";
   const PREF_KEY_QUIET_HOURS = "wbg_ui_pref_quiet_hours";
+  const PREF_KEY_LAYOUT = "wbg_ui_pref_layout";
   const PREF_KEY_MEDIA_CACHE = "wbg_ui_pref_media_cache";
   const PREF_KEY_SAVE_DM_VIDEOS = "wbg_ui_pref_save_dm_videos";
   const PREF_KEY_DISABLE_YOUTUBE = "wbg_ui_pref_disable_youtube";
@@ -992,6 +993,7 @@
   function showPhonePane(pane) {
     if (pane !== "inspector" && state.dmBlockPrompt) cancelDmBlockPrompt();
     el("workspace-grid").dataset.phonePane = pane;
+    syncInspectorButton();
     if (phoneLayout?.matches && pane !== "conversation") stopPushToTalk();
     const chats = el("btn-phone-chats");
     chats.setAttribute("aria-expanded", String(pane === "list"));
@@ -1171,6 +1173,24 @@
     window.wbgTheme.cycle();
     renderThemeButton();
     showToast("Switched theme to " + window.wbgTheme.current.label + ".", "info");
+  }
+
+  function applyBrowserLayout(value) {
+    const advanced = value !== "simple";
+    el("browser-layout").value = advanced ? "advanced" : "simple";
+    el("local-identity-details").open = advanced;
+    el("mesh-connection-details").open = advanced;
+    // Only set the desktop starting position. Keep the current phone pane
+    // and never open a tablet overlay underneath the settings dialog.
+    setInspectorOpen(advanced, false);
+  }
+
+  function saveBrowserLayout() {
+    applyBrowserLayout(el("browser-layout").value);
+    const layout = el("browser-layout").value;
+    writeUiPref(PREF_KEY_LAYOUT, layout);
+    el("browser-layout-status").textContent = readUiPref(PREF_KEY_LAYOUT, "") === layout
+      ? "Layout saved for this browser." : "Browser storage is unavailable. Layout changed for this tab only.";
   }
 
   function validQuietTimes(start, end) {
@@ -14634,12 +14654,29 @@
   }
 
   /* Inspector Tabs: Thread, Members & Epoch, Security */
+  function inspectorVisible() {
+    const grid = el("workspace-grid");
+    if (phoneLayout?.matches) return grid.dataset.phonePane === "inspector";
+    return state.inspectorOpen && (!tabletLayout?.matches || grid.classList.contains("inspector-overlay"));
+  }
+
+  function syncInspectorButton() {
+    el("btn-toggle-inspector").setAttribute("aria-expanded", String(inspectorVisible()));
+  }
+
+  function setInspectorOpen(open, overlay = Boolean(tabletLayout?.matches)) {
+    state.inspectorOpen = open;
+    const grid = el("workspace-grid");
+    grid.classList.toggle("inspector-collapsed", !open);
+    grid.classList.toggle("inspector-overlay", open && overlay);
+    if (!inspectorVisible() && state.dmBlockPrompt) cancelDmBlockPrompt();
+    syncInspectorButton();
+  }
+
   function setInspectorTab(tabName) {
     if (tabName !== "security" && state.dmBlockPrompt) cancelDmBlockPrompt();
     state.inspectorTab = tabName;
-    state.inspectorOpen = true;
-    el("workspace-grid").classList.remove("inspector-collapsed");
-    el("workspace-grid").classList.toggle("inspector-overlay", Boolean(tabletLayout?.matches));
+    setInspectorOpen(true);
     if (phoneLayout?.matches && el("workspace-grid").dataset.phonePane !== "inspector") {
       showPhonePane("inspector");
     }
@@ -16639,6 +16676,8 @@
       showPhonePane(pane === "list" ? "conversation" : "list");
     });
     phoneLayout?.addEventListener("change", markVisibleConversationRead);
+    phoneLayout?.addEventListener("change", syncInspectorButton);
+    tabletLayout?.addEventListener("change", syncInspectorButton);
     el("vault-status-pill").addEventListener("click", () => openModal("modal-vault"));
     el("btn-rail-vault").addEventListener("click", () => openModal("modal-vault"));
     el("btn-footer-vault").addEventListener("click", () => openModal("modal-vault"));
@@ -16783,6 +16822,7 @@
     el("btn-export-discord-archive").addEventListener("click", exportSavedDiscordArchive);
     el("btn-remove-discord-archive").addEventListener("click", deleteSavedDiscordArchive);
     el("btn-toggle-notify").addEventListener("click", toggleNotificationsPreference);
+    el("browser-layout").addEventListener("change", saveBrowserLayout);
     el("quiet-hours-enabled").addEventListener("change", () => {
       el("quiet-hours-start").disabled = el("quiet-hours-end").disabled = !el("quiet-hours-enabled").checked;
       el("quiet-hours-status").textContent = "";
@@ -17402,8 +17442,7 @@
       const scope = state.spaceInviteScope;
       const code = scope?.code;
       return copyCompactCode(el("btn-copy-space-invite"), code, "Space invite code", () =>
-        state.unlocked && scope === state.spaceInviteScope && scope?.code === code && state.inspectorOpen &&
-        (!phoneLayout?.matches || el("workspace-grid").dataset.phonePane === "inspector") &&
+        state.unlocked && scope === state.spaceInviteScope && scope?.code === code && inspectorVisible() &&
         !el("inspector-members-pane").classList.contains("hidden") &&
         el("modal-backdrop").classList.contains("hidden"));
     });
@@ -17664,29 +17703,21 @@
 
     // Inspector & Thread Reply
     el("btn-toggle-inspector").addEventListener("click", () => {
-      const grid = el("workspace-grid");
-      if (phoneLayout?.matches || (tabletLayout?.matches && !grid.classList.contains("inspector-overlay"))) {
+      if (!inspectorVisible()) {
         setInspectorTab(state.inspectorTab);
         if (tabletLayout?.matches) el("btn-close-inspector").focus();
         return;
       }
-      state.inspectorOpen = !state.inspectorOpen;
-      grid.classList.toggle("inspector-collapsed", !state.inspectorOpen);
-      if (!state.inspectorOpen) {
-        grid.classList.remove("inspector-overlay");
-        cancelDmBlockPrompt();
-      }
+      if (phoneLayout?.matches) showPhonePane("conversation");
+      else setInspectorOpen(false);
     });
     el("btn-close-inspector").addEventListener("click", () => {
       if (phoneLayout?.matches) {
         showPhonePane("conversation");
         return;
       }
-      state.inspectorOpen = false;
-      if (tabletLayout?.matches) el("btn-toggle-inspector").focus();
-      el("workspace-grid").classList.remove("inspector-overlay");
-      el("workspace-grid").classList.add("inspector-collapsed");
-      cancelDmBlockPrompt();
+      el("btn-toggle-inspector").focus();
+      setInspectorOpen(false);
     });
     document.querySelectorAll("[data-inspector-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -17821,6 +17852,7 @@
 
   document.addEventListener("DOMContentLoaded", () => {
     state.notificationsEnabled = readUiPref(PREF_KEY_NOTIFY, "0") === "1";
+    applyBrowserLayout(readUiPref(PREF_KEY_LAYOUT, "advanced"));
     loadQuietHours();
     renderThemeButton();
     const cacheMedia = el("cache-downloaded-media");

@@ -153,6 +153,20 @@ locked when unattended. Revoke a lost controller on the router with
 `wbg router unclaim`. Removing the account's saved key alone leaves the
 router's approval in place. A backup may contain a copy of the key.
 
+## Browser layout
+
+In development builds after v0.1.4, open **Account and Vault → Browser
+layout**. **Simple** gives chats more room by starting with the desktop
+Inspector closed. Select **Inspector** to see threads, members or security.
+Expand **Account identity and public key** or **Technical connection
+details** when you need them. **Advanced** is the default and starts with
+those details expanded. Phones keep their single-pane navigation.
+
+Changing the layout leaves permissions and security checks in place. The
+browser remembers the choice at this address and port for future tabs.
+Existing tabs keep their view. If browser storage is unavailable, only the
+current tab changes. Settings transfer leaves this preference on the device.
+
 ## Development build after v0.1.4 — quiet hours
 
 In **Account and Vault → Quiet hours**, enable the schedule, choose the

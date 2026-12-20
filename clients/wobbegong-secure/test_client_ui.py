@@ -2435,6 +2435,9 @@ while ((m = tagRe.exec(html)) !== null) {
   const elem = new FakeElement(tag, idMatch ? idMatch[1] : "");
   if (clsMatch) { elem.className = clsMatch[1]; }
   if (valMatch) { elem.value = valMatch[1]; }
+  if (elem.tagName === "DETAILS") elem.open = /\sopen\b/.test(attrs);
+  const expanded = /\baria-expanded="(true|false)"/.exec(attrs);
+  if (expanded) elem.setAttribute("aria-expanded", expanded[1]);
   if (["call-screen-audio", "dm-report-include-text", "transfer-theme", "transfer-quiet",
        "apply-theme", "apply-quiet"].includes(elem.id)) elem.checked = /\bchecked\b/.test(attrs);
   if (elem.tagName === "TEXTAREA") elem.readOnly = /\breadonly\b/.test(attrs);
@@ -3986,6 +3989,30 @@ for (const [slots, limit, label, disk] of [
 mediaStorageOverride = null;
 await globalThis.document.dispatch("keydown", { key: "Escape" });
 const mobileGrid = byId.get("workspace-grid");
+{
+  const layout = byId.get("browser-layout");
+  const toggle = byId.get("btn-toggle-inspector");
+  const checkLayout = (mode, expanded) => {
+    if (layout.value !== mode ||
+        ["local-identity-details", "mesh-connection-details"].some(id => byId.get(id).open !== (mode === "advanced")) ||
+        mobileGrid.classList.contains("inspector-collapsed") === expanded ||
+        toggle.getAttribute("aria-expanded") !== String(expanded)) {
+      throw new Error("The layout, folded details and accessible Inspector state must agree");
+    }
+  };
+  const chooseLayout = async mode => {
+    layout.value = mode;
+    await layout.dispatch("change", { currentTarget: layout });
+    if (localStore.get("wbg_ui_pref_layout") !== mode) throw new Error("The browser must remember its layout");
+  };
+  checkLayout("advanced", true);
+  await chooseLayout("simple");
+  checkLayout("simple", false);
+  await toggle.click();
+  checkLayout("simple", true);
+  await chooseLayout("advanced");
+  checkLayout("advanced", true);
+}
 const inspectorWasCollapsed = mobileGrid.classList.contains("inspector-collapsed");
 phoneMediaQuery.matches = true;
 await byId.get("btn-toggle-inspector").click();

@@ -230,7 +230,8 @@
             <button type="button" id="btn-toggle-call-deck" class="btn btn-sm btn-secondary" title="Open Encrypted Voice &amp; Screen-Share Room">
               Voice / Screen
             </button>
-            <button type="button" id="btn-toggle-inspector" class="btn btn-sm btn-secondary" title="Toggle Thread, Members &amp; Security Inspector">
+            <button type="button" id="btn-toggle-inspector" class="btn btn-sm btn-secondary" title="Toggle Thread, Members &amp; Security Inspector"
+                    aria-controls="right-inspector" aria-expanded="true">
               Inspector
             </button>
           </div>
@@ -561,8 +562,8 @@
 
       <!-- Security Inspector Pane -->
       <div id="inspector-security-pane" class="inspector-pane">
-        <div class="inspector-card">
-          <div class="inspector-section-title">LOCAL ENDPOINT IDENTITY</div>
+        <details id="local-identity-details" class="inspector-card" open>
+          <summary>Account identity and public key</summary>
           <dl class="kv-list">
             <dt>Suite</dt>
             <dd><code>WBG0</code> (Ed25519 / X25519 / XChaCha20-Poly1305 / BLAKE3)</dd>
@@ -570,14 +571,14 @@
             <dd><code id="sec-local-address" class="code-break">Locked</code></dd>
             <dt>Relay domain</dt>
             <dd><code id="sec-home-domain" class="code-break">Offline</code></dd>
-            <dt>AccountId</dt>
+            <dt>Account ID</dt>
             <dd><button type="button" id="sec-local-account-id" class="compact-code code-copy" aria-label="Copy account ID" title="Copy account ID" disabled>Locked</button></dd>
             <dt>Identity Public Key</dt>
             <dd><button type="button" id="sec-local-identity-pk" class="compact-code code-copy" aria-label="Copy public identity key" title="Copy public identity key" disabled>—</button></dd>
             <dt>Vault Storage</dt>
             <dd><span id="sec-vault-state">SQLCipher 4 (Argon2id KDF)</span></dd>
           </dl>
-        </div>
+        </details>
 
         <div class="inspector-card">
           <div class="inspector-section-title">CONVERSATION CRYPTOGRAPHY</div>
@@ -706,6 +707,15 @@
             <input type="checkbox" id="require-verified-contacts">
             Require verified contacts for direct messages, files and calls
           </label>
+          <div class="inline-row browser-layout-row">
+            <label class="field-label" for="browser-layout">Browser layout</label>
+            <select id="browser-layout" class="field-input" aria-describedby="browser-layout-help">
+              <option value="advanced" selected>Advanced</option>
+              <option value="simple">Simple</option>
+            </select>
+          </div>
+          <p id="browser-layout-help" class="muted-note">Simple starts with technical details collapsed and the desktop Inspector closed. Choose Inspector to reopen it. This setting applies only to this browser.</p>
+          <p id="browser-layout-status" class="muted-note" role="status"></p>
           <details id="quiet-hours">
             <summary>Quiet hours</summary>
             <form id="quiet-hours-form" class="stack-form" autocomplete="off">
@@ -1045,13 +1055,18 @@
           <dl class="kv-list">
             <dt>Relay domain</dt>
             <dd><code id="mesh-modal-domain"></code></dd>
-            <dt>Local Overlay Listener</dt>
-            <dd><code id="mesh-modal-listen">127.0.0.1:0</code></dd>
-            <dt>Active Overlay Peers</dt>
+            <dt>Active peers</dt>
             <dd><strong id="mesh-modal-peer-count">0</strong></dd>
-            <dt>Wire Framing</dt>
-            <dd><code>WBG0</code> SealedEnvelope Fixed Buckets (1024 / 4096 / 16384 / 65536 B)</dd>
           </dl>
+          <details id="mesh-connection-details" open>
+            <summary>Technical connection details</summary>
+            <dl class="kv-list">
+              <dt>Local overlay listener</dt>
+              <dd><code id="mesh-modal-listen">127.0.0.1:0</code></dd>
+              <dt>Wire framing</dt>
+              <dd><code>WBG0</code> SealedEnvelope Fixed Buckets (1024 / 4096 / 16384 / 65536 B)</dd>
+            </dl>
+          </details>
         </div>
 
         <div class="modal-section" id="mesh-peer-connect">
