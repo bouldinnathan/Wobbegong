@@ -621,17 +621,22 @@
       </div>
       <div class="modal-body recovery-guide">
         <p id="recovery-status" class="gate-vault-discovery"></p>
+        <p><strong>Keep your last working browser open.</strong> If you’re unsure of the passphrase, save anything you need privately before closing, restarting or disconnecting. <strong>Lock Vault</strong> locks the vault for every browser.</p>
         <details id="recovery-browser">
           <summary>I have the original computer and need a new browser</summary>
           <ol>
-            <li>Lock your vault. Keep Wobbegong running on the trusted computer.</li>
-            <li>In a terminal there, run both commands as the same user. Use the same vault options if you chose a different profile.
+            <li>If your vault is open, check the passphrase there first. Close this guide, open <strong>Account and Vault</strong>, enter the passphrase and choose <strong>Unlock</strong>. A wrong passphrase leaves the vault open. If the check fails, clear the field and keep the session open.</li>
+            <li><strong>A newly paired browser can see an open vault immediately.</strong> Use a trusted, separate browser or browser profile. Another tab can replace your current pairing.</li>
+            <li>Keep Wobbegong running. On the original computer, run one pair of commands as the user who runs Wobbegong. For the default vault, use
               <button class="recovery-command" type="button"><code>wbg ui url</code><span>Copy</span></button>
               <button class="recovery-command" type="button"><code>wbg ui access-code</code><span>Copy</span></button>
+              For a headless service with an explicitly selected vault, use
+              <button class="recovery-command" type="button"><code>wbg --service-vault ui url</code><span>Copy</span></button>
+              <button class="recovery-command" type="button"><code>wbg --service-vault ui access-code</code><span>Copy</span></button>
+              For a custom folder or named profile, use the same vault options you started with.
             </li>
-            <li>Open the address in a trusted browser on that computer. For a headless host, use the local address of your SSH tunnel. Keep the browser port private.</li>
-            <li>Paste the code within five minutes. Keep it private. Choose <strong>Existing vault</strong> and enter the original passphrase.</li>
-            <li>Check your account ID and recent messages. The original computer must stay available.</li>
+            <li>Open the printed address locally or use the local end of your SSH tunnel. Keep the port private. Paste the one-use code within five minutes. If locked, choose <strong>Existing vault</strong> and enter the original passphrase.</li>
+            <li>Check your account ID and recent messages in the new browser. Only then, if you’re finished with the old browser, choose <strong>Disconnect this browser</strong> there. Both use the same vault on the original computer.</li>
           </ol>
         </details>
         <details id="recovery-files">

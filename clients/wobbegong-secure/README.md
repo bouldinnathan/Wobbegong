@@ -115,20 +115,65 @@ admitted for human or production use.
 
 The desktop and headless binaries check the current and previous vault
 directories before creating a new account. The Linux desktop pairs its browser
-automatically when supported. For headless access or manual pairing, run
-`wbg ui access-code` on the host with the same vault options and paste the
-one-use code into the browser within five minutes. Use the embedded headless launcher
-for browser access over SSH from a trusted workstation. The current cookie
-session is not admitted on a shared host. The optional Python gateway
-is for local testing on a trusted single-user workstation. For that gateway
-and a custom vault directory, pass the folder containing both `vault.db` and
-`vault.salt` with `--data-dir`. [Find your vault after reinstall](../../README.md#find-your-vault-after-reinstall)
+automatically when supported. [Find your vault after reinstall](../../README.md#find-your-vault-after-reinstall).
 
 **Keep the original vault and its passphrase.** Pairing gives a new browser
 access to the same host. It does not transfer the account to another device.
 Do not run duplicate vaults or roll back a stale copy. That can reuse message
 keys or undo deletions. A router cannot reset a passphrase or supply the vault.
 The separate native recovery tools use a different account format.
+
+### Switch browsers on an existing desktop or headless host
+
+**Keep your last working browser and Wobbegong open.** If the vault is
+unlocked, go to **Account and Vault → Vault Session Control**, enter the
+passphrase and choose **Unlock** to check it in place. A wrong passphrase
+leaves the open vault unlocked. Clear the field after a failed check. If
+you cannot confirm the passphrase, save anything you need privately before
+you disconnect, lock or restart. There is no passphrase reset.
+
+**A new pairing can immediately expose an unlocked vault.** Shared hosts are
+unsupported. Use a separate trusted browser or browser profile. Pairing another
+tab in the same profile can replace the current session. If you confirmed
+the passphrase and want to require it again before showing messages, choose
+**Lock Vault** first. This locks the vault for every paired browser.
+
+Run one of the following commands on the original host as the user running
+Wobbegong. For the default vault, use
+
+```sh
+wbg ui url && wbg ui access-code
+```
+
+For a Linux headless service with an explicitly selected vault, use
+
+```sh
+wbg --service-vault ui url && wbg --service-vault ui access-code
+```
+
+For a named profile or custom folder, put the original `--profile NAME` or
+`--data-dir DIR` before `ui` in both commands. [Check the headless vault selection](../../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#pair-a-headless-client)
+if unsure.
+
+Open the printed address locally or use the workstation end of your
+[SSH tunnel](../../README.md#headless-client). Keep the browser port private.
+Paste the one-use code within five minutes. A new code replaces any unused
+manual code. If prompted, choose **Existing vault** and enter the original
+passphrase. Seeing messages without a prompt does not verify the passphrase.
+
+Check the account ID and recent messages in the new browser. To retire the
+old browser, choose **Disconnect this browser** there. If you no longer have
+that browser, use `wbg ui sessions` on the host and compare the listed IDs
+with **Browser session** in **Account and Vault**. Only revoke an identified
+old session with `wbg ui revoke-session ID`. Apply the same vault options as
+above. Avoid `wbg ui revoke-access` while you rely on an open session because
+it disconnects every browser.
+
+### Development launchers
+
+The optional Python gateway is for local testing on a trusted single-user
+workstation. For a custom vault directory, pass the folder containing both
+`vault.db` and `vault.salt` with `--data-dir`.
 
 ```bash
 # Experimental self-contained desktop binary (embedded daemon + UI, offline by default)
