@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-20T17:42:44Z",
+  "updated_at": "2026-12-20T17:47:25Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Dev adds local doctor and signed Linux package repair. Isolated APT and pacman restored missing files. Portable and unattended profiles, independent placement and trusted-device recovery remain open."
+      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Dev adds private DM report previews with optional text, explicit copy and deletion cleanup. Existing-contact blocking, safe removal and trusted-device recovery remain open."
     },
     {
       "id": "B-02",

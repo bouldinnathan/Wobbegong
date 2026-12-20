@@ -1295,6 +1295,7 @@ body.pairing {
 
 .msg-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -1309,6 +1310,7 @@ body.pairing {
 }
 
 .msg-author {
+  overflow-wrap: anywhere;
   font-weight: 700;
   color: var(--text-primary);
   font-size: 13.5px;
@@ -1375,6 +1377,8 @@ body.pairing {
 /* Hover / Action Toolbar on Messages */
 .msg-actions {
   display: flex;
+  flex-wrap: wrap;
+  margin-inline-start: auto;
   align-items: center;
   gap: 4px;
 }
@@ -2266,7 +2270,8 @@ body.pairing {
   flex-wrap: wrap;
 }
 
-#modal-verify .muted-note {
+#modal-verify .muted-note,
+#modal-dm-report .muted-note {
   color: var(--text-secondary);
   font-size: 13px;
   overflow-wrap: anywhere;
@@ -2301,7 +2306,20 @@ body.pairing {
   resize: vertical;
 }
 
-#modal-verify :focus-visible {
+#modal-dm-report .modal-body {
+  gap: 10px;
+}
+
+#dm-report-preview {
+  min-height: 7em;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  resize: vertical;
+}
+
+#modal-verify :focus-visible,
+#modal-dm-report :focus-visible,
+.msg-action-btn:focus-visible {
   outline: 2px solid var(--text-info);
   outline-offset: 2px;
 }

@@ -1035,6 +1035,26 @@
       </div>
     </div>
 
+    <div id="modal-dm-report" class="modal-card hidden" role="dialog" aria-modal="true"
+      aria-labelledby="dm-report-title" aria-describedby="dm-report-help dm-report-privacy">
+      <div class="modal-header">
+        <h3 id="dm-report-title">Prepare a report</h3>
+        <button type="button" class="modal-close" data-close-modal aria-label="Close report preview">×</button>
+      </div>
+      <div class="modal-body">
+        <p id="dm-report-help" class="muted-note">Wobbegong doesn’t send this report. It contains unverified plain text.</p>
+        <label class="checkbox-row">
+          <input type="checkbox" id="dm-report-include-text" autocomplete="off">
+          Include message text
+        </label>
+        <textarea id="dm-report-preview" class="field-textarea" rows="7" readonly autocomplete="off"
+          spellcheck="false" aria-label="Report preview"></textarea>
+        <p id="dm-report-privacy" class="muted-note">Your clipboard may sync across devices. Share the report privately and only with someone you trust.</p>
+        <button type="button" id="dm-report-copy" class="btn btn-primary" aria-describedby="dm-report-privacy">Copy report</button>
+        <p id="dm-report-status" class="muted-note" role="status" aria-atomic="true"></p>
+      </div>
+    </div>
+
     <div id="modal-pending-dms" class="modal-card hidden" role="dialog" aria-modal="true" aria-labelledby="pending-dms-title">
       <div class="modal-header">
         <h3 id="pending-dms-title">Pending delivery</h3>

@@ -143,6 +143,20 @@ locked when unattended. Revoke a lost controller on the router with
 `wbg router unclaim`. Removing the account's saved key alone leaves the
 router's approval in place. A backup may contain a copy of the key.
 
+## Development build after v0.1.4 — private DM reports
+
+For a received DM, choose **Report** to preview its sender ID, message ID
+and edit indicator. **Include message text** starts off each time. Review
+the text for personal information, links or invitation codes before copying.
+The app leaves out attachments, previews, reactions and other messages.
+
+**Copy report** puts the exact preview on the system clipboard. Wobbegong
+does not submit it to a moderator or contact the sender. The report is
+unverified text that anyone can edit. Share it only with a trusted recipient.
+Closing, locking, editing or deleting clears the preview. Copies already on
+the clipboard, synced to another device or shared elsewhere can remain.
+Reporting does not block the contact.
+
 ## Development build after v0.1.4 — local traffic history
 
 The router keeps [daily activity totals](ROUTER_LINKS.md#check-whether-the-router-is-doing-work)

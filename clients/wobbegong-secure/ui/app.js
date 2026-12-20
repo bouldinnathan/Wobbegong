@@ -1513,6 +1513,7 @@
     "modal-mesh",
     "modal-invites",
     "modal-verify",
+    "modal-dm-report",
     "modal-spaces",
     "modal-capability",
     "modal-search",
@@ -1581,6 +1582,7 @@
     if (modalId !== "modal-verify") {
       clearContactVerification();
     }
+    if (modalId !== "modal-dm-report") clearDmReport();
     if (modalId !== "modal-watch") {
       clearWatchSession();
     }
@@ -2304,6 +2306,8 @@
     }[composerMediaKind];
     const voiceNoteWasOpen = !el("modal-voice-note").classList.contains("hidden");
     const pendingDmsOpener = pendingDmsView?.opener;
+    const reportOpener = dmReport?.opener;
+    clearDmReport();
     clearTimelineSearch();
     clearPendingDms();
     clearComposerMediaPicker();
@@ -2333,6 +2337,9 @@
     }
     if (imageOpener && state.unlocked) {
       (imageOpener.isConnected ? imageOpener : el("compose-input")).focus();
+    }
+    if (reportOpener && state.unlocked) {
+      (reportOpener.isConnected ? reportOpener : el("compose-input")).focus();
     }
   }
 
@@ -2455,6 +2462,7 @@
     el("accept-invite-status").textContent = "";
     setInviteAcceptanceBusy(false);
     clearContactVerification();
+    clearDmReport();
     clearWatchSession(false);
     clearSpaceInviteForm();
     clearComposerMediaPicker();
@@ -8643,6 +8651,77 @@
     }
   }
 
+  // Bind disclosure to one reviewed revision in this unlocked conversation.
+  // Avoid serializing the message object, which includes attachment capabilities.
+  let dmReport = null;
+
+  function canReportDm(msg) {
+    return state.unlocked && state.account?.account_id && msg?.scope_kind === "dm" &&
+      !msg.deleted && msg.sender_id === msg.scope_id && msg.sender_id !== state.account.account_id;
+  }
+
+  function currentReportMessage(view) {
+    const scope = currentScope();
+    if (!view || view.session !== state.mediaSession || scope?.kind !== "dm" || scope.id !== view.contactId) return null;
+    const msg = state.messagesByScope.get(scopeKey("dm", scope.id))?.find(m => m.message_id === view.id);
+    return canReportDm(msg) && msg.body === view.body && msg.edited_at_ms === view.editedAt ? msg : null;
+  }
+
+  function clearDmReport() {
+    dmReport = null;
+    el("dm-report-include-text").checked = false;
+    el("dm-report-preview").value = "";
+    el("dm-report-status").textContent = "";
+  }
+
+  function renderDmReport() {
+    const msg = currentReportMessage(dmReport);
+    if (!msg) {
+      if (dmReport) closeModals();
+      return;
+    }
+    const include = el("dm-report-include-text");
+    include.disabled = !msg.body;
+    const report = {
+      type: "Wobbegong DM report (unverified)",
+      sender_id: msg.sender_id,
+      message_id: msg.message_id,
+      edited: Boolean(msg.edited_at_ms),
+    };
+    if (msg.body && include.checked) report.body = msg.body;
+    el("dm-report-preview").value = JSON.stringify(report, null, 2);
+    el("dm-report-status").textContent = "";
+  }
+
+  function openDmReport(msg, opener) {
+    const view = { session: state.mediaSession, contactId: msg.scope_id, id: msg.message_id,
+      body: msg.body, editedAt: msg.edited_at_ms, opener };
+    if (!currentReportMessage(view)) return;
+    clearDmReport();
+    dmReport = view;
+    openModal("modal-dm-report");
+    renderDmReport();
+    el("dm-report-preview").focus();
+  }
+
+  async function copyDmReport() {
+    const view = dmReport;
+    if (!view) return;
+    if (!currentReportMessage(view)) return closeModals();
+    const preview = el("dm-report-preview");
+    const text = preview.value;
+    const current = () => dmReport === view && text === preview.value && currentReportMessage(view);
+    try {
+      await navigator.clipboard.writeText(text);
+      if (current()) el("dm-report-status").textContent = "Report copied. Nothing was sent.";
+    } catch {
+      if (!current()) return;
+      el("dm-report-status").textContent = "Clipboard unavailable. Select and copy the preview manually.";
+      preview.focus();
+      preview.select();
+    }
+  }
+
   function buildMessageCard(msg, allMessages, options) {
     const inThreadDrawer = Boolean(options && options.inThreadDrawer);
     const myId = state.account && state.account.account_id;
@@ -8728,6 +8807,14 @@
         el("compose-input").focus();
       });
       actions.appendChild(replyBtn);
+
+      if (canReportDm(msg)) {
+        const report = makeEl("button", "msg-action-btn", "Report");
+        report.type = "button";
+        report.title = "Review a private report of this message";
+        report.addEventListener("click", () => openDmReport(msg, report));
+        actions.appendChild(report);
+      }
 
       if (msg.scope_kind === "channel" && !inThreadDrawer) {
         const threadBtn = makeEl("button", "msg-action-btn", "Thread");
@@ -8945,6 +9032,7 @@
   }
 
   function renderTimeline(prepending = false) {
+    if (dmReport && !currentReportMessage(dmReport)) closeModals();
     const timeline = el("message-timeline");
     const height = timeline.scrollHeight;
     const top = timeline.scrollTop;
@@ -15280,6 +15368,8 @@
       }
     });
     el("btn-toggle-dm-alerts").addEventListener("click", toggleDmAlerts);
+    el("dm-report-include-text").addEventListener("change", renderDmReport);
+    el("dm-report-copy").addEventListener("click", copyDmReport);
     el("dm-relay-copy-form").addEventListener("submit", saveRelayCopyGoal);
 
     el("btn-copy-safety-code").addEventListener("click", () => {

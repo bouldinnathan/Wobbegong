@@ -2353,7 +2353,8 @@ while ((m = tagRe.exec(html)) !== null) {
   const elem = new FakeElement(tag, idMatch ? idMatch[1] : "");
   if (clsMatch) { elem.className = clsMatch[1]; }
   if (valMatch) { elem.value = valMatch[1]; }
-  if (elem.id === "call-screen-audio") elem.checked = /\bchecked\b/.test(attrs);
+  if (elem.id === "call-screen-audio" || elem.id === "dm-report-include-text") elem.checked = /\bchecked\b/.test(attrs);
+  if (elem.tagName === "TEXTAREA") elem.readOnly = /\breadonly\b/.test(attrs);
   if (idMatch) { byId.set(idMatch[1], elem); }
   if (/\bdata-close-modal\b/.test(attrs)) { closeModalBtns.push(elem); }
   const gateMatch = /\bdata-gate-tab="([^"]+)"/.exec(attrs);
@@ -4487,6 +4488,44 @@ if (dmAlerts.textContent !== "Mute alerts") {
 await waitForUi(() => byId.get("btn-phone-chats").textContent === "Chats",
   "Reading the visible history must clear its messages from the saved unread count");
 await globalAlerts.click();
+
+const reportCard = byId.get("message-timeline").children.find((card) => card.dataset.messageId === missedDm.message_id);
+const reportAction = findNodes(reportCard, (node) => node.tagName === "BUTTON" && node.textContent === "Report")[0];
+if (!reportAction) throw new Error("A received DM must offer a report preview");
+const reportCopies = clipboardWrites.length;
+await reportAction.click();
+const reportModal = byId.get("modal-dm-report");
+const reportPreview = byId.get("dm-report-preview");
+const reportText = byId.get("dm-report-include-text");
+const reportMetadata = JSON.parse(reportPreview.value);
+if (reportModal.classList.contains("hidden") || reportPreview.tagName !== "TEXTAREA" || !reportPreview.readOnly ||
+    reportText.checked || reportMetadata.sender_id !== bobAlertsContact || reportMetadata.message_id !== missedDm.message_id ||
+    "body" in reportMetadata || reportPreview.value.includes("Private message body") || clipboardWrites.length !== reportCopies) {
+  throw new Error("Opening a report must preview only the selected DM metadata without copying");
+}
+reportText.checked = true;
+await reportText.dispatch("change");
+const approvedReport = reportPreview.value;
+if (JSON.parse(approvedReport).body !== "Private message body" || clipboardWrites.length !== reportCopies) {
+  throw new Error("Opting into message text must update only the local preview");
+}
+await byId.get("dm-report-copy").click();
+if (clipboardWrites.length !== reportCopies + 1 || clipboardWrites.at(-1) !== approvedReport ||
+    !byId.get("dm-report-status").textContent) {
+  throw new Error("Copy must write exactly the approved report once and give feedback");
+}
+await closeModalBtns[0].click();
+if (!reportModal.classList.contains("hidden") || reportPreview.value || reportText.checked) {
+  throw new Error("Closing a report must clear its preview and text consent");
+}
+await reportAction.click();
+reportText.checked = true;
+await reportText.dispatch("change");
+await alertsFixturePost("/api/v1/messages/" + encodeURIComponent(missedDm.message_id) + "/delete", {});
+await waitForUi(() => reportModal.classList.contains("hidden") && !reportPreview.value && !reportText.checked,
+  "A deletion from another session must close and clear the pending disclosure");
+await byId.get("dm-report-copy").click();
+if (clipboardWrites.length !== reportCopies + 1) throw new Error("A stale report cannot be copied");
 
 await globalThis.document.dispatch("keydown", { key: "k", ctrlKey: true });
 if (byId.get("modal-search").classList.contains("hidden")) {
