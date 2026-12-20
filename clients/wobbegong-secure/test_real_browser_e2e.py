@@ -318,6 +318,82 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             time.sleep(0.1)
         raise TimeoutError("Relay wbgd did not report a bound 127.0.0.1:<port> listen_addr")
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux desktop launcher")
+    def test_pairing_theme_before_app_start(self) -> None:
+        """Exercise the real desktop handoff and manual form before app.js can paint."""
+        try:
+            from playwright.sync_api import expect, sync_playwright
+        except ImportError as exc:
+            self.skipTest(f"Python playwright package is unavailable: {exc}")
+
+        # Catch the launch URL in our private test directory. The file itself
+        # stays with the launcher and is redeemed once in the real browser.
+        stub = self.temp_dir / "chromium"
+        stub.write_text('#!/bin/sh\nprintf "%s\\n" "${1#--app=}" > "$WBG_TEST_LAUNCH"\n')
+        stub.chmod(0o700)
+        with sync_playwright() as pw:
+            engine = os.environ.get("WBG_PAIRING_BROWSER", "chromium")
+            opts = {}
+            if engine == "chromium" and (local := locate_chromium_executable()):
+                opts["executable_path"] = local
+            browser = getattr(pw, engine).launch(**opts)
+            for mode, system_color, saved, saved_color in (
+                ("dark", "rgb(8, 11, 16)", "daylight", "rgb(237, 243, 248)"),
+                ("light", "rgb(237, 243, 248)", "midnight-oled", "rgb(0, 0, 0)"),
+            ):
+                profile = self.temp_dir / mode
+                handoff = self.temp_dir / (mode + ".url")
+                with patch.dict(os.environ, {
+                    "PATH": str(self.temp_dir) + os.pathsep + os.environ["PATH"],
+                    "DISPLAY": ":wbg-test", "WBG_TEST_LAUNCH": str(handoff),
+                }):
+                    launcher = self._spawn([
+                        str(locate_wbg_binary("wobbegong")), "--data-dir", str(profile),
+                        "--ui-port", "0", "--offline", "--keep-alive",
+                    ])
+                url = launcher.wait_for_regex(
+                    r"Wobbegong E2EE ready at (http://127\.0\.0\.1:\d+/)"
+                ).group(1)
+                page = browser.new_page(color_scheme=mode, viewport={"width": 375, "height": 650})
+                page.set_default_timeout(5000)
+                errors = []
+                page.on("pageerror", lambda error: errors.append(str(error)))
+                page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+                page.goto(url + "pair")
+                expect(page.locator("body")).to_have_css("background-color", system_color)
+                self.assertTrue(page.evaluate("document.body.scrollWidth <= innerWidth"))
+                for automatic in (True, False):
+                    # Hold the deferred bundle on the POST response and on the
+                    # app shell. Neither may need it to set the initial colors.
+                    paused = []
+                    page.route("**/app.js", lambda route: paused.append(route))
+                    expected = system_color if automatic else saved_color
+                    if automatic:
+                        page.goto(handoff.read_text().strip(), wait_until="commit")
+                    else:
+                        page.evaluate("v => localStorage.setItem('wbg_ui_pref_theme', v)", saved)
+                        page.goto(url + "pair")
+                        expect(page.locator("body")).to_have_css("background-color", expected)
+                        code = subprocess.check_output([
+                            str(locate_wbg_binary("wbg")), "--data-dir", str(profile),
+                            "ui", "access-code",
+                        ], text=True, timeout=10).strip()
+                        page.get_by_label("Browser access code").fill(code)
+                        page.get_by_role("button", name="Connect browser").click(no_wait_after=True)
+                    for selector in ('meta[name="wbg-origin-proof"]', "#btn-cycle-theme"):
+                        page.locator(selector).wait_for(state="attached")
+                        expect(page.locator("body")).to_have_css("background-color", expected)
+                        self.assertEqual(len(paused), 1)
+                        paused.pop().continue_()
+                    page.wait_for_load_state("load")
+                    expect(page.locator("body")).to_have_css("background-color", expected)
+                    self.assertEqual(page.evaluate("localStorage.getItem('wbg_ui_pref_theme')"),
+                                     None if automatic else saved)
+                    page.unroute("**/app.js")
+                self.assertEqual(errors, [])
+                page.close()
+            browser.close()
+
     def test_consent_loads_isolated_youtube_player(self) -> None:
         try:
             from playwright.sync_api import expect, sync_playwright

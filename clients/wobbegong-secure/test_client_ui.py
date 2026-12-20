@@ -1452,6 +1452,7 @@ class WobbegongSecureClientTests(unittest.TestCase):
             ("/", "text/html"),
             ("/index.html", "text/html"),
             ("/styles.css", "text/css"),
+            ("/theme.js", "application/javascript"),
             ("/app.js", "application/javascript"),
             ("/gif-coffee.gif", "image/gif"),
         ):
@@ -2165,7 +2166,7 @@ class WobbegongSecureClientTests(unittest.TestCase):
 import fs from "node:fs";
 import { runInNewContext } from "node:vm";
 
-const [htmlPath, appJsPath, baseUrl, cookieHeader, youtubeJsPath] = process.argv.slice(2);
+const [htmlPath, appJsPath, baseUrl, cookieHeader, youtubeJsPath, themeJsPath] = process.argv.slice(2);
 const html = fs.readFileSync(htmlPath, "utf8");
 const appCode = fs.readFileSync(appJsPath, "utf8");
 
@@ -2640,7 +2641,7 @@ globalThis.window = {
   btoa: (s) => Buffer.from(s, "binary").toString("base64"),
   atob: (s) => Buffer.from(s, "base64").toString("binary"),
   AudioContext: FakeAudioContext,
-  matchMedia: () => phoneMediaQuery,
+  matchMedia: query => query.includes("prefers-color-scheme") ? {matches: false} : phoneMediaQuery,
   Notification: class {
     static permission = "granted";
     constructor(title, options) {
@@ -3515,6 +3516,7 @@ async function discardPendingCommonsDraft(path, button, leaveContext) {
 }
 
 // Execute UI client script
+new Function(fs.readFileSync(themeJsPath, "utf8"))();
 const runFn = new Function(appCode);
 runFn();
 
@@ -6621,7 +6623,7 @@ if (fakeDocEl.dataset.theme !== "abyssal-slate") {
   throw new Error("Expected default theme abyssal-slate, got: " + fakeDocEl.dataset.theme);
 }
 await byId.get("btn-cycle-theme").click();
-if (fakeDocEl.dataset.theme !== "midnight-oled") {
+if (fakeDocEl.dataset.theme !== "midnight-oled" || localStore.get("wbg_ui_pref_theme") !== "midnight-oled") {
   throw new Error("Expected second theme midnight-oled, got: " + fakeDocEl.dataset.theme);
 }
 await byId.get("btn-cycle-theme").click();
@@ -7692,6 +7694,7 @@ process.exit(0);
                 f"http://127.0.0.1:{self.gateway.server_port}",
                 cookie_hdr,
                 str(CLIENT_DIR / "ui" / "youtube-player.js"),
+                str(CLIENT_DIR / "ui" / "theme.js"),
             ],
             capture_output=True,
             text=True,

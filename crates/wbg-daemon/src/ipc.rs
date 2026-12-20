@@ -55,6 +55,7 @@ pub const LOOPBACK_HOST: &str = "127.0.0.1";
 
 const UI_INDEX_HTML: &str = include_str!("../../../clients/wobbegong-secure/ui/index.html");
 const UI_STYLES_CSS: &str = include_str!("../../../clients/wobbegong-secure/ui/styles.css");
+const UI_THEME_JS: &str = include_str!("../../../clients/wobbegong-secure/ui/theme.js");
 const UI_APP_JS: &str = include_str!("../../../clients/wobbegong-secure/ui/app.js");
 const VIDEO_SESSION_JS: &str =
     include_str!("../../../clients/wobbegong-secure/ui/video-session.js");
@@ -80,22 +81,31 @@ const PAIRING_BODY_BYTES: usize = b"code=".len() + UI_CODE_HEX_LEN;
 const UI_SESSION_ID_HEX_LEN: usize = 16;
 const MAX_PAIRED_BROWSERS: usize = 16;
 const BROWSER_DISCONNECT_ROUTE: [&str; 4] = ["api", "v1", "ui", "disconnect-browser"];
-const PAIRING_CSP: &str =
-    "default-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
-const PAIRING_FORM: &str = concat!(
-    "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">",
-    "<meta name=\"color-scheme\" content=\"light dark\">",
-    "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
-    "<title>Wobbegong Secure</title><main><h1>Connect this browser</h1>",
-    "<p>Run <code>wbg ui access-code</code> in a terminal on the host ",
-    "as the user running Wobbegong. Use the same vault options if you set any.</p>",
-    "<p>Linux packages use <code>/usr/bin/wbg ui access-code</code>. ",
-    "The single-use code expires in five minutes.</p>",
-    "<form method=\"post\" action=\"/pair\">",
-    "<label>Browser access code <input name=\"code\" type=\"password\" ",
-    "required autocomplete=\"off\" spellcheck=\"false\"></label> ",
-    "<button type=\"submit\">Connect browser</button></form></main></html>",
-);
+const PAIRING_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+const PAIRING_HEAD: &str = r#"<!doctype html><html lang="en"><head>
+<meta charset="utf-8"><meta name="color-scheme" content="dark light">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%2310b981' d='M16 2L5 7v9q0 10 11 14 11-4 11-14V7z'/%3E%3C/svg%3E">
+<script src="/theme.js"></script><link rel="stylesheet" href="/styles.css">"#;
+const PAIRING_FORM: &str = r#"<title>Connect this browser · Wobbegong</title></head>
+<body class="pairing"><main class="pairing-card">
+<div class="pairing-brand">Wobbegong</div>
+<h1>Connect this browser</h1>
+<p>Open a terminal on the computer running Wobbegong and run this command.</p>
+<code>wbg ui access-code</code>
+<p>Paste the single-use code below. It expires in five minutes.</p>
+<form method="post" action="/pair" autocomplete="off">
+<label class="field-label" for="pair-code">Browser access code</label>
+<input class="field-input" id="pair-code" name="code" type="password" required
+       autocomplete="off" spellcheck="false" minlength="64" maxlength="64"
+       pattern="[0-9a-f]{64}" title="Paste all 64 characters of your browser access code">
+<button class="btn btn-emerald btn-block" type="submit">Connect browser</button>
+</form>
+<details><summary>Help getting a code</summary>
+<p>Use the same user account and vault options you used to start Wobbegong.
+If Linux cannot find the command, try the full path.</p>
+<code>/usr/bin/wbg ui access-code</code>
+</details></main></body></html>"#;
 
 pub(crate) type UiPairingSlot = Arc<OnceLock<HeadlessUi>>;
 
@@ -229,11 +239,22 @@ impl UiPairing {
             .tempfile_in(directory)
             .map_err(|_| DaemonError::Io)?;
         let url = reqwest::Url::from_file_path(file.path()).map_err(|()| DaemonError::Io)?;
-        write!(file, r#"<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer">
-<meta name="color-scheme" content="light dark"><title>Opening Wobbegong</title>
+        // The private file cannot access the loopback origin's saved theme.
+        // Keep its brief, automatic submission dark. A delayed manual fallback
+        // follows the system. Never fetch assets from this privileged file.
+        write!(file, r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark"><title>Opening Wobbegong</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+html{{background:#080b10;color:#f1f5f9;font:14px system-ui,sans-serif}}
+body{{margin:0;min-height:100vh;display:grid;place-content:center;text-align:center}}
+a{{color:inherit}}form{{display:none}}
+@media(prefers-color-scheme:light){{html{{animation:daylight 0s 1s forwards}}}}
+@keyframes daylight{{to{{background:#edf3f8;color:#142438;color-scheme:light}}}}
+</style>
 <form method="post" autocomplete="off" action="http://{addr}/desktop-pair"><input type="hidden" name="code" value="{}"></form>
 <script>document.forms[0].submit()</script>
-<a href="http://{addr}/">Open Wobbegong manually</a>"#, code.as_str()).map_err(|_| DaemonError::Io)?;
+<main><h1>Opening Wobbegong</h1><a href="http://{addr}/">Open Wobbegong manually</a></main></html>"#, code.as_str()).map_err(|_| DaemonError::Io)?;
         let lifetime = Duration::from_secs(45);
         let expiry = Instant::now() + lifetime;
         self.state
@@ -1095,12 +1116,17 @@ async fn serve_ui_gateway_request(
                 )
                 .await;
             }
-            ["app.js"] => {
+            ["theme.js" | "app.js"] => {
+                let script = if seg_refs[0] == "theme.js" {
+                    UI_THEME_JS
+                } else {
+                    UI_APP_JS
+                };
                 return write_ui_static_response(
                     stream,
                     (200, "OK"),
                     "application/javascript; charset=utf-8",
-                    UI_APP_JS.as_bytes(),
+                    script.as_bytes(),
                     None,
                     head_only,
                     (STRICT_UI_CSP, "no-referrer"),
@@ -1296,16 +1322,18 @@ async fn write_pairing_page(
 ) -> Result<()> {
     let message;
     let (status, body) = if let Some((status, notice)) = error {
-        message = PAIRING_FORM.replacen("</h1>", &format!("</h1><p>{notice}</p>"), 1);
-        (status, message.as_bytes())
+        message =
+            PAIRING_FORM.replacen("</h1>", &format!(r#"</h1><p role="alert">{notice}</p>"#), 1);
+        (status, message.as_str())
     } else {
-        ((200, "OK"), PAIRING_FORM.as_bytes())
+        ((200, "OK"), PAIRING_FORM)
     };
+    let page = format!("{PAIRING_HEAD}{body}");
     write_ui_static_response(
         stream,
         status,
         "text/html; charset=utf-8",
-        body,
+        page.as_bytes(),
         None,
         head_only,
         (PAIRING_CSP, "same-origin"),
@@ -1370,10 +1398,12 @@ async fn redeem_browser_code(
     // The proof appears only in this uncacheable, one-use POST response.
     // A cookie alone can load the UI shell but can never recover the proof.
     let response = Zeroizing::new(format!(
-        r#"<!doctype html><meta charset="utf-8"><meta name="color-scheme" content="light dark"><title>Opening Wobbegong</title>
-<meta name="wbg-origin-proof" content="{}"><script src="/app.js" defer></script>
-<p>Opening Wobbegong. If this page stays open, enable cookies and site storage
-for this address, then <a href="/pair">pair again</a>.</p>"#,
+        r#"{PAIRING_HEAD}<title>Opening Wobbegong</title>
+<meta name="wbg-origin-proof" content="{}"><script src="/app.js" defer></script></head>
+<body class="pairing"><main class="pairing-card">
+<div class="pairing-brand">Wobbegong</div><h1>Opening Wobbegong</h1>
+<p>If this page stays open, enable cookies and site storage for this address,
+then <a href="/pair">pair again</a>.</p></main></body></html>"#,
         proof.as_str()
     ));
     write_ui_static_response(

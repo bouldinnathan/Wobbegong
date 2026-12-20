@@ -73,7 +73,6 @@
   const WATCH_MAX_RATE_MILLI = 4000;
   const WATCH_SHARING_NOTE = "Sharing play, pause, and seek with your contact.";
   const WATCH_DISCONNECTED_NOTE = "Connection lost. Playback paused while Wobbegong reconnects.";
-  const PREF_KEY_THEME = "wbg_ui_pref_theme";
   const PREF_KEY_NOTIFY = "wbg_ui_pref_notify";
   const PREF_KEY_MEDIA_CACHE = "wbg_ui_pref_media_cache";
   const PREF_KEY_SAVE_DM_VIDEOS = "wbg_ui_pref_save_dm_videos";
@@ -152,12 +151,6 @@
     "discord-search-phrase", "discord-search-exclude",
     "discord-search-channel", "discord-search-author", "discord-search-from", "discord-search-through",
     "discord-search-attachment", "discord-search-message",
-  ];
-
-  const THEMES = [
-    { id: "abyssal-slate", short: "Slate", label: "Abyssal Slate" },
-    { id: "midnight-oled", short: "OLED", label: "Midnight OLED" },
-    { id: "bioluminescent-reef", short: "Reef", label: "Bioluminescent Reef" },
   ];
 
   const RECEIPT_STAGES = {
@@ -346,7 +339,6 @@
     dmSendDeduplication: false,
     dmShareDeduplication: false,
 
-    themeId: "abyssal-slate",
     notificationsEnabled: false,
 
     navMode: "dm", // "dm" | "space"
@@ -1029,31 +1021,21 @@
     return typeof state.account.address === "string" ? state.account.address.trim() : "";
   }
 
-  function applyTheme(themeId) {
-    const found = THEMES.find((t) => t.id === themeId) || THEMES[0];
-    state.themeId = found.id;
-    writeUiPref(PREF_KEY_THEME, found.id);
-    const rootEl = document.documentElement;
-    if (rootEl) {
-      if (typeof rootEl.setAttribute === "function") {
-        rootEl.setAttribute("data-theme", found.id);
-      }
-      if (rootEl.dataset) {
-        rootEl.dataset.theme = found.id;
-      }
-    }
+  function renderThemeButton() {
     const btn = el("btn-cycle-theme");
-    if (btn) {
-      btn.textContent = "Theme: " + found.short;
-      btn.title = "Theme: " + found.label + " (click to switch)";
+    const theme = window.wbgTheme?.current;
+    if (theme) {
+      btn.textContent = "Theme: " + theme.short;
+      btn.title = theme.label + " (click to switch)";
+    } else {
+      btn.hidden = true;
     }
   }
 
   function cycleTheme() {
-    const idx = THEMES.findIndex((t) => t.id === state.themeId);
-    const next = THEMES[(idx + 1) % THEMES.length];
-    applyTheme(next.id);
-    showToast("Switched theme to " + next.label + ".", "info");
+    window.wbgTheme.cycle();
+    renderThemeButton();
+    showToast("Switched theme to " + window.wbgTheme.current.label + ".", "info");
   }
 
   function renderNotifyToggleButton() {
@@ -14244,7 +14226,7 @@
 
   document.addEventListener("DOMContentLoaded", () => {
     state.notificationsEnabled = readUiPref(PREF_KEY_NOTIFY, "0") === "1";
-    applyTheme(readUiPref(PREF_KEY_THEME, "abyssal-slate"));
+    renderThemeButton();
     const cacheMedia = el("cache-downloaded-media");
     cacheMedia.checked = readUiPref(PREF_KEY_MEDIA_CACHE, "0") === "1";
     cacheMedia.addEventListener("change", () => {

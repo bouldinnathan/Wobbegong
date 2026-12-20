@@ -48,8 +48,11 @@ admitted for human or production use.
     `DeliveredToRecipient` -> `ReadByRecipient`) with automatic read receipts.
   - Pure-DOM zero-`innerHTML` Markdown & fenced code block renderer (with 1-click
     `Copy`), `Ctrl+K` / `Cmd+K` quick switcher & local message search, unread
-    count badges + WebAudio notification chime, 16-emoji reaction picker, and
-    3-theme switcher (`Abyssal`, `Midnight`, `Solarized Dark`).
+    count badges + WebAudio notification chime, and 16-emoji reaction picker.
+  - Pairing and the app follow the system appearance by default. Use **Theme**
+    to choose Midnight OLED, Bioluminescent Reef, Abyssal Slate or Daylight,
+    or switch back to System. The browser remembers the choice for this
+    Wobbegong address and port.
   - Serverless Spaces, `#text` / `#media` / `voice` channels, encrypted Space
     `#channel` history snapshot sync for newly invited members, member revocation
     with `Epoch #N` SenderKey rotation, replies, side threads, emoji reactions,
@@ -104,8 +107,10 @@ admitted for human or production use.
 ## Usage & Verification
 
 The desktop and headless binaries check the current and previous vault
-directories before creating a new account. Both require an owner-issued browser
-access code from `wbg ui access-code`. Use the embedded headless launcher
+directories before creating a new account. The Linux desktop pairs its browser
+automatically when supported. For headless access or manual pairing, run
+`wbg ui access-code` on the host with the same vault options and paste the
+one-use code into the browser within five minutes. Use the embedded headless launcher
 for browser access over SSH from a trusted workstation. The current cookie
 session is not admitted on a shared host. The optional Python gateway
 is for local testing on a trusted single-user workstation. For that gateway
