@@ -1008,9 +1008,11 @@ body.pairing {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
 }
 
 .call-live-dot {
+  flex: none;
   width: 10px;
   height: 10px;
   border-radius: 50%;
@@ -1024,6 +1026,64 @@ body.pairing {
 .call-room-title {
   font-weight: 700;
   font-size: 13px;
+}
+
+#call-destination {
+  color: var(--text-info);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+#call-voice-priority,
+#call-transmit-controls {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+#call-transmit-controls {
+  background: var(--bg-sidebar);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding-inline: 10px;
+}
+
+#call-transmit-controls summary {
+  padding-block: 6px;
+  color: var(--text-primary);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.call-key-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.call-key-grid label {
+  flex: 1 1 7rem;
+  min-width: 0;
+}
+
+.call-key-grid label:first-child {
+  flex-basis: 13rem;
+}
+
+.call-key-grid select {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  margin-block-start: 3px;
+}
+
+#call-transmit-controls p {
+  margin: 6px 0;
+}
+
+#call-key-status {
+  color: var(--text-primary);
+  font-weight: 600;
 }
 
 .call-telemetry {
@@ -1188,6 +1248,7 @@ body.pairing {
 
 #screen-share-panel:focus-within,
 .screen-share-tile:focus-visible,
+#call-transmit-controls :focus-visible,
 #call-screen-quality:focus-visible,
 #btn-call-screen-toggle:focus-visible {
   outline: 2px solid var(--text-info);
@@ -2968,9 +3029,15 @@ body.pairing {
     padding-inline: 12px;
   }
 
+  #call-transmit-controls summary,
+  #call-transmit-controls select,
   #call-screen-quality,
   #btn-call-screen-toggle {
     min-height: 44px;
+  }
+
+  #call-transmit-controls summary {
+    padding-block: 12px;
   }
 
   .compose-row {

@@ -2415,6 +2415,7 @@ const fakeBody = new FakeElement("body", "body");
 globalThis.document = {
   title: "",
   hidden: false,
+  hasFocus: () => true,
   documentElement: fakeDocEl,
   body: fakeBody,
   getElementById(id) { return byId.get(id) || null; },
@@ -2542,6 +2543,8 @@ const sentVideoReferences = [];
 const sentCommonsReferences = [];
 const audioFramesSent = [];
 const cameraFramesSent = [];
+let holdVoiceFrames = null;
+let sentScreenPictures = 0;
 let releaseScreenStop = null;
 const scheduledAudioSources = [];
 const clipboardWrites = [];
@@ -3525,7 +3528,12 @@ globalThis.window = {
       const parsedFrame = JSON.parse(init.body || "{}");
       if (parsedFrame.kind === "audio") {
         audioFramesSent.push(parsedFrame);
+        if (holdVoiceFrames) {
+          await holdVoiceFrames;
+          return Response.json({ accepted: true });
+        }
       }
+      if (parsedFrame.kind === "screen" && parsedFrame.data_b64) sentScreenPictures += 1;
       if (parsedFrame.kind === "camera") {
         cameraFramesSent.push(parsedFrame);
       }
@@ -7729,6 +7737,123 @@ await pendingTalk;
 if (lateTalkMic.track.readyState !== "ended" || audioToggle.textContent !== "Unmute microphone" ||
     audioFramesSent.length !== beforeTalk + 1) {
   throw new Error("Granting microphone permission after a pointer release must leave the microphone off");
+}
+
+{
+  const choose = async (name, value) => {
+    const field = byId.get("call-" + name);
+    field.value = value;
+    await field.dispatch("change");
+  };
+  const key = (type, letter, extra = {}) => document.dispatch(type, {
+    key: letter, code: "Key" + letter.toUpperCase(), target: document.activeElement, ...extra,
+  });
+  const bindings = ["talk-key", "mute-key", "deafen-key"];
+  if (byId.get("call-transmit-mode").value !== "standard" || bindings.some(name => byId.get("call-" + name).value)) {
+    throw new Error("A fresh call must leave the optional shortcuts off");
+  }
+  const microphones = [];
+  navigator.mediaDevices = {
+    async getUserMedia() {
+      const mic = fixtureMicrophone();
+      microphones.push(mic);
+      return mic.stream;
+    },
+    async getDisplayMedia() { return shareStream; },
+  };
+  talkButton.focus();
+  await talkButton.dispatch("keydown", { key: " ", ctrlKey: true });
+  await talkButton.dispatch("keydown", { key: "Enter", altKey: true });
+  document.body.focus();
+  await choose("talk-key", "V");
+  await choose("deafen-key", "V");
+  await key("keydown", "v");
+  await key("keyup", "v");
+  if (!/conflict/i.test(byId.get("call-key-status").textContent) || microphones.length ||
+      byId.get("btn-call-deafen-toggle").getAttribute("aria-pressed") !== "false") {
+    throw new Error("Conflicting call shortcuts must disclose the conflict and perform neither action");
+  }
+  await choose("deafen-key", "D");
+  await choose("mute-key", "M");
+  for (const flag of ["ctrlKey", "altKey", "shiftKey", "metaKey", "isComposing", "repeat"]) {
+    await key("keydown", "v", { [flag]: true });
+  }
+  byId.get("compose-input").focus();
+  await key("keydown", "v");
+  document.body.focus();
+  document.hasFocus = () => false;
+  await key("keydown", "v");
+  document.hasFocus = () => true;
+  await key("keydown", "m");
+  if (microphones.length) throw new Error("Typing, modified keys, lost focus and mute must never open the microphone");
+
+  await choose("transmit-mode", "hold");
+  if (!audioToggle.disabled || !screenAudio.disabled || talkButton.disabled || screenToggle.disabled) {
+    throw new Error("Hold mode must allow held speech and pictures without continuous or tab audio");
+  }
+  const requestMic = navigator.mediaDevices.getUserMedia;
+  let grant;
+  navigator.mediaDevices.getUserMedia = () => new Promise((resolve) => { grant = resolve; });
+  const pending = key("keydown", "v");
+  await waitForUi(() => grant, "The focused talk shortcut must request a microphone");
+  await choose("transmit-mode", "listen");
+  const late = fixtureMicrophone();
+  grant(late.stream);
+  await pending;
+  await waitForUi(() => late.track.readyState === "ended", "Listen mode must discard a late microphone grant");
+  await key("keyup", "v");
+  if (!audioToggle.disabled || !talkButton.disabled || !screenToggle.disabled || !screenAudio.disabled) {
+    throw new Error("Listen mode must disable outgoing microphone and screen controls");
+  }
+
+  await choose("transmit-mode", "hold");
+  navigator.mediaDevices.getUserMedia = requestMic;
+  await key("keydown", "v");
+  await waitForUi(() => talkProcessor?.onaudioprocess, "A consented shortcut should start speech");
+  await key("keyup", "v", { shiftKey: true });
+  if (microphones.at(-1).track.readyState !== "ended" || talkProcessor.onaudioprocess) {
+    throw new Error("Releasing a shortcut must stop capture even if a modifier changed");
+  }
+  const originalInterval = window.setInterval;
+  let pictureTick;
+  screenQuality.value = "economy";
+  window.setInterval = (fn, ms) => {
+    if (ms !== 1000) return originalInterval(fn, ms);
+    pictureTick = fn;
+    return Symbol("manual screen interval");
+  };
+  await screenToggle.click();
+  window.setInterval = originalInterval;
+  await key("keydown", "v");
+  await waitForUi(() => talkProcessor?.onaudioprocess, "Hold mode must permit a new deliberate microphone request");
+  let releaseVoice;
+  holdVoiceFrames = new Promise((resolve) => { releaseVoice = resolve; });
+  const beforeVoice = audioFramesSent.length;
+  const beforePictures = sentScreenPictures;
+  const priority = byId.get("call-voice-priority");
+  talkProcessor.onaudioprocess(microphoneSamples);
+  talkProcessor.onaudioprocess(microphoneSamples);
+  pictureTick();
+  if (audioFramesSent.length !== beforeVoice + 2 || sentScreenPictures !== beforePictures ||
+      priority.classList.contains("hidden")) {
+    throw new Error("A backed-up microphone must skip pictures and explain the reduced video rate");
+  }
+  holdVoiceFrames = null;
+  releaseVoice();
+  await waitForUi(() => priority.classList.contains("hidden"), "Voice priority must clear when audio catches up");
+  pictureTick();
+  if (sentScreenPictures !== beforePictures + 1) throw new Error("Screen pictures must resume after voice catches up");
+  releaseScreenStop = null;
+  const listening = choose("transmit-mode", "listen");
+  await waitForUi(() => releaseScreenStop, "Listen mode must still signal the end of screen sharing");
+  if (microphones.at(-1).track.readyState !== "ended" || talkProcessor.onaudioprocess) {
+    throw new Error("Changing modes must stop a held microphone before the screen stop finishes");
+  }
+  releaseScreenStop();
+  await listening;
+  await key("keyup", "v");
+  await choose("transmit-mode", "standard");
+  for (const field of bindings) await choose(field, "");
 }
 
 const blurTalkMic = fixtureMicrophone();

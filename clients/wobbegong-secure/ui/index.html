@@ -244,6 +244,8 @@
                 <div class="call-room-title">
                   Encrypted Call Room: <code id="call-room-id">lobby</code>
                 </div>
+                <div id="call-destination"></div>
+                <div id="call-voice-priority" class="hidden">Voice first · reducing video while audio catches up</div>
                 <div id="call-telemetry" class="call-telemetry">
                   Idle · XChaCha20-Poly1305 E2EE Frames · TX 0 audio / 0 screen · RX 0 audio / 0 screen
                 </div>
@@ -264,6 +266,57 @@
           </div>
 
           <p id="call-access-note" role="status" class="muted-note hidden"></p>
+          <details id="call-transmit-controls" class="hidden">
+            <summary>Channel controls</summary>
+            <div class="call-key-grid">
+              <label for="call-transmit-mode">Transmit mode
+                <select id="call-transmit-mode" class="field-input field-input-sm" autocomplete="off" aria-describedby="call-mode-help">
+                  <option value="standard" selected>Standard · unmute or hold</option>
+                  <option value="hold">Hold to talk only</option>
+                  <option value="listen">Listen only</option>
+                </select>
+              </label>
+              <label for="call-talk-key">Hold to talk
+                <select id="call-talk-key" class="field-input field-input-sm" autocomplete="off" aria-describedby="call-key-help">
+                  <option value="" selected>Off</option>
+                  <option value="V">V</option>
+                  <option value="M">M</option>
+                  <option value="D">D</option>
+                  <option value="T">T</option>
+                  <option value="B">B</option>
+                  <option value="G">G</option>
+                  <option value="N">N</option>
+                </select>
+              </label>
+              <label for="call-mute-key">Mute microphone
+                <select id="call-mute-key" class="field-input field-input-sm" autocomplete="off" aria-describedby="call-key-help">
+                  <option value="" selected>Off</option>
+                  <option value="V">V</option>
+                  <option value="M">M</option>
+                  <option value="D">D</option>
+                  <option value="T">T</option>
+                  <option value="B">B</option>
+                  <option value="G">G</option>
+                  <option value="N">N</option>
+                </select>
+              </label>
+              <label for="call-deafen-key">Toggle deafen
+                <select id="call-deafen-key" class="field-input field-input-sm" autocomplete="off" aria-describedby="call-key-help">
+                  <option value="" selected>Off</option>
+                  <option value="V">V</option>
+                  <option value="M">M</option>
+                  <option value="D">D</option>
+                  <option value="T">T</option>
+                  <option value="B">B</option>
+                  <option value="G">G</option>
+                  <option value="N">N</option>
+                </select>
+              </label>
+            </div>
+            <p id="call-key-status" role="status" aria-atomic="true"></p>
+            <p id="call-mode-help">In <strong>Hold to talk only</strong> mode, tab audio is off. <strong>Listen only</strong> stops all outgoing audio, camera and screen sharing. Wobbegong remembers each channel’s settings until the vault locks. Your microphone never unmutes automatically.</p>
+            <p id="call-key-help">Shortcuts work only with the call deck open in the focused window, outside text fields and dialogs. The mute key only mutes. Wobbegong cannot detect conflicts with system or game shortcuts.</p>
+          </details>
           <div class="call-presentation" role="group" aria-label="Screen sharing">
             <label for="call-screen-quality" class="field-label">Screen quality</label>
             <select id="call-screen-quality" class="field-input field-input-sm">

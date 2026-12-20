@@ -489,6 +489,8 @@
     call: {
       deckOpen: false,
       joinedRoomId: null,
+      joining: null,
+      transmitSettings: new Map(),
       activeRooms: [],
       participants: [],
       rosterObservation: 0,
@@ -979,6 +981,7 @@
   function showPhonePane(pane) {
     if (pane !== "inspector" && state.dmBlockPrompt) cancelDmBlockPrompt();
     el("workspace-grid").dataset.phonePane = pane;
+    if (phoneLayout?.matches && pane !== "conversation") stopPushToTalk();
     const chats = el("btn-phone-chats");
     chats.setAttribute("aria-expanded", String(pane === "list"));
     if (!state.unlocked || !phoneLayout?.matches) {
@@ -2624,6 +2627,8 @@
     clearComposerMediaPicker();
     clearDiscordArchive();
     setSavedDiscordChannels([]);
+    state.call.transmitSettings.clear();
+    state.call.joining = null;
     stopAllCallMedia();
     stopEventStream();
     clearAllTypingTimers();
@@ -3267,6 +3272,9 @@
     const isRemovedRoom = (room) => room === spaceId || removedChannelIds.has(room) ||
       (typeof room === "string" && room.startsWith("channel-") && removedChannelIds.has(room.slice(8)));
     state.call.activeRooms = state.call.activeRooms.filter((room) => !isRemovedRoom(room.room_id));
+    for (const id of state.call.transmitSettings.keys()) {
+      if (isRemovedRoom(id)) state.call.transmitSettings.delete(id);
+    }
     if (isRemovedRoom(state.call.joinedRoomId)) {
       stopAllCallMedia();
       renderCallDeck();
@@ -3548,6 +3556,11 @@
     const space = state.spaces.find((s) => s.space_id === state.activeSpaceId);
     const channel = space && space.channels.find((c) => c.channel_id === channelId);
     if (channel && channel.kind === "voice") {
+      if (state.call.joinedRoomId && callSettingId(state.call.joinedRoomId) !== channelId) {
+        // Release every capture synchronously. Joining the next channel needs
+        // its own action and must never carry a live microphone across.
+        void leaveCallRoom();
+      }
       state.call.deckOpen = true;
       el("call-custom-room-input").value = channelId;
       renderCallDeck();
@@ -5289,6 +5302,116 @@
     }
   }
 
+  const callKeys = { talk: "btn-call-push-to-talk", mute: "btn-call-audio-toggle", deafen: "btn-call-deafen-toggle" };
+  const standardTransmit = Object.freeze({ mode: "standard", talk: "", mute: "", deafen: "" });
+
+  function callSettingId(roomId) {
+    // Both forms address the same channel in the daemon.
+    return roomId?.startsWith("channel-chan-") ? roomId.slice(8) : roomId;
+  }
+
+  function transmitSettings() {
+    return state.call.transmitSettings.get(callSettingId(state.call.joinedRoomId)) || standardTransmit;
+  }
+
+  function callAudience(roomId) {
+    const id = callSettingId(roomId);
+    if (id.startsWith("dm-")) return "Direct call with " + resolveAuthorLabel(id.slice(3));
+    for (const space of state.spaces) {
+      const channel = space.channels.find(item => item.channel_id === id);
+      if (channel || space.space_id === id) {
+        return space.name + (channel ? " / #" + channel.name : "") +
+          " · Everyone in this Space may hear you and see your screen, including people outside the call.";
+      }
+    }
+    // Unknown room IDs could also be real channels missing from a stale local list.
+    return "Custom room · An unmatched name is local only. A Space or channel ID reaches the whole Space.";
+  }
+
+  function callActionsForKey(settings, key) {
+    return key ? Object.keys(callKeys).filter(action => settings[action] === key) : [];
+  }
+
+  function renderChannelControls(roomId) {
+    const controls = el("call-transmit-controls");
+    controls.classList.toggle("hidden", !roomId);
+    if (!roomId) controls.open = false;
+    const settings = transmitSettings();
+    el("call-transmit-mode").value = settings.mode;
+    const conflicts = new Set();
+    for (const [action, buttonId] of Object.entries(callKeys)) {
+      const key = settings[action];
+      const select = el("call-" + action + "-key");
+      select.value = key;
+      const conflict = callActionsForKey(settings, key).length > 1;
+      if (conflict) conflicts.add(key);
+      select.setAttribute("aria-invalid", String(conflict));
+      const enabled = roomId && state.call.deckOpen && !conflict &&
+        (action === "deafen" || settings.mode !== "listen");
+      const bindings = action === "talk" ? ["Space", "Enter"] : [];
+      if (enabled && key) bindings.push(key);
+      if (bindings.length) el(buttonId).setAttribute("aria-keyshortcuts", bindings.join(" "));
+      else el(buttonId).removeAttribute("aria-keyshortcuts");
+    }
+    const status = el("call-key-status");
+    const message = conflicts.size ? "Shortcut conflict on " + [...conflicts].join(", ") +
+      ". These keys are off until you choose different shortcuts." : "";
+    if (status.textContent !== message) status.textContent = message;
+  }
+
+  function changeChannelControls() {
+    const room = state.call.joinedRoomId;
+    if (!state.unlocked || !room) return;
+    const mode = el("call-transmit-mode").value;
+    if (!["standard", "hold", "listen"].includes(mode)) return;
+    const settings = { mode };
+    for (const action of Object.keys(callKeys)) {
+      const key = el("call-" + action + "-key").value;
+      settings[action] = /^[VMDTBGN]$/.test(key) ? key : "";
+    }
+    const changedMode = mode !== transmitSettings().mode;
+    state.call.transmitSettings.set(callSettingId(room), settings);
+    if (changedMode) {
+      stopMicCaptureNodes();
+      if (mode === "listen" || (mode === "hold" && state.call.screenCapture?.tabAudio)) {
+        void stopSharingScreen();
+      }
+      if (mode === "listen") void stopCallCamera();
+    } else {
+      stopPushToTalk();
+    }
+    renderCallDeck();
+  }
+
+  function plainCallKey(event) {
+    return !event.defaultPrevented && !event.isComposing && event.keyCode !== 229 &&
+      !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+  }
+
+  function typingTarget(target) {
+    return target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target?.tagName) ||
+      target?.closest?.('[role="textbox"], [role="combobox"], [contenteditable="true"]');
+  }
+
+  function callShortcut(event) {
+    const call = state.call;
+    if (!plainCallKey(event) || event.repeat || !call.joinedRoomId || !call.deckOpen ||
+        !state.unlocked || !state.streamConnected || document.hidden || document.hasFocus?.() === false ||
+        activeModal || !el("modal-backdrop").classList.contains("hidden") ||
+        document.getElementById("relay-trust-dialog")?.open ||
+        typingTarget(event.target) || typingTarget(document.activeElement) ||
+        (phoneLayout?.matches && el("workspace-grid").dataset.phonePane !== "conversation")) return;
+    const key = String(event.key || "").toUpperCase();
+    const actions = callActionsForKey(transmitSettings(), key);
+    if (actions.length !== 1) return;
+    event.preventDefault();
+    if (actions[0] === "talk") return startPushToTalk("shortcut-" + (event.code || key));
+    if (actions[0] === "deafen") return toggleCallDeafen();
+    // A mute shortcut must never request permission or switch audio back on.
+    stopMicCaptureNodes();
+    renderCallDeck();
+  }
+
   function resolvedCallRoomId() {
     const custom = el("call-custom-room-input").value.trim();
     if (custom) {
@@ -5325,6 +5448,7 @@
   }
 
   async function joinCallRoom() {
+    if (!state.unlocked || state.call.joinedRoomId || state.call.joining) return;
     const roomId = resolvedCallRoomId();
     const session = state.mediaSession;
     const restriction = callRestriction(roomId);
@@ -5332,10 +5456,17 @@
       showToast(restriction, "error");
       return;
     }
+    const joining = { roomId };
+    state.call.joining = joining;
+    renderCallDeck();
     try {
       ensurePlaybackAudioContext();
       const res = await apiRequest("POST", "/api/v1/calls/join", { room_id: roomId });
       if (session !== state.mediaSession || !state.unlocked) return;
+      if (resolvedCallRoomId() !== roomId) {
+        await apiRequest("POST", "/api/v1/calls/leave", { room_id: roomId });
+        return;
+      }
       state.call.joinedRoomId = roomId;
       if (endRestrictedCall()) return;
       if (Array.isArray(res.participants)) {
@@ -5353,6 +5484,11 @@
       showToast("Joined encrypted call room.", "success");
     } catch (err) {
       showToast("Failed joining call room: " + err.message, "error");
+    } finally {
+      if (state.call.joining === joining) {
+        state.call.joining = null;
+        renderCallDeck();
+      }
     }
   }
 
@@ -5379,6 +5515,7 @@
     const source = capture?.voice;
     if (!source) return;
     capture.voice = null;
+    renderVoicePriority();
     if (source.processor) source.processor.onaudioprocess = null;
     for (const node of [source.processor, source.input, source.silence]) {
       try { node?.disconnect(); } catch (_err) { /* Already disconnected. */ }
@@ -5388,6 +5525,7 @@
 
   function stopAllCallMedia() {
     state.call.joinedRoomId = null;
+    renderChannelControls(null);
     stopMicCaptureNodes();
     stopScreenCapture();
     stopCallCamera(false);
@@ -5454,6 +5592,8 @@
 
   async function transmitAudioPacket(encodedPacket, capture = null) {
     const call = state.call;
+    const mode = transmitSettings().mode;
+    if (mode === "listen" || (mode === "hold" && call.pushToTalk === null)) return;
     const allowed = capture && capture === call.screenCapture
       ? call.screenActive && capture.tabAudio
       : call.audioActive && capture === call.micCapture;
@@ -5484,7 +5624,7 @@
       renderCallDeck();
       return;
     }
-    if (!state.streamConnected) return;
+    if (!state.streamConnected || transmitSettings().mode !== "standard") return;
 
     if (typeof navigator.mediaDevices?.getUserMedia !== "function") {
       call.audioActive = true;
@@ -5501,7 +5641,8 @@
 
   async function startPushToTalk(trigger) {
     const call = state.call;
-    if (!state.unlocked || !state.streamConnected || !call.joinedRoomId || !call.deckOpen || document.hidden ||
+    if (transmitSettings().mode === "listen" || document.getElementById("relay-trust-dialog")?.open ||
+        !state.unlocked || !state.streamConnected || !call.joinedRoomId || !call.deckOpen || document.hidden ||
         !el("modal-backdrop").classList.contains("hidden") || call.audioActive || call.micCapture ||
         call.screenCapture?.tabAudio ||
         typeof navigator.mediaDevices?.getUserMedia !== "function") {
@@ -5518,6 +5659,16 @@
     }
   }
 
+  // Limit picture work before drawing or encoding. A slow request from a
+  // previous capture must never throttle the next call or delay stop frames.
+  function voiceBackedUp() {
+    return state.call.micCapture?.voice?.inFlight >= 2 || state.call.screenCapture?.voice?.inFlight >= 2;
+  }
+
+  function renderVoicePriority() {
+    el("call-voice-priority").classList.toggle("hidden", !voiceBackedUp());
+  }
+
   async function startVoiceSource(capture, stream, current) {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     let ctx;
@@ -5526,7 +5677,7 @@
     } catch (_rateErr) {
       ctx = new AudioCtx();
     }
-    const voice = { ctx };
+    const voice = { ctx, inFlight: 0 };
     capture.voice = voice;
     if (ctx.state === "suspended") {
       await ctx.resume();
@@ -5544,7 +5695,6 @@
     zeroGain.gain.value = 0;
 
     let sampleQueue = [];
-    let inFlightCount = 0;
     processor.onaudioprocess = (ev) => {
       if (capture.voice !== voice || !current()) {
         return;
@@ -5561,11 +5711,13 @@
       while (sampleQueue.length >= CALL_PACKET_SAMPLES) {
         const chunk = Float32Array.from(sampleQueue.slice(0, CALL_PACKET_SAMPLES));
         sampleQueue = sampleQueue.slice(CALL_PACKET_SAMPLES);
-        if (inFlightCount < 2) {
-          inFlightCount += 1;
+        if (voice.inFlight < 2) {
+          voice.inFlight += 1;
+          if (voice.inFlight === 2) renderVoicePriority();
           const pkt = encodeWbgPcmPacket(chunk, CALL_TARGET_SAMPLE_RATE, WBG_CODEC_MULAW);
           transmitAudioPacket(pkt, capture).finally(() => {
-            inFlightCount = Math.max(0, inFlightCount - 1);
+            voice.inFlight -= 1;
+            if (voice.inFlight === 1 && capture.voice === voice) renderVoicePriority();
           });
         }
       }
@@ -5578,6 +5730,8 @@
 
   async function startCallMicrophone() {
     const call = state.call;
+    const mode = transmitSettings().mode;
+    if (mode === "listen" || (mode === "hold" && call.pushToTalk === null)) return;
     if (!state.unlocked || !state.streamConnected || !call.joinedRoomId || call.screenCapture?.tabAudio) return;
     const capture = {};
     call.micCapture = capture;
@@ -5824,7 +5978,7 @@
     el("call-screen-quality").disabled = Boolean(capture);
     const camera = state.call.cameraCapture;
     const toggle = el("btn-call-screen-toggle");
-    toggle.disabled = !state.call.joinedRoomId || Boolean(state.call.screenStop) ||
+    toggle.disabled = !state.call.joinedRoomId || transmitSettings().mode === "listen" || Boolean(state.call.screenStop) ||
       (!state.streamConnected && !capture);
     toggle.textContent = active ? "Stop Screen" : pending ? "Cancel screen request" : "Share Screen";
     el("screen-sharing-actions").classList.toggle("hidden", !active && !pending);
@@ -5912,12 +6066,13 @@
   }
 
   function updateTestFrameControl() {
-    el("btn-call-send-test-frame").disabled = Boolean(!state.call.joinedRoomId || state.call.screenCapture ||
+    el("btn-call-send-test-frame").disabled = Boolean(transmitSettings().mode === "listen" ||
+      !state.call.joinedRoomId || state.call.screenCapture ||
       state.call.screenStop || state.call.screenView?.sender || !state.streamConnected);
   }
 
   async function sendTestScreenFrame() {
-    if (el("btn-call-send-test-frame").disabled) {
+    if (el("btn-call-send-test-frame").disabled || voiceBackedUp()) {
       return;
     }
     const canvas = el("screen-share-canvas");
@@ -5983,7 +6138,7 @@
   async function toggleScreenShare() {
     const call = state.call;
     const roomId = call.joinedRoomId;
-    if (!roomId || call.screenStop) {
+    if (!roomId || call.screenStop || transmitSettings().mode === "listen") {
       return;
     }
     if (call.screenActive || call.screenCapture) {
@@ -5999,7 +6154,7 @@
     }
     const economy = el("call-screen-quality").value === "economy";
     const audioChoice = el("call-screen-audio");
-    const tabAudio = Boolean(audioChoice.checked && !call.audioActive && !call.micCapture);
+    const tabAudio = Boolean(transmitSettings().mode === "standard" && audioChoice.checked && !call.audioActive && !call.micCapture);
     audioChoice.checked = false;
     const capture = { frameMs: economy ? 1000 : SCREEN_FRAME_MS, tabAudio };
     call.screenCapture = capture;
@@ -6050,7 +6205,7 @@
       clearScreenView();
       showScreenView(null, false);
       call.screenTimer = window.setInterval(() => {
-        if (call.screenCapture !== capture || call.screenSend || !ctx) {
+        if (call.screenCapture !== capture || call.screenSend || !ctx || voiceBackedUp()) {
           return;
         }
         const rect = screenPictureRect(canvas, video.videoWidth, video.videoHeight);
@@ -6101,7 +6256,7 @@
     const canCapture = typeof navigator.mediaDevices?.getUserMedia === "function";
     const verifiedCall = Boolean(cameraContact());
     el("call-camera-device").classList.toggle("hidden", !canCapture || !verifiedCall);
-    button.disabled = Boolean(cameraStop || (!cameraCapture &&
+    button.disabled = Boolean(transmitSettings().mode === "listen" || cameraStop || (!cameraCapture &&
       (!state.unlocked || document.hidden || !canCapture || !state.streamConnected || !verifiedCall ||
         !cameraInputAvailable)));
     button.title = !canCapture ? "Camera capture is unavailable in this browser." :
@@ -6182,7 +6337,7 @@
     if (call.cameraCapture) {
       return stopCallCamera();
     }
-    if (!state.unlocked || document.hidden || call.cameraStop || !call.cameraInputAvailable ||
+    if (transmitSettings().mode === "listen" || !state.unlocked || document.hidden || call.cameraStop || !call.cameraInputAvailable ||
         !state.streamConnected || !cameraContact() ||
         typeof navigator.mediaDevices?.getUserMedia !== "function") {
       return;
@@ -6228,7 +6383,7 @@
       renderCallCamera();
       void refreshCallDevices();
       capture.timer = window.setInterval(() => {
-        if (call.cameraCapture !== capture || capture.send || !video.videoWidth || !video.videoHeight) {
+        if (call.cameraCapture !== capture || capture.send || voiceBackedUp() || !video.videoWidth || !video.videoHeight) {
           return;
         }
         const scale = Math.min(canvas.width / video.videoWidth, canvas.height / video.videoHeight);
@@ -6855,14 +7010,23 @@
   function renderCallDeck() {
     renderCallCamera();
     const deck = el("call-deck");
+    const joined = Boolean(state.call.joinedRoomId);
+    const mode = transmitSettings().mode;
+    const liveMic = state.call.audioActive && !state.call.audioTimer;
+    const deckToggle = el("btn-toggle-call-deck");
+    deckToggle.setAttribute("aria-expanded", String(state.call.deckOpen));
+    deckToggle.textContent = liveMic ? "Mic on · " + shortId(state.call.joinedRoomId) : "Voice / Screen";
+    deckToggle.title = joined ? callAudience(state.call.joinedRoomId) : "Open voice and screen sharing";
+    renderChannelControls(state.call.joinedRoomId);
     if (!state.call.deckOpen) {
       deck.classList.add("hidden");
       return;
     }
     deck.classList.remove("hidden");
 
-    const joined = Boolean(state.call.joinedRoomId);
     const roomLabel = state.call.joinedRoomId || resolvedCallRoomId();
+    el("call-destination").textContent = callAudience(roomLabel);
+    el("call-custom-room-input").disabled = joined || Boolean(state.call.joining);
     el("call-room-id").textContent = roomLabel.length > 32 ? shortId(roomLabel) : roomLabel;
     const restriction = joined ? (state.streamConnected ? "" :
       "Reconnecting. Your microphone is off until you unmute.") : callRestriction(roomLabel);
@@ -6873,13 +7037,13 @@
     dot.className = "call-live-dot" + choose(joined, " live", "");
 
     const joinBtn = el("btn-call-join");
-    joinBtn.disabled = Boolean(restriction);
+    joinBtn.disabled = Boolean(restriction || state.call.joining);
     const leaveBtn = el("btn-call-leave");
     const audioBtn = el("btn-call-audio-toggle");
     const talkBtn = el("btn-call-push-to-talk");
     const tabSound = Boolean(state.call.screenCapture?.tabAudio);
     const audioChoice = el("call-screen-audio");
-    audioChoice.disabled = !joined || Boolean(state.call.screenCapture || state.call.micCapture || state.call.audioActive);
+    audioChoice.disabled = mode !== "standard" || !joined || Boolean(state.call.screenCapture || state.call.micCapture || state.call.audioActive);
     if (audioChoice.disabled) audioChoice.checked = false;
     const deafenBtn = el("btn-call-deafen-toggle");
     updateTestFrameControl();
@@ -6887,7 +7051,7 @@
     if (joined) {
       joinBtn.classList.add("hidden");
       leaveBtn.classList.remove("hidden");
-      audioBtn.disabled = !state.streamConnected || tabSound;
+      audioBtn.disabled = mode !== "standard" || !state.streamConnected || tabSound;
       deafenBtn.disabled = false;
     } else {
       joinBtn.classList.remove("hidden");
@@ -6903,7 +7067,7 @@
         microphone ? "Unmute microphone" : "Send test tone";
     audioBtn.className = "btn btn-xs " + choose(state.call.audioActive, "btn-emerald", "btn-secondary");
     const holdingTalk = state.call.pushToTalk !== null;
-    talkBtn.disabled = !joined || !state.streamConnected || !microphone || tabSound ||
+    talkBtn.disabled = mode === "listen" || !joined || !state.streamConnected || !microphone || tabSound ||
       (!holdingTalk && Boolean(state.call.micCapture || state.call.audioActive));
     talkBtn.className = "btn btn-xs " + choose(holdingTalk && state.call.audioActive, "btn-emerald", "btn-secondary");
     el("call-devices").classList.toggle("hidden", !joined ||
@@ -16450,6 +16614,22 @@
     el("btn-call-camera-toggle").addEventListener("click", toggleCallCamera);
     el("btn-stop-camera-sharing").addEventListener("click", () => stopCallCamera());
     const talkButton = el("btn-call-push-to-talk");
+    el("call-transmit-mode").addEventListener("change", changeChannelControls);
+    for (const action of Object.keys(callKeys)) {
+      el("call-" + action + "-key").addEventListener("change", changeChannelControls);
+    }
+    document.addEventListener("keydown", callShortcut);
+    document.addEventListener("keyup", event => {
+      // Match the physical key on release even if the layout or modifiers changed.
+      if (state.call.pushToTalk === "shortcut-" + (event.code || String(event.key || "").toUpperCase())) {
+        event.preventDefault();
+        stopPushToTalk();
+      }
+    }, true);
+    document.addEventListener("focusin", event => {
+      if (typingTarget(event.target)) stopPushToTalk();
+    });
+    document.addEventListener("compositionstart", stopPushToTalk);
     talkButton.addEventListener("pointerdown", (ev) => {
       if (ev.button === 0 && ev.isPrimary) {
         return startPushToTalk(ev.pointerId);
@@ -16463,7 +16643,7 @@
       });
     }
     talkButton.addEventListener("keydown", (ev) => {
-      if (ev.key === " " || ev.key === "Enter") {
+      if ((ev.key === " " || ev.key === "Enter") && plainCallKey(ev)) {
         ev.preventDefault();
         if (!ev.repeat) {
           return startPushToTalk(ev.key);

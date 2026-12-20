@@ -442,7 +442,12 @@ keeps the same account through restarts, network changes and updates.
 - [x] MEDIA-12 Search authorized shared collections before contacting a provider. Strip known tracking from links without breaking signatures, offer the original and fetch previews only with permission.
 - [ ] MEDIA-13 Preserve originals by default for downloads and seeding. Allow separately authorized lower-quality streams, cellular limits and temporary extra replicas for popular items.
 - [ ] MEDIA-14 Add temporary guest meetings, host controls, listen-only broadcasts and device handoff. Distinguish public streams and gate recording and transcripts on consent.
-- [ ] MEDIA-15 Support gaming channels, per-channel transmit controls and accessibility shortcuts. Expose conflicting hotkeys and degrade video before voice.
+- [x] MEDIA-15 Support gaming channels, per-channel transmit controls and accessibility shortcuts. Expose conflicting hotkeys and degrade video before voice.
+
+[Channel controls](../clients/wobbegong-secure/README.md#voice-channels-and-gaming-shortcuts)
+apply to the joined call in the focused client. A Space is still the audience
+for each of its channels. Under local audio backlog, the sender skips pictures
+before encoding. Transport congestion control remains under MEDIA-05.
 
 **Exit** — Interrupted sessions recover, sharing ends visibly and recipients
 can see whether content is temporary, saved or provider-hosted.

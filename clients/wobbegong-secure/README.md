@@ -105,6 +105,35 @@ admitted for human or production use.
   reactions, tombstones, epoch revocation, and encrypted call frames with zero
   console/CSP/HTTP errors.
 
+## Voice channels and gaming shortcuts
+
+Create a **Voice** channel in your Space, select it and choose **Join Call**.
+Check the destination before sharing. **Everyone in the Space may receive
+your voice and screen**, even people outside the call. Separate channels
+organize conversations within the same audience. An unmatched custom room
+name stays local. For a private group, use a separate Space with only those
+members.
+
+Open **Channel controls** to choose how you transmit.
+
+- **Standard** lets you unmute deliberately or hold to talk.
+- **Hold to talk only** allows pictures and stops continuous microphone
+  and tab audio. Hold the button or focus it and hold Space or Enter.
+- **Listen only** stops outgoing audio, camera and screen sharing, including
+  a pending permission request. Changing back leaves the microphone off.
+
+Optional single-letter shortcuts start off. Assign separate keys to hold to
+talk, mute the microphone or toggle deafen. A duplicate disables both actions.
+Shortcuts apply while the call panel is open in the focused window, outside
+text fields and dialogs. A game or operating system may intercept keys.
+Releasing the talk key, switching away or closing the panel ends held speech.
+Use **Mute microphone** for an open microphone.
+
+Selecting another voice channel ends the old call. Join again to transmit.
+Rejoining restores the channel's settings until the vault locks. The client
+skips screen and camera pictures when two audio sends are waiting. This
+prioritizes voice locally. It cannot guarantee an uninterrupted call.
+
 ## Non-Negotiable Security Boundaries
 
 - Enforces all boundaries in [`AGENTS.md`](../../AGENTS.md):

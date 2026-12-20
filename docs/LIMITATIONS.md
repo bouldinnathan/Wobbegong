@@ -87,6 +87,9 @@ elsewhere.
   exports. It excludes private chats and cannot reconstruct missing history
   or keep a live server synchronized.
 - Direct calls are disabled in public packages pending independent review.
+  In development, [voice channel controls](../clients/wobbegong-secure/README.md#voice-channels-and-gaming-shortcuts)
+  apply to your device. Everyone in the Space may receive channel audio and
+  screen frames, even when absent from the participant list.
   Simulated screen sharing cleared on stop, mute and peer departure.
   Physical permission loss and stale frames across devices remain unchecked.
 - Messaging uses TCP. [Experimental QUIC](TRANSPORTS.md#development-daemon-transport-decision-net-09)
