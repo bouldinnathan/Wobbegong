@@ -344,6 +344,12 @@ selected a service vault, add `--service-vault` after `wbg` in both commands.
 )
 ```
 
+In these development builds, `wbg ui sessions` shows `live` beside each ID
+and its pairing age. Look for `"live": true` on the new ID. That means the
+browser is receiving updates for the current vault session. It does not
+identify the person using it. A locked vault or closed tab can show
+`"live": false`. The browser can still reconnect until you revoke it.
+
 If either ID is missing, both are the same or the new browser has no active
 connection to the unlocked vault, the host leaves the old session alone.
 If the command loses its connection, check `wbg ui sessions` before retrying.
@@ -362,7 +368,7 @@ before locking your last open vault. Choose the action that fits your situation.
 
 - **Disconnect one browser.** Find its ID with `wbg ui sessions` and replace
   `ID` in `wbg ui revoke-session ID`. Other sessions and unused pairing codes
-  keep working.
+  keep working. Check the list again. Revocation removes the ID entirely.
 - **Disconnect every browser.** If you cannot identify the browser or a code
   may have leaked, `wbg ui revoke-access` ends all sessions and cancels unused
   codes. The vault keeps its current lock state.

@@ -572,6 +572,8 @@ when a peer leaves. Follow the [shared storage decisions](DISCORD_COMMUNITY_BETA
 - [ ] COM-02 List active sessions and devices. Contain compromise, rotate credentials, end sessions, warn trusted contacts and show revocation progress.
 
 The host can [list and revoke browser sessions](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#if-a-paired-browser-is-lost-or-untrusted).
+Development builds show which paired browsers have a live event stream.
+Revoked IDs disappear from the list.
 In development builds, [browser handoff](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#switch-to-a-replacement-browser)
 requires an active replacement connection to the same unlocked vault.
 Two separate browser profiles confirmed that the old one returned to pairing

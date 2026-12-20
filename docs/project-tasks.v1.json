@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-20T23:31:29Z",
+  "updated_at": "2026-12-20T23:35:30Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Dev editing preserved selection across incoming updates, restored focus after save and cancel, and ignored composition keystrokes. Chromium checked touch sizes. Physical input methods and screen readers remain open."
+      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Dev host session listing distinguished two live browsers from an idle spare, cleared stale status after lock and retained only the live replacement after handoff. Independent device revocation remains open."
     },
     {
       "id": "B-02",

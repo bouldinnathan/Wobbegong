@@ -260,7 +260,9 @@ Run `wbg ui sessions` on the host to list session IDs and how long they have
 been paired. The browser displays its ID in **Account and Vault** and on the
 locked screen. Use `wbg ui revoke-session ID` to cut off that browser's active
 requests and revoke its cookie. Other paired browsers and unused pairing codes
-keep working. The listing contains only the IDs and pairing ages.
+keep working. Development builds after v0.1.4 also list `live` for each
+browser. This reports a current authenticated event stream. An idle or
+closed browser can reconnect until its session is revoked.
 Locking the vault ends the current view in each connected browser and clears
 local drafts and decrypted media. The event stream reports a lock generation
 separately from queued chat events. A browser that reconnects after missing a

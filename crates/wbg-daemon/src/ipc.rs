@@ -153,6 +153,7 @@ impl PairedBrowser {
 struct BrowserSessionSummary {
     id: String,
     paired_for_seconds: u64,
+    live: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -458,7 +459,7 @@ a{{color:inherit}}form{{display:none}}
         })
     }
 
-    fn list_sessions(&self) -> Vec<BrowserSessionSummary> {
+    fn list_sessions(&self, generation: u64) -> Vec<BrowserSessionSummary> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let mut sessions: Vec<_> = state.sessions.iter().collect();
         sessions.sort_unstable_by_key(|session| session.paired_at);
@@ -467,6 +468,7 @@ a{{color:inherit}}form{{display:none}}
             .map(|session| BrowserSessionSummary {
                 id: session.id.clone(),
                 paired_for_seconds: session.paired_at.elapsed().as_secs(),
+                live: session.live_in(generation),
             })
             .collect()
     }
@@ -1922,11 +1924,12 @@ async fn handle_ipc_connection(
             return write_json_response(&mut stream, 200, "OK", &status).await;
         }
         if list_sessions {
+            let generation = *core.subscribe_vault_locks().borrow();
             return write_json_response(
                 &mut stream,
                 200,
                 "OK",
-                &json!({ "sessions": ui.pairing.list_sessions() }),
+                &json!({ "sessions": ui.pairing.list_sessions(generation) }),
             )
             .await;
         }
