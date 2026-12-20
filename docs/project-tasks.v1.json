@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-20T21:44:44Z",
+  "updated_at": "2026-12-20T21:48:19Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -85,7 +85,7 @@
       "milestone": "PRODUCTION",
       "title": "Complete independent security review and production hardening",
       "status": "in_progress",
-      "note": "Dev Linux staging validates the inventory and signs an eight-asset record. Two local runs from the same 5ead7d1 input archive reproduced the Debian and Arch packages with a disposable signer. Independent source builds and reviews remain open."
+      "note": "Dev portable installer rejected a signed startup failure without touching the installed profile. A higher signed revision succeeded. Offline v0.1.3 to staged v0.1.4 preserved identity. Post-migration recovery and coordinated withdrawals remain open."
     },
     {
       "id": "P-02",

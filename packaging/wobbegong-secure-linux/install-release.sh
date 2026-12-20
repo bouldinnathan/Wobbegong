@@ -202,7 +202,7 @@ portable_install() {
     fi
 
     python3 -I - "$work" "$version" "$destination" "$1" "$release_prefix" <<'PORTABLE'
-import fcntl, json, os, re, resource, shutil, stat, subprocess, sys, tarfile, tempfile
+import fcntl, http.client, json, os, re, resource, shutil, signal, stat, subprocess, sys, tarfile, tempfile, time
 from pathlib import Path
 
 work, version, root = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
@@ -228,6 +228,81 @@ def require_private(path):
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
         sys.exit("Use a private folder you own (mode 0700), without symbolic links.")
+
+
+def check_startup(stage):
+    # Use only the authenticated files and disposable state. In particular,
+    # never migrate a real vault as a side effect of qualifying a new build.
+    home = stage.parent / "startup"
+    home.mkdir(0o700)
+    data = home / "data"
+    data.mkdir(0o700)
+    environment = {"HOME": str(home), "TMPDIR": str(home), "PATH": "/usr/bin:/bin",
+                   "LC_ALL": "C", "TOKIO_WORKER_THREADS": "2"}
+    options = dict(cwd=home, env=environment, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    deadline = time.monotonic() + 8
+
+    def remaining():
+        seconds = deadline - time.monotonic()
+        if seconds <= 0:
+            raise TimeoutError
+        return seconds
+
+    def cli(*args):
+        return subprocess.run([stage / "wbg", "--data-dir", data, *args], **options,
+                              stdout=subprocess.PIPE, timeout=remaining())
+
+    def interrupted(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    # Allow cleanup below to reap the temporary desktop on a closed terminal.
+    handlers = {sig: signal.signal(sig, interrupted) for sig in (signal.SIGHUP, signal.SIGTERM)}
+    try:
+        app = subprocess.Popen([stage / "wobbegong", "--offline", "--no-open", "--ui-port",
+                                "0", "--data-dir", data], **options, start_new_session=True,
+                               stdout=subprocess.DEVNULL)
+        try:
+            while app.poll() is None:
+                address = cli("ui", "url", "--port")
+                if not address.returncode:
+                    break
+                time.sleep(min(0.1, remaining()))
+            else:
+                raise ValueError
+            port = address.stdout.strip()
+            if not re.fullmatch(rb"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535:
+                raise ValueError
+            result = cli("status")
+            state = json.loads(result.stdout)
+            if (result.returncode or not isinstance(state, dict) or state.get("unlocked") is not False
+                    or state.get("vault_exists") is not False):
+                raise ValueError
+            ui = http.client.HTTPConnection("127.0.0.1", int(port), timeout=remaining())
+            try:
+                ui.request("GET", "/")
+                page = ui.getresponse()
+                if (page.status != 200 or page.headers.get_content_type() != "text/html"
+                        or b"Wobbegong" not in page.read(65536) or app.poll() is not None):
+                    raise ValueError
+            finally:
+                ui.close()
+        finally:
+            if app.poll() is None:
+                app.send_signal(signal.SIGINT)
+                try:
+                    app.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    app.kill()
+                    app.wait()
+    except (OSError, ValueError, subprocess.SubprocessError, http.client.HTTPException):
+        if (root / "current").is_symlink():
+            sys.exit("Portable startup check failed. Your existing version and data are unchanged. "
+                     "Reopen with current/start or try a newer signed update.")
+        sys.exit("Portable startup check failed. No version was installed. "
+                 "Check that the destination allows running programs and that loopback works.")
+    finally:
+        for sig, previous in handlers.items():
+            signal.signal(sig, previous)
 
 
 def unpack(stage):
@@ -268,9 +343,7 @@ def unpack(stage):
     if (not libc.startswith("glibc ") or
             tuple(map(int, libc[6:].split("."))) < tuple(map(int, needed.split(".")))):
         sys.exit("This portable release requires glibc " + needed + " or newer.")
-    # Probe the authenticated executable before switching, including libgcc
-    # and filesystem execute permission. Help never opens a vault.
-    subprocess.run([stage / "wobbegong", "--help"], stdout=subprocess.DEVNULL, check=True)
+    check_startup(stage)
     (stage / "start").write_text("""#!/bin/sh
 set -eu
 umask 077

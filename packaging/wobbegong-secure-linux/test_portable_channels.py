@@ -29,6 +29,52 @@ done
 exec cp -- "$source" "$output"
 """
 
+# The staged programs must share one fresh profile, never the installed data.
+STARTUP = """#!/usr/bin/python3 -I
+import os, sys
+from pathlib import Path
+
+args = sys.argv[1:]
+if args == ["--help"]:
+    sys.exit(0)
+home = Path(os.environ["HOME"])
+assert home.is_absolute() and home != Path("/home/user")
+assert not any(key.startswith("WBG_") for key in os.environ)
+pos = args.index("--data-dir")
+data = Path(args[pos + 1])
+assert data == home / "data" and not data.is_symlink()
+del args[pos:pos + 2]
+port = data / "ready-port"
+if Path(sys.argv[0]).name == "wbg":
+    number = int(port.read_text())
+    if args == ["status"]:
+        print('{"unlocked":false,"vault_exists":false}')
+    elif args == ["ui", "url", "--port"]:
+        print(number)
+    else:
+        sys.exit(1)
+else:
+    from http.server import BaseHTTPRequestHandler
+    from socketserver import TCPServer
+
+    assert args == ["--offline", "--no-open", "--ui-port", "0"]
+    data.mkdir(mode=0o700, exist_ok=True)
+    assert not any(data.iterdir())
+
+    class Page(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b"<!doctype html><html><title>Wobbegong</title></html>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with TCPServer(("127.0.0.1", 0), Page) as server:
+        port.write_text(str(server.server_address[1]))
+        server.serve_forever()
+"""
+
 
 def gpg(*args):
     return subprocess.check_output(["gpg", "--batch", "--yes", "--quiet", *args], timeout=10)
@@ -41,7 +87,7 @@ def signer(name):
     return next(row.split(":")[9] for row in records if row.startswith("fpr:"))
 
 
-def signed_package(folder, version, key, license_text="fixture"):
+def signed_package(folder, version, key, license_text="fixture", *, broken=False):
     folder.mkdir(parents=True, exist_ok=True)
     package = folder / f"wobbegong-{version}-x86_64.pkg.tar.zst"
     release, revision = version.split("-")
@@ -54,8 +100,10 @@ def signed_package(folder, version, key, license_text="fixture"):
         "usr/share/doc/wobbegong/THIRD_PARTY_NOTICES.txt": "fixture",
         "usr/share/licenses/wobbegong/LICENSE": license_text,
     }
-    for name in ("wobbegong", "wbg", "wbgd"):
-        files[f"usr/bin/{name}"] = '#!/bin/sh\n[ "$1" = --help ]\n'
+    help_only = '#!/bin/sh\n[ "$1" = --help ]\n'
+    files["usr/bin/wobbegong"] = help_only if broken else STARTUP
+    files["usr/bin/wbg"] = STARTUP
+    files["usr/bin/wbgd"] = help_only
     plain = io.BytesIO()
     with tarfile.open(fileobj=plain, mode="w") as tar:
         for name, text in files.items():
@@ -96,6 +144,7 @@ class PortableChannels(unittest.TestCase):
             "--bind", home, "/home/user", "--ro-bind", feed, "/feed",
             "--ro-bind", root / "curl", "/usr/bin/curl", "--ro-bind", root / "installer", "/install",
             "--setenv", "BASE", base, "--setenv", "HOME", "/home/user", "--setenv", "PATH", "/usr/bin",
+            "--setenv", "WBG_DATA_DIR", "/home/user/Wobbegong-portable/data",
         ]
         for directory in ("/lib", "/lib64"):
             if Path(directory).is_dir():
@@ -129,13 +178,14 @@ class PortableChannels(unittest.TestCase):
             self.assertEqual(os.readlink(beta / "current"), f"preview-{preview}-0.1.5-1")
             for profile in (main, beta):
                 self.assertEqual((profile / "data/sentinel").read_text(), profile.name)
+                self.assertEqual(list((profile / "data").iterdir()), [profile / "data/sentinel"])
                 self.assertTrue((profile / "current/start").is_file())
 
         intact()
         install("--portable-preview", stable, reject="distinct publisher")
         install("--portable-preview", preview, "/home/user/Wobbegong-portable", reject="publisher mismatch")
         intact()
-        update = signed_package(arch, "0.1.6-1", stable)
+        update = signed_package(arch, "0.1.6-1", stable, broken=True)
 
         def issue(channel="stable", key=stable, issued=now):
             for name in ("index.json", "index.json.sig"):
@@ -158,9 +208,15 @@ class PortableChannels(unittest.TestCase):
         signed_package(arch, "0.1.6-1", stable, "swapped")
         install("--portable", "stable", reject="does not match the signed portable channel")
         intact()
-        signed_package(arch, "0.1.6-1", stable)
+        # This authorized build passes --help but cannot start its local UI.
+        signed_package(arch, "0.1.6-1", stable, broken=True)
+        install("--portable", "stable", reject="startup check failed")
+        intact()
+        self.assertFalse((main / "release-0.1.6-1").exists())
+        update = signed_package(arch, "0.1.6-2", stable)
+        issue()
         install("--portable", "stable")
-        self.assertEqual(os.readlink(main / "current"), "release-0.1.6-1")
+        self.assertEqual(os.readlink(main / "current"), "release-0.1.6-2")
         self.assertEqual((main / "data/sentinel").read_text(), main.name)
 
 

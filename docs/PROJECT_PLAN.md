@@ -728,6 +728,14 @@ packages and fresh feed metadata. Independent builds from source and the
 license and update trust reviews remain open. The public and staged
 releases are unchanged.
 
+The development [portable installer](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#signed-portable-channels)
+starts the signed desktop offline with a disposable profile before it
+switches versions. A signed test build that failed at startup left the
+previous version and data intact. A corrected revision installed, and a
+separate offline v0.1.3 to staged v0.1.4 update reopened the original
+test identity. Recovery after a vault migration, package manager failures
+and release withdrawals remain open under PROD-04.
+
 ### Platform decisions
 
 Track additional targets separately under the [platform order](PLATFORM_SUPPORT.md).

@@ -102,7 +102,15 @@ or settings on the host. Portable updates are manual. Quit the app and
 rerun the installer with a newer approved exact version and the same
 directory. Choose the version from a trusted release announcement. The
 installer checks the publisher signature, package version and platform.
-It refuses downgrades and a switch while the launcher is running. The
+It also starts the signed desktop offline with a blank temporary profile,
+checks local control access and loads the browser connection page. This
+step leaves your real vault closed. If the check fails, the installer
+keeps your existing version active. Reopen it with `current/start`.
+If a problem appears after the switch, close the app, keep `data/`
+intact and use a corrected, newer signed release. Older programs might
+misread a vault changed by the new release.
+
+The installer refuses downgrades and a switch while the launcher is running. The
 previous program directory stays on disk. Launch only through
 `current/start`. System services and package update settings stay unchanged.
 
