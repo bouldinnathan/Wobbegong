@@ -607,6 +607,8 @@ pub struct DaemonConfig {
     /// Maximum relays contacted for each automatically replicated attachment.
     /// `None` tries all connected relays. `Some(0)` stores the upload locally only.
     pub media_relay_limit: Option<u8>,
+    /// Foreground phone client. Optional transfers need a current native allowance.
+    pub mobile_media_controls: bool,
     /// Background outbox flush and DHT poll cadence.
     pub sync_interval: Duration,
     /// Optional public/custom blind-relay endpoints to connect to automatically on startup.
@@ -648,6 +650,7 @@ impl DaemonConfig {
             relay_forward_kib_s: RouterLimits::default().forward_kib_s,
             relay_serve_kib_s: RouterLimits::default().serve_kib_s,
             media_relay_limit: None,
+            mobile_media_controls: false,
             sync_interval: DEFAULT_SYNC_INTERVAL,
             bootstrap_relays: Vec::new(),
             reconnect_saved_relays: false,
@@ -989,6 +992,11 @@ impl DaemonConfig {
     /// or non-loopback overlay unless `allow_pinned_remote_relays` (with `#KEY`-pinned
     /// remote bootstrap relays) or `experimental-remote` is enabled.
     pub fn validate(&self) -> Result<()> {
+        if self.mobile_media_controls && self.relay_enabled {
+            return Err(DaemonError::InvalidInput(
+                "a mobile client cannot host a router".into(),
+            ));
+        }
         if self.relay_enabled {
             validate_router_rates(self.relay_forward_kib_s, self.relay_serve_kib_s)?;
         }

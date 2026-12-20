@@ -1891,6 +1891,7 @@ body.pairing {
   font-variant-numeric: tabular-nums;
 }
 #removed-contacts,
+#mobile-media-limits,
 #request-limits {
   padding: 10px;
   border: 1px solid var(--border-subtle);
@@ -1912,16 +1913,20 @@ body.pairing {
 }
 #public-handle > summary,
 #removed-contacts summary,
+#mobile-media-limits summary,
 #request-limits summary {
   cursor: pointer;
 }
 #public-handle-settings legend,
 #removed-contacts > summary,
+#mobile-media-limits > summary,
+#mobile-limit-settings legend,
 #request-limits > summary,
 #request-limits legend {
   font-weight: 600;
 }
 #public-handle-settings,
+#mobile-limit-settings,
 #request-limits-settings {
   min-width: 0;
   margin: 8px 0 0;
@@ -1929,15 +1934,28 @@ body.pairing {
   border: none;
   font-size: 13px;
 }
-#request-limits-form {
+#request-limits-form,
+#mobile-limit-settings form {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
   gap: 8px;
 }
-#request-limits-form label {
+#request-limits-form label,
+#mobile-limit-settings label {
   flex: 1 1 6rem;
   min-width: 0;
+}
+#mobile-media-limits .inline-row {
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+#mobile-media-limits .muted-note {
+  line-height: 1.45;
+}
+#mobile-limit-settings .btn,
+#mobile-refresh {
+  min-height: 40px;
 }
 #removed-contacts > .muted-note {
   margin: 6px 0;

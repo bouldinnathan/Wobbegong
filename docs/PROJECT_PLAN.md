@@ -416,7 +416,12 @@ desktop enrollment and background delivery remain open.
 - [ ] MOB-04 Verify reboot, Wi-Fi and mobile handoff, notifications, battery use and an in-place update on physical hardware.
 - [ ] MOB-05 Check opt-in nearby discovery, interface selection and offline exchange. Keep Bluetooth and optional push under user control.
 - [ ] MOB-06 Qualify broader Android hardware and document installation, update, recovery and support limits.
-- [ ] MOB-08 Offer clear per-device usage limits. Default cellular and secondary battery-device help off. Pause on low battery, thermal pressure or metered links.
+- [ ] MOB-08 [implemented] Offer clear per-device usage limits. Default cellular and secondary battery-device help off. Pause on low battery, thermal pressure or metered links.
+
+The Android trial has [per-device limits](../clients/wobbegong-android/README.md#limit-storage-and-transfers)
+and pauses optional media transfers. The host engine, phone-sized browser
+and Java policy checks passed. Confirm actual power and network transitions
+on a physical phone before marking MOB-08 verified.
 
 **Exit** — A linked GrapheneOS phone receives messages independently and
 keeps the same account through restarts, network changes and updates.

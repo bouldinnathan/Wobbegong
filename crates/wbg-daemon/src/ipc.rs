@@ -1263,16 +1263,53 @@ async fn serve_ui_gateway_request(
     } else {
         None
     };
-    let mut response = dispatch_json_route(
-        core,
-        &parsed.method,
-        segments,
-        &body.bytes,
-        paired_generation,
-    )
-    .await;
+    // Only a native, privately bootstrapped phone session may change device
+    // preferences. Keep this outside the shared browser/host route table.
+    let mobile = core.config.mobile_media_controls
+        && matches!(state.access, UiAccess::PrivateHeader(_))
+        && state.has_session_cookie(&parsed.headers)
+        && find_header(&parsed.headers, "x-wbg-ui-request") == Some("1");
+    let mut response = if mobile
+        && parsed.method == "POST"
+        && seg_refs.as_slice() == ["api", "v1", "android", "media-limit"]
+    {
+        match parse_json_body(&body.bytes) {
+            Ok(change) => core
+                .save_mobile_limit(change)
+                .await
+                .map(|()| json!({"ok": true})),
+            Err(error) => Err(error),
+        }
+    } else {
+        dispatch_json_route(
+            core,
+            &parsed.method,
+            segments,
+            &body.bytes,
+            paired_generation,
+        )
+        .await
+    };
     drop(activation);
     drop(body);
+    if mobile
+        && parsed.method == "GET"
+        && seg_refs.as_slice() == ["api", "v1", "status"]
+        && let Ok(status) = &mut response
+        && status["unlocked"] == true
+        && let Some(storage) = status
+            .get_mut("media_storage")
+            .and_then(serde_json::Value::as_object_mut)
+    {
+        storage.insert(
+            "mobile_transfers".into(),
+            json!(if core.optional_media_ready() {
+                "ready"
+            } else {
+                "paused"
+            }),
+        );
+    }
     if let UiAccess::Pairing(pairing) = &state.access
         && let Ok(serde_json::Value::Object(fields)) = &mut response
         && let Some(cookie) = state.browser_cookie(&parsed.headers)

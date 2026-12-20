@@ -2,11 +2,17 @@ package org.wobbegong.android.test;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.view.Gravity;
 import android.view.WindowManager;
 import android.webkit.ValueCallback;
@@ -234,24 +240,161 @@ public final class MainActivity extends Activity {
         view.loadUrl(url, Collections.singletonMap("X-Wbg-Ui-Bootstrap", token));
     }
 
+    // Applies only to queued offline saves and scheduled repairs of the user's media.
+    static final class TransferPolicy {
+        static boolean power(boolean charging, int percent, boolean saver, int thermal) {
+            return charging && percent >= 60 && percent <= 100 && !saver
+                && thermal >= PowerManager.THERMAL_STATUS_NONE
+                && thermal <= PowerManager.THERMAL_STATUS_LIGHT;
+        }
+
+        static boolean network(boolean validated, boolean unmetered, boolean nonRoaming,
+                               boolean cellular, boolean vpn) {
+            return validated && unmetered && nonRoaming && !cellular && !vpn;
+        }
+    }
+
     private final class Session {
         private Process process;
+        private Handler controls;
+        private Runnable stopTimeout;
         private volatile boolean stopped;
         private int uiPort;
 
+        // Network callbacks, periodic sampling and writes share one background
+        // looper. Only the allow/pause byte goes to the app-private process.
+        private final class TransferMonitor extends ConnectivityManager.NetworkCallback
+                implements Runnable {
+            private final OutputStream pipe;
+            private ConnectivityManager connectivity;
+            private BatteryManager battery;
+            private PowerManager power;
+            private Network current;
+            private boolean blocked = true;
+            private boolean suitable;
+
+            TransferMonitor(OutputStream pipe) {
+                this.pipe = pipe;
+            }
+
+            void start() {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    try {
+                        battery = getSystemService(BatteryManager.class);
+                        power = getSystemService(PowerManager.class);
+                        connectivity = getSystemService(ConnectivityManager.class);
+                        if (connectivity != null) {
+                            connectivity.registerDefaultNetworkCallback(this, controls);
+                        }
+                    } catch (RuntimeException unavailable) {
+                        connectivity = null;
+                    }
+                }
+                controls.post(this);
+            }
+
+            void close() {
+                if (connectivity != null) {
+                    try {
+                        connectivity.unregisterNetworkCallback(this);
+                    } catch (RuntimeException ignored) {
+                        // The system may already have removed this callback.
+                    }
+                }
+            }
+
+            @Override
+            public void onAvailable(Network network) {
+                current = network;
+                blocked = true;
+                suitable = false;
+                refresh();
+            }
+
+            @Override
+            public void onLost(Network network) {
+                if (network.equals(current)) {
+                    current = null;
+                    refresh();
+                }
+            }
+
+            @Override
+            public void onBlockedStatusChanged(Network network, boolean isBlocked) {
+                if (network.equals(current)) {
+                    blocked = isBlocked;
+                    refresh();
+                }
+            }
+
+            @Override
+            public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+                if (!network.equals(current)) return;
+                suitable = eligible(caps);
+                refresh();
+            }
+
+            private boolean eligible(NetworkCapabilities caps) {
+                return caps != null && TransferPolicy.network(
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING),
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                        || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN));
+            }
+
+            private void refresh() {
+                controls.removeCallbacks(this);
+                controls.post(this);
+            }
+
+            @Override
+            public void run() {
+                controls.removeCallbacks(this);
+                if (stopped) return;
+                boolean allow = false;
+                try {
+                    // Read the active-network snapshot outside the platform callbacks.
+                    allow = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                        && connectivity != null && current != null && !blocked && suitable
+                        && current.equals(connectivity.getActiveNetwork())
+                        && !connectivity.isActiveNetworkMetered()
+                        && eligible(connectivity.getNetworkCapabilities(current))
+                        && battery != null && power != null
+                        && TransferPolicy.power(battery.isCharging(),
+                            battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY),
+                            power.isPowerSaveMode(), power.getCurrentThermalStatus());
+                } catch (RuntimeException unavailable) {
+                    // An unknown condition cannot grant a new transfer window.
+                }
+                if (stopped) return;
+                try {
+                    pipe.write(allow ? '1' : '0');
+                    pipe.flush();
+                    controls.postDelayed(this, 4_000);
+                } catch (IOException closed) {
+                    // The engine also expires permission if it stops receiving updates.
+                }
+            }
+        }
+
         void run() {
+            if (stopped) return;
             File executable = new File(getApplicationInfo().nativeLibraryDir, "libwobbegong.so");
             File vault = new File(getNoBackupFilesDir(), "vault");
+            HandlerThread controlThread = new HandlerThread("Wobbegong transfer conditions");
+            TransferMonitor monitor = null;
+            Process child = null;
             try {
-                Process child = new ProcessBuilder(executable.getAbsolutePath(), vault.getAbsolutePath())
+                controlThread.start();
+                controls = new Handler(controlThread.getLooper());
+                child = new ProcessBuilder(executable.getAbsolutePath(), vault.getAbsolutePath())
                     .directory(getFilesDir())
                     .redirectErrorStream(true)
                     .start();
                 synchronized (this) {
-                    if (stopped) {
-                        child.destroy();
-                        return;
-                    }
+                    if (stopped) return;
                     process = child;
                 }
                 byte[] secret = new byte[32];
@@ -273,7 +416,11 @@ public final class MainActivity extends Activity {
                     if (url == null || !url.matches("http://127\\.0\\.0\\.1:[0-9]{1,5}/")) {
                         throw new IOException("Invalid startup response");
                     }
-                    runOnUiThread(() -> openClient(this, url, token));
+                    if (!stopped) {
+                        monitor = new TransferMonitor(control);
+                        monitor.start();
+                        runOnUiThread(() -> openClient(this, url, token));
+                    }
                     child.waitFor();
                 }
             } catch (IOException | InterruptedException error) {
@@ -281,6 +428,16 @@ public final class MainActivity extends Activity {
                     Thread.currentThread().interrupt();
                 }
             } finally {
+                synchronized (this) {
+                    process = null;
+                    if (stopTimeout != null) {
+                        mainHandler.removeCallbacks(stopTimeout);
+                        stopTimeout = null;
+                    }
+                }
+                if (child != null && child.isAlive()) child.destroyForcibly();
+                if (monitor != null) monitor.close();
+                controlThread.quit();
                 runOnUiThread(() -> {
                     if (active == this && !stopped) {
                         cancelStartupTimeout();
@@ -305,16 +462,17 @@ public final class MainActivity extends Activity {
             }
             Process child = process;
             process = null;
-            try {
-                child.getOutputStream().close();
-            } catch (IOException ignored) {
-                child.destroy();
-            }
-            mainHandler.postDelayed(() -> {
-                if (child.isAlive()) {
-                    child.destroyForcibly();
+            controls.postAtFrontOfQueue(() -> {
+                try {
+                    child.getOutputStream().close();
+                } catch (IOException ignored) {
+                    child.destroy();
                 }
-            }, 3_000);
+            });
+            stopTimeout = () -> new Thread(() -> {
+                if (child.isAlive()) child.destroyForcibly();
+            }, "Wobbegong shutdown").start();
+            mainHandler.postDelayed(stopTimeout, 3_000);
         }
     }
 }

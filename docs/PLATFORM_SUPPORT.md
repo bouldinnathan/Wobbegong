@@ -220,6 +220,16 @@ lifecycle, signing, update, network, homeserver, contributor-daemon, accepted
 performance, or product evidence and passes none of the Linux exit gates
 below.
 
+## Foreground Android media limits
+
+The [Android trial](../clients/wobbegong-android/README.md#limit-storage-and-transfers)
+controls local storage, attachment copies, queued saves and scheduled repairs
+of the owner's media. The activity checks Android network, power and thermal
+state locally. It sends a single allow or pause byte on its private control
+pipe every four seconds and on network changes. A missing or stale signal
+pauses optional transfers. The engine stops when the activity closes the
+pipe. No contributor role or background service is enabled.
+
 ## Executable mobile policy
 
 `wobbegong-platform-policy` is a platform-neutral policy core for future native

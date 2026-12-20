@@ -32,6 +32,34 @@ reconnect to the saved router. To stop mesh connections, select **Offline**,
 save and reopen. The phone needs no inbound port forwarding. Physical
 GrapheneOS testing is still pending.
 
+## Limit storage and transfers
+
+Unlock, open **Account and Vault** and expand **Storage and transfers on
+this device**. Save each limit separately. They apply immediately and survive
+restarts.
+
+- **Encrypted media** starts at 256 MiB. Lowering the limit keeps existing
+  files. New saves need space below the cap. Other vault data and database
+  overhead use additional space.
+- **Routers per new attachment** starts at one. Set zero for local storage
+  only. Recipients may then be unable to open your files. Sending a file can
+  use the first router on mobile data. Extra copies are attempted only while
+  optional transfers are allowed.
+
+Queued offline saves and scheduled repairs pause when the app closes or
+conditions become unsuitable. Saved parts are kept. To resume, keep the app
+open on Android 10 or later, charge to at least 60%, turn off battery saver
+and let the phone cool down. The active network must have validated internet
+access and be unmetered, noncellular and free of roaming. The app cannot
+verify the underlying network for a VPN, so optional transfers pause on a VPN.
+Android 8 and 9 lack the required thermal reading. Use **Refresh status**
+to check. Explicit messaging, playback and manual repairs can still use data.
+
+The app uses Android's network state permission to check the connection.
+Only an allow or pause signal goes to the local engine. If the signal
+stops, permission expires within 15 seconds. The app provides no background
+router or storage service for other people.
+
 ## Update a signed trial
 
 The trial channel needs a published, signed APK before the first install.

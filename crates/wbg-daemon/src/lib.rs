@@ -118,6 +118,12 @@ impl fmt::Debug for DaemonHandle {
 }
 
 impl DaemonHandle {
+    /// Refreshes the foreground phone's allowance for optional media transfers.
+    /// No signal within 15 seconds pauses those transfers again.
+    pub fn update_mobile_conditions(&self, allowed: bool) {
+        self.core.update_mobile_conditions(allowed);
+    }
+
     /// Acquires exclusive ownership of the local vault directory, starts the overlay and
     /// loopback IPC server, and atomically writes `<data-dir>/daemon-ipc.json` (`0600` on Unix).
     ///
@@ -885,6 +891,24 @@ mod tests {
         .await;
         assert!(index.starts_with("HTTP/1.1 200 OK\r\n"));
         assert!(index.contains("HttpOnly; SameSite=Strict"));
+        // A private gateway on an ordinary daemon cannot opt in by claiming a phone UA.
+        let session = index
+            .lines()
+            .find_map(|line| line.strip_prefix("Set-Cookie: "))
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        let desktop = raw_http(
+            private_addr,
+            &format!(
+                "POST /api/v1/android/media-limit HTTP/1.1\r\n{host}\r\n\
+                Cookie: {session}\r\nX-Wbg-Ui-Request: 1\r\nUser-Agent: WobbegongAndroidTest\r\n\
+                Content-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            ),
+        )
+        .await;
+        assert!(desktop.starts_with("HTTP/1.1 404 "));
         let cap_only = raw_http(
             private_addr,
             &format!("GET /api/v1/status HTTP/1.1\r\n{host}\r\n{header}\r\nX-Wbg-Ui-Request: 1\r\nConnection: close\r\n\r\n"),

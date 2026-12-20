@@ -8288,9 +8288,11 @@ async fn queued_offline_save_cancels_and_resumes_missing_parts_after_restart() {
     assert_eq!(api.get(&local).await.0, 404);
     client.shutdown().await;
     source.release.close();
-    let restarted = DaemonHandle::spawn(fast_daemon_config(&dir, false))
-        .await
-        .unwrap();
+    // On a phone, restart or a queued retry must not grant permission to use
+    // a costly link. A fresh native observation should wake the same job.
+    let mut config = fast_daemon_config(&dir, false);
+    config.mobile_media_controls = true;
+    let restarted = DaemonHandle::spawn(config).await.unwrap();
     let api = IpcTestClient::from_handle(&restarted);
     assert_eq!(api.get(SAVES).await.0, 403);
     let unlock = json!({"passphrase": passphrase});
@@ -8306,10 +8308,20 @@ async fn queued_offline_save_cancels_and_resumes_missing_parts_after_restart() {
         .await
         .unwrap();
     control(&api, id, "retry").await;
+    let paused = api.get(SAVES).await.1;
+    assert_eq!(paused["mobile_transfers"], "paused");
+    assert_eq!(paused["jobs"][0]["saved_bytes"], saved);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), source.requested.recv())
+            .await
+            .is_err()
+    );
+    restarted.update_mobile_conditions(true);
     wait_until(WAIT, || async {
         api.get(SAVES).await.1["jobs"][0]["status"] == "complete"
     })
     .await;
+    restarted.update_mobile_conditions(false);
     assert_eq!(source.requested.try_recv().unwrap(), 1);
     assert!(
         source.requested.is_empty(),

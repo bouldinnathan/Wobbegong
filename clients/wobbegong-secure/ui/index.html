@@ -688,7 +688,33 @@
           </label>
           <p id="media-storage-usage" class="muted-note" role="status"></p>
           <p id="media-storage-configuration" class="muted-note hidden" role="status"></p>
-          <p class="muted-note">The media limit counts only encrypted blocks. The desktop default is 256 MiB.</p>
+          <p class="muted-note">The media limit counts only encrypted blocks. Chat defaults to 256 MiB.</p>
+          <details id="mobile-media-limits" class="hidden">
+            <summary>Storage and transfers on this device</summary>
+            <fieldset id="mobile-limit-settings" class="stack-form" disabled>
+              <legend>Limits for this vault</legend>
+              <form id="mobile-quota-form" autocomplete="off">
+                <label class="field-label">Encrypted media (MiB)
+                  <input id="mobile-quota-mib" class="field-input" type="number" inputmode="numeric" min="1" max="4294967295" step="1" required aria-describedby="mobile-quota-help">
+                </label>
+                <button type="submit" class="btn btn-secondary btn-sm">Save storage limit</button>
+              </form>
+              <p class="muted-note" id="mobile-quota-help">Lowering this limit keeps existing files. New saves need room under the limit.</p>
+              <form id="mobile-relay-form" autocomplete="off">
+                <label class="field-label">Routers per new attachment
+                  <input id="mobile-relay-copy-limit" class="field-input" type="number" inputmode="numeric" min="0" max="32" step="1" required aria-describedby="mobile-relay-help">
+                </label>
+                <button type="submit" class="btn btn-secondary btn-sm">Save router limit</button>
+              </form>
+              <p class="muted-note" id="mobile-relay-help">Choose 0–32. Zero keeps new files local and recipients may be unable to open them. With one router (the default) or more, sending a file can use the first router even on cellular data.</p>
+            </fieldset>
+            <p id="mobile-limit-status" class="muted-note" role="status"></p>
+            <div class="inline-row">
+              <span id="mobile-transfer-status" role="status"></span>
+              <button id="mobile-refresh" type="button" class="btn btn-secondary btn-xs">Refresh status</button>
+            </div>
+            <p class="muted-note">Extra router copies, queued offline saves and automatic repairs need Android 10 or later. Keep the app open, the device cool and charging at 60% or more, and battery saver off. Use an unmetered internet connection without cellular data, roaming or a VPN. If these checks fail, transfers pause. Hosting for others is off.</p>
+          </details>
           <button type="button" id="btn-profile-disk-use" class="btn btn-secondary btn-sm hidden"
                   aria-controls="profile-disk-use">Check profile disk use</button>
           <div id="profile-disk-use" class="muted-note" role="status" aria-atomic="true"></div>
@@ -698,7 +724,8 @@
                   aria-expanded="false" aria-controls="offline-save-queue">Offline saves</button>
           <button type="button" id="btn-manage-relay-repairs" class="btn btn-secondary btn-sm">Manage relay repairs</button>
           <section id="offline-save-queue" class="stack-form hidden" aria-labelledby="btn-offline-saves">
-            <p class="muted-note">Encrypted parts count toward your media limit. Saves resume after you unlock. Cancel removes unfinished parts. Dismiss keeps the saved file.</p>
+            <p class="muted-note">Encrypted parts count toward your media limit. Saves can resume after you unlock. Cancel removes unfinished parts. Dismiss keeps the saved file.</p>
+            <p id="offline-mobile-paused" class="muted-note hidden" role="status">Queued saves paused. Check Storage and transfers on this device for power and network requirements.</p>
             <div class="inline-row">
               <span id="offline-save-status" class="muted-note" role="status"></span>
               <button type="button" class="btn btn-secondary btn-xs" id="btn-refresh-offline-saves">Refresh</button>

@@ -115,6 +115,9 @@
   let attachmentShare = null;
   let relayRepairView = null;
   let profileDiskRequest = null;
+  let mediaStorageRequest = null;
+  let mobileLimitRequest = null;
+  let mobileTransfers = null;
   let vaultPassphraseCheck = null;
   let publicHandleRequest = null;
   let requestLimitsView = null;
@@ -1665,22 +1668,112 @@
     }
   }
 
+  function clearMobileLimits() {
+    mobileLimitRequest?.abort();
+    mobileLimitRequest = null;
+    mobileTransfers = null;
+    el("mobile-media-limits").classList.add("hidden");
+    el("mobile-media-limits").open = false;
+    el("mobile-limit-settings").disabled = true;
+    el("mobile-refresh").disabled = false;
+    el("mobile-limit-status").textContent = "";
+    el("mobile-transfer-status").textContent = "";
+    el("offline-mobile-paused").classList.add("hidden");
+    for (const id of ["mobile-quota-mib", "mobile-relay-copy-limit"]) {
+      el(id).value = el(id).defaultValue = "";
+    }
+  }
+
+  function showMobileTransfers(value) {
+    if (value === "paused" || value === "ready") {
+      mobileTransfers = value;
+      const status = el("mobile-transfer-status");
+      const text = value === "paused" ? "Optional transfers paused" : "Optional transfers allowed";
+      if (status.textContent !== text) status.textContent = text;
+    }
+    el("offline-mobile-paused").classList.toggle("hidden", mobileTransfers !== "paused" || !offlineSaveView?.pending);
+  }
+
+  function showMobileLimits(usage) {
+    const quota = usage.quota_bytes / (1024 * 1024);
+    const copies = usage.relay_copy_limit;
+    if (!state.unlocked || !["ready", "paused"].includes(usage.mobile_transfers) ||
+        !Number.isInteger(quota) || quota < 1 || quota > 4294967295 ||
+        !Number.isInteger(copies) || copies < 0 || copies > 32) {
+      if (mobileTransfers !== null) clearMobileLimits();
+      return;
+    }
+    // A queue refresh must not overwrite an edit in the other form.
+    for (const [id, value] of [["mobile-quota-mib", quota], ["mobile-relay-copy-limit", copies]]) {
+      const field = el(id);
+      if (mobileTransfers === null || field.value === field.defaultValue) field.value = String(value);
+      field.defaultValue = String(value);
+    }
+    el("mobile-media-limits").classList.remove("hidden");
+    el("mobile-limit-settings").disabled = Boolean(mobileLimitRequest);
+    showMobileTransfers(usage.mobile_transfers);
+  }
+
+  async function saveMobileLimit(event, key, field) {
+    event.preventDefault();
+    if (!state.unlocked || mobileTransfers === null || mobileLimitRequest) return;
+    const status = el("mobile-limit-status");
+    const value = field.valueAsNumber;
+    if (!Number.isInteger(value) || value < Number(field.min) || value > Number(field.max)) {
+      status.textContent = "Enter a whole number between " + field.min + " and " + field.max + ".";
+      field.focus();
+      return;
+    }
+    const request = new AbortController();
+    mobileLimitRequest = request;
+    el("mobile-limit-settings").disabled = el("mobile-refresh").disabled = true;
+    status.textContent = "Saving…";
+    try {
+      const result = await apiRequest("POST", "/api/v1/android/media-limit", { [key]: value }, request.signal);
+      if (mobileLimitRequest !== request) return;
+      if (result?.ok !== true) throw new Error("save_not_confirmed");
+      status.textContent = key === "quota_mib" ? "Storage limit saved." : "Router limit saved.";
+      await refreshMediaStorageUsage();
+    } catch (error) {
+      if (mobileLimitRequest !== request) return;
+      if (error.code === "vault_locked") return clearBrowserVault();
+      status.textContent = error.code === "media_limit_in_use" ?
+        "Active transfers still need this space. Let them finish or cancel them before lowering the limit." :
+        error.code === "disk_full" ? DISK_FULL : "Couldn’t confirm the change. Refresh status to check the active limit.";
+    } finally {
+      if (mobileLimitRequest === request) {
+        mobileLimitRequest = null;
+        el("mobile-limit-settings").disabled = el("mobile-refresh").disabled = false;
+      }
+    }
+  }
+
   async function refreshMediaStorageUsage() {
+    mediaStorageRequest?.abort();
+    const request = new AbortController();
+    mediaStorageRequest = request;
     const label = el("media-storage-usage");
     const configuration = el("media-storage-configuration");
     label.textContent = "Checking encrypted block storage…";
     configuration.textContent = "";
     configuration.classList.add("hidden");
     try {
-      const { media_storage: usage } = await apiRequest("GET", "/api/v1/status");
+      const status = await apiRequest("GET", "/api/v1/status", undefined, request.signal);
+      if (request !== mediaStorageRequest || !observeVaultLock(status.vault_lock_generation)) return;
+      if (state.unlocked && status.unlocked === false) return clearBrowserVault();
+      if (request !== mediaStorageRequest) return;
+      const usage = status.media_storage;
       if (usage && Number.isSafeInteger(usage.used_bytes) && Number.isSafeInteger(usage.quota_bytes)) {
+        showMobileLimits(usage);
         const configurationNotes = [];
         label.textContent = formatByteSize(usage.used_bytes) + " of " +
           formatByteSize(usage.quota_bytes) + " used for encrypted blocks";
         if (usage.used_bytes >= usage.quota_bytes) {
           const overLimit = usage.over_quota_bytes ?? usage.used_bytes - usage.quota_bytes;
           label.textContent += overLimit > 0 ? " · " + formatByteSize(overLimit) + " over the limit" : " · storage full";
-          configurationNotes.push("Existing copies remain readable. Free space to upload or keep another copy offline. The host owner can also raise the media limit.");
+          configurationNotes.push("Existing copies remain readable. Free space to upload or keep another copy offline. " +
+            (mobileTransfers ? "You can raise the limit under Storage and transfers on this device." :
+              "The host owner can also raise the media limit."));
         } else if (usage.available_bytes === 0) {
           label.textContent += " · remaining space reserved by active transfers";
           configurationNotes.push("Check again when the current transfers finish or free space now.");
@@ -1745,16 +1838,20 @@
           const limit = usage.relay_copy_limit;
           label.textContent += " · new attachments try up to " + limit + (limit === 1 ? " relay" : " relays");
         }
-        if (usage.configured_quota_unavailable === true) {
+        if (mobileTransfers) {
+          if (usage.configured_quota_unavailable || usage.configured_relay_copy_limit_unavailable) {
+            configurationNotes.push("A saved limit is unreadable. Save it again under Storage and transfers on this device.");
+          }
+        } else if (usage.configured_quota_unavailable === true) {
           configurationNotes.push("The saved media limit is unreadable. Set a new limit on this host or run wbg media limit default before restarting.");
         } else if (Number.isSafeInteger(usage.configured_quota_bytes) &&
             usage.configured_quota_bytes !== usage.quota_bytes) {
           configurationNotes.push("The host is configured for " + formatByteSize(usage.configured_quota_bytes) +
             ". Run wbg media limit apply on the host, or restart Wobbegong without a media quota override.");
         }
-        if (usage.configured_relay_copy_limit_unavailable === true) {
+        if (!mobileTransfers && usage.configured_relay_copy_limit_unavailable === true) {
           configurationNotes.push("The saved attachment relay limit is unreadable. Automatic relay copies will be off after restarting without an override.");
-        } else {
+        } else if (!mobileTransfers) {
           const savedRelayLimit = usage.configured_relay_copy_limit ?? null;
           if (savedRelayLimit !== (usage.relay_copy_limit ?? null)) {
             let policy = "try every connected relay";
@@ -1773,10 +1870,14 @@
     } catch (_err) {
       // Usage is unavailable when the local daemon cannot report its blockstore.
     }
-    label.textContent = "Encrypted block storage usage unavailable.";
+    if (request === mediaStorageRequest) label.textContent = "Encrypted block storage usage unavailable.";
   }
 
   function clearVaultPanel() {
+    mediaStorageRequest?.abort();
+    mediaStorageRequest = null;
+    el("media-storage-usage").textContent = el("media-storage-configuration").textContent = "";
+    clearMobileLimits();
     clearPassphraseCheck();
     el("removed-contacts").open = false;
     el("removed-contacts-list").replaceChildren();
@@ -2102,6 +2203,7 @@
     offlineSaveView = null;
     el("btn-offline-saves").setAttribute("aria-expanded", "false");
     el("offline-save-queue").classList.add("hidden");
+    el("offline-mobile-paused").classList.add("hidden");
     el("offline-save-status").textContent = "";
     el("offline-save-jobs").replaceChildren();
   }
@@ -2196,9 +2298,10 @@
         view.changing = false;
         if (!current()) return;
       }
-      const { jobs } = await apiRequest("GET", "/api/v1/offline-saves", undefined, request.signal);
+      const { jobs, mobile_transfers } = await apiRequest("GET", "/api/v1/offline-saves", undefined, request.signal);
       if (!current()) return;
       renderOfflineSaves(view, jobs);
+      if (mobileTransfers !== null) showMobileTransfers(mobile_transfers);
       if (view.pending) view.timer = window.setTimeout(() => updateOfflineSaves(view), 3000);
     } catch (error) {
       if (!current()) return;
@@ -8317,7 +8420,7 @@
     const queue = makeEl("button", "btn btn-xs btn-secondary", "Queue offline save");
     const view = makeEl("button", "btn btn-xs btn-secondary hidden", "View queue");
     const note = makeEl("span", "muted-note",
-      "Encrypted parts count toward your media limit. Saving resumes after unlock.");
+      "Encrypted parts count toward your media limit. Saving can resume after unlock.");
     note.setAttribute("role", "status");
     queue.setAttribute("aria-label", "Queue offline save for " + filename);
     queue.setAttribute("aria-description", note.textContent);
@@ -15663,6 +15766,9 @@
       }
       return updateRequestLimits(requestLimitsView, { block_account: id });
     });
+    el("mobile-quota-form").addEventListener("submit", event => saveMobileLimit(event, "quota_mib", el("mobile-quota-mib")));
+    el("mobile-relay-form").addEventListener("submit", event => saveMobileLimit(event, "relay_copy_limit", el("mobile-relay-copy-limit")));
+    el("mobile-refresh").addEventListener("click", refreshMediaStorageUsage);
     el("btn-profile-disk-use").addEventListener("click", checkProfileDiskUse);
     el("btn-manage-local-media").addEventListener("click", toggleLocalMediaInventory);
     el("btn-offline-saves").addEventListener("click", toggleOfflineSaves);

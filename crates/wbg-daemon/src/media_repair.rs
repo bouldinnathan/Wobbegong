@@ -463,10 +463,16 @@ impl DaemonCore {
                     _ = shutdown.changed() => break,
                     () = async {
                         tokio::select! {
-                            _ = ticker.tick() => {}
+                            _ = ticker.tick(), if core.optional_media_ready() => {}
                             () = core.relay_repair_notify.notified() => {}
                         }
-                        let _ = core.run_due_relay_repair().await;
+                        tokio::select! {
+                            biased;
+                            // Drop scheduled probes, reads and uploads together.
+                            // Manual repairs have their own explicit consent.
+                            () = core.optional_media_paused() => {}
+                            _ = core.run_due_relay_repair() => {}
+                        }
                     } => {}
                 }
             }
@@ -481,6 +487,9 @@ impl DaemonCore {
             let Some(rt) = guard.as_ref() else {
                 return Ok(());
             };
+            if !self.optional_media_ready() {
+                return Ok(());
+            }
             let Some(job) = rt
                 .vault
                 .list_relay_repairs()?
@@ -490,8 +499,12 @@ impl DaemonCore {
             else {
                 return Ok(());
             };
-            // Commit the next due time before initiating network work.
-            rt.vault.record_relay_repair(job.id, next, "checking")?;
+            // An interrupted mobile check must stay due, even if the app
+            // stops before a resume signal. Other hosts reserve the retry
+            // window before starting network work as usual.
+            if !self.config.mobile_media_controls {
+                rt.vault.record_relay_repair(job.id, next, "checking")?;
+            }
             match dm_attachment(rt, &job.message_id, job.attachment_index) {
                 Ok((_, attachment)) => (job, Arc::downgrade(&rt.vault), attachment),
                 Err(DaemonError::NotFound(_) | DaemonError::Forbidden(_)) => {
@@ -519,6 +532,7 @@ impl DaemonCore {
         let guard = self.unlocked.lock().await;
         if let Some(rt) = guard.as_ref()
             && access.vault.ptr_eq(&Arc::downgrade(&rt.vault))
+            && self.optional_media_ready()
         {
             if outcome == "attachment_changed" {
                 rt.vault.cancel_relay_repair(job.id)?;

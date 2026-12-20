@@ -104,6 +104,8 @@ mod managed_mesh_tests;
 mod media_fetch;
 #[path = "membership.rs"]
 mod membership;
+#[path = "mobile_media.rs"]
+pub(crate) mod mobile_media;
 #[path = "network.rs"]
 mod network;
 #[path = "node_links.rs"]
@@ -336,6 +338,7 @@ pub(crate) struct DaemonCore {
     pub(crate) commons_acquisition: Mutex<()>,
     replica_staging: StdMutex<ReplicaStaging>,
     media_limit_reload: StdMutex<()>,
+    mobile_media: Option<mobile_media::MobileMedia>,
     pub(crate) attachment_transfer_slot: Semaphore,
     pub(crate) relay_repair_notify: Notify,
     offline_saves: offline_saves::SaveWorker,
@@ -383,6 +386,9 @@ impl DaemonCore {
     ) -> Result<(Arc<Self>, Vec<JoinHandle<()>>)> {
         config.validate()?;
         let data_dir_lock = acquire_data_dir_lock(&config.data_dir)?;
+        if config.mobile_media_controls {
+            config.load_saved_media_quota()?;
+        }
         let vault_status = config.vault_status();
         crate::config::bind_profile_role(&config, vault_status)?;
         let network = network::NetworkState::load(&mut config);
@@ -473,6 +479,9 @@ impl DaemonCore {
             node_owner: StdMutex::new(node_owner),
             node_link_operation: Mutex::new(()),
             members: Arc::new(StdRwLock::new(policy.members.clone())),
+            mobile_media: config
+                .mobile_media_controls
+                .then(|| mobile_media::MobileMedia::new(config.media_relay_limit.unwrap_or(1))),
             config,
             overlay,
             dht,
@@ -1175,7 +1184,8 @@ impl DaemonCore {
         });
         drop(staging);
         let configured = self.configured_media_limit();
-        let configured_relay_limit = read_saved_media_relay_limit(&self.config.data_dir);
+        let configured_relay_limit = read_saved_media_relay_limit(&self.config.data_dir)
+            .map(|limit| limit.or_else(|| self.mobile_media.as_ref().map(|_| 1)));
         Some(MediaStorageStatus {
             used_bytes,
             quota_bytes,
@@ -1192,7 +1202,7 @@ impl DaemonCore {
             relay_free_upload_slots,
             relay_new_copy_limit_bytes,
             attachment_reserved_bytes: (attachment_reserved > 0).then_some(attachment_reserved),
-            relay_copy_limit: self.config.media_relay_limit,
+            relay_copy_limit: self.attachment_relay_limit(),
             configured_relay_copy_limit_unavailable: configured_relay_limit.is_err(),
             configured_relay_copy_limit: configured_relay_limit.ok().flatten(),
             relay_retention_hours: self.config.relay_retention_hours.map(|hours| hours.get()),
@@ -6927,7 +6937,7 @@ impl DaemonCore {
         handle: [u8; 32],
         chunks: &[Vec<u8>],
     ) -> Result<MediaReplicationReport> {
-        let relay_limit = self.config.media_relay_limit;
+        let relay_limit = self.attachment_relay_limit();
         if relay_limit == Some(0) {
             return Ok(MediaReplicationReport {
                 relay_copy_limit: relay_limit,
@@ -6962,11 +6972,19 @@ impl DaemonCore {
         }
         let part_hashes = replica_part_hashes(chunks);
         'relay: for hop in relays {
+            if repair.is_none() && !self.may_send_copy(report.relays_attempted) {
+                break;
+            }
             report.relays_attempted += 1;
             let mut relay_expiry = None;
             let mut verified_staging = false;
             let mut remaining: VecDeque<_> = (0..chunks.len()).collect();
             while let Some(index) = remaining.pop_front() {
+                // A user sending an attachment can reach the primary router.
+                // Extra destinations require a current allowance for each chunk.
+                if repair.is_none() && !self.may_send_copy(report.relays_attempted - 1) {
+                    break 'relay;
+                }
                 if let Some(access) = repair {
                     if !self.client_routers().await.contains(hop)
                         || !self.overlay.has_live_relay_tunnel(hop).await

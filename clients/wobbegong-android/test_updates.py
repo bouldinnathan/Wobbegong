@@ -108,6 +108,10 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(receiver.get(ns + "exported"), "false")
 
     def test_android_update_policy(self):
+        manifest = ET.parse(build.APP / "AndroidManifest.xml")
+        permissions = {p.get(build.ANDROID + "name") for p in manifest.findall("uses-permission")}
+        self.assertEqual(permissions, {"android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE"})
+        self.assertIsNone(manifest.find("application/service"))
         sdk = os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME")
         jar = os.environ.get("ANDROID_JAR")
         if not jar and not sdk:
@@ -127,8 +131,25 @@ package org.wobbegong.android.test;
 import java.io.*;
 import java.net.URL;
 import org.wobbegong.android.test.AppUpdates.Policy;
+import org.wobbegong.android.test.MainActivity.TransferPolicy;
 public class Check {
     public static void main(String[] args) throws Exception {
+        assert TransferPolicy.power(true, 60, false, 1);
+        assert TransferPolicy.power(true, 100, false, 0);
+        assert !TransferPolicy.power(false, 100, false, 0);
+        assert !TransferPolicy.power(true, 80, true, 0);
+        for (int percent : new int[] {Integer.MIN_VALUE, 59, 101}) {
+            assert !TransferPolicy.power(true, percent, false, 0);
+        }
+        for (int thermal : new int[] {-1, 2, 6}) {
+            assert !TransferPolicy.power(true, 80, false, thermal);
+        }
+        assert TransferPolicy.network(true, true, true, false, false);
+        assert !TransferPolicy.network(false, true, true, false, false);
+        assert !TransferPolicy.network(true, false, true, false, false);
+        assert !TransferPolicy.network(true, true, false, false, false);
+        assert !TransferPolicy.network(true, true, true, true, false);
+        assert !TransferPolicy.network(true, true, true, false, true);
         byte[] cert = {1, 2};
         assert Policy.matches("app", cert, "app", cert.clone());
         assert !Policy.matches("app", cert, "wrong", cert);

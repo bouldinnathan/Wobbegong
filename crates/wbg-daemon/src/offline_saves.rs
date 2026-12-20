@@ -83,7 +83,15 @@ impl DaemonCore {
                 Err(err) => return Err(err),
             }
         }
-        Ok(json!({"jobs":rows}))
+        let mut response = json!({"jobs":rows});
+        if self.config.mobile_media_controls {
+            response["mobile_transfers"] = json!(if self.optional_media_ready() {
+                "ready"
+            } else {
+                "paused"
+            });
+        }
+        Ok(response)
     }
 
     pub(crate) async fn change_offline_save(&self, id: i64, retry: bool) -> Result<()> {
@@ -178,7 +186,8 @@ impl DaemonCore {
             let epoch = *binds.borrow_and_update();
             let new_connection = last_bind != epoch;
             last_bind = epoch;
-            let connected = !self.client_routers().await.is_empty();
+            let ready = self.optional_media_ready();
+            let connected = ready && !self.client_routers().await.is_empty();
             let mut due = None;
             let mut waiting = false;
             {
@@ -195,7 +204,8 @@ impl DaemonCore {
                         }
                         Err(err) => return Err(err),
                     };
-                    if !matches!(job.status.as_str(), "queued" | "saving" | "waiting") {
+                    // Revocation and orphan cleanup still run while transfers are paused.
+                    if !ready || !matches!(job.status.as_str(), "queued" | "saving" | "waiting") {
                         continue;
                     }
                     // Do not repeatedly read and authenticate a large stage on
@@ -215,6 +225,8 @@ impl DaemonCore {
                     return Ok(());
                 }
                 tokio::select! {
+                    biased;
+                    () = self.optional_media_paused() => return Ok(()),
                     _ = tokio::time::sleep(Duration::from_secs(5)), if connected => {}
                     changed = binds.changed() => {
                         if changed.is_err() {
@@ -230,6 +242,10 @@ impl DaemonCore {
             tokio::pin!(work);
             let result = loop {
                 tokio::select! {
+                    biased;
+                    // Drop all active reads and the transfer permit. The next
+                    // wake rechecks the durable stage, including after restart.
+                    () = self.optional_media_paused() => return Ok(()),
                     result = &mut work => break result,
                     _ = cancelled.changed() => {
                         if let Err(err) = self.check_offline_save(&job, &attachment).await {
@@ -240,6 +256,9 @@ impl DaemonCore {
             };
             if let Err(error) = result {
                 let guard = self.unlocked.lock().await;
+                if !self.optional_media_ready() {
+                    return Ok(());
+                }
                 let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
                 let Some(row) = rt.vault.offline_save(job.id)? else {
                     continue;
@@ -296,6 +315,9 @@ impl DaemonCore {
         // An interrupted transfer may have holes anywhere. Authenticate the
         // bytes again on resume instead of trusting a saved progress counter.
         for index in 0..cap.chunk_count {
+            if !self.optional_media_ready() {
+                return Ok(());
+            }
             let verify = |bytes: Vec<u8>| {
                 decrypt_media_chunk(&cap, index, &bytes)
                     .ok()
@@ -349,6 +371,9 @@ impl DaemonCore {
 
         let mut gaps = 0;
         for index in missing {
+            if !self.optional_media_ready() {
+                return Ok(());
+            }
             if peers.is_empty() {
                 break;
             }
@@ -391,6 +416,9 @@ impl DaemonCore {
             // Completion order is independent of the sender's digest order.
             let mut digest = blake3::Hasher::new();
             for (index, bytes) in chunks.iter().enumerate() {
+                if !self.optional_media_ready() {
+                    return Ok(());
+                }
                 let part = Zeroizing::new(decrypt_media_chunk(&cap, index as u32, bytes)?);
                 digest.update(&part);
             }

@@ -35,6 +35,7 @@ async fn start() -> Result<(), ()> {
     drop(line);
 
     let mut config = DaemonConfig::new(path);
+    config.mobile_media_controls = true;
     config.reconnect_saved_relays = true;
     // The daemon applies the opt-in only when loading Router only for this vault.
     // Other modes keep the Android engine's loopback transport restriction.
@@ -50,8 +51,23 @@ async fn start() -> Result<(), ()> {
     };
     println!("http://{ui}/");
 
-    // Closing the activity's pipe also shuts down an orphaned child.
-    let _ = tokio::task::spawn_blocking(|| io::stdin().read(&mut [0_u8])).await;
+    // Only the native activity can grant this short-lived allowance. An old
+    // wrapper that never sends observations leaves optional traffic paused.
+    let daemon = tokio::task::spawn_blocking(move || {
+        let mut input = io::stdin().lock();
+        let mut signal = [0_u8];
+        while input.read_exact(&mut signal).is_ok() {
+            match signal[0] {
+                b'0' => daemon.update_mobile_conditions(false),
+                b'1' => daemon.update_mobile_conditions(true),
+                _ => break,
+            }
+        }
+        daemon.update_mobile_conditions(false);
+        daemon
+    })
+    .await
+    .map_err(|_| ())?;
     daemon.shutdown().await;
     Ok(())
 }
