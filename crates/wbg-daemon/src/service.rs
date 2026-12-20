@@ -198,6 +198,17 @@ pub(crate) struct UnlockedRuntime {
 }
 
 impl UnlockedRuntime {
+    pub(crate) fn check_media_grant(&self, handle: &[u8; 32]) -> Result<()> {
+        if self
+            .vault
+            .media_handle_allowed(handle, saved_media_handle)?
+        {
+            Ok(())
+        } else {
+            Err(DaemonError::Crypto(CryptoError::MemberNotAuthorized))
+        }
+    }
+
     /// Hold the session lock through the message commit. A raw attachment
     /// may carry the same capability as a saved reference, even with a
     /// different filename, attribution or identifier encoding.
@@ -213,8 +224,11 @@ impl UnlockedRuntime {
         let mut cids = BTreeSet::new();
         let mut keys = Zeroizing::new(Vec::with_capacity(attachments.len()));
         for attachment in attachments {
-            cids.insert(parse_wbg0_or_hex_32(&attachment.blob_cid)?);
-            keys.push(parse_wbg0_or_hex_32(&attachment.media_key)?);
+            let cid = parse_wbg0_or_hex_32(&attachment.blob_cid)?;
+            let key = Zeroizing::new(parse_wbg0_or_hex_32(&attachment.media_key)?);
+            self.check_media_grant(&media_replica_handle(&cid, &MediaKey::from_bytes(*key)))?;
+            cids.insert(cid);
+            keys.push(*key);
         }
         keys.sort_unstable();
         if self
@@ -6689,6 +6703,9 @@ impl DaemonCore {
             let guard = self.unlocked.lock().await;
             let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
             let ciphertext_bytes = validate_replica_extent(att)?;
+            let handle = saved_media_handle(&att.blob_cid, &att.media_key)
+                .ok_or_else(|| DaemonError::InvalidInput("invalid attachment".into()))?;
+            rt.check_media_grant(&handle)?;
             // Keeping a copy is optional here. If there is no room, still
             // open the media and recheck actual growth atomically at commit.
             let held =
@@ -6711,12 +6728,17 @@ impl DaemonCore {
             .open_verified_media(att, source, MediaOutput::Plaintext, &session)
             .await?;
         let was_available_offline = media.missing_local.is_none();
+        // Large base64 encodes can overlap a membership update. Keep the
+        // result private until the final grant check below succeeds.
+        let mut data_b64 = Zeroizing::new(STANDARD.encode(&*media.plaintext));
         let (cache_saved, cache_failure) = {
             let mut guard = self.unlocked.lock().await;
             let rt = guard
                 .as_mut()
                 .filter(|rt| session.ptr_eq(&Arc::downgrade(&rt.vault)))
                 .ok_or(DaemonError::VaultLocked)?;
+            // Revocation can land between the last read and this cache commit.
+            rt.check_media_grant(&media.replica_handle)?;
             let write = if req.local_only {
                 None
             } else {
@@ -6753,7 +6775,7 @@ impl DaemonCore {
         Ok(MediaDownloadResponse {
             filename: att.filename.clone(),
             mime: att.mime.clone(),
-            data_b64: STANDARD.encode(&*media.plaintext),
+            data_b64: std::mem::take(&mut *data_b64),
             available_offline: was_available_offline || cache_saved == Some(true),
             cache_saved,
             cache_failure,
@@ -6967,7 +6989,8 @@ impl DaemonCore {
         };
 
         for chunk_index in 0..att.chunk_count {
-            self.check_media_read_session(session).await?;
+            self.check_media_read_session(session, &replica_handle)
+                .await?;
             let (ciphertext, part) = if source != MediaReadSource::Relay
                 && let Some(local_bytes) = self.blockstore.get_chunk(&cid_bytes, chunk_index)?
                 && let Ok(part) = decrypt_media_chunk(&cap, chunk_index, &local_bytes)
@@ -6998,7 +7021,7 @@ impl DaemonCore {
                         replica_handle,
                         chunk_index,
                         &cap,
-                        || self.check_media_read_session(session),
+                        || self.check_media_read_session(session, &replica_handle),
                     )
                     .await?
                 }
@@ -7030,7 +7053,8 @@ impl DaemonCore {
             }
             .into());
         }
-        self.check_media_read_session(session).await?;
+        self.check_media_read_session(session, &replica_handle)
+            .await?;
         Ok(OpenedMedia {
             cid: cid_bytes,
             plaintext,
@@ -7039,16 +7063,17 @@ impl DaemonCore {
         })
     }
 
-    async fn check_media_read_session(&self, session: &Weak<VaultDb>) -> Result<()> {
+    async fn check_media_read_session(
+        &self,
+        session: &Weak<VaultDb>,
+        handle: &[u8; 32],
+    ) -> Result<()> {
         let guard = self.unlocked.lock().await;
-        if guard
+        let rt = guard
             .as_ref()
-            .is_some_and(|rt| session.ptr_eq(&Arc::downgrade(&rt.vault)))
-        {
-            Ok(())
-        } else {
-            Err(DaemonError::VaultLocked)
-        }
+            .filter(|rt| session.ptr_eq(&Arc::downgrade(&rt.vault)))
+            .ok_or(DaemonError::VaultLocked)?;
+        rt.check_media_grant(handle)
     }
 
     async fn replicate_new_attachment(
@@ -7592,6 +7617,14 @@ fn handle_overlay_rpc_call(call: AppCall, core: &DaemonCore) -> AppReply {
             response: core.handle_router_control(request),
         },
     }
+}
+
+/// Use the same opaque handle for both encodings of a saved attachment.
+/// Never place a raw content key in a revocation marker.
+pub(crate) fn saved_media_handle(cid: &str, key: &str) -> Option<[u8; 32]> {
+    let cid = parse_wbg0_or_hex_32(cid).ok()?;
+    let key = Zeroizing::new(parse_wbg0_or_hex_32(key).ok()?);
+    Some(media_replica_handle(&cid, &MediaKey::from_bytes(*key)))
 }
 
 pub(crate) fn media_replica_handle(blob_cid: &[u8; 32], media_key: &MediaKey) -> [u8; 32] {

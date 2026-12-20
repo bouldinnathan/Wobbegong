@@ -11049,6 +11049,14 @@ async fn search_saved_dms_reopens_history_and_excludes_deleted_text() {
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn full_blind_relay_e2ee_protocol_and_revocation_flow() {
+    async fn assert_space_media_revoked(api: &IpcTestClient, attachment: &Value) {
+        for path in ["/api/v1/media/download", "/api/v1/media/local-preview"] {
+            let (code, response) = api.post(path, json!({"attachment": attachment})).await;
+            assert_eq!(code, 403);
+            assert!(response.get("data_b64").is_none());
+        }
+    }
+
     let tmp = TempDir::new().unwrap();
 
     // 1. Spawn a vaultless Blind Relay (`relay_enabled = true`, NO local VaultDb!).
@@ -12047,10 +12055,18 @@ async fn full_blind_relay_e2ee_protocol_and_revocation_flow() {
     assert_eq!(ej_code, 200);
 
     // Alice sends root channel message; Bob sends threaded reply (`thread_root_id`).
+    let (code, upload) = alice_api
+        .post(
+            "/api/v1/media/upload",
+            json!({"filename": "welcome.txt", "mime": "text/plain", "data_b64": "SGk="}),
+        )
+        .await;
+    assert_eq!(code, 200);
+    let mut channel_file = upload["attachment"].clone();
     let (ch1_code, ch1_resp) = alice_api
         .post(
             &format!("/api/v1/channels/{}/send", pct_seg(&general_id)),
-            json!({ "body": "Welcome to Epoch 1!" }),
+            json!({ "body": "Welcome to Epoch 1!", "attachments": [channel_file] }),
         )
         .await;
     assert_eq!(ch1_code, 200);
@@ -12074,8 +12090,16 @@ async fn full_blind_relay_e2ee_protocol_and_revocation_flow() {
             .await;
         b_msgs["messages"].as_array().unwrap().len() == 1
             && e_msgs["messages"].as_array().unwrap().len() == 1
+            && e_msgs["messages"][0]["attachments"][0] == channel_file
     })
     .await;
+    for path in ["/api/v1/media/download", "/api/v1/media/local-preview"] {
+        let request = json!({"attachment": channel_file, "cache_on_disk": true});
+        let (code, opened) = eve_api.post(path, request).await;
+        assert_eq!(code, 200);
+        assert_eq!(opened["available_offline"], true);
+        assert_eq!(opened["data_b64"], "SGk=");
+    }
 
     let (th_code, th_resp) = bob_api
         .post(
@@ -12390,6 +12414,7 @@ async fn full_blind_relay_e2ee_protocol_and_revocation_flow() {
         ))
         .await;
     assert_eq!(history_status, 404);
+    assert_space_media_revoked(&eve_api, &channel_file).await;
     let (status, refused_search) = eve_api
         .post(&general_search, json!({ "query": "Welcome to Epoch 1" }))
         .await;
@@ -12432,6 +12457,16 @@ async fn full_blind_relay_e2ee_protocol_and_revocation_flow() {
         .await;
     assert_eq!(replay_status, 403);
     assert_eq!(replay_response["error"], "member_not_authorized");
+    // Even a re-encoded capability must stay revoked after reopening the vault.
+    for field in ["blob_cid", "media_key"] {
+        let bytes =
+            wbg_crypto::decode_wbg0_fixed::<32>(channel_file[field].as_str().unwrap()).unwrap();
+        channel_file[field] = json!(hex::encode(bytes));
+    }
+    assert_space_media_revoked(&eve_api, &channel_file).await;
+    let reuse = json!({"body": "Old channel file", "attachments": [channel_file]});
+    let dm = format!("/api/v1/dms/{}/send", pct_seg(&alice_id));
+    assert_eq!(eve_api.post(&dm, reuse).await.0, 403);
 
     alice.shutdown().await;
     // Bob keeps his receive window open while the same sender vault restarts.

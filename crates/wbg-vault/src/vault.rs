@@ -278,6 +278,10 @@ CREATE TABLE IF NOT EXISTS channels (
 );
 CREATE INDEX IF NOT EXISTS idx_channels_space ON channels(space_id, created_at_ms);
 
+CREATE TABLE IF NOT EXISTS revoked_space_media (
+    handle BLOB PRIMARY KEY NOT NULL CHECK (length(handle) = 32)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS sender_keys (
     space_id TEXT NOT NULL,
     channel_id TEXT NOT NULL,
@@ -495,6 +499,23 @@ fn passphrase_verifier(key: &[u8; DERIVED_KEY_LEN]) -> Zeroizing<[u8; 32]> {
         "wbg.v0.vault-session-passphrase-check",
         key,
     ))
+}
+
+// Process each saved attachment independently. A malformed legacy entry must
+// neither grant access nor interrupt revocation of the other attachments.
+fn media_handles(
+    attachments: &str,
+    normalize: &impl Fn(&str, &str) -> Option<[u8; 32]>,
+) -> impl Iterator<Item = [u8; 32]> {
+    serde_json::from_str::<Vec<serde_json::Value>>(attachments)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(move |entry| {
+            normalize(
+                entry.get("blob_cid")?.as_str()?,
+                entry.get("media_key")?.as_str()?,
+            )
+        })
 }
 
 impl fmt::Debug for VaultDb {
@@ -2753,13 +2774,18 @@ impl VaultDb {
         Ok(out)
     }
 
-    /// Removes managed channel history and keys, retaining the owner and epoch
-    /// so an older invitation cannot restore access.
+    /// Removes channel history and keys, retaining the owner and epoch against
+    /// replay and only opaque handles for the revoked media references.
     ///
     /// # Errors
     ///
     /// Returns [`VaultError`] on database failure or if the epoch is out of range.
-    pub fn record_space_revocation(&self, space_id: &str, epoch: u64) -> Result<()> {
+    pub fn record_space_revocation(
+        &self,
+        space_id: &str,
+        epoch: u64,
+        handle: impl Fn(&str, &str) -> Option<[u8; 32]>,
+    ) -> Result<()> {
         let epoch = u64_to_sql(epoch, "epoch")?;
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -2770,6 +2796,24 @@ impl VaultDb {
             params![space_id, epoch],
         )?;
         if updated > 0 {
+            {
+                let mut saved = tx.prepare(
+                    "SELECT attachments_json FROM messages
+                     WHERE scope_kind = 'channel' AND attachments_json NOT IN ('', '[]')
+                       AND scope_id IN (SELECT channel_id FROM channels WHERE space_id = ?1)",
+                )?;
+                let mut mark = tx.prepare(
+                    "INSERT INTO revoked_space_media(handle) VALUES (?1)
+                     ON CONFLICT(handle) DO NOTHING",
+                )?;
+                let mut rows = saved.query([space_id])?;
+                while let Some(row) = rows.next()? {
+                    let raw = row.get_ref(0)?.as_str().unwrap_or_default();
+                    for id in media_handles(raw, &handle) {
+                        mark.execute([id.as_slice()])?;
+                    }
+                }
+            }
             tx.execute(
                 "DELETE FROM reactions WHERE message_id IN (
                     SELECT message_id FROM messages WHERE scope_kind = 'channel'
@@ -2793,6 +2837,60 @@ impl VaultDb {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// A revoked handle remains usable only while an independent conversation
+    /// still grants access. A match never clears the revocation marker.
+    ///
+    /// # Errors
+    /// Returns a vault error if the marker or saved grants cannot be read.
+    pub fn media_handle_allowed(
+        &self,
+        handle: &[u8; 32],
+        normalize: impl Fn(&str, &str) -> Option<[u8; 32]>,
+    ) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        let revoked: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM revoked_space_media WHERE handle = ?1)",
+            [handle.as_slice()],
+            |row| row.get(0),
+        )?;
+        if !revoked {
+            return Ok(true);
+        }
+        let mut saved = conn.prepare(
+            "SELECT m.attachments_json, m.scope_kind, a.account_id, s.member_ids_json, s.revoked_ids_json
+             FROM messages m JOIN local_account a ON a.singleton_id = 1
+             LEFT JOIN channels c ON m.scope_kind = 'channel' AND c.channel_id = m.scope_id
+             LEFT JOIN spaces s ON s.space_id = c.space_id
+             WHERE m.deleted = 0 AND m.attachments_json NOT IN ('', '[]')
+               AND ((m.scope_kind = 'dm' AND m.sender_id IN (m.scope_id, a.account_id)
+                     AND EXISTS (SELECT 1 FROM contacts WHERE contact_id = m.scope_id))
+                 OR (m.scope_kind = 'channel' AND s.space_id IS NOT NULL))",
+        )?;
+        let mut rows = saved.query([])?;
+        while let Some(row) = rows.next()? {
+            let raw = row.get_ref(0)?.as_str().unwrap_or_default();
+            if !media_handles(raw, &normalize).any(|id| id == *handle) {
+                continue;
+            }
+            if matches!(row.get_ref(1)?.as_str(), Ok("dm")) {
+                return Ok(true);
+            }
+            let account = row.get_ref(2)?.as_str().unwrap_or_default();
+            let contains_account = |raw: &str| {
+                serde_json::from_str::<Vec<String>>(raw)
+                    .ok()
+                    .map(|ids| ids.iter().any(|id| id == account))
+            };
+            if !account.is_empty()
+                && contains_account(row.get_ref(3)?.as_str().unwrap_or_default()) == Some(true)
+                && contains_account(row.get_ref(4)?.as_str().unwrap_or_default()) == Some(false)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Deletes a Space together with its Channels and `SenderKeys`.

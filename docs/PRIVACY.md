@@ -155,6 +155,22 @@ temporary files. An interrupted change can leave a private
 like a backup. Existing copies may still open with the old passphrase.
 Changing the passphrase does not revoke a compromised identity.
 
+## Development build after v0.1.4 — Space removal
+
+When this vault receives an authenticated Space removal, it saves opaque
+identifiers for the attachments still in that Space's history. The same
+encrypted database transaction removes the managed history and Space keys.
+Old file references then fail for downloads, previews and resending, even
+when ciphertext is cached. A separate live message in a DM or another Space
+can still authorize that file. Deleting the last independent reference makes
+the old identifier unusable again.
+
+The identifiers contain no filenames or file keys. They stay in this vault
+across restarts. The check applies to removals recorded by this build.
+It cannot reconstruct references erased by earlier builds or retract
+plaintext, keys or messages someone already copied. An offline device needs
+to receive the removal before it can enforce it.
+
 ## Development build after v0.1.4 — temporary DM sharing
 
 [Temporary sharing](MEDIA.md#share-a-local-original-temporarily) gives one

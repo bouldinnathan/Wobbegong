@@ -546,7 +546,11 @@ independent installations remain open.
   validate Space membership for channel messages, edits, reactions, deletion
   notices and typing. A queued invitation for a removed member expired while
   an independent Space invitation to the same contact remained retryable.
-  A router may already have accepted earlier traffic.
+  A router may already have accepted earlier traffic. A recorded
+  [Space removal](PRIVACY.md#development-build-after-v014--space-removal)
+  also blocks stale media reads and resends across restart. Separate DM
+  references survive. Linked-device enforcement and historical backfill
+  policy still need work.
 
 - [ ] COM-05 Record affirmative agreement to versioned rules. Enforce export, retention, erasure, moderation, appeals and audit permissions.
 - [x] COM-06 Preview selected Discord channels, omissions and duplicate counts. Resume interrupted imports and preserve observed versions and deletions.

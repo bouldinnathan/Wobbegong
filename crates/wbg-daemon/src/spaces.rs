@@ -675,8 +675,11 @@ impl DaemonCore {
                         .into_iter()
                         .map(|channel| channel.channel_id)
                         .collect();
-                    rt.vault
-                        .record_space_revocation(&pkg.space_id, bundle.epoch)?;
+                    rt.vault.record_space_revocation(
+                        &pkg.space_id,
+                        bundle.epoch,
+                        crate::service::saved_media_handle,
+                    )?;
                     rt.active_calls.retain(|room, _| {
                         !room_belongs_to_space(room, &pkg.space_id, &channel_ids)
                     });

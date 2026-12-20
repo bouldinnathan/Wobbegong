@@ -680,6 +680,52 @@ fn spaces_channels_and_sender_keys_epoch_lifecycle() {
 }
 
 #[test]
+fn space_revocation_preserves_only_independent_media_grants() {
+    let vault = VaultDb::open_in_memory(b"space-media").unwrap();
+    populate_canary_vault(&vault);
+    let normalize = |cid: &str, key: &str| match (cid, key) {
+        ("aa", "CANARY_ATTACHMENT_MEDIA_KEY_5566") => Some([1; 32]),
+        ("bb", "other") => Some([2; 32]),
+        _ => None,
+    };
+    let allowed = |id| vault.media_handle_allowed(&[id; 32], normalize).unwrap();
+    let mut original = sample_message("original", MessageScopeKind::Channel, "chan-ops", "");
+    original.attachments_json = r#"[null,{"blob_cid":"aa","media_key":"CANARY_ATTACHMENT_MEDIA_KEY_5566"},{"blob_cid":"bb","media_key":"other"}]"#.into();
+    vault.put_message(&original).unwrap();
+    let mut malformed = sample_message("bad", MessageScopeKind::Channel, "chan-ops", "");
+    malformed.attachments_json = "invalid".into();
+    vault.put_message(&malformed).unwrap();
+
+    let mut other = vault.get_space("space-alpha").unwrap().unwrap();
+    other.space_id = "space-beta".into();
+    vault.put_space(&other).unwrap();
+    let mut channel = vault.get_channel("chan-ops").unwrap().unwrap();
+    channel.space_id.clone_from(&other.space_id);
+    channel.channel_id = "chan-other".into();
+    vault.put_channel(&channel).unwrap();
+    let mut second = sample_message("second", MessageScopeKind::Channel, "chan-other", "");
+    second.attachments_json = r#"[{"blob_cid":"bb","media_key":"other"}]"#.into();
+    vault.put_message(&second).unwrap();
+    vault
+        .record_space_revocation("space-alpha", 1, normalize)
+        .unwrap();
+    assert!(vault.get_message("original").unwrap().is_none());
+    assert!(allowed(1) && allowed(2));
+
+    vault
+        .apply_tombstone("msg-canary-1", &original.sender_id, 1_700_000_099_000)
+        .unwrap();
+    assert!(!allowed(1));
+    other.revoked_ids_json = "invalid".into();
+    vault.put_space(&other).unwrap();
+    assert!(!allowed(2));
+    other.revoked_ids_json = serde_json::to_string(&[&original.sender_id]).unwrap();
+    vault.put_space(&other).unwrap();
+    assert!(!allowed(2));
+    assert!(allowed(3));
+}
+
+#[test]
 fn honest_receipt_state_transitions_never_conflate_carrier_with_recipient() {
     let vault = VaultDb::open_in_memory(b"honest-receipts").expect("open");
     vault
