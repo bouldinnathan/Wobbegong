@@ -192,10 +192,13 @@ def display(plan: Plan, listing: str | None, live: bool) -> str:
     else:
         heading, queue = "Next independent steps", open_steps("FULL")
     if any(s.code == "DAY-04" and s.done for s in plan.views["DAILY"]):
-        # Keep networking and the phone trial visible alongside patch work.
-        parallel = open_steps("NETWORK")[:1] + open_steps("MOBILE")[:1]
-        queue = list(dict.fromkeys(queue[:1] + parallel + queue[1:]))
-        if daily and parallel:
+        # The routing view orders the DM work without changing the release checklist.
+        routing = open_steps("ROUTING")[:1] if "ROUTING" in plan.views else []
+        parallel = ([] if routing else open_steps("NETWORK")[:1]) + open_steps("MOBILE")[:1]
+        queue = list(dict.fromkeys(routing + queue[:1] + parallel + queue[1:]))
+        if routing:
+            heading = "Next for DM routing and parallel work"
+        elif daily and parallel:
             heading = "Next for daily use and parallel work"
     if not queue:
         heading = "Remaining steps are blocked." if blocked else "All planned steps verified."
@@ -210,7 +213,7 @@ def display(plan: Plan, listing: str | None, live: bool) -> str:
         detail = textwrap.wrap(text, width, subsequent_indent="   ", max_lines=limit,
                                placeholder="...")
         lines.extend(detail)
-    lines += ["", "./watch_coverage --list DAILY  |  --check ID  |  --help" +
+    lines += ["", "./watch_coverage --list ROUTING  |  --check ID  |  --help" +
               ("  |  Ctrl+C to exit" if live else "")]
     return "\n".join(lines)
 

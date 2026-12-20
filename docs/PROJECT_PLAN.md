@@ -12,8 +12,9 @@ or VPN. Keep the browser interface on loopback. Use a known relay and
 non-sensitive messages during the experimental trial. No public port,
 paid service, shared storage or automatic discovery is needed for this path.
 
-Run `./watch_coverage` for progress, `./watch_coverage --list DAILY` for the
-first session and `./watch_coverage --plan` for this file. Mark a verified
+Run `./watch_coverage` for progress, `./watch_coverage --list ROUTING` for
+the next three updates, `./watch_coverage --list DAILY` for the first session
+and `./watch_coverage --plan` for this file. Mark a verified
 result with `./watch_coverage --check DAY-01`. See the
 [tracker guide](PROJECT_TRACKER.md) for implementation, publication and blockers.
 
@@ -44,14 +45,18 @@ Four checks remain open in the release view.
 
 ### What to work on next
 
-1. Follow **Daily usability** in order. Fix the first thing that actually
+1. **Make DMs work through two routers first.** Start with NET-19 through
+   NET-23. Each person should need only their own router. Verify that a
+   single connection initiated by either router carries messages and
+   receipts both ways. Then add diagnostics and extend the mesh.
+2. Follow **Daily usability** in order. Fix the first thing that actually
    stops the conversation. Start using the private text path as soon as it
    works. Keep another way to contact the other person during the trial.
    An unfinished attachment or call check can stay open while you try text.
-2. Finish the **remaining release** checks and request approval for a signed
+3. Finish the **remaining release** checks and request approval for a signed
    update. Protect account access and delivery first. If a call or capture
    path is unsafe, keep it disabled until fixed. Ship independent fixes early.
-3. Work on **networking and GrapheneOS together** once text works. A phone
+4. Work on **networking and GrapheneOS together** once two-router text works. A phone
    trial can use the same private router. Skip blocked work and proceed to
    the next independent step. Then follow phases 4–9 below.
 
@@ -64,9 +69,10 @@ verified work in this plan, never elapsed effort or security assurance.
 
 | View | Dashboard label | Steps in order |
 | --- | --- | --- |
+| ROUTING | DM routing updates | NET-19 NET-20 NET-21 NET-22 NET-23 NET-24 NET-25 NET-13 NET-14 NET-26 NET-27 NET-16 NET-17 NET-18 NET-10 NET-07 NET-12 |
 | DAILY | Daily usability | DAY-01 DAY-09 DAY-02 DAY-03 REL-05 DAY-04 REL-06 NET-11 DAY-05 DAY-06 REL-03 |
 | RELEASE | Linux release v0.1.2 | DAY-01 DAY-02 DAY-03 REL-05 DAY-04 REL-06 NET-11 DAY-05 DAY-06 REL-03 REL-01 REL-02 REL-04 REL-09 REL-17 NET-02 NET-08 DAY-07 DAY-08 MEDIA-06 REL-16 REL-19 |
-| NETWORK | Networking | NET |
+| NETWORK | Networking | ROUTING NET |
 | MOBILE | GrapheneOS and mobile | MOB |
 | INFRA | Infrastructure | NODE STORE |
 | FULL | Full project | ALL |
@@ -170,7 +176,62 @@ Stop an affected rollout on data loss, credential exposure, wrong-key
 connections, broken updates or unusable startup. Obtain owner approval
 before publishing. Recheck only affected failures.
 
-## NET | 2. Automatic networking (v0.2)
+## NET | 2. DM routing and automatic networking
+
+### Round 1 — Reliable two-router DMs (target v0.1.3)
+
+In v0.1.2 an incoming router connection alone does not establish a
+forwarding path back to that router. A delayed DM eventually received a
+read receipt after a second router became reachable. The available evidence
+does not establish whether the message or its receipt was delayed.
+Track the two directions separately. Version numbers below are planning
+targets. Publishing a signed update still requires owner approval.
+
+- [ ] NET-19 Let two approved routers use one authenticated connection for encrypted forwarding in both directions, whichever router opened it. Support a router behind NAT without a new inbound port. Bind permission to the verified router and live session. Reject client-only connections, wrong keys and revoked permissions.
+- [ ] NET-20 Exchange only the verified route information needed for DMs and receipts between approved routers. Refresh stale contact routes after a reconnect, address change or primary switch. Reject expired or replayed updates and keep private routes inside their mesh.
+- [ ] NET-21 Wake queued messages and receipts as soon as an approved route returns. Preserve order across outages and restarts, suppress duplicates and back off when no path works. Keep strict, offline and private routing choices intact.
+- [ ] NET-22 Negotiate forwarding support with older routers. Preserve compatible routes and queued messages. If a required feature is missing, identify which router needs an update without silently changing trust or privacy settings.
+- [ ] NET-23 Pass the six-step, two-router check in `./watch_coverage --plan`. Confirm encrypted DMs and receipts both ways, one copy after an outage and automatic recovery after both routers restart. Each client must use only its own router.
+
+**NET-23 acceptance check** — Use one bounded run with disposable accounts.
+The existing single-router result in NET-11 remains valid for that setup.
+
+1. Connect client A only to router A and client B only to router B.
+   Prevent either client from reaching the other router directly.
+2. Let only router B initiate the link to router A. Confirm that both
+   routers authorize forwarding over that same connection.
+3. Exchange encrypted DMs both ways. Check order and recipient delivery
+   receipts. Mark a message read and confirm the receipt travels back.
+4. Disconnect router B, send a DM and confirm the sender shows it pending.
+5. Restore connectivity. Confirm automatic retry, exactly one visible copy
+   and a recipient receipt. Check that the pending entry clears.
+6. Restart both routers and exchange another DM in each direction. Require
+   no manual reconnect, extra port forwarding, key re-entry or direct
+   connection to the other person's router.
+
+### Round 2 — Delivery status and recovery (target v0.1.4)
+
+- [ ] NET-24 Show queued locally, forwarded, stored remotely, delivered and read as distinct DM states. Require a storage acknowledgment for remote storage and authenticated recipient receipts for delivery and read. Explain when no route exists or a router is incompatible and suggest the next action.
+- [ ] NET-25 Add Network Diagnostics showing connected routers, who initiated each link, which directions can forward, pending DM counts, retries, last success and failure reasons. Distinguish waiting for a path from waiting for a receipt. Exclude message contents, keys, tokens and private contact details.
+
+Reuse the receipt rules in REL-06 and the router counters in NODE-03 and
+NODE-07. A successful socket write alone cannot confirm storage or delivery.
+
+### Round 3 — Automatic mesh formation (target v0.2.0)
+
+Start with authenticated introductions and outbound-only nodes in NET-13
+and NET-14. Use the same authorization checks for a newly learned router
+as for a manually selected one.
+
+- [ ] NET-26 Route encrypted DMs and receipts across at least three approved routers. Choose a healthy path automatically and fail over when a middle router disappears. Preserve ordering, avoid duplicates and queue when no permitted route remains.
+- [ ] NET-27 Prevent routing loops and excessive forwarding. Limit hops, repeated traffic, queue size and forwarding rate. Check a cyclic mesh and confirm ordinary traffic can still pass without exposing message contents.
+
+Enforce private membership, allowlists, blocklists and isolation in
+NET-16 through NET-18. Complete the public exposure review in NET-10
+before enabling public recommendations through NET-07 and NET-12.
+Independent and private installations must keep working without a public list.
+
+### Existing network capabilities and remaining work
 
 The development build shows nearby routers for review and reconnects to
 approved keys. A provisioned [signed private list](PRIVATE_ROUTER_DIRECTORY.md)
@@ -194,15 +255,16 @@ restart with discovery disabled. A full host reboot remains unverified.
 - [ ] NET-10 Review public exposure, metadata, abuse limits and operator shutdown before enabling internet routing. Leave firewall changes to operators.
 - [x] NET-11 [released] Exercise two clients and one router on default and custom ports. Cancel, approve, restart, reject a changed key and deliver queued text once.
 - [ ] NET-12 [implemented] In automatic mode, connect two fresh installs through a healthy recommended router by pressing Enter. Verify its identity before use. Try another approved operator on failure. If none qualify, keep local routing available, show the reason and retry later.
-- [ ] NET-13 Start a first router alone and join a second private mesh via authenticated introductions. Keep private groups distinct and make first-discovery celebrations optional.
+- [ ] NET-13 Start a router independently, then discover more routers through authenticated introductions. Join a second private mesh without sharing routes between groups. Make first-discovery celebrations optional.
 - [ ] NET-14 Support outbound-only helpers and isolated LANs without port forwarding. Mark reachability separately and keep private traffic off unapproved paths.
 - [ ] NET-15 Let recipients set hourly and daily limits on unsolicited requests. Bound relay traffic separately. Preserve valid personal invitations and explicit blocks without public identity tracking.
 - [ ] NET-16 Give each mesh its own router and node allowlists and blocklists based on verified identity. Blocks take precedence. Close blocked sessions and enforce the same rules on incoming and outgoing connections, saved peers, discovery and retries. Check that a change of IP address cannot bypass a block.
 - [ ] NET-17 Pilot an optional private mesh for a company or group. Enroll approved routers, devices and users through a trusted invitation or managed profile. Reject outsiders by default. Enforce membership at endpoints and routers for messages, invitations, forwarding and storage in both directions. Support revocation and keep personal profiles separate.
 - [ ] NET-18 Verify private isolation with two company members and an outside node. Check internal delivery, outside contact in both directions, a public route suggested by a member, a revoked device and a restart. When all private routers fail, queue messages or show an error. Never contact public discovery, publish private records, bridge meshes or fall back to public routes.
 
-**Exit** — Two users can exchange encrypted messages after an outage without
-trusting an unknown key or silently weakening their privacy settings.
+**Exit** — Two users on different routers can exchange encrypted messages
+and receipts after an outage without trusting an unknown key, changing
+their own router settings or silently weakening their privacy choices.
 
 ## MOB | 3. GrapheneOS alongside networking
 

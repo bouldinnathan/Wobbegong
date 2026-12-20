@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-19T22:00:20Z",
+  "updated_at": "2026-12-20T10:02:33Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Development clients discover nearby routers, ask before trusting them, explain timeouts separately from identity failures and remember routing preferences. Two clients exchanged encrypted text through a signed private list. Manjaro paired automatically. The Firefox Snap fix needs a live check. No public router list yet. Physical devices, reboot, browser recovery, call review, media, platform and community work remain open."
+      "note": "Prioritize two-router DMs. An incoming link alone does not guarantee a return path. See ./watch_coverage --list ROUTING for forwarding, diagnostics and mesh routing. Run NET-23 once with two clients, an outage and restarts. Development clients discover routers, ask for trust and explain errors. Encrypted text via a signed private list and Manjaro pairing worked. Public list, Firefox Snap, physical devices, recovery, calls, media, platform and community work remain open."
     },
     {
       "id": "B-02",

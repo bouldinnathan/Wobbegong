@@ -6,8 +6,11 @@ Run `./watch_coverage` from the repository root. The dashboard refreshes
 when the [delivery plan](PROJECT_PLAN.md) changes. Press Ctrl+C to leave.
 Use `--once` for a snapshot or `--watch` to keep watching when piping output.
 
-Start with `./watch_coverage --list DAILY`. Follow the checks in order
-and fix the first problem that interrupts a conversation. Continue with
+Start with `./watch_coverage --list ROUTING` for the next three updates.
+NET-19 through NET-23 cover two-router delivery, NET-24 and NET-25 cover
+diagnostics, and the remaining entries cover automatic mesh formation.
+The six steps for NET-23 are in the [delivery plan](PROJECT_PLAN.md#round-1--reliable-two-router-dms-target-v013).
+Use `--list DAILY` for everyday client checks and
 `--list RELEASE` for the patch. Use `--list NETWORK` and `--list MOBILE`
 for parallel work, `--list INFRA` for nodes and storage, `--list READY`
 for Beta and production reviews, or `--list FULL` for every task.
@@ -18,6 +21,7 @@ keeps the original 22 checks for Linux v0.1.2 as new daily tasks are added.
 | --- | --- |
 | Read the complete plan and decision map | `./watch_coverage --plan` |
 | List every task grouped by section | `./watch_coverage --list` |
+| Show the three routing rounds in priority order | `./watch_coverage --list ROUTING` |
 | Show only networking tasks | `./watch_coverage --list NET` |
 | Record implementation awaiting verification | `./watch_coverage --state implemented DAY-01` |
 | Mark a verified result | `./watch_coverage --check DAY-01` |
