@@ -217,6 +217,8 @@ impl ReplicaStaging {
 fn replica_storage_refusal(err: VaultError) -> StageRefusal {
     match err {
         VaultError::QuotaExceeded => StageRefusal::StorageQuota,
+        // The sender needs to choose another host. Keep the reason local.
+        err if err.is_disk_full() => StageRefusal::StorageQuota,
         _ => StageRefusal::Rejected,
     }
 }

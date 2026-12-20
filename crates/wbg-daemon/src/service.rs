@@ -1140,7 +1140,8 @@ impl DaemonCore {
                     "the relay local reserve exceeds the media quota".into(),
                 ));
             }
-            core.blockstore.set_max_total_bytes(quota)?;
+            core.blockstore
+                .set_max_total_bytes_with_reserve(quota, core.config.relay_local_reserve_bytes)?;
             Ok(quota)
         })
         .await
@@ -6139,9 +6140,24 @@ impl DaemonCore {
         &self,
         req: MediaDownloadRequest,
     ) -> Result<MediaDownloadResponse> {
-        let session = self.media_vault_session().await?;
         let att = &req.attachment;
-        validate_replica_extent(att)?;
+        let (session, mut reservation) = {
+            let guard = self.unlocked.lock().await;
+            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            let ciphertext_bytes = validate_replica_extent(att)?;
+            // Keeping a copy is optional here. If there is no room, still
+            // open the media and recheck actual growth atomically at commit.
+            let held =
+                if req.cache_on_disk && !req.local_only && !Self::video_save_reserved(rt, att) {
+                    let cid = parse_wbg0_or_hex_32(&att.blob_cid)?;
+                    self.blockstore
+                        .reserve_offline_attachment(cid, ciphertext_bytes)
+                        .ok()
+                } else {
+                    None
+                };
+            (Arc::downgrade(&rt.vault), held)
+        };
         let source = if req.local_only {
             MediaReadSource::Local
         } else {
@@ -6166,12 +6182,14 @@ impl DaemonCore {
                     media.replica_handle,
                     &mut media.missing_local,
                     req.cache_on_disk,
+                    &mut reservation,
                 )
                 .or_else(|| {
                     req.cache_on_disk.then(|| {
-                        self.save_verified_offline(rt, &media, None)
+                        self.save_verified_offline(rt, &media, reservation)
                             .map_err(|error| match error {
                                 DaemonError::MediaStorageFull => MediaCacheFailure::Quota,
+                                DaemonError::DiskFull => MediaCacheFailure::DiskFull,
                                 _ => MediaCacheFailure::Storage,
                             })
                     })
@@ -6207,13 +6225,12 @@ impl DaemonCore {
         if !user_consented {
             return Err(DaemonError::ConsentRequired);
         }
-        let (session, source) = {
+        let (session, source, video_reserved) = {
             let guard = self.unlocked.lock().await;
             let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
-            (
-                Arc::downgrade(&rt.vault),
-                dm_attachment(rt, message_id, index)?,
-            )
+            let source = dm_attachment(rt, message_id, index)?;
+            let reserved = Self::video_save_reserved(rt, &source.1);
+            (Arc::downgrade(&rt.vault), source, reserved)
         };
         let ciphertext_bytes = validate_replica_extent(&source.1)?;
         let _permit = self
@@ -6221,10 +6238,15 @@ impl DaemonCore {
             .try_acquire()
             .map_err(|_| DaemonError::Conflict("another attachment transfer is running".into()))?;
         let cid = parse_wbg0_or_hex_32(&source.1.blob_cid)?;
-        let reservation = self
-            .blockstore
-            .reserve_offline_attachment(cid, ciphertext_bytes)?;
-        let media = self
+        let mut reservation = if video_reserved {
+            None
+        } else {
+            Some(
+                self.blockstore
+                    .reserve_offline_attachment(cid, ciphertext_bytes)?,
+            )
+        };
+        let mut media = self
             .open_verified_media(
                 &source.1,
                 MediaReadSource::PreferLocal,
@@ -6254,7 +6276,21 @@ impl DaemonCore {
                 "local attachment was removed during save".into(),
             ));
         }
-        self.save_verified_offline(rt, &media, Some(reservation))
+        if let Some(saved) = self.retain_verified_video_copy(
+            rt,
+            &source.1,
+            media.replica_handle,
+            &mut media.missing_local,
+            true,
+            &mut reservation,
+        ) {
+            return saved.map_err(|failure| match failure {
+                MediaCacheFailure::Quota => DaemonError::MediaStorageFull,
+                MediaCacheFailure::DiskFull => DaemonError::DiskFull,
+                MediaCacheFailure::Storage => DaemonError::Io,
+            });
+        }
+        self.save_verified_offline(rt, &media, reservation)
     }
 
     fn save_verified_offline(

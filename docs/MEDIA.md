@@ -112,6 +112,17 @@ for the current session.
 **Account and Vault** shows how much space is reserved for active attachment
 copies. Headless operators can see the same number in `wbg status` while a
 reservation is active.
+
+**Save as you watch** reserves room for the missing encrypted bytes when
+possible. A matching full download can use that reservation. Cancel the
+save, delete the message or lock the vault to release it. A restart clears
+unfinished transfers and their reservations. Completed offline copies and
+message history stay in place. Playback can continue if the copy cannot fit.
+
+When Wobbegong reaches its media limit, remove an unneeded local copy or
+raise the limit. If the device reports a full disk, free space on that
+device before retrying. Raising the media limit cannot create disk space.
+
 Use that action or open **Vault → Manage local copies** to see saved
 attachments and their encrypted sizes. A copy marked **Damaged copy** still
 uses quota and can be removed from this device. To find a file by name, enter
@@ -309,7 +320,10 @@ The first change saves the cap for future startups. **Apply** reads the
 saved cap through owner IPC and changes it on the running daemon. If the
 command reports `media_limit_in_use`, wait for active transfers to finish
 and rerun `wbg media limit apply`. The running cap stays in effect until
-the change succeeds. A relay's cap must cover its configured local reserve.
+the change succeeds. While transfers hold reservations, lowering a router's
+cap must leave room for saved blocks, pending bytes and the configured local
+reserve. With no reservations, a lower cap can leave saved blocks over the
+limit. They stay readable, and new writes wait for room.
 The owner can also apply a saved cap by restarting without a quota override.
 An explicit startup flag such as `--media-quota-mib 256` selects the initial
 cap until an owner applies the saved setting.

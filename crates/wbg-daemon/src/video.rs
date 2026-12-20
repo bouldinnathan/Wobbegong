@@ -12,6 +12,7 @@ use wbg_crypto::{
     AttachmentCapability, BlobCid, MEDIA_CHUNK_BYTES, MediaKey, SUITE_TAG, decrypt_media_chunk,
 };
 use wbg_overlay::{AppCall, AppReply, ReplicaAvailability, RouteHop};
+use wbg_vault::blockstore::OfflineAttachmentReservation;
 use wbg_vault::{MessageRecord, MessageScopeKind, VaultDb, VaultError};
 use zeroize::Zeroizing;
 
@@ -93,6 +94,16 @@ impl MediaChunkCache {
             self.retention = None;
         }
     }
+
+    pub(crate) fn cancel_video_for_message(&mut self, message_id: &str) {
+        if self
+            .retention
+            .as_ref()
+            .is_some_and(|save| save.message_id == message_id)
+        {
+            self.retention = None;
+        }
+    }
 }
 
 /// One opt-in save per unlocked vault. Only authenticated ciphertext is kept
@@ -105,6 +116,9 @@ struct VideoRetention {
     plaintext_digest: Option<[u8; 32]>,
     chunks: Vec<Option<Vec<u8>>>,
     remaining: usize,
+    // Dropped with the save on cancellation, replacement or vault lock.
+    reservation: Option<OfflineAttachmentReservation>,
+    attempt: Arc<()>,
     failure: Option<MediaCacheFailure>,
 }
 
@@ -119,6 +133,8 @@ impl VideoRetention {
             plaintext_digest,
             chunks: vec![None; total],
             remaining: total,
+            reservation: None,
+            attempt: Arc::new(()),
             failure: None,
         }
     }
@@ -166,6 +182,7 @@ pub(crate) struct VideoRetentionRequest {
 pub(crate) enum VideoSaveAction {
     Start,
     StartIfIdle,
+    Retry,
     Cancel,
 }
 
@@ -199,6 +216,12 @@ impl VideoPlayback {
 
     fn check_access(&self, rt: &UnlockedRuntime) -> Result<()> {
         check_message_access(rt, &self.vault, &self.message_id)
+    }
+
+    fn authenticate(&self, index: u32, ciphertext: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+        decrypt_media_chunk(&self.cap, index, ciphertext)
+            .ok()
+            .map(Zeroizing::new)
     }
 }
 
@@ -305,37 +328,64 @@ impl DaemonCore {
         index: u32,
         local_only: bool,
     ) -> Result<Zeroizing<Vec<u8>>> {
-        let authenticate = |bytes: &[u8]| {
-            decrypt_media_chunk(&video.cap, index, bytes)
-                .ok()
-                .map(Zeroizing::new)
-        };
         if local_only {
             let guard = self.unlocked.lock().await;
             video.check_access(guard.as_ref().ok_or(DaemonError::VaultLocked)?)?;
             return self
                 .blockstore
                 .get_chunk(video.cap.blob_cid.as_bytes(), index)?
-                .and_then(|ciphertext| authenticate(&ciphertext))
+                .and_then(|ciphertext| video.authenticate(index, &ciphertext))
                 .ok_or_else(|| DaemonError::NotFound("stored video part".into()));
         }
-        let gate = {
+        let (gate, attempt) = {
             let mut guard = self.unlocked.lock().await;
             let rt = guard
                 .as_mut()
                 .filter(|rt| video.vault.ptr_eq(&Arc::downgrade(&rt.vault)))
                 .ok_or(DaemonError::VaultLocked)?;
-            rt.media_chunks.video_read_gate((video.handle, index))
+            let gate = rt.media_chunks.video_read_gate((video.handle, index));
+            let attempt = rt
+                .media_chunks
+                .retention
+                .as_ref()
+                .filter(|save| save.matches(video) && save.reservation.is_some())
+                .map(|save| Arc::clone(&save.attempt));
+            (gate, attempt)
         };
         // Read the cache again once an overlapping fetch has had a chance to fill it.
         // The vault can lock while requests wait for this part.
         let _read = gate.lock().await;
+        let result = self.read_video_part(video, index).await;
+        if result.is_err()
+            && let Some(attempt) = attempt
+        {
+            // A late failure must never release a new save of the same video.
+            let mut guard = self.unlocked.lock().await;
+            if let Some(save) = guard
+                .as_mut()
+                .and_then(|rt| rt.media_chunks.retention.as_mut())
+                && Arc::ptr_eq(&attempt, &save.attempt)
+            {
+                save.reservation = None;
+                save.attempt = Arc::new(());
+            }
+        }
+        result
+    }
+
+    async fn read_video_part(
+        &self,
+        video: &VideoPlayback,
+        index: u32,
+    ) -> Result<Zeroizing<Vec<u8>>> {
         let local = {
             let mut guard = self.unlocked.lock().await;
             let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
             video.check_access(rt)?;
             let verified = |ciphertext: Vec<u8>| {
-                authenticate(&ciphertext).map(|plaintext| (ciphertext, plaintext))
+                video
+                    .authenticate(index, &ciphertext)
+                    .map(|plaintext| (ciphertext, plaintext))
             };
             match rt.media_chunks.get(video.handle, index).and_then(verified) {
                 Some(part) => Some(part),
@@ -420,8 +470,11 @@ impl DaemonCore {
                 ));
             }
         }
+        if action == VideoSaveAction::Retry && !current {
+            return self.video_status(&video, cache);
+        }
         if action != VideoSaveAction::Cancel {
-            validate_replica_extent(&attachment)?;
+            let ciphertext_bytes = validate_replica_extent(&attachment)?;
             if !current {
                 let digest = attachment
                     .sha256_or_b3
@@ -441,6 +494,17 @@ impl DaemonCore {
                 }
                 cache.retention = Some(save);
             }
+            // Replacing a save releases its quota before we claim the new
+            // extent. A full store must still permit playback. Report a save
+            // failure only once all verified chunks are ready to write.
+            if let Some(save) = cache.retention.as_mut()
+                && save.reservation.is_none()
+            {
+                save.reservation = self
+                    .blockstore
+                    .reserve_offline_attachment(save.cid, ciphertext_bytes)
+                    .ok();
+            }
             self.finish_video_save(cache, &video);
         } else if current {
             cache.retention = None;
@@ -453,19 +517,16 @@ impl DaemonCore {
         message_id: &str,
         index: usize,
     ) -> Result<VideoCopyStatus> {
-        let video = self.prepare_video(message_id, index).await?;
-        let mut guard = self.unlocked.lock().await;
-        let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
-        video.check_access(rt)?;
-        let cache = &mut rt.media_chunks;
-        if cache
-            .retention
-            .as_ref()
-            .is_some_and(|save| save.matches(&video))
-        {
-            self.finish_video_save(cache, &video);
-        }
-        self.video_status(&video, cache)
+        self.set_video_retention(message_id, index, VideoSaveAction::Retry)
+            .await
+    }
+
+    pub(crate) fn video_save_reserved(rt: &UnlockedRuntime, attachment: &AttachmentRef) -> bool {
+        rt.media_chunks.retention.as_ref().is_some_and(|save| {
+            save.reservation.is_some()
+                && dm_attachment(rt, &save.message_id, save.attachment_index)
+                    .is_ok_and(|(_, saved)| &saved == attachment)
+        })
     }
 
     pub(crate) fn retain_verified_video_copy(
@@ -475,6 +536,7 @@ impl DaemonCore {
         handle: [u8; 32],
         complete: &mut Option<Vec<Vec<u8>>>,
         retry: bool,
+        reservation: &mut Option<OfflineAttachmentReservation>,
     ) -> Option<std::result::Result<(), MediaCacheFailure>> {
         let pending = rt.media_chunks.retention.as_ref()?;
         if pending.handle != handle {
@@ -486,13 +548,17 @@ impl DaemonCore {
         if &saved != attachment {
             return None;
         }
+        // A full download may have started before range retention. Consume
+        // at most one hold and release the other before the quota recheck.
+        let pending = rt.media_chunks.retention.as_mut()?;
+        let held = pending.reservation.take().or(reservation.take());
         let Some(chunks) = complete.take() else {
             rt.media_chunks.retention = None;
             return Some(Ok(()));
         };
         let result = match pending.failure {
             Some(failure) if !retry => Err(failure),
-            _ => self.write_verified_video_copy(&pending.cid, &chunks),
+            _ => self.write_verified_video_copy(&pending.cid, &chunks, held),
         };
         let cache = &mut rt.media_chunks;
         match result {
@@ -512,6 +578,8 @@ impl DaemonCore {
         let Some(save) = cache.retention.as_mut().filter(|save| save.remaining == 0) else {
             return;
         };
+        // Every exit below consumes the hold, including digest failures.
+        let reservation = save.reservation.take();
         let Some(chunks) = save
             .chunks
             .iter()
@@ -534,7 +602,7 @@ impl DaemonCore {
                 return;
             }
         }
-        match self.write_verified_video_copy(&save.cid, &chunks) {
+        match self.write_verified_video_copy(&save.cid, &chunks, reservation) {
             Ok(()) => cache.retention = None,
             Err(failure) => save.failure = Some(failure),
         }
@@ -544,13 +612,20 @@ impl DaemonCore {
         &self,
         cid: &[u8; 32],
         chunks: &[B],
+        reservation: Option<OfflineAttachmentReservation>,
     ) -> std::result::Result<(), MediaCacheFailure> {
-        self.blockstore
-            .save_offline_attachment(cid, chunks)
-            .map_err(|error| match error {
-                VaultError::QuotaExceeded => MediaCacheFailure::Quota,
-                _ => MediaCacheFailure::Storage,
-            })
+        match reservation {
+            Some(held) => self
+                .blockstore
+                .save_reserved_offline_attachment(chunks, held),
+            // Space may have become available since playback started.
+            None => self.blockstore.save_offline_attachment(cid, chunks),
+        }
+        .map_err(|error| match error {
+            VaultError::QuotaExceeded => MediaCacheFailure::Quota,
+            error if error.is_disk_full() => MediaCacheFailure::DiskFull,
+            _ => MediaCacheFailure::Storage,
+        })
     }
 
     fn video_status(

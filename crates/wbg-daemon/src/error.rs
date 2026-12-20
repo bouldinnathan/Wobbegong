@@ -152,6 +152,10 @@ pub enum DaemonError {
     #[error("media_storage_full")]
     MediaStorageFull,
 
+    /// The database or filesystem cannot allocate space for another write.
+    #[error("This device is out of disk space. Free space and try again.")]
+    DiskFull,
+
     /// Applying a lower media limit would displace active transfers.
     #[error("the new media limit would interrupt active transfers")]
     MediaLimitInUse,
@@ -214,6 +218,7 @@ impl From<VaultError> for DaemonError {
             VaultError::QuotaInUse => Self::MediaLimitInUse,
             VaultError::ArchiveStorageFull => Self::ArchiveStorageFull,
             VaultError::ChunkTooLarge => Self::PayloadTooLarge,
+            other if other.is_disk_full() => Self::DiskFull,
             other => Self::Vault(other),
         }
     }
@@ -305,6 +310,7 @@ impl DaemonError {
             Self::PayloadTooLarge => (413, "Payload Too Large", "payload_too_large"),
             Self::LocalRequestBusy => (503, "Service Unavailable", "local_request_busy"),
             Self::MediaStorageFull => (507, "Insufficient Storage", "media_storage_full"),
+            Self::DiskFull => (507, "Insufficient Storage", "disk_full"),
             Self::MediaLimitInUse => (409, "Conflict", "media_limit_in_use"),
             Self::ArchiveStorageFull => (507, "Insufficient Storage", "archive_storage_full"),
             Self::SsrfBlocked(_) => (400, "Bad Request", "ssrf_blocked_target"),

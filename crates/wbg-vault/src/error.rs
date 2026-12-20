@@ -126,3 +126,16 @@ pub enum VaultError {
     #[error("internal database mutex poisoned")]
     LockPoisoned,
 }
+
+impl VaultError {
+    /// Whether SQLite or the filesystem reported exhausted storage.
+    /// The configured media quota is checked separately.
+    #[must_use]
+    pub fn is_disk_full(&self) -> bool {
+        match self {
+            Self::Sqlite(err) => err.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull),
+            Self::Io(err) => err.kind() == std::io::ErrorKind::StorageFull,
+            _ => false,
+        }
+    }
+}

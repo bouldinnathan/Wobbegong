@@ -1356,6 +1356,26 @@ fn live_block_quota_preserves_stored_bytes_and_transfer_reservations() {
     store.set_max_total_bytes(12).unwrap();
     assert_eq!(store.quota_usage().unwrap(), (12, 11, 0));
     store.put_chunk(&[2; 32], 0, b"x").unwrap();
+
+    // A pending replica must still leave the operator's three bytes free.
+    store.set_max_total_bytes(22).unwrap();
+    let replica = store.reserve_replica_bytes(6, 3).unwrap();
+    assert!(matches!(
+        store.set_max_total_bytes_with_reserve(20, 3),
+        Err(VaultError::QuotaInUse)
+    ));
+    assert_eq!(store.quota_usage().unwrap(), (22, 12, 6));
+    store.set_max_total_bytes_with_reserve(21, 3).unwrap();
+    store
+        .put_reserved_opaque_replica(&[3; 32], &[b"opaque"], None, replica)
+        .unwrap();
+    assert_eq!(store.quota_usage().unwrap(), (21, 18, 0));
+    assert!(matches!(
+        store.set_max_total_bytes_with_reserve(2, 3),
+        Err(VaultError::InvalidInput(_))
+    ));
+    store.set_max_total_bytes_with_reserve(5, 3).unwrap();
+    assert_eq!(store.quota_usage().unwrap(), (5, 18, 0));
 }
 
 #[test]

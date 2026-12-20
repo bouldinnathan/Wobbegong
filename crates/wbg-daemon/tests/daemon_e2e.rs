@@ -5908,6 +5908,39 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
 
     let retain_video = format!("{message_media}/24/video-save-while-playing");
     let auto_save = format!("{message_media}/24/start-video-save-if-idle");
+    // A 10-byte clip needs 26 ciphertext bytes. While waiting for its
+    // first range, another upload cannot spend the same bytes.
+    let small_save = format!("{message_media}/0/video-save-while-playing");
+    assert_eq!(
+        recipient_api
+            .post(&small_save, json!({"enabled": true}))
+            .await
+            .0,
+        200
+    );
+    let held = recipient_api.get("/api/v1/status").await.1;
+    assert_eq!(held["media_storage"]["attachment_reserved_bytes"], 26);
+    assert_eq!(held["media_storage"]["available_bytes"], 6);
+    assert_eq!(
+        recipient_api.post("/api/v1/media/upload", json!({
+            "filename":"competing.webm", "mime":"video/webm", "data_b64": STANDARD.encode([1_u8; 10]),
+        })).await,
+        (507, json!({"error":"media_storage_full"}))
+    );
+    assert_eq!(
+        recipient_api
+            .post(&small_save, json!({"enabled": false}))
+            .await
+            .0,
+        200
+    );
+    let released = recipient_api.get("/api/v1/status").await.1;
+    assert!(
+        released["media_storage"]
+            .get("attachment_reserved_bytes")
+            .is_none()
+    );
+    assert_eq!(released["media_storage"]["available_bytes"], 32);
     let (code, offline) = sender_api.post(&auto_save, json!({})).await;
     assert_eq!(code, 200);
     assert_eq!(offline["saved_chunks"], 1);

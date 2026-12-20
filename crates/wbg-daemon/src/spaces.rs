@@ -1587,8 +1587,8 @@ impl DaemonCore {
     /// Issues an `Ed25519`-signed deletion tombstone (permitted for message author or Space owner).
     pub(crate) async fn delete_message(&self, message_id: &str) -> Result<DeleteMessageResponse> {
         let (frame, targets, maybe_space_id, vault_arc) = {
-            let guard = self.unlocked.lock().await;
-            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            let mut guard = self.unlocked.lock().await;
+            let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
             let msg = rt
                 .vault
                 .get_message(message_id)?
@@ -1618,6 +1618,7 @@ impl DaemonCore {
             let targets = Self::resolve_message_scope_routes(rt, &msg)?;
             rt.vault
                 .apply_tombstone(message_id, &rt.account_id_str, unix_ms())?;
+            rt.media_chunks.cancel_video_for_message(message_id);
 
             let scope_kind = msg.scope_kind.as_str().to_string();
             let scope_id = msg.scope_id.clone();
@@ -1673,8 +1674,8 @@ impl DaemonCore {
         let transcript = tombstone_signing_transcript(scope_kind, scope_id, msg_id, &sender_id);
 
         let deleted_scope_kind = {
-            let guard = self.unlocked.lock().await;
-            let Some(rt) = guard.as_ref() else {
+            let mut guard = self.unlocked.lock().await;
+            let Some(rt) = guard.as_mut() else {
                 return Ok(());
             };
             let Some(sender_desc) = Self::lookup_known_descriptor(rt, &sender_id_str) else {
@@ -1723,6 +1724,7 @@ impl DaemonCore {
 
             rt.vault
                 .apply_tombstone(msg_id, &sender_id_str, unix_ms())?;
+            rt.media_chunks.cancel_video_for_message(msg_id);
             deleted_scope_kind
         };
 

@@ -279,11 +279,32 @@ impl BlockStore {
     /// Returns [`VaultError::QuotaInUse`] if lowering the limit would invalidate
     /// active reservations, or a storage error if usage cannot be checked.
     pub fn set_max_total_bytes(&self, max_total_bytes: u64) -> Result<()> {
+        self.set_max_total_bytes_with_reserve(max_total_bytes, 0)
+    }
+
+    /// Changes the quota while protecting the local headroom promised at
+    /// admission to transfers in progress. Idle stores may retain more bytes
+    /// than the new limit. No stored blocks are removed.
+    ///
+    /// # Errors
+    /// Returns [`VaultError::InvalidInput`] if the reserve exceeds the new quota,
+    /// [`VaultError::QuotaInUse`] if shrinking it would displace a reservation
+    /// or its headroom, or a storage error if usage cannot be checked.
+    pub fn set_max_total_bytes_with_reserve(
+        &self,
+        max_total_bytes: u64,
+        local_reserve_bytes: u64,
+    ) -> Result<()> {
+        let usable = max_total_bytes
+            .checked_sub(local_reserve_bytes)
+            .ok_or_else(|| {
+                VaultError::InvalidInput("the relay local reserve exceeds the media quota".into())
+            })?;
         let conn = self.lock_conn()?;
         let reserved_bytes = self.reserved_bytes.load(Ordering::Relaxed);
         if max_total_bytes < self.max_total_bytes()
             && reserved_bytes > 0
-            && reserved_bytes > max_total_bytes.saturating_sub(query_used_bytes_conn(&conn)?)
+            && reserved_bytes > usable.saturating_sub(query_used_bytes_conn(&conn)?)
         {
             return Err(VaultError::QuotaInUse);
         }
@@ -1498,4 +1519,46 @@ fn set_file_permissions_0600(path: &Path) -> Result<()> {
 #[cfg(not(unix))]
 fn set_file_permissions_0600(_path: &Path) -> Result<()> {
     Ok(())
+}
+
+#[test]
+fn sqlite_full_rolls_back_reserved_copy_and_reopens_with_saved_media() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = BlockStore::open_default(dir.path()).unwrap();
+    let saved = *blake3::hash(b"saved").as_bytes();
+    store.save_offline_attachment(&saved, &[b"saved"]).unwrap();
+
+    // Bound this connection to its current pages. The small first chunk fits,
+    // but the second forces SQLite to request another page.
+    {
+        let conn = store.lock_conn().unwrap();
+        let pages: u32 = conn
+            .pragma_query_value(None, "page_count", |row| row.get(0))
+            .unwrap();
+        conn.pragma_update(None, "max_page_count", pages).unwrap();
+    }
+    let key = [9; 32];
+    let payload = vec![7; 64 * 1024];
+    let chunks = [b"first".as_slice(), &payload];
+    let bytes = chunks.iter().map(|chunk| chunk.len() as u64).sum();
+    let held = store.reserve_replica_bytes(bytes, 0).unwrap();
+    let error = store
+        .put_reserved_opaque_replica(&key, &chunks, Some(500), held)
+        .unwrap_err();
+    assert!(error.is_disk_full());
+    assert!(!VaultError::QuotaExceeded.is_disk_full());
+    assert!(!VaultError::Io(std::io::Error::other("SQLITE_FULL")).is_disk_full());
+    assert_eq!(store.usage_with_reservations().unwrap(), (5, 0));
+    drop(store);
+
+    let reopened = BlockStore::open_default(dir.path()).unwrap();
+    assert_eq!(reopened.usage_with_reservations().unwrap(), (5, 0));
+    assert_eq!(reopened.get_chunk(&saved, 0).unwrap().unwrap(), b"saved");
+    assert!(reopened.get_blob_chunks(&key).unwrap().is_empty());
+    assert_eq!(reopened.relay_storage_usage(100).unwrap().active_copies, 0);
+    let retry = reopened.reserve_replica_bytes(bytes, 0).unwrap();
+    reopened
+        .put_reserved_opaque_replica(&key, &chunks, Some(500), retry)
+        .unwrap();
+    assert_eq!(reopened.usage_with_reservations().unwrap(), (5 + bytes, 0));
 }

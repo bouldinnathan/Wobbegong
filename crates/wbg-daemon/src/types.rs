@@ -1117,6 +1117,8 @@ pub struct MediaDownloadResponse {
 pub enum MediaCacheFailure {
     /// The encrypted copy would exceed the local block quota.
     Quota,
+    /// The database or underlying filesystem cannot allocate space.
+    DiskFull,
     /// The block store could not save the copy for another reason.
     Storage,
 }

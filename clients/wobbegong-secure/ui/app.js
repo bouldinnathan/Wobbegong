@@ -513,7 +513,10 @@
     }, 4200);
   }
 
-  function showMediaQuotaNotice(message = "Not enough local storage for this encrypted copy.") {
+  const DISK_FULL = "This device is out of disk space. Free space on the device, then try again.";
+
+  function showMediaQuotaNotice(reason, message = "This encrypted copy exceeds the available Wobbegong media limit. Free a local copy or raise the limit.") {
+    if (reason === "disk_full") message = DISK_FULL;
     if (state.unlocked) {
       el("media-quota-message").textContent = message;
       el("media-quota-notice").classList.remove("hidden");
@@ -620,7 +623,9 @@
         returnToBrowserPairing("/pair");
       }
       let message = detail;
-      if (detail === "relay_key_mismatch") {
+      if (detail === "disk_full") {
+        message = DISK_FULL;
+      } else if (detail === "relay_key_mismatch") {
         message = RELAY_KEY_MISMATCH;
       } else if (detail === "router_only_hold") {
         message = "Router only paused this retry to protect your previous IP address.";
@@ -3500,7 +3505,7 @@
             ? "The share result is unknown. Retry here with the same recipient to avoid a duplicate. If you close this dialog, check that DM first."
             : "The share result is unknown. Check the destination DM before sharing again.";
         } else {
-          status.textContent = err.status === 507 ? showMediaQuotaNotice() :
+          status.textContent = err.status === 507 ? showMediaQuotaNotice(err.code) :
             ["relay_tunnel_required", "mesh_access_denied", "local_request_busy"].includes(err.code) ? err.message :
             err.status === 403 ? "Check the contact’s safety code and your verification settings before forwarding." :
             err.status === 404 ? "A complete attachment copy or the destination DM is unavailable." :
@@ -3575,7 +3580,7 @@
       } catch (err) {
         if (canStage()) {
           if (err.status === 507) {
-            showMediaQuotaNotice();
+            showMediaQuotaNotice(err.code);
           } else {
             showToast("Media encryption upload failed: " + err.message, "error");
           }
@@ -3795,8 +3800,8 @@
         return null;
       }
       const entry = rememberDecryptedAttachment(att, res);
-      if (res.cache_failure === "quota") {
-        showMediaQuotaNotice("Opened for this session. There is too little local storage to keep the copy offline.");
+      if (res.cache_failure === "disk_full" || res.cache_failure === "quota") {
+        showMediaQuotaNotice(res.cache_failure, "Opened for this session. The offline copy exceeds the available Wobbegong media limit.");
       } else if (res.cache_saved === false) {
         showToast("Opened for this session. The encrypted offline copy could not be saved.", "info");
       }
@@ -6261,8 +6266,10 @@
       note.textContent = "";
     } else if (savedOffline) {
       note.textContent = "Available offline on this device.";
+    } else if (saving && copyStatus.save_failure === "disk_full") {
+      note.textContent = "Playback can continue. " + DISK_FULL;
     } else if (saving && copyStatus.save_failure === "quota") {
-      note.textContent = "Available for this session. Free up local storage and choose Retry saving offline.";
+      note.textContent = "Available for this session. Free a local copy or raise the Wobbegong media limit, then retry saving offline.";
     } else if (saving && copyStatus.save_failure) {
       note.textContent = "Could not verify or write the offline copy. Playback can continue.";
     } else if (saving) {
@@ -8805,7 +8812,7 @@
         preview.choice = null;
         preview.note = "The Commons file changed. Check its current version.";
       } else {
-        preview.note = err.status === 507 && commonsLinkIsCurrent(preview) ? showMediaQuotaNotice() :
+        preview.note = err.status === 507 && commonsLinkIsCurrent(preview) ? showMediaQuotaNotice(err.code) :
           "Could not attach this Commons file.";
       }
     } finally {
@@ -8850,7 +8857,7 @@
         lookup.entry = null;
         lookup.note = "This saved copy is unavailable. Check Commons for the current version.";
       } else {
-        lookup.note = err.status === 507 && savedCommonsLinkIsCurrent(lookup) ? showMediaQuotaNotice() :
+        lookup.note = err.status === 507 && savedCommonsLinkIsCurrent(lookup) ? showMediaQuotaNotice(err.code) :
           "Could not add the saved copy.";
       }
     } finally {
@@ -8993,7 +9000,8 @@
     keep.textContent = failed ? "Retry saving offline" : "Keep offline";
     el("saved-video-storage-status").textContent = offline ? "Available offline on this device." :
       storagePending ? "Updating the encrypted copy…" :
-      storageNote || (failed === "quota" ? "Free up space, then retry saving offline." :
+      storageNote || (failed === "disk_full" ? DISK_FULL :
+        failed === "quota" ? "Free a local copy or raise the Wobbegong media limit, then retry saving offline." :
         failed ? "Could not verify or save the offline copy." :
         saving ? "Saving as you watch. " + storage.available_chunks + " of " + storage.total_chunks + " parts available." : "");
     if (saving && !offline && !failed) {
@@ -9074,7 +9082,7 @@
       }
     } catch (err) {
       if (savedVideoPreview === preview) {
-        preview.storageNote = err.status === 507 ? showMediaQuotaNotice() :
+        preview.storageNote = err.status === 507 ? showMediaQuotaNotice(err.code) :
           "Could not update the offline copy. Try again.";
       }
     } finally {
@@ -9198,8 +9206,8 @@
       } catch (err) {
         if (isCurrent()) {
           if (err.status === 507) {
-            status.textContent = showMediaQuotaNotice(
-              "Not enough local storage. Open Vault → Manage local copies to free space.");
+            status.textContent = showMediaQuotaNotice(err.code,
+              "Media limit reached. Open Vault → Manage local copies to free space.");
           } else if (err.status === 404) {
             status.textContent = "No verified " + type + " copy is available.";
           } else {
@@ -9389,7 +9397,7 @@
       } catch (err) {
         if (active()) {
           if (err.status === 507) {
-            status.textContent = showMediaQuotaNotice();
+            status.textContent = showMediaQuotaNotice(err.code);
           } else if (err.status === 404) {
             status.textContent = relayCopy ? "No verified copy was found on connected relays." :
               "This saved copy is no longer available.";
@@ -9607,7 +9615,7 @@
     } catch (err) {
       if (isCurrent()) {
         if (err.status === 507) {
-          search.note = showMediaQuotaNotice();
+          search.note = showMediaQuotaNotice(err.code);
         } else if (copy) {
           search.note = "Could not add the saved " + format.name + ". Retry or choose Check Wikimedia and add.";
         } else if (err.status === 409) {
@@ -9743,7 +9751,7 @@
         await finishComposerMediaPick(res, active, session);
       } catch (err) {
         if (active()) {
-          status.textContent = err.status === 507 ? showMediaQuotaNotice() :
+          status.textContent = err.status === 507 ? showMediaQuotaNotice(err.code) :
             "Could not add the saved " + type + ". Try another copy.";
         }
       } finally {
