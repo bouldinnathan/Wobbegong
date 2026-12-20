@@ -105,6 +105,30 @@ next steps without changing settings or contacting other computers. It omits
 personal labels and identifiers, but can reveal whether a link is up or
 messages are pending. It cannot confirm inbound reachability or DM delivery.
 
+## Repair an installed Linux package
+
+The development installer adds `--repair`. The published v0.1.3 installer
+and the staged v0.1.4 installer predate this option. From a trusted
+development checkout, run this command as your regular login user.
+
+```sh
+sh packaging/wobbegong-secure-linux/install-release.sh --repair
+```
+
+Use this when package files are missing or damaged. Repair requires an
+installed Wobbegong package. It reinstalls the same version or a newer one
+from the signed feed. It leaves vaults, router identity, roles and update
+choices alone. It cannot recover lost messages, keys or a damaged vault.
+
+On Arch and Manjaro, continuing allows a **full system upgrade** and trusts
+the publisher key system-wide, even if the transaction later fails. Press
+Enter to cancel before either change. On Ubuntu and Debian, repair selects
+Wobbegong from its own feed and refuses package removals.
+
+The installer does not request a Wobbegong restart. Reopen the desktop
+when ready. For a service, run `systemctl --user daemon-reload` and follow
+the [restart instructions](#updates) when a brief interruption is acceptable.
+
 ## Fix missing tools
 
 The signed packages support **x86-64** Linux. Check with `uname -m` and

@@ -20,17 +20,31 @@ echo "${0##*/} $*" >> "$HOME/calls"
 if [ -f "$HOME/migration" ]; then
     failure=$(cat "$HOME/migration")
     case "${0##*/} $*" in
+        'dpkg-query -W -f=${db:Status-Status} ${Version} wobbegong')
+            if [ "$failure" = missing ]; then echo 'config-files 0.1.3-1'; else echo 'installed 0.1.3-1'; fi
+            exit 0 ;;
+        'pacman -Q wobbegong')
+            [ "$failure" != missing ] || exit 1
+            echo 'wobbegong 0.1.3-1'; exit 0 ;;
+        'apt-cache -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/wobbegong.sources -o Dir::Etc::sourceparts=- madison wobbegong')
+            version=0.1.3-1
+            if [ "$failure" = older ]; then version=0.1.2-1; fi
+            echo "wobbegong | $version | source"; exit 0 ;;
+        'dpkg --compare-versions 0.1.3-1 ge 0.1.3-1') exit 0 ;;
+        'dpkg --compare-versions 0.1.2-1 ge 0.1.3-1') exit 1 ;;
         'curl '*) for target do :; done; echo public-key > "$target"; exit 0 ;;
         'gpg '*)
             if [ "$failure" = key ]; then echo pub:; echo fpr:::::::::WRONG:; exit 0; fi ;;
         'sudo mktemp '*|'sudo cp '*|'sudo rm '*|'sudo install '*|'sudo tee '*) exec "$@" ;;
+        'sudo pacman-key --list-keys '*) [ "$failure" != new-key-failure ]; exit $? ;;
         'sudo apt-get -o '*|'sudo pacman -Syu '*)
             case "$failure" in
                 refresh) exit 1 ;;
                 cancel) kill -TERM "$PPID"; exit 1 ;;
-            esac
-            if [ "$1" = pacman ] && [ "$failure" = signature ]; then exit 1; fi ;;
-        'sudo apt-get install -y wobbegong') [ "$failure" != signature ]; exit $? ;;
+                signature|new-key-failure) if [ "$1" = pacman ]; then exit 1; fi ;;
+            esac ;;
+        'sudo apt-get install -y wobbegong'|'sudo apt-get install -y --no-remove --reinstall '*)
+            [ "$failure" != signature ]; exit $? ;;
         'wbg --service-vault vault list --selected') echo '{"vault_status": "found"}'; exit 0 ;;
         'wbg --service-vault ui url') echo http://127.0.0.1:28421/; exit 0 ;;
     esac
@@ -95,7 +109,7 @@ class RouterInstallerTests(unittest.TestCase):
             "--ro-bind", self.home / "passwd", "/etc/passwd", "--ro-bind", INSTALLER, "/installer",
         ]
         (self.home / "etc").mkdir(exist_ok=True)
-        for name in "ip sudo systemctl curl gpg wbg wbgd".split():
+        for name in "ip sudo systemctl curl gpg wbg wbgd dpkg-query dpkg apt-cache pacman".split():
             command.extend(["--ro-bind", self.home / "stub", f"/usr/bin/{name}"])
         command.extend(["--", "/bin/sh", *args])
         result = subprocess.run(command, input=answers, text=True, capture_output=True, timeout=5)
@@ -161,6 +175,21 @@ class RouterInstallerTests(unittest.TestCase):
         self.assertFalse(self.config.exists())
 
     def test_feed_migration_is_reversible_until_the_package_installs(self):
+        self.exercise_feed_migration(repair=False)
+
+    def test_repair_only_reinstalls_an_existing_package_from_the_signed_feed(self):
+        self.exercise_feed_migration(repair=True)
+
+    def test_repair_refuses_role_and_update_flags_before_setup(self):
+        (self.home / "os-release").write_text("ID=debian\nVERSION_ID=13\n")
+        for options in (("--repair", "--router"), ("--desktop", "--repair"),
+                        ("--repair", "--auto-updates"), ("--manual-updates", "--repair")):
+            with self.subTest(options=options):
+                self.sandbox("/installer", *options, expected=1)
+                self.assertIn("Use --repair by itself", self.output)
+                self.assertFalse((self.home / "calls").exists())
+
+    def exercise_feed_migration(self, *, repair):
         root = self.home / "etc"
         old = "https://raw.githubusercontent.com/bouldinnathan/wobbegong-releases/refs/heads/packages"
         saved = {
@@ -169,6 +198,7 @@ class RouterInstallerTests(unittest.TestCase):
             self.config.with_name("headless-vault.path"): "/home/tester/vault",
             self.home / "vault/vault.db": "existing account",
             root / "apt/apt.conf.d/52wobbegong-updates": "saved preference",
+            root / "systemd/system/wobbegong-arch-updates.timer": "saved updates timer",
             root / "apt/sources.list.d/other.sources": "unrelated repository",
             root / "pacman.conf": "[options]\nInclude = /etc/pacman.d/other.conf\n",
             root / "pacman.d/other.conf": "[other]\n",
@@ -187,7 +217,12 @@ class RouterInstallerTests(unittest.TestCase):
             source.write_text(contents)
             (self.home / "os-release").write_text("ID=arch\n" if arch else "ID=debian\nVERSION_ID=13\n")
             role = "--router" if arch else "--headless"
-            for fault in ("key", "refresh", "signature", "cancel", "mixed", "success"):
+            faults = ("key", "refresh", "signature", "cancel", "mixed", "success")
+            if repair:
+                role = "--repair"
+                faults = (("missing", "decline", "new-key-failure", "success") if arch else
+                          ("missing", "older", "signature", "success"))
+            for fault in faults:
                 with self.subTest(arch=arch, fault=fault):
                     (self.home / "migration").write_text(fault)
                     (self.home / "calls").write_text("")
@@ -195,7 +230,7 @@ class RouterInstallerTests(unittest.TestCase):
                     source.write_text(original)
                     before = key.read_text()
                     ok = fault == "success"
-                    self.sandbox("/installer", role, answers="y\n\n" if arch else "\n",
+                    self.sandbox("/installer", role, answers="y\n\n" if arch and fault != "decline" else "\n",
                                  expected=0 if ok else 1)
                     calls = (self.home / "calls").read_text()
                     self.assertEqual(source.read_text(), original.replace("wobbegong-releases", "Wobbegong")
@@ -205,16 +240,70 @@ class RouterInstallerTests(unittest.TestCase):
                         extra = "\nInclude = /etc/pacman.d/wobbegong.conf\n" if (
                             ok and arch and path == root / "pacman.conf") else ""
                         self.assertEqual(path.read_text(), content + extra)
-                    if ok:
+                    if repair:
+                        self.assert_repair_calls(calls, arch, fault)
+                    elif ok:
                         self.assertIn(f"enable --now wobbegong-{role[2:]}.service", calls)
                         if not arch:
                             self.assertIn("wbg --service-vault ui url", calls)
                     else:
                         self.assertNotIn("enable --now", calls)
-                    self.assertNotIn("pacman-key --add", calls)
+                    if fault != "new-key-failure":
+                        self.assertNotIn("pacman-key --add", calls)
                     if fault in ("key", "mixed"):
                         self.assertNotIn("sudo pacman-key", calls)
                         self.assertNotIn("sudo apt-get", calls)
+
+    def assert_repair_calls(self, calls, arch, fault):
+        self.assertEqual("Package repair complete." in self.output, fault == "success")
+        self.assertNotIn("Enter keeps", self.output)
+        self.assertNotRegex(calls, r"(?m)^(?:sudo )?(?:wbg|wbgd|wobbegong|systemctl|loginctl|ip) ")
+        self.assertNotIn("unattended-upgrades", calls)
+        self.assertNotIn("52wobbegong-updates", calls)
+        self.assertNotIn("wobbegong-arch-updates", calls)
+        self.assertIn("pacman -Q wobbegong" if arch else "dpkg-query -W", calls)
+        if arch and fault != "missing":
+            prompt = self.output.index("Continue with the system upgrade? [y/N]")
+            self.assertIn("changes system-wide package trust", self.output[:prompt])
+            self.assertIn("That trust remains even if the package transaction fails", self.output[:prompt])
+        if fault in ("missing", "decline"):
+            self.assertNotIn("sudo ", calls)
+            self.assertNotIn("curl ", calls)
+            if fault == "decline":
+                self.assertIn("ENTIRE system", self.output)
+                self.assertIn("System upgrade cancelled", self.output)
+            else:
+                self.assertIn("Repair requires an installed public Wobbegong package", self.output)
+            return
+        transactions = [line for line in calls.splitlines()
+                        if line.startswith(("sudo apt-get install ", "sudo pacman -S"))]
+        if not arch:
+            refreshes = [line for line in calls.splitlines()
+                         if line.startswith("sudo apt-get ") and line.endswith(" update")]
+            self.assertEqual(refreshes, [
+                "sudo apt-get -o APT::Update::Error-Mode=any -o APT::Get::List-Cleanup=false "
+                "-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/wobbegong.sources "
+                "-o Dir::Etc::sourceparts=- update"
+            ])
+        if fault == "older":
+            self.assertIn("dpkg --compare-versions 0.1.2-1 ge 0.1.3-1", calls)
+            self.assertIn("no current or newer Wobbegong package", self.output)
+            self.assertEqual(transactions, [])
+            return
+        self.assertIn("gpg --homedir", calls)
+        command = ("sudo pacman -Syu wobbegong/wobbegong>=0.1.3-1" if arch else
+                   "sudo apt-get install -y --no-remove --reinstall "
+                   "-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/wobbegong.sources "
+                   "-o Dir::Etc::sourceparts=- wobbegong=0.1.3-1")
+        self.assertEqual(transactions, [command])
+        if fault == "new-key-failure":
+            # Feed files roll back, but pacman's local trust change survives.
+            keys = [line for line in calls.splitlines() if line.startswith("sudo pacman-key ")]
+            self.assertEqual(len(keys), 3)
+            self.assertRegex(keys[0], r"^sudo pacman-key --list-keys [0-9A-F]{40}$")
+            self.assertRegex(keys[1], r"^sudo pacman-key --add .+/publisher\.gpg$")
+            self.assertEqual(keys[2], keys[0].replace("--list-keys", "--lsign-key"))
+            self.assertLess(calls.index(keys[2]), calls.index(command))
 
 
 if __name__ == "__main__":

@@ -14,9 +14,15 @@ die() {
 for option do
     case "$option" in
         --desktop|--headless|--router) mode=${option#--} ;;
+        --repair)
+            [ "$#" -eq 1 ] || die 'Use --repair by itself. It keeps your role and update settings.'
+            mode=repair
+            automatic=keep
+            PATH=/usr/sbin:/usr/bin:/sbin:/bin
+            export PATH ;;
         --auto-updates) automatic=yes ;;
         --manual-updates) automatic=no ;;
-        *) die "Unknown option $option. Choose --desktop, --headless, or --router." ;;
+        *) die "Unknown option $option. Choose --desktop, --headless, --router, or --repair." ;;
     esac
 done
 
@@ -37,7 +43,20 @@ for name in wobbegong wbg wbgd; do
         *) printf 'An earlier %s command may take precedence. Use /usr/bin/%s for this package.\n' "$name" "$name" ;;
     esac
 done
-if [ "$mode" = desktop ]; then
+if [ "$mode" = repair ]; then
+    # Package records still work when an executable is missing or damaged.
+    missing='Repair requires an installed public Wobbegong package.'
+    case "$manager" in
+        apt)
+            record=$(dpkg-query -W -f='${db:Status-Status} ${Version}' wobbegong 2>/dev/null) || die "$missing"
+            case "$record" in "installed "?*) installed=${record#installed } ;; *) die "$missing" ;; esac ;;
+        pacman)
+            record=$(pacman -Q wobbegong 2>/dev/null) || die "$missing"
+            case "$record" in "wobbegong "?*) installed=${record#wobbegong } ;; *) die "$missing" ;; esac ;;
+    esac
+    printf '%s\n' 'Repair reinstalls the signed Wobbegong package or upgrades it to a newer version.' \
+        'It keeps your vault, router settings and update choices. It does not request a Wobbegong restart.'
+elif [ "$mode" = desktop ]; then
     [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] ||
         die 'Start setup in a graphical session or choose --headless for a server.'
 else
@@ -51,7 +70,7 @@ if [ "$mode" = headless ] && [ -e "$config/headless-vault.path" ]; then
     vault_flag=--service-vault
 fi
 check_vault() {
-    [ "$mode" != router ] || return 0
+    case "$mode" in router|repair) return 0 ;; esac
     [ -x /usr/bin/wbg ] || return 0
     # Only inspect the selection. Never print a private folder or start a second daemon.
     selection=$(/usr/bin/wbg $vault_flag vault list --selected) ||
@@ -326,7 +345,9 @@ fi
 
 if [ "$manager" = pacman ]; then
     printf '%s\n' 'Installing uses pacman -Syu and upgrades the ENTIRE system, including unrelated apps.' \
-        'This is separate from daily automatic updates. No firewall rules will be changed.'
+        'This is separate from daily automatic updates. No firewall rules will be changed.' \
+        'Locally signing the Wobbegong publisher key changes system-wide package trust.' \
+        'That trust remains even if the package transaction fails.'
     printf 'Continue with the system upgrade? [y/N] '
     IFS= read -r answer || die 'System upgrade cancelled.'
     case "$answer" in y|Y|yes|YES) ;; *) die 'System upgrade cancelled.' ;; esac
@@ -372,7 +393,7 @@ if [ "$manager" = apt ] && ! command -v gpg >/dev/null; then
     # The retired repository must not block installation of GnuPG.
     if [ -f "$source_file" ]; then sudo rm -- "$source_file"; fi
     sudo apt-get update
-    sudo apt-get install -y gpg
+    sudo apt-get install -y --no-remove gpg
 fi
 curl --proto '=https' --tlsv1.2 -fsSL "$feed/wobbegong.gpg" -o "$work/publisher.gpg"
 mkdir -m 0700 "$work/gnupg"
@@ -384,10 +405,22 @@ if [ "$manager" = apt ]; then
     remember_file /etc/apt/keyrings/wobbegong.gpg
     sudo install -D -m 0644 "$work/publisher.gpg" /etc/apt/keyrings/wobbegong.gpg
     write_source "$feed" | sudo tee "$source_file" >/dev/null
-    if ! sudo apt-get -o APT::Update::Error-Mode=any update; then
-        die 'Could not refresh APT. Check connectivity and rerun setup.'
+    if [ "$mode" = repair ]; then
+        # Refresh only the signed feed without removing unrelated package lists.
+        set -- -o "Dir::Etc::sourcelist=$source_file" -o Dir::Etc::sourceparts=-
+        sudo apt-get -o APT::Update::Error-Mode=any -o APT::Get::List-Cleanup=false "$@" update ||
+            die 'Could not refresh the Wobbegong feed. Check connectivity and retry repair.'
+        # APT can report success when the installed version is unavailable.
+        available=$(apt-cache "$@" madison wobbegong) || die 'Could not read the signed Wobbegong package index.'
+        candidate=$(printf '%s\n' "$available" | awk '$1 == "wobbegong" && $2 == "|" { print $3; exit }')
+        [ -n "$candidate" ] && dpkg --compare-versions "$candidate" ge "$installed" ||
+            die 'The signed feed has no current or newer Wobbegong package. Repair cancelled.'
+        sudo apt-get install -y --no-remove --reinstall "$@" "wobbegong=$candidate"
+    else
+        sudo apt-get -o APT::Update::Error-Mode=any update ||
+            die 'Could not refresh APT. Check connectivity and rerun setup.'
+        sudo apt-get install -y wobbegong
     fi
-    sudo apt-get install -y wobbegong
     commit_feed
     if [ "$automatic" = yes ]; then
         sudo apt-get install -y unattended-upgrades
@@ -416,7 +449,12 @@ else
         remember_file /etc/pacman.conf
         printf '\nInclude = /etc/pacman.d/wobbegong.conf\n' | sudo tee -a /etc/pacman.conf >/dev/null
     fi
-    if ! sudo pacman -Syu --needed wobbegong/wobbegong; then
+    if [ "$mode" = repair ]; then
+        set -- "wobbegong/wobbegong>=$installed"
+    else
+        set -- --needed wobbegong/wobbegong
+    fi
+    if ! sudo pacman -Syu "$@"; then
         die 'Upgrade interrupted. Finish a full system upgrade before installing packages.'
     fi
     commit_feed
@@ -451,6 +489,9 @@ fi
 
 check_vault after
 case "$mode" in
+    repair)
+        printf '%s\n' 'Package repair complete. Restart Wobbegong when ready to use the installed files.' \
+            'For a headless or router service, run systemctl --user daemon-reload before restarting the service manually.' ;;
     desktop)
         printf '%s\n' 'If no window opens, keep this terminal open. In another terminal run:' \
             '/usr/bin/wbg ui url' 'Open that URL in a local browser, then run:' '/usr/bin/wbg ui access-code'
