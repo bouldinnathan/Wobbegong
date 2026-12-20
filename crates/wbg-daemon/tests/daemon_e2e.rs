@@ -8266,6 +8266,15 @@ async fn headless_discord_package_imports_only_the_confirmed_server_channel() {
     std::fs::write(&zip_file, STANDARD.decode(fixture).unwrap()).unwrap();
     let zip = zip_file.to_str().unwrap();
     let zip_preview = run_wbg_cli(cli, &vault, &["archives", "inspect-package", zip]);
+    for args in [
+        vec!["archives", "inspect-package", selected, "--summary"],
+        vec!["archives", "inspect-package", zip, "--channel", "500/501"],
+    ] {
+        let details = run_wbg_cli(cli, &vault, &args);
+        assert_eq!(details["summary"]["scope"], "package_owner_messages_only");
+        assert_eq!(details["summary"]["distinct_messages"], 1);
+        assert!(!details.to_string().contains("Selected package message"));
+    }
     assert_eq!(
         zip_preview,
         json!({"channels": [
@@ -8465,6 +8474,18 @@ async fn headless_discord_inspection_and_selected_import_keep_channels_scoped() 
     assert_eq!(catalog["channels"][0]["channel_id"], "501");
     assert_eq!(catalog["channels"][0]["parts"], 2);
     assert_eq!(catalog["channels"][0]["messages"], 2);
+    let repeated = run_wbg_cli(
+        cli,
+        &vault_dir,
+        &["archives", "inspect", &files[0], &files[0], &files[2]],
+    );
+    assert_eq!(
+        repeated["channels"][0]["summary"],
+        json!({
+            "total_rows": 3, "distinct_messages": 2, "duplicate_rows": 1,
+            "additional_versions": 0, "coverage": "unknown",
+        })
+    );
     assert_eq!(catalog["channels"][1]["channel_id"], "502");
     assert!(!catalog.to_string().contains("First selected message"));
 
@@ -9184,6 +9205,28 @@ async fn saved_discord_channel_is_private_versioned_and_reopens_after_restart() 
     );
     assert_eq!(repeated, view);
 
+    // A missing row proves nothing. A specific removal report persists
+    // separately from the observed versions, even after older snapshots.
+    let mut omitted = export.clone();
+    omitted["messages"] = json!([]);
+    let (_, untouched) = other_api.post(route, save(&omitted, true)).await;
+    assert!(untouched["entries"][0].get("source_removed").is_none());
+    let mut reported = first_part.clone();
+    reported["messages"][0]["wobbegongSourceRemoved"] = json!(true);
+    let (code, observed) = other_api.post(route, save(&reported, true)).await;
+    assert_eq!(code, 200);
+    assert_eq!(observed["import_summary"]["new_removal_reports"], 1);
+    assert_eq!(observed["import_summary"]["unchanged_messages"], 0);
+    assert_eq!(observed["import_summary"]["new_versions"], 0);
+    let (_, replay) = other_api.post(route, restore(&snapshot, true)).await;
+    assert_eq!(replay["entries"][0]["source_removed"], true);
+    let (_, repeats) = other_api.post(route, save(&reported, true)).await;
+    assert!(
+        repeats["import_summary"]
+            .get("new_removal_reports")
+            .is_none()
+    );
+
     let first_file = files.path().join("part-one.json");
     let second_file = files.path().join("part-two.json");
     let mut first = first_part.clone();
@@ -9223,6 +9266,7 @@ async fn saved_discord_channel_is_private_versioned_and_reopens_after_restart() 
 
     let (_, results) = other_api.post(search, search_body(text)).await;
     assert_eq!(results["total"], 1);
+    assert_eq!(results["hits"][0]["source_removed"], true);
     assert_eq!(results["hits"][0]["previous_version"], true);
     other.shutdown().await;
 

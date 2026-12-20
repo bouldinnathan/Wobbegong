@@ -489,7 +489,7 @@ when a peer leaves. Follow the [shared storage decisions](DISCORD_COMMUNITY_BETA
 - [ ] COM-03 Finish encrypted channels, groups, threads, roles and search. Display effective audience, external participants and forwarding permissions.
 - [ ] COM-04 Rotate membership keys and enforce current access across history, media, caches and linked devices. Block backfill after a ban.
 - [ ] COM-05 Record affirmative agreement to versioned rules. Enforce export, retention, erasure, moderation, appeals and audit permissions.
-- [ ] COM-06 Preview selected Discord channels, omissions and duplicate counts. Resume interrupted imports and preserve observed versions and deletions.
+- [x] COM-06 Preview selected Discord channels, omissions and duplicate counts. Resume interrupted imports and preserve observed versions and deletions.
 - [ ] COM-07 Verify a permitted ongoing source and each viewer’s eligibility. Pause on uncertainty and revoke stale access. Exclude Discord DMs and private groups.
 - [ ] COM-08 Select export, Markdown, wiki, gaming and Git tools from user feedback. Check recording consent, extension isolation, API, bot and federation permissions.
 - [ ] COM-09 Support personal, work and temporary identities with optional recovery. Restrict management of company accounts to their disclosed scope and prevent cross-profile leaks.

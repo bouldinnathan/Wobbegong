@@ -24,12 +24,12 @@ use wbg_daemon::config::{RouterLimits, default_router_directory};
 use wbg_daemon::{
     CAPABILITY_HEADER, DISCORD_ARCHIVE_MAX_MESSAGES, DISCORD_ARCHIVE_MAX_SOURCE_BYTES,
     DISCORD_ARCHIVE_MAX_SOURCE_PARTS, DISCORD_ARCHIVE_SNAPSHOT_FORMAT, DaemonConfig, DaemonError,
-    DaemonIpcFile, DiscordExportInfo, compact_media_store, forget_default_vault,
-    headless_vault_selection_file, inspect_discord_export, parse_media_relay_limit,
-    parse_strict_loopback_ipc_addr, parse_vault_profile, read_daemon_ipc_file,
-    read_headless_vault_selection, read_saved_media_limit, read_saved_media_relay_limit,
-    remember_default_vault, validate_loopback_ipc_addr, write_saved_media_limit,
-    write_saved_media_relay_limit,
+    DaemonIpcFile, DiscordExportInfo, compact_media_store, discord_preview_rows,
+    forget_default_vault, headless_vault_selection_file, inspect_discord_export,
+    parse_media_relay_limit, parse_strict_loopback_ipc_addr, parse_vault_profile,
+    read_daemon_ipc_file, read_headless_vault_selection, read_saved_media_limit,
+    read_saved_media_relay_limit, remember_default_vault, validate_loopback_ipc_addr,
+    write_saved_media_limit, write_saved_media_relay_limit,
 };
 use wbg_overlay::MAX_ENVELOPE_PAYLOAD_LEN;
 use wbg_vault::DEFAULT_BLOCKSTORE_QUOTA_BYTES;
@@ -294,12 +294,33 @@ fn discord_id(value: &Value) -> Option<String> {
     }
 }
 
+// Compare only normalized versions of the same source message within one
+// server channel. No message IDs or content fingerprints leave this process.
+type PreviewRow = (u64, [u8; 32]);
+
+fn discord_summary(mut rows: Vec<PreviewRow>) -> Value {
+    let total = rows.len();
+    rows.sort_unstable();
+    rows.dedup();
+    let versions = rows.len();
+    rows.dedup_by_key(|row| row.0);
+    json!({
+        "total_rows": total,
+        "distinct_messages": rows.len(),
+        "duplicate_rows": total - versions,
+        "additional_versions": versions - rows.len(),
+        "coverage": "unknown",
+    })
+}
+
 #[derive(serde::Serialize)]
 struct ArchiveInputChannel {
     #[serde(flatten)]
     info: DiscordExportInfo,
     parts: usize,
     source_bytes: usize,
+    #[serde(skip)]
+    preview: Option<Vec<PreviewRow>>,
 }
 
 #[derive(Default)]
@@ -389,6 +410,7 @@ impl ArchiveInputSelection {
                 info,
                 parts: 1,
                 source_bytes: raw.len(),
+                preview: selected.is_none().then(Vec::new),
             }),
             Entry::Occupied(entry) => {
                 let channel = entry.into_mut();
@@ -403,13 +425,20 @@ impl ArchiveInputSelection {
                 channel
             }
         };
+        let too_large = channel.source_bytes > DISCORD_ARCHIVE_MAX_SOURCE_BYTES
+            || channel.info.messages > DISCORD_ARCHIVE_MAX_MESSAGES;
         if include {
-            if channel.source_bytes > DISCORD_ARCHIVE_MAX_SOURCE_BYTES
-                || channel.info.messages > DISCORD_ARCHIVE_MAX_MESSAGES
-            {
+            if too_large {
                 return Err("the selected channel exceeds 16 MiB or 20,000 messages".into());
             }
             self.selected_parts.push(raw);
+        } else if let Some(rows) = channel.preview.as_mut() {
+            // A missing part count must never look like a complete comparison.
+            if !too_large && let Some(part) = discord_preview_rows(&raw) {
+                rows.extend(part);
+            } else {
+                channel.preview = None;
+            }
         }
         Ok(())
     }
@@ -417,7 +446,18 @@ impl ArchiveInputSelection {
 
 fn inspect_archive_files(files: &[String]) -> std::result::Result<ExitCode, String> {
     let selection = inspect_archive_inputs(files, None)?;
-    let channels: Vec<_> = selection.channels.into_values().collect();
+    let channels: Vec<_> = selection
+        .channels
+        .into_values()
+        .map(|channel| {
+            let mut info = json!(channel);
+            info["summary"] = channel.preview.map_or_else(
+                || json!({"coverage": "unknown", "counts_unavailable": true}),
+                discord_summary,
+            );
+            info
+        })
+        .collect();
     let catalog = json!({ "channels": channels, "skipped_files": selection.skipped_files });
     println!("{catalog}");
     Ok(ExitCode::SUCCESS)
@@ -2545,14 +2585,18 @@ fn usage_text() -> &'static str {
         "  archives list             List saved Discord channels and archive storage usage\n",
         "  archives search           Read a JSON search object from stdin\n",
         "  archives open-message <GUILD_ID> <CHANNEL_ID> <MESSAGE_ID> [--observation-id ID] [--context N]\n",
-        "  archives inspect <FILE> [FILE ...]  List source channels without opening the vault\n",
+        "  archives inspect <FILE> [FILE ...]  List source channels and counts locally\n",
+        "    Counts compare selected rows only. Missing messages do not prove deletion.\n",
         "  archives import <FILE> [FILE ...] [--channel GUILD_ID/CHANNEL_ID] --consent\n",
         "  archives inspect <DISCORDCHATEXPORTER.zip>\n",
         "  archives import <DISCORDCHATEXPORTER.zip> --channel GUILD_ID/CHANNEL_ID --consent\n",
         "  archives inspect-discrub <DISCRUB.zip>\n",
+        "  archives inspect-discrub --channel GUILD_ID/CHANNEL_ID <PAGE> [PAGE ...]\n",
+        "  archives inspect-discrub <DISCRUB.zip> --channel GUILD_ID/CHANNEL_ID --group GROUP\n",
         "  archives import-discrub --channel GUILD_ID/CHANNEL_ID <PAGE> [PAGE ...] --consent\n",
         "  archives import-discrub <DISCRUB.zip> --channel GUILD_ID/CHANNEL_ID --group GROUP --consent\n",
-        "  archives inspect-package <CHANNEL_DIRECTORY|PACKAGE.zip>\n",
+        "  archives inspect-package <CHANNEL_DIRECTORY> [--summary]\n",
+        "  archives inspect-package <PACKAGE.zip> [--channel GUILD_ID/CHANNEL_ID]\n",
         "  archives import-package <CHANNEL_DIRECTORY> --consent\n",
         "  archives import-package <PACKAGE.zip> --channel GUILD_ID/CHANNEL_ID --consent\n",
         "  archives export <GUILD_ID> <CHANNEL_ID> --output <FILE>\n",
@@ -2719,15 +2763,26 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
         && command == "archives"
         && action == "inspect-package"
     {
-        let [input] = folders else {
-            return Err("usage: wbg archives inspect-package CHANNEL_DIRECTORY|PACKAGE.zip".into());
+        let mut inputs = folders.to_vec();
+        let channel = take_opt(&mut inputs, "--channel")?;
+        let summary = take_flag(&mut inputs, "--summary");
+        let [input] = inputs.as_slice() else {
+            return Err("usage: wbg archives inspect-package CHANNEL_DIRECTORY [--summary] or PACKAGE.zip [--channel GUILD_ID/CHANNEL_ID]".into());
         };
-        return discord_package::inspect(Path::new(input));
+        return discord_package::inspect(Path::new(input), channel.as_deref(), summary);
     }
     if let [command, action, inputs @ ..] = args.as_slice()
         && command == "archives"
         && action == "inspect-discrub"
     {
+        let mut pages = inputs.to_vec();
+        if let Some(channel) = take_opt(&mut pages, "--channel")? {
+            let group = take_opt(&mut pages, "--group")?;
+            if !(1..=DISCORD_ARCHIVE_MAX_SOURCE_PARTS).contains(&pages.len()) {
+                return Err("choose between 1 and 64 Discrub pages or one ZIP group".into());
+            }
+            return discrub::inspect_pages(&channel, &pages, group.as_deref());
+        }
         let [input] = inputs else {
             return Err("usage: wbg archives inspect-discrub DISCRUB.zip".into());
         };

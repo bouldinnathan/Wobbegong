@@ -7,8 +7,8 @@ use zeroize::Zeroizing;
 
 use super::super::archive_zip::{self, Directory, Input};
 use super::{
-    DISCORD_ARCHIVE_MAX_SOURCE_BYTES, MAX_DESCRIPTOR_BYTES, PackageChannel, build_source,
-    normalize_descriptor, parse_package_json, valid_discord_id,
+    DISCORD_ARCHIVE_MAX_SOURCE_BYTES, DiscordExportInfo, MAX_DESCRIPTOR_BYTES, PackageChannel,
+    build_source, normalize_descriptor, parse_package_json, valid_discord_id,
 };
 
 const MAX_CHANNEL_FOLDERS: usize = 2_048;
@@ -30,7 +30,7 @@ pub(super) fn inspect_archive(path: &Path) -> Result<Vec<PackageChannel>, String
 pub(super) fn load_selected_channel(
     path: &Path,
     selection: &str,
-) -> Result<Zeroizing<String>, String> {
+) -> Result<(DiscordExportInfo, Zeroizing<String>), String> {
     let (guild_id, channel_id) = selection
         .split_once('/')
         .filter(|(guild_id, channel_id)| valid_discord_id(guild_id) && valid_discord_id(channel_id))
@@ -46,7 +46,7 @@ pub(super) fn load_selected_channel(
         .ok_or("the selected transcript is missing from the Discord ZIP")?;
     let transcript =
         parse_package_json(&input.read_text(&entry, DISCORD_ARCHIVE_MAX_SOURCE_BYTES)?)?;
-    Ok(build_source(selected.channel, &transcript)?.1)
+    build_source(selected.channel, &transcript)
 }
 
 fn catalog(zip: &Directory<'_>, input: &Input) -> Result<BTreeMap<String, ZipChannel>, String> {

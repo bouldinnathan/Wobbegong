@@ -10,8 +10,8 @@ use zeroize::Zeroizing;
 use super::archive_zip::{self, Directory, Input, ZipEntry};
 use super::{
     ARCHIVES_PATH, DISCORD_ARCHIVE_MAX_MESSAGES, DISCORD_ARCHIVE_MAX_SOURCE_BYTES,
-    DISCORD_ARCHIVE_MAX_SOURCE_PARTS, discord_id, read_archive_file, send_archive_import,
-    valid_discord_id,
+    DISCORD_ARCHIVE_MAX_SOURCE_PARTS, discord_id, discord_preview_rows, discord_summary,
+    read_archive_file, send_archive_import, valid_discord_id,
 };
 
 const MAX_DISCRUB_GROUPS: usize = 2_048;
@@ -27,17 +27,24 @@ pub(super) fn inspect_zip(path: &Path) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-pub(super) fn import_pages(
-    data_dir: &Path,
-    target: &str,
+struct SelectedPages<'a> {
+    guild_id: &'a str,
+    channel_id: &'a str,
+    messages: Vec<Value>,
+    page_gaps: Option<u32>,
+}
+
+fn selected_pages<'a>(
+    target: &'a str,
     pages: &[String],
     group: Option<&str>,
-) -> Result<ExitCode, String> {
+) -> Result<SelectedPages<'a>, String> {
     let (guild_id, channel_id) = target
         .split_once('/')
         .filter(|(guild, channel)| valid_discord_id(guild) && valid_discord_id(channel))
         .ok_or("choose a saved Discord server channel as GUILD_ID/CHANNEL_ID")?;
     let mut messages = Vec::new();
+    let mut page_gaps = None;
     match (archive_zip::selection(pages)?, group) {
         (Some(path), Some(group)) => {
             let input = Input::open(path)?;
@@ -49,6 +56,8 @@ pub(super) fn import_pages(
             if pages.windows(2).any(|pair| pair[0].0 == pair[1].0) {
                 return Err("the selected Discrub ZIP group repeats a page number".into());
             }
+            // Only gaps between observed page numbers are knowable here.
+            page_gaps = Some(pages.windows(2).map(|pair| pair[1].0 - pair[0].0 - 1).sum());
             let total_bytes = pages.iter().fold(0u64, |sum, (_, entry)| {
                 sum.saturating_add(entry.uncompressed_size)
             });
@@ -79,6 +88,68 @@ pub(super) fn import_pages(
     if transcript.len() > DISCORD_ARCHIVE_MAX_SOURCE_BYTES {
         return Err("the selected Discrub transcript exceeds 16 MiB".into());
     }
+    Ok(SelectedPages {
+        guild_id,
+        channel_id,
+        messages,
+        page_gaps,
+    })
+}
+
+pub(super) fn inspect_pages(
+    target: &str,
+    pages: &[String],
+    group: Option<&str>,
+) -> Result<ExitCode, String> {
+    let SelectedPages {
+        guild_id,
+        channel_id,
+        messages,
+        page_gaps,
+    } = selected_pages(target, pages, group)?;
+    // Unlike import, standalone inspection has no saved channel to establish
+    // server scope. Reject rows without a matching source server ID.
+    if messages
+        .iter()
+        .any(|row| row["guild_id"].as_str() != Some(guild_id))
+    {
+        return Err("offline Discrub counts require a matching server ID on every message".into());
+    }
+    // Only the shared local normalizer receives this temporary wrapper.
+    // Discrub pages supply no channel type. No channel is created or saved.
+    let raw = Zeroizing::new(
+        json!({
+            "wobbegong_source": "discrub_json",
+            "guild": { "id": guild_id },
+            "channel": { "id": channel_id, "type": "GuildTextChat" },
+            "messages": messages,
+        })
+        .to_string(),
+    );
+    let rows = discord_preview_rows(&raw).ok_or("could not preview the selected Discrub pages")?;
+    let mut summary = discord_summary(rows);
+    if let Some(gaps) = page_gaps {
+        summary["missing_page_numbers_between_parts"] = json!(gaps);
+    }
+    println!(
+        "{}",
+        json!({"guild_id": guild_id, "channel_id": channel_id, "summary": summary})
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+pub(super) fn import_pages(
+    data_dir: &Path,
+    target: &str,
+    pages: &[String],
+    group: Option<&str>,
+) -> Result<ExitCode, String> {
+    let SelectedPages {
+        guild_id,
+        channel_id,
+        messages,
+        ..
+    } = selected_pages(target, pages, group)?;
     let path = format!("{ARCHIVES_PATH}/{guild_id}/{channel_id}/discrub");
     send_archive_import(
         data_dir,

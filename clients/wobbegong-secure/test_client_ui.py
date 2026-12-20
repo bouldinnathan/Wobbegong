@@ -617,6 +617,8 @@ class MockWbgdHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(200, {**saved, "import_summary": {
                 "new_messages": len(submitted - prior), "new_versions": 0,
                 "unchanged_messages": len(submitted & prior),
+                "resumed_observations": 1,
+                "new_removal_reports": 1,
             }})
             return
 
@@ -3254,7 +3256,7 @@ globalThis.window = {
         return Response.json({ hits: [{
           guild_id: "100", channel_id: "120", message_id: "121", channel_label: "From another vault",
           author: "Harbor", timestamp: "2026-11-26", excerpt: "Earlier forecast",
-          previous_version: true, observation_id: "a".repeat(64),
+          previous_version: true, observation_id: "a".repeat(64), source_removed: true,
         }, {
           guild_id: "100", channel_id: "120", message_id: "118", channel_label: "From another vault",
           author: "Harbor", timestamp: "2026-11-25", excerpt: "Different archived note",
@@ -4663,12 +4665,36 @@ const overlap = {
     ...secondArchivePart.messages,
   ],
 };
-await chooseArchive(firstArchivePart, overlap, firstArchivePart);
+const removalReport = { ...archive, messages: [{ ...archive.messages[0], wobbegongSourceRemoved: true }] };
+await chooseArchive(removalReport, overlap, firstArchivePart);
 const overlapPreview = collectText(byId.get("discord-archive-results"));
+const previewStatus = byId.get("discord-archive-status");
 if (!overlapPreview.includes("Updated coral forecast") || !overlapPreview.includes("Coral forecast") ||
     !overlapPreview.includes("Earlier observed versions") || !overlapPreview.includes("updated-map.png") ||
+    !previewStatus.textContent.includes("2 of 2 messages · 4 input rows · 1 additional version · 1 repeated row") ||
+    !previewStatus.textContent.includes("Private chats and media files are excluded") ||
+    !previewStatus.textContent.includes("Missing messages may be outside this export") ||
+    !byId.get("discord-discrub-help").textContent.includes("replaces the unsaved preview") ||
+    (overlapPreview.match(/Source removal reported/g) || []).length !== 1 ||
     (overlapPreview.match(/Coral forecast/g) || []).length !== 1 || savedDiscordCalls.length) {
   throw new Error("Overlapping parts should preview both distinct versions and deduplicate repeated observations before saving");
+}
+const discrubPages = byId.get("discord-discrub-files");
+const repeatedPage = new Blob([JSON.stringify([{
+  id: "104", channel_id: "101", guild_id: "100", timestamp: "2026-11-27T14:00:00Z", content: "Repeated Discrub row",
+  wobbegongSourceRemoved: true,
+}])]);
+const editedPage = new Blob([JSON.stringify([{
+  id: "104", channel_id: "101", guild_id: "100", timestamp: "2026-11-27T14:00:00Z", content: "Revised page",
+}])]);
+discrubPages.files = [repeatedPage, repeatedPage, editedPage];
+await discrubPages.dispatch("change");
+if (!previewStatus.textContent.includes("3 input rows · 1 additional version · 1 repeated row") ||
+    !collectText(byId.get("discord-archive-results")).includes("Revised page") ||
+    (collectText(byId.get("discord-archive-results")).match(/Repeated Discrub row/g) || []).length !== 1 ||
+    collectText(byId.get("discord-archive-results")).includes("Source removal reported") ||
+    byId.get("discord-archive-consent").checked || savedDiscordCalls.length) {
+  throw new Error("The Discrub preview should count repeated input before deduplication and wait for fresh consent");
 }
 await chooseArchive(firstArchivePart, otherArchiveChannel, secondArchivePart, privateArchiveFile);
 bundleChannel.value = "100/999";
@@ -4685,8 +4711,10 @@ if (!byId.get("discord-archive-status").textContent.includes("2 JSON parts") ||
 byId.get("discord-archive-query").value = "Harbor coral";
 await byId.get("discord-archive-query").dispatch("input");
 const archiveText = collectText(byId.get("discord-archive-results"));
-if (!archiveText.includes("Coral forecast") || archiveText.includes("Unrelated text")) {
-  throw new Error("Discord archive search must match both author and text");
+if (!archiveText.includes("Coral forecast") || archiveText.includes("Unrelated text") ||
+    !previewStatus.textContent.includes("2 input rows · 0 additional versions · 0 repeated rows") ||
+    !previewStatus.textContent.includes("Saving includes messages hidden by this filter")) {
+  throw new Error("Discord archive search must filter the view and keep the scope of saving clear");
 }
 await byId.get("btn-save-discord-archive").click();
 if (savedDiscordCalls.length) {
@@ -4709,7 +4737,9 @@ if (savedDiscordCalls.length !== 1 || savedDiscordCalls[0].authorized_to_retain 
       JSON.stringify([firstArchivePart, secondArchivePart].map((part) => JSON.stringify(part)))) {
   throw new Error("Saving must send only the two selected-channel parts with explicit consent");
 }
-if (!byId.get("discord-archive-status").textContent.includes("2 new messages, 0 additional versions, 0 already saved")) {
+if (!previewStatus.textContent.includes("2 new messages, 0 additional versions, 0 already saved") ||
+    !previewStatus.textContent.includes("1 new removal report") ||
+    !previewStatus.textContent.includes("Resumed 1 observation") || previewStatus.textContent.includes("input rows")) {
   throw new Error("The archive should display the server's import summary after a successful save");
 }
 const archiveUsage = byId.get("discord-archive-usage");
@@ -4893,7 +4923,8 @@ const channelSnapshot = {
     guild_id: "100", channel_id: "120", channel_type: "GuildTextChat",
     server: "Fixture server", channel: "From another vault", parent_id: null, parent: null,
     entries: [
-      { id: "121", ...snapshotContents, previous_versions: [{ ...snapshotContents, text: "Earlier forecast" }] },
+      { id: "121", ...snapshotContents, source_removed: true,
+        previous_versions: [{ ...snapshotContents, text: "Earlier forecast" }] },
       { id: "118", ...snapshotContents, text: "Older nearby note",
         previous_versions: [{ ...snapshotContents, text: "Earlier revision of nearby note" }] },
       { id: "122", ...snapshotContents, text: "Newer nearby note", previous_versions: [] },
@@ -4908,6 +4939,7 @@ if (!byId.get("discord-archive-status").textContent.includes("on its own")) {
 await chooseArchive(channelSnapshot);
 await byId.get("btn-save-discord-archive").click();
 if (savedDiscordCalls.length !== savedCount || !collectText(archiveResults).includes("Earlier forecast") ||
+    !collectText(archiveResults).includes("Source removal reported") || previewStatus.textContent.includes("input rows") ||
     collectText(archiveResults).includes("Erase saved message")) {
   throw new Error("The local snapshot preview must show earlier history and require fresh consent");
 }
@@ -4917,6 +4949,8 @@ await byId.get("btn-save-discord-archive").click();
 const savedSnapshot = savedDiscordCalls.at(-1);
 if (savedDiscordCalls.length !== savedCount + 1 || savedSnapshot.authorized_to_retain !== true ||
     savedSnapshot.snapshot?.archive.entries.find(({ id }) => id === "121").previous_versions[0].text !== "Earlier forecast" ||
+    savedSnapshot.snapshot.archive.entries.find(({ id }) => id === "121").source_removed !== true ||
+    (collectText(archiveResults).match(/Source removal reported/g) || []).length !== 1 ||
     !collectText(archiveResults).includes("Current forecast")) {
   throw new Error("The archive picker must send the selected snapshot and show the saved channel");
 }
@@ -4927,7 +4961,8 @@ const excerptSelectors = findNodes(archiveResults, (node) => node.tagName === "I
 const excerptActions = byId.get("discord-excerpt-actions");
 const copyExcerpts = findNodes(excerptActions, (node) =>
   node.tagName === "BUTTON" && node.textContent === "Copy selected excerpts as JSON")[0];
-if (excerptSelectors.length !== 2 || !copyExcerpts?.disabled) {
+if (excerptSelectors.length !== 2 || !copyExcerpts?.disabled ||
+    (collectText(archiveResults).match(/Source removal reported/g) || []).length !== 1) {
   throw new Error("Copying excerpts must require a selection from the displayed results");
 }
 const clipboardBeforeExcerpts = clipboardWrites.length;
@@ -4946,7 +4981,8 @@ if (clipboardWrites.length !== clipboardBeforeExcerpts + 1 ||
     excerpts.excerpts.length !== 1 || selectedExcerpt.excerpt !== "Earlier forecast" ||
     selectedExcerpt.guild_id !== "100" || selectedExcerpt.channel_id !== "120" ||
     selectedExcerpt.message_id !== "121" || selectedExcerpt.observation_id !== "a".repeat(64) ||
-    selectedExcerpt.previous_version !== true || clipboardWrites.at(-1).includes("historical fixture") ||
+    selectedExcerpt.previous_version !== true || selectedExcerpt.source_removed !== true ||
+    clipboardWrites.at(-1).includes("historical fixture") ||
     archiveSearchCalls.length !== callsBeforeExcerpts || focusedArchiveRequests.length !== readsBeforeExcerpts) {
   throw new Error("Copy must use only the selected excerpt and its saved version without opening the message");
 }
@@ -4971,6 +5007,7 @@ if (manualExcerpt.value || findNodes(excerptActions, (node) =>
 }
 const earlierRow = archiveResults.children[0];
 if (!collectText(earlierRow).includes("Matched earlier observed version") ||
+    !collectText(earlierRow).includes("Source removal reported") ||
     !collectText(earlierRow).includes("Earlier forecast") || collectText(earlierRow).includes("Current forecast") ||
     !collectText(archiveResults.children[1]).includes("Current forecast") ||
     focusedArchiveRequests.at(-1)?.observation_id !== "a".repeat(64) || document.activeElement !== earlierRow) {

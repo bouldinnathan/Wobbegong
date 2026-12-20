@@ -74,12 +74,18 @@ matches the open channel. The viewer lists groups from the ZIP directory and
 reads only the selected pages in the browser. Extracted JSON pages also work.
 Every message must carry the open channel's ID and any supplied server ID
 must match. A selection can contain up to 64 pages, 16 MiB, and 20,000
-messages. Preview and save each part of a split export separately. Saving
+messages. Select overlapping pages together to review repeated rows and
+distinct versions in page order. Adding pages replaces any unsaved preview.
+Save the first preview separately if you want to retain both. Each save
 requires fresh consent. The vault keeps edit times, reply references, and
 HTTPS attachment references when present. The ZIP and embedded media stay
 outside the vault. [Discrub ZIP page layout](https://github.com/pratherbytecraft/discrub/blob/90fa3c8474e4597e1396736752665926b32be9df/src/services/exportService.ts#L474-L522)
 
 Preview shows the selected server, channel, observed dates and message count.
+For source exports, it also counts input rows, earlier versions and repeated
+rows. A repeated row has the same message ID and normalized content. The
+preview compares the selected files only. The saved result also accounts for
+messages already in the vault and local erasure exclusions.
 Confirm you are authorized to retain the export, then choose **Save to vault**.
 The personal archive stores text, claimed author labels, timestamps, parent
 channel information, and supplied message and HTTPS attachment references in
@@ -93,6 +99,26 @@ stay under the same message. After each save, the viewer shows the number of
 new messages, additional versions, and selected messages already saved. A
 message with an explicit server or channel ID must match the selected channel.
 Absence from a partial export means coverage is unknown.
+
+**After an interruption**, select the same channel and files in the same order
+and confirm again. Wobbegong rereads the files and checks local erasures.
+Every 512 new observations it saves signing progress in the encrypted vault.
+No partial channel appears in search. One checkpoint holds up to 1,920,000
+bytes of signatures and digests, with a selection digest and time. It
+contains no transcript or file paths. A matching retry within 24 hours
+reuses this work and reports the number of resumed observations. A changed
+selection starts over. A successful save, channel removal or message erasure
+clears the checkpoint. Expired progress is discarded on opening the vault
+or starting the next import.
+
+**Source removal reported** means the file explicitly marked that message.
+Wobbegong recognizes the optional extension `"wobbegongSourceRemoved": true`
+on a server channel JSON message and `"source_removed": true` on a Wobbegong
+snapshot entry. These are unverified reports supplied by the file's creator.
+There is no live Discord deletion feed. Older exports leave the report in
+place. The archive keeps previously observed text and the report together
+until you erase the message or remove the channel. Local message erasure
+prevents reimport even when another file includes the original text.
 
 Choose **Search saved channels** to find terms in message text or author labels
 across the saved vault. Under **Saved archive search filters**, **Exact phrase
@@ -258,8 +284,9 @@ reports counts and preserves the file order for split exports.
 
 For a mixed selection of extracted DiscordChatExporter JSON files, list the
 source channels first. Inspection works with the daemon stopped. It reports
-server and channel IDs, part counts, message counts before merging, and
-skipped files.
+server and channel IDs, part counts, input rows, distinct messages,
+additional versions, repeated rows and skipped files. If the selected
+parts cannot be compared safely, the summary marks counts unavailable.
 
 ```sh
 wbg archives inspect ./exports/*.json
@@ -334,6 +361,20 @@ Inspection works with the daemon stopped and reads the ZIP directory.
 
 ```sh
 wbg archives inspect-discrub ./discrub.zip
+```
+
+For counts before saving, replace the sample channel and group with values
+from your export. Each command inspects just the selected source locally.
+An official package contains only the package owner's messages. Offline
+Discrub inspection needs a matching server ID on every row. A gap between
+ZIP page numbers can indicate an incomplete selection. Even consecutive
+pages give no guarantee of full coverage.
+
+```sh
+wbg archives inspect-package ./package.zip --channel GUILD_ID/CHANNEL_ID
+wbg archives inspect-package ./messages/c123456789 --summary
+wbg archives inspect-discrub ./discrub.zip --group GROUP --channel GUILD_ID/CHANNEL_ID
+wbg archives inspect-discrub --channel GUILD_ID/CHANNEL_ID ./discrub/*.json
 ```
 
 Open the vault and use `wbg archives list` to find the destination server/channel

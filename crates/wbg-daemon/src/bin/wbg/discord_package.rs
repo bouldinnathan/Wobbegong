@@ -12,19 +12,38 @@ use zeroize::Zeroizing;
 use super::archive_zip::open_archive_file;
 use super::{
     ARCHIVES_PATH, DISCORD_ARCHIVE_MAX_MESSAGES, DISCORD_ARCHIVE_MAX_SOURCE_BYTES,
-    DiscordExportInfo, discord_id, read_archive_contents, send_archive_import, valid_discord_id,
+    DiscordExportInfo, discord_id, discord_preview_rows, discord_summary, read_archive_contents,
+    send_archive_import, valid_discord_id,
 };
 
 const MAX_DESCRIPTOR_BYTES: usize = 16 * 1024;
 
-pub(super) fn inspect(input: &Path) -> Result<ExitCode, String> {
-    if input.is_dir() {
-        let (info, _) = load_channel(input)?;
-        println!("{}", json!(info));
-    } else {
-        let channels = zip_input::inspect_archive(input)?;
-        println!("{}", json!({ "channels": channels }));
+pub(super) fn inspect(
+    input: &Path,
+    channel: Option<&str>,
+    summary: bool,
+) -> Result<ExitCode, String> {
+    let (info, source) = match (input.is_dir(), channel) {
+        (true, None) => load_channel(input)?,
+        (true, Some(_)) => return Err("an extracted folder already selects the channel".into()),
+        (false, Some(channel)) => zip_input::load_selected_channel(input, channel)?,
+        (false, None) if summary => {
+            return Err("choose one server channel with --channel GUILD_ID/CHANNEL_ID".into());
+        }
+        (false, None) => {
+            let channels = zip_input::inspect_archive(input)?;
+            println!("{}", json!({ "channels": channels }));
+            return Ok(ExitCode::SUCCESS);
+        }
+    };
+    let mut view = json!(info);
+    if summary || channel.is_some() {
+        let rows =
+            discord_preview_rows(&source).ok_or("could not preview the selected transcript")?;
+        view["summary"] = discord_summary(rows);
+        view["summary"]["scope"] = json!("package_owner_messages_only");
     }
+    println!("{view}");
     Ok(ExitCode::SUCCESS)
 }
 
@@ -36,7 +55,7 @@ pub(super) fn import(
     let source = match (input.is_dir(), channel) {
         (true, None) => load_channel(input)?.1,
         (true, Some(_)) => return Err("an extracted folder already selects the channel".into()),
-        (false, Some(channel)) => zip_input::load_selected_channel(input, channel)?,
+        (false, Some(channel)) => zip_input::load_selected_channel(input, channel)?.1,
         (false, None) => return Err("use --channel GUILD_ID/CHANNEL_ID with a Discord ZIP".into()),
     };
     send_archive_import(

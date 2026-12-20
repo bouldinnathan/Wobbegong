@@ -443,6 +443,16 @@ CREATE TABLE IF NOT EXISTS discord_archive_erasures (
     message_marker BLOB NOT NULL CHECK (length(message_marker) = 32),
     PRIMARY KEY (guild_id, channel_id, message_marker)
 );
+
+-- One private retry buffer per vault. Each record is a 32-byte fact digest
+-- followed by its 64-byte local signature. Never stage a second transcript.
+CREATE TABLE IF NOT EXISTS discord_import_progress (
+    slot INTEGER PRIMARY KEY CHECK(slot = 1),
+    selection BLOB NOT NULL CHECK(length(selection) = 32),
+    observed_ms INTEGER NOT NULL CHECK(observed_ms >= 0),
+    proofs BLOB NOT NULL CHECK(length(proofs) <= 1920000 AND length(proofs) % 96 = 0)
+);
+DELETE FROM discord_import_progress WHERE observed_ms < (unixepoch() - 86400) * 1000;
 ";
 
 /// Headless-safe `SQLCipher` 4 endpoint state database.
@@ -1126,6 +1136,64 @@ impl VaultDb {
             .optional()?)
     }
 
+    /// Resume signing only for the same selection within a day of interruption.
+    ///
+    /// # Errors
+    /// Returns a vault error if the retry buffer cannot be read or cleared.
+    pub fn discord_import_progress(
+        &self,
+        selection: &[u8; 32],
+        now_ms: u64,
+    ) -> Result<Option<(u64, Vec<u8>)>> {
+        let conn = self.lock_conn()?;
+        let now_ms = u64_to_sql(now_ms, "Discord import time")?;
+        conn.execute(
+            "DELETE FROM discord_import_progress
+             WHERE selection != ?1 OR observed_ms NOT BETWEEN ?2 AND ?3",
+            params![selection, now_ms.saturating_sub(86_400_000), now_ms],
+        )?;
+        conn.query_row(
+            "SELECT observed_ms, proofs FROM discord_import_progress WHERE selection = ?1",
+            params![selection],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?
+        .map(|(stamp, proofs)| Ok((sql_to_u64(stamp, "Discord import time")?, proofs)))
+        .transpose()
+    }
+
+    /// Save a bounded prefix of local observation signatures in the encrypted vault.
+    ///
+    /// # Errors
+    /// Returns a vault error on an invalid length or failed write.
+    pub fn checkpoint_discord_import(
+        &self,
+        selection: &[u8; 32],
+        observed_ms: u64,
+        proofs: &[u8],
+    ) -> Result<()> {
+        self.lock_conn()?.execute(
+            "INSERT OR REPLACE INTO discord_import_progress (slot, selection, observed_ms, proofs)
+             VALUES (1, ?1, ?2, ?3)",
+            params![
+                selection,
+                u64_to_sql(observed_ms, "Discord import time")?,
+                proofs
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Discard an uncommitted import after validation or storage failure.
+    ///
+    /// # Errors
+    /// Returns a vault error if the database cannot remove the checkpoint.
+    pub fn discard_discord_import(&self) -> Result<()> {
+        self.lock_conn()?
+            .execute("DELETE FROM discord_import_progress", [])?;
+        Ok(())
+    }
+
     /// Replaces one personal archive atomically within the vault's archive allowance.
     ///
     /// # Errors
@@ -1158,6 +1226,7 @@ impl VaultDb {
              ON CONFLICT(guild_id, channel_id) DO UPDATE SET label = excluded.label, archive = excluded.archive",
             params![guild_id, channel_id, label, archive],
         )?;
+        tx.execute("DELETE FROM discord_import_progress", [])?;
         tx.commit()?;
         Ok(())
     }
@@ -1205,6 +1274,7 @@ impl VaultDb {
              VALUES (?1, ?2, ?3)",
             params![guild_id, channel_id, marker],
         )?;
+        tx.execute("DELETE FROM discord_import_progress", [])?;
         tx.commit()?;
         Ok(true)
     }
@@ -1214,11 +1284,15 @@ impl VaultDb {
     /// # Errors
     /// Returns a vault error if the database cannot commit the removal.
     pub fn delete_discord_archive(&self, guild_id: &str, channel_id: &str) -> Result<bool> {
-        let conn = self.lock_conn()?;
-        Ok(conn.execute(
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let removed = tx.execute(
             "DELETE FROM discord_archives WHERE guild_id = ?1 AND channel_id = ?2",
             params![guild_id, channel_id],
-        )? != 0)
+        )? != 0;
+        tx.execute("DELETE FROM discord_import_progress", [])?;
+        tx.commit()?;
+        Ok(removed)
     }
 
     // -------------------------------------------------------------------------

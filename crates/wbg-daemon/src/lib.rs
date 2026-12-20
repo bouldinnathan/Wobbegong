@@ -50,7 +50,7 @@ pub use config::{
 pub use discord_archive::{
     DISCORD_ARCHIVE_MAX_MESSAGES, DISCORD_ARCHIVE_MAX_SOURCE_BYTES,
     DISCORD_ARCHIVE_MAX_SOURCE_PARTS, DISCORD_ARCHIVE_SNAPSHOT_FORMAT, DiscordExportInfo,
-    inspect_discord_export,
+    discord_preview_rows, inspect_discord_export,
 };
 pub use error::{DaemonError, Result};
 pub use ipc::{CAPABILITY_HEADER, LOOPBACK_HOST, STRICT_UI_CSP, UI_CSRF_HEADER};

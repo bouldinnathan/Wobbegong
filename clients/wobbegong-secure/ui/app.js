@@ -11000,7 +11000,8 @@
         entry: entries.get(entry.folder + "/messages"),
       });
     }
-    return { kind: "package", file, channels };
+    const transcripts = Array.from(entries.values()).filter((entry) => entry.kind === "messages").length;
+    return { kind: "package", file, channels, skipped: transcripts - channels.size };
   }
 
   function discordChannelZipEntry(name) {
@@ -11140,11 +11141,9 @@
         }
         for (const row of rows) {
           const message = discrubMessage(row, selected);
-          const previous = messages.get(message.id);
-          if (previous && JSON.stringify(previous) !== JSON.stringify(message)) {
-            throw new Error("These pages contain different versions of the same message. Import the versions separately.");
-          }
-          messages.set(message.id, message);
+          // Keep distinct observations of one ID in page order. The shared
+          // preview groups versions and enforces the per-message limit.
+          messages.set(JSON.stringify(message), message);
         }
       }
       const normalized = JSON.stringify({
@@ -11159,7 +11158,9 @@
       if (new TextEncoder().encode(normalized).length > MAX_DISCORD_ARCHIVE_BYTES) {
         throw new Error("The selected transcript exceeds the 16 MiB import limit.");
       }
-      setDiscordArchive(parseDiscordArchive(JSON.parse(normalized)), normalized, { keepDiscrubZip: true });
+      const preview = parseDiscordArchive(JSON.parse(normalized));
+      preview.sourceMessageCount = rowCount;
+      setDiscordArchive(preview, normalized, { keepDiscrubZip: true });
     } catch (err) {
       if (isCurrent()) {
         setDiscordArchive(selected, previousSource, { keepQuery: true, messageId, keepDiscrubZip: true });
@@ -11251,6 +11252,7 @@
     }
     for (const message of messages) {
       if (!validId(message?.id) || typeof message.content !== "string" ||
+          (message.wobbegongSourceRemoved !== undefined && typeof message.wobbegongSourceRemoved !== "boolean") ||
           typeof message.timestamp !== "string") {
         throw new Error("This archive has an unsupported message format.");
       }
@@ -11271,6 +11273,8 @@
         : [];
       entries.push({
         id: message.id,
+        source_removed: (sourceFormat === undefined || sourceFormat === "channel_json") &&
+          message.wobbegongSourceRemoved === true,
         author: fromPackage ? "Package owner" :
           typeof author === "string" && author.trim() ? Array.from(author).slice(0, 100).join("") : "Unknown author",
         timestamp: message.timestamp,
@@ -11331,11 +11335,13 @@
     const ids = new Set();
     const entries = archive.entries.map((entry) => {
       if (!validId(entry?.id) || ids.has(entry.id) ||
+          (entry.source_removed !== undefined && typeof entry.source_removed !== "boolean") ||
           !Array.isArray(entry.previous_versions) || entry.previous_versions.length >= MAX_DISCORD_MESSAGE_VERSIONS) {
         throw new Error("This Wobbegong export has an invalid message ID or version history.");
       }
       ids.add(entry.id);
-      return { id: entry.id, ...contents(entry), previous_versions: entry.previous_versions.map(contents) };
+      return { id: entry.id, ...contents(entry), source_removed: entry.source_removed === true || undefined,
+        previous_versions: entry.previous_versions.map(contents) };
     });
     const { guild_id, channel_id, channel_type, server, channel, parent_id, parent } = archive;
     return { guild_id, channel_id, channel_type, server, channel, parent_id, parent, entries };
@@ -11343,11 +11349,14 @@
 
   function groupDiscordPreviewVersions(entries) {
     const groups = new Map();
-    for (const entry of entries) {
+    // A removal report applies to the message ID, independent of its observed text versions.
+    for (const { source_removed, ...entry } of entries) {
       if (!groups.has(entry.id)) {
-        groups.set(entry.id, { seen: new Set(), versions: [] });
+        groups.set(entry.id, { seen: new Set(), versions: [], removed: false });
       }
-      const { seen, versions } = groups.get(entry.id);
+      const group = groups.get(entry.id);
+      group.removed ||= source_removed === true;
+      const { seen, versions } = group;
       const content = JSON.stringify(entry);
       if (seen.has(content)) {
         continue;
@@ -11358,8 +11367,8 @@
       seen.add(content);
       versions.push(entry);
     }
-    return Array.from(groups.values(), ({ versions }) =>
-      ({ ...versions.at(-1), previous_versions: versions.slice(0, -1) }));
+    return Array.from(groups.values(), ({ versions, removed }) =>
+      ({ ...versions.at(-1), source_removed: removed || undefined, previous_versions: versions.slice(0, -1) }));
   }
 
   function clearDiscordArchive() {
@@ -11467,13 +11476,21 @@
     }
   }
 
+  function appendDiscordRemovalNote(row, reported) {
+    if (reported === true) {
+      row.appendChild(makeEl("p", "muted-note",
+        "Source removal reported in the file. This is unverified and does not erase saved copies."));
+    }
+  }
+
   function discordMessageRow(message, showVersions = false, navigation = null,
-    { skipVersion = null, versionLabel = null } = {}) {
+    { skipVersion = null, versionLabel = null, removed = message.source_removed } = {}) {
     const row = makeEl("article");
     if (versionLabel) {
       row.appendChild(makeEl("p", "muted-note", versionLabel));
     }
     row.appendChild(makeEl("strong", "", message.author + " · " + message.timestamp));
+    appendDiscordRemovalNote(row, removed);
     if (message.source_format === "discord_data_package") {
       row.appendChild(makeEl("p", "muted-note", "Discord Data Package"));
     } else if (message.source_format === "discrub_json") {
@@ -11505,6 +11522,24 @@
       row.appendChild(details);
     }
     return row;
+  }
+
+  function discordPreviewSummary(archive, filtered) {
+    const extra = archive.entries.reduce((count, entry) => count + (entry.previous_versions?.length || 0), 0);
+    const rows = archive.sourceMessageCount;
+    const counts = [];
+    // Snapshots already group versions and don't record the original input row count.
+    if (rows !== undefined) {
+      counts.push(rows + (rows === 1 ? " input row" : " input rows"));
+    }
+    counts.push(extra + (extra === 1 ? " additional version" : " additional versions"));
+    if (rows !== undefined) {
+      const repeats = rows - archive.entries.length - extra;
+      counts.push(repeats + (repeats === 1 ? " repeated row" : " repeated rows"));
+    }
+    return " · " + counts.join(" · ") + ". Private chats and media files are excluded. " +
+      "Missing messages may be outside this export." +
+      (filtered ? " Saving includes messages hidden by this filter." : "");
   }
 
   function renderDiscordArchive() {
@@ -11545,7 +11580,8 @@
     const canAddDiscrub = Boolean(discordArchive?.channel_type && !discordSavedSearch);
     el("discord-discrub-picker").classList.toggle("hidden", !canAddDiscrub);
     el("discord-discrub-help").textContent = canAddDiscrub
-      ? "Choose a ZIP or JSON pages for #" + discordArchive.channel + "." : "";
+      ? "Choose a ZIP or JSON pages for #" + discordArchive.channel + "." +
+        (discordArchiveSource ? " This replaces the unsaved preview. Save it first to keep both." : "") : "";
     if (discordSavedSearch) {
       renderSavedDiscordSearch(status, results, discordSavedSearch);
       return;
@@ -11589,20 +11625,24 @@
       ` · ${summary.new_messages} new message${summary.new_messages === 1 ? "" : "s"}, ` +
       `${summary.new_versions} additional version${summary.new_versions === 1 ? "" : "s"}, ` +
       `${summary.unchanged_messages} already saved` +
-      (summary.erased_messages_skipped ? ` · ${summary.erased_messages_skipped} previously erased` : "") : "";
+      (summary.new_removal_reports ? ` · ${summary.new_removal_reports} new removal report` +
+        (summary.new_removal_reports === 1 ? "" : "s") : "") +
+      (summary.erased_messages_skipped ? ` · ${summary.erased_messages_skipped} previously erased` : "") +
+      (Number.isSafeInteger(summary.resumed_observations) ? ` · Resumed ${summary.resumed_observations} observation` +
+        (summary.resumed_observations === 1 ? "" : "s") : "") : "";
     status.textContent = channelPath.join(" / ") + dates + parts + " · " +
       (showingContext ? "Showing " + matches.length + " saved messages around the selection" :
         discordArchiveMessageId && !matches.length ? "Message is no longer in this saved channel." :
         matches.length + " of " + (focused?.channel_message_count ?? entries.length) +
         " messages" + (matches.length > 50 ? " · showing 50" : "")) +
-      importNote;
+      (discordArchiveSource ? discordPreviewSummary(discordArchive, matches.length < entries.length) : importNote);
     for (const message of matches.slice(-50).reverse()) {
       const anchor = message.id === discordArchiveMessageId;
       const index = anchor ? focused?.matched_previous_index : null;
       const earlier = Number.isInteger(index) ? message.previous_versions?.[index] : null;
       if (earlier) {
         const earlierRow = discordMessageRow(earlier, false, navigation, {
-          versionLabel: "Matched earlier observed version",
+          versionLabel: "Matched earlier observed version", removed: message.source_removed,
         });
         earlierRow.dataset.discordFocus = "true";
         results.appendChild(earlierRow);
@@ -11641,6 +11681,7 @@
       row.appendChild(makeEl("strong", "", hit.channel_label));
       row.appendChild(makeEl("p", "muted-note", hit.author + " · " + hit.timestamp +
         (hit.previous_version ? " · Earlier observed version" : "")));
+      appendDiscordRemovalNote(row, hit.source_removed);
       row.appendChild(makeEl("div", "", hit.excerpt || "(No message text)"));
       if (hit.attachment_file_name) {
         row.appendChild(makeEl("p", "code-break", hit.attachment_file_name));
@@ -11678,10 +11719,10 @@
         }
         const excerpts = search.hits.filter((hit) => selected.has(hit)).map(({
           guild_id, channel_id, message_id, observation_id, channel_label,
-          author, timestamp, excerpt, previous_version,
+          author, timestamp, excerpt, previous_version, source_removed,
         }) => ({
           guild_id, channel_id, message_id, observation_id, channel_label,
-          author, timestamp, excerpt, previous_version,
+          author, timestamp, excerpt, previous_version, source_removed: source_removed === true || undefined,
         }));
         return copyCompactCode(copy, JSON.stringify({
           format: "wobbegong.discord-search-excerpts",
@@ -11828,6 +11869,7 @@
       }
     }
     if (collectParts) {
+      preview.sourceMessageCount = messageCount;
       preview.entries = groupDiscordPreviewVersions(entries);
     }
     return { archive: preview, source: split ? rawParts : rawParts[0] };
@@ -11863,7 +11905,7 @@
           return;
         }
         if (!bundle.channels.size) {
-          status.textContent = "No supported server channels were found.";
+          status.textContent = "No supported server channels were found." + discordSkippedNote(bundle);
           return;
         }
         if (isZip || bundle.channels.size > 1 || bundle.skipped) {
@@ -11885,6 +11927,14 @@
     }
   }
 
+  function discordSkippedNote(bundle) {
+    if (!bundle?.skipped) {
+      return "";
+    }
+    const noun = bundle.kind === "package" ? "channel transcript" : "unsupported file";
+    return " " + bundle.skipped + " " + noun + (bundle.skipped === 1 ? " was skipped." : "s were skipped.");
+  }
+
   function setDiscordBundle(bundle) {
     discordBundle = bundle;
     el("discord-package-picker").classList.toggle("hidden", !bundle);
@@ -11892,13 +11942,8 @@
     el("discord-package-label").textContent = isPackage
       ? "Server channel in the Discord package" : "Server channel in this export";
     const help = el("discord-package-help");
-    const skipped = bundle?.skipped || 0;
-    help.textContent = "";
-    if (isPackage) {
-      help.textContent = "The package contains messages sent by its owner.";
-    } else if (skipped) {
-      help.textContent = skipped + (skipped === 1 ? " unsupported file was skipped." : " unsupported files were skipped.");
-    }
+    help.textContent = ((isPackage ? "Only messages sent by the package owner are included." : "") +
+      discordSkippedNote(bundle)).trim();
     help.classList.toggle("hidden", !help.textContent);
     const select = el("discord-package-channel");
     const prompt = makeEl("option", "", "Choose a server channel");

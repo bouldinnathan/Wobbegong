@@ -71,6 +71,8 @@ struct SnapshotChannel {
 #[derive(Deserialize, Serialize)]
 struct SnapshotEntry {
     id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    source_removed: bool,
     #[serde(flatten)]
     contents: MessageContents,
     previous_versions: Vec<MessageContents>,
@@ -83,6 +85,10 @@ struct ImportSummary {
     unchanged_messages: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     erased_messages_skipped: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resumed_observations: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    new_removal_reports: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -229,6 +235,32 @@ pub fn inspect_discord_export(raw: &str) -> Option<DiscordExportInfo> {
     })
 }
 
+/// Returns message IDs and normalized version fingerprints for a local
+/// preview. Keep these transient and group them within one selected channel.
+#[must_use]
+pub fn discord_preview_rows(raw: &str) -> Option<Vec<(u64, [u8; 32])>> {
+    if raw.len() > DISCORD_ARCHIVE_MAX_SOURCE_BYTES {
+        return None;
+    }
+    let source: SourceExport = serde_json::from_str(raw).ok()?;
+    validate_channel_ids(&source.guild.id, &source.channel.id).ok()?;
+    if !source.channel.is_server_channel()
+        || source.messages.len() > DISCORD_ARCHIVE_MAX_MESSAGES
+        || !source.messages_match_channel()
+    {
+        return None;
+    }
+    source
+        .messages
+        .into_iter()
+        .map(|message| {
+            let (id, contents) = message.normalize(source.source_format).ok()?;
+            let bytes = zeroize::Zeroizing::new(serde_json::to_vec(&contents).ok()?);
+            Some((id, *blake3::hash(&bytes).as_bytes()))
+        })
+        .collect()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 enum ArchiveSource {
@@ -272,6 +304,8 @@ impl SourceChannel {
 #[serde(rename_all = "camelCase")]
 struct SourceMessage {
     id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    wobbegong_source_removed: bool,
     #[serde(rename = "channel_id")]
     channel_id: Option<String>,
     #[serde(rename = "guild_id")]
@@ -351,11 +385,22 @@ struct SavedChannel {
     parent: Option<String>,
     signer: String,
     messages: BTreeMap<u64, Vec<ObservedVersion>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    removals: BTreeMap<u64, RemovalReport>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct RemovalReport {
+    observed_at_ms: u64,
+    source_digest: String,
+    signature: String,
 }
 
 #[derive(Serialize)]
 struct DisplayMessage<'a> {
     id: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    source_removed: bool,
     #[serde(flatten)]
     contents: &'a MessageContents,
     previous_versions: Vec<&'a MessageContents>,
@@ -368,6 +413,8 @@ struct ArchiveSearchHit {
     channel_label: String,
     message_id: String,
     observation_id: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    source_removed: bool,
     author: String,
     timestamp: String,
     excerpt: String,
@@ -497,14 +544,16 @@ fn load_channel(vault: &VaultDb, guild_id: &str, channel_id: &str) -> Result<Opt
         .transpose()
 }
 
-fn display_message(
+fn display_message<'a>(
+    saved: &SavedChannel,
     id: u64,
-    versions: &[ObservedVersion],
+    versions: &'a [ObservedVersion],
     include_previous: bool,
-) -> Option<DisplayMessage<'_>> {
+) -> Option<DisplayMessage<'a>> {
     let (latest, previous) = versions.split_last()?;
     Some(DisplayMessage {
         id: id.to_string(),
+        source_removed: saved.removals.contains_key(&id),
         contents: &latest.contents,
         previous_versions: if include_previous {
             previous.iter().map(|version| &version.contents).collect()
@@ -518,7 +567,7 @@ fn channel_view(guild_id: &str, channel_id: &str, saved: &SavedChannel) -> Value
     let entries = saved
         .messages
         .iter()
-        .filter_map(|(id, versions)| display_message(*id, versions, true))
+        .filter_map(|(id, versions)| display_message(saved, *id, versions, true))
         .collect();
     archive_view(guild_id, channel_id, saved, entries)
 }
@@ -534,41 +583,213 @@ fn archive_view(
         "parent_id": saved.parent_id, "entries": entries })
 }
 
-fn record_observation(
-    rt: &UnlockedRuntime,
-    saved: &mut SavedChannel,
-    channel_ids: (&str, &str),
-    id: u64,
-    contents: MessageContents,
+// Re-read and validate the chosen files on every attempt. Only reuse local
+// signing work, never the permission to import or an earlier copy of a row.
+const PROOF_BYTES: usize = 32 + 64;
+const CHECKPOINT_ROWS: usize = 512;
+
+struct ImportSession<'a> {
+    rt: &'a UnlockedRuntime,
+    channel: (&'a str, &'a str),
+    selection: [u8; 32],
     observed_at_ms: u64,
-    digest: &str,
-) -> Result<()> {
-    let versions = saved.messages.entry(id).or_default();
-    if versions.iter().any(|version| version.contents == contents) {
-        return Ok(());
+    proofs: Vec<u8>,
+    cursor: usize,
+    resumed: usize,
+    removals: usize,
+    checkpointed: bool,
+}
+
+impl<'a> ImportSession<'a> {
+    fn checkpoint_digest(
+        selection: &[u8; 32],
+        observed_at_ms: u64,
+        records: &[u8],
+    ) -> blake3::Hash {
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"wbg.discord-signed-progress.v1");
+        hash.update(selection);
+        hash.update(&observed_at_ms.to_be_bytes());
+        hash.update(records);
+        hash.finalize()
     }
-    if versions.len() >= MAX_VERSIONS {
-        return Err(DaemonError::PayloadTooLarge);
+
+    fn start(
+        rt: &'a UnlockedRuntime,
+        channel: (&'a str, &'a str),
+        signer: &str,
+        digests: impl IntoIterator<Item = blake3::Hash>,
+    ) -> Result<Self> {
+        let mut input = blake3::Hasher::new();
+        input.update(&serde_json::to_vec(&(
+            "wbg.discord-retry.v1",
+            channel,
+            signer,
+        ))?);
+        for digest in digests {
+            input.update(digest.as_bytes());
+        }
+        let selection = *input.finalize().as_bytes();
+        let now = unix_ms();
+        let mut observed_at_ms = now;
+        let mut proofs = Vec::new();
+        if let Some((stamp, mut buffer)) = rt.vault.discord_import_progress(&selection, now)? {
+            // The last record authenticates the entire prefix, including
+            // every cached signature and the exact selection and timestamp.
+            let size = buffer.len().saturating_sub(PROOF_BYTES);
+            let (records, seal) = buffer.split_at(size);
+            let digest = Self::checkpoint_digest(&selection, stamp, records);
+            if size > 0
+                && size.is_multiple_of(CHECKPOINT_ROWS * PROOF_BYTES)
+                && let Some(signature) = seal.strip_prefix(digest.as_bytes())
+                && let Ok(signature) = signature.try_into()
+                && rt
+                    .descriptor
+                    .verify_message(digest.as_bytes(), signature)
+                    .is_ok()
+            {
+                buffer.truncate(size);
+                proofs = buffer;
+                observed_at_ms = stamp;
+            } else {
+                rt.vault.discard_discord_import()?;
+            }
+        }
+        Ok(Self {
+            rt,
+            channel,
+            selection,
+            observed_at_ms,
+            checkpointed: !proofs.is_empty(),
+            proofs,
+            cursor: 0,
+            resumed: 0,
+            removals: 0,
+        })
     }
-    let (guild_id, channel_id) = channel_ids;
-    let facts = serde_json::to_vec(&(
-        "wbg.discord-archive.v1",
-        guild_id,
-        channel_id,
-        &saved.kind,
-        id,
-        observed_at_ms,
-        digest,
-        &contents,
-    ))?;
-    let signature = hex::encode(rt.identity.sign(blake3::hash(&facts).as_bytes()));
-    versions.push(ObservedVersion {
-        contents,
-        observed_at_ms,
-        source_digest: digest.to_string(),
-        signature,
-    });
-    Ok(())
+
+    fn sign(&mut self, facts: &[u8]) -> Result<String> {
+        let digest = blake3::hash(facts);
+        if let Some(record) = self.proofs.get(self.cursor..self.cursor + PROOF_BYTES)
+            && &record[..32] == digest.as_bytes()
+        {
+            self.cursor += PROOF_BYTES;
+            self.resumed += 1;
+            return Ok(hex::encode(&record[32..]));
+        }
+        self.proofs.truncate(self.cursor);
+        let signature = self.rt.identity.sign(digest.as_bytes());
+        // Snapshots can have many versions. Bound the retry buffer separately
+        // from the archive and finish any excess observations in memory.
+        if self.cursor < DISCORD_ARCHIVE_MAX_MESSAGES * PROOF_BYTES {
+            self.proofs.extend_from_slice(digest.as_bytes());
+            self.proofs.extend_from_slice(&signature);
+            self.cursor += PROOF_BYTES;
+            if self.cursor.is_multiple_of(CHECKPOINT_ROWS * PROOF_BYTES) {
+                let digest =
+                    Self::checkpoint_digest(&self.selection, self.observed_at_ms, &self.proofs);
+                self.proofs.extend_from_slice(digest.as_bytes());
+                self.proofs
+                    .extend_from_slice(&self.rt.identity.sign(digest.as_bytes()));
+                self.rt.vault.checkpoint_discord_import(
+                    &self.selection,
+                    self.observed_at_ms,
+                    &self.proofs,
+                )?;
+                self.proofs.truncate(self.cursor);
+                self.checkpointed = true;
+            }
+        }
+        Ok(hex::encode(signature))
+    }
+
+    fn observe(
+        &mut self,
+        saved: &mut SavedChannel,
+        id: u64,
+        contents: MessageContents,
+        digest: &str,
+    ) -> Result<()> {
+        let versions = saved.messages.entry(id).or_default();
+        if versions.iter().any(|version| version.contents == contents) {
+            return Ok(());
+        }
+        if versions.len() >= MAX_VERSIONS {
+            return Err(DaemonError::PayloadTooLarge);
+        }
+        let (guild_id, channel_id) = self.channel;
+        let observed_at_ms = self.observed_at_ms;
+        let facts = zeroize::Zeroizing::new(serde_json::to_vec(&(
+            "wbg.discord-archive.v1",
+            guild_id,
+            channel_id,
+            &saved.kind,
+            id,
+            observed_at_ms,
+            digest,
+            &contents,
+        ))?);
+        versions.push(ObservedVersion {
+            contents,
+            observed_at_ms,
+            source_digest: digest.to_string(),
+            signature: self.sign(&facts)?,
+        });
+        Ok(())
+    }
+
+    fn report_removal(&mut self, saved: &mut SavedChannel, id: u64, digest: &str) -> Result<()> {
+        if saved.removals.contains_key(&id) {
+            return Ok(());
+        }
+        let facts = serde_json::to_vec(&(
+            "wbg.discord-removal-report.v1",
+            self.channel,
+            &saved.kind,
+            id,
+            self.observed_at_ms,
+            digest,
+        ))?;
+        saved.removals.insert(
+            id,
+            RemovalReport {
+                observed_at_ms: self.observed_at_ms,
+                source_digest: digest.to_string(),
+                signature: self.sign(&facts)?,
+            },
+        );
+        self.removals += 1;
+        Ok(())
+    }
+
+    fn finish(
+        mut self,
+        saved: &SavedChannel,
+        previous: BTreeMap<u64, (usize, bool)>,
+        erased: usize,
+    ) -> Result<ImportSummary> {
+        let mut summary = persist_channel(
+            self.rt,
+            self.channel.0,
+            self.channel.1,
+            saved,
+            previous,
+            erased,
+        )?;
+        // The same transaction published the channel and cleared its retry buffer.
+        self.checkpointed = false;
+        summary.resumed_observations = (self.resumed > 0).then_some(self.resumed);
+        summary.new_removal_reports = (self.removals > 0).then_some(self.removals);
+        Ok(summary)
+    }
+}
+
+impl Drop for ImportSession<'_> {
+    fn drop(&mut self) {
+        if self.checkpointed {
+            let _ = self.rt.vault.discard_discord_import();
+        }
+    }
 }
 
 fn persist_channel(
@@ -576,7 +797,7 @@ fn persist_channel(
     guild_id: &str,
     channel_id: &str,
     saved: &SavedChannel,
-    previous_lengths: BTreeMap<u64, usize>,
+    previous_lengths: BTreeMap<u64, (usize, bool)>,
     erased_messages_skipped: usize,
 ) -> Result<ImportSummary> {
     if saved.messages.len() > DISCORD_ARCHIVE_MAX_MESSAGES {
@@ -594,12 +815,13 @@ fn persist_channel(
         erased_messages_skipped: (erased_messages_skipped != 0).then_some(erased_messages_skipped),
         ..Default::default()
     };
-    for (id, previous) in previous_lengths {
+    for (id, (previous, was_removed)) in previous_lengths {
         let added = saved.messages[&id].len() - previous;
         let first_version = usize::from(previous == 0);
         summary.new_messages += first_version;
         summary.new_versions += added - first_version;
-        summary.unchanged_messages += usize::from(added == 0);
+        summary.unchanged_messages +=
+            usize::from(added == 0 && was_removed == saved.removals.contains_key(&id));
     }
     Ok(summary)
 }
@@ -622,7 +844,13 @@ fn import_discord_messages(
     parts: impl IntoIterator<Item = (ArchiveSource, Vec<SourceMessage>, blake3::Hash)>,
 ) -> Result<ImportSummary> {
     saved.signer = rt.descriptor.to_wbg0_string()?;
-    let observed_at_ms = unix_ms();
+    let parts: Vec<_> = parts.into_iter().collect();
+    let mut import = ImportSession::start(
+        rt,
+        channel_ids,
+        &saved.signer,
+        parts.iter().map(|part| part.2),
+    )?;
     let mut previous_lengths = BTreeMap::new();
     let erasures = rt
         .vault
@@ -631,6 +859,7 @@ fn import_discord_messages(
     for (format, messages, digest) in parts {
         let digest = digest.to_hex().to_string();
         for message in messages {
+            let removed = message.wobbegong_source_removed && format.is_channel_json();
             let (id, contents) = message.normalize(format)?;
             if erasures.contains(
                 discord_message_erasure_marker(channel_ids.0, channel_ids.1, id).as_slice(),
@@ -638,28 +867,19 @@ fn import_discord_messages(
                 erased_in_import.insert(id);
                 continue;
             }
-            previous_lengths
-                .entry(id)
-                .or_insert_with(|| saved.messages.get(&id).map_or(0, Vec::len));
-            record_observation(
-                rt,
-                saved,
-                channel_ids,
-                id,
-                contents,
-                observed_at_ms,
-                &digest,
-            )?;
+            previous_lengths.entry(id).or_insert_with(|| {
+                (
+                    saved.messages.get(&id).map_or(0, Vec::len),
+                    saved.removals.contains_key(&id),
+                )
+            });
+            import.observe(saved, id, contents, &digest)?;
+            if removed {
+                import.report_removal(saved, id, &digest)?;
+            }
         }
     }
-    persist_channel(
-        rt,
-        channel_ids.0,
-        channel_ids.1,
-        saved,
-        previous_lengths,
-        erased_in_import.len(),
-    )
+    import.finish(saved, previous_lengths, erased_in_import.len())
 }
 
 fn save_discord_snapshot(rt: &UnlockedRuntime, snapshot: DiscordArchiveSnapshot) -> Result<Value> {
@@ -693,7 +913,8 @@ fn save_discord_snapshot(rt: &UnlockedRuntime, snapshot: DiscordArchiveSnapshot)
     if bytes.len() > MAX_CHANNEL_BYTES {
         return Err(DaemonError::PayloadTooLarge);
     }
-    let digest = blake3::hash(&bytes).to_hex().to_string();
+    let input = blake3::hash(&bytes);
+    let digest = input.to_hex().to_string();
     drop(bytes);
     let SnapshotChannel {
         guild_id,
@@ -718,7 +939,7 @@ fn save_discord_snapshot(rt: &UnlockedRuntime, snapshot: DiscordArchiveSnapshot)
         ));
     }
     saved.signer = rt.descriptor.to_wbg0_string()?;
-    let observed_at_ms = unix_ms();
+    let mut import = ImportSession::start(rt, (&guild_id, &channel_id), &saved.signer, [input])?;
     let mut previous_lengths = BTreeMap::new();
     let erasures = rt
         .vault
@@ -741,31 +962,19 @@ fn save_discord_snapshot(rt: &UnlockedRuntime, snapshot: DiscordArchiveSnapshot)
             continue;
         }
         let original_len = saved.messages.get(&id).map_or(0, Vec::len);
-        previous_lengths.insert(id, original_len);
+        previous_lengths.insert(id, (original_len, saved.removals.contains_key(&id)));
         for contents in entry.previous_versions.into_iter().chain([entry.contents]) {
-            record_observation(
-                rt,
-                &mut saved,
-                (&guild_id, &channel_id),
-                id,
-                contents.normalize()?,
-                observed_at_ms,
-                &digest,
-            )?;
+            import.observe(&mut saved, id, contents.normalize()?, &digest)?;
+        }
+        if entry.source_removed {
+            import.report_removal(&mut saved, id, &digest)?;
         }
         if original_len != 0 {
             // Preserve the local current version and the order of its existing history.
             saved.messages.get_mut(&id).unwrap()[original_len - 1..].rotate_left(1);
         }
     }
-    let summary = persist_channel(
-        rt,
-        &guild_id,
-        &channel_id,
-        &saved,
-        previous_lengths,
-        erased_in_import,
-    )?;
+    let summary = import.finish(&saved, previous_lengths, erased_in_import)?;
     Ok(import_view(&guild_id, &channel_id, &saved, summary))
 }
 
@@ -1073,6 +1282,7 @@ fn search_channels(
                     channel_label: label.clone(),
                     message_id: id.to_string(),
                     observation_id: version.observation_id(),
+                    source_removed: saved.removals.contains_key(id),
                     author: contents.author.clone(),
                     timestamp: contents.timestamp.clone(),
                     excerpt: search_excerpt(
@@ -1372,7 +1582,7 @@ impl DaemonCore {
             .ok_or_else(|| DaemonError::NotFound("saved Discord channel".into()))?;
         let unavailable = || DaemonError::NotFound("saved Discord message or observation".into());
         let versions = saved.messages.get(&id).ok_or_else(unavailable)?;
-        let entry = display_message(id, versions, true).ok_or_else(unavailable)?;
+        let entry = display_message(&saved, id, versions, true).ok_or_else(unavailable)?;
         let previous_index = if let Some(key) = req.observation_id.as_deref() {
             let index = versions
                 .iter()
@@ -1387,7 +1597,7 @@ impl DaemonCore {
             .messages
             .range(..id)
             .rev()
-            .filter_map(|(id, versions)| display_message(*id, versions, false))
+            .filter_map(|(id, versions)| display_message(&saved, *id, versions, false))
             .take(context)
             .collect();
         entries.reverse();
@@ -1396,7 +1606,7 @@ impl DaemonCore {
             saved
                 .messages
                 .range((Excluded(id), Unbounded))
-                .filter_map(|(id, versions)| display_message(*id, versions, false))
+                .filter_map(|(id, versions)| display_message(&saved, *id, versions, false))
                 .take(context),
         );
         let mut view = archive_view(&guild_id, &channel_id, &saved, entries);
@@ -1440,6 +1650,7 @@ impl DaemonCore {
             }
             return Err(DaemonError::NotFound("saved Discord message".into()));
         }
+        saved.removals.remove(&id);
         let bytes = zeroize::Zeroizing::new(serde_json::to_vec(&saved)?);
         if !rt
             .vault
@@ -1488,6 +1699,124 @@ mod tests {
 
     use crate::types::CreateAccountRequest;
     use crate::{DaemonConfig, DaemonHandle};
+
+    #[tokio::test]
+    async fn discord_resume_revalidates_selection_after_restart_and_never_publishes_partial_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = DaemonHandle::spawn(DaemonConfig::new(dir.path()))
+            .await
+            .unwrap();
+        let passphrase = "resume-discord-fixture";
+        daemon
+            .core
+            .create_account(CreateAccountRequest {
+                alias: "Archive owner".into(),
+                passphrase: passphrase.into(),
+                home_domain: None,
+            })
+            .await
+            .unwrap();
+        let raw = json!({
+            "guild": {"id":"10"}, "channel":{"id":"20", "type":"GuildTextChat"},
+            "messages": (1..=CHECKPOINT_ROWS + 1).map(|i| json!({
+                "id": i.to_string(), "timestamp": "2026-11-26", "content": "Selected"
+            })).collect::<Vec<_>>()
+        })
+        .to_string();
+        let digest = blake3::hash(raw.as_bytes());
+        {
+            let guard = daemon.core.unlocked.lock().await;
+            let rt = guard.as_ref().unwrap();
+            let source: SourceExport = serde_json::from_str(&raw).unwrap();
+            let mut saved = SavedChannel {
+                kind: source.channel.kind,
+                signer: rt.descriptor.to_wbg0_string().unwrap(),
+                ..Default::default()
+            };
+            let mut import =
+                ImportSession::start(rt, ("10", "20"), &saved.signer, [digest]).unwrap();
+            for row in source.messages.into_iter().take(CHECKPOINT_ROWS) {
+                let (id, contents) = row.normalize(source.source_format).unwrap();
+                import
+                    .observe(&mut saved, id, contents, &digest.to_hex())
+                    .unwrap();
+            }
+            assert!(import.checkpointed);
+            assert!(rt.vault.list_discord_archives().unwrap().is_empty());
+            let now = unix_ms();
+            let (_, proofs) = rt
+                .vault
+                .discord_import_progress(&import.selection, now)
+                .unwrap()
+                .unwrap();
+            assert_eq!(proofs.len(), (CHECKPOINT_ROWS + 1) * PROOF_BYTES);
+            assert!(!proofs.windows(8).any(|part| part == b"Selected"));
+            let mut damaged = proofs.clone();
+            damaged[32] ^= 1;
+            rt.vault
+                .checkpoint_discord_import(&import.selection, import.observed_at_ms, &damaged)
+                .unwrap();
+            let rejected = ImportSession::start(rt, ("10", "20"), &saved.signer, [digest]).unwrap();
+            assert!(rejected.proofs.is_empty());
+            rt.vault
+                .checkpoint_discord_import(&import.selection, import.observed_at_ms, &proofs)
+                .unwrap();
+            assert!(
+                rt.vault
+                    .discord_import_progress(&[0; 32], now)
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                rt.vault
+                    .discord_import_progress(&import.selection, now)
+                    .unwrap()
+                    .is_none()
+            );
+            // Simulate the durable boundary of a crash with no normal Drop cleanup.
+            rt.vault
+                .checkpoint_discord_import(&import.selection, import.observed_at_ms, &proofs)
+                .unwrap();
+            import.checkpointed = false;
+        }
+        daemon.shutdown().await;
+        let daemon = DaemonHandle::spawn(DaemonConfig::new(dir.path()))
+            .await
+            .unwrap();
+        daemon
+            .core
+            .unlock_account(crate::types::PassphraseRequest {
+                passphrase: passphrase.into(),
+            })
+            .await
+            .unwrap();
+        let save = |authorized_to_retain| SaveDiscordArchiveRequest {
+            source_json: Some(raw.clone()),
+            source_parts: vec![],
+            snapshot: None,
+            authorized_to_retain,
+        };
+        assert!(matches!(
+            daemon.core.save_discord_archive(save(false)).await,
+            Err(DaemonError::ConsentRequired)
+        ));
+        let result = daemon.core.save_discord_archive(save(true)).await.unwrap();
+        assert_eq!(
+            result["import_summary"]["resumed_observations"],
+            CHECKPOINT_ROWS
+        );
+        assert_eq!(
+            result["import_summary"]["new_messages"],
+            CHECKPOINT_ROWS + 1
+        );
+        let repeat = daemon.core.save_discord_archive(save(true)).await.unwrap();
+        assert!(repeat["import_summary"]["resumed_observations"].is_null());
+        assert_eq!(
+            repeat["import_summary"]["unchanged_messages"],
+            CHECKPOINT_ROWS + 1
+        );
+        daemon.shutdown().await;
+    }
 
     async fn hold_archive_search(
         core: &Arc<DaemonCore>,
