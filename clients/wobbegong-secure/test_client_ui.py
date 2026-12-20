@@ -2145,6 +2145,10 @@ class WobbegongSecureClientTests(unittest.TestCase):
                         orig_publish("space_removed", {"space_id": space_id, "channel_ids": [channel_id]})
                         orig_publish("channel_message", data)
             if event_name == "call_frame" and data.get("kind") == "screen":
+                if data.get("data_b64") == base64.b64encode(b"resume-after-reconnect").decode():
+                    orig_publish("call_state", {
+                        "room_id": data["room_id"], "participants": [data["sender_id"], "WBG0:screen-three"],
+                    })
                 commands = {
                     "first": [("WBG0:screen-one", 1, True)],
                     "second": [("WBG0:screen-two", 2, True)],
@@ -2158,6 +2162,9 @@ class WobbegongSecureClientTests(unittest.TestCase):
                     "pending-before-hide": [("WBG0:screen-three", 4, True)],
                     "while-hidden": [("WBG0:screen-background", 1, True)],
                     "visible-again": [("WBG0:screen-background", 2, True)],
+                    "speaker-screens": [("WBG0:peer_bob_99", 1, True), ("WBG0:audio-two", 1, True)],
+                    "speaker-late": [("WBG0:peer_bob_99", 2, True)],
+                    "speaker-back": [("WBG0:peer_bob_99", 3, True)],
                 }
                 for command, frames in commands.items():
                     if data.get("data_b64") == base64.b64encode(command.encode()).decode():
@@ -2177,7 +2184,16 @@ class WobbegongSecureClientTests(unittest.TestCase):
                     })
                 elif fixture == b"participant-left":
                     orig_publish("call_state", {
-                        "room_id": data["room_id"], "participants": [data["sender_id"], "WBG0:audio-two"],
+                        "room_id": "channel-" + data["room_id"], "participants": [data["sender_id"], "WBG0:audio-two"],
+                    })
+                elif fixture == b"participant-returned":
+                    orig_publish("call_state", {
+                        "room_id": data["room_id"],
+                        "participants": [data["sender_id"], "WBG0:peer_bob_99", "WBG0:audio-two"],
+                    })
+                elif fixture == b"second-left":
+                    orig_publish("call_state", {
+                        "room_id": data["room_id"], "participants": [data["sender_id"], "WBG0:peer_bob_99"],
                     })
                 elif fixture == b"camera-peer-joined":
                     orig_publish("call_state", {
@@ -2186,7 +2202,7 @@ class WobbegongSecureClientTests(unittest.TestCase):
                 elif fixture == b"call-roster-peer-joined":
                     orig_publish("call_state", {
                         "room_id": data["room_id"],
-                        "participants": [data["sender_id"], "WBG0:joined-after-refresh"],
+                        "participants": [data["sender_id"], "WBG0:joined-after-refresh", "WBG0:handle_navigator"],
                     })
                 elif fixture in (b"camera-picture", b"camera-stop"):
                     frame = {**data, "kind": "camera", "sender_id": "WBG0:peer_bob_99",
@@ -2762,7 +2778,7 @@ globalThis.window = {
       return id;
     }
     // Keep the presenter's real idle timeout for both the main picture and the other tiles.
-    const screenIdle = fn.name === "clearScreenView" || (deferImageDecoding && ms === 4000);
+    const screenIdle = fn.name === "clearScreenView" || fn.name === "expireScreenTile";
     return setTimeout(fn, screenIdle ? ms : Math.min(ms, 80));
   },
   clearTimeout(id) {
@@ -7565,7 +7581,11 @@ if (fakeDocEl.dataset.theme !== "bioluminescent-reef") {
 
 // 4d. Real Audible WBGPCM1 Voice Codec + Gapless AudioBufferSourceNode Playback + Deafen
 await byId.get("btn-toggle-call-deck").click();
+byId.get("call-custom-room-input").value = "channel-chan-audio-fixture";
 await byId.get("btn-call-join").click();
+if (testCallRoom !== "chan-audio-fixture") throw new Error("A channel call must join the canonical room");
+const callPeople = byId.get("call-participants");
+const rosterHeading = byId.get("call-participant-heading");
 holdCallRoster = true;
 const pendingCallRoster = byId.get("btn-call-refresh").click();
 await waitForUi(() => releaseCallRoster, "The call roster fixture must hold an older response");
@@ -7583,7 +7603,7 @@ if (!rosterUpdate.ok) throw new Error("Could not send the live roster fixture");
 await waitForUi(hasNewCallPeer, "The call roster must show the newly joined peer");
 releaseCallRoster();
 await pendingCallRoster;
-if (!hasNewCallPeer()) {
+if (!hasNewCallPeer() || !collectText(callPeople).includes("navigator · Unverified contact")) {
   throw new Error("A late call roster response removed a newer participant");
 }
 await byId.get("btn-call-send-test-frame").click();
@@ -7675,7 +7695,8 @@ holdNextSpacesSnapshot = true;
 interrupted.abort();
 await waitForUi(() => shareCanvas.classList.contains("hidden"), "The event stream disconnect must clear the share");
 lateDisconnectDecode();
-if (shareCanvas.lastDrawnImage || pendingImage.sourceUrl || !revokedObjectUrls.includes(pendingUrl) ||
+if (!rosterHeading.textContent.includes("Last known") ||
+    shareCanvas.lastDrawnImage || pendingImage.sourceUrl || !revokedObjectUrls.includes(pendingUrl) ||
     !shareLightbox.classList.contains("hidden")) {
   throw new Error("A disconnected viewer must discard its pixels, image URL, and enlarged preview");
 }
@@ -7689,7 +7710,7 @@ try {
 }
 await waitForUi(() => fixtureEventStream !== interrupted && byId.get("stream-status-label").textContent === "NDJSON Live",
   "The event stream must reconnect after a share is cleared", 2000);
-if (!shareCanvas.classList.contains("hidden") || deferredImages.length !== 4) {
+if (rosterHeading.textContent.includes("Last known") || !shareCanvas.classList.contains("hidden") || deferredImages.length !== 4) {
   throw new Error("A screen frame received during reconnect must not restore the share after loading history");
 }
 await queueScreenEvent("resume-after-reconnect", () => deferredImages.length === 5);
@@ -7968,7 +7989,7 @@ const participantAudio = byId.get("call-participant-audio");
 const participantSelect = byId.get("call-audio-participant");
 const participantVolume = byId.get("call-participant-volume");
 const muteParticipant = byId.get("btn-mute-call-participant");
-const speakerOne = "WBG0:audio-one";
+const speakerOne = bobAlertsContact;
 const speakerTwo = "WBG0:audio-two";
 async function participantFrame(sender) {
   const telemetry = byId.get("call-telemetry");
@@ -7980,6 +8001,13 @@ await participantFrame(speakerOne);
 const firstSpeaker = scheduledAudioSources.at(-1);
 await participantFrame(speakerTwo);
 const secondSpeaker = scheduledAudioSources.at(-1);
+if (callPeople.children.length !== 3 || !collectText(callPeople).includes("You") ||
+    !collectText(callPeople).includes("cara · Verified contact") || !collectText(callPeople).includes("Not in contacts") ||
+    collectText(callPeople).includes(testCallRoom)) {
+  throw new Error("The call roster must distinguish self, a verified contact and a noncontact from room names");
+}
+await queueScreenEvent("speaker-screens", () => otherShares.children.length === 1 && !shareCanvas.classList.contains("hidden"));
+await shareCanvas.click();
 if (participantAudio.classList.contains("hidden") ||
     participantSelect.children.map((option) => option.value).join() !== `${speakerOne},${speakerTwo}` ||
     firstSpeaker.when !== secondSpeaker.when || firstSpeaker.gain === secondSpeaker.gain ||
@@ -7995,6 +8023,17 @@ if (firstSpeaker.gain.gain.value !== 0.35 || secondSpeaker.gain.gain.value !== 1
 await muteParticipant.click();
 await queueScreenEvent("participant-left", () => participantSelect.children.length === 1);
 const beforeMuted = scheduledAudioSources.length;
+await observeScreenEvent(`participant-audio ${speakerOne} ${rawPkt.toString("base64")}`, speakerOne);
+await observeScreenEvent("speaker-late", speakerOne);
+if (callPeople.children.length !== 2 || collectText(callPeople).includes("cara") ||
+    !shareCanvas.classList.contains("hidden") || !shareLightbox.classList.contains("hidden") ||
+    otherShares.children.length !== 1 || scheduledAudioSources.length !== beforeMuted) {
+  throw new Error("Late media must not restore a departed caller, their screen or its enlarged view. " +
+    JSON.stringify({ roster: collectText(callPeople), canvas: shareCanvas.className, lightbox: shareLightbox.className,
+      tiles: otherShares.children.length, extraAudio: scheduledAudioSources.length - beforeMuted }));
+}
+await queueScreenEvent("participant-returned", () => participantSelect.children.length === 2);
+await queueScreenEvent("speaker-back", () => !shareCanvas.classList.contains("hidden"));
 await participantFrame(speakerOne);
 if (firstSpeaker.gain.output !== null || !secondSpeaker.gain.output ||
     scheduledAudioSources.length !== beforeMuted) {
@@ -8014,6 +8053,11 @@ await participantFrame(speakerOne);
 const unmutedSpeaker = scheduledAudioSources.at(-1).gain;
 if (unmutedSpeaker === firstSpeaker.gain || unmutedSpeaker.gain.value !== 0.35) {
   throw new Error("Unmuting must restore the chosen volume for new audio only");
+}
+await queueScreenEvent("second-left", () => participantSelect.children.length === 1);
+if (secondSpeaker.gain.output !== null || !unmutedSpeaker.output || otherShares.children.length ||
+    shareCanvas.classList.contains("hidden")) {
+  throw new Error("An unmuted caller leaving must clear only their queued audio and screen tile");
 }
 
 const talkButton = byId.get("btn-call-push-to-talk");

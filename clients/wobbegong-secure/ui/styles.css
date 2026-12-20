@@ -1206,7 +1206,9 @@ body.pairing {
 
 .participant-chip {
   padding: 3px 8px;
-  border-radius: 999px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  border-radius: 9px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
   font-family: var(--font-mono);

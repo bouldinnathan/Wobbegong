@@ -371,10 +371,14 @@
                   <button id="btn-mute-call-participant" type="button" class="btn btn-xs btn-secondary" aria-pressed="false">Mute participant</button>
                 </div>
               </details>
-              <div class="call-sub-heading">Active Participants &amp; Rooms</div>
-              <div id="call-participants" class="call-participants">
-                <span class="muted-note">Not currently joined to a call room.</span>
+              <div id="call-participant-heading" class="call-sub-heading" role="status">Call participants</div>
+              <div id="call-participants" class="call-participants" role="list" aria-labelledby="call-participant-heading">
+                <span class="muted-note" role="listitem">You have not joined a call.</span>
               </div>
+              <details id="call-other-rooms" class="hidden">
+                <summary>Other active rooms</summary>
+                <div id="call-room-list" class="call-participants"></div>
+              </details>
             </div>
 
             <div id="screen-share-panel" class="call-canvas-wrap hidden">

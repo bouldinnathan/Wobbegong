@@ -552,12 +552,7 @@ impl DaemonCore {
                 .into_iter()
                 .map(|c| c.channel_id)
                 .collect();
-            for (room_id, roster) in &mut rt.active_calls {
-                if room_belongs_to_space(room_id, space_id, &space_channels) {
-                    roster.remove(&member_id);
-                }
-            }
-            rt.active_calls.retain(|_, roster| !roster.is_empty());
+            self.reconcile_space_calls(rt, space_id, &space_channels, &members, next_epoch);
 
             let sync_pkg = Self::build_space_sync_package(rt, &space, &new_bundle, relay_hints)?;
             let cap = decode_space_dht_cap(&space)?;
@@ -680,11 +675,7 @@ impl DaemonCore {
                         bundle.epoch,
                         crate::service::saved_media_handle,
                     )?;
-                    rt.active_calls.retain(|room, _| {
-                        !room_belongs_to_space(room, &pkg.space_id, &channel_ids)
-                    });
-                    rt.joined_calls
-                        .retain(|room| !room_belongs_to_space(room, &pkg.space_id, &channel_ids));
+                    self.reconcile_space_calls(rt, &pkg.space_id, &channel_ids, &[], bundle.epoch);
                     rt.last_synced_history_cid
                         .retain(|(space_id, _), _| space_id != &pkg.space_id);
                     self.emit_event(
@@ -777,6 +768,14 @@ impl DaemonCore {
                 view.channels != pkg.channels && Self::merge_space_channels(&rt.vault, &pkg)?;
             if channels_changed {
                 view = Self::build_space_view(&rt.vault, &space_rec)?;
+            }
+            if space_changed || channels_changed {
+                let ids: Vec<_> = view
+                    .channels
+                    .iter()
+                    .map(|ch| ch.channel_id.clone())
+                    .collect();
+                self.reconcile_space_calls(rt, &pkg.space_id, &ids, &active_member_ids, view.epoch);
             }
             if source != SpaceSource::Sync || space_changed || channels_changed || dirty_endpoints {
                 self.emit_event("space_updated", json!({ "space": view }));
@@ -2630,9 +2629,41 @@ impl DaemonCore {
         Ok(ActiveCallsResponse { calls })
     }
 
+    // A signed Space roster can remove someone but cannot join them to
+    // a call. Apply this on the owner, on remaining peers and on removal.
+    fn reconcile_space_calls(
+        &self,
+        rt: &mut UnlockedRuntime,
+        space_id: &str,
+        channels: &[String],
+        members: &[String],
+        epoch: u64,
+    ) {
+        let belongs = |room: &str| room_belongs_to_space(room, space_id, channels);
+        if !members.contains(&rt.account_id_str) {
+            rt.joined_calls.retain(|room| !belongs(room));
+        }
+        rt.call_rx_seq
+            .retain(|(room, _, prior), _| *prior == epoch || !belongs(room));
+        rt.active_calls.retain(|room, roster| {
+            if !belongs(room) {
+                return true;
+            }
+            let before = roster.len();
+            roster.retain(|id| members.contains(id));
+            if before != roster.len() {
+                self.emit_event(
+                    "call_state",
+                    json!({"room_id": room, "participants": roster}),
+                );
+            }
+            !roster.is_empty()
+        });
+    }
+
     /// Joins an encrypted voice/screen call room and broadcasts an encrypted join control frame.
     pub(crate) async fn join_call(&self, req: CallRoomRequest) -> Result<JoinCallResponse> {
-        let room_id = sanitize_space_or_channel_name(&req.room_id, "room_id")?;
+        let room_id = call_room_id(&req.room_id)?;
         if let Some(peer) = direct_peer(&room_id) {
             let participants = self.change_direct_call(peer, true).await?;
             return Ok(JoinCallResponse {
@@ -2669,6 +2700,10 @@ impl DaemonCore {
             roster.insert(rt.account_id_str.clone());
             let participants: Vec<String> = roster.iter().cloned().collect();
             rt.joined_calls.insert(room_id.clone());
+            self.emit_event(
+                "call_state",
+                json!({"room_id": room_id, "participants": participants}),
+            );
             let routes = Self::routes_for_peer_ids(rt, &resolved.recipient_ids);
             (participants, wire_msg, routes)
         };
@@ -2676,13 +2711,6 @@ impl DaemonCore {
         for route in routes {
             let _ = self.send_route_message(&route, wire_msg.clone()).await;
         }
-        self.emit_event(
-            "call_state",
-            json!({
-                "room_id": room_id,
-                "participants": participants,
-            }),
-        );
         Ok(JoinCallResponse {
             room_id,
             joined: true,
@@ -2692,7 +2720,7 @@ impl DaemonCore {
 
     /// Leaves an encrypted call room and broadcasts an encrypted leave control frame.
     pub(crate) async fn leave_call(&self, req: CallRoomRequest) -> Result<LeaveCallResponse> {
-        let room_id = sanitize_space_or_channel_name(&req.room_id, "room_id")?;
+        let room_id = call_room_id(&req.room_id)?;
         if let Some(peer) = direct_peer(&room_id) {
             self.change_direct_call(peer, false).await?;
             return Ok(LeaveCallResponse {
@@ -2700,7 +2728,7 @@ impl DaemonCore {
                 left: true,
             });
         }
-        let (participants, maybe_wire_and_routes) = {
+        let maybe_wire_and_routes = {
             let mut guard = self.unlocked.lock().await;
             let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
             rt.joined_calls.remove(&room_id);
@@ -2743,7 +2771,11 @@ impl DaemonCore {
             } else {
                 None
             };
-            (participants, maybe_send)
+            self.emit_event(
+                "call_state",
+                json!({"room_id": room_id, "participants": participants}),
+            );
+            maybe_send
         };
 
         if let Some((msg, routes)) = maybe_wire_and_routes {
@@ -2751,13 +2783,6 @@ impl DaemonCore {
                 let _ = self.send_route_message(&route, msg.clone()).await;
             }
         }
-        self.emit_event(
-            "call_state",
-            json!({
-                "room_id": room_id,
-                "participants": participants,
-            }),
-        );
         Ok(LeaveCallResponse {
             room_id,
             left: true,
@@ -2770,7 +2795,7 @@ impl DaemonCore {
         &self,
         req: SendCallFrameRequest,
     ) -> Result<SendCallFrameResponse> {
-        let room_id = sanitize_space_or_channel_name(&req.room_id, "room_id")?;
+        let room_id = call_room_id(&req.room_id)?;
         let room_id = direct_peer(&room_id)
             .map(|peer| format!("dm-{peer}"))
             .unwrap_or(room_id);
@@ -2797,6 +2822,11 @@ impl DaemonCore {
         let (wire_msg, routes, recipient_count, dm_vault) = {
             let mut guard = self.unlocked.lock().await;
             let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
+            if !rt.joined_calls.contains(&room_id) {
+                return Err(DaemonError::Forbidden(
+                    "Join the call before sharing media.".into(),
+                ));
+            }
             let resolved = if camera {
                 resolve_camera_dm(rt, &room_id)?
             } else {
@@ -2917,6 +2947,11 @@ impl DaemonCore {
 
             // Keep the replay window for interleaved tracks. A newer picture or stop
             // supersedes older screen frames, and a join/leave supersedes older frames.
+            let local_room_id = call_room_id(&local_room_id)?;
+            let media = matches!(kind, "audio" | "screen" | CALL_CAMERA);
+            if media && !rt.joined_calls.contains(&local_room_id) {
+                return Ok(());
+            }
             let rx_key = (wire_room_id.to_string(), sender_id_bytes, epoch);
             let Some(next) = rt
                 .call_rx_seq
@@ -2928,6 +2963,9 @@ impl DaemonCore {
                 return Ok(());
             };
 
+            if media && next.last_control != 0 && !next.joined {
+                return Ok(());
+            }
             let plaintext = Zeroizing::new(decrypt_call_frame(
                 &epoch_key,
                 &picture_frame_context(wire_room_id, kind),
@@ -2966,11 +3004,11 @@ impl DaemonCore {
                     (local_room_id, None, Some(list))
                 }
                 "audio" | "screen" => {
-                    rt.active_calls
-                        .entry(local_room_id.clone())
-                        .or_default()
-                        .insert(sender_id_str.clone());
-                    (local_room_id, Some(STANDARD.encode(&*plaintext)), None)
+                    let roster = rt.active_calls.entry(local_room_id.clone()).or_default();
+                    let updated = roster
+                        .insert(sender_id_str.clone())
+                        .then(|| roster.iter().cloned().collect::<Vec<_>>());
+                    (local_room_id, Some(STANDARD.encode(&*plaintext)), updated)
                 }
                 CALL_CAMERA => (local_room_id, Some(STANDARD.encode(&*plaintext)), None),
                 _ => return Ok(()),
@@ -3479,6 +3517,17 @@ fn active_other_members(space: &SpaceRecord, self_id: &str) -> Result<Vec<String
         .into_iter()
         .filter(|m| m != self_id && !revoked.contains(m))
         .collect())
+}
+
+fn call_room_id(raw: &str) -> Result<String> {
+    let name = sanitize_space_or_channel_name(raw, "room_id")?;
+    // An older channel shortcut wrapped the existing chan- ID a second
+    // time. Keep the original wire context for incoming authenticated data.
+    Ok(if name.starts_with("channel-chan-") {
+        name["channel-".len()..].to_owned()
+    } else {
+        name
+    })
 }
 
 fn room_belongs_to_space(room_id: &str, space_id: &str, channel_ids: &[String]) -> bool {

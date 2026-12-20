@@ -441,6 +441,14 @@ keeps the same account through restarts, network changes and updates.
 - [ ] MEDIA-08 Coordinate unopened, viewed, withdrawn and expired media across devices. Retire keys and disclose capture and deletion limits.
 - [x] MEDIA-09 Provide quick device switching, mute, deafen, per-user volume and push-to-talk. Preserve mute through reconnect and device changes.
 - [ ] MEDIA-10 Run an encrypted group call. Show members, rotate access on joins and leaves and keep forwarding nodes unable to decrypt.
+
+  Three local accounts joined one voice channel through a relay without
+  a vault. They exchanged encrypted audio, left and rejoined. Removing a
+  member from the Space updated both remaining rosters. The development
+  daemon requires a local join to send or display media. Voluntary call
+  departures do not rotate the Space key, so the whole Space remains the
+  potential audience.
+
 - [x] MEDIA-11 Let users select a screen, application, audio and quality. Offer simultaneous shares, a visible stop button and privacy protection for presentations.
 - [x] MEDIA-12 Search authorized shared collections before contacting a provider. Strip known tracking from links without breaking signatures, offer the original and fetch previews only with permission.
 - [ ] MEDIA-13 Preserve originals by default for downloads and seeding. Allow separately authorized lower-quality streams, cellular limits and temporary extra replicas for popular items.

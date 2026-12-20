@@ -499,6 +499,7 @@
       transmitSettings: new Map(),
       activeRooms: [],
       participants: [],
+      departed: new Set(),
       rosterObservation: 0,
       rosterRequest: 0,
       audioActive: false,
@@ -2720,6 +2721,7 @@
     clearDiscordArchive();
     setSavedDiscordChannels([]);
     state.call.transmitSettings.clear();
+    state.call.activeRooms = [];
     state.call.joining = null;
     stopAllCallMedia();
     stopEventStream();
@@ -4116,7 +4118,7 @@
         refreshFollowingPlayback();
       }
     } else if (eventName === "call_state") {
-      if (state.call.joinedRoomId && data.room_id === state.call.joinedRoomId &&
+      if (state.call.joinedRoomId && callSettingId(data.room_id) === state.call.joinedRoomId &&
           Array.isArray(data.participants)) {
         if (Array.isArray(data.calls)) state.call.activeRooms = data.calls;
         applyCallRoster(data.participants);
@@ -5192,14 +5194,22 @@
   function applyCallRoster(participants) {
     const call = state.call;
     const roomId = call.joinedRoomId;
-    if (roomId?.startsWith("dm-") && !participants.includes(state.account?.account_id)) {
-      call.activeRooms = call.activeRooms.filter(room => (room?.room_id ?? room) !== roomId);
+    if (!roomId) return;
+    if (!participants.includes(state.account?.account_id)) {
+      call.activeRooms = call.activeRooms.filter(room => callSettingId(room?.room_id ?? room) !== roomId);
       // The daemon has already retired the call. Release devices locally
       // without queuing a leave request or sending any more media frames.
       stopAllCallMedia();
-      showToast("This direct call ended. Join again to resume.", "info");
+      showToast(roomId.startsWith("dm-") ? "This direct call ended. Join again to resume." :
+        "You are no longer in this call. Your microphone and screen sharing stopped.", "info");
       return;
     }
+    // A media frame can announce a new speaker on older daemons, but only
+    // the roster can readmit someone who left during this call.
+    for (const id of call.participants) {
+      if (!participants.includes(id)) call.departed.add(id);
+    }
+    for (const id of participants) call.departed.delete(id);
     setCallParticipants(participants);
     const sender = call.screenView?.sender;
     if (sender && !call.participants.includes(sender)) clearScreenView();
@@ -5213,10 +5223,10 @@
     const call = state.call;
     call.activeRooms = rooms;
     if (!call.joinedRoomId) return;
-    const room = rooms.find(entry => (entry?.room_id ?? entry) === call.joinedRoomId);
+    const room = rooms.find(entry => callSettingId(entry?.room_id ?? entry) === call.joinedRoomId);
     if (Array.isArray(room?.participants)) {
       applyCallRoster(room.participants);
-    } else if (!room && call.joinedRoomId.startsWith("dm-")) {
+    } else if (!room) {
       applyCallRoster([]);
     }
   }
@@ -5224,7 +5234,7 @@
   function setCallParticipants(participants) {
     const call = state.call;
     call.rosterObservation += 1;
-    call.participants = participants.map(String);
+    call.participants = [...new Set(participants.filter(id => typeof id === "string" && id))];
     if (!cameraContact()) {
       void stopCallCamera();
       clearCallCameraView();
@@ -5238,7 +5248,7 @@
     const select = el("call-audio-participant");
     const previous = select.value;
     select.replaceChildren(...peers.map((sender) => {
-      const option = makeEl("option", "", resolveAuthorLabel(sender));
+      const option = makeEl("option", "", callParticipantLabel(sender));
       option.value = sender;
       return option;
     }));
@@ -5415,7 +5425,7 @@
 
   function callSettingId(roomId) {
     // Both forms address the same channel in the daemon.
-    return roomId?.startsWith("channel-chan-") ? roomId.slice(8) : roomId;
+    return typeof roomId === "string" && roomId.startsWith("channel-chan-") ? roomId.slice(8) : roomId;
   }
 
   function transmitSettings() {
@@ -5523,11 +5533,11 @@
   function resolvedCallRoomId() {
     const custom = el("call-custom-room-input").value.trim();
     if (custom) {
-      return custom.startsWith("WBG0:") ? "dm-" + custom : custom;
+      return custom.startsWith("WBG0:") ? "dm-" + custom : callSettingId(custom);
     }
     const scope = currentScope();
     if (scope) {
-      return scope.kind + "-" + scope.id;
+      return callSettingId(scope.kind + "-" + scope.id);
     }
     return "lobby";
   }
@@ -5652,6 +5662,7 @@
     }
     state.call.playbackGain = null;
     setCallParticipants([]);
+    state.call.departed.clear();
     state.call.participantAudio.clear();
     el("call-participant-audio").open = false;
     state.call.deafened = false;
@@ -6007,7 +6018,7 @@
     // a newer picture, a stopped presenter or a reused canvas.
     const view = { sender, canvas, button, releaseDecode: null };
     screenTiles.set(sender, view);
-    view.timer = window.setTimeout(() => {
+    view.timer = window.setTimeout(function expireScreenTile() {
       if (screenTiles.get(sender) === view) clearScreenTile(sender);
     }, SCREEN_IDLE_MS);
     return view;
@@ -6559,7 +6570,8 @@
   }
 
   function handleIncomingCallFrame(data) {
-    if (!state.call.joinedRoomId || data.room_id !== state.call.joinedRoomId) {
+    if (!state.call.joinedRoomId || callSettingId(data.room_id) !== state.call.joinedRoomId ||
+        state.call.departed.has(data.sender_id)) {
       return;
     }
     const kind = String(data.kind || "audio");
@@ -6588,6 +6600,9 @@
       const bytes = base64ToBytes(rawB64);
       const view = remoteScreenView(sender);
       if (!view) return;
+      if (!state.call.participants.includes(sender)) {
+        setCallParticipants([...state.call.participants, sender]);
+      }
       const { canvas } = view;
       const isCurrent = () => state.call.screenView === view || state.call.screenTiles.get(sender) === view;
       state.call.rxScreenFrames += 1;
@@ -7117,6 +7132,44 @@
     return true;
   }
 
+  function callParticipantLabel(id) {
+    if (id === state.account?.account_id) return "You";
+    const contact = state.contacts.find(item => item.contact_id === id);
+    if (!contact) return shortId(id) + " · Not in contacts";
+    return contact.alias + " · " + (contact.verified ? "Verified contact" : "Unverified contact");
+  }
+
+  function renderCallRoster() {
+    const { participants, joinedRoomId, activeRooms } = state.call;
+    const heading = el("call-participant-heading");
+    const title = !joinedRoomId ? "Call participants" :
+      (state.streamConnected ? "In this call" : "Last known participants") + " · " + participants.length;
+    if (heading.textContent !== title) heading.textContent = title;
+    const list = el("call-participants");
+    list.replaceChildren();
+    const people = joinedRoomId ? participants : [null];
+    for (const id of people) {
+      const row = id ? makeEl("span", "participant-chip", callParticipantLabel(id)) :
+        makeEl("span", "muted-note", "You have not joined a call.");
+      row.setAttribute("role", "listitem");
+      list.appendChild(row);
+    }
+    for (const option of el("call-audio-participant").children) {
+      const label = callParticipantLabel(option.value);
+      if (option.textContent !== label) option.textContent = label;
+    }
+    const rooms = new Set(activeRooms.map(room => callSettingId(room?.room_id ?? room)));
+    rooms.delete(joinedRoomId);
+    const others = el("call-room-list");
+    others.replaceChildren();
+    for (const room of rooms) {
+      if (typeof room === "string" && room) {
+        others.appendChild(makeEl("span", "participant-chip", room.length > 32 ? shortId(room) : room));
+      }
+    }
+    el("call-other-rooms").classList.toggle("hidden", !others.children.length);
+  }
+
   function renderCallDeck() {
     renderCallCamera();
     const deck = el("call-deck");
@@ -7189,26 +7242,7 @@
     deafenBtn.setAttribute("aria-pressed", String(state.call.deafened));
     deafenBtn.className = "btn btn-xs " + choose(state.call.deafened, "btn-amber", "btn-secondary");
 
-    const partWrap = el("call-participants");
-    partWrap.replaceChildren();
-    if (!joined && state.call.activeRooms.length === 0) {
-      partWrap.appendChild(makeEl("span", "muted-note", "Not joined to an active call room."));
-    } else {
-      for (const p of state.call.participants) {
-        partWrap.appendChild(makeEl("span", "participant-chip", resolveAuthorLabel(p)));
-      }
-      for (const r of state.call.activeRooms) {
-        let rid = "room";
-        if (typeof r === "string") {
-          rid = r;
-        } else if (r && r.room_id) {
-          rid = r.room_id;
-        }
-        partWrap.appendChild(makeEl("span", "participant-chip", "Active: " +
-          (rid.length > 32 ? shortId(rid) : rid)));
-      }
-    }
-
+    renderCallRoster();
     renderCallTelemetry();
   }
 
