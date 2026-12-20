@@ -7470,6 +7470,195 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
     sender.shutdown().await;
 }
 
+async fn media_dm_pair(root: &Path, passphrase: &str) -> (DaemonHandle, DaemonHandle, String) {
+    let client = DaemonHandle::spawn(fast_daemon_config(&root.join("owner"), false))
+        .await
+        .unwrap();
+    let peer = DaemonHandle::spawn(fast_daemon_config(&root.join("peer"), false))
+        .await
+        .unwrap();
+    let api = IpcTestClient::from_handle(&client);
+    let other = IpcTestClient::from_handle(&peer);
+    for (host, alias) in [(&api, "Owner"), (&other, "Peer")] {
+        let account = json!({"alias": alias, "passphrase": passphrase});
+        assert_eq!(host.post("/api/v1/account/create", account).await.0, 200);
+    }
+    let (code, invite) = other.post("/api/v1/invites/create", json!({})).await;
+    assert_eq!(code, 200);
+    let (code, contact) = api
+        .post(
+            "/api/v1/invites/accept",
+            json!({"invite_code": invite["invite_code"]}),
+        )
+        .await;
+    assert_eq!(code, 200);
+    (
+        client,
+        peer,
+        contact["contact_id"].as_str().unwrap().to_owned(),
+    )
+}
+
+async fn send_video_reference(
+    api: &IpcTestClient,
+    contact_id: &str,
+    cap: &wbg_crypto::AttachmentCapability,
+) -> String {
+    let (code, sent) = api
+        .post(
+            &format!("/api/v1/dms/{}/send", pct_seg(contact_id)),
+            json!({"body": "Range playback", "attachments": [{
+                "blob_cid": cap.blob_cid.to_wbg0_string(),
+                "media_key": wbg_crypto::encode_wbg0_string(cap.media_key.as_bytes()),
+                "filename": "range.webm", "mime": cap.mime,
+                "total_bytes": cap.total_bytes, "chunk_count": cap.chunk_count,
+                "sha256_or_b3": wbg_crypto::encode_wbg0_string(&cap.sha256_or_b3),
+            }]}),
+        )
+        .await;
+    assert_eq!(code, 200);
+    pct_seg(sent["message"]["message_id"].as_str().unwrap())
+}
+
+async fn partial_repair_source(
+    part: wbg_crypto::EncryptedChunk,
+    reading: Arc<Notify>,
+    release: Arc<Semaphore>,
+) -> wbg_overlay::OverlayNode {
+    let relay = wbg_overlay::OverlayNode::bind_loopback(true).await.unwrap();
+    let part = Arc::new(part);
+    relay
+        .set_call_handler(Arc::new(move |call| {
+            let part = Arc::clone(&part);
+            let reading = Arc::clone(&reading);
+            let release = Arc::clone(&release);
+            Box::pin(async move {
+                match call {
+                    AppCall::ReplicaProbe { .. } => AppReply::ReplicaProbeResult {
+                        availability: wbg_overlay::ReplicaAvailability::Partial,
+                        present: vec![1 << part.chunk_index],
+                    },
+                    AppCall::ReplicaGetChunk { chunk_index, .. } => {
+                        if chunk_index == part.chunk_index && chunk_index == 1 {
+                            reading.notify_one();
+                            let _ = release.acquire().await;
+                        }
+                        AppReply::ReplicaGetChunkResult {
+                            chunk_index,
+                            data: (chunk_index == part.chunk_index)
+                                .then(|| part.ciphertext.clone()),
+                        }
+                    }
+                    _ => AppReply::Error {
+                        message: "Read-only fixture".into(),
+                    },
+                }
+            })
+        }))
+        .await;
+    relay
+}
+
+#[tokio::test]
+async fn scheduled_repair_combines_partial_sources_and_honors_in_flight_deletion() {
+    const JOBS: &str = "/api/v1/media/relay-repairs";
+    const WAIT: Duration = Duration::from_secs(4);
+    let tmp = TempDir::new().unwrap();
+    let (client, peer, contact) = media_dm_pair(tmp.path(), "relay-repair-test").await;
+    let api = IpcTestClient::from_handle(&client);
+    let video = vec![7; 2 * wbg_crypto::MEDIA_CHUNK_BYTES + 24];
+    let (chunks, mut cap) = wbg_crypto::encrypt_media(&video, "video/webm").unwrap();
+    let deleted = send_video_reference(&api, &contact, &cap).await;
+    let retained = send_video_reference(&api, &contact, &cap).await;
+    cap.sha256_or_b3[0] ^= 1;
+    let bad_digest = send_video_reference(&api, &contact, &cap).await;
+
+    // No single source has a complete copy. Only the client holds the tail.
+    BlockStore::open_default(&tmp.path().join("owner/blocks"))
+        .unwrap()
+        .put_chunk(cap.blob_cid.as_bytes(), 2, &chunks[2].ciphertext)
+        .unwrap();
+    let reading = Arc::new(Notify::new());
+    let release = Arc::new(Semaphore::new(0));
+    let mut sources = Vec::new();
+    for part in &chunks[..2] {
+        let source = partial_repair_source(part.clone(), reading.clone(), release.clone()).await;
+        client
+            .overlay()
+            .connect_relay(&source.peer_spec())
+            .await
+            .unwrap();
+        sources.push(source);
+    }
+    let destination = wbg_overlay::OverlayNode::bind_loopback(true).await.unwrap();
+    let (writes, mut received) = mpsc::unbounded_channel();
+    destination
+        .set_sync_call_handler(move |call| match call {
+            AppCall::ReplicaProbe { .. } => AppReply::ReplicaProbeResult {
+                availability: wbg_overlay::ReplicaAvailability::Missing,
+                present: Vec::new(),
+            },
+            AppCall::ReplicaStageChunk {
+                chunk_index, data, ..
+            } => {
+                writes.send((chunk_index, data)).unwrap();
+                AppReply::ReplicaStageChunkAck {
+                    accepted: true,
+                    refusal: None,
+                    uploads_paused: false,
+                    expires_at_ms: None,
+                }
+            }
+            _ => AppReply::Error {
+                message: "Write-only fixture".into(),
+            },
+        })
+        .await;
+    client
+        .overlay()
+        .connect_relay(&destination.peer_spec())
+        .await
+        .unwrap();
+    let request = json!({"user_consented": true, "relay_spec": destination.peer_spec()});
+    let path = |id: &str| format!("/api/v1/messages/{id}/attachments/0/schedule-relay-repair");
+    assert_eq!(api.post(&path(&deleted), request.clone()).await.0, 200);
+    tokio::time::timeout(WAIT, reading.notified())
+        .await
+        .expect("repair reached the second source");
+    let delete = format!("/api/v1/messages/{deleted}/delete");
+    assert_eq!(api.post(&delete, json!({})).await.0, 200);
+    assert_eq!(api.get(JOBS).await.1["jobs"], json!([]));
+    release.close();
+
+    // The single worker must finish the cancelled transfer before this one.
+    // Count every destination write, including any late or duplicate part.
+    let (code, job) = api.post(&path(&retained), request.clone()).await;
+    assert_eq!(code, 200);
+    wait_until(WAIT, || async {
+        let jobs = api.get(JOBS).await.1;
+        jobs["jobs"][0]["id"] == job["id"] && jobs["jobs"][0]["last_result"] == "confirmed"
+    })
+    .await;
+    for expected in &chunks {
+        let (index, bytes) = received.try_recv().unwrap();
+        assert_eq!(index, expected.chunk_index);
+        assert!(bytes == expected.ciphertext);
+    }
+    assert!(received.is_empty(), "deleted message also caused an upload");
+    let repair = format!("/api/v1/messages/{bad_digest}/attachments/0/repair-relay-copy");
+    assert_eq!(api.post(&repair, request).await.0, 400);
+    assert!(
+        received.is_empty(),
+        "digest mismatch must stop the entire upload"
+    );
+    destination.shutdown();
+    for source in sources {
+        source.shutdown();
+    }
+    client.shutdown().await;
+    peer.shutdown().await;
+}
+
 struct StalledVideoRelay {
     video: Vec<u8>,
     message_id: String,
@@ -7491,20 +7680,7 @@ async fn stalled_video_relay(
     video.resize(3 * wbg_crypto::MEDIA_CHUNK_BYTES, 9);
     video.extend_from_slice(&[10; 24]);
     let (chunks, cap) = wbg_crypto::encrypt_media(&video, "video/webm").unwrap();
-    let (code, sent) = api
-        .post(
-            &format!("/api/v1/dms/{}/send", pct_seg(contact_id)),
-            json!({"body": "Range playback", "attachments": [{
-                "blob_cid": cap.blob_cid.to_wbg0_string(),
-                "media_key": wbg_crypto::encode_wbg0_string(cap.media_key.as_bytes()),
-                "filename": "range.webm", "mime": cap.mime,
-                "total_bytes": cap.total_bytes, "chunk_count": cap.chunk_count,
-                "sha256_or_b3": wbg_crypto::encode_wbg0_string(&cap.sha256_or_b3),
-            }]}),
-        )
-        .await;
-    assert_eq!(code, 200);
-    let message_id = pct_seg(sent["message"]["message_id"].as_str().unwrap());
+    let message_id = send_video_reference(api, contact_id, &cap).await;
     let relay = wbg_overlay::OverlayNode::bind_loopback(true).await.unwrap();
     let (requests, requested) = mpsc::unbounded_channel();
     let probes = Arc::new(AtomicUsize::new(0));
@@ -7661,30 +7837,10 @@ async fn queued_offline_save_cancels_and_resumes_missing_parts_after_restart() {
 
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().join("owner");
-    let client = DaemonHandle::spawn(fast_daemon_config(&dir, false))
-        .await
-        .unwrap();
-    let peer = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join("peer"), false))
-        .await
-        .unwrap();
-    let api = IpcTestClient::from_handle(&client);
-    let other = IpcTestClient::from_handle(&peer);
     let passphrase = "offline-save-test";
-    for (host, alias) in [(&api, "Owner"), (&other, "Peer")] {
-        let account = json!({"alias": alias, "passphrase": passphrase});
-        assert_eq!(host.post("/api/v1/account/create", account).await.0, 200);
-    }
-    let (code, invite) = other.post("/api/v1/invites/create", json!({})).await;
-    assert_eq!(code, 200);
-    let (code, contact) = api
-        .post(
-            "/api/v1/invites/accept",
-            json!({"invite_code": invite["invite_code"]}),
-        )
-        .await;
-    assert_eq!(code, 200);
-    let mut source =
-        stalled_video_relay(&client, &api, contact["contact_id"].as_str().unwrap(), 1).await;
+    let (client, peer, contact) = media_dm_pair(tmp.path(), passphrase).await;
+    let api = IpcTestClient::from_handle(&client);
+    let mut source = stalled_video_relay(&client, &api, &contact, 1).await;
     let queue = format!(
         "/api/v1/messages/{}/attachments/0/queue-offline",
         source.message_id

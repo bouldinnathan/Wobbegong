@@ -537,11 +537,16 @@ its copies under its own retention policy.
 
 To choose the source automatically, select **Find a copy on this device or
 connected relays** under **Relay copy**, choose one destination, and select
-**Repair relay copy**. The daemon tries the device's saved copy first. If it
-cannot verify that copy, it asks the other connected relays for availability
-and tries those that report a complete copy. The daemons exchange opaque
-replica handles and encrypted chunks. Wobbegong authenticates the chunks and
-verifies the complete file before uploading it to the selected relay.
+**Repair relay copy**. The daemon uses verified parts from this device first.
+If a part is missing or damaged, it asks the other approved, connected
+relays for availability. It can combine parts from several incomplete copies.
+Choosing a specific source instead limits the transfer to that source.
+
+Relays see an opaque handle and encrypted parts. The client authenticates
+each part and checks the whole file's ciphertext digest and any recorded
+plaintext digest before the first upload. One transfer holds at most 64 MiB
+of encrypted data, plus working space for individual parts. A gap or failed
+check leaves the destination untouched.
 
 ```sh
 wbg media repair-relay-copy MESSAGE_ID ATTACHMENT_INDEX \
@@ -583,9 +588,11 @@ Use the ID printed by the list command to cancel a schedule.
 wbg media cancel-relay-repair SCHEDULE_ID
 ```
 
-Locking the vault, cancelling the schedule, or deleting the message
-prevents further chunks from being submitted under that authorization.
-A chunk already submitted can still finish.
+Locking the vault, cancelling the schedule, deleting the message or losing
+the approved destination connection prevents further chunks from being
+submitted. A chunk already submitted can still finish. Removing only the
+device copy keeps the schedule active. Cancelling a schedule leaves copies
+already held by routers subject to their own retention policies.
 
 ### Search saved media first
 

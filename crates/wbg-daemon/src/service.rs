@@ -6715,6 +6715,11 @@ impl DaemonCore {
             let mut relay_expiry = None;
             for (index, chunk) in chunks.iter().enumerate() {
                 if let Some(access) = repair {
+                    if !self.client_routers().await.contains(hop)
+                        || !self.overlay.has_live_relay_tunnel(hop).await
+                    {
+                        return Err(DaemonError::RelayKeyMismatch);
+                    }
                     self.check_replica_repair(access).await?;
                 }
                 let result = self

@@ -9,7 +9,7 @@ use wbg_crypto::{
     AttachmentCapability, BlobCid, MEDIA_CHUNK_BYTES, MediaKey, SUITE_TAG, decrypt_media_chunk,
 };
 use wbg_overlay::{ReplicaAvailability, RouteHop};
-use wbg_vault::{BlockStore, MessageScopeKind, RelayRepairJob, VaultDb};
+use wbg_vault::{MessageScopeKind, RelayRepairJob, VaultDb};
 use zeroize::Zeroizing;
 
 use crate::error::{DaemonError, Result};
@@ -123,28 +123,6 @@ pub(crate) fn repair_capability(attachment: &AttachmentRef) -> Result<Attachment
     })
 }
 
-fn read_verified_ciphertext(
-    store: &BlockStore,
-    cap: &AttachmentCapability,
-) -> Result<Vec<Vec<u8>>> {
-    let mut digest = blake3::Hasher::new();
-    let mut chunks = Vec::with_capacity(cap.chunk_count as usize);
-    for index in 0..cap.chunk_count {
-        let ciphertext = store
-            .get_chunk(cap.blob_cid.as_bytes(), index)?
-            .ok_or_else(|| DaemonError::NotFound("complete local attachment".into()))?;
-        let _authenticated = Zeroizing::new(decrypt_media_chunk(cap, index, &ciphertext)?);
-        digest.update(&ciphertext);
-        chunks.push(ciphertext);
-    }
-    if digest.finalize().as_bytes() != cap.blob_cid.as_bytes() {
-        return Err(DaemonError::InvalidInput(
-            "local attachment digest mismatch".into(),
-        ));
-    }
-    Ok(chunks)
-}
-
 fn connected_relay(relays: &[RouteHop], spec: &str) -> Result<RouteHop> {
     // Use the negotiated address and key from the live peer table.
     relays
@@ -161,6 +139,13 @@ impl DaemonCore {
     ) -> Result<()> {
         let guard = self.unlocked.lock().await;
         let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        Self::validate_repair_access(rt, access)
+    }
+
+    fn validate_repair_access(
+        rt: &UnlockedRuntime,
+        access: &ReplicaRepairAccess<'_>,
+    ) -> Result<()> {
         if !access.vault.ptr_eq(&Arc::downgrade(&rt.vault)) {
             return Err(DaemonError::VaultLocked);
         }
@@ -177,36 +162,47 @@ impl DaemonCore {
         Ok(())
     }
 
-    async fn fetch_repair_ciphertext(
+    // Probe only on a gap in the local copy, and only for automatic source
+    // selection. Reports can prioritize a read but never authorize an upload.
+    async fn repair_sources(
         &self,
-        sources: &[RouteHop],
+        candidates: &[RouteHop],
         handle: [u8; 32],
-        cap: &AttachmentCapability,
         access: &ReplicaRepairAccess<'_>,
-    ) -> Result<Vec<Vec<u8>>> {
-        let mut digest = blake3::Hasher::new();
-        let mut chunks = Vec::with_capacity(cap.chunk_count as usize);
-        for index in 0..cap.chunk_count {
-            let (ciphertext, _plaintext) = self
-                .fetch_authenticated_media_chunk(sources, handle, index, cap, || {
-                    self.check_replica_repair(access)
-                })
-                .await?;
-            digest.update(&ciphertext);
-            chunks.push(ciphertext);
+    ) -> Result<Vec<RouteHop>> {
+        self.check_replica_repair(access).await?;
+        let permitted = self.client_routers().await;
+        let mut live = Vec::new();
+        for hop in candidates {
+            if permitted.contains(hop) && self.overlay.has_live_relay_tunnel(hop).await {
+                live.push(hop.clone());
+            }
         }
-        if digest.finalize().as_bytes() != cap.blob_cid.as_bytes() {
-            return Err(DaemonError::NotFound("verified source relay copy".into()));
+        let ciphertext_bytes = validate_replica_extent(&access.attachment)?;
+        let reports = self
+            .probe_relay_availability(live.clone(), handle, ciphertext_bytes)
+            .await;
+        let mut guard = self.unlocked.lock().await;
+        let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
+        Self::validate_repair_access(rt, access)?;
+        let mut sources = Vec::new();
+        for (index, status, present) in reports {
+            let peer = &live[index];
+            rt.media_sources.observe(
+                handle,
+                peer.hop_pk,
+                access.attachment.chunk_count,
+                status,
+                present,
+            );
+            if matches!(
+                status,
+                ReplicaAvailability::Complete | ReplicaAvailability::Partial
+            ) {
+                sources.push(peer.clone());
+            }
         }
-        Ok(chunks)
-    }
-
-    async fn read_local_repair(&self, cap: &AttachmentCapability) -> Result<Vec<Vec<u8>>> {
-        let store = Arc::clone(&self.blockstore);
-        let cap = cap.clone();
-        tokio::task::spawn_blocking(move || read_verified_ciphertext(&store, &cap))
-            .await
-            .map_err(|_| DaemonError::Io)?
+        Ok(sources)
     }
 
     pub(crate) async fn restore_relay_copy(
@@ -285,34 +281,66 @@ impl DaemonCore {
         cap: &AttachmentCapability,
         handle: [u8; 32],
     ) -> Result<MediaReplicationReport> {
-        let chunks = match source {
-            RepairSource::Local => self.read_local_repair(cap).await?,
-            RepairSource::Relay(relay) => {
-                self.fetch_repair_ciphertext(&[relay], handle, cap, access)
-                    .await?
-            }
-            RepairSource::LocalOrRelay(candidates) => {
-                if let Ok(chunks) = self.read_local_repair(cap).await {
-                    chunks
-                } else {
-                    self.check_replica_repair(access).await?;
-                    let ciphertext_bytes = validate_replica_extent(&access.attachment)?;
-                    let sources: Vec<_> = self
-                        .probe_relay_availability(candidates.clone(), handle, ciphertext_bytes)
-                        .await
-                        .into_iter()
-                        .filter(|(_, status, _)| *status == ReplicaAvailability::Complete)
-                        .map(|(index, _, _)| candidates[index].clone())
-                        .collect();
-                    self.check_replica_repair(access).await?;
-                    if sources.is_empty() {
-                        return Err(DaemonError::NotFound("complete source copy".into()));
+        // validate_replica_extent caps the single in-flight buffer at 64 MiB.
+        // Retain only ciphertext until both ordered digests have passed.
+        let expected = access
+            .attachment
+            .sha256_or_b3
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .map(parse_wbg0_or_hex_32)
+            .transpose()?;
+        let mut ciphertext_digest = blake3::Hasher::new();
+        let mut plaintext_digest = expected.map(|_| blake3::Hasher::new());
+        let mut chunks = Vec::with_capacity(cap.chunk_count as usize);
+        let mut automatic_sources = None;
+        for index in 0..cap.chunk_count {
+            let local = if matches!(source, RepairSource::Relay(_)) {
+                None
+            } else {
+                self.blockstore
+                    .get_chunk(cap.blob_cid.as_bytes(), index)?
+                    .and_then(|bytes| {
+                        decrypt_media_chunk(cap, index, &bytes)
+                            .ok()
+                            .map(|part| (bytes, Zeroizing::new(part)))
+                    })
+            };
+            let (ciphertext, plaintext) = if let Some(verified) = local {
+                verified
+            } else {
+                let sources = match &source {
+                    RepairSource::Local => {
+                        return Err(DaemonError::NotFound("complete local attachment".into()));
                     }
-                    self.fetch_repair_ciphertext(&sources, handle, cap, access)
-                        .await?
-                }
+                    RepairSource::Relay(peer) => std::slice::from_ref(peer),
+                    RepairSource::LocalOrRelay(candidates) => {
+                        if automatic_sources.is_none() {
+                            automatic_sources =
+                                Some(self.repair_sources(candidates, handle, access).await?);
+                        }
+                        automatic_sources.as_deref().unwrap_or_default()
+                    }
+                };
+                self.fetch_authenticated_media_chunk(sources, handle, index, cap, || {
+                    self.check_replica_repair(access)
+                })
+                .await?
+            };
+            ciphertext_digest.update(&ciphertext);
+            if let Some(digest) = &mut plaintext_digest {
+                digest.update(&plaintext);
             }
-        };
+            chunks.push(ciphertext);
+            tokio::task::yield_now().await;
+        }
+        if ciphertext_digest.finalize().as_bytes() != cap.blob_cid.as_bytes()
+            || plaintext_digest.map(|digest| *digest.finalize().as_bytes()) != expected
+        {
+            return Err(DaemonError::InvalidInput(
+                "attachment digest mismatch".into(),
+            ));
+        }
         self.replicate_media_chunks(handle, &chunks, destinations, Some(access))
             .await
     }
