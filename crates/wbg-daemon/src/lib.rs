@@ -14,6 +14,7 @@ pub mod ipc;
 mod lan_discovery;
 mod media_inventory;
 mod media_repair;
+mod mesh_access;
 pub mod relay_trust;
 mod replicas;
 mod router_directory;

@@ -32,6 +32,12 @@ pub enum DaemonError {
     #[error("invalid or unreadable node identity file (hop.key)")]
     InvalidHopKey,
 
+    /// The profile is restricted and its policy is missing or unsafe.
+    #[error(
+        "Restore a valid mesh-access.json for this profile. Check its owner, permissions, version and public keys."
+    )]
+    InvalidMeshAccess,
+
     /// The local saved relay keys could not be read or validated.
     #[error("saved relay keys are unavailable")]
     SavedRelayPinsUnavailable,
@@ -246,6 +252,11 @@ impl DaemonError {
                 | OverlayError::Serialization(_),
             ) => (502, "Bad Gateway", "relay_verification_failed"),
             Self::InvalidHopKey => (422, "Unprocessable Content", "invalid_hop_key"),
+            Self::InvalidMeshAccess => (422, "Unprocessable Content", "invalid_mesh_access"),
+            Self::Overlay(OverlayError::MeshAccessDenied)
+            | Self::RelaySetup(OverlayError::MeshAccessDenied) => {
+                (403, "Forbidden", "mesh_access_denied")
+            }
             Self::SavedRelayPinsUnavailable => {
                 (503, "Service Unavailable", "relay_pins_unavailable")
             }

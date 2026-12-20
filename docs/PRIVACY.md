@@ -80,6 +80,19 @@ can share those details. A connection can outlive removal from the list
 until the next local refresh. Keep group listeners on a trusted network.
 Account and device membership checks remain separate work.
 
+## Development build after v0.1.4 — restricted profiles
+
+[Device allowlists](PRIVATE_ROUTER_DIRECTORY.md#restrict-a-profile-to-specific-routers-and-devices)
+change what the first router can observe. A restricted profile proves its
+stable device key to an approved peer on every submission. That peer can
+link submissions from the same device across IP changes. A public key
+identifies the profile's device, independently of its chat account.
+Ordinary profiles retain anonymous first-hop submissions. Restricted
+profiles reject those submissions, hide peer lists and skip LAN discovery.
+Each profile has its own local rules. Revoking a device closes connections
+and stops new mailbox access. Existing ciphertext can remain on disk
+until normal retention or eviction removes it.
+
 ## Development build after v0.1.4 — optional middle routers
 
 A [separate signed list](PRIVATE_ROUTER_DIRECTORY.md#use-a-backup-path-for-dms)

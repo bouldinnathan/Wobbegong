@@ -85,6 +85,49 @@ mode could share an announced address with other peers. These controls
 govern router introductions and return paths. Keep listeners on trusted
 networks. Full user and device membership enforcement remains open.
 
+## Restrict a profile to specific routers and devices
+
+This is a development feature after v0.1.4. Use a separate data directory
+for each group. Upgrade every participating client and router before
+enabling it. Keep the listeners on a trusted LAN or VPN.
+
+1. Start each new profile once on loopback to create its identity.
+   To keep it closed from the first start, first put
+   `{"version":1,"allow":[]}` in `mesh-access.json` inside its data
+   directory. Set the file mode to 0600 on Linux.
+2. Run `wbg --data-dir "$profile" mesh key` for each profile or
+   `wbg router key` for the installed router. Give the administrator
+   the **public** output through a trusted channel. Keep `hop.key` private.
+3. In each profile, list the public keys of the approved routers and end
+   devices on its routes. Replace the example labels below. An optional
+   block overrides an allow, even after a peer changes its address.
+
+```json
+{
+  "version": 1,
+  "allow": ["ROUTER_KEY", "ALICE_DEVICE_KEY", "BOB_DEVICE_KEY"],
+  "block": ["BOB_DEVICE_KEY"]
+}
+```
+
+4. Start or restart each profile with its file in place. Choose the
+   approved router using a pinned invitation or signed private list.
+   Existing router approvals still apply. LAN discovery and sharing
+   peer lists are off. A host without a verified key cannot join.
+
+Use the same file format on routers and clients. Each key is 43 unpadded
+base64url characters. The file limit is 16 KiB and 256 entries total.
+Replace the file atomically. Running restricted profiles check it every
+two seconds. A missing or invalid file closes access. Restore a valid
+file to resume. The `mesh-access.required` marker prevents accidental
+reopening after restart. To deliberately return to ordinary networking,
+stop the profile and move **both** files out of the data directory.
+
+This controls device connections. Each participant needs its own rules
+and receives updates separately. A local block does not recall copies
+already sent. Account enrollment and organization-wide revocation remain
+separate work. Keep personal accounts in a different profile.
+
 ## Use a backup path for DMs
 
 This option requires the development build after Linux v0.1.4 on the

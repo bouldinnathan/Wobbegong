@@ -39,8 +39,11 @@ use crate::onion::{
 use crate::packet::{AppCall, AppMessage, AppReply, ForwardingStatus, OverlayPacket, ReplyRoute};
 use crate::quic::{QUIC_CARRIER_SNI, bind_quic_endpoint};
 
+#[path = "mesh_access.rs"]
+mod mesh_access;
 #[path = "storage_report.rs"]
 mod storage_report;
+pub use mesh_access::MeshAccess;
 
 /// Default socket frame read/write timeout.
 pub const DEFAULT_IO_TIMEOUT: Duration = Duration::from_secs(8);
@@ -123,6 +126,8 @@ pub struct OverlayConfig {
     /// Suppress relay gossip in both directions. A pinned tunnel can still
     /// prove this router's own endpoint to its upstream for return forwarding.
     pub private_router_directory: bool,
+    /// Optional per-profile admission policy for verified hop identities.
+    pub mesh_access: MeshAccess,
     /// Whether to also bind a `quinn` QUIC UDP endpoint enforcing the same ingress gate.
     pub enable_quic: bool,
     /// Optional explicit UDP bind address for QUIC (defaults to `127.0.0.1:0` when `enable_quic` is true).
@@ -158,6 +163,7 @@ impl Default for OverlayConfig {
             tcp_interface: None,
             relay_advertise_addr: None,
             private_router_directory: false,
+            mesh_access: MeshAccess::default(),
             enable_quic: false,
             quic_listen_addr: None,
             relay_enabled: false,
@@ -570,6 +576,7 @@ impl ForwardWindow {
 }
 
 struct NodeState {
+    mesh_access: watch::Sender<MeshAccess>,
     local_addr: SocketAddr,
     relay_advertise_addr: Option<SocketAddr>,
     private_router_directory: bool,
@@ -689,7 +696,7 @@ impl NodeState {
         destination: RelayDestination,
         key: &[u8; 32],
     ) -> Option<mpsc::Sender<PendingRelayForward>> {
-        if !self.relay_enabled {
+        if !self.relay_enabled || !self.admits(key) {
             return None;
         }
         if let Some(writer) = self
@@ -897,6 +904,7 @@ impl OverlayNode {
             local_addr,
             relay_advertise_addr: config.relay_advertise_addr,
             private_router_directory: config.private_router_directory,
+            mesh_access: watch::channel(config.mesh_access).0,
             quic_addr,
             quic_endpoint: quic_endpoint.clone(),
             relay_enabled: config.relay_enabled,
@@ -1365,6 +1373,7 @@ impl OverlayNode {
         check: impl FnOnce(&PeerEntry) -> std::result::Result<(), E>,
     ) -> std::result::Result<PeerEntry, E> {
         let (addr, pinned_pk_opt) = parse_peer_spec(peer_spec)?;
+        self.state.check_mesh(pinned_pk_opt.as_ref())?;
         // A private managed router may offer its own return path to a
         // signed-list peer. Ordinary recommendations remain client-only.
         let offer_return_path = pinned_pk_opt.is_some()
@@ -1390,6 +1399,10 @@ impl OverlayNode {
             let reply =
                 perform_bootstrap_client_handshake_full(&mut stream, self.state.io_timeout).await?;
             let descriptor = reply.descriptor;
+            self.state.check_mesh(Some(&descriptor.hop_x25519_pk))?;
+            if self.mesh_restricted() && reply.submission_challenge.is_none() {
+                return Err(OverlayError::MeshAccessDenied);
+            }
             if let Some(expected_pk) = pinned_pk_opt
                 && !bool::from(descriptor.hop_x25519_pk.ct_eq(&expected_pk))
             {
@@ -1467,6 +1480,7 @@ impl OverlayNode {
                 let mut tunnels = self.state.outbound_tunnels.lock().await;
                 // Confirm the slot and persist the pin before removing any
                 // live state. No await separates persistence and installation.
+                self.state.check_mesh(Some(&entry.hop_x25519_pk))?;
                 let (mut slot, previous) = match reservation {
                     OutboundRelayReservation::New(slot) => {
                         check(&entry)?;
@@ -1532,8 +1546,10 @@ impl OverlayNode {
             return Ok(entry);
         }
 
+        let mut peers = self.state.peers.write().await;
+        self.state.check_mesh(Some(&entry.hop_x25519_pk))?;
         check(&entry)?;
-        Self::upsert_peer(&mut *self.state.peers.write().await, &entry);
+        Self::upsert_peer(&mut peers, &entry);
         Ok(entry)
     }
 
@@ -1622,6 +1638,8 @@ impl OverlayNode {
     ///
     /// Returns an error if QUIC is disabled, connection fails, or verification fails.
     pub async fn connect_peer_quic(&self, peer_spec: &str) -> Result<PeerEntry> {
+        // Gated profiles currently support authenticated TCP streams only.
+        self.state.check_mesh(None)?;
         let endpoint = self
             .state
             .quic_endpoint
@@ -1734,7 +1752,7 @@ impl OverlayNode {
     /// Queries up to [`MAX_GOSSIPED_RELAYS`] connected relays concurrently and
     /// returns the updated `"host:port#<hop_pk_b64url>"` list. Private directories skip discovery.
     pub async fn discover_mesh_relays(&self) -> Vec<String> {
-        if self.state.private_router_directory {
+        if self.state.private_router_directory || self.mesh_restricted() {
             return Vec::new();
         }
         let local_pk = self.hop_public_key();
@@ -1765,6 +1783,7 @@ impl OverlayNode {
     ///
     /// Returns [`OverlayError::Transport`] if connecting or writing the frame fails.
     pub async fn send_raw_envelope(&self, addr: &str, envelope: &SealedEnvelope) -> Result<()> {
+        self.state.check_mesh(None)?;
         send_tcp_envelope(addr, envelope, &self.state).await
     }
 
@@ -1896,7 +1915,7 @@ impl OverlayNode {
         let outbound_env =
             build_onion_envelope_with_route_id(std::slice::from_ref(peer), None, &payload_bytes)?;
 
-        let mut stream = self.state.connect_tcp(&peer.addr).await?;
+        let mut stream = self.state.submission_stream(peer).await?;
 
         write_envelope_frame(&mut stream, &outbound_env, self.state.io_timeout).await?;
 
@@ -2432,6 +2451,7 @@ where
     let state_clone = Arc::clone(state);
     let io_timeout = state.io_timeout;
     let mut senders = state.tunnel_senders.lock().await;
+    state.check_mesh(Some(&client_hop_pk))?;
     let writer_task = tokio::spawn(async move {
         let receipts = mailbox_receipts.then_some((&mut receipt_rx, challenge));
         let mut undelivered = Vec::new();
@@ -2586,6 +2606,7 @@ async fn send_bootstrap_reply<W: AsyncWrite + Unpin>(
     writer_mutex: &Arc<Mutex<W>>,
     hello: BootstrapHello,
     relay_bind_challenge: Option<[u8; 16]>,
+    submission_challenge: Option<[u8; 16]>,
 ) -> Result<()> {
     state.bootstrap_handshakes.fetch_add(1, Ordering::SeqCst);
     let known_relays = if state.relay_enabled {
@@ -2601,6 +2622,7 @@ async fn send_bootstrap_reply<W: AsyncWrite + Unpin>(
         challenge: hello.challenge,
         hop_proof: [0; 32],
         relay_bind_challenge,
+        submission_challenge,
         mailbox_receipts: relay_bind_challenge.is_some(),
         known_relays,
     };
@@ -2620,8 +2642,11 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    let mut bound_tunnel = None;
+    let mut bound_tunnel: Option<BoundInboundTunnel> = None;
     let mut pending_bind = None;
+    let mut pending_submission = None;
+    let mut submission_key = None;
+    let mut access = state.mesh_access.subscribe();
     let mut announced_router: Option<(RouteHop, bool)> = None;
     let mut rate_window = RateWindow::new(state.max_frames_per_sec_per_conn);
     let mut link_budget = state.link_forward_limit.map(ForwardBudget::new);
@@ -2635,7 +2660,24 @@ where
                     state.io_timeout
                 }
             });
-            let frame = read_hard_gated_frame(state, reader, idle_timeout).await?;
+            let peer = bound_tunnel
+                .as_ref()
+                .map(|t| t.hop_pk)
+                .or_else(|| outbound_mailbox.map(|(pk, _)| *pk))
+                .or(submission_key);
+            let read = read_hard_gated_frame(state, reader, idle_timeout);
+            // Never cancel a partial frame for an unrelated policy change.
+            let frame = if let Some(key) = peer {
+                tokio::select! {
+                    biased;
+                    _ = access.wait_for(|policy| !policy.allows(&key)) => {
+                        return Err(OverlayError::MeshAccessDenied);
+                    }
+                    frame = read => frame?,
+                }
+            } else {
+                read.await?
+            };
             if matches!(frame, VerifiedFrame::CleanEof) {
                 return Ok(());
             }
@@ -2646,9 +2688,20 @@ where
                 ));
             }
 
+            if matches!(
+                frame,
+                VerifiedFrame::Onion(
+                    PeelOutcome::Forward { .. } | PeelOutcome::DeliverLocal { .. }
+                )
+            ) {
+                state.check_mesh(peer.as_ref())?;
+            }
             match frame {
                 VerifiedFrame::CleanEof => return Ok(()),
                 VerifiedFrame::Bootstrap(hello) => {
+                    if state.restricted() && (peer.is_some() || peer_ip.is_none()) {
+                        return Err(OverlayError::MeshAccessDenied);
+                    }
                     announced_router = None;
                     pending_bind =
                         if state.relay_enabled && peer_ip.is_some() && bound_tunnel.is_none() {
@@ -2657,7 +2710,19 @@ where
                             None
                         };
                     let challenge = pending_bind.as_ref().map(|grant| grant.challenge);
-                    send_bootstrap_reply(state, writer_mutex, hello, challenge).await?;
+                    pending_submission = if state.restricted() {
+                        Some(PendingRelayBind::issue()?)
+                    } else {
+                        None
+                    };
+                    send_bootstrap_reply(
+                        state,
+                        writer_mutex,
+                        hello,
+                        challenge,
+                        pending_submission.as_ref().map(|grant| grant.challenge),
+                    )
+                    .await?;
                 }
                 VerifiedFrame::Onion(PeelOutcome::TunnelBind {
                     client_hop_pk,
@@ -2665,6 +2730,28 @@ where
                     relay_challenge,
                     mailbox_receipts,
                 }) => {
+                    state.check_mesh(Some(&client_hop_pk))?;
+                    if state.restricted() && (peer.is_some() || peer_ip.is_none()) {
+                        return Err(OverlayError::MeshAccessDenied);
+                    }
+                    // The existing possession proof covers the issued nonce.
+                    // A submission nonce cannot register a mailbox tunnel or
+                    // obtain its queued frames, even on this same connection.
+                    if PendingRelayBind::consume(
+                        &mut pending_submission,
+                        &relay_challenge,
+                        Instant::now(),
+                    ) {
+                        if mailbox_receipts {
+                            return Err(OverlayError::AuthenticationFailed);
+                        }
+                        pending_bind = None;
+                        announced_router = None;
+                        submission_key = Some(client_hop_pk);
+                        let ack = seal_tunnel_keepalive(&client_hop_pk, &challenge)?;
+                        write_envelope_frame_shared(writer_mutex, &ack, state.io_timeout).await?;
+                        continue;
+                    }
                     if state.relay_enabled
                         && !PendingRelayBind::consume(
                             &mut pending_bind,
@@ -2732,9 +2819,10 @@ where
                                     && peer_ip.is_some_and(|ip| ip.to_canonical().is_loopback()),
                                 &state.hop_keypair.public_key(),
                             )
+                            .filter(|hop| state.admits(&hop.hop_pk))
                             .map(|hop| (hop, grant.challenge == nonce));
                         }
-                        if !state.private_router_directory {
+                        if !state.private_router_directory && !state.restricted() {
                             accept_verified_relay_announcement(state, peer_ip, &sender_spec).await;
                         }
                     }
@@ -2764,10 +2852,7 @@ where
                             .fetch_add(1, Ordering::SeqCst);
                         continue;
                     };
-                    let submitting_peer = bound_tunnel
-                        .as_ref()
-                        .map(|t| t.hop_pk)
-                        .or_else(|| outbound_mailbox.map(|(pk, _)| *pk));
+                    let submitting_peer = peer;
                     let target = match destination {
                         RelayDestination::Tunnel(key) => Some(key),
                         RelayDestination::Tcp(_) | RelayDestination::RouterSession => next_hop_pk,
@@ -2775,6 +2860,7 @@ where
                     if target.is_none()
                         || target == Some(state.hop_keypair.public_key())
                         || target == submitting_peer
+                        || target.is_some_and(|key| !state.admits(&key))
                     {
                         state
                             .dropped_disallowed_relays
@@ -2814,10 +2900,10 @@ where
                     // Replies never open a connection. On a persistent link
                     // they must be sealed for the actual bound peer. A bad
                     // reply key must not tear down an unrelated router link.
-                    let anonymous =
+                    let standalone =
                         peer_ip.is_some() && bound_tunnel.is_none() && pending_bind.is_none();
                     let request =
-                        storage.filter(|r| anonymous || submitting_peer == Some(r.reply_pk));
+                        storage.filter(|r| standalone || submitting_peer == Some(r.reply_pk));
                     match destination {
                         RelayDestination::Tunnel(target) => {
                             // Queue in stream order. Spawning one task per
@@ -2864,10 +2950,10 @@ where
                                 let relay = wait.forward(
                                     Arc::clone(writer_mutex),
                                     report,
-                                    anonymous,
+                                    standalone,
                                     state.io_timeout,
                                 );
-                                if anonymous {
+                                if standalone {
                                     relay.await?;
                                 } else {
                                     tokio::spawn(relay);
@@ -3001,6 +3087,9 @@ async fn forward_to_tunnel(
         return false;
     };
     let mut store = Arc::clone(&state.tunnel_mailboxes).lock_owned().await;
+    if !state.admits(&target_hop_pk) {
+        return false;
+    }
     let Some(envelope) = try_live(&*state.tunnel_senders.lock().await, envelope) else {
         return false;
     };
@@ -3261,13 +3350,12 @@ async fn send_packet_along_hops(
     state: &NodeState,
 ) -> Result<()> {
     let serialized = packet.to_bytes()?;
-    let first_addr = hops
-        .first()
-        .ok_or(OverlayError::InvalidRouteLength(0))?
-        .addr
-        .clone();
+    let first = hops.first().ok_or(OverlayError::InvalidRouteLength(0))?;
+    for hop in hops {
+        state.check_mesh(Some(&hop.hop_pk))?;
+    }
 
-    // Each DM uses its own anonymous first-hop connection. Wait for the
+    // Each DM uses its own first-hop connection. Wait for the
     // first relay to finish reading it before advancing the same journal.
     // EOF is a sequencing barrier only, never a storage or delivery receipt.
     let ordered = hops.len() >= 2
@@ -3279,11 +3367,11 @@ async fn send_packet_along_hops(
             }
         );
     let send = async |envelope: &SealedEnvelope| {
-        if !ordered {
-            return send_tcp_envelope(&first_addr, envelope, state).await;
-        }
-        let mut stream = state.connect_tcp(&first_addr).await?;
+        let mut stream = state.submission_stream(first).await?;
         write_envelope_frame(&mut stream, envelope, state.io_timeout).await?;
+        if !ordered {
+            return Ok(());
+        }
         timeout(state.io_timeout, async {
             stream.shutdown().await.map_err(frame_io_error)?;
             if stream.read(&mut [0u8; 1]).await.map_err(frame_io_error)? != 0 {
@@ -3468,7 +3556,7 @@ async fn insert_gossiped_hop(state: &NodeState, hop: RouteHop) {
 }
 
 async fn ingest_gossiped_relays(state: &NodeState, peer_addr: &str, specs: &[String]) {
-    if state.private_router_directory || specs.is_empty() {
+    if state.private_router_directory || state.restricted() || specs.is_empty() {
         return;
     }
     let allow_loopback =
@@ -3504,7 +3592,7 @@ async fn accept_verified_relay_announcement(
 async fn collect_known_relay_specs(state: &NodeState, limit: usize) -> Vec<String> {
     // Bootstrap and directory replies share this boundary. Connected peers
     // are private too, even if no gossip was ever cached.
-    if state.private_router_directory {
+    if state.private_router_directory || state.restricted() {
         return Vec::new();
     }
     let allow_loopback = state.local_addr.ip().to_canonical().is_loopback();
@@ -3567,7 +3655,7 @@ async fn announce_and_query_relay_directory(
     bind_challenge: Option<[u8; 16]>,
 ) -> Result<()> {
     // Only a pinned, non-discovery connection offers a return-path challenge.
-    if state.private_router_directory && bind_challenge.is_none() {
+    if (state.private_router_directory || state.restricted()) && bind_challenge.is_none() {
         return Ok(());
     }
     let reply_eph = HopKeyPair::generate()?;
@@ -3715,6 +3803,9 @@ fn spawn_outbound_relay_tunnel_task(
             }
 
             reconnect_attempts = reconnect_attempts.saturating_add(1);
+            if !state.admits(&relay_hop_pk) {
+                return;
+            }
             let Ok(mut stream) = state.connect_tcp(&relay_addr).await else {
                 backoff = (backoff * 2).min(Duration::from_secs(5));
                 continue;
@@ -3727,7 +3818,11 @@ fn spawn_outbound_relay_tunnel_task(
                 continue;
             };
             let desc = reply.descriptor;
-            if !bool::from(desc.hop_x25519_pk.ct_eq(&relay_hop_pk)) || !desc.relay_capable {
+            if !bool::from(desc.hop_x25519_pk.ct_eq(&relay_hop_pk))
+                || !desc.relay_capable
+                || (state.restricted() && reply.submission_challenge.is_none())
+                || !state.admits(&relay_hop_pk)
+            {
                 backoff = (backoff * 2).min(Duration::from_secs(5));
                 continue;
             }

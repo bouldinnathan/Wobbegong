@@ -2162,7 +2162,14 @@ async fn dispatch_json_route(
         }
         ("POST", ["api", "v1", "server", "preview"]) => {
             let req: SelectServerRequest = parse_json_body(body)?;
-            to_val(crate::relay_trust::preview(&req.domain, Some(&core.config)).await?)
+            to_val(
+                crate::relay_trust::preview_with_access(
+                    &req.domain,
+                    Some(&core.config),
+                    Some(&core.overlay),
+                )
+                .await?,
+            )
         }
         ("POST", ["api", "v1", "server", "select"]) => {
             let req: SelectServerRequest = parse_json_body(body)?;

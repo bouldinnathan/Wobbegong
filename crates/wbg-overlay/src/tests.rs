@@ -664,6 +664,7 @@ fn debug_redacts_secrets_routes_identities_and_payloads() {
         challenge: [0x99; 16],
         hop_proof: [0; 32],
         relay_bind_challenge: Some([0xfe; 16]),
+        submission_challenge: None,
         mailbox_receipts: true,
         known_relays: vec!["198.51.100.77:8080#SECRET_RELAY_SPEC".to_string()],
     };
@@ -713,6 +714,7 @@ fn bootstrap_reply_rejects_a_forged_hop_key_and_relay_role() {
         challenge,
         hop_proof: [0; 32],
         relay_bind_challenge: None,
+        submission_challenge: None,
         mailbox_receipts: false,
         known_relays: Vec::new(),
     };

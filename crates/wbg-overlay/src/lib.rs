@@ -29,6 +29,8 @@ pub mod packet;
 pub mod quic;
 
 #[cfg(test)]
+mod mesh_access_tests;
+#[cfg(test)]
 mod tests;
 
 pub use envelope::{
@@ -41,7 +43,7 @@ pub use error::{OverlayError, Result};
 pub use node::{
     CallHandler, DEFAULT_IO_TIMEOUT, DEFAULT_MAX_CONNS_PER_IP, DEFAULT_MAX_FRAMES_PER_SEC_PER_CONN,
     DEFAULT_RPC_TIMEOUT, InboundAppMessage, MAX_TUNNEL_MAILBOX_DISK_BYTES,
-    MAX_TUNNEL_MAILBOX_FRAMES, OverlayConfig, OverlayNode, PeerEntry,
+    MAX_TUNNEL_MAILBOX_FRAMES, MeshAccess, OverlayConfig, OverlayNode, PeerEntry,
 };
 pub use onion::{
     MAX_GOSSIPED_RELAYS, MAX_ROUTE_HOPS, PeelOutcome, PrivateRoute, RouteHop, SafetyRoute,

@@ -437,6 +437,10 @@ async fn main() -> ExitCode {
                     eprintln!("wbgd error: {err}. Check the selected vault directory.");
                     return ExitCode::from(1);
                 }
+                Err(err @ DaemonError::InvalidMeshAccess) => {
+                    eprintln!("wbgd error: {err}");
+                    return ExitCode::from(1);
+                }
                 Err(DaemonError::Overlay(wbg_overlay::OverlayError::Transport(
                     reason @ ("tcp interface bind failed" | "invalid TCP interface name"),
                 ))) => {

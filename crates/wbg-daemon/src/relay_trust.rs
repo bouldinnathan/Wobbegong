@@ -76,6 +76,14 @@ pub fn connection_pin(data_dir: &Path, raw: &str) -> Result<Option<String>> {
 /// Reject malformed endpoints, unreadable trust records and disabled remote
 /// access before making a network request.
 pub async fn preview(raw: &str, config: Option<&DaemonConfig>) -> Result<RelayPreview> {
+    preview_with_access(raw, config, None).await
+}
+
+pub(crate) async fn preview_with_access(
+    raw: &str,
+    config: Option<&DaemonConfig>,
+    node: Option<&wbg_overlay::OverlayNode>,
+) -> Result<RelayPreview> {
     let spec = setup_endpoint(raw)?;
     let (address, requested) = parse_peer_spec(&spec)?;
     let candidate = |key| RouteHop::new(&address, key).to_peer_spec();
@@ -96,9 +104,17 @@ pub async fn preview(raw: &str, config: Option<&DaemonConfig>) -> Result<RelayPr
             expected = checked_pin(&address, expected, pins)?;
         }
     }
+    // Preview normally opens an independent proof-only connection. With a
+    // restricted mesh even that probe requires a previously authorized key.
+    if let Some(node) = node {
+        crate::mesh_access::check(node, expected.as_ref())?;
+    }
     let key = preview_relay_key(&address)
         .await
         .map_err(DaemonError::RelaySetup)?;
+    if let Some(node) = node {
+        crate::mesh_access::check(node, Some(&key))?;
+    }
     let mismatch = expected.is_some_and(|stored| stored != key);
     Ok(RelayPreview {
         peer_spec: (!mismatch).then(|| candidate(key)),

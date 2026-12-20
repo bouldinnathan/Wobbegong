@@ -625,6 +625,8 @@
         message = "The service replied, but Wobbegong couldn’t verify its identity. Confirm the address, port and fingerprint with the operator through another channel. Keep any saved key.";
       } else if (detail === "remote_transport_disabled") {
         message = "Remote relays are disabled for this launch. Open the installed Wobbegong app or start with --allow-pinned-remote-relays.";
+      } else if (detail === "mesh_access_denied") {
+        message = "This private mesh requires an approved device and router. Check the invitation and both profiles’ access lists with the administrator.";
       } else if (detail === "relay_pins_unavailable") {
         message = RELAY_PINS_UNAVAILABLE;
       } else if (detail === "relay_pin_save_failed") {

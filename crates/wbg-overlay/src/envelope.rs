@@ -222,6 +222,9 @@ pub struct BootstrapReply {
     /// One-use challenge for registering a tunnel on this connection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_bind_challenge: Option<[u8; 16]>,
+    /// Independent single-use challenge for a restricted submission stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submission_challenge: Option<[u8; 16]>,
     /// The relay supports receipts for queued frames after tunnel registration.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mailbox_receipts: bool,
@@ -277,13 +280,19 @@ impl BootstrapReply {
 }
 
 fn bootstrap_hop_proof(shared: &[u8; 32], reply: &BootstrapReply) -> Result<[u8; 32]> {
-    let fields = encode_cbor(&(
+    let common = (
         &reply.descriptor,
         reply.challenge,
         reply.relay_bind_challenge,
         reply.mailbox_receipts,
         &reply.known_relays,
-    ))?;
+    );
+    // Preserve the original wire proof on ordinary profiles. Include the
+    // submission challenge in the authenticated transcript when present.
+    let fields = match reply.submission_challenge {
+        Some(challenge) => encode_cbor(&(common, challenge))?,
+        None => encode_cbor(&common)?,
+    };
     let key = Zeroizing::new(blake3::derive_key(BOOTSTRAP_HOP_PROOF_DOMAIN, shared));
     Ok(*blake3::keyed_hash(&key, &fields).as_bytes())
 }

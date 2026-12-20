@@ -18,7 +18,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use wbg_daemon::{
     CAPABILITY_HEADER, DISCORD_ARCHIVE_MAX_MESSAGES, DISCORD_ARCHIVE_MAX_SOURCE_BYTES,
@@ -806,6 +806,9 @@ fn relay_setup_guidance(code: &str) -> &'static str {
         "remote_transport_disabled" => {
             "Remote relays are disabled. Check the network settings and restart Wobbegong."
         }
+        "mesh_access_denied" => {
+            "This private mesh requires an approved device and router. Check the invitation and both profiles' access lists with the administrator."
+        }
         "relay_pins_unavailable" => {
             "Saved relay keys are unavailable. Check that the vault is readable before retrying."
         }
@@ -855,7 +858,7 @@ fn router_links_command(data_dir: &Path, args: &[String]) -> Result<ExitCode, St
         }
         _ => {
             return Err(
-                "Use wbg router links, approve [FINGERPRINT] or revoke [FINGERPRINT].".into(),
+                "Use wbg router key, invite, fingerprint, links, approve [FINGERPRINT] or revoke [FINGERPRINT].".into(),
             );
         }
     };
@@ -2113,6 +2116,8 @@ fn usage_text() -> &'static str {
         "  relay trust <HOST[:PORT]>  Inspect and approve an upstream relay for router setup\n",
         "  relay invite               Print this profile's router invitation (HOST:PORT#KEY)\n",
         "  router invite              Print the installed router's invitation (HOST:PORT#KEY)\n",
+        "  mesh key                   Print this profile's public mesh key (unpadded base64url)\n",
+        "  router key                 Print the installed router's public mesh key\n",
         "  relay fingerprint          Show this router's address and public fingerprint\n",
         "  router fingerprint         Show the installed router's fingerprint\n",
         "  router links               List incoming and outgoing links and return paths\n",
@@ -2210,13 +2215,17 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
                     .ok_or("Use --data-dir to select your router's state directory.")?,
             );
         }
-        if matches!(args.as_slice(), [_, cmd] if matches!(cmd.as_str(), "fingerprint" | "invite")) {
-            args[0] = "relay".into();
-        } else {
-            return router_links_command(
-                explicit.as_deref().ok_or("Missing router directory")?,
-                &args[1..],
-            );
+        match args.as_slice() {
+            [_, cmd] if cmd == "key" => args[0] = "mesh".into(),
+            [_, cmd] if matches!(cmd.as_str(), "fingerprint" | "invite") => {
+                args[0] = "relay".into();
+            }
+            _ => {
+                return router_links_command(
+                    explicit.as_deref().ok_or("Missing router directory")?,
+                    &args[1..],
+                );
+            }
         }
     }
     let service_vault = args.first().is_some_and(|arg| arg == "--service-vault");
@@ -2351,6 +2360,14 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
         })
     {
         return Err(error.into());
+    }
+    if matches!(args.as_slice(), [group, action] if group == "mesh" && action == "key") {
+        let key = config
+            .existing_hop_public_key()
+            .map_err(|_| "Cannot safely read this profile's identity. Check its owner and private file permissions.")?
+            .ok_or("No mesh identity found. Check the selected profile or start Wobbegong once for a new profile.")?;
+        println!("{}", URL_SAFE_NO_PAD.encode(key));
+        return Ok(ExitCode::SUCCESS);
     }
     if let [group, action] = args.as_slice()
         && group == "relay"

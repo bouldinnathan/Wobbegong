@@ -139,6 +139,9 @@ impl DaemonCore {
         entry: &RouteHop,
         session_route: bool,
     ) -> Option<RouteHop> {
+        if !self.overlay.mesh_allows(&local.hop_pk) || !self.overlay.mesh_allows(&entry.hop_pk) {
+            return None;
+        }
         let mut next = entry.clone();
         let mut status = if entry.addr.parse::<std::net::SocketAddr>().is_ok() {
             self.overlay.relay_forward_status(local, entry, false).await
@@ -155,7 +158,8 @@ impl DaemonCore {
 
     fn transit_first_allowed(&self, first: &RouteHop) -> bool {
         let spec = first.to_peer_spec();
-        self.config.peer_spec_allowed(&spec)
+        self.overlay.mesh_allows(&first.hop_pk)
+            && self.config.peer_spec_allowed(&spec)
             && (read_saved_relays(&self.config.data_dir)
                 .is_ok_and(|saved| self.is_explicitly_pinned_remote_relay(&spec, &saved))
                 || self.recommendations().pins.contains(&spec))
@@ -175,11 +179,15 @@ impl DaemonCore {
         }
         let entry = &dest.hops[0];
         let local_key = self.overlay.hop_public_key();
-        if entry.hop_pk == local_key || dest.target_pk == local_key {
+        if entry.hop_pk == local_key
+            || dest.target_pk == local_key
+            || !self.overlay.mesh_allows(&entry.hop_pk)
+            || !self.overlay.mesh_allows(&dest.target_pk)
+        {
             return None;
         }
         let dir = self.config.data_dir.join("transit");
-        let pins = router_directory::load(&dir).pins;
+        let pins = self.permitted_directory(&dir).pins;
         if pins.is_empty() {
             return None;
         }
@@ -221,7 +229,8 @@ impl DaemonCore {
             // A list can expire or be replaced while a probe is in flight.
             if self.overlay.relay_peers().await.contains(first)
                 && self.transit_first_allowed(first)
-                && router_directory::load(&dir)
+                && self
+                    .permitted_directory(&dir)
                     .pins
                     .contains(&middle.to_peer_spec())
             {
@@ -414,17 +423,27 @@ impl DaemonCore {
             && self.config.overlay_interface.is_none()
     }
 
+    fn permitted_directory(&self, dir: &Path) -> Directory {
+        let mut directory = router_directory::load(dir);
+        if self.overlay.mesh_restricted() {
+            directory.pins.retain(|pin| {
+                RouteHop::from_peer_spec(pin).is_ok_and(|hop| self.overlay.mesh_allows(&hop.hop_pk))
+            });
+        }
+        directory
+    }
+
     // A manual network takes priority, even when all of its routers are down.
     // Never add a recommendation to an existing private configuration.
     pub(super) fn recommendations(&self) -> Directory {
         if self.config.private_router_directory {
-            return router_directory::load(&self.config.data_dir);
+            return self.permitted_directory(&self.config.data_dir);
         }
         if self.discovery_allowed()
             && self.config.bootstrap_relays.is_empty()
             && read_saved_relays(&self.config.data_dir).is_ok_and(|pins| pins.is_empty())
         {
-            return router_directory::load(&self.config.data_dir);
+            return self.permitted_directory(&self.config.data_dir);
         }
         Directory {
             status: "disabled",
@@ -438,8 +457,10 @@ impl DaemonCore {
         let prefs = saved.as_ref().unwrap_or(&self.network.active);
         let relays = self.overlay.relay_peers().await;
         let directory = self.recommendations();
-        let lan_enabled =
-            self.discovery_allowed() && relays.is_empty() && directory.status != "disabled";
+        let lan_enabled = !self.overlay.mesh_restricted()
+            && self.discovery_allowed()
+            && relays.is_empty()
+            && directory.status != "disabled";
         let nearby = if lan_enabled {
             self.network.nearby.lock().await.clone()
         } else {
@@ -568,7 +589,7 @@ impl DaemonCore {
                         let requested = core.network.scan_requested.swap(false, Ordering::Relaxed);
                         let pause = if requested { MIN_SCAN_INTERVAL } else { SCAN_INTERVAL };
                         let scan = async {
-                            if !core.overlay.relay_peers().await.is_empty() {
+                            if core.overlay.mesh_restricted() || !core.overlay.relay_peers().await.is_empty() {
                                 core.network.nearby.lock().await.clear();
                             } else if requested || previous.is_empty() {
                                 if last_scan.is_none_or(|at: Instant| at.elapsed() >= pause) {

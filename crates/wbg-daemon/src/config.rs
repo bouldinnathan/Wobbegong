@@ -318,6 +318,15 @@ impl DaemonConfig {
         }
     }
 
+    /// Returns the existing public mesh key without creating a profile or an identity.
+    /// A profile that has never started may have no key yet.
+    ///
+    /// # Errors
+    /// Returns an error if the identity file is invalid, unsafe or unreadable.
+    pub fn existing_hop_public_key(&self) -> Result<Option<[u8; 32]>> {
+        Ok(read_hop_key(&self.data_dir.join(HOP_KEY_FILENAME))?.map(|key| key.public_key()))
+    }
+
     /// Applies the selected data directory's saved media quota before startup.
     /// Call when no explicit quota flag overrides the saved limit.
     ///
@@ -1331,19 +1340,24 @@ fn stage_private_local_file(path: &Path, bytes: &[u8]) -> Result<tempfile::Named
 
 pub(crate) fn load_or_create_hop_key(data_dir: &Path) -> Result<HopKeyPair> {
     let path = data_dir.join(HOP_KEY_FILENAME);
-    let mut file = match open_local_file_for_read(&path) {
+    if let Some(key) = read_hop_key(&path)? {
+        return Ok(key);
+    }
+    let key = HopKeyPair::generate()?;
+    stage_private_local_file(&path, key.secret_bytes())?
+        .persist_noclobber(&path)
+        .map_err(|error| error.error)?;
+    Ok(key)
+}
+
+fn read_hop_key(path: &Path) -> Result<Option<HopKeyPair>> {
+    let mut file = match open_private_local_file(path) {
         Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let key = HopKeyPair::generate()?;
-            stage_private_local_file(&path, key.secret_bytes())?
-                .persist_noclobber(&path)
-                .map_err(|error| error.error)?;
-            return Ok(key);
-        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(DaemonError::InvalidHopKey),
     };
     let metadata = file.metadata().map_err(|_| DaemonError::InvalidHopKey)?;
-    if !is_regular_local_file(&metadata) || metadata.len() != HOP_SECRET_BYTES as u64 {
+    if metadata.len() != HOP_SECRET_BYTES as u64 {
         return Err(DaemonError::InvalidHopKey);
     }
     let mut secret = Zeroizing::new([0; HOP_SECRET_BYTES]);
@@ -1357,7 +1371,7 @@ pub(crate) fn load_or_create_hop_key(data_dir: &Path) -> Result<HopKeyPair> {
     {
         return Err(DaemonError::InvalidHopKey);
     }
-    Ok(HopKeyPair::from_secret_bytes(*secret))
+    Ok(Some(HopKeyPair::from_secret_bytes(*secret)))
 }
 
 /// Lists validated pinned relay specs from `<data-dir>/relays.json`, or an empty

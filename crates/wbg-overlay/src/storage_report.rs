@@ -146,7 +146,9 @@ pub(super) async fn probe(
         &query.to_bytes()?,
         Some(request),
     )?;
-    let mut stream = state.connect_tcp(&first.addr).await?;
+    state.check_mesh(Some(&middle.hop_pk))?;
+    state.check_mesh(Some(&entry.hop_pk))?;
+    let mut stream = state.submission_stream(first).await?;
     write_envelope_frame(&mut stream, &env, state.io_timeout).await?;
     stream.shutdown().await.map_err(frame_io_error)?;
     let response = read_client_envelope_frame(&mut stream, SENDER_WAIT).await?;
@@ -188,7 +190,10 @@ pub(super) async fn send(
         Err(OverlayError::PayloadTooLarge(_)) => return Ok(None),
         Err(error) => return Err(error),
     };
-    let mut stream = state.connect_tcp(&hops[0].addr).await?;
+    for hop in hops {
+        state.check_mesh(Some(&hop.hop_pk))?;
+    }
+    let mut stream = state.submission_stream(&hops[0]).await?;
     write_envelope_frame(&mut stream, &env, state.io_timeout).await?;
     stream.shutdown().await.map_err(frame_io_error)?;
     // Old routers ignore the optional request and close without a reply.

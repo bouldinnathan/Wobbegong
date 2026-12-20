@@ -304,6 +304,10 @@ impl DaemonCore {
     ) -> Result<(Arc<Self>, Vec<JoinHandle<()>>)> {
         config.validate()?;
         let data_dir_lock = acquire_data_dir_lock(&config.data_dir)?;
+        let mut mesh_access = crate::mesh_access::startup(&config.data_dir)?;
+        if mesh_access.is_restricted() {
+            config.advertise_on_lan = false;
+        }
         let network = network::NetworkState::load(&mut config);
         let vault_status = config.vault_status();
         if config.managed_router && vault_status != VaultStatus::Missing {
@@ -356,6 +360,7 @@ impl DaemonCore {
             quic_listen_addr: None,
             relay_enabled: config.relay_enabled,
             private_router_directory: config.private_router_directory,
+            mesh_access: mesh_access.clone(),
             relay_forward_bytes_per_sec: config
                 .managed_router
                 .then_some(MANAGED_ROUTER_FORWARD_BYTES_PER_SEC),
@@ -428,6 +433,31 @@ impl DaemonCore {
             Self::spawn_outbox_worker(Arc::clone(&core), shutdown_rx.clone()),
             Self::spawn_relay_repair_worker(Arc::clone(&core), shutdown_rx.clone()),
         ];
+        // Enabling a private profile requires a restart, so every listener
+        // and discovery worker starts under the same admission policy.
+        if mesh_access.is_restricted() {
+            let core = Arc::clone(&core);
+            let mut stop = shutdown_rx.clone();
+            tasks.push(tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = stop.changed() => break,
+                        () = tokio::time::sleep(Duration::from_secs(2)) => {}
+                    }
+                    if crate::mesh_access::refresh(
+                        &core.config.data_dir,
+                        &core.overlay,
+                        &mut mesh_access,
+                    )
+                    .await
+                    {
+                        core.network.wake.notify_one();
+                        core.outbox_notify.notify_one();
+                    }
+                }
+            }));
+        }
         if core.config.managed_router && core.config.advertise_on_lan {
             let listen = core.config.listen_addr;
             let mut stop = shutdown_rx.clone();
@@ -1084,11 +1114,12 @@ impl DaemonCore {
             .config
             .private_router_directory
             .then(|| self.recommendations());
-        let allowed = |hop: &RouteHop| {
+        let listed = |hop: &RouteHop| {
             directory
                 .as_ref()
                 .is_none_or(|d| d.pins.contains(&hop.to_peer_spec()))
         };
+        let allowed = |hop: &RouteHop| listed(hop) && self.overlay.mesh_allows(&hop.hop_pk);
         let live = self.overlay.inbound_router_links().await;
         if let Some((identity, approved)) = change {
             if approved {
@@ -1096,7 +1127,8 @@ impl DaemonCore {
                     .iter()
                     .find(|h| fingerprint(&h.hop_pk) == identity)
                     .ok_or_else(|| DaemonError::NotFound("connected router".into()))?;
-                if !allowed(hop) {
+                crate::mesh_access::check(&self.overlay, Some(&hop.hop_pk))?;
+                if !listed(hop) {
                     return Err(DaemonError::Forbidden(
                         "the router must be in the current signed directory".into(),
                     ));
@@ -1121,7 +1153,9 @@ impl DaemonCore {
                 &serde_json::to_vec(&specs)?,
             )?;
         }
-        let permitted = pins.iter().filter(|hop| allowed(hop)).cloned().collect();
+        // Keep the operator's saved approvals independent of temporary
+        // membership changes. The overlay enforces both rules on live links.
+        let permitted = pins.iter().filter(|hop| listed(hop)).cloned().collect();
         self.overlay.set_inbound_router_pins(permitted).await;
         let legacy = self.overlay.legacy_router_links().await;
         let mut links: Vec<_> = live
@@ -1835,6 +1869,9 @@ impl DaemonCore {
             return Err(DaemonError::RelayKeyMismatch);
         }
         let spec = relay_spec_with_saved_key(spec, saved, false)?;
+        if self.overlay.mesh_restricted() {
+            crate::mesh_access::check(&self.overlay, parse_peer_spec(&spec)?.1.as_ref())?;
+        }
         if pinned {
             let session = session.ok_or(DaemonError::VaultLocked)?;
             require_vault_session(session)?;
@@ -2142,6 +2179,11 @@ impl DaemonCore {
     ) -> Result<bool> {
         if self.network.offline() {
             return Err(DaemonError::RemoteTransportDisabled);
+        }
+        if self.overlay.mesh_restricted() {
+            for hop in &dest.hops {
+                crate::mesh_access::check(&self.overlay, Some(&hop.hop_pk))?;
+            }
         }
         let relay_hops = self.overlay.relay_peers().await;
         let preferred_addr = self.primary_relay_addr.lock().await.clone();
@@ -2528,14 +2570,17 @@ impl DaemonCore {
         // different key since the user opened the first-use prompt.
         let allow_rotation = select_relay
             && !self.config.allow_pinned_remote_relays
+            && !self.overlay.mesh_restricted()
             && is_loopback_peer_spec(dial_addr);
         let spec = relay_spec_with_saved_key(dial_addr, &saved, allow_rotation)?;
         let (addr, expected_key) = parse_peer_spec(&spec)?;
+        crate::mesh_access::check(&self.overlay, expected_key.as_ref())?;
         if select_relay && relay_override == Some(true) {
             require_saved_relay_slot(&saved, &addr)?;
         }
         let endpoint = relay_pin_address(&addr);
         let save_selection = |entry: &PeerEntry| -> Result<()> {
+            crate::mesh_access::check(&self.overlay, Some(&entry.hop_x25519_pk))?;
             if select_relay && entry.relay_capable {
                 let pin = entry.to_route_hop().to_peer_spec();
                 save_connected_relay(&self.config.data_dir, &pin)?;

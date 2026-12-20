@@ -96,10 +96,10 @@ Four checks remain open in the release view.
 
 ### What to work on next
 
-1. **Extend routing to a third approved router.** Two-router delivery and
-   diagnostics passed the installed trial. Development builds also show
-   mailbox confirmations and accept signed private router lists. Bound
-   forwarding and check recovery when a middle router disappears.
+1. **Bind private accounts to approved devices.** The installed trial
+   covered two routers. Development builds passed three-router failover,
+   mailbox confirmation and per-profile device controls. Check enrollment,
+   user revocation and isolation from outside nodes next.
 2. Follow **Daily usability** in order. Fix the first thing that actually
    stops the conversation. Start using the private text path as soon as it
    works. Keep another way to contact the other person during the trial.
@@ -317,8 +317,13 @@ them once in order. An offline DM showed remote storage until the
 recipient returned and confirmed delivery. This was a local development
 trial. The published v0.1.3 and staged v0.1.4 use the two-router path.
 
-Enforce private membership, allowlists, blocklists and isolation in
-NET-16 through NET-18. Complete the public exposure review in NET-10
+The [private profile guide](PRIVATE_ROUTER_DIRECTORY.md#restrict-a-profile-to-specific-routers-and-devices)
+describes the development build's router and device controls. A block
+closed existing links and followed the same key to a different IP.
+Anonymous submissions and blocked mailbox writes failed. Allowed
+traffic succeeded. Losing the policy denied access across restart.
+Account membership and group isolation remain NET-17 and NET-18.
+Complete the public exposure review in NET-10
 before enabling public recommendations through NET-07 and NET-12.
 Independent and private installations must keep working without a public list.
 
@@ -350,7 +355,7 @@ the router identity and the client reconnected on TCP 19410.
 - [x] NET-13 Start a router independently, then discover more routers through authenticated introductions. Join a second private mesh without sharing routes between groups. Make first-discovery celebrations optional.
 - [x] NET-14 Support outbound-only helpers and isolated LANs without port forwarding. Mark reachability separately and keep private traffic off unapproved paths.
 - [ ] NET-15 Let recipients set hourly and daily limits on unsolicited requests. Bound relay traffic separately. Preserve valid personal invitations and explicit blocks without public identity tracking.
-- [ ] NET-16 Give each mesh its own router and node allowlists and blocklists based on verified identity. Blocks take precedence. Close blocked sessions and enforce the same rules on incoming and outgoing connections, saved peers, discovery and retries. Check that a change of IP address cannot bypass a block.
+- [x] NET-16 Give each mesh its own router and node allowlists and blocklists based on verified identity. Blocks take precedence. Close blocked sessions and enforce the same rules on incoming and outgoing connections, saved peers, discovery and retries. Check that a change of IP address cannot bypass a block.
 - [ ] NET-17 Pilot an optional private mesh for a company or group. Enroll approved routers, devices and users through a trusted invitation or managed profile. Reject outsiders by default. Enforce membership at endpoints and routers for messages, invitations, forwarding and storage in both directions. Support revocation and keep personal profiles separate.
 - [ ] NET-18 Verify private isolation with two company members and an outside node. Check internal delivery, outside contact in both directions, a public route suggested by a member, a revoked device and a restart. When all private routers fail, queue messages or show an error. Never contact public discovery, publish private records, bridge meshes or fall back to public routes.
 

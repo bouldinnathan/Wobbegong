@@ -59,6 +59,10 @@ pub enum OverlayError {
     #[error("blind relay forwarding is disabled on this node")]
     RelayDisabled,
 
+    /// Local peer permissions denied this connection or submission.
+    #[error("private mesh requires an approved node identity")]
+    MeshAccessDenied,
+
     /// The node already has the allowed number of outgoing relay tunnels.
     #[error("outgoing relay connection limit reached")]
     OutboundRelayLimit,
