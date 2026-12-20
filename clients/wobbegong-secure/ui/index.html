@@ -192,7 +192,8 @@
             <button type="submit" id="gate-create-button" class="btn btn-emerald btn-block" disabled>Create account</button>
           </form>
 
-          <p class="muted-note">An account created in the browser needs the original vault files on the computer running Wobbegong and that vault’s passphrase. Device recovery is pending.</p>
+          <p class="muted-note">Keep your vault and passphrase. A new account cannot open your previous conversations.</p>
+          <button type="button" id="gate-recover-access" class="btn btn-secondary btn-sm">Recover access</button>
           <p id="gate-browser-session" class="muted-note hidden"></p>
           <button type="button" id="btn-gate-disconnect-browser" class="btn btn-secondary btn-sm hidden">Disconnect this browser</button>
         </div>
@@ -606,11 +607,48 @@
         </div>
 
         <div class="modal-section">
-          <h4>Account Recovery</h4>
-          <p class="muted-note">Device-to-device recovery is unavailable in this build. Keep this device and its local vault to retain access.</p>
+          <h4>Account access</h4>
+          <p class="muted-note">The computer running Wobbegong holds your vault. A paired browser alone cannot replace that computer.</p>
+          <button type="button" id="vault-recover-access" class="btn btn-secondary btn-sm">Recover access</button>
         </div>
       </div>
     </div>
+
+    <section id="modal-recovery" class="modal-card hidden" aria-labelledby="recovery-title">
+      <div class="modal-header">
+        <h3 id="recovery-title">Recover access</h3>
+        <button type="button" class="modal-close" data-close-modal aria-label="Close recovery guide">×</button>
+      </div>
+      <div class="modal-body recovery-guide">
+        <p id="recovery-status" class="gate-vault-discovery"></p>
+        <details id="recovery-browser">
+          <summary>I have the original computer and need a new browser</summary>
+          <ol>
+            <li>Lock your vault. Keep Wobbegong running on the trusted computer.</li>
+            <li>In a terminal there, run both commands as the same user. Use the same vault options if you chose a different profile.
+              <button class="recovery-command" type="button"><code>wbg ui url</code><span>Copy</span></button>
+              <button class="recovery-command" type="button"><code>wbg ui access-code</code><span>Copy</span></button>
+            </li>
+            <li>Open the address in a trusted browser on that computer. For a headless host, use the local address of your SSH tunnel. Keep the browser port private.</li>
+            <li>Paste the code within five minutes. Keep it private. Choose <strong>Existing vault</strong> and enter the original passphrase.</li>
+            <li>Check your account ID and recent messages. The original computer must stay available.</li>
+          </ol>
+        </details>
+        <details id="recovery-files">
+          <summary>I reinstalled Wobbegong or changed drives</summary>
+          <p>Reconnect the original drive. Find the current folder containing both <code>vault.db</code> and its matching <code>vault.salt</code>.</p>
+          <button class="recovery-command" type="button"><code>wbg vault list</code><span>Copy</span></button>
+          <p>Close Wobbegong before selecting a different folder. On Linux with Zenity or on Windows, open the vault picker offline.</p>
+          <button class="recovery-command" type="button"><code>wobbegong --offline --choose-vault</code><span>Copy</span></button>
+          <p>Open the original vault once and check its contents before changing your default. Never replace an existing vault or run two copies. An old snapshot can reuse message keys or bring back deleted data.</p>
+        </details>
+        <details id="recovery-lost">
+          <summary>I lost the vault or forgot the passphrase</summary>
+          <p>There is no passphrase reset. A router, a browser code or a contact cannot recover your account. The separate native recovery tools cannot open a browser vault.</p>
+          <p>If a trusted session is still open, keep it open and save anything you need privately before locking. Without the current vault and its passphrase, you cannot reopen this account. A new account has a different identity. Verify it again with your contacts.</p>
+        </details>
+      </div>
+    </section>
 
     <!-- Modal 2: Peer & Blind Relay Mesh -->
     <div id="modal-mesh" class="modal-card hidden">

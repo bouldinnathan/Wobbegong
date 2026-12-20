@@ -1393,6 +1393,7 @@
   /* Modal Helpers */
   const MODAL_IDS = [
     "modal-vault",
+    "modal-recovery",
     "modal-mesh",
     "modal-invites",
     "modal-verify",
@@ -1409,6 +1410,21 @@
     "modal-watch",
     "modal-lightbox",
   ];
+
+  function openRecoveryGuide() {
+    const found = state.unlocked || state.vaultStatus === "found";
+    const failed = Boolean(state.vaultUnlockError);
+    el("recovery-status").textContent = state.unlocked
+      ? "This vault is open. Confirm you know the passphrase before locking or restarting."
+      : failed ? state.vaultUnlockError
+      : found ? "Vault files found. Unlock them with the original passphrase."
+      : el("gate-vault-discovery").textContent;
+    el("recovery-browser").open = found && !failed;
+    el("recovery-files").open = !found;
+    el("recovery-lost").open = failed && found;
+    openModal("modal-recovery");
+    el("modal-recovery").querySelector("[data-close-modal]").focus();
+  }
 
   function openModal(modalId) {
     clearManualCodeCopy(el("btn-copy-space-invite"));
@@ -13278,6 +13294,11 @@
     el("vault-status-pill").addEventListener("click", () => openModal("modal-vault"));
     el("btn-rail-vault").addEventListener("click", () => openModal("modal-vault"));
     el("btn-footer-vault").addEventListener("click", () => openModal("modal-vault"));
+    el("gate-recover-access").addEventListener("click", openRecoveryGuide);
+    el("vault-recover-access").addEventListener("click", openRecoveryGuide);
+    document.querySelectorAll(".recovery-command").forEach((button) => {
+      button.addEventListener("click", () => copyToClipboard(button.querySelector("code").textContent, "command"));
+    });
     el("vault-build-copy").addEventListener("click", () => {
       const button = el("vault-build-copy");
       const commit = button.dataset.commit;

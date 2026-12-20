@@ -755,6 +755,52 @@ code,
   margin-bottom: 12px;
 }
 
+#gate-recover-access {
+  margin-top: 10px;
+}
+.recovery-guide {
+  gap: 8px;
+  color: var(--text-secondary);
+  line-height: 1.55;
+}
+.recovery-guide details {
+  padding: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+.recovery-guide summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.recovery-guide ol {
+  margin-bottom: 0;
+  padding-left: 22px;
+}
+.recovery-guide li + li {
+  margin-top: 8px;
+}
+.recovery-command {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px;
+  margin-top: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  color: var(--text-info);
+  cursor: pointer;
+}
+.recovery-command code {
+  text-align: left;
+  overflow-wrap: anywhere;
+  color: var(--text-primary);
+  user-select: all;
+}
+
 /* Browser pairing and the short transition into the vault. */
 body.pairing {
   display: flex;

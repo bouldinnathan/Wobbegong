@@ -394,6 +394,103 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                 page.close()
             browser.close()
 
+    def test_reconnect_to_original_vault_from_a_fresh_browser(self) -> None:
+        """Only the trusted host retains the vault. No account state is copied."""
+        try:
+            from playwright.sync_api import expect, sync_playwright
+        except ImportError as exc:
+            self.skipTest(f"Python playwright package is unavailable: {exc}")
+
+        def pair(browser, name):
+            profile = self.temp_dir / name
+            launcher = self._spawn([
+                str(locate_wbg_binary("wobbegong")), "--data-dir", str(profile),
+                "--ui-port", "0", "--offline", "--headless",
+            ])
+            launcher.wait_for_regex(r"Wobbegong E2EE ready at http://127\.0\.0\.1:\d+/")
+            cli = [str(locate_wbg_binary("wbg")), "--data-dir", str(profile), "ui"]
+            url = subprocess.check_output([*cli, "url"], text=True, timeout=10).strip()
+            page = browser.new_page(viewport=VIEWPORT)
+            page.set_default_timeout(7000)
+            page.goto(url)
+            code = subprocess.check_output([*cli, "access-code"], text=True, timeout=10).strip()
+            page.get_by_label("Browser access code").fill(code)
+            page.get_by_role("button", name="Connect browser").click()
+            expect(page.locator("#gate-vault-discovery")).not_to_have_text("Checking for a vault…")
+            return launcher, page
+
+        def api(page, endpoint, data=None):
+            headers = {
+                "X-Wbg-Ui-Request": "1",
+                "X-Wbg-Ui-Session": page.evaluate("sessionStorage.getItem('wbg-paired-origin')"),
+            }
+            response = page.request.fetch(
+                page.url + "api/v1/" + endpoint, method="GET" if data is None else "POST",
+                headers=headers, data=data,
+            )
+            self.assertEqual(response.status, 200, endpoint)
+            return response.json()
+
+        def create(page, name):
+            page.locator('[data-gate-tab="create"]').click()
+            page.locator("#gate-create-alias").fill(name)
+            page.locator("#gate-create-passphrase").fill("disposable vault fixture")
+            page.locator("#gate-create-button").click()
+            expect(page.locator("#vault-status-label")).to_have_text("SQLCipher Unlocked")
+            return api(page, "status")
+
+        opts = {"executable_path": path} if (path := locate_chromium_executable()) else {}
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(**opts)
+            host, source = pair(browser, "source")
+            source.locator("#gate-recover-access").click()
+            expect(source.locator("#recovery-files")).to_have_attribute("open", "")
+            source.keyboard.press("Escape")
+            original = create(source, "pilot")
+            peer, contact = pair(browser, "contact")
+            other = create(contact, "diver")
+            api(source, "peers/connect", {"addr": other["listen_addr"], "relay": False})
+            api(contact, "peers/connect", {"addr": original["listen_addr"], "relay": False})
+            invite = api(source, "invites/create", {})["invite_code"]
+            api(contact, "invites/accept", {"invite_code": invite, "alias": "pilot"})
+            contact.locator("#contacts-list").get_by_text("pilot", exact=True).click()
+            message = "This saved message must survive a fresh browser."
+            contact.locator("#compose-input").fill(message)
+            contact.locator("#btn-send-message").click()
+            source.locator("#contacts-list").get_by_text("diver", exact=True).click()
+            expect(source.locator("#message-timeline")).to_contain_text(message)
+            source.locator("#vault-status-pill").click()
+            source.locator("#vault-recover-access").click()
+            expect(source.locator("#recovery-status")).to_contain_text("before locking")
+            source.keyboard.press("Escape")
+            source.locator("#btn-quick-lock").click()
+            expect(source.locator("#vault-status-label")).to_have_text("Vault Locked")
+            source.close()
+            contact.close()
+            peer.stop()
+            host.stop()
+
+            # No browser storage, active peer, copied database or reused pairing proof.
+            _, fresh = pair(browser, "source")
+            expect(fresh.locator("#gate-unlock-button")).to_be_enabled()
+            expect(fresh.locator("#gate-create-button")).to_be_disabled()
+            self.assertIsNone(api(fresh, "status").get("account"))
+            fresh.locator("#gate-unlock-passphrase").fill("wrong disposable passphrase")
+            fresh.locator("#gate-unlock-button").click()
+            expect(fresh.locator("#gate-vault-discovery")).to_contain_text("could not be unlocked")
+            fresh.locator("#gate-recover-access").click()
+            expect(fresh.locator("#recovery-lost")).to_have_attribute("open", "")
+            expect(fresh.locator("#recovery-lost")).to_contain_text("no passphrase reset")
+            fresh.keyboard.press("Escape")
+            self.assertIsNone(api(fresh, "status").get("account"))
+            fresh.locator("#gate-unlock-passphrase").fill("disposable vault fixture")
+            fresh.locator("#gate-unlock-button").click()
+            expect(fresh.locator("#vault-status-label")).to_have_text("SQLCipher Unlocked")
+            self.assertEqual(api(fresh, "status")["account"]["account_id"], original["account"]["account_id"])
+            fresh.locator("#contacts-list").get_by_text("diver", exact=True).click()
+            expect(fresh.locator("#message-timeline .msg-body")).to_have_text([message])
+            browser.close()
+
     def test_consent_loads_isolated_youtube_player(self) -> None:
         try:
             from playwright.sync_api import expect, sync_playwright

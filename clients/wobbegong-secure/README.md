@@ -35,8 +35,9 @@ admitted for human or production use.
   - Pseudonymous `WBG0` account creation with a separately opted-in Home Server
     handle claim (`--publish-public-handles`), SQLCipher vault unlock/lock, desktop
     window-close auto-lock in `wobbegong` (`spawn_window_exit_monitor`, disabled
-    with `--keep-alive`). Account recovery is unavailable in this build. Keep
-    the device that holds the local vault to retain access.
+    with `--keep-alive`). **Recover access** on the login screen and in
+    **Account and Vault** helps you pair a new browser with the original host
+    or reopen its intact vault after reinstalling.
   - Server Manager & blind onion relay mesh modal (`POST /api/v1/servers`,
     `POST /api/v1/servers/select`, `SealedEnvelope` fixed-bucket status bar, and
     automatic 2-hop split-trust routing across discovered mesh relays).
@@ -116,6 +117,12 @@ session is not admitted on a shared host. The optional Python gateway
 is for local testing on a trusted single-user workstation. For that gateway
 and a custom vault directory, pass the folder containing both `vault.db` and
 `vault.salt` with `--data-dir`. [Find your vault after reinstall](../../README.md#find-your-vault-after-reinstall)
+
+**Keep the original vault and its passphrase.** Pairing gives a new browser
+access to the same host. It does not transfer the account to another device.
+Do not run duplicate vaults or roll back a stale copy. That can reuse message
+keys or undo deletions. A router cannot reset a passphrase or supply the vault.
+The separate native recovery tools use a different account format.
 
 ```bash
 # Experimental self-contained desktop binary (embedded daemon + UI, offline by default)
