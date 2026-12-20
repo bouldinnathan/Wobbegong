@@ -148,6 +148,24 @@ different preview signer requires another directory. Preview cannot update
 a stable installation or use the stable offline transfer. Neither channel
 enables a background update service.
 
+### If portable updates are paused
+
+When you see **Portable updates paused**, keep your data and check the
+publisher's advisory before reopening an affected version. Install the
+newer signed revision when it is available. The installer leaves the
+current program in place and does not shut it down.
+
+The development installer remembers the highest paused revision per
+channel and signing key in `${XDG_STATE_HOME:-$HOME/.local/state}/wobbegong-installer`.
+Once this login has received a valid pause notice, the same restriction
+applies to exact-version and offline portable updates. Keep those files
+when moving the installation. The notice itself expires after 30 days.
+The saved restriction remains in effect.
+
+Exact-version and offline commands do not fetch new notices. A different
+login, an older installer, a restored home directory or a stale mirror may
+miss a pause. APT and pacman have separate update paths.
+
 ### Offline portable update
 
 Use the same development installer on both computers. The destination

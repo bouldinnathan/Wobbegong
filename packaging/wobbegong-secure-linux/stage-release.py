@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage signed Linux feeds or an isolated portable preview from an x86-64 build."""
+"""Stage signed Linux feeds, renew a portable index or pause a portable channel."""
 
 import argparse
 from datetime import datetime, timezone
@@ -22,10 +22,10 @@ from release_record import verify_record, write_record
 
 
 REPOSITORY = "https://github.com/bouldinnathan/Wobbegong"
-PORTABLE_PACKAGE = re.compile(
-    r"wobbegong-((?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}-[1-9][0-9]{0,5})"
-    r"-x86_64\.pkg\.tar\.zst"
+PORTABLE_VERSION = re.compile(
+    r"(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}-[1-9][0-9]{0,5}"
 )
+PORTABLE_PACKAGE = re.compile(rf"wobbegong-({PORTABLE_VERSION.pattern})-x86_64\.pkg\.tar\.zst")
 
 
 def gpg(fingerprint, *arguments):
@@ -68,16 +68,11 @@ def portable_package(package):
     return match[1], size
 
 
-def portable_index(folder, package, channel, fingerprint, epoch):
-    """Sign only the selector for the exact package already staged for this channel."""
+def _write_portable_index(folder, channel, fingerprint, epoch, fields):
     if channel not in ("stable", "preview"):
         raise ValueError("Invalid portable channel")
-    version, size = portable_package(package)
-    with package.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
     metadata = {
-        "schema": "wobbegong-portable-v1", "channel": channel, "architecture": "x86_64",
-        "version": version, "sha256": digest, "size": size,
+        **fields, "channel": channel, "architecture": "x86_64",
         "issued_at": epoch, "expires_at": epoch + 30 * 86400,
     }
     folder.mkdir(parents=True, exist_ok=True)
@@ -86,6 +81,25 @@ def portable_index(folder, package, channel, fingerprint, epoch):
         json.dump(metadata, output, sort_keys=True, separators=(",", ":"))
         output.write("\n")
     sign_file(index, fingerprint)
+
+
+def portable_index(folder, package, channel, fingerprint, epoch):
+    """Sign only the selector for the exact package already staged for this channel."""
+    version, size = portable_package(package)
+    with package.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    _write_portable_index(folder, channel, fingerprint, epoch, {
+        "schema": "wobbegong-portable-v1", "version": version, "sha256": digest, "size": size,
+    })
+
+
+def portable_pause(folder, version, channel, fingerprint, epoch):
+    """Sign a bounded pause through the specified revision without staging a package."""
+    if not isinstance(version, str) or not PORTABLE_VERSION.fullmatch(version):
+        raise ValueError("Expected a portable version with a positive revision, e.g. 0.1.4-1")
+    _write_portable_index(folder, channel, fingerprint, epoch, {
+        "schema": "wobbegong-portable-pause-v1", "through": version,
+    })
 
 
 def renew_index(args, stage_dir):
@@ -170,6 +184,11 @@ def stage(args, stage_dir):
     check_signer(installer, args.signing_key, args.portable_preview)
     if args.renew_portable_index:
         renew_index(args, stage_dir)
+        return
+    if args.pause_portable_through is not None:
+        channel = "preview" if args.portable_preview else "stable"
+        portable_pause(stage_dir / "feed/portable" / channel, args.pause_portable_through,
+                       channel, args.signing_key, int(datetime.now(timezone.utc).timestamp()))
         return
     build = read_build(args.archive, args.sbom, args.commit)
     payload, manifest, notices = build.payload, dict(build.manifest), build.notices
@@ -262,7 +281,7 @@ def check_build_args(parser, args):
         parser.error("Building requires --archive, --sbom, --license-file, --commit, --version and --arch-build-root")
     if args.package_release is None:
         args.package_release = 1
-    if not PORTABLE_PACKAGE.fullmatch(f"wobbegong-{args.version}-{args.package_release}-x86_64.pkg.tar.zst"):
+    if not PORTABLE_VERSION.fullmatch(f"{args.version}-{args.package_release}"):
         parser.error("Use major.minor.patch and a positive --package-release, at most six digits per part")
     if not re.fullmatch(r"[0-9a-f]{40}", args.commit):
         parser.error("--commit must be the full source commit ID")
@@ -287,18 +306,24 @@ def main():
     parser.add_argument("--signing-key", required=True, help="Full OpenPGP release key fingerprint")
     parser.add_argument("--portable-preview", action="store_true",
                         help="Stage only the portable preview feed with a dedicated preview key")
-    parser.add_argument("--renew-portable-index", type=Path, metavar="EXISTING_PACKAGE",
-                        help="Verify a signed package and stage only fresh metadata for its channel")
+    metadata = parser.add_mutually_exclusive_group()
+    metadata.add_argument("--renew-portable-index", type=Path, metavar="EXISTING_PACKAGE",
+                          help="Verify a signed package and stage only fresh metadata for its channel")
+    metadata.add_argument("--pause-portable-through", metavar="VERSION-REVISION",
+                          help="Stage only a signed 30-day channel pause through this revision")
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args()
     if not re.fullmatch(r"[A-F0-9]{40}", args.signing_key):
         parser.error("--signing-key must be a full uppercase OpenPGP fingerprint")
     if args.output_dir.exists() or args.output_dir.is_symlink():
         parser.error("--output-dir must be new")
-    if args.renew_portable_index:
+    if args.renew_portable_index or args.pause_portable_through is not None:
         if any(x is not None for x in (args.archive, args.sbom, args.license_file, args.commit,
                                        args.version, args.package_release, args.arch_build_root)):
-            parser.error("--renew-portable-index cannot be combined with build inputs")
+            option = "--renew-portable-index" if args.renew_portable_index else "--pause-portable-through"
+            parser.error(f"{option} cannot be combined with build inputs")
+        if args.pause_portable_through is not None and not PORTABLE_VERSION.fullmatch(args.pause_portable_through):
+            parser.error("--pause-portable-through requires major.minor.patch-revision, e.g. 0.1.4-1")
     else:
         check_build_args(parser, args)
     args.output_dir.parent.mkdir(parents=True, exist_ok=True)

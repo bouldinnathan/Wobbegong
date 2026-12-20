@@ -750,8 +750,11 @@ starts the signed desktop offline with a disposable profile before it
 switches versions. A signed test build that failed at startup left the
 previous version and data intact. A corrected revision installed, and a
 separate offline v0.1.3 to staged v0.1.4 update reopened the original
-test identity. Recovery after a vault migration, package manager failures
-and release withdrawals remain open under PROD-04.
+test identity. In an isolated feed, a [signed portable pause](../packaging/wobbegong-secure-linux/RELEASE.md#pause-a-portable-channel)
+stopped downloads and blocked a replay of the withdrawn index. Exact and
+offline installs honored the saved restriction. A higher signed revision
+preserved the profile. Recovery after a vault migration, package manager
+failures, wider withdrawal and user notification remain open under PROD-04.
 
 ### Platform decisions
 

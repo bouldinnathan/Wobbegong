@@ -39,14 +39,16 @@ verify_portable_signature() {
         ' "$work/signature" || die 'Portable package or channel failed publisher verification. Nothing was installed.'
 }
 
-portable_index_version() {
-    # Only called after checking the detached signature. No URL, command
-    # or publisher identity ever comes from the downloaded index.
-    python3 -I - "$work" "$channel" "$1" <<'INDEX'
-import hashlib, json, re, sys, time
+portable_version() {
+    # The caller authenticates channel indexes before either pass. An exact
+    # or offline install also honors pauses already seen by this login.
+    python3 -I - "$work" "$channel" "$1" "$portable_signer" "$pause_dir" "${version-}" <<'INDEX'
+import hashlib, json, os, re, secrets, stat, sys, time
 from pathlib import Path
 
-folder, channel, phase = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+folder, channel, phase, publisher, directory, requested = sys.argv[1:]
+folder = Path(folder)
+record = f"{channel or 'stable'}-x86_64-{publisher}.through"
 
 
 def unique(pairs):
@@ -56,20 +58,93 @@ def unique(pairs):
     return fields
 
 
+def version(text):
+    if not re.fullmatch(r"(0|[1-9][0-9]{0,5})(\.(0|[1-9][0-9]{0,5})){2}-[1-9][0-9]{0,5}", text):
+        raise ValueError
+    return tuple(map(int, re.split("[.-]", text)))
+
+
+def previous_pause():
+    info = os.fstat(9)
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077
+            or not os.path.samestat(info, os.lstat(directory))):
+        raise ValueError
+    try:
+        fd = os.open(record, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=9)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "rb") as saved:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077
+                or info.st_nlink != 1 or not 0 < info.st_size <= 28):
+            raise ValueError
+        text = saved.read(29).decode("ascii")
+        version(text)
+        return text
+
+
+def remember_pause(through):
+    name = ".pending-" + secrets.token_hex(12)
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=9)
+    try:
+        with os.fdopen(fd, "wb") as saved:
+            saved.write(through.encode("ascii"))
+            saved.flush()
+            os.fsync(fd)
+        os.replace(name, record, src_dir_fd=9, dst_dir_fd=9)
+        os.fsync(9)
+    except BaseException:
+        try:
+            os.unlink(name, dir_fd=9)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def stop(through):
+    sys.exit(f"Portable updates paused through {through}. Nothing was installed. "
+             "Check the publisher's security notices before using an affected version. "
+             "Keep your data and wait for a newer signed revision.")
+
+
 try:
+    floor = previous_pause()
+except (ValueError, OSError):
+    sys.exit("Cannot read portable update restrictions. Check the private installer state directory.")
+
+try:
+    if phase == "exact":
+        if floor and version(requested) <= version(floor):
+            stop(floor)
+        sys.exit(0)
     index = json.loads((folder / "index.json").read_text(encoding="utf-8"), object_pairs_hook=unique)
-    if (not isinstance(index, dict) or set(index) != {
-            "schema", "channel", "architecture", "version", "issued_at", "expires_at", "size", "sha256"
-        } or index["schema"] != "wobbegong-portable-v1" or index["channel"] != channel or
-            index["architecture"] != "x86_64" or
-            not re.fullmatch(r"(0|[1-9][0-9]{0,5})(\.(0|[1-9][0-9]{0,5})){2}-[1-9][0-9]{0,5}", index["version"]) or
-            not re.fullmatch("[0-9a-f]{64}", index["sha256"]) or
-            any(type(index[field]) is not int for field in ("issued_at", "expires_at", "size")) or
-            not 0 < index["size"] <= 134217728):
+    if not isinstance(index, dict):
+        raise ValueError
+    paused = index.get("schema") == "wobbegong-portable-pause-v1"
+    fields = {"schema", "channel", "architecture", "issued_at", "expires_at"}
+    fields.update({"through"} if paused else {"version", "size", "sha256"})
+    if (set(index) != fields or (not paused and index["schema"] != "wobbegong-portable-v1")
+            or index["channel"] != channel or index["architecture"] != "x86_64"
+            or any(type(index[key]) is not int for key in ("issued_at", "expires_at"))):
         raise ValueError
     issued, expires = index["issued_at"], index["expires_at"]
     if not 0 <= issued <= time.time() < expires <= issued + 31 * 86400:
         sys.exit("Portable channel expired or not yet valid. Check the clock and request a fresh signed index.")
+    if paused:
+        through = index["through"]
+        if version(through) > (version(floor) if floor else ()):
+            try:
+                remember_pause(through)
+            except OSError:
+                sys.exit("Portable updates paused. Could not save the restriction. Check free space and permissions.")
+            floor = through
+        stop(floor)
+    offered = version(index["version"])
+    if (not re.fullmatch("[0-9a-f]{64}", index["sha256"]) or type(index["size"]) is not int
+            or not 0 < index["size"] <= 134217728):
+        raise ValueError
+    if floor and offered <= version(floor):
+        stop(floor)
     if phase == "payload":
         data = folder / "payload"
         digest = hashlib.sha256()
@@ -96,7 +171,7 @@ download_portable() {
         portable_fetch "$feed/portable/$channel/index.json" index.json 2048
         portable_fetch "$feed/portable/$channel/index.json.sig" index.json.sig 65536
         verify_portable_signature index.json
-        version=$(portable_index_version metadata)
+        version=$(portable_version metadata)
         package_version "$version"
         package="wobbegong-$version-x86_64.pkg.tar.zst"
     fi
@@ -176,6 +251,20 @@ portable_install() {
     work=$(mktemp -d /tmp/wobbegong-portable.XXXXXXXX)
     trap 'rm -r -- "$work"' EXIT
     trap 'exit 1' HUP INT TERM
+    pause_dir=${XDG_STATE_HOME:-$HOME/.local/state}/wobbegong-installer
+    case "$pause_dir" in /*) ;; *) die 'Use an absolute state directory for portable updates.' ;; esac
+    # Keep the same lock from the pause check through the final switch.
+    # Preparing a data-only transfer needs no new tools on a fresh host.
+    if [ "$1" != --prepare-portable ] || [ -e "$pause_dir" ] || [ -L "$pause_dir" ]; then
+        for tool in flock python3; do
+            command -v "$tool" >/dev/null || die "Install $tool first, then retry portable setup."
+        done
+        mkdir -p -m 0700 -- "$pause_dir"
+        [ -d "$pause_dir" ] && [ ! -L "$pause_dir" ] || die 'Use a private installer state directory without links.'
+        exec 9< "$pause_dir"
+        flock -n 9 || die 'Another portable installer is running. Wait for it to finish and try again.'
+        if [ -z "$channel" ]; then portable_version exact; fi
+    fi
     if [ "$1" = --prepare-portable ]; then
         mkdir -m 0700 -- "$3" || die 'Choose a new directory for this transfer.'
         download_portable
@@ -187,7 +276,7 @@ portable_install() {
     fi
     case "$destination" in /*) ;; *) die 'Use an absolute path for the portable desktop.' ;; esac
     [ "$(uname -sm)" = "Linux x86_64" ] || die 'Portable setup requires Linux x86-64.'
-    for tool in flock gpg python3 zstd; do
+    for tool in gpg zstd; do
         command -v "$tool" >/dev/null || die "Install $tool first, then retry portable setup."
     done
     mkdir -m 0700 "$work/gnupg"
@@ -198,7 +287,7 @@ portable_install() {
     fi
     verify_portable_signature payload
     if [ -n "$channel" ]; then
-        portable_index_version payload >/dev/null
+        portable_version payload >/dev/null
     fi
 
     python3 -I - "$work" "$version" "$destination" "$1" "$release_prefix" <<'PORTABLE'

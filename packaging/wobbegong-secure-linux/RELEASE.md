@@ -162,6 +162,41 @@ Leave the package, its signature, the key and versioned installers in
 place. If a key changes, distribute the new fingerprint independently
 and update the trusted installer for a stable key change.
 
+### Pause a portable channel
+
+Use this when a portable build is unsafe and the channel signing key is
+still trusted. Stop release automation first. Identify the highest affected
+package revision, including the numeric suffix. A pause covers that
+revision and every earlier one, even after the notice expires for new readers.
+Check the signing clock and use an empty output location that does not exist yet.
+
+```sh
+python3 -B packaging/wobbegong-secure-linux/stage-release.py \
+  --pause-portable-through "${wbg_last_affected:?Set the last affected version and revision}" \
+  --signing-key "${wbg_release_fingerprint:?Set the stable publisher fingerprint}" \
+  --output-dir "${wbg_pause_output:?Choose a new staging directory}"
+```
+
+For preview, add `--portable-preview` and use the dedicated preview
+fingerprint. Check the channel, architecture, `through` and dates in
+`feed/portable/CHANNEL/index.json`. Verify its detached signature with the
+approved key. After release approval, replace just the index and signature
+together in the affected channel. Confirm a clean client sees the pause
+before it downloads a package. Renew the signed notice within 30 days if
+the pause continues.
+
+Publish an advisory separately. Name affected builds, whether to stop
+running them, how to protect the profile and when to expect an update.
+Users without a fresh index may never see a pause. A compromised signing
+key needs independent notification and a new trust anchor. Handle APT,
+pacman and other distribution paths separately.
+
+To resume, qualify a signed revision higher than the paused range. Check
+the startup failure path and reopen a disposable pre-update vault with the
+corrected build. Obtain release approval and publish its signed index and
+package. Confirm the affected installation keeps its identity and data,
+then update the advisory. Do not clear a user's saved restriction.
+
 ## Manage updates
 
 The first install prompts for automatic updates. On Ubuntu and Debian the

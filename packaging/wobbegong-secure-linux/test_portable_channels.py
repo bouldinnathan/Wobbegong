@@ -26,6 +26,7 @@ while [ "$#" -gt 0 ]; do
     esac
     shift
 done
+case "$source" in *.pkg.tar.zst*) : >"$HOME/package-fetch" ;; esac
 exec cp -- "$source" "$output"
 """
 
@@ -128,7 +129,8 @@ class PortableChannels(unittest.TestCase):
         self.addCleanup(subprocess.run, ["gpgconf", "--kill", "gpg-agent"], capture_output=True, timeout=5)
         stable, preview = signer("stable"), signer("preview")
         with patch.object(sys, "path", [str(HERE), *sys.path]):
-            portable_index = runpy.run_path(str(HERE / "stage-release.py"))["portable_index"]
+            stage = runpy.run_path(str(HERE / "stage-release.py"))
+        portable_index = stage["portable_index"]
 
         installer = (HERE / "install-release.sh").read_text()
         base = installer.split("feed='", 1)[1].split("'", 1)[0]
@@ -156,6 +158,8 @@ class PortableChannels(unittest.TestCase):
             self.assertEqual(result.returncode, 1 if reject else 0, result.stderr)
             if reject:
                 self.assertIn(reject, result.stderr)
+                if reject != "Portable updates paused":
+                    self.assertNotIn("Portable updates paused", result.stdout + result.stderr)
 
         now = int(time.time())
         stable_dir, preview_dir = feed / "portable/stable", feed / "portable/preview"
@@ -187,10 +191,13 @@ class PortableChannels(unittest.TestCase):
         intact()
         update = signed_package(arch, "0.1.6-1", stable, broken=True)
 
-        def issue(channel="stable", key=stable, issued=now):
+        def issue(channel="stable", key=stable, issued=now, *, paused=False):
             for name in ("index.json", "index.json.sig"):
                 (stable_dir / name).unlink()
-            portable_index(stable_dir, update, channel, key, issued)
+            if paused:
+                stage["portable_pause"](stable_dir, "0.1.6-1", channel, key, issued)
+            else:
+                portable_index(stable_dir, update, channel, key, issued)
 
         issue(key=preview)
         install("--portable", "stable", reject="publisher verification")
@@ -213,6 +220,27 @@ class PortableChannels(unittest.TestCase):
         install("--portable", "stable", reject="startup check failed")
         intact()
         self.assertFalse((main / "release-0.1.6-1").exists())
+        active = {path: path.read_bytes() for path in stable_dir.glob("index.json*")}
+        fetched = home / "package-fetch"
+        fetched.unlink()
+        issue(paused=True, key=preview)
+        install("--portable", "stable", reject="publisher verification")
+        issue(paused=True, issued=now - 32 * 86400)
+        install("--portable", "stable", reject="channel expired")
+        issue(paused=True)
+        install("--portable", "stable", reject="Portable updates paused")
+        intact()
+        # Replaying the original signed index cannot resume the withdrawn revision.
+        for path, data in active.items():
+            path.write_bytes(data)
+        install("--portable", "stable", reject="Portable updates paused")
+        self.assertFalse(fetched.exists(), "a pause must stop before fetching the package or signature")
+        install("--portable", "0.1.6-1", reject="Portable updates paused")
+        install("--portable-offline", "0.1.6-1", "/feed/arch/x86_64", reject="Portable updates paused")
+        self.assertFalse(fetched.exists())
+        # The preview package is older, but authenticated by another publisher.
+        install("--portable-preview", preview, reject="Already installed")
+        intact()
         update = signed_package(arch, "0.1.6-2", stable)
         issue()
         install("--portable", "stable")
