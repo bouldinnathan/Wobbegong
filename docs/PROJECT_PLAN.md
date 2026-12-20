@@ -542,8 +542,8 @@ PROD-08 and PROD-06. A platform decision does not establish support.
 Track additional targets separately under the [platform order](PLATFORM_SUPPORT.md).
 A documented deferral keeps an unsupported target out of the release matrix.
 
-- [ ] PROD-06 Record readiness separately for signed iOS and macOS clients, each with installation, update and recovery results or explicit deferral.
-- [ ] PROD-07 Qualify a signed Windows build on native hardware or record the remaining blockers before claiming support.
+- [x] PROD-06 Record readiness separately for signed iOS and macOS clients, each with installation, update and recovery results or explicit deferral.
+- [x] PROD-07 Qualify a signed Windows build on native hardware or record the remaining blockers before claiming support.
 - [ ] PROD-08 Decide Linux ARM64 and Home Assistant add-on support separately. For selected targets verify deployment, configuration, upgrades and vault preservation.
 - [ ] PROD-09 Publish the supported platform matrix and remove the experimental label only after P-01 findings, remaining risks and the owner decision are recorded.
 

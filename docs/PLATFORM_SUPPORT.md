@@ -1,10 +1,11 @@
 # Platform support
 
-This file records executable support, not intended support. A portable Rust
-library check is not an installable client, a background-delivery guarantee, or
-a production-security claim.
+The [public installer](../README.md) ships experimental Linux x86-64 packages
+for Ubuntu 24.04, Debian 13, Arch Linux and Manjaro. The [current matrix](#current-matrix)
+distinguishes those packages from private builds and deferred platforms.
+Independent production security review remains open.
 
-## Current private-alpha test scope — 2026-10-18
+## Private-alpha test scope — 2026-10-18
 
 [ADR 0018](adrs/0018-private-alpha-milestones-and-test-scope.md) targets Debian,
 Ubuntu, Arch and Manjaro using available allowlisted ephemeral VM/LXC guests and
@@ -76,12 +77,23 @@ client implementations or a change to the matrix below.
 
 | Target | Portable Rust libraries | Installable client | Native integration | Device-tested |
 | --- | --- | --- | --- | --- |
-| Linux | Workspace core and shared encrypted application | Private x86-64 and ARM64 archives, Debian 13 amd64 package, and Arch x86-64 package for Wobbegong Secure, with separate plaintext prototype fixtures | Loopback browser UI, headless daemon and CLI. The distribution packages add a desktop entry and opt-in user service | x86-64 archive installation and headless restart verified. Install, reinstall, and removal in Debian and Arch test environments preserved the vault. The [signed ARM64 candidate at `0feedecc`](ALPHA_PACKAGE_CANDIDATE.md#arm64-paired-archives) passed the ordinary archive lifecycle and the separate native profile package smoke on a disposable Ubuntu guest |
+| Linux x86-64 | Workspace core and shared encrypted application | [Public experimental packages](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md) with signed APT and pacman updates | Desktop launcher, loopback browser UI, CLI, headless and router user services | Install, reinstall and removal in Debian and Arch test environments preserved the vault. See the [Linux release checks](PROJECT_PLAN.md#linux-v013-release-check) for the tested scope. |
+| Linux ARM64 | Linux AArch64 archive build | Private test archives only | Desktop launcher, loopback browser UI, CLI and headless user service | [Signed private candidate at `0feedecc`](ALPHA_PACKAGE_CANDIDATE.md#arm64-paired-archives) passed archive install, reinstall, service restart, vault reopen and removal on a disposable Ubuntu guest. |
+| Home Assistant | No add-on build recorded | No add-on manifest or image | No Supervisor integration | No installation, configuration, upgrade or vault preservation results |
 | GrapheneOS | Shared Android build targets | Android APK awaiting GrapheneOS verification | OS-specific integration pending | Physical device verification pending |
 | Android | ARM64 and x86-64 pipeline | Internal debug-signed APK | Activity and app-private foreground engine | Android 15 x86-64 emulator passed verified invites, encrypted DMs and read receipts with a Linux loopback relay. The `52ef99a` APK passed picker lock, vault reopen, and paged saved archive search |
-| iOS | No cross-target job configured or run | No app/IPA | No | No |
-| macOS | No recorded portable-core evidence | No | No | No |
-| Windows | x86-64 LLVM-MinGW cross-build | Private unsigned ZIP with per-user install and removal | Loopback browser UI, headless daemon and CLI | Hosted Windows Server 2025 passed install, loopback startup, account creation, uninstall and reinstall with vault preservation, and standalone unlock |
+| [iOS](#ios-deferral) | No cross-target job configured or run | No signed app or IPA | No | Deferred |
+| [macOS](#macos-deferral) | No recorded portable-core evidence for the secure client | No signed or notarized package | No | Deferred |
+| [Windows](#windows-release-blockers) | x86-64 LLVM-MinGW cross-build | Private unsigned ZIP with per-user install and removal | Loopback browser UI, headless daemon and CLI | Historical hosted Windows Server 2025 check only |
+
+The [public installer](../packaging/wobbegong-secure-linux/install-release.sh)
+and [package feeds](../packaging/wobbegong-secure-linux/stage-release.py)
+target x86-64. Linux ARM64 archive tests do not cover a public package upgrade.
+Home Assistant would need its own add-on lifecycle, including preservation of
+node identity, configured limits and user storage. These are separate open
+decisions under [PROD-08](PROJECT_PLAN.md#platform-decisions).
+
+### Private package evidence
 
 The private x86-64 Linux archive from
 `077cd7400d4ae8c0e02356af0eac689b1cade352` passed the Manjaro install, headless
@@ -92,21 +104,14 @@ in an existing vault,
 refused account creation in that folder, and reopened the same account after
 the files were restored. The service paired a browser at the printed address
 and reopened that account after a restart. Removing the service preserved the
-database, salt, and saved vault selection. Release signing and owner admission
-remain open.
+database, salt, and saved vault selection. That temporary signature covered
+only the private test archive.
 
 The owner requested an internal [Android APK build pipeline](../clients/wobbegong-android/README.md)
 for a disposable VM. This scoped development build is separate from platform
 promotion. Physical device support, production signing, and release readiness
 remain subject to the platform gates below. The one-shot portability probe
 rules still apply to other early platform work.
-
-The owner also requested an internal Windows x64 package. The
-[rebuild command](../DEVELOPMENT.md#rebuild-test-packages) produces this ZIP and
-the Linux and Android packages. The private test-package workflow has a
-Windows Server 2025 job for archive integrity, loopback UI startup, account
-creation, uninstall and reinstall with vault preservation, and standalone vault
-unlock. This job passed for `4a6778a` in the private test-package run.
 
 The unsigned desktop archives from `3c400ffd1d054257f8aebce8e62e35409b4a4c9a`
 built successfully on Manjaro x86-64. The Linux archive requires glibc 2.39
@@ -115,6 +120,52 @@ vault reopen passed on that host. The Windows ZIP passed its x64 payload and
 checksum checks. A disposable signing key verified both packages and their
 inventories against the exact source packet. Native Windows runtime checks for
 this candidate, publisher signing, and owner admission remain open.
+
+## Platform release readiness
+
+The [accepted delivery order](adrs/0004-platform-delivery-order.md) places
+Apple integration after broader Android. The [test backlog](PLATFORM_TEST_PLAN.md#priority-and-release-scope)
+prioritizes Windows before macOS and iOS for testing. That priority leaves
+the release order unchanged. The following records cover the current Linux
+release only and leave future platform commitments open.
+
+### iOS deferral
+
+**PROD-06 — deferred from the current Linux release.** No signed iOS app or
+IPA is available. Installation, update and recovery on a physical iPhone
+remain unverified. Revisit with the [Apple requirements](#required-before-claiming-apple-support),
+including the iOS wrapper, provisioning, protected storage and background
+delivery behavior.
+
+### macOS deferral
+
+**PROD-06 — deferred from the current Linux release.** No signed, notarized
+macOS package is available for the secure client. Installation, update,
+rollback and vault recovery on a Mac remain unverified. Revisit each proposed
+distribution path against the [Apple requirements](#required-before-claiming-apple-support),
+including secure storage, media permissions and accessibility.
+
+### Windows release blockers
+
+**PROD-07 — private test build only.** The owner requested an internal x64
+package. The [build command](../DEVELOPMENT.md#rebuild-test-packages) produces
+an unsigned ZIP with a [per-user PowerShell installer](../packaging/wobbegong-secure-windows/install.ps1).
+The [signed-manifest installation path](../packaging/wobbegong-secure-windows/INSTALL.md#install-from-a-signed-zip)
+can verify an archive against a trusted publisher key. This check alone
+does not establish Windows code signing or native release qualification.
+
+The [private Windows Server 2025 job](../.github/workflows/test-packages.yml)
+passed for `4a6778a`. It checked archive integrity, loopback startup, account
+creation, removal and reinstall with vault preservation, and standalone
+unlock. The result applies only to that hosted build.
+
+Before claiming support, sign the release candidate with the intended
+publisher identity and qualify that exact build on native Windows hardware.
+Record the Windows version, clean install, upgrade, failed-update recovery,
+rollback and removal results. Verify that the same account and vault reopen
+with their original access protections. The [Windows test plan](PLATFORM_TEST_PLAN.md)
+also calls for permission and reparse-point checks, file contention, session
+lock, sleep and resume, media and accessibility checks.
 
 ## Current experimental Linux slice
 
