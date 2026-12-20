@@ -39,6 +39,9 @@ use crate::onion::{
 use crate::packet::{AppCall, AppMessage, AppReply, ForwardingStatus, OverlayPacket, ReplyRoute};
 use crate::quic::{QUIC_CARRIER_SNI, bind_quic_endpoint};
 
+#[path = "storage_report.rs"]
+mod storage_report;
+
 /// Default socket frame read/write timeout.
 pub const DEFAULT_IO_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -547,6 +550,7 @@ struct NodeState {
     inbound_notify: Notify,
     message_broadcast: broadcast::Sender<InboundAppMessage>,
     pending_calls: Mutex<HashMap<u64, oneshot::Sender<AppReply>>>,
+    storage_reports: storage_report::Pending,
     call_handler: RwLock<Option<CallHandler>>,
     fragments: Mutex<HashMap<[u8; 16], FragmentAssembly>>,
     next_tunnel_conn_id: AtomicU64,
@@ -554,7 +558,7 @@ struct NodeState {
     inbound_router_pins: RwLock<Vec<RouteHop>>,
     forwarding_changed: Notify,
     forwarding_waiters: Semaphore,
-    tunnel_mailboxes: Mutex<TunnelMailboxStore>,
+    tunnel_mailboxes: Arc<Mutex<TunnelMailboxStore>>,
     relay_bind_gates: StdMutex<HashMap<[u8; 32], Weak<Mutex<()>>>>,
     relay_selection: Mutex<()>,
     outbound_relay_slots: Arc<Semaphore>,
@@ -873,6 +877,7 @@ impl OverlayNode {
             inbound_notify: Notify::new(),
             message_broadcast,
             pending_calls: Mutex::new(HashMap::new()),
+            storage_reports: storage_report::Pending::default(),
             call_handler: RwLock::new(None),
             fragments: Mutex::new(HashMap::new()),
             next_tunnel_conn_id: AtomicU64::new(1),
@@ -880,7 +885,7 @@ impl OverlayNode {
             inbound_router_pins: RwLock::new(Vec::new()),
             forwarding_changed: Notify::new(),
             forwarding_waiters: Semaphore::new(8),
-            tunnel_mailboxes: Mutex::new(mailbox_store),
+            tunnel_mailboxes: Arc::new(Mutex::new(mailbox_store)),
             relay_bind_gates: StdMutex::new(HashMap::new()),
             relay_selection: Mutex::new(()),
             outbound_relay_slots: Arc::new(Semaphore::new(MAX_OUTBOUND_RELAY_TUNNELS)),
@@ -1772,6 +1777,22 @@ impl OverlayNode {
         dest: &PrivateRoute,
         message: AppMessage,
     ) -> Result<()> {
+        self.send_message_route_report(safety, dest, message)
+            .await
+            .map(|_| ())
+    }
+
+    /// Returns true only when the destination relay confirmed persistence
+    /// of this exact encrypted DM attempt. A live handoff skips storage.
+    ///
+    /// # Errors
+    /// Returns a transport, sealing or route composition error.
+    pub async fn send_message_route_report(
+        &self,
+        safety: Option<&SafetyRoute>,
+        dest: &PrivateRoute,
+        message: AppMessage,
+    ) -> Result<bool> {
         let default_safety = self.state.default_safety_route.read().await.clone();
         let active_safety = safety.or(default_safety.as_ref());
         let hops = compose_route_hops(active_safety, dest)?;
@@ -1779,7 +1800,13 @@ impl OverlayNode {
             return_route: None,
             message,
         };
-        send_packet_along_hops(&hops, Some(dest.route_id), &packet, &self.state).await
+        if let Some(stored) =
+            storage_report::send(&self.state, &hops, dest.route_id, &packet).await?
+        {
+            return Ok(stored);
+        }
+        send_packet_along_hops(&hops, Some(dest.route_id), &packet, &self.state).await?;
+        Ok(false)
     }
 
     /// Executes a direct 1-hop `AppCall` RPC over a single TCP stream using an ephemeral
@@ -2443,16 +2470,13 @@ async fn flush_tunnel_mailbox<W: AsyncWrite + Unpin>(
             return Err(OverlayError::Transport("tunnel mailbox receipt missing"));
         }
     }
+    let mut store = state.tunnel_mailboxes.lock().await;
     let senders = state.tunnel_senders.lock().await;
     if senders
         .get(&target)
         .is_some_and(|writer| writer.id == conn_id)
     {
-        state
-            .tunnel_mailboxes
-            .lock()
-            .await
-            .acknowledge_through(&target, after);
+        store.acknowledge_through(&target, after);
     }
     Ok(())
 }
@@ -2621,6 +2645,7 @@ where
                 VerifiedFrame::Onion(PeelOutcome::Forward {
                     next_addr,
                     next_hop_pk,
+                    storage,
                     envelope,
                 }) => {
                     if !state.relay_enabled {
@@ -2652,12 +2677,35 @@ where
                         envelope,
                         _permit: permit,
                     };
+                    // Replies never open a connection. On a persistent link
+                    // they must be sealed for the actual bound peer. A bad
+                    // reply key must not tear down an unrelated router link.
+                    let submitting_peer = bound_tunnel
+                        .as_ref()
+                        .map(|t| t.hop_pk)
+                        .or_else(|| outbound_mailbox.map(|(pk, _)| *pk));
+                    let anonymous =
+                        peer_ip.is_some() && bound_tunnel.is_none() && pending_bind.is_none();
+                    let request =
+                        storage.filter(|r| anonymous || submitting_peer == Some(r.reply_pk));
                     match destination {
                         RelayDestination::Tunnel(target) => {
                             // Queue in stream order. Spawning one task per
                             // envelope lets later DMs win the mailbox lock.
                             let PendingRelayForward { envelope, _permit } = pending;
-                            forward_to_tunnel(state, target, envelope).await;
+                            let request = request.filter(|r| r.confirmation.is_some());
+                            let stored =
+                                forward_to_tunnel(state, target, envelope, request.is_some()).await;
+                            if let Some(report) = request {
+                                let confirmation = report.confirmation.filter(|_| stored);
+                                storage_report::reply(
+                                    writer_mutex,
+                                    report,
+                                    confirmation,
+                                    state.io_timeout,
+                                )
+                                .await?;
+                            }
                         }
                         RelayDestination::Tcp(_) | RelayDestination::RouterSession => {
                             let writer = match next_hop_pk {
@@ -2670,9 +2718,27 @@ where
                                     .fetch_add(1, Ordering::SeqCst);
                                 continue;
                             };
+                            // Never wait while reading a router tunnel. Its
+                            // reader may itself be needed to return the report.
+                            let waiter = request.filter(|_| anonymous).and_then(|r| {
+                                state
+                                    .storage_reports
+                                    .reserve(r, next_hop_pk?)
+                                    .map(|wait| (r, wait))
+                            });
                             if writer.try_send(pending).is_err() {
                                 state.dropped_rate_limited.fetch_add(1, Ordering::SeqCst);
                                 continue;
+                            }
+                            if let Some((report, wait)) = waiter {
+                                let confirmed = wait.response().await;
+                                storage_report::reply(
+                                    writer_mutex,
+                                    report,
+                                    confirmed,
+                                    state.io_timeout,
+                                )
+                                .await?;
                             }
                         }
                     }
@@ -2683,6 +2749,22 @@ where
                         .delivered_local_envelopes
                         .fetch_add(1, Ordering::SeqCst);
                     if let Ok(packet) = OverlayPacket::from_bytes(&payload) {
+                        if let OverlayPacket::StorageResult {
+                            ticket,
+                            confirmation,
+                        } = packet
+                        {
+                            let peer = bound_tunnel
+                                .as_ref()
+                                .map(|t| t.hop_pk)
+                                .or_else(|| outbound_mailbox.map(|(pk, _)| *pk));
+                            if let Some(peer) = peer
+                                && route_id.is_none()
+                            {
+                                state.storage_reports.resolve(peer, ticket, confirmation);
+                            }
+                            continue;
+                        }
                         dispatch_local_packet(state, route_id, packet, writer_mutex).await?;
                     }
                 }
@@ -2728,31 +2810,36 @@ where
     Ok(())
 }
 
-async fn forward_to_tunnel(state: &NodeState, target_hop_pk: [u8; 32], envelope: SealedEnvelope) {
-    // Keep registration and the decision to queue offline in order.
-    let senders = state.tunnel_senders.lock().await;
-    if let Some(tunnel) = senders.get(&target_hop_pk) {
-        match tunnel.sender.try_send(envelope) {
-            Ok(()) => return,
-            Err(mpsc::error::TrySendError::Full(env) | mpsc::error::TrySendError::Closed(env)) => {
-                enqueue_tunnel_mailbox(state, target_hop_pk, env).await;
-                return;
-            }
-        }
-    }
-    enqueue_tunnel_mailbox(state, target_hop_pk, envelope).await;
-}
-
-async fn enqueue_tunnel_mailbox(
+async fn forward_to_tunnel(
     state: &NodeState,
     target_hop_pk: [u8; 32],
     envelope: SealedEnvelope,
-) {
-    state
-        .tunnel_mailboxes
-        .lock()
+    request_storage: bool,
+) -> bool {
+    // A slow disk must not hold up live tunnels. Check again after waiting
+    // for the mailbox so a newly registered tunnel cannot miss the frame.
+    let try_live = |senders: &TunnelSenderMap, env| match senders.get(&target_hop_pk) {
+        Some(tunnel) => tunnel.sender.try_send(env).err().map(|e| e.into_inner()),
+        None => Some(env),
+    };
+    let Some(envelope) = try_live(&*state.tunnel_senders.lock().await, envelope) else {
+        return false;
+    };
+    let mut store = Arc::clone(&state.tunnel_mailboxes).lock_owned().await;
+    let Some(envelope) = try_live(&*state.tunnel_senders.lock().await, envelope) else {
+        return false;
+    };
+    if request_storage {
+        // The owned lock bounds disk work to one job. A new tunnel's
+        // initial flush waits for that job even if this stream closes.
+        return tokio::task::spawn_blocking(move || {
+            store.enqueue_with_receipt(target_hop_pk, envelope)
+        })
         .await
-        .enqueue(target_hop_pk, envelope);
+        .unwrap_or(false);
+    }
+    store.enqueue(target_hop_pk, envelope);
+    false
 }
 
 async fn dispatch_local_packet<W: AsyncWrite + Unpin>(
@@ -2784,6 +2871,8 @@ async fn dispatch_local_packet<W: AsyncWrite + Unpin>(
     };
 
     match resolved_packet {
+        // Only unfragmented replies on a live router link can satisfy a wait.
+        OverlayPacket::StorageResult { .. } => {}
         OverlayPacket::Message {
             return_route,
             message,

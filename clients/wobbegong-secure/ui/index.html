@@ -916,7 +916,9 @@
           <button type="button" id="btn-refresh-pending-dms" class="btn btn-secondary btn-sm">Refresh</button>
           <button type="button" id="btn-older-pending-dms" class="btn btn-secondary btn-sm hidden">Older messages</button>
         </div>
+        <p class="muted-note">Messages can reach the recipient without being stored on a router. Older routers may not confirm storage.</p>
         <p id="pending-dms-status" class="muted-note" role="status"></p>
+        <p id="pending-dms-routing-advice" class="muted-note hidden"></p>
         <button type="button" id="pending-dms-diagnostics" class="btn btn-secondary btn-sm hidden">Check network diagnostics</button>
         <ul id="pending-dms-list" class="pending-dms-list" aria-label="Unconfirmed direct messages"></ul>
       </div>

@@ -566,7 +566,7 @@ class MockWbgdHandler(http.server.BaseHTTPRequestHandler):
 
         if path == "/api/v1/fixture/dm-receipt":
             msg_id = str(body["message_id"])
-            receipt = "DeliveredToRecipient"
+            receipt = str(body.get("state", "DeliveredToRecipient"))
             if msg_id in st.messages_index:
                 st.messages_index[msg_id]["receipt_state"] = receipt
             st.publish_event("dm_receipt", {"message_id": msg_id, "state": receipt})
@@ -4000,42 +4000,30 @@ if (unfurlCalls.length !== 1 || unfurlCalls[0].user_consented !== true) {
   throw new Error("Consent button did not send user_consented: true");
 }
 
-// 4. Send DM message, verify snake_case dm_receipt -> "3/4 Delivered" (monotonic)
+// 4. Direct delivery can skip storage. A delayed queue event cannot undo it.
 await byId.get("compose-form").dispatch("submit");
-
-let timelineText = "";
-for (let step = 0; step < 40; step += 1) {
-  timelineText = collectText(byId.get("message-timeline"));
-  if (timelineText.includes("3/4 Delivered") && timelineText.includes("4/4 Read")) {
-    break;
-  }
-  await new Promise((r) => setTimeout(r, 25));
+const dmTimeline = byId.get("message-timeline");
+const hasBadge = (root, label) => findNodes(root, (node) =>
+  node.classList?.contains("receipt-badge") && node.textContent === label).length > 0;
+await waitForUi(() => hasBadge(dmTimeline, "Delivered") && hasBadge(dmTimeline, "Read"),
+  "Direct delivery and read receipts must work without a storage receipt", 1000);
+if (hasBadge(dmTimeline, "Queued locally") || hasBadge(dmTimeline, "Stored remotely")) {
+  throw new Error("Direct delivery regressed or acquired a storage receipt");
 }
-
-if (!timelineText.includes("4/4 Read")) {
-  throw new Error("Expected snake_case 'read_by_recipient' message to render '4/4 Read', got: " + timelineText);
-}
-if (!timelineText.includes("3/4 Delivered")) {
-  throw new Error("Expected snake_case dm_receipt to render '3/4 Delivered', got: " + timelineText);
-}
-if (timelineText.includes("1/4 Queued Local")) {
-  throw new Error("Receipt regressed back to '1/4 Queued Local': " + timelineText);
-}
-if (!timelineText.includes("Delivery unconfirmed")) {
+if (!hasBadge(dmTimeline, "Delivery unconfirmed")) {
   throw new Error("An older DM missing its retry packet must be shown as unconfirmed");
 }
-const dmTimeline = byId.get("message-timeline");
 const retryButtons = findNodes(dmTimeline, (node) =>
   node.tagName === "BUTTON" && node.textContent === "Retry delivery");
-const pendingCard = findNodes(dmTimeline, (node) => node.dataset?.messageId === "seed-pending-dm")[0];
-if (retryButtons.length !== 1 || !findNodes(pendingCard, (node) => node === retryButtons[0]).length ||
+const pendingCard = () => findNodes(dmTimeline, (node) => node.dataset?.messageId === "seed-pending-dm")[0];
+if (retryButtons.length !== 1 || !findNodes(pendingCard(), (node) => node === retryButtons[0]).length ||
     dmRetryCalls.length) {
   throw new Error("Only an outgoing unconfirmed message with a saved packet should offer retry");
 }
 await retryButtons[0].click();
 if (dmRetryCalls.length !== 1 || dmRetryCalls[0].method !== "POST" ||
     dmRetryCalls[0].path !== "/api/v1/messages/seed-pending-dm/retry" || Object.keys(dmRetryCalls[0].body).length ||
-    !collectText(pendingCard).includes("Carrier Hop") ||
+    !hasBadge(pendingCard(), "Forwarding attempted") ||
     !collectText(byId.get("toast-container")).includes("Waiting for the recipient to confirm")) {
   throw new Error("Retry must request the saved message without promoting its delivery state");
 }
@@ -4094,13 +4082,15 @@ for (const [problem, action] of [
   });
   await diagnosticsRefresh.click();
   if (!diagnosticsAdvice.textContent.includes(action) || byId.get("network-queued").textContent !== "1" ||
+      !byId.get("pending-dms-routing-advice").textContent.includes(action) ||
       !byId.get("compose-connection-status").textContent.includes(action) || byId.get("btn-send-message").disabled) {
     throw new Error("Queued DMs need actionable network advice while sends remain available for " + problem);
   }
 }
 networkFixture.diagnostics.last_success_ms = 4000;
 await diagnosticsRefresh.click();
-if (!byId.get("compose-connection").classList.contains("hidden")) {
+if (!byId.get("compose-connection").classList.contains("hidden") ||
+    !byId.get("pending-dms-routing-advice").classList.contains("hidden")) {
   throw new Error("A recovered route must clear stale warnings");
 }
 await closeModalBtns[0].click();
@@ -4108,14 +4098,31 @@ await openPendingDms.click();
 if (openPendingDms.disabled || pendingDmsModal.classList.contains("hidden") ||
     olderPendingDms.classList.contains("hidden") || pendingDmRequests[0]?.method !== "POST" ||
     pendingDmRequests[0]?.before !== null ||
-    !collectText(pendingDmsList).includes("Awaiting recipient confirmation")) {
-  throw new Error("Pending delivery must open the first page and distinguish relay acceptance from delivery");
+    !hasBadge(pendingDmsList, "Forwarding attempted") ||
+    !collectText(pendingDmsList).includes("Storage and delivery are unconfirmed")) {
+  throw new Error("A local forwarding attempt cannot promise storage or delivery");
 }
+const sendPendingReceipt = async (state) => {
+  const result = await window.fetch("/api/v1/fixture/dm-receipt", {
+    method: "POST", headers: { "X-Wbg-Ui-Request": "1", "Content-Type": "application/json" },
+    body: JSON.stringify({ message_id: "seed-pending-dm", state }),
+  });
+  if (!result.ok) throw new Error("Could not send the pending receipt fixture");
+};
+// The pending endpoint still returns an old forwarding attempt after the live receipt.
+await sendPendingReceipt("StoredRemotely");
+await waitForUi(() => hasBadge(pendingCard(), "Stored remotely") && hasBadge(pendingDmsList, "Stored remotely"),
+  "A storage acknowledgement must survive a stale pending page");
+if (!collectText(pendingDmsList).includes("expire") || !collectText(pendingDmsList).includes("Delivery is still unconfirmed") ||
+    !collectText(pendingCard()).includes("Retry delivery") || pendingDmActions("Retry delivery").length !== 1) {
+  throw new Error("Stored copies can expire and still need delivery retries");
+}
+await sendPendingReceipt("accepted_by_carrier");
 await pendingDmActions("Retry delivery")[0].click();
 if (dmRetryCalls.length !== 2 || dmRetryCalls[1].path !== dmRetryCalls[0].path ||
-    Object.keys(dmRetryCalls[1].body).length || pendingDmRequests.length !== 2 ||
-    !collectText(pendingDmsList).includes("Awaiting recipient confirmation")) {
-  throw new Error("The list must retry the existing packet and reload without claiming delivery");
+    Object.keys(dmRetryCalls[1].body).length || pendingDmRequests.length !== 3 ||
+    !hasBadge(pendingDmsList, "Stored remotely") || !hasBadge(pendingCard(), "Stored remotely")) {
+  throw new Error("Retrying an existing packet must preserve the storage acknowledgement");
 }
 await olderPendingDms.click();
 if (pendingDmRequests.at(-1)?.before !== pendingDmCursor ||
@@ -4170,15 +4177,8 @@ const originalPendingLoad = openPendingDms.click();
 await waitForUi(() => releasePendingDms, "The pending first page must be in flight");
 const releaseOldPendingPage = releasePendingDms;
 confirmedPendingDms.add("seed-pending-dm");
-const deliveredPending = await window.fetch("/api/v1/fixture/dm-receipt", {
-  method: "POST", headers: { "X-Wbg-Ui-Request": "1", "Content-Type": "application/json" },
-  body: JSON.stringify({ message_id: "seed-pending-dm" }),
-});
-if (!deliveredPending.ok) {
-  throw new Error("Could not send the pending delivery receipt fixture");
-}
-await waitForUi(() => findNodes(dmTimeline, (node) => node.dataset?.messageId === "seed-pending-dm" &&
-  collectText(node).includes("3/4 Delivered")).length, "The recipient receipt must reach the browser");
+await sendPendingReceipt("DeliveredToRecipient");
+await waitForUi(() => hasBadge(pendingCard(), "Delivered"), "The recipient receipt must reach the browser");
 holdPendingDms = true;
 releasePendingDms = null;
 releaseOldPendingPage();
@@ -4190,6 +4190,16 @@ if (pendingDmsList.children.length || pendingDmRequests.at(-1)?.before !== null)
 releasePendingDms();
 await waitForUi(() => pendingStatus.textContent === "No messages are awaiting confirmation.",
   "The refreshed first page must show that no messages remain pending");
+await sendPendingReceipt("ReadByRecipient");
+await waitForUi(() => hasBadge(pendingCard(), "Read"), "Read must follow a verified delivery receipt");
+await sendPendingReceipt("stored_remotely");
+confirmedPendingDms.delete("seed-pending-dm");
+await byId.get("btn-refresh-pending-dms").click();
+confirmedPendingDms.add("seed-pending-dm");
+if (pendingDmsList.children.length || !hasBadge(pendingCard(), "Read") ||
+    collectText(pendingCard()).includes("Retry delivery")) {
+  throw new Error("Late storage or a stale pending page must never undo a read receipt or restore retry");
+}
 await diagnosticsButton.click();
 if (!diagnostics.open || !pendingDmsModal.classList.contains("hidden") ||
     byId.get("modal-mesh").classList.contains("hidden") || document.activeElement !== byId.get("network-diagnostics-title")) {

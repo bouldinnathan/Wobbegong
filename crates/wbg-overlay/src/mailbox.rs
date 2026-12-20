@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufReader, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -68,28 +68,59 @@ impl TunnelMailboxStore {
     }
 
     /// Enqueues a `SealedEnvelope` for `target_hop_pk`, enforcing per-hop (`512` frames),
-    /// hop-count (`1024`), and global `64 MiB` FIFO eviction limits, and syncing to disk
-    /// if `mailbox_dir` is enabled.
+    /// hop-count (`1024`), and global `64 MiB` FIFO eviction limits. Ordinary
+    /// writes and recovery batches do not request a durable storage receipt.
     pub(crate) fn enqueue(&mut self, target_hop_pk: [u8; 32], envelope: SealedEnvelope) {
+        self.enqueue_frame(target_hop_pk, envelope, false);
+    }
+
+    /// Returns true only after the exact newly queued frame is in a synced,
+    /// reloadable FIFO. A failed persistence attempt leaves it available in RAM.
+    #[must_use]
+    pub(crate) fn enqueue_with_receipt(
+        &mut self,
+        target_hop_pk: [u8; 32],
+        env: SealedEnvelope,
+    ) -> bool {
+        self.enqueue_frame(target_hop_pk, env, true)
+    }
+
+    fn enqueue_frame(
+        &mut self,
+        target_hop_pk: [u8; 32],
+        envelope: SealedEnvelope,
+        durable: bool,
+    ) -> bool {
         let now = SystemTime::now();
         self.expire_if_idle(&target_hop_pk, now);
+        let sequence = self.next_seq;
         let mut compacted_other_hops: Vec<[u8; 32]> = Vec::new();
         let target_compacted =
             self.enqueue_in_memory(target_hop_pk, envelope, &mut compacted_other_hops);
         self.last_enqueue.insert(target_hop_pk, now);
 
-        if let Some(dir) = self.mailbox_dir.clone() {
-            for other_hop in compacted_other_hops {
-                self.compact(&dir, &other_hop);
-            }
-            if target_compacted || !hop_file_path(&dir, &target_hop_pk).exists() {
-                self.compact(&dir, &target_hop_pk);
-            } else if let Some((_, latest_env)) =
-                self.per_hop.get(&target_hop_pk).and_then(VecDeque::back)
-            {
-                append_hop_frame(&dir, &target_hop_pk, latest_env.as_wire_bytes());
-            }
+        let Some(dir) = self.mailbox_dir.as_deref() else {
+            return false;
+        };
+        let mut persisted = true;
+        for other_hop in compacted_other_hops {
+            persisted &= self.compact(dir, &other_hop, durable).is_ok();
         }
+        let Some(queue) = self.per_hop.get(&target_hop_pk) else {
+            return false;
+        };
+        if queue.back().is_none_or(|(seq, _)| *seq != sequence) {
+            return false;
+        }
+        // Append to a complete prefix. Rebuild after eviction or a torn
+        // write so the loader can reach the new frame after a restart.
+        if target_compacted
+            || queue.len() == 1
+            || append_hop_frame(dir, &target_hop_pk, queue, durable).is_err()
+        {
+            persisted &= self.compact(dir, &target_hop_pk, durable).is_ok();
+        }
+        durable && persisted && File::open(dir).and_then(|file| file.sync_all()).is_ok()
     }
 
     /// Captures the upper boundary of the currently queued batch.
@@ -98,13 +129,14 @@ impl TunnelMailboxStore {
         self.per_hop.get(target)?.back().map(|(seq, _)| *seq)
     }
 
-    fn compact(&self, dir: &Path, hop: &[u8; 32]) {
+    fn compact(&self, dir: &Path, hop: &[u8; 32], durable: bool) -> io::Result<()> {
         sync_hop_file(
             dir,
             hop,
             self.per_hop.get(hop),
             self.last_enqueue.get(hop).copied(),
-        );
+            durable,
+        )
     }
 
     fn expire_if_idle(&mut self, hop: &[u8; 32], now: SystemTime) {
@@ -122,7 +154,7 @@ impl TunnelMailboxStore {
             }
             self.last_enqueue.remove(hop);
             if let Some(dir) = &self.mailbox_dir {
-                remove_hop_file(dir, hop);
+                let _ = remove_hop_file(dir, hop);
             }
             self.maybe_compact_fifo_index();
         }
@@ -180,7 +212,7 @@ impl TunnelMailboxStore {
             self.last_enqueue.remove(target);
         }
         if let Some(ref dir) = self.mailbox_dir {
-            self.compact(dir, target);
+            let _ = self.compact(dir, target, false);
         }
         self.maybe_compact_fifo_index();
     }
@@ -350,7 +382,9 @@ impl TunnelMailboxStore {
 
         for (modified, _, hop_pk, path) in candidates {
             loaded_hops.push(hop_pk);
-            for env in read_validated_envelopes(&path) {
+            let frames = read_validated_envelopes(&path)
+                .map_err(|_| OverlayError::Transport("mailbox file read failed"))?;
+            for env in frames {
                 if modified.elapsed().is_ok_and(|age| age >= MAX_MAILBOX_IDLE) {
                     self.expirations = self.expirations.saturating_add(1);
                     continue;
@@ -363,7 +397,7 @@ impl TunnelMailboxStore {
         }
 
         for hop_pk in loaded_hops {
-            self.compact(dir, &hop_pk);
+            let _ = self.compact(dir, &hop_pk, false);
         }
 
         Ok(())
@@ -413,50 +447,78 @@ fn ensure_private_dir(dir: &Path) -> Result<()> {
 }
 
 fn open_private_append(path: &Path) -> std::io::Result<File> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let file = OpenOptions::new().append(true).open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(file)
+}
+
+fn create_private_temp(path: &Path) -> io::Result<File> {
     let mut opts = OpenOptions::new();
-    opts.create(true).append(true);
+    opts.create_new(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let file = opts.open(path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
-    }
-    Ok(file)
+    opts.open(path)
 }
 
-fn open_private_truncate(path: &Path) -> std::io::Result<File> {
-    let mut opts = OpenOptions::new();
-    opts.create(true).write(true).truncate(true);
-    #[cfg(unix)]
+fn checked_wire_bytes(env: &SealedEnvelope) -> io::Result<&[u8]> {
+    let wire = env.as_wire_bytes();
+    if !wire.starts_with(&SUITE_TAG)
+        || wire
+            .get(4)
+            .and_then(|code| ENVELOPE_BUCKETS.get(usize::from(*code)))
+            != Some(&wire.len())
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        return Err(io::ErrorKind::InvalidData.into());
     }
-    let file = opts.open(path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
-    }
-    Ok(file)
+    Ok(wire)
 }
 
-fn append_hop_frame(dir: &Path, hop_pk: &[u8; 32], wire_bytes: &[u8]) {
+fn append_hop_frame(
+    dir: &Path,
+    hop_pk: &[u8; 32],
+    queue: &VecDeque<(u64, SealedEnvelope)>,
+    durable: bool,
+) -> io::Result<()> {
     let path = hop_file_path(dir, hop_pk);
-    if let Ok(mut file) = open_private_append(&path) {
-        let _ = file.write_all(wire_bytes);
-        let _ = file.flush();
+    let mut file = open_private_append(&path)?;
+    let mut frames = queue.iter();
+    let (_, latest) = frames.next_back().ok_or(io::ErrorKind::InvalidData)?;
+    let prefix: u64 = frames.map(|(_, env)| env.bucket_size() as u64).sum();
+    if file.metadata()?.len() != prefix {
+        return Err(io::ErrorKind::InvalidData.into());
     }
+    // Check, append and sync on the same open file. A failed append will
+    // fall back to atomic replacement from the bounded in-memory queue.
+    let result = (|| {
+        file.write_all(checked_wire_bytes(latest)?)?;
+        file.flush()?;
+        if durable {
+            file.sync_all()?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        // Avoid leaving an incomplete suffix even if the replacement fails.
+        let _ = file.set_len(prefix);
+    }
+    result
 }
 
-fn remove_hop_file(dir: &Path, hop_pk: &[u8; 32]) {
-    let _ = fs::remove_file(hop_file_path(dir, hop_pk));
-    let _ = fs::remove_file(hop_tmp_path(dir, hop_pk));
+fn remove_hop_file(dir: &Path, hop_pk: &[u8; 32]) -> io::Result<()> {
+    match fs::remove_file(hop_file_path(dir, hop_pk)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
 }
 
 fn sync_hop_file(
@@ -464,51 +526,62 @@ fn sync_hop_file(
     hop_pk: &[u8; 32],
     queue_opt: Option<&VecDeque<(u64, SealedEnvelope)>>,
     last_enqueue: Option<SystemTime>,
-) {
+    durable: bool,
+) -> io::Result<()> {
     let Some(queue) = queue_opt.filter(|q| !q.is_empty()) else {
-        remove_hop_file(dir, hop_pk);
-        return;
+        return remove_hop_file(dir, hop_pk);
     };
 
     let tmp_path = hop_tmp_path(dir, hop_pk);
     let final_path = hop_file_path(dir, hop_pk);
-    let write_ok = open_private_truncate(&tmp_path).and_then(|mut file| {
+    let mut file = create_private_temp(&tmp_path)?;
+    let result = (|| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // A restrictive umask can remove even the owner's read bit.
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
         for (_, env) in queue {
-            file.write_all(env.as_wire_bytes())?;
+            file.write_all(checked_wire_bytes(env)?)?;
         }
         if let Some(modified) = last_enqueue {
             file.set_modified(modified)?;
         }
-        file.flush()
-    });
-
-    if write_ok.is_ok() {
-        let _ = fs::rename(&tmp_path, &final_path);
-    } else {
+        file.flush()?;
+        if durable {
+            file.sync_all()?;
+        }
+        drop(file);
+        fs::rename(&tmp_path, &final_path)
+    })();
+    if result.is_err() {
         let _ = fs::remove_file(&tmp_path);
+    }
+    result
+}
+
+fn read_complete(reader: &mut impl Read, bytes: &mut [u8]) -> io::Result<bool> {
+    match reader.read_exact(bytes) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
 /// Reads concatenated `WBG0` `SealedEnvelope` frames from `path`, validating each frame
 /// strictly via [`SealedEnvelope::from_wire_bytes`]. Stops cleanly if trailing bytes are
 /// truncated or corrupted.
-fn read_validated_envelopes(path: &Path) -> Vec<SealedEnvelope> {
+fn read_validated_envelopes(path: &Path) -> io::Result<Vec<SealedEnvelope>> {
     const MAX_SCAN_BYTES: usize = MAX_TUNNEL_MAILBOX_DISK_BYTES.saturating_mul(2);
 
-    let Ok(file) = File::open(path) else {
-        return Vec::new();
-    };
-    let mut reader = BufReader::new(file);
+    let mut reader = BufReader::new(File::open(path)?);
     let mut ring: VecDeque<SealedEnvelope> = VecDeque::with_capacity(MAX_TUNNEL_MAILBOX_FRAMES);
     let mut scanned_bytes: usize = 0;
 
     while scanned_bytes < MAX_SCAN_BYTES {
         let mut prefix = [0u8; 5];
-        match reader.read(&mut prefix[0..1]) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-        if reader.read_exact(&mut prefix[1..5]).is_err() || prefix[0..4] != SUITE_TAG {
+        if !read_complete(&mut reader, &mut prefix)? || prefix[0..4] != SUITE_TAG {
             break;
         }
         let bucket_idx = usize::from(prefix[4]);
@@ -518,7 +591,7 @@ fn read_validated_envelopes(path: &Path) -> Vec<SealedEnvelope> {
 
         let mut wire = vec![0u8; frame_len];
         wire[0..5].copy_from_slice(&prefix);
-        if reader.read_exact(&mut wire[5..]).is_err() {
+        if !read_complete(&mut reader, &mut wire[5..])? {
             break;
         }
         scanned_bytes = scanned_bytes.saturating_add(frame_len);
@@ -533,5 +606,42 @@ fn read_validated_envelopes(path: &Path) -> Vec<SealedEnvelope> {
         }
     }
 
-    Vec::from(ring)
+    Ok(Vec::from(ring))
+}
+
+#[test]
+fn storage_receipt_requires_a_reloadable_fifo() {
+    let target = crate::HopKeyPair::generate().unwrap().public_key();
+    let frames = [1, 2, 3, 4].map(|id| SealedEnvelope::seal_to_x25519(&target, &[id]).unwrap());
+    let mut memory = TunnelMailboxStore::open(None, true).unwrap();
+    assert!(!memory.enqueue_with_receipt(target, frames[0].clone()));
+    assert_eq!(memory.hop_len(&target), 1);
+
+    let dir = tempfile::tempdir().unwrap();
+    let open = || TunnelMailboxStore::open(Some(dir.path().to_owned()), true).unwrap();
+    let mut store = open();
+    let path = hop_file_path(dir.path(), &target);
+    let temporary = hop_tmp_path(dir.path(), &target);
+    assert!(store.enqueue_with_receipt(target, frames[0].clone()));
+    // A directory at the staging path blocks replacement even as root.
+    // A healthy append needs no replacement.
+    fs::create_dir(&temporary).unwrap();
+    assert!(store.enqueue_with_receipt(target, frames[1].clone()));
+    // An interrupted append would hide any later frames from the loader.
+    open_private_append(&path)
+        .unwrap()
+        .write_all(b"WBG")
+        .unwrap();
+    let before = fs::read(&path).unwrap();
+    assert!(!store.enqueue_with_receipt(target, frames[2].clone()));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    fs::remove_dir(temporary).unwrap();
+    assert!(store.enqueue_with_receipt(target, frames[3].clone()));
+    drop(store);
+    let reloaded = open();
+    let window = reloaded.batch_window(&target, 0, u64::MAX, 4);
+    assert_eq!(window.len(), frames.len());
+    for ((_, stored), expected) in window.iter().zip(&frames) {
+        assert_eq!(stored.as_wire_bytes(), expected.as_wire_bytes());
+    }
 }

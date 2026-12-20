@@ -53,6 +53,22 @@ contact identity, increasing sequence and expiry. New announcements last
 use the original signature and sequence checks. No public router list
 or shared contact directory is required.
 
+## Development build after v0.1.3 — offline DM storage
+
+A sender can request confirmation that the destination router saved an
+encrypted message to disk. A fresh ticket ties the reply to one attempt.
+The reply follows the submitting connection. It carries no message text,
+account name or callback address. Each reply carries a random value that
+only the sender can check against its request. A forwarding router can
+correlate request and reply timings. A sender who already knows the
+route may infer when a device is offline.
+
+“Stored remotely” records the router's report at that moment. A dishonest
+router could lie, and a saved copy can expire or be evicted. Older routers,
+fragmented transfers and memory-only mailboxes may provide no confirmation.
+The sender keeps retrying until the recipient confirms delivery. Only an
+authenticated receipt from the recipient can mark a message delivered or read.
+
 ## Private-alpha identity, storage and cleanup — 2026-10-18
 
 The [current plan](PRIVATE_ALPHA_PLAN.md) uses pseudonymous accounts. Identity

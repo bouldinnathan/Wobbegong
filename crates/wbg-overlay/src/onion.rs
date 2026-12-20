@@ -222,6 +222,15 @@ impl fmt::Debug for PrivateRoute {
     }
 }
 
+/// A single-attempt request for a mailbox write report. Only the final
+/// relay sees the unpredictable value it must return after a durable write.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StorageRequest {
+    pub(crate) ticket: [u8; 16],
+    pub(crate) reply_pk: [u8; 32],
+    pub(crate) confirmation: Option<[u8; 32]>,
+}
+
 /// Result of peeling a single concentric onion layer on a carrier/endpoint node.
 #[derive(Clone, PartialEq, Eq)]
 pub enum PeelOutcome {
@@ -232,6 +241,8 @@ pub enum PeelOutcome {
         /// Relay link key for a numeric hop or a bound router session.
         /// Older layers omitted this field.
         next_hop_pk: Option<[u8; 32]>,
+        /// Optional mailbox response on this same connection.
+        storage: Option<StorageRequest>,
         /// Inner `SealedEnvelope` sealed to the next hop's `X25519` public key.
         envelope: SealedEnvelope,
     },
@@ -334,6 +345,8 @@ enum OnionLayer {
         next_addr: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next_hop_pk: Option<[u8; 32]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        storage: Option<StorageRequest>,
         #[serde(with = "crate::byte_serde")]
         inner_wire_bytes: Vec<u8>,
     },
@@ -637,6 +650,15 @@ pub fn build_onion_envelope_with_route_id(
     route_id: Option<[u8; 16]>,
     terminal_payload: &[u8],
 ) -> Result<SealedEnvelope> {
+    build_with_storage(hops, route_id, terminal_payload, None)
+}
+
+pub(crate) fn build_with_storage(
+    hops: &[RouteHop],
+    route_id: Option<[u8; 16]>,
+    terminal_payload: &[u8],
+    request: Option<StorageRequest>,
+) -> Result<SealedEnvelope> {
     if hops.is_empty() || hops.len() > MAX_ROUTE_HOPS {
         return Err(OverlayError::InvalidRouteLength(hops.len()));
     }
@@ -656,7 +678,17 @@ pub fn build_onion_envelope_with_route_id(
     for idx in (0..hops.len() - 1).rev() {
         let relay_hop = &hops[idx];
         let next_hop = &hops[idx + 1];
+        let storage = request.map(|mut report| {
+            if idx + 2 != hops.len() {
+                report.confirmation = None;
+            }
+            if idx > 0 {
+                report.reply_pk = hops[idx - 1].hop_pk;
+            }
+            report
+        });
         let forward_cbor = encode_cbor(&OnionLayer::Forward {
+            storage,
             next_addr: next_hop.addr.clone(),
             next_hop_pk: (!next_hop.addr.starts_with(TUNNEL_ADDR_PREFIX))
                 .then_some(next_hop.hop_pk),
@@ -704,6 +736,7 @@ pub fn peel_onion_layer(node_hop_sk: &[u8; 32], envelope: &SealedEnvelope) -> Re
         OnionLayer::Forward {
             next_addr,
             next_hop_pk,
+            storage,
             inner_wire_bytes,
         } => {
             if next_addr.trim().is_empty() {
@@ -713,6 +746,7 @@ pub fn peel_onion_layer(node_hop_sk: &[u8; 32], envelope: &SealedEnvelope) -> Re
             Ok(PeelOutcome::Forward {
                 next_addr,
                 next_hop_pk,
+                storage,
                 envelope: inner_env,
             })
         }

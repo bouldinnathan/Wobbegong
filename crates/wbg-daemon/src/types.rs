@@ -598,7 +598,7 @@ pub struct MessageView {
     pub attachments: Vec<AttachmentRef>,
     /// Optional sender-unfurled embed (`None` when tombstoned).
     pub embed: Option<EmbedPreview>,
-    /// Honest 4-stage receipt state (`"QueuedLocal" | "AcceptedByCarrier" | "DeliveredToRecipient" | "ReadByRecipient"`).
+    /// QueuedLocal, AcceptedByCarrier, StoredRemotely, DeliveredToRecipient or ReadByRecipient.
     pub receipt_state: String,
     /// Whether an unconfirmed DM still has an encrypted retry queued locally.
     #[serde(default, skip_serializing_if = "Option::is_none")]

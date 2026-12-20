@@ -472,8 +472,20 @@ impl DaemonCore {
         frame: AppMessage,
         vault: &Arc<VaultDb>,
     ) -> Result<()> {
+        self.send_dm_frame_report(peer_id, stored, frame, vault)
+            .await
+            .map(|_| ())
+    }
+
+    pub(crate) async fn send_dm_frame_report(
+        &self,
+        peer_id: &str,
+        stored: &PrivateRoute,
+        frame: AppMessage,
+        vault: &Arc<VaultDb>,
+    ) -> Result<bool> {
         let replacement = self.preferred_dm_route(peer_id, stored, vault).await?;
-        self.send_route_message(replacement.as_ref().unwrap_or(stored), frame)
+        self.send_route_message_report(replacement.as_ref().unwrap_or(stored), frame)
             .await
     }
 

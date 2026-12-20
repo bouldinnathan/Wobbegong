@@ -1271,11 +1271,15 @@ body.pairing {
   color: var(--text-secondary);
   border: 1px solid rgba(148, 163, 184, 0.3);
 }
-.receipt-AcceptedByCarrier,
-.receipt-RetryUnavailable {
+.receipt-AcceptedByCarrier {
   background: var(--accent-amber-dim);
   color: var(--text-warning);
   border: 1px solid rgba(245, 158, 11, 0.35);
+}
+.receipt-StoredRemotely {
+  background: rgba(129, 140, 248, 0.14);
+  color: var(--text-highlight);
+  border: 1px solid rgba(129, 140, 248, 0.4);
 }
 .receipt-DeliveredToRecipient {
   background: rgba(59, 130, 246, 0.16);

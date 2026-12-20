@@ -155,20 +155,24 @@
 
   const RECEIPT_STAGES = {
     QueuedLocal: {
-      label: "1/4 Queued Local",
-      hint: "Saved on this device. Sending will retry when a route is available.",
+      label: "Queued locally",
+      hint: "The message is waiting on this device to be sent.",
     },
     AcceptedByCarrier: {
-      label: "2/4 Carrier Hop",
-      hint: "Relay accepted the encrypted message. Queued copies can expire or be evicted. The sender retries until the recipient confirms delivery.",
+      label: "Forwarding attempted",
+      hint: "This device tried to forward the message. Storage and delivery are unconfirmed.",
+    },
+    StoredRemotely: {
+      label: "Stored remotely",
+      hint: "A router confirmed it saved an encrypted copy. The copy can expire or be removed to free space. Delivery is still unconfirmed.",
     },
     DeliveredToRecipient: {
-      label: "3/4 Delivered",
-      hint: "Recipient proved it opened this encrypted message",
+      label: "Delivered",
+      hint: "The recipient’s device confirmed delivery.",
     },
     ReadByRecipient: {
-      label: "4/4 Read",
-      hint: "Cryptographic read receipt verified from recipient endpoint",
+      label: "Read",
+      hint: "The recipient’s device sent a verified read receipt.",
     },
   };
 
@@ -177,6 +181,8 @@
     queued_local: "QueuedLocal",
     acceptedbycarrier: "AcceptedByCarrier",
     accepted_by_carrier: "AcceptedByCarrier",
+    storedremotely: "StoredRemotely",
+    stored_remotely: "StoredRemotely",
     deliveredtorecipient: "DeliveredToRecipient",
     delivered_to_recipient: "DeliveredToRecipient",
     readbyrecipient: "ReadByRecipient",
@@ -186,8 +192,9 @@
   const RECEIPT_RANK = {
     QueuedLocal: 0,
     AcceptedByCarrier: 1,
-    DeliveredToRecipient: 2,
-    ReadByRecipient: 3,
+    StoredRemotely: 2,
+    DeliveredToRecipient: 3,
+    ReadByRecipient: 4,
   };
 
   function normalizeReceiptState(raw) {
@@ -195,7 +202,7 @@
       return "QueuedLocal";
     }
     const cleaned = String(raw).trim().toLowerCase();
-    return RECEIPT_ALIASES[cleaned] || "QueuedLocal";
+    return Object.hasOwn(RECEIPT_ALIASES, cleaned) ? RECEIPT_ALIASES[cleaned] : "QueuedLocal";
   }
 
   function maxReceiptState(existingRaw, incomingRaw) {
@@ -204,6 +211,26 @@
     const existingRank = RECEIPT_RANK[existing] || 0;
     const incomingRank = RECEIPT_RANK[incoming] || 0;
     return choose(incomingRank >= existingRank, incoming, existing);
+  }
+
+  // History, live receipts and pending-page snapshots can arrive in any order.
+  function recordDmReceipt(messageId, incoming) {
+    const target = findMessageById(messageId);
+    const known = maxReceiptState(state.pendingReceipts.get(messageId), target?.receipt_state);
+    const receipt = maxReceiptState(known, incoming);
+    state.pendingReceipts.set(messageId, receipt);
+    const changed = target && target.receipt_state !== receipt;
+    if (changed) target.receipt_state = receipt;
+    return { receipt, changed };
+  }
+
+  function receiptDetails(receipt, retryUnavailable) {
+    const stage = RECEIPT_STAGES[receipt] || RECEIPT_STAGES.QueuedLocal;
+    if (!retryUnavailable) return stage;
+    if (receipt === "QueuedLocal") {
+      return { label: "Delivery unconfirmed", hint: "No saved retry copy on this device." };
+    }
+    return { label: stage.label, hint: stage.hint + " No saved retry copy on this device." };
   }
 
   function choose(condition, whenTrue, whenFalse) {
@@ -2763,19 +2790,11 @@
       const rawReceipt = data.state || data.receipt_state;
       if (data.message_id && rawReceipt) {
         const msgIdStr = String(data.message_id);
-        const promoted = maxReceiptState(state.pendingReceipts.get(msgIdStr), rawReceipt);
-        state.pendingReceipts.set(msgIdStr, promoted);
-        if (data.local_read !== true && promoted !== "QueuedLocal") {
-          refreshPendingDms(msgIdStr, promoted);
+        const { receipt, changed } = recordDmReceipt(msgIdStr, rawReceipt);
+        if (data.local_read !== true && receipt !== "QueuedLocal") {
+          refreshPendingDms(msgIdStr, receipt);
         }
-        const target = findMessageById(msgIdStr);
-        if (target) {
-          const receipt = maxReceiptState(target.receipt_state, promoted);
-          if (receipt !== target.receipt_state) {
-            target.receipt_state = receipt;
-            renderTimeline();
-          }
-        }
+        if (changed) renderTimeline();
       }
     } else if (eventName === "channel_message") {
       const chId = data.channel_id || data.scope_id;
@@ -7600,14 +7619,24 @@
       if (!Array.isArray(page.messages)) {
         throw new Error("Invalid pending delivery page");
       }
-      view.receipts = new Map(page.messages.map(({ message_id, receipt_state }) =>
-        [message_id, normalizeReceiptState(receipt_state)]));
-      list.replaceChildren(...page.messages.map((message) => buildPendingDmRow(message, view, before)));
+      const rows = [];
+      let timelineChanged = false;
+      view.receipts.clear();
+      for (const message of page.messages) {
+        const { receipt, changed } = recordDmReceipt(message.message_id, message.receipt_state);
+        if (changed) timelineChanged = true;
+        if (RECEIPT_RANK[receipt] >= RECEIPT_RANK.DeliveredToRecipient) continue;
+        view.receipts.set(message.message_id, receipt);
+        rows.push(buildPendingDmRow(message, receipt, view, before));
+      }
+      if (timelineChanged) renderTimeline();
+      list.replaceChildren(...rows);
       view.next = page.next_before || null;
       older.classList.toggle("hidden", !view.next);
       status.textContent = "";
-      if (!page.messages.length) {
-        status.textContent = before ? "No older messages are awaiting confirmation."
+      if (!rows.length) {
+        status.textContent = view.next ? "No messages on this page are awaiting confirmation."
+          : before ? "No older messages are awaiting confirmation."
           : "No messages are awaiting confirmation.";
       }
     } catch (_err) {
@@ -7632,18 +7661,15 @@
     }
   }
 
-  function buildPendingDmRow(message, view, before) {
+  function buildPendingDmRow(message, receipt, view, before) {
     const row = makeEl("li", "pending-dm-item");
     const label = resolveAuthorLabel(message.contact_id);
     const sent = new Date(message.created_at_ms).toLocaleString();
     row.appendChild(makeEl("div", "", label + " · " + sent));
-    const receipt = normalizeReceiptState(message.receipt_state);
-    const detail = receipt === "AcceptedByCarrier" ?
-      "Awaiting recipient confirmation. Relay copies may expire or be evicted." +
-        (message.retry ? " This device will retry until the recipient confirms delivery." : "") :
-      "Queued on this device";
-    row.appendChild(makeEl("p", "muted-note", detail +
-      (message.retry ? "" : " · No saved retry copy")));
+    const stage = receiptDetails(receipt, !message.retry);
+    row.appendChild(makeEl("span", "receipt-badge receipt-" + receipt, stage.label));
+    row.appendChild(makeEl("p", "muted-note", stage.hint +
+      (message.retry ? " This device will retry automatically." : "")));
 
     const actions = makeEl("div", "inline-row");
     const open = makeEl("button", "btn btn-xs btn-secondary", "Open message");
@@ -7745,13 +7771,12 @@
     }
 
     if (msg.scope_kind === "dm" && !msg.deleted) {
-      const stage = RECEIPT_STAGES[msg.receipt_state] || RECEIPT_STAGES.QueuedLocal;
       const unconfirmed = isMine && RECEIPT_RANK[msg.receipt_state] < RECEIPT_RANK.DeliveredToRecipient;
       const retryUnavailable = unconfirmed && msg.retry_pending === false;
-      const badge = retryUnavailable
-        ? makeEl("span", "receipt-badge receipt-RetryUnavailable", "Delivery unconfirmed")
-        : makeEl("span", "receipt-badge receipt-" + msg.receipt_state, stage.label);
-      badge.title = retryUnavailable ? "The local retry copy is unavailable." : stage.hint;
+      const stage = receiptDetails(msg.receipt_state, retryUnavailable);
+      const badge = makeEl("span", "receipt-badge receipt-" + msg.receipt_state, stage.label);
+      badge.title = stage.hint;
+      badge.setAttribute("aria-label", stage.label + ". " + stage.hint);
       authorRow.appendChild(badge);
       if (unconfirmed && msg.retry_pending === true) {
         const retry = makeEl("button", "btn btn-xs btn-secondary", "Retry delivery");
@@ -12098,6 +12123,9 @@
     const visible = state.unlocked && Array.isArray(report?.links);
     panel.classList.toggle("hidden", !visible);
     el("pending-dms-diagnostics").classList.toggle("hidden", !visible);
+    const problem = visible ? currentRoutingIssue(report) : "";
+    el("pending-dms-routing-advice").textContent = problem;
+    el("pending-dms-routing-advice").classList.toggle("hidden", !problem);
     list.replaceChildren();
     const title = el("network-diagnostics-title");
     title.textContent = "Network diagnostics";
@@ -12111,7 +12139,6 @@
     const date = ms => Number.isSafeInteger(ms) && ms > 0 && ms <= 8640000000000000
       ? new Date(ms).toLocaleString() : "None recorded";
     const queued = report.pending_dms - report.waiting_for_receipt;
-    const problem = currentRoutingIssue(report);
     if (problem) title.textContent += " · Check routing";
     el("network-diagnostics-advice").textContent = problem ||
       (queued > 0 ? "Some DMs are still queued here. Saved copies retry when a permitted route becomes available." :

@@ -564,6 +564,7 @@ fn concentric_four_hop_onion_peel_hides_payload_and_identities() {
         next_addr: addr1,
         next_hop_pk: key1,
         envelope: env1,
+        storage: None,
     } = peel_onion_layer(guard.secret_bytes(), &env0).expect("guard peel")
     else {
         panic!("expected Forward at guard");
@@ -578,6 +579,7 @@ fn concentric_four_hop_onion_peel_hides_payload_and_identities() {
         next_addr: addr2,
         next_hop_pk: key2,
         envelope: env2,
+        storage: None,
     } = peel_onion_layer(relay1.secret_bytes(), &env1).expect("relay1 peel")
     else {
         panic!("expected Forward at relay1");
@@ -591,6 +593,7 @@ fn concentric_four_hop_onion_peel_hides_payload_and_identities() {
         next_addr: addr3,
         next_hop_pk: key3,
         envelope: env3,
+        storage: None,
     } = peel_onion_layer(relay2.secret_bytes(), &env2).expect("relay2 peel")
     else {
         panic!("expected Forward at relay2");

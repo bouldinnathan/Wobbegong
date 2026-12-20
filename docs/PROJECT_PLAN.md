@@ -62,10 +62,10 @@ Four checks remain open in the release view.
 
 ### What to work on next
 
-1. **Make delivery status clear.** Two-router delivery and diagnostics
-   passed the installed trial. In NET-24 distinguish a local send attempt
-   from confirmed storage and recipient delivery. Next, extend forwarding
-   to a third approved router and test failure of the middle router.
+1. **Extend routing to a third approved router.** Two-router delivery and
+   diagnostics passed the installed trial. Development builds also show
+   mailbox confirmations. Start with authenticated introductions and mesh
+   boundaries, then test the loss of a middle router.
 2. Follow **Daily usability** in order. Fix the first thing that actually
    stops the conversation. Start using the private text path as soon as it
    works. Keep another way to contact the other person during the trial.
@@ -239,11 +239,18 @@ verifies the replacement. Leave real firewalls and user conversations alone.
 
 ### Round 2 — Delivery status and recovery (target v0.1.4)
 
-- [ ] NET-24 Show queued locally, forwarded, stored remotely, delivered and read as distinct DM states. Require a storage acknowledgment for remote storage and authenticated recipient receipts for delivery and read. Explain when no route exists or a router is incompatible and suggest the next action.
+- [x] NET-24 Show queued locally, forwarded, stored remotely, delivered and read as distinct DM states. Require a storage acknowledgment for remote storage and authenticated recipient receipts for delivery and read. Explain when no route exists or a router is incompatible and suggest the next action.
 - [x] NET-25 [released] Add Network Diagnostics showing connected routers, who initiated each link, which directions can forward, pending DM counts, retries, last success and failure reasons. Distinguish waiting for a path from waiting for a receipt. Exclude message contents, keys, tokens and private contact details.
 
 Reuse the receipt rules in REL-06 and the router counters in NODE-03 and
 NODE-07. A successful socket write alone cannot confirm storage or delivery.
+
+The NET-24 development check disconnected the recipient, verified a storage
+confirmation in the conversation and pending queue, locked the sender to
+prevent retries and restarted the mailbox router. The recipient received
+the saved DM before the sender unlocked. A verified receipt then cleared
+the pending entry. This feature requires updated routers and a sender
+running a build newer than v0.1.3.
 
 ### Round 3 — Automatic mesh formation (target v0.2.0)
 

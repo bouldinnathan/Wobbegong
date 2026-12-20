@@ -330,6 +330,25 @@ CREATE TABLE IF NOT EXISTS outbox_journal (
 );
 CREATE INDEX IF NOT EXISTS idx_outbox_due ON outbox_journal(next_retry_ms, created_at_ms);
 
+CREATE TABLE IF NOT EXISTS dm_storage_acks (
+    entry_id TEXT PRIMARY KEY NOT NULL REFERENCES outbox_journal(entry_id) ON DELETE CASCADE
+);
+
+CREATE TRIGGER IF NOT EXISTS clear_replaced_dm_storage_ack
+AFTER UPDATE OF target_id, packet_bytes ON outbox_journal
+WHEN OLD.target_id <> NEW.target_id OR OLD.packet_bytes <> NEW.packet_bytes
+BEGIN
+    DELETE FROM dm_storage_acks WHERE entry_id = OLD.entry_id;
+END;
+
+CREATE VIEW IF NOT EXISTS unconfirmed_forwarded_dms AS
+    SELECT m.message_id, o.entry_id
+    FROM messages m
+    JOIN local_account a ON a.account_id = m.sender_id
+    JOIN outbox_journal o ON o.entry_id = 'dm:' || m.message_id AND o.target_id = m.scope_id
+    WHERE m.scope_kind = 'dm' AND m.sender_id <> m.scope_id AND m.deleted = 0
+      AND m.receipt_state = 'accepted_by_carrier';
+
 CREATE TABLE IF NOT EXISTS dht_records (
     record_id_hex TEXT PRIMARY KEY,
     owner_pk BLOB NOT NULL CHECK (length(owner_pk) = 32),
@@ -3144,6 +3163,37 @@ impl VaultDb {
         }
         tx.commit()?;
         Ok(updated)
+    }
+
+    /// Records a storage acknowledgment for a forwarded outgoing DM without
+    /// changing its receipt state or stopping retries. Returns true only for a
+    /// new marker. The caller must verify the storage response before recording it.
+    ///
+    /// # Errors
+    /// Returns an error if the vault cannot persist the marker.
+    pub fn record_dm_storage_ack(&self, message_id: &str) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        Ok(conn.execute(
+            "INSERT INTO dm_storage_acks (entry_id)
+             SELECT entry_id FROM unconfirmed_forwarded_dms WHERE message_id = ?1
+             ON CONFLICT(entry_id) DO NOTHING",
+            [message_id],
+        )? != 0)
+    }
+
+    /// Reports storage evidence only while the outgoing DM awaits confirmation
+    /// and the matching retry packet is still present.
+    ///
+    /// # Errors
+    /// Returns an error if the vault cannot read the message or its journal entry.
+    pub fn dm_storage_acknowledged(&self, message_id: &str) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM unconfirmed_forwarded_dms
+             JOIN dm_storage_acks USING (entry_id) WHERE message_id = ?1)",
+            [message_id],
+            |row| row.get(0),
+        )?)
     }
 
     /// Records an authenticated end-to-end recipient receipt (`DeliveredToRecipient` or

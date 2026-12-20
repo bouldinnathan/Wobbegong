@@ -2104,6 +2104,17 @@ impl DaemonCore {
         dest: &PrivateRoute,
         message: AppMessage,
     ) -> Result<()> {
+        self.send_route_message_report(dest, message)
+            .await
+            .map(|_| ())
+    }
+
+    /// A successful send can include an optional mailbox confirmation.
+    pub(crate) async fn send_route_message_report(
+        &self,
+        dest: &PrivateRoute,
+        message: AppMessage,
+    ) -> Result<bool> {
         if self.network.offline() {
             return Err(DaemonError::RemoteTransportDisabled);
         }
@@ -2158,14 +2169,13 @@ impl DaemonCore {
             let mut outbound = dest.clone();
             outbound.hops[0] = next;
             let safety = SafetyRoute::new(vec![safety_hop]);
-            if self
+            if let Ok(stored) = self
                 .overlay
-                .send_message_route(Some(&safety), &outbound, message.clone())
+                .send_message_route_report(Some(&safety), &outbound, message.clone())
                 .await
-                .is_ok()
             {
                 self.network.degraded.store(false, Ordering::Relaxed);
-                return Ok(());
+                return Ok(stored);
             }
         }
 
@@ -2187,7 +2197,7 @@ impl DaemonCore {
         let empty_safety = SafetyRoute::empty();
         Ok(self
             .overlay
-            .send_message_route(Some(&empty_safety), dest, message)
+            .send_message_route_report(Some(&empty_safety), dest, message)
             .await?)
     }
 
@@ -3938,7 +3948,15 @@ impl DaemonCore {
                 .last()
                 .map(|last| format!("{}:{}", last.created_at_ms, last.message_id));
         }
-        Ok(json!({ "messages": messages, "next_before": next_before }))
+        let mut response = json!({ "messages": messages, "next_before": next_before });
+        for (index, pending) in messages.iter().enumerate() {
+            if pending.receipt_state == ReceiptState::AcceptedByCarrier
+                && rt.vault.dm_storage_acknowledged(&pending.message_id)?
+            {
+                response["messages"][index]["receipt_state"] = json!("stored_remotely");
+            }
+        }
+        Ok(response)
     }
 
     pub(crate) async fn search_saved_history(
@@ -4290,6 +4308,26 @@ impl DaemonCore {
         Ok(scheduled)
     }
 
+    fn dm_receipt_label(vault: &VaultDb, id: &str, state: ReceiptState) -> Result<&'static str> {
+        if state == ReceiptState::AcceptedByCarrier && vault.dm_storage_acknowledged(id)? {
+            return Ok("StoredRemotely");
+        }
+        Ok(format_receipt_pascal(state))
+    }
+
+    fn record_dm_forwarding(&self, vault: &VaultDb, id: &str, stored: bool) -> Result<()> {
+        let state = vault.record_carrier_acceptance(id)?;
+        if stored && state == ReceiptState::AcceptedByCarrier {
+            vault.record_dm_storage_ack(id)?;
+        }
+        let label = Self::dm_receipt_label(vault, id, state)?;
+        self.emit_event(
+            "dm_receipt",
+            json!({ "message_id": id, "state": label, "receipt_state": label }),
+        );
+        Ok(())
+    }
+
     async fn deliver_outbound_dm(
         &self,
         contact_id: &str,
@@ -4298,30 +4336,17 @@ impl DaemonCore {
         frame: AppMessage,
         vault_arc: Arc<VaultDb>,
     ) -> Result<MessageEnvelopeResponse> {
-        // Attempt immediate onion delivery. Note: carrier/relay socket acceptance transitions
-        // ONLY to `AcceptedByCarrier`; `DeliveredToRecipient` is set exclusively upon receiving
-        // a recipient-authenticated `DmReceiptAck`.
-        if self
-            .send_dm_frame(contact_id, &dest_route, frame, &vault_arc)
+        // Neither a successful write nor a mailbox report confirms delivery.
+        if let Ok(stored) = self
+            .send_dm_frame_report(contact_id, &dest_route, frame, &vault_arc)
             .await
-            .is_ok()
         {
             let now_ms = unix_ms();
             let _ = vault_arc.mark_outbox_attempt(
                 &format!("dm:{msg_id}"),
                 now_ms.saturating_add(OUTBOX_DM_ACK_RETRY_MS),
             );
-            if let Ok(state) = vault_arc.record_carrier_acceptance(&msg_id) {
-                let state_str = format_receipt_pascal(state);
-                self.emit_event(
-                    "dm_receipt",
-                    json!({
-                        "message_id": msg_id,
-                        "state": state_str,
-                        "receipt_state": state_str,
-                    }),
-                );
-            }
+            self.record_dm_forwarding(&vault_arc, &msg_id, stored)?;
         } else {
             let now_ms = unix_ms();
             let _ = vault_arc.mark_outbox_attempt(
@@ -5266,23 +5291,13 @@ impl DaemonCore {
                     if !self.outbox_attempt_is_current(vault_arc, entry_id).await? {
                         continue;
                     }
-                    let sent_ok = if let Some(route) = maybe_route.as_ref() {
-                        self.send_route_message(route, message).await.is_ok()
+                    let report = if let Some(route) = maybe_route.as_ref() {
+                        self.send_route_message_report(route, message).await.ok()
                     } else {
-                        false
+                        None
                     };
-                    let base_delay = if sent_ok {
-                        if let Ok(state) = vault_arc.record_carrier_acceptance(&msg_id) {
-                            let state_str = format_receipt_pascal(state);
-                            self.emit_event(
-                                "dm_receipt",
-                                json!({
-                                    "message_id": msg_id,
-                                    "state": state_str,
-                                    "receipt_state": state_str,
-                                }),
-                            );
-                        }
+                    let base_delay = if let Some(stored) = report {
+                        self.record_dm_forwarding(vault_arc, &msg_id, stored)?;
                         OUTBOX_DM_ACK_RETRY_MS
                     } else {
                         OUTBOX_PUSH_RETRY_MS
@@ -5290,7 +5305,9 @@ impl DaemonCore {
                     let delay = dm_retry_delay_ms(entry.attempts, base_delay);
                     let _ =
                         vault_arc.mark_outbox_attempt(entry_id, unix_ms().saturating_add(delay));
-                    if !sent_ok && let Some(route) = &maybe_route {
+                    if report.is_none()
+                        && let Some(route) = &maybe_route
+                    {
                         self.watch_dm_path(&contact_id, route).await;
                     }
                 }
@@ -6436,7 +6453,8 @@ impl DaemonCore {
             },
             attachments,
             embed,
-            receipt_state: format_receipt_pascal(rec.receipt_state).to_string(),
+            receipt_state: Self::dm_receipt_label(vault, &rec.message_id, rec.receipt_state)?
+                .to_string(),
             retry_pending,
             reactions,
             deleted: rec.deleted,

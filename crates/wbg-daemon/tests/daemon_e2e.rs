@@ -1905,17 +1905,22 @@ async fn start_leaf_router(
 }
 
 #[cfg(not(feature = "experimental-remote"))]
-async fn strict_dm_client(dir: &Path, alias: &str, pin: &str) -> (DaemonHandle, IpcTestClient) {
+fn strict_dm_config(dir: &Path) -> DaemonConfig {
     let mut cfg = fast_daemon_config(dir, false);
     cfg.allow_pinned_remote_relays = true;
     cfg.reconnect_saved_relays = true;
+    cfg
+}
+
+#[cfg(not(feature = "experimental-remote"))]
+async fn strict_dm_client(dir: &Path, alias: &str, pin: &str) -> (DaemonHandle, IpcTestClient) {
     std::fs::create_dir_all(dir).unwrap();
     wbg_daemon::config::write_atomic_0600(
         &dir.join("network-preferences.json"),
         br#"{"mode":"automatic","strict":true}"#,
     )
     .unwrap();
-    let daemon = DaemonHandle::spawn(cfg).await.unwrap();
+    let daemon = DaemonHandle::spawn(strict_dm_config(dir)).await.unwrap();
     let api = IpcTestClient::from_handle(&daemon);
     assert_eq!(
         api.post("/api/v1/server/select", json!({"domain": pin}))
@@ -1935,6 +1940,19 @@ async fn strict_dm_client(dir: &Path, alias: &str, pin: &str) -> (DaemonHandle, 
     assert_eq!(api.get("/api/v1/network").await.1["active_strict"], true);
     assert_eq!(wbg_daemon::load_saved_relays(dir), [pin]);
     (daemon, api)
+}
+
+#[cfg(not(feature = "experimental-remote"))]
+async fn unlock_existing(api: &IpcTestClient) {
+    assert_eq!(
+        api.post(
+            "/api/v1/account/unlock",
+            json!({"passphrase": "two-router-fixture"}),
+        )
+        .await
+        .0,
+        200
+    );
 }
 
 #[cfg(not(feature = "experimental-remote"))]
@@ -1976,6 +1994,7 @@ async fn two_router_dms_and_receipts_recover_once_after_outage_and_restart() {
     let hub_dir = tmp.path().join("hub");
     let leaf_dir = tmp.path().join("leaf");
     let alice_dir = tmp.path().join("alice");
+    let bob_dir = tmp.path().join("bob");
     let mut cfg = fast_daemon_config(&hub_dir, true);
     cfg.allow_pinned_remote_relays = true;
     cfg.managed_router = true;
@@ -1992,7 +2011,7 @@ async fn two_router_dms_and_receipts_recover_once_after_outage_and_restart() {
     // Only B dials A. Production pin checks reject hints for the other router,
     // and strict routing forbids directly sending through the recipient's entry.
     let (alice, a) = strict_dm_client(&alice_dir, "Alice", &hub_pin).await;
-    let (bob, b) = strict_dm_client(&tmp.path().join("bob"), "Bob", &leaf_pin).await;
+    let (bob, b) = strict_dm_client(&bob_dir, "Bob", &leaf_pin).await;
     let a_hop = wbg_overlay::RouteHop::from_peer_spec(&hub_pin).unwrap();
     let b_hop = wbg_overlay::RouteHop::from_peer_spec(&leaf_pin).unwrap();
     let hub_api = IpcTestClient::from_handle(&hub);
@@ -2146,7 +2165,7 @@ async fn two_router_dms_and_receipts_recover_once_after_outage_and_restart() {
     hub.shutdown().await;
     let hub = DaemonHandle::spawn(cfg).await.unwrap();
     assert_eq!(hub.peer_spec(), hub_pin);
-    let (_leaf, restored) = start_leaf_router(&leaf_dir, leaf_addr, &hub_pin).await;
+    let (leaf, restored) = start_leaf_router(&leaf_dir, leaf_addr, &hub_pin).await;
     assert_eq!(restored, leaf_pin);
     let after = send_trial_dm(&a, &ab, "A after restart").await;
     wait_for_trial_receipt(&a, &ab, &after, delivered).await;
@@ -2167,6 +2186,44 @@ async fn two_router_dms_and_receipts_recover_once_after_outage_and_restart() {
     assert!(hub.overlay().relay_peers().await.is_empty());
     assert_eq!(alice.overlay().relay_peers().await, [a_hop.clone()]);
     assert_eq!(bob.overlay().relay_peers().await, [b_hop.clone()]);
+
+    // Bob is offline but his router can acknowledge a durable mailbox write.
+    bob.shutdown().await;
+    let stored = send_trial_dm(&a, &ab, "while Bob is offline").await;
+    assert_eq!(stored["receipt_state"], "StoredRemotely");
+    assert_eq!(stored["retry_pending"], true);
+    let pending_path = "/api/v1/dms/pending";
+    let (status, pending) = a.post(pending_path, json!({})).await;
+    assert_eq!(status, 200);
+    assert_eq!(pending["messages"][0]["message_id"], stored["message_id"]);
+    assert_eq!(pending["messages"][0]["receipt_state"], "stored_remotely");
+    let (_, history) = a.get(&format!("{ab}/messages")).await;
+    let last = history["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["message_id"], stored["message_id"]);
+    assert_eq!(last["receipt_state"], "StoredRemotely");
+    assert_eq!(last["retry_pending"], true);
+
+    // Keep Alice's retry worker locked so only the reloaded mailbox can
+    // deliver the message. Bob must still send a separate recipient receipt.
+    assert_eq!(a.post("/api/v1/account/lock", json!({})).await.0, 200);
+    drop(leaf);
+    let (_leaf, restored) = start_leaf_router(&leaf_dir, leaf_addr, &hub_pin).await;
+    assert_eq!(restored, leaf_pin);
+    let leaf_api = IpcTestClient::from_data_dir(&leaf_dir);
+    let (_, status) = leaf_api.get("/api/v1/status").await;
+    assert!(status["router"]["mailbox_pending"].as_u64().unwrap() > 0);
+    let bob = DaemonHandle::spawn(strict_dm_config(&bob_dir))
+        .await
+        .unwrap();
+    let b = IpcTestClient::from_handle(&bob);
+    unlock_existing(&b).await;
+    wait_for_trial_receipt(&b, &ba, &stored, delivered).await;
+    unlock_existing(&a).await;
+    wait_for_trial_receipt(&a, &ab, &stored, delivered).await;
+    assert_eq!(
+        a.post(pending_path, json!({})).await.1["messages"],
+        json!([])
+    );
 
     // Bob moves to a different primary. His old router stays up, but its
     // return approval is withdrawn. Alice has no DHT or direct link to either.

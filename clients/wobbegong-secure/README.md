@@ -49,9 +49,10 @@ admitted for human or production use.
   - Zero-blob `@ Handle` contact lookup (`POST /api/v1/contacts/resolve`) plus
     1-shot X3DH cryptographic invites, Double Ratchet DMs, 60-digit safety code
     out-of-band comparison & Verified Shield toggle, author-signed inline message
-    edits (`(edited)`), ephemeral E2EE typing indicators, and honest 4-stage
-    cryptographic delivery badges (`QueuedLocal` -> `AcceptedByCarrier` ->
-    `DeliveredToRecipient` -> `ReadByRecipient`) with automatic read receipts.
+    edits (`(edited)`), ephemeral E2EE typing indicators and DM status badges.
+    These distinguish a local queue, a forwarding attempt and a router's
+    confirmation that it saved an encrypted copy. Only a verified receipt
+    from the recipient advances a DM to delivered or read.
   - Pure-DOM zero-`innerHTML` Markdown & fenced code block renderer (with 1-click
     `Copy`), `Ctrl+K` / `Cmd+K` quick switcher & local message search, unread
     count badges + WebAudio notification chime, and 16-emoji reaction picker.

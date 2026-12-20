@@ -118,6 +118,7 @@
     "crates/wbg-overlay/src/onion.rs",
     "crates/wbg-overlay/src/packet.rs",
     "crates/wbg-overlay/src/quic.rs",
+    "crates/wbg-overlay/src/storage_report.rs",
     "crates/wbg-overlay/src/tests.rs",
     "crates/wbg-vault/Cargo.toml",
     "crates/wbg-vault/README.md",

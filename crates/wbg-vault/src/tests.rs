@@ -866,6 +866,9 @@ fn outbound_dm_rolls_back_before_retry_packet_can_be_stored() {
     let dir = TempDir::new().unwrap();
     let passphrase = b"outbound-dm-test";
     let vault = VaultDb::open(dir.path(), passphrase).unwrap();
+    vault
+        .put_local_account(&sample_account("alice", 1))
+        .unwrap();
     let receipt_key = [13; 32];
     let operation = (&[15; 16], &[31; 32]);
     let mut session = DmSessionRecord {
@@ -928,8 +931,31 @@ fn outbound_dm_rolls_back_before_retry_packet_can_be_stored() {
         vault.get_outbox_entry(&outbox.entry_id).unwrap().as_ref(),
         Some(&outbox)
     );
+    let id = &msg.message_id;
+    assert!(!vault.record_dm_storage_ack(id).unwrap());
+    vault.record_carrier_acceptance(id).unwrap();
+    assert!(!vault.dm_storage_acknowledged(id).unwrap());
+    assert!(vault.record_dm_storage_ack(id).unwrap());
+    assert!(!vault.record_dm_storage_ack(id).unwrap());
     drop(vault);
     let vault = VaultDb::open_existing(dir.path(), passphrase).unwrap();
+    assert!(vault.dm_storage_acknowledged(id).unwrap());
+    assert_eq!(
+        vault.get_message(id).unwrap().unwrap().receipt_state,
+        ReceiptState::AcceptedByCarrier
+    );
+    // A journal deletion must also clear the marker, even if the ID is reused.
+    assert!(vault.ack_outbox_entry(&outbox.entry_id).unwrap());
+    assert!(!vault.record_dm_storage_ack(id).unwrap());
+    vault.enqueue_outbox(&outbox).unwrap();
+    assert!(!vault.dm_storage_acknowledged(id).unwrap());
+    assert!(vault.record_dm_storage_ack(id).unwrap());
+    // A late storage response must lose to delivery even before journal cleanup.
+    vault
+        .record_recipient_receipt(id, ReceiptState::DeliveredToRecipient)
+        .unwrap();
+    assert!(!vault.dm_storage_acknowledged(id).unwrap());
+    assert!(!vault.record_dm_storage_ack(id).unwrap());
     assert_eq!(
         vault.get_dm_send_operation(operation.0).unwrap(),
         Some((msg.message_id.clone(), Some(operation.1.to_vec())))
@@ -943,6 +969,7 @@ fn outbound_dm_rolls_back_before_retry_packet_can_be_stored() {
         .unwrap();
     assert_eq!(state, ReceiptState::ReadByRecipient);
     assert!(vault.get_outbox_entry(&outbox.entry_id).unwrap().is_none());
+    assert!(!vault.dm_storage_acknowledged(id).unwrap());
 
     let msg = sample_message(
         "dm-2",
