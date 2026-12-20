@@ -196,6 +196,31 @@ the `WBG_ROUTER_BOOTSTRAP` line in `~/.config/wobbegong/router.env`,
 replacing `none`. If you set `XDG_CONFIG_HOME`, use that directory in place
 of `~/.config`. Run `systemctl --user restart wobbegong-router.service`.
 
+## Share a router invitation
+
+The following shortcuts require the development build after v0.1.4.
+On the installed router, run this as the user who installed it.
+
+```sh
+wbg router invite
+```
+
+For a custom profile, use `wbg --data-dir "$profile" relay invite`.
+On a desktop, open **Mesh** and select **Copy router invitation** next
+to a saved, connected router. The app checks that the live key still
+matches the saved key before copying.
+
+Send the one-line invitation through a trusted channel. It contains
+the router's address, TCP port and public key. Choose **Use an invitation**
+on the other device and paste the line. The address must be reachable
+from that device. A loopback address works only on the same computer.
+An invitation connects to a router. It grants no account access or
+permission to forward in the reverse direction.
+
+For unattended `wbg peers connect`, supply the full verified invitation
+or an address whose key was saved previously. A changed key stops the
+connection. Keep the old key and check with the operator before replacing it.
+
 ## Messaging across two routers
 
 From v0.1.3, only one router needs to accept the connection. Update and

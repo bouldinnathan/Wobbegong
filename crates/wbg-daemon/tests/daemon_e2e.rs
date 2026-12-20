@@ -11627,8 +11627,31 @@ async fn wbgd_and_wbg_cli_binaries_end_to_end() {
     let alice_id = acct_a["account_id"].as_str().unwrap().to_string();
     let bob_id = acct_b["account_id"].as_str().unwrap().to_string();
 
-    let conn_b = run_wbg_cli(cli_exe, &dir_b, &["peers", "connect", &listen_a, "--relay"]);
+    let invitation = st_a["relay_peer_spec"].as_str().unwrap();
+    for group in ["router", "relay"] {
+        let exported = run_wbg_cli_with_stdin(cli_exe, &dir_a, &[group, "invite"], b"");
+        assert!(exported.status.success());
+        assert_eq!(exported.stdout, format!("{invitation}\n").as_bytes());
+    }
+    let connect = |spec: &str| {
+        run_wbg_cli_with_stdin(cli_exe, &dir_b, &["peers", "connect", spec, "--relay"], b"")
+    };
+    let unknown = connect(&listen_a);
+    assert!(!unknown.status.success());
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("HOST:PORT#KEY"));
+    assert!(wbg_daemon::load_saved_relays(&dir_b).is_empty());
+    let conn_b = run_wbg_cli(
+        cli_exe,
+        &dir_b,
+        &["peers", "connect", invitation, "--relay"],
+    );
     assert_eq!(conn_b["connected"], true);
+    let wrong = wbg_overlay::RouteHop::new(&listen_a, [42; 32]).to_peer_spec();
+    let mismatch = connect(&wrong);
+    assert!(!mismatch.status.success());
+    assert!(String::from_utf8_lossy(&mismatch.stderr).contains("Keep any saved key"));
+    assert_eq!(wbg_daemon::load_saved_relays(&dir_b), [invitation]);
+    assert!(connect(&listen_a).status.success());
 
     let inv = run_wbg_cli(cli_exe, &dir_a, &["invites", "create"]);
     let code = inv["invite_code"].as_str().unwrap().to_string();

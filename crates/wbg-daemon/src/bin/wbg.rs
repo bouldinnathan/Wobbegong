@@ -1177,7 +1177,13 @@ fn execute_subcommand(
                             Some(v) => v,
                             None => pop_positional(&mut rest, "addr")?,
                         };
-                        let addr = if relay && !addr.contains('#') && io::stdin().is_terminal() {
+                        // Without --relay the peer can still negotiate relay service.
+                        // Never turn a pipe into first-use approval, even on loopback.
+                        let addr = if !io::stdin().is_terminal() || addr.contains('#') {
+                            wbg_daemon::relay_trust::connection_pin(data_dir, &addr)
+                                .map_err(|error| relay_setup_guidance(error.http_status().2))?
+                                .ok_or("Supply a verified HOST:PORT#KEY or approve this router in a terminal first.")?
+                        } else if relay {
                             let (status, body) = send_ipc_request(
                                 data_dir,
                                 "POST",
@@ -2103,7 +2109,10 @@ fn usage_text() -> &'static str {
         "  account lock\n",
         "    Create and unlock prompt in a terminal. Use --passphrase-stdin for a pipe.\n",
         "  peers connect <ADDR> [--relay]\n",
+        "    Unattended connections require an invitation or an address with a saved key.\n",
         "  relay trust <HOST[:PORT]>  Inspect and approve an upstream relay for router setup\n",
+        "  relay invite               Print this profile's router invitation (HOST:PORT#KEY)\n",
+        "  router invite              Print the installed router's invitation (HOST:PORT#KEY)\n",
         "  relay fingerprint          Show this router's address and public fingerprint\n",
         "  router fingerprint         Show the installed router's fingerprint\n",
         "  router links               List incoming and outgoing links and return paths\n",
@@ -2201,7 +2210,7 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
                     .ok_or("Use --data-dir to select your router's state directory.")?,
             );
         }
-        if args.get(1).is_some_and(|cmd| cmd == "fingerprint") && args.len() == 2 {
+        if matches!(args.as_slice(), [_, cmd] if matches!(cmd.as_str(), "fingerprint" | "invite")) {
             args[0] = "relay".into();
         } else {
             return router_links_command(
@@ -2343,8 +2352,14 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
     {
         return Err(error.into());
     }
-    if matches!(args.as_slice(), [group, action] if group == "relay" && action == "fingerprint") {
-        let (_, status) = send_ipc_request(&config.data_dir, "GET", "/api/v1/status", None)?;
+    if let [group, action] = args.as_slice()
+        && group == "relay"
+        && matches!(action.as_str(), "fingerprint" | "invite")
+    {
+        let (code, status) = send_ipc_request(&config.data_dir, "GET", "/api/v1/status", None)?;
+        if code != 200 {
+            return Err("Could not read the router's current address and key.".into());
+        }
         let spec = status["relay_peer_spec"]
             .as_str()
             .ok_or("No listening relay in this profile")?;
@@ -2353,11 +2368,26 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
         else {
             return Err("Missing relay key".into());
         };
-        println!(
-            "{}  {}",
-            address,
-            wbg_daemon::relay_trust::fingerprint(&key)
-        );
+        if action == "invite" {
+            if !address
+                .parse()
+                .is_ok_and(wbg_overlay::node::is_relay_advertise_addr)
+            {
+                return Err(
+                    "Configure a reachable router address before sharing an invitation.".into(),
+                );
+            }
+            println!(
+                "{}",
+                wbg_overlay::RouteHop::new(address, key).to_peer_spec()
+            );
+        } else {
+            println!(
+                "{}  {}",
+                address,
+                wbg_daemon::relay_trust::fingerprint(&key)
+            );
+        }
         return Ok(ExitCode::SUCCESS);
     }
     execute_subcommand(&config.data_dir, args)

@@ -2637,6 +2637,7 @@ let relayForgetStale = true;
 const unavailableRelaySpec = "unavailable.test:8080#" + "u".repeat(43);
 const restoreRelaySpec = "relay.thedead.dog:8080#" + "r".repeat(43);
 const handoffDestinationSpec = "standby.thedead.dog:8080#" + "s".repeat(43);
+let invitationStatus = null;
 let damagedRelayPins = false;
 let relayPinWriteFails = false;
 let relayPinsFull = false;
@@ -2730,6 +2731,7 @@ globalThis.window = {
     }
     if (path === "/api/v1/status") {
       await initialStatusGate;
+      if (invitationStatus) return Response.json(invitationStatus);
       if (damagedRelayPins) {
         return Response.json({ relay_connections: {
           reconnect_saved_after_unlock: false,
@@ -2766,14 +2768,16 @@ globalThis.window = {
     if (path === "/api/v1/peers/reconnect") {
       relayReconnectCalls.push(JSON.parse(init.body || "{}"));
       if (relayReconnectFails) return Response.json({ error: "internal_error" }, { status: 500 });
-      return Response.json({ unlocked: true, relay_addr: "relay.thedead.dog:8080",
-        relay_connections: { reconnect_saved_after_unlock: true, discovery_enabled: false, entries: [
-          { address: "relay.thedead.dog:8080", role: "primary", saved: true },
+      invitationStatus = { unlocked: true, relay_addr: "relay.thedead.dog:8080",
+        relay_connections: { reconnect_saved_after_unlock: true, discovery_enabled: false,
+          restore_targets: [restoreRelaySpec, unavailableRelaySpec], entries: [
+          { address: "relay.thedead.dog:8080", role: "primary", saved: true, saved_spec: restoreRelaySpec },
           { address: "127.0.0.1:45457", role: "standby", saved: true,
             saved_spec: relaySaveCalls[0].peer_spec, prefer_spec: relaySaveCalls[0].peer_spec },
           { address: "unavailable.test:8080", role: "standby", saved: true,
             saved_spec: unavailableRelaySpec, prefer_spec: unavailableRelaySpec },
-        ] } });
+        ] } };
+      return Response.json(invitationStatus);
     }
     if (path === "/api/v1/peers/prefer") {
       relayPreferCalls.push(JSON.parse(init.body || "{}"));
@@ -3710,10 +3714,11 @@ if (relayRows.length !== 3 || relayRows[0] !== "relay.thedead.dog:8080 · Primar
   throw new Error("Relay diagnostics must show the routing role and keep unavailable saved endpoints visible");
 }
 const saveRelayRow = byId.get("mesh-peers-list").children[1];
+const routerInvite = row => row.children.find(node => node.textContent === "Copy router invitation");
 const saveRelay = findNodes(saveRelayRow, (node) => node.textContent === "Save pinned relay")[0];
 const copyRelay = findNodes(saveRelayRow, (node) => node.getAttribute?.("aria-label") === "Copy relay key")[0];
 const standbyKey = "p".repeat(43);
-if (!saveRelay || !copyRelay || relaySaveCalls.length || collectText(saveRelayRow).includes(standbyKey)) {
+if (!saveRelay || !copyRelay || routerInvite(saveRelayRow) || relaySaveCalls.length || collectText(saveRelayRow).includes(standbyKey)) {
   throw new Error("A connected standby must offer explicit save and a compact copyable key");
 }
 await copyRelay.click();
@@ -3728,7 +3733,7 @@ if (relaySaveCalls.length !== 1 || relaySaveCalls[0].peer_spec !== "127.0.0.1:45
 const unavailableRelayRow = byId.get("mesh-peers-list").children[2];
 const reconnectButton = findNodes(unavailableRelayRow,
   (node) => node.getAttribute?.("aria-label") === "Reconnect saved relay at unavailable.test:8080")[0];
-if (!reconnectButton || relayReconnectCalls.length) {
+if (!reconnectButton || routerInvite(unavailableRelayRow) || relayReconnectCalls.length) {
   throw new Error("Mesh must wait for an explicit reconnect of an unavailable saved relay");
 }
 await reconnectButton.click();
@@ -3747,15 +3752,32 @@ if (relayReconnectCalls.length !== 2 ||
   throw new Error("A successful reconnect must use the exact saved pin and keep the existing primary");
 }
 const removeRelay = findNodes(connectedRelayRow, (node) => node.textContent === "Remove saved entry")[0];
-const copySavedRelay = findNodes(connectedRelayRow,
-  (node) => node.getAttribute?.("aria-label") === "Copy saved relay address and key")[0];
-if (!removeRelay || !copySavedRelay || relayForgetCalls.length ||
+const copySavedRelay = routerInvite(connectedRelayRow);
+const primaryInvite = routerInvite(byId.get("mesh-peers-list").children[0]);
+if (!removeRelay || !copySavedRelay || !primaryInvite || relayForgetCalls.length ||
+    routerInvite(byId.get("mesh-peers-list").children[1]) ||
     collectText(connectedRelayRow).includes(unavailableRelaySpec.split("#")[1])) {
-  throw new Error("A saved relay should offer removal without showing or submitting its full key");
+  throw new Error("Only confirmed, saved connections should offer an invitation outside the removal controls");
 }
 await copySavedRelay.click();
-if (clipboardWrites.at(-1) !== unavailableRelaySpec || relayForgetCalls.length) {
-  throw new Error("Inspecting the saved relay key must copy its full spec without removing it");
+if (clipboardWrites.at(-1) !== unavailableRelaySpec || relayForgetCalls.length ||
+    !collectText(byId.get("toast-container")).includes("Copied router invitation")) {
+  throw new Error("Copying a router invitation must include the full verified pin without removing it");
+}
+const invitationWrites = clipboardWrites.length;
+const saveClipboard = navigator.clipboard.writeText;
+navigator.clipboard.writeText = async () => { throw new Error("Clipboard denied"); };
+await primaryInvite.click();
+navigator.clipboard.writeText = saveClipboard;
+if (primaryInvite.disabled || !collectText(byId.get("toast-container")).includes("Allow clipboard access")) {
+  throw new Error("Clipboard refusal must explain how to retry copying an invitation");
+}
+invitationStatus.relay_connections.restore_targets[0] = "relay.thedead.dog:8080#" + "x".repeat(43);
+await primaryInvite.click();
+invitationStatus = null;
+if (clipboardWrites.length !== invitationWrites ||
+    !collectText(byId.get("toast-container")).includes("Invitation not copied")) {
+  throw new Error("A changed live key must stop a stale invitation from reaching the clipboard");
 }
 await removeRelay.click();
 if (removeRelay.disabled ||

@@ -109,6 +109,12 @@ Display your router's address and fingerprint to share with other users.
 /usr/bin/wbg router fingerprint
 ```
 
+On development builds after v0.1.4, run `wbg router invite` or choose
+**Mesh → Copy router invitation** beside a saved, connected router.
+Share the single line privately. The other person can choose **Use an
+invitation** and paste it without typing a key. See the
+[invitation guide](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#share-a-router-invitation).
+
 Run `systemctl --user status wobbegong-router.service` for service health.
 See the [Linux guide](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md)
 for startup, pairing and upgrade details.

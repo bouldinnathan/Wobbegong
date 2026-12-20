@@ -12239,6 +12239,9 @@
         row.appendChild(relaySaveControls(entry.save_spec, key));
       } else if (state.unlocked && entry.saved && entry.saved_spec) {
         row.classList.add("relay-save-candidate");
+        if (canShareRouter(relayConnections, entry)) {
+          row.appendChild(routerInvitationButton(entry));
+        }
         if (entry.role === "unavailable" && state.network?.active_mode !== "offline") {
           row.appendChild(relayConnectionControl(entry.address, "reconnect", entry.saved_spec, {
             label: "Reconnect saved relay", pending: "Reconnecting…", failure: "Could not reconnect to the saved relay.",
@@ -12262,6 +12265,47 @@
     if (ul.children.length === 0) {
       ul.appendChild(makeEl("li", "muted-note", "No relay or peer connections."));
     }
+  }
+
+  // A saved address alone says nothing about which key is live there now.
+  // The daemon lists authenticated connections, including the primary, in restore_targets.
+  function canShareRouter(connections, entry) {
+    const spec = entry?.saved_spec;
+    return entry?.saved === true && !connections.saved_pins_unavailable &&
+      (entry.role === "primary" || entry.role === "standby") &&
+      typeof spec === "string" && spec.startsWith(entry.address + "#") &&
+      (!entry.prefer_spec || entry.prefer_spec === spec) &&
+      Array.isArray(connections.restore_targets) && connections.restore_targets.includes(spec);
+  }
+
+  function routerInvitationButton(entry) {
+    const button = makeEl("button", "btn btn-xs btn-secondary", "Copy router invitation");
+    button.type = "button";
+    button.setAttribute("aria-label", "Copy router invitation for " + entry.address);
+    button.addEventListener("click", async () => {
+      if (button.disabled || !state.unlocked || !button.isConnected) return;
+      const session = state.mediaSession;
+      const current = () => state.unlocked && state.mediaSession === session &&
+        button.isConnected && !el("modal-mesh").classList.contains("hidden");
+      button.disabled = true;
+      try {
+        const { unlocked, relay_connections: connections } = await apiRequest("GET", "/api/v1/status");
+        if (!current()) return;
+        const live = connections?.entries?.find(row => row.address === entry.address);
+        if (!unlocked || !canShareRouter(connections, live) || live.saved_spec !== entry.saved_spec) {
+          showToast("Invitation not copied. The router disconnected or its saved key changed. Reopen Mesh to check it.", "error");
+          return;
+        }
+        await copyToClipboard(live.saved_spec, "router invitation", () => {
+          if (current()) showToast("Allow clipboard access, then copy the router invitation again.", "error");
+        });
+      } catch (_err) {
+        if (current()) showToast("Could not verify the router. Reopen Mesh and try again.", "error");
+      } finally {
+        button.disabled = false;
+      }
+    });
+    return button;
   }
 
   function relayConnectionControl(address, action, peerSpec, { label, pending, failure }) {
@@ -12338,10 +12382,6 @@
     details.appendChild(makeEl("p", "muted-note",
       "This frees a saved slot. A live connection keeps its verified key. Automatic discovery can find this relay again."));
     const actions = makeEl("div", "inline-row");
-    const copy = makeEl("button", "compact-code code-copy", shortId(spec.split("#")[1]));
-    copy.type = "button";
-    copy.setAttribute("aria-label", "Copy saved relay address and key");
-    copy.addEventListener("click", () => copyCompactCode(copy, spec, "saved relay address and key"));
     const remove = makeEl("button", "btn btn-xs btn-danger-outline", "Remove saved entry");
     remove.type = "button";
     remove.addEventListener("click", async () => {
@@ -12361,7 +12401,6 @@
         }
       }
     });
-    actions.appendChild(copy);
     actions.appendChild(remove);
     details.appendChild(actions);
     return details;

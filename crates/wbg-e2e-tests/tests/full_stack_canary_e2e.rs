@@ -2096,10 +2096,11 @@ async fn turnkey_launch_py_cluster_with_real_wbgd_and_wbg_cli() {
     .await;
     assert_eq!(a_conn_code, 200);
 
+    let relay_pin = relay_status["relay_peer_spec"].as_str().unwrap();
     let b_conn = run_wbg_json(
         &cli_exe,
         &bob_peer_dir,
-        &["peers", "connect", &relay_addr, "--relay"],
+        &["peers", "connect", relay_pin, "--relay"],
     );
     assert_eq!(b_conn["connected"], true);
 

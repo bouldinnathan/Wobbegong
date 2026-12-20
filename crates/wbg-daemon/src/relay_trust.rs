@@ -1,4 +1,6 @@
-//! First-use inspection only. Admission always follows the existing pinned path.
+//! First-use inspection and saved pin checks. The daemon verifies the key at admission.
+
+use std::path::Path;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
 use serde::{Deserialize, Serialize};
@@ -39,6 +41,34 @@ pub fn fingerprint(key: &[u8; 32]) -> String {
     format!("SHA256:{}", STANDARD_NO_PAD.encode(Sha256::digest(key)))
 }
 
+fn checked_pin(
+    address: &str,
+    requested: Option<[u8; 32]>,
+    pins: &[String],
+) -> Result<Option<[u8; 32]>> {
+    let Some(record) = saved_relay_at(pins, address) else {
+        return Ok(requested);
+    };
+    let (_, key) = parse_peer_spec(record)?;
+    if requested.is_some() && key.is_some() && key != requested {
+        return Err(DaemonError::RelayKeyMismatch);
+    }
+    Ok(key.or(requested))
+}
+
+/// Resolve an invitation or a previously approved address without contacting a host.
+/// The daemon still checks the returned key when it connects.
+///
+/// # Errors
+/// Reject malformed endpoints, unreadable saved pins and conflicting keys.
+pub fn connection_pin(data_dir: &Path, raw: &str) -> Result<Option<String>> {
+    let spec = setup_endpoint(raw)?;
+    let (address, requested) = parse_peer_spec(&spec)?;
+    let saved = read_saved_relays(data_dir)?;
+    Ok(checked_pin(&address, requested, &saved)?
+        .map(|key| RouteHop::new(address, key).to_peer_spec()))
+}
+
 /// Inspect the proof using a fresh ephemeral key. The caller must obtain
 /// consent before passing the returned pin to the normal connect operation.
 ///
@@ -63,13 +93,7 @@ pub async fn preview(raw: &str, config: Option<&DaemonConfig>) -> Result<RelayPr
         }
         let saved = read_saved_relays(&cfg.data_dir)?;
         for pins in [&saved, &cfg.bootstrap_relays] {
-            if let Some(record) = saved_relay_at(pins, &address) {
-                let (_, key) = parse_peer_spec(record)?;
-                if expected.is_some() && key.is_some() && key != expected {
-                    return Err(DaemonError::RelayKeyMismatch);
-                }
-                expected = key.or(expected);
-            }
+            expected = checked_pin(&address, expected, pins)?;
         }
     }
     let key = preview_relay_key(&address)
