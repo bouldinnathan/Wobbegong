@@ -33,6 +33,23 @@ doesn't need a port forward, a second upstream or another account.
    A delivery receipt confirms that the recipient received it. If Bob’s
    router goes offline, queued messages can retry when it reconnects.
 
+## Check whether the router is doing work
+
+The development build adds a summary to `wbg router links`. It includes
+connections already open the first time you check. It counts each connected
+client or router once, even if connected in both directions. An active peer
+had forwarding traffic in the last 60 seconds. A connected peer sending
+only keepalives is idle.
+
+Check when the router last accepted an authenticated connection and when
+it last wrote data to a tunnel. A successful write does not confirm delivery
+to a recipient. An incoming connection proves someone reached this router
+over that path. Public internet reachability remains untested.
+
+Uptime and reconnect attempts reset when the process restarts. The attempt
+count covers existing tunnels reconnecting. Initial connections to a pinned
+upstream and retries from a private list have separate status messages.
+
 ## If a message is still pending
 
 Open **Mesh → Network diagnostics** on the sending client. A queued DM

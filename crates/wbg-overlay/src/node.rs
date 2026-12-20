@@ -79,6 +79,9 @@ const TUNNEL_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(20);
 /// Allow missed keepalives before releasing a bound inbound tunnel.
 const INBOUND_TUNNEL_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
+// Binding, keepalives and status probes do not count as forwarding traffic.
+const ACTIVE_PEER_SECONDS: u64 = 60;
+
 /// Initial exponential reconnect backoff for persistent outbound relay tunnels.
 const INITIAL_TUNNEL_RECONNECT_BACKOFF: Duration = Duration::from_millis(150);
 const DISCOVERED_TUNNEL_RECONNECT_ATTEMPTS: u8 = 3;
@@ -271,6 +274,7 @@ struct FragmentAssembly {
 
 struct ActiveTunnelWriter {
     id: u64,
+    activity: Arc<AtomicU64>,
     sender: mpsc::Sender<SealedEnvelope>,
     router: Option<(SocketAddr, mpsc::Sender<PendingRelayForward>)>,
     legacy_router: Option<SocketAddr>,
@@ -480,6 +484,7 @@ struct PendingRelayForward {
 
 struct OutboundRelayTunnel {
     slot: OutboundRelaySlot,
+    activity: Arc<AtomicU64>,
     endpoint: String,
     numeric_addr: Option<SocketAddr>,
     // A discovered or unpinned dial cannot authorize key-only forwarding.
@@ -575,7 +580,29 @@ impl ForwardWindow {
     }
 }
 
+/// Aggregate, local-only evidence from authenticated tunnels. Ages use the
+/// monotonic process clock and reset at restart. No peer identifiers leave
+/// the overlay in this snapshot.
+#[derive(serde::Serialize)]
+pub struct RouterActivity {
+    uptime_seconds: u64,
+    active_window_seconds: u64,
+    active_peers: usize,
+    idle_peers: usize,
+    inbound_tunnels: usize,
+    last_inbound_bind_seconds_ago: Option<u64>,
+    last_outbound_bind_seconds_ago: Option<u64>,
+    last_tunnel_write_seconds_ago: Option<u64>,
+    reconnecting_tunnels: usize,
+    reconnect_attempts_since_start: u64,
+}
+
 struct NodeState {
+    started: Instant,
+    last_inbound_bind: AtomicU64,
+    last_outbound_bind: AtomicU64,
+    last_tunnel_write: AtomicU64,
+    reconnect_attempts: AtomicU64,
     mesh_access: watch::Sender<MeshAccess>,
     local_addr: SocketAddr,
     relay_advertise_addr: Option<SocketAddr>,
@@ -654,6 +681,17 @@ fn tcp_socket_on_interface(address: SocketAddr, interface: &str) -> Result<TcpSo
 }
 
 impl NodeState {
+    // One-based seconds distinguish an event in the startup second from
+    // no event. Concurrent writers can only advance the recorded time.
+    fn mark(&self, event: &AtomicU64) {
+        event.fetch_max(self.started.elapsed().as_secs() + 1, Ordering::Relaxed);
+    }
+
+    fn record_tunnel_write(&self, activity: &AtomicU64) {
+        self.mark(activity);
+        self.mark(&self.last_tunnel_write);
+    }
+
     async fn reserve_outbound_relay(
         &self,
         key: &[u8; 32],
@@ -796,6 +834,7 @@ impl NodeState {
     }
 
     fn record_tunnel_bind_ack(&self) {
+        self.mark(&self.last_outbound_bind);
         self.forwarding_changed.notify_waiters();
         self.tunnel_bind_tx
             .send_modify(|epoch| *epoch = epoch.saturating_add(1));
@@ -901,6 +940,11 @@ impl OverlayNode {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
         let state = Arc::new(NodeState {
+            started: Instant::now(),
+            last_inbound_bind: AtomicU64::new(0),
+            last_outbound_bind: AtomicU64::new(0),
+            last_tunnel_write: AtomicU64::new(0),
+            reconnect_attempts: AtomicU64::new(0),
             local_addr,
             relay_advertise_addr: config.relay_advertise_addr,
             private_router_directory: config.private_router_directory,
@@ -1539,6 +1583,7 @@ impl OverlayNode {
                 }
                 let (sender, pending) = mpsc::channel(MAX_RELAY_FORWARD_JOBS);
                 let (live_writer, writer) = watch::channel(Some(sender));
+                let activity = Arc::new(AtomicU64::new(0));
                 let task = spawn_outbound_relay_tunnel_task(
                     Arc::clone(&self.state),
                     entry.addr.clone(),
@@ -1548,9 +1593,11 @@ impl OverlayNode {
                     pending,
                     live_writer,
                     offer_return_path,
+                    Arc::clone(&activity),
                 );
                 let tunnel = OutboundRelayTunnel {
                     slot,
+                    activity,
                     endpoint,
                     numeric_addr: numeric_relay_socket(&entry.addr),
                     pinned_session: offer_return_path,
@@ -1981,6 +2028,50 @@ impl OverlayNode {
         self.state.forwarding_changed.notify_waiters();
     }
 
+    /// Sample the live maps, including links opened before the first query.
+    /// Count a peer connected in both directions once, active in either.
+    pub async fn router_activity(&self) -> RouterActivity {
+        let mut peers = HashMap::new();
+        let mut reconnecting_tunnels = 0;
+        let uptime_seconds = self.state.started.elapsed().as_secs();
+        let age = |event: &AtomicU64| {
+            event
+                .load(Ordering::Relaxed)
+                .checked_sub(1)
+                .map(|at| uptime_seconds.saturating_sub(at))
+        };
+        let active = |event: &AtomicU64| age(event).is_some_and(|s| s < ACTIVE_PEER_SECONDS);
+        for (key, link) in self.state.tunnel_senders.lock().await.iter() {
+            if !link.sender.is_closed() && self.mesh_allows(key) {
+                peers.insert(*key, active(&link.activity));
+            }
+        }
+        let inbound_tunnels = peers.len();
+        for (key, link) in self.state.outbound_tunnels.lock().await.iter() {
+            if !self.mesh_router_allowed(key) {
+                continue;
+            }
+            if link.live_writer().is_some() {
+                *peers.entry(*key).or_default() |= active(&link.activity);
+            } else if !link.task.is_finished() {
+                reconnecting_tunnels += 1;
+            }
+        }
+        let active_peers = peers.values().filter(|&&active| active).count();
+        RouterActivity {
+            uptime_seconds,
+            active_window_seconds: ACTIVE_PEER_SECONDS,
+            active_peers,
+            idle_peers: peers.len() - active_peers,
+            inbound_tunnels,
+            last_inbound_bind_seconds_ago: age(&self.state.last_inbound_bind),
+            last_outbound_bind_seconds_ago: age(&self.state.last_outbound_bind),
+            last_tunnel_write_seconds_ago: age(&self.state.last_tunnel_write),
+            reconnecting_tunnels,
+            reconnect_attempts_since_start: self.state.reconnect_attempts.load(Ordering::Relaxed),
+        }
+    }
+
     /// Router roles proven on live streams, including those awaiting approval.
     /// This is operator-local information, never a list of dialing candidates.
     pub async fn inbound_router_links(&self) -> Vec<RouteHop> {
@@ -2219,6 +2310,7 @@ fn spawn_tcp_accept_loop(
                                         &writer_mutex,
                                         Some(peer_ip),
                                         None,
+                                        None,
                                     ) => {}
                                 }
                             });
@@ -2278,6 +2370,7 @@ fn spawn_quic_accept_loop(
                                     &mut recv,
                                     &writer_mutex,
                                     Some(peer_ip),
+                                    None,
                                     None,
                                 )
                                 .await
@@ -2452,6 +2545,7 @@ impl Drop for AbortOnDrop {
 
 struct BoundInboundTunnel {
     hop_pk: [u8; 32],
+    activity: Arc<AtomicU64>,
     id: u64,
     bind_nonce: [u8; 16],
     receipts: mpsc::Sender<[u8; 16]>,
@@ -2505,6 +2599,8 @@ where
     let io_timeout = state.io_timeout;
     let mut senders = state.tunnel_senders.lock().await;
     state.check_binding(&client_hop_pk, announcement)?;
+    let activity = Arc::new(AtomicU64::new(0));
+    let written = Arc::clone(&activity);
     let writer_task = tokio::spawn(async move {
         let receipts = mailbox_receipts.then_some((&mut receipt_rx, challenge));
         let mut undelivered = Vec::new();
@@ -2514,6 +2610,7 @@ where
             client_hop_pk,
             conn_id,
             receipts,
+            &written,
         )
         .await
         .is_ok()
@@ -2530,6 +2627,7 @@ where
                             undelivered.push(env);
                             break;
                         }
+                        state_clone.record_tunnel_write(&written);
                     }
                     Some(job) = forwards.recv(), if router_addr.is_some() => {
                         // Transit frames retain the shared forwarding permit and
@@ -2544,6 +2642,7 @@ where
                         if write_envelope_frame(&mut *writer, &job.envelope, io_timeout).await.is_err() {
                             break;
                         }
+                        state_clone.record_tunnel_write(&written);
                     }
                 }
             }
@@ -2566,6 +2665,7 @@ where
         client_hop_pk,
         ActiveTunnelWriter {
             id: conn_id,
+            activity: Arc::clone(&activity),
             sender: tx,
             router: router_addr.map(|addr| (addr, forward_tx)),
             legacy_router: announcement
@@ -2576,11 +2676,13 @@ where
     ) {
         previous.abort.abort();
     }
+    state.mark(&state.last_inbound_bind);
     if announcement.is_some() {
         state.forwarding_changed.notify_waiters();
     }
     *bound_tunnel = Some(BoundInboundTunnel {
         hop_pk: client_hop_pk,
+        activity,
         id: conn_id,
         bind_nonce: challenge,
         receipts: receipt_tx,
@@ -2595,6 +2697,7 @@ async fn flush_tunnel_mailbox<W: AsyncWrite + Unpin>(
     target: [u8; 32],
     conn_id: u64,
     receipts: Option<(&mut mpsc::Receiver<[u8; 16]>, [u8; 16])>,
+    activity: &AtomicU64,
 ) -> Result<()> {
     if !state.device_allowed(&target) {
         return Ok(());
@@ -2632,6 +2735,7 @@ async fn flush_tunnel_mailbox<W: AsyncWrite + Unpin>(
         }
         for (seq, envelope) in window {
             write_envelope_frame(&mut *stream, &envelope, state.io_timeout).await?;
+            state.record_tunnel_write(activity);
             after = seq;
         }
     }
@@ -2701,6 +2805,7 @@ async fn process_inbound_stream<R, W>(
     writer_mutex: &Arc<Mutex<W>>,
     peer_ip: Option<IpAddr>,
     outbound_mailbox: Option<(&[u8; 32], &[u8; 16])>,
+    outbound_activity: Option<&AtomicU64>,
 ) -> Result<()>
 where
     R: AsyncRead + Unpin,
@@ -3043,6 +3148,13 @@ where
                                 }
                             }
                         }
+                    }
+                    if let Some(activity) = bound_tunnel
+                        .as_ref()
+                        .map(|link| link.activity.as_ref())
+                        .or(outbound_activity)
+                    {
+                        state.mark(activity);
                     }
                     state.relayed_envelopes.fetch_add(1, Ordering::SeqCst);
                 }
@@ -3880,6 +3992,7 @@ fn spawn_outbound_relay_tunnel_task(
     initial_pending: mpsc::Receiver<PendingRelayForward>,
     live_writer: watch::Sender<Option<mpsc::Sender<PendingRelayForward>>>,
     offer_return_path: bool,
+    activity: Arc<AtomicU64>,
 ) -> JoinHandle<()> {
     let mut shutdown_rx = state.shutdown_tx.subscribe();
     tokio::spawn(async move {
@@ -3890,6 +4003,7 @@ fn spawn_outbound_relay_tunnel_task(
             initial_mailbox_nonce,
             initial_pending,
             &mut shutdown_rx,
+            &activity,
         )
         .await;
         live_writer.send_replace(None);
@@ -3930,6 +4044,7 @@ fn spawn_outbound_relay_tunnel_task(
                 return;
             }
             let managed = state.managed();
+            state.reconnect_attempts.fetch_add(1, Ordering::Relaxed);
             let Ok(mut stream) = state.connect_tcp(&relay_addr).await else {
                 backoff = (backoff * 2).min(Duration::from_secs(5));
                 continue;
@@ -3985,6 +4100,7 @@ fn spawn_outbound_relay_tunnel_task(
                     return;
                 }
                 let (sender, pending) = mpsc::channel(MAX_RELAY_FORWARD_JOBS);
+                activity.store(0, Ordering::Relaxed);
                 live_writer.send_replace(Some(sender));
                 state.record_tunnel_bind_ack();
                 (pending, mailbox_nonce)
@@ -3999,6 +4115,7 @@ fn spawn_outbound_relay_tunnel_task(
                 mailbox_nonce,
                 pending,
                 &mut shutdown_rx,
+                &activity,
             )
             .await;
             live_writer.send_replace(None);
@@ -4019,6 +4136,7 @@ async fn run_active_client_tunnel(
     mailbox_nonce: Option<[u8; 16]>,
     mut pending: mpsc::Receiver<PendingRelayForward>,
     shutdown_rx: &mut watch::Receiver<bool>,
+    activity: &AtomicU64,
 ) -> bool {
     let (mut reader, writer) = stream.into_split();
     let writer_mutex = Arc::new(Mutex::new(writer));
@@ -4043,7 +4161,11 @@ async fn run_active_client_tunnel(
                 }
                 job = pending.recv() => {
                     let Some(job) = job else { break };
-                    write_envelope_frame_shared(&writer_mutex, &job.envelope, io_timeout).await
+                    let result = write_envelope_frame_shared(&writer_mutex, &job.envelope, io_timeout).await;
+                    if result.is_ok() {
+                        state.record_tunnel_write(activity);
+                    }
+                    result
                 }
             };
             if written.is_err() {
@@ -4058,7 +4180,7 @@ async fn run_active_client_tunnel(
         changed = shutdown_rx.changed() => {
             changed.is_err() || *shutdown_rx.borrow()
         }
-        _ = process_inbound_stream(state, &mut reader, &writer_mutex, None, mailbox_binding) => {
+        _ = process_inbound_stream(state, &mut reader, &writer_mutex, None, mailbox_binding, Some(activity)) => {
             *shutdown_rx.borrow()
         }
         () = outgoing => *shutdown_rx.borrow(),

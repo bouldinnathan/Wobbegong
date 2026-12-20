@@ -1200,6 +1200,31 @@ impl DaemonCore {
         .router_session();
         let upstreams = self.overlay.relay_peers().await;
         let outgoing_connected = !upstreams.is_empty();
+        // The managed worker can be retrying the very first connection,
+        // before the overlay has a tunnel of its own to reconnect.
+        let upstream_retry = if let Some(directory) = &directory {
+            if directory.pins.iter().any(|spec| {
+                RouteHop::from_peer_spec(spec)
+                    .is_ok_and(|hop| hop.hop_pk != self.overlay.hop_public_key())
+            }) {
+                "directory"
+            } else {
+                "awaiting_directory"
+            }
+        } else if self.config.managed_router
+            && let Some(pin) = self.config.bootstrap_relays.first()
+            && let Ok(hop) = RouteHop::from_peer_spec(pin)
+        {
+            if !self.overlay.mesh_router_allowed(&hop.hop_pk) {
+                "policy_blocked"
+            } else if upstreams.iter().any(|peer| peer.hop_pk == hop.hop_pk) {
+                "connected"
+            } else {
+                "awaiting_upstream"
+            }
+        } else {
+            "none"
+        };
         let mut probes = stream::iter(upstreams)
             .map(|hop| {
                 let own = &own;
@@ -1215,6 +1240,8 @@ impl DaemonCore {
         }
         Ok(json!({
             "links": links,
+            "activity": self.overlay.router_activity().await,
+            "upstream_retry": upstream_retry,
             "directory_status": directory.map(|d| d.status),
             "outgoing_connected": outgoing_connected,
             "incoming_observed": !live.is_empty(),

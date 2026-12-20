@@ -1840,6 +1840,102 @@ async fn relay_tunnel_loss_switches_routes_while_directory_publication_is_stalle
     standby.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn router_activity_counts_existing_tunnels_and_tracks_reconnects() {
+    use wbg_overlay::{AppMessage, OverlayNode, PrivateRoute, RouteHop, format_tunnel_addr};
+
+    let tmp = TempDir::new().unwrap();
+    let hub_dir = tmp.path().join("hub");
+    let mut config = fast_daemon_config(&hub_dir, true);
+    let hub = DaemonHandle::spawn(config.clone()).await.unwrap();
+    config.listen_addr = hub.listen_addr();
+    let leaf = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join("leaf"), true))
+        .await
+        .unwrap();
+    let client = OverlayNode::bind_loopback(false).await.unwrap();
+    let hub_api = IpcTestClient::from_handle(&hub);
+    let leaf_api = IpcTestClient::from_handle(&leaf);
+    let links = "/api/v1/host/router-links";
+    assert!(hub_api.get(links).await.1["activity"]["last_inbound_bind_seconds_ago"].is_null());
+    leaf.overlay()
+        .connect_relay(&hub.peer_spec())
+        .await
+        .unwrap();
+    hub.overlay()
+        .connect_relay(&leaf.peer_spec())
+        .await
+        .unwrap();
+    client.connect_relay(&hub.peer_spec()).await.unwrap();
+
+    // The first CLI query sees two peers, despite three live tunnels. Probes
+    // don't count as traffic, and the client never appears in the router list.
+    let output = run_wbg_cli_with_stdin(
+        env!("CARGO_BIN_EXE_wbg"),
+        &hub_dir,
+        &["router", "links"],
+        b"",
+    );
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("0 active, 2 idle"));
+    assert!(text.contains("Public reachability is untested"));
+    assert!(!text.contains(&client.listen_addr_string()));
+    let initial = hub_api.get(links).await.1;
+    let activity = &initial["activity"];
+    assert_eq!(activity["inbound_tunnels"], 2);
+    assert!(activity["uptime_seconds"].is_u64());
+    assert!(activity["last_inbound_bind_seconds_ago"].is_u64());
+    assert!(activity["last_outbound_bind_seconds_ago"].is_u64());
+    assert!(activity["last_tunnel_write_seconds_ago"].is_null());
+
+    let key = client.hop_public_key();
+    let route = PrivateRoute::with_relays(
+        vec![hub.overlay().local_route_hop()],
+        RouteHop::new(format_tunnel_addr(&key), key),
+    )
+    .unwrap();
+    leaf.overlay()
+        .send_message_route(
+            None,
+            &route,
+            AppMessage::DmRatchetFrame {
+                sender_id: [1; 32],
+                recipient_id: [2; 32],
+                msg_id: "telemetry".into(),
+                payload: vec![3],
+            },
+        )
+        .await
+        .unwrap();
+    wait_until(Duration::from_secs(2), || async {
+        let status = hub_api.get(links).await.1;
+        let activity = &status["activity"];
+        activity["active_peers"] == 1
+            && activity["idle_peers"] == 1
+            && activity["last_tunnel_write_seconds_ago"].is_u64()
+    })
+    .await;
+    client.shutdown();
+    hub.shutdown().await;
+    wait_until(Duration::from_secs(3), || async {
+        let status = leaf_api.get(links).await.1;
+        let activity = &status["activity"];
+        activity["inbound_tunnels"] == 0
+            && activity["last_inbound_bind_seconds_ago"].is_u64()
+            && activity["reconnecting_tunnels"] == 1
+            && activity["reconnect_attempts_since_start"].as_u64().unwrap() > 0
+    })
+    .await;
+    let hub = DaemonHandle::spawn(config).await.unwrap();
+    wait_until(Duration::from_secs(3), || async {
+        let status = leaf_api.get(links).await.1;
+        status["activity"]["reconnecting_tunnels"] == 0 && status["activity"]["idle_peers"] == 1
+    })
+    .await;
+    leaf.shutdown().await;
+    hub.shutdown().await;
+}
+
 struct RunningDaemon(std::process::Child);
 
 impl Drop for RunningDaemon {

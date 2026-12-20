@@ -847,6 +847,57 @@ fn approve_relay(preview: wbg_daemon::relay_trust::RelayPreview) -> Result<Strin
     Ok(spec)
 }
 
+fn print_router_activity(result: &serde_json::Value) {
+    let activity = &result["activity"];
+    // Older daemons provide directional status only.
+    let Some(uptime) = activity["uptime_seconds"].as_u64() else {
+        return;
+    };
+    let elapsed = |seconds: u64| match seconds {
+        0..=59 => format!("{seconds}s"),
+        60..=3599 => format!("{}m {}s", seconds / 60, seconds % 60),
+        _ => format!("{}h {}m", seconds / 3600, seconds / 60 % 60),
+    };
+    let age = |key: &str| {
+        activity[key].as_u64().map_or_else(
+            || "none since startup".to_string(),
+            |s| format!("{} ago", elapsed(s)),
+        )
+    };
+    println!(
+        "Uptime {}. Connected peers (clients and routers) {} active, {} idle. Activity means forwarding traffic in the last {}s.",
+        elapsed(uptime),
+        activity["active_peers"],
+        activity["idle_peers"],
+        activity["active_window_seconds"]
+    );
+    println!(
+        "Authenticated inbound tunnels {}. Last successful inbound connection {}, outbound {}.",
+        activity["inbound_tunnels"],
+        age("last_inbound_bind_seconds_ago"),
+        age("last_outbound_bind_seconds_ago")
+    );
+    println!(
+        "Last successful tunnel data write {}. Reconnecting tunnels {}. Reconnect attempts since startup {}.",
+        age("last_tunnel_write_seconds_ago"),
+        activity["reconnecting_tunnels"],
+        activity["reconnect_attempts_since_start"]
+    );
+    match result["upstream_retry"].as_str() {
+        Some("awaiting_upstream") => {
+            println!("Waiting for the pinned upstream. The router retries automatically.");
+        }
+        Some("policy_blocked") => println!("The mesh policy blocks the pinned upstream."),
+        Some("directory") => {
+            println!("The router automatically checks and retries signed directory entries.");
+        }
+        Some("awaiting_directory") => {
+            println!("Waiting for a permitted upstream in the signed directory.");
+        }
+        _ => {}
+    }
+}
+
 fn router_links_command(data_dir: &Path, args: &[String]) -> Result<ExitCode, String> {
     const LINKS: &str = "/api/v1/host/router-links";
     let (wanted, supplied) = match args {
@@ -871,6 +922,7 @@ fn router_links_command(data_dir: &Path, args: &[String]) -> Result<ExitCode, St
         .filter(|_| status == 200)
         .ok_or("Could not list router links. Check the router service and its saved approvals.")?;
     if wanted.is_none() {
+        print_router_activity(&result);
         match result["directory_status"].as_str() {
             Some("ready") => println!("Private router list verified."),
             Some("absent") => println!(
@@ -2120,7 +2172,7 @@ fn usage_text() -> &'static str {
         "  router key                 Print the installed router's public mesh key\n",
         "  relay fingerprint          Show this router's address and public fingerprint\n",
         "  router fingerprint         Show the installed router's fingerprint\n",
-        "  router links               List incoming and outgoing links and return paths\n",
+        "  router links               Show uptime, peer activity, retries, links and return paths\n",
         "  router approve [FINGERPRINT]  Allow a verified router to receive return traffic\n",
         "  router revoke [FINGERPRINT]   Withdraw return forwarding, including while offline\n",
         "  peers save <HOST:PORT#KEY>  Save a connected relay for reconnect\n",
