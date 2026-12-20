@@ -939,6 +939,20 @@
           <button class="copy-command" type="button"><code>wobbegong --offline --choose-vault</code><span>Copy</span></button>
           <p>Open the original vault once and check its contents before changing your default. Never replace an existing vault or run two copies. An old snapshot can reuse message keys or bring back deleted data.</p>
         </details>
+        <details id="recovery-warning">
+          <summary>Someone else may have used my account</summary>
+          <p>Use a separate, trusted device and another channel to warn each person privately. Wobbegong sends nothing automatically. Never share a passphrase or pairing code.</p>
+          <p id="recovery-warning-text">Someone else may have used my Wobbegong account. Please avoid recent links from me and ignore requests for money or codes. Check with me by phone or another channel you already trust before acting on any message.</p>
+          <button id="copy-recovery-warning" type="button" class="btn btn-secondary btn-sm" aria-describedby="recovery-warning-text">Copy warning</button>
+          <p id="recovery-warning-status" role="status"></p>
+          <div id="recovery-warning-list" class="hidden">
+            <p id="recovery-warning-help">Use this list only if you trust this open vault. Check off each person after you warn them. Only verified, unblocked contacts appear. Closing this guide or locking the vault clears the checklist.</p>
+            <div id="recovery-warning-contacts" role="group" aria-label="People warned" aria-describedby="recovery-warning-help"></div>
+            <p id="recovery-warning-progress" role="status"></p>
+          </div>
+          <p><strong>On a trusted Linux host</strong>, run <code>wbg ui lockdown</code> as the user running Wobbegong, with the same vault options you started with. For a headless service with an explicitly selected vault, use <code>wbg --service-vault ui lockdown</code>. This disconnects all browsers, cancels pending pairing codes and locks that vault.</p>
+          <p>If safe, check your passphrase first. You’ll need it and a fresh pairing code to reconnect. Lockdown can’t erase copies, change account keys or secure a compromised host.</p>
+        </details>
         <details id="recovery-lost">
           <summary>I lost the vault or forgot the passphrase</summary>
           <p>There is no passphrase reset. A router, a browser code or a contact cannot recover your account. The separate native recovery tools cannot open a browser vault.</p>

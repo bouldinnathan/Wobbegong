@@ -300,6 +300,21 @@ These steps cannot erase copies already taken, rotate account keys or fix
 a compromised host. If someone may have used your account, warn trusted
 contacts through another channel.
 
+### Warn contacts about suspected account misuse
+
+On a trusted device, choose **Recover access → Someone else may have used
+my account → Copy warning**. The warning is available even when locked.
+It contains no names, account IDs, keys or conversation text. Send it
+privately to each person through another channel they already recognize.
+Wobbegong does not send the warning for you.
+
+If you already have a trusted vault open, the guide also shows verified,
+unblocked contacts. Mark each person after reaching them. These checkboxes
+are a local reminder. Closing the section or guide, or locking the vault,
+clears them. The operating system may still keep a copy of the warning
+on its clipboard. Use a different trusted device if the host itself may
+be compromised.
+
 ## Check local status in a development build
 
 Run one command as the user running Wobbegong.

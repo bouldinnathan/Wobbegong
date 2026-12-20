@@ -774,6 +774,7 @@
     } else {
       state.contacts.push(contact);
     }
+    refreshWarningContacts();
   }
 
   function normalizeChannel(raw, fallbackSpaceId) {
@@ -1767,7 +1768,63 @@
     }
   }
 
+  // This checklist exists only while the guide is open. It never creates
+  // messages, reads contact addresses or records a delivery receipt.
+  const warnedContacts = new Set();
+
+  function clearRecoveryWarning() {
+    warnedContacts.clear();
+    el("recovery-warning-contacts").replaceChildren();
+    el("recovery-warning-progress").textContent = "";
+    el("recovery-warning-status").textContent = "";
+    el("recovery-warning-list").classList.add("hidden");
+  }
+
+  function refreshWarningContacts() {
+    if (activeModal !== el("modal-recovery") || !el("recovery-warning").open) return;
+    const contacts = state.unlocked && state.dmBlocks && !state.call.screenCapture
+      ? state.contacts.filter(c => c.verified && !dmBlocked(c.contact_id)) : [];
+    const eligible = new Set(contacts.map(c => c.contact_id));
+    for (const id of warnedContacts) if (!eligible.has(id)) warnedContacts.delete(id);
+    const list = el("recovery-warning-contacts");
+    list.replaceChildren();
+    el("recovery-warning-list").classList.toggle("hidden", !contacts.length);
+    const progress = () => {
+      el("recovery-warning-progress").textContent = contacts.length
+        ? warnedContacts.size + " of " + contacts.length + " marked as warned." : "";
+    };
+    for (const contact of contacts) {
+      const id = contact.contact_id;
+      const label = makeEl("label", "checkbox-row");
+      const box = makeEl("input", "");
+      box.type = "checkbox";
+      box.checked = warnedContacts.has(id);
+      box.addEventListener("change", () => {
+        if (!box.isConnected || !state.unlocked || !el("recovery-warning").open) return;
+        if (box.checked) warnedContacts.add(id);
+        else warnedContacts.delete(id);
+        progress();
+      });
+      label.append(box, makeEl("bdi", "", contact.alias), makeEl("span", "", shortId(id)));
+      list.appendChild(label);
+    }
+    progress();
+  }
+
+  async function copyRecoveryWarning() {
+    if (activeModal !== el("modal-recovery") || !el("recovery-warning").open) return;
+    const message = el("recovery-warning-text").textContent.trim();
+    const copied = await copyToClipboard(message, "warning", () => {});
+    if (activeModal === el("modal-recovery") && el("recovery-warning").open) {
+      el("recovery-warning-status").textContent = copied
+        ? "Copied. Send it individually through a different trusted channel."
+        : "Select the warning text and copy it manually.";
+    }
+  }
+
   function openRecoveryGuide() {
+    el("recovery-warning").open = false;
+    clearRecoveryWarning();
     const found = state.unlocked || state.vaultStatus === "found";
     const failed = Boolean(state.vaultUnlockError);
     el("recovery-status").textContent = state.unlocked
@@ -1783,6 +1840,7 @@
   }
 
   function openModal(modalId) {
+    if (activeModal === el("modal-recovery")) clearRecoveryWarning();
     if (modalId !== "modal-mesh") clearWifiScan();
     if (!activeModal) modalOpener = document.activeElement;
     clearManualCodeCopy(el("btn-copy-space-invite"));
@@ -2661,6 +2719,7 @@
   }
 
   function closeModals() {
+    clearRecoveryWarning();
     clearWifiScan();
     const opener = modalOpener;
     modalOpener = null;
@@ -2796,6 +2855,7 @@
   }
 
   function purgeUnlockedClientState() {
+    clearRecoveryWarning();
     cancelVideoExport();
     showPhonePane("list");
     state.mediaSession += 1;
@@ -3137,6 +3197,7 @@
     const removed = [...removedContacts.keys()].some(id => !previous?.removedContacts.has(id));
     state.dmBlocks = { revision: snapshot.revision, blockedContacts: new Set(snapshot.blocked_contacts), removedContacts };
     if (removed) hideRemovedContacts();
+    refreshWarningContacts();
     if (removed || restored) renderRemovedContacts();
     for (const id of state.dmBlocks.blockedContacts) {
       closeDmNotification(id);
@@ -3527,6 +3588,7 @@
     applyDmAlerts(res.dm_alerts);
     applyDmBlocks(res.dm_blocks);
     state.contacts = rawList.map(normalizeContact).filter(contact => contact && !dmRemoved(contact.contact_id));
+    refreshWarningContacts();
     applyRelayCopyGoals(res.relay_copy_goals);
     applyRelayPlacements(res.relay_placements);
     if (selectFirst && state.navMode === "dm" && !previousId && state.contacts.length > 0) {
@@ -16582,6 +16644,11 @@
     el("btn-footer-vault").addEventListener("click", () => openModal("modal-vault"));
     el("gate-recover-access").addEventListener("click", openRecoveryGuide);
     el("vault-recover-access").addEventListener("click", openRecoveryGuide);
+    el("recovery-warning").addEventListener("toggle", event => {
+      if (event.currentTarget.open) refreshWarningContacts();
+      else clearRecoveryWarning();
+    });
+    el("copy-recovery-warning").addEventListener("click", copyRecoveryWarning);
     document.querySelectorAll(".copy-command").forEach((button) => {
       button.addEventListener("click", () => copyToClipboard(button.querySelector("code").textContent, "command"));
     });

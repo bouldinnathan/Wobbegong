@@ -1547,7 +1547,8 @@ fn execute_subcommand(
                     };
                     println!(
                         "Vault locked. Browser sessions revoked: {sessions}. Unused codes cancelled: {codes}.\n\
-                         Other copies were not erased. To reconnect, use a fresh browser access code and your vault passphrase."
+                         Other copies were not erased. To reconnect, use a fresh browser access code and your vault passphrase.\n\
+                         Suspect account misuse? Warn contacts through a separate trusted channel. Recover access has a warning you can copy."
                     );
                     return Ok(ExitCode::SUCCESS);
                 }

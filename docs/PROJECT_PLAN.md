@@ -555,9 +555,11 @@ Development builds add `wbg ui lockdown` for this vault. The owner receives
 counts of disconnected browsers and cancelled tickets plus a lock
 confirmation. Linux also supports [offline passphrase changes](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#change-a-vault-passphrase).
 A failed snapshot write left the original intact. After a successful change,
-the same account and history reopened with the new passphrase. Account key
-rotation, warnings to verified contacts and lost-device revocation across
-independent installations remain open.
+the same account and history reopened with the new passphrase.
+[Recover access](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#warn-contacts-about-suspected-account-misuse)
+offers a generic warning to send separately and a temporary checklist of
+verified, unblocked contacts. Account key rotation and lost-device
+revocation across independent installations remain open.
 
 - [ ] COM-03 Finish encrypted channels, groups, threads, roles and search. Display effective audience, external participants and forwarding permissions.
 

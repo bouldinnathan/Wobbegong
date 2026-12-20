@@ -780,6 +780,34 @@ code,
 .recovery-guide li + li {
   margin-top: 8px;
 }
+#recovery-warning {
+  overflow-wrap: anywhere;
+}
+#recovery-warning p {
+  margin: 8px 0;
+}
+#recovery-warning p:empty {
+  margin: 0;
+}
+#recovery-warning-text {
+  padding: 10px;
+  border-left: 3px solid var(--accent-signal);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  user-select: text;
+}
+#recovery-warning-contacts {
+  max-height: 12rem;
+  overflow-y: auto;
+}
+#recovery-warning-contacts label {
+  min-height: 36px;
+  padding: 4px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+#recovery-warning-contacts input {
+  flex: none;
+}
 .copy-command {
   display: flex;
   width: 100%;
