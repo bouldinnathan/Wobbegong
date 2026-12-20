@@ -387,7 +387,10 @@ the router identity and the client reconnected on TCP 19410.
   The Linux development CLI can [rotate a private list signer](PRIVATE_ROUTER_DIRECTORY.md#rotate-a-private-directory-signer)
   with the profile stopped. A signed replacement must be newer than the
   current issue. An interrupted key change leaves mismatched files unusable.
-  Public operators, reachability checks and distribution remain open.
+  A [signed withdrawal](PRIVATE_ROUTER_DIRECTORY.md#withdraw-all-recommendations)
+  disconnected the last temporary router and survived a restart while a
+  separate profile stayed connected. Public operators, reachability checks
+  and distribution remain open.
 
 - [x] NET-08 [released] Schedule retries per peer with jitter. Suspend discovery offline, cancel it on shutdown and resume when connectivity returns.
 - [x] NET-09 Respect IP disclosure preferences in direct connections and NAT traversal. [Evaluate authenticated UDP alongside TCP](TRANSPORTS.md#development-daemon-transport-decision-net-09). Preserve ordering on relay fallback and handoff.

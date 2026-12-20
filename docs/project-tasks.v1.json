@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-20T23:44:58Z",
+  "updated_at": "2026-12-20T23:48:58Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Dev private list publisher rotation passed offline including transit, cancellation, stale issues, an interrupted pair and rejection of the previous signer. Public operators and availability verification remain open."
+      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Dev private list withdrawal dropped the last temporary router across restart. Python signer and Linux CLI rejected replay and accepted a newer issue. No public directory or automatic distribution yet."
     },
     {
       "id": "B-02",

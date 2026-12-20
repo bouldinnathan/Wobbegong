@@ -1278,6 +1278,9 @@ fn router_links_command(data_dir: &Path, args: &[String]) -> Result<ExitCode, St
         print_router_activity(&result);
         match result["directory_status"].as_str() {
             Some("ready") => println!("Private router list verified."),
+            Some("withdrawn") => println!(
+                "The publisher withdrew all recommendations from this private router list. Saved approvals remain, but return forwarding requires a new signed list."
+            ),
             Some("absent") => println!(
                 "Running independently. Add a signed router list and its trusted publisher key to connect."
             ),
@@ -1401,9 +1404,13 @@ fn router_links_command(data_dir: &Path, args: &[String]) -> Result<ExitCode, St
         if supplied.is_some() {
             return Err("No matching router needs this change. Check 'wbg router links'.".into());
         }
-        println!(
-            "No matching incoming router links. For a new link, update both routers and configure this router as the other router's upstream."
-        );
+        if result["directory_status"] == "withdrawn" {
+            println!("No matching incoming router links. Ask the publisher for a new signed list.");
+        } else {
+            println!(
+                "No matching incoming router links. For a new link, update both routers and configure this router as the other router's upstream."
+            );
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -3003,9 +3010,16 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
         return Ok(
             match wbg_daemon::check_router_directory(std::path::Path::new(dir)) {
                 Ok((count, remaining)) => {
-                    println!(
-                        "Signature matches the local publisher key. Router entries: {count}. Valid for {remaining} more seconds."
-                    );
+                    if count == 0 {
+                        println!(
+                            "Signature matches the local publisher key. Verified withdrawal of all temporary router recommendations from this list. Valid for {remaining} more seconds."
+                        );
+                        println!("Saved router pins and LAN discovery settings are unchanged.");
+                    } else {
+                        println!(
+                            "Signature matches the local publisher key. Router entries: {count}. Valid for {remaining} more seconds."
+                        );
+                    }
                     println!("Verify the publisher independently. No routers were contacted.");
                     ExitCode::SUCCESS
                 }

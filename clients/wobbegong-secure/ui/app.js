@@ -15796,8 +15796,10 @@
     else if (routerOnly) notes.push("Router only is active. Direct peer connections and automatic LAN discovery are off.");
     else if (data.active_mode === "saved_only") notes.push("Only routers you choose are allowed. Discovery is off.");
     else if (!data.discovery_enabled) notes.push("Discovery is off for this launch.");
-    else if (!state.relayAddr) {
-      if (data.directory_status === "invalid") notes.push("The router list is invalid or expired.");
+    else if (!state.relayAddr || data.directory_status === "withdrawn") {
+      if (data.directory_status === "withdrawn") {
+        notes.push("The publisher withdrew all recommendations from this private router list. Saved routers and LAN discovery settings are unchanged.");
+      } else if (data.directory_status === "invalid") notes.push("The router list is invalid or expired.");
       else if (data.recommendations) notes.push("Trying trusted routers automatically.");
       else notes.push("No recommended routers are available. You can enter a host below.");
       if (data.lan_enabled && !nearby.length) notes.push("Looking for nearby routers.");

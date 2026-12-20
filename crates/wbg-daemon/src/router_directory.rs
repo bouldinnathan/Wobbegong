@@ -40,6 +40,10 @@ struct DirectoryBody {
     issued_at: u64,
     expires_at: u64,
     routers: Vec<Router>,
+    // Existing signed lists keep their original encoding. An empty list
+    // is valid only as an intentional withdrawal.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    withdraw_all: bool,
 }
 
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
@@ -95,7 +99,11 @@ fn current_time() -> Result<u64, &'static str> {
 pub(crate) fn load(dir: &Path) -> Directory {
     match read_verified(dir) {
         Ok(Some(list)) => Directory {
-            status: "ready",
+            status: if list.pins.is_empty() {
+                "withdrawn"
+            } else {
+                "ready"
+            },
             pins: list.pins,
         },
         Ok(None) => Directory {
@@ -175,7 +183,11 @@ fn validate(directory: DirectoryBody, now: u64) -> Result<VerifiedDirectory, &'s
     if now >= directory.expires_at {
         return Err("The list expired. Check the clock and request a current signed list.");
     }
-    if !(1..=MAX_ROUTERS).contains(&directory.routers.len()) {
+    if directory.withdraw_all {
+        if !directory.routers.is_empty() {
+            return Err("A withdrawal cannot include router recommendations.");
+        }
+    } else if !(1..=MAX_ROUTERS).contains(&directory.routers.len()) {
         return Err("The list must contain one to eight routers.");
     }
     let mut operators = BTreeSet::new();
@@ -367,7 +379,7 @@ fn update_directory(
 }
 
 #[cfg(test)]
-pub(crate) use tests::install_test_directory;
+pub(crate) use tests::{install_test_directory, install_withdrawable_test_directory};
 
 #[cfg(test)]
 mod tests {
@@ -385,6 +397,7 @@ mod tests {
         DirectoryBody {
             issued_at: now,
             expires_at: now + 3600,
+            withdraw_all: false,
             routers: specs
                 .iter()
                 .enumerate()
@@ -412,8 +425,22 @@ mod tests {
     }
 
     pub(crate) fn install_test_directory(dir: &Path, specs: &[String]) {
+        write_test_pair(dir, sign(&body(specs)));
+    }
+
+    pub(crate) fn install_withdrawable_test_directory(dir: &Path, specs: &[String]) -> Vec<u8> {
+        let signer = SigningKey::generate(&mut rand_core::OsRng);
+        let mut list = body(specs);
+        list.issued_at -= 10;
+        write_test_pair(dir, sign_with(&signer, &list));
+        list.issued_at += 1;
+        list.routers.clear();
+        list.withdraw_all = true;
+        sign_with(&signer, &list).1
+    }
+
+    fn write_test_pair(dir: &Path, (key, list): (String, Vec<u8>)) {
         std::fs::create_dir_all(dir).unwrap();
-        let (key, list) = sign(&body(specs));
         for (name, data) in [(KEY_FILE, key.as_bytes()), (LIST_FILE, list.as_slice())] {
             let mut file = tempfile::NamedTempFile::new_in(dir).unwrap();
             file.write_all(data).unwrap();
@@ -499,6 +526,19 @@ mod tests {
             std::fs::read(profile.join(KEY_FILE)).unwrap(),
             key.as_bytes()
         );
+        let mut withdrawal = body(&[]);
+        withdrawal.issued_at = next.issued_at + 1;
+        withdrawal.withdraw_all = true;
+        stage(&sign_with(&signer, &withdrawal).1);
+        assert_eq!(install_router_directory(profile, issue), Ok(true));
+        assert_eq!(check_router_directory(profile).unwrap().0, 0);
+        stage(&current);
+        assert!(install_router_directory(profile, issue).is_err_and(|e| e.contains("older")));
+        assert_eq!(load(profile).status, "withdrawn");
+        next.issued_at = withdrawal.issued_at + 1;
+        stage(&sign_with(&signer, &next).1);
+        assert_eq!(install_router_directory(profile, issue), Ok(true));
+        assert_eq!(load(profile).status, "ready");
     }
 
     #[cfg(target_os = "linux")]
@@ -572,6 +612,9 @@ mod tests {
             assert!(verify(key.as_bytes(), &list, body.issued_at).is_err());
         };
         rejected(&body(&[]));
+        let mut contradictory = body(std::slice::from_ref(&first));
+        contradictory.withdraw_all = true;
+        rejected(&contradictory);
         let too_many: Vec<_> = (1..=9)
             .map(|n| RouteHop::new(format!("10.1.0.{n}:19410"), [n; 32]).to_peer_spec())
             .collect();

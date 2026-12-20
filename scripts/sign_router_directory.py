@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create a private Ed25519 publisher key or sign an offline Wobbegong router list."""
+"""Create a private Ed25519 publisher key or sign a Wobbegong router list or withdrawal offline."""
 
 import argparse
 import base64
@@ -137,7 +137,7 @@ def compact(value):
 
 def sign(args, directory):
     try:
-        entries = routers(read_file(args.routers_json))
+        entries = [] if args.command == "withdraw" else routers(read_file(args.routers_json))
     except (ValueError, RecursionError):
         raise SystemExit("Invalid private router list. Check the JSON, operator IDs and pins.") from None
     pem = read_file(args.private_key, key=True)
@@ -149,6 +149,8 @@ def sign(args, directory):
     public = key.public_key().public_bytes(encoding.Encoding.Raw, encoding.PublicFormat.Raw)
     issued = int(time.time())
     body = {"issued_at": issued, "expires_at": issued + args.hours * 3600, "routers": entries}
+    if args.command == "withdraw":
+        body["withdraw_all"] = True
     document = compact({"directory": body, "signature": b64(key.sign(DOMAIN + compact(body)))})
     os.mkdir(args.new_dir.name, 0o700, dir_fd=directory)
     output = os.open(args.new_dir.name, DIRECTORY | os.O_RDONLY, dir_fd=directory)
@@ -178,8 +180,12 @@ def main():
     publish = commands.add_parser("sign", help="Create a new signed directory.", allow_abbrev=False)
     publish.add_argument("private_key", type=Path)
     publish.add_argument("routers_json", type=Path)
-    publish.add_argument("new_dir", type=Path)
-    publish.add_argument("--hours", type=int, choices=range(1, 25), default=1, metavar="1..24")
+    withdraw = commands.add_parser("withdraw", help="Withdraw all private router recommendations.",
+                                   allow_abbrev=False)
+    withdraw.add_argument("private_key", type=Path)
+    for command in (publish, withdraw):
+        command.add_argument("new_dir", type=Path)
+        command.add_argument("--hours", type=int, choices=range(1, 25), default=1, metavar="1..24")
     args = parser.parse_args()
     os.umask(0o077)
     target = args.private_key if args.command == "init" else args.new_dir
@@ -202,7 +208,11 @@ def main():
                 print("Encrypted publisher key created. Keep it offline.")
             else:
                 sign(args, directory)
-                print("Signed private list created. Verify the publisher key separately.")
+                if args.command == "withdraw":
+                    print("Signed withdrawal created. Distribute it to every affected profile. "
+                          "Manually pinned routers remain approved.")
+                else:
+                    print("Signed private list created. Verify the publisher key separately.")
     except (OSError, termios.error, ValueError, TypeError, UnsupportedAlgorithm, KeyboardInterrupt):
         raise SystemExit("Operation failed. Check the terminal, file permissions, key and passphrase.") from None
 

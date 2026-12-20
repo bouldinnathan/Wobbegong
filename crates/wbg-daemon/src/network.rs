@@ -787,7 +787,8 @@ mod tests {
         let b_dir = root.path().join("profile-b");
         let a = DaemonHandle::spawn(profile(&a_dir)).await.unwrap();
         assert!(a.overlay().peers().await.is_empty());
-        install_test_directory(&a_dir, &[east.peer_spec()]);
+        let withdrawal =
+            router_directory::install_withdrawable_test_directory(&a_dir, &[east.peer_spec()]);
         install_test_directory(&b_dir, &[west.peer_spec()]);
         let b = DaemonHandle::spawn(profile(&b_dir)).await.unwrap();
         a.core.network.wake.notify_one();
@@ -826,9 +827,10 @@ mod tests {
         ));
         assert!(a.core.router_links(None).await.unwrap()["links"].as_array().unwrap().iter()
             .any(|link| link["directory_allowed"] == false && link["can_forward_back"] == false));
-        // Removing the signed list withdraws the temporary route, even
+        // A signed withdrawal removes the last temporary route, even
         // when another profile has a healthy router on the same LAN.
-        std::fs::remove_file(a_dir.join("router-directory.json")).unwrap();
+        crate::config::write_atomic_0600(&a_dir.join("router-directory.json"), &withdrawal)
+            .unwrap();
         a.core.network.wake.notify_one();
         tokio::time::timeout(Duration::from_secs(3), async {
             while !a.overlay().peers().await.is_empty() {
@@ -841,6 +843,12 @@ mod tests {
         a.shutdown().await;
         let a = DaemonHandle::spawn(profile(&a_dir)).await.unwrap();
         assert_eq!(a.overlay().hop_public_key(), identity);
+        assert_eq!(
+            a.core.router_links(None).await.unwrap()["directory_status"],
+            "withdrawn"
+        );
+        assert!(a.overlay().peers().await.is_empty());
+        std::fs::remove_file(a_dir.join("router-directory.json")).unwrap();
         assert_eq!(a.core.recommendations().status, "invalid");
         assert!(a.overlay().peers().await.is_empty());
         wait_for_relay(&b, &west.peer_spec()).await;

@@ -68,7 +68,7 @@ The command reads only `router-directory.json` from the issue folder.
 It verifies the list against the profile's pinned key, then replaces
 the list atomically. It never imports the key beside the incoming list.
 To inspect the installed pair, run `wbg directory check "$profile"`.
-This read-only check prints only the router count and expiry on success,
+This read-only check reports the router count or withdrawal and expiry,
 exits nonzero on failure and never probes routers.
 
 Renew before expiry. Reinstalling an identical current issue is safe.
@@ -76,6 +76,35 @@ Even if the installed list has expired, the installer rejects an earlier
 `issued_at` or different content with the same timestamp. It compares
 only against the installed list. Deleting or manually replacing that
 file bypasses the rollback check.
+
+## Withdraw all recommendations
+
+Update affected Linux clients, routers and installers to a development
+build after v0.1.4 first. Older versions reject withdrawal notices. On
+the offline signer, use the list's existing key and a new output folder.
+The notice must have a strictly later `issued_at` than the outgoing list.
+
+```sh
+work="$HOME/.local/share/wobbegong-signing/group-a"
+python3 scripts/sign_router_directory.py withdraw "$work/signer.pem" "$work/withdrawal-001"
+```
+
+The default lifetime is one hour. Append `--hours N` for 1–24 whole hours.
+Distribution is manual. Before expiry, deliver the signed notice to each
+affected profile and set `incoming` to the received folder. For a separate
+[transit list](#use-a-backup-path-for-dms), use its own signer and set
+`profile` to that profile's `transit/` directory for both commands.
+
+```sh
+wbg directory install "$profile" "$incoming" &&
+  wbg directory check "$profile"
+```
+
+Only that list's temporary recommendations are withdrawn. Manual pins,
+router approvals, LAN discovery and mesh policy stay unchanged. Keep the
+notice installed after expiry so the installer still rejects older issues.
+To resume recommendations, sign and install a normal list with a strictly
+later `issued_at` than the notice.
 
 ## Rotate a private directory signer
 
@@ -376,9 +405,12 @@ shown above, without whitespace or a trailing newline. Use Ed25519 and
 unpadded base64url for the signature and router keys.
 
 - Use Unix seconds. The list must be current and valid for at most 24 hours.
-- Limit the file to 4096 bytes and one to eight entries. Each entry needs
+- Limit the file to 4096 bytes. Normal lists require 1–8 entries. Each needs
   a unique operator ID, private IPv4 endpoint with port and public key.
   Operator IDs contain 1–32 lowercase ASCII letters, digits or hyphens.
+- For withdrawals, sign the inner fields in the exact order shown in
+  `{"issued_at":1800000001,"expires_at":1800003601,"routers":[],"withdraw_all":true}`.
+  An empty list without the explicit withdrawal flag is rejected.
 - Check operator independence yourself. Distinct names or keys cannot
   establish ownership. Deliver replacements before expiry and remove
   revoked entries promptly. There is no instant remote revocation or
