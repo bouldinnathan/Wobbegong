@@ -63,11 +63,11 @@ rejected reuse of a pairing code, restarted locked, reopened the same
 account over SSH and released the vault lock on stop. Ubuntu 26.04 is
 outside the installer support list.
 
-An isolated Ubuntu 24.04 system also passed the v0.1.2 to v0.1.3 APT
-upgrade. The installer migrated the old repository, enabled automatic
+Isolated Ubuntu 24.04 and Debian 13 systems both passed the v0.1.2 to
+v0.1.3 APT upgrade. The installer migrated the old repository, enabled automatic
 updates on request, preserved the choice on Enter and removed the
 preference on opt-out. After removal and reinstall the original account
-unlocked. REL-14 tracks the separate Debian 13 check.
+unlocked on both systems.
 
 ### Linux v0.1.2 release check
 
@@ -181,7 +181,7 @@ browser access behind SSH. Review protocol changes independently.
 - [x] REL-11 [released] Show effective update settings, last result and running versus installed versions. Offer safe restart choices and warn about vault locking.
 - [x] REL-12 [released] Remove only project services, timers and feed entries on request. Preserve data by default and document separate permanent deletion.
 - [x] REL-13 [released] Verify fresh install and upgrade on Ubuntu 24.04, including APT migration and update preferences.
-- [ ] REL-14 Verify fresh install and upgrade on Debian 13, including removal, reinstall and same-account unlock.
+- [x] REL-14 [released] Verify fresh install and upgrade on Debian 13, including removal, reinstall and same-account unlock.
 - [x] REL-15 [released] Verify fresh install and upgrade on Arch Linux, including pacman migration and full-system upgrade consent.
 - [x] REL-16 [released] Verify fresh install and upgrade on Manjaro, including timer changes, removal and preserved node identity.
 - [x] REL-17 [released] Check Firefox and Chromium launcher pairing, a second browser, cancellation and manual recovery without leaking codes.
@@ -302,8 +302,8 @@ kept its route. User and device membership controls are tracked separately.
 
 The development build rejects repeated router identities, including aliases,
 and immediate reversals on a live link. Each forwarded frame must be
-smaller than its enclosing frame. A relay remembers up to 8,192 fingerprints
-of sealed frames for at most ten seconds in memory. It drops exact replays
+smaller than its enclosing frame. A relay checks a ten-second window
+of up to 8,192 sealed frame fingerprints in memory. It drops exact replays
 and applies per-link and shared forwarding limits. In a three-router cycle
 an exact replay was dropped at the first router and a fresh DM frame
 reached the recipient. Automatic route choice and failover remain NET-26.

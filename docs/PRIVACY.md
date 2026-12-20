@@ -84,8 +84,9 @@ Account and device membership checks remain separate work.
 
 Relays keep a short in-memory record of sealed frame fingerprints to
 discard duplicate traffic. A relay can recognize identical ciphertext
-during that window. The record holds at most 8,192 entries for up to ten
-seconds. It contains no destination, account name or message text. It
+during that window. The record holds at most 8,192 entries. On each new
+forward, the relay discards entries at least ten seconds old. All entries
+disappear on shutdown. It contains no destination, account name or message text. It
 is never written to the mailbox or logs. Fresh retries use new envelopes.
 
 ## Private-alpha identity, storage and cleanup — 2026-10-18
