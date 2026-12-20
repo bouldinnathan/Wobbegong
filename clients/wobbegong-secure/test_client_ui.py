@@ -6418,6 +6418,7 @@ await relayDestination.dispatch("change");
 await restoreRelay.click();
 if (relayRestoreCalls.length !== 1 ||
     relayRestoreCalls[0].path !== "/api/v1/messages/seed-read-msg-1/attachments/2/restore-relay-copy-to" ||
+    relayRestoreCalls[0].body.include_details !== true ||
     !relayRestoreCalls[0].body.user_consented || relayRestoreCalls[0].body.relay_spec !== chosenSpec ||
     videoRequests().length !== 2) {
   throw new Error("Restoring to one relay must use the selected key and the stored attachment");
@@ -6431,6 +6432,7 @@ nextRelayReport = { replicas_stored: 1, relays_attempted: 2, relays_paused: 1, r
 await restoreRelay.click();
 if (relayRestoreCalls.length !== 2 ||
     relayRestoreCalls[1].path !== "/api/v1/messages/seed-read-msg-1/attachments/2/restore-relay-copy" ||
+    relayRestoreCalls[1].body.include_details !== true ||
     relayRestoreCalls[1].body.relay_spec !== undefined || videoRequests().length !== 2) {
   throw new Error("The all-relay restore must require choosing that destination");
 }
@@ -6460,16 +6462,31 @@ if (!copyBetweenRelays.disabled ||
 }
 destination.value = handoffDestinationSpec;
 await destination.dispatch("change");
+nextRelayReport = {
+  replicas_stored: 1, relays_attempted: 1,
+  recovery: { verified_local_bytes: 0, verified_remote_bytes: 2048, recovery_ms: 230,
+    replication_ms: 1500, acknowledged_copy_bytes: 2048, storage_service: "unverified" },
+};
 await copyBetweenRelays.click();
 const handoff = relayRestoreCalls.at(-1);
 if (relayRestoreCalls.length !== 3 ||
     handoff.path !== "/api/v1/messages/seed-read-msg-1/attachments/1/handoff-relay-copy" ||
+    handoff.body.include_details !== true ||
     handoff.body.source_relay !== chosenSpec || handoff.body.destination_relay !== handoffDestinationSpec ||
     !handoff.body.user_consented || videoRequests().length !== 2) {
   throw new Error("A handoff must use both selected relay pins without fetching video into the browser");
 }
+const recoveryText = collectText(attachmentCard("session.webm"));
+if (!recoveryText.includes("Verified 0 B on this device and 2.0 KiB from relays in 230 ms") ||
+    !recoveryText.includes("Copy took 1.5 s with 2.0 KiB of payload acknowledged") ||
+    !recoveryText.includes("does not prove new storage or earn credit")) {
+  throw new Error("The attachment must distinguish verified source bytes from relay acknowledgments");
+}
 nextRelayReport = { replicas_stored: 0, relays_attempted: 1, relays_paused: 1, relays_without_space: 0 };
 await copyBetweenRelays.click();
+if (collectText(attachmentCard("session.webm")).includes("payload acknowledged")) {
+  throw new Error("A retry without recovery details must clear the previous copy report");
+}
 if (!collectText(byId.get("toast-container")).includes("No relay confirmed this copy. 1 relay paused uploads")) {
   throw new Error("A paused destination must be reported as the cause of the failed copy");
 }
@@ -6483,6 +6500,7 @@ nextRelayReport = { replicas_stored: 1, relays_attempted: 1, relays_without_spac
 await copyBetweenRelays.click();
 const repair = relayRestoreCalls.at(-1);
 if (repair.path !== "/api/v1/messages/seed-read-msg-1/attachments/1/repair-relay-copy" ||
+    repair.body.include_details !== true ||
     repair.body.relay_spec !== handoffDestinationSpec || !repair.body.user_consented ||
     repair.body.source_relay !== undefined || videoRequests().length !== 2) {
   throw new Error("Repair must send only the selected destination without fetching video into the browser");

@@ -2671,7 +2671,7 @@ async fn dispatch_json_route(
                     .await?;
                 return Ok(json!({ "id": id }));
             }
-            let (consent, route) = match *action {
+            let (consent, route, include_details) = match *action {
                 "handoff-relay-copy" => {
                     let request: HandoffRelayCopyRequest = parse_json_body(body)?;
                     (
@@ -2681,6 +2681,7 @@ async fn dispatch_json_route(
                             destination: request.destination_relay,
                             expected_vault_lock_generation: request.expected_vault_lock_generation,
                         },
+                        request.include_details,
                     )
                 }
                 "restore-relay-copy-to" | "repair-relay-copy" => {
@@ -2690,15 +2691,19 @@ async fn dispatch_json_route(
                     } else {
                         RelayCopyRoute::Local(Some(request.relay_spec))
                     };
-                    (request.user_consented, route)
+                    (request.user_consented, route, request.include_details)
                 }
                 _ => {
                     let request: RestoreRelayCopyRequest = parse_json_body(body)?;
-                    (request.user_consented, RelayCopyRoute::Local(None))
+                    (
+                        request.user_consented,
+                        RelayCopyRoute::Local(None),
+                        request.include_details,
+                    )
                 }
             };
             to_val(
-                core.restore_relay_copy(msg_id, index, consent, route)
+                core.restore_relay_copy(msg_id, index, consent, route, include_details)
                     .await?,
             )
         }

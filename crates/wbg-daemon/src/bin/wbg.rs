@@ -2279,6 +2279,10 @@ fn execute_subcommand(
                     | "share-to-dm" => {
                         let mut action = sub.as_str();
                         let consent = take_flag(&mut rest, "--consent");
+                        let copy_details = matches!(
+                            action,
+                            "restore-relay-copy" | "handoff-relay-copy" | "repair-relay-copy"
+                        ) && take_flag(&mut rest, "--details");
                         let operation_id = if sub == "share-to-dm" {
                             take_opt(&mut rest, "--operation-id")?
                         } else {
@@ -2289,7 +2293,7 @@ fn execute_subcommand(
                         let index = pop_positional(&mut rest, "attachment_index")?
                             .parse::<usize>()
                             .map_err(|_| "invalid attachment index".to_string())?;
-                        let body = if sub == "check-relays" {
+                        let mut body = if sub == "check-relays" {
                             let details = take_flag(&mut rest, "--details");
                             if consent || !rest.is_empty() {
                                 return Err(
@@ -2327,7 +2331,7 @@ fn execute_subcommand(
                             match (from, to) {
                                 (Some(source), Some(destination)) if consent && rest.is_empty() =>
                                     json!({ "user_consented": true, "source_relay": source, "destination_relay": destination }),
-                                _ => return Err("usage: wbg media handoff-relay-copy MESSAGE_ID ATTACHMENT_INDEX --from HOST:PORT#KEY --to HOST:PORT#KEY --consent".into()),
+                                _ => return Err("usage: wbg media handoff-relay-copy MESSAGE_ID ATTACHMENT_INDEX --from HOST:PORT#KEY --to HOST:PORT#KEY --consent [--details]".into()),
                             }
                         } else if matches!(
                             sub.as_str(),
@@ -2338,15 +2342,20 @@ fn execute_subcommand(
                                     json!({ "user_consented": true, "relay_spec": relay_spec })
                                 }
                                 _ => {
+                                    let options = if sub == "repair-relay-copy" {
+                                        " [--details]"
+                                    } else {
+                                        ""
+                                    };
                                     return Err(format!(
-                                        "usage: wbg media {sub} MESSAGE_ID ATTACHMENT_INDEX --to HOST:PORT#KEY --consent"
+                                        "usage: wbg media {sub} MESSAGE_ID ATTACHMENT_INDEX --to HOST:PORT#KEY --consent{options}"
                                     ));
                                 }
                             }
                         } else {
                             let relay = take_opt(&mut rest, "--relay")?;
                             if !consent || !rest.is_empty() {
-                                return Err("usage: wbg media restore-relay-copy MESSAGE_ID ATTACHMENT_INDEX [--relay HOST:PORT#KEY] --consent".into());
+                                return Err("usage: wbg media restore-relay-copy MESSAGE_ID ATTACHMENT_INDEX [--relay HOST:PORT#KEY] --consent [--details]".into());
                             }
                             if let Some(relay_spec) = relay {
                                 action = "restore-relay-copy-to";
@@ -2355,6 +2364,9 @@ fn execute_subcommand(
                                 json!({ "user_consented": true })
                             }
                         };
+                        if copy_details {
+                            body["include_details"] = json!(true);
+                        }
                         (
                             "POST",
                             format!("/api/v1/messages/{message_id}/attachments/{index}/{action}"),
@@ -2637,9 +2649,10 @@ fn usage_text() -> &'static str {
         "  media cleanup <PREVIEW_ID> --consent\n",
         "  media compact            Reclaim unused blockstore disk space with the daemon stopped\n",
         "  media reclaim-expired-relay --consent\n",
-        "  media restore-relay-copy <MESSAGE_ID> <ATTACHMENT_INDEX> [--relay HOST:PORT#KEY] --consent\n",
-        "  media handoff-relay-copy <MESSAGE_ID> <ATTACHMENT_INDEX> --from HOST:PORT#KEY --to HOST:PORT#KEY --consent\n",
-        "  media repair-relay-copy <MESSAGE_ID> <ATTACHMENT_INDEX> --to HOST:PORT#KEY --consent\n",
+        "  media restore-relay-copy <MESSAGE_ID> <ATTACHMENT_INDEX> [--relay HOST:PORT#KEY] --consent [--details]\n",
+        "  media handoff-relay-copy <MESSAGE_ID> <ATTACHMENT_INDEX> --from HOST:PORT#KEY --to HOST:PORT#KEY --consent [--details]\n",
+        "  media repair-relay-copy <MESSAGE_ID> <ATTACHMENT_INDEX> --to HOST:PORT#KEY --consent [--details]\n",
+        "    Add --details to see bytes recovered locally and from relays, elapsed time and acknowledged copies.\n",
         "  media schedule-relay-repair <MESSAGE_ID> <ATTACHMENT_INDEX> --to HOST:PORT#KEY --consent\n",
         "  media relay-repairs\n",
         "  media cancel-relay-repair <SCHEDULE_ID>\n",

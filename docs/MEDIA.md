@@ -564,12 +564,28 @@ check leaves the destination untouched.
 
 ```sh
 wbg media repair-relay-copy MESSAGE_ID ATTACHMENT_INDEX \
-  --to 'DESTINATION_HOST:PORT#KEY' --consent
+  --to 'DESTINATION_HOST:PORT#KEY' --consent --details
 ```
 
 The command reports confirmation, a pause, or a quota refusal from the
 destination. Exit status `0` means the destination acknowledged the complete
 copy. This is a one-time repair.
+
+The **Relay copy** panel shows the last manual transfer in this conversation.
+On the command line, add `--details` to `restore-relay-copy`,
+`handoff-relay-copy` or `repair-relay-copy` for the same information in
+`recovery`. Leaving it off keeps the original response.
+
+- `verified_local_bytes` and `verified_remote_bytes` count each authenticated
+  encrypted part once, including its tag. Recovery time includes verification.
+  Failed reads, duplicate requests and protocol overhead are excluded.
+- `replication_ms` measures the subsequent copy attempt. A paused destination
+  can leave `acknowledged_copy_bytes` at zero even after a complete recovery.
+  Each acknowledged copy counts one encrypted payload, including when a
+  relay already held that exact copy.
+- `storage_service` stays `unverified`. A relay's reply does not establish
+  fresh disk allocation, independent custody or earned storage credit.
+  **Check relay copies** still reports availability without fetching bytes.
 
 #### Maintain a relay copy in the background
 

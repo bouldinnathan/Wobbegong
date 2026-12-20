@@ -6504,6 +6504,24 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
             "relays_without_space": full,
         })
     };
+    let check_recovery = |mut report: Value, local: u64, remote: u64| {
+        let details = report.as_object_mut().unwrap().remove("recovery").unwrap();
+        let copies = report["replicas_stored"].as_u64().unwrap();
+        // A short operation can take zero milliseconds. Only acknowledged copies
+        // count toward payload, and none proves independent storage service.
+        assert_eq!(
+            details,
+            json!({
+                "verified_local_bytes": local,
+                "verified_remote_bytes": remote,
+                "recovery_ms": details["recovery_ms"].as_u64().unwrap(),
+                "replication_ms": details["replication_ms"].as_u64().unwrap(),
+                "acknowledged_copy_bytes": (local + remote) * copies,
+                "storage_service": "unverified",
+            })
+        );
+        report
+    };
     assert_eq!(
         sender_api
             .post(&restore_path, json!({ "user_consented": false }))
@@ -6764,9 +6782,16 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
     assert_eq!(status, 200);
     assert_eq!(downloaded["data_b64"], STANDARD.encode([11_u8; 10]));
     assert_eq!(downloaded["available_offline"], true);
+    let (status, restored) = recipient_api
+        .post(
+            &restore_path,
+            json!({"user_consented": true, "include_details": true}),
+        )
+        .await;
+    assert_eq!(status, 200);
     assert_eq!(
-        recipient_api.post(&restore_path, approved.clone()).await,
-        (200, replication_report(1, 2, 1))
+        check_recovery(restored, 10 + 16, 0),
+        replication_report(1, 2, 1)
     );
     assert_eq!(
         replacement_api.get("/api/v1/status").await.1["media_storage"]["used_bytes"],
@@ -7158,6 +7183,7 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
     );
     let current = recipient_api.get("/api/v1/status").await.1;
     let mut earlier_session = request(&source_spec, &replacement_spec, true);
+    earlier_session["include_details"] = json!(true);
     earlier_session["expected_vault_lock_generation"] =
         json!(current["vault_lock_generation"].as_u64().unwrap() + 1);
     assert_eq!(
@@ -7204,6 +7230,7 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
                     "--to",
                     &destination,
                     "--consent",
+                    "--details",
                 ],
                 b"",
             )
@@ -7232,6 +7259,7 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
     let failed_repair = run_repair().await.unwrap();
     assert_eq!(failed_repair.status.code(), Some(1));
     let failed_repair: Value = serde_json::from_slice(&failed_repair.stdout).unwrap();
+    let failed_repair = check_recovery(failed_repair, 0, 48 + 16);
     assert_eq!(failed_repair["replicas_stored"], 0);
     assert_eq!(failed_repair["relays_paused"], 1);
     assert_eq!(
@@ -7283,8 +7311,9 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
         "{}",
         String::from_utf8_lossy(&repaired.stdout)
     );
+    let repaired = serde_json::from_slice(&repaired.stdout).unwrap();
     assert_eq!(
-        serde_json::from_slice::<Value>(&repaired.stdout).unwrap(),
+        check_recovery(repaired, 0, 48 + 16),
         replication_report(1, 1, 0)
     );
     let report = run_batch("23", "24", true).await.unwrap();

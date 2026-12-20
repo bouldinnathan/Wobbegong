@@ -1,9 +1,9 @@
 //! Restore a relay replica from an authorized DM's device or relay copy.
 
 use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::{sync::watch, task::JoinHandle};
 use wbg_crypto::{
     AttachmentCapability, BlobCid, MEDIA_CHUNK_BYTES, MediaKey, SUITE_TAG, decrypt_media_chunk,
@@ -26,6 +26,8 @@ const REPAIR_TICK: Duration = Duration::from_secs(15);
 #[serde(deny_unknown_fields)]
 pub(crate) struct RestoreRelayCopyRequest {
     pub(crate) user_consented: bool,
+    #[serde(default)]
+    pub(crate) include_details: bool,
 }
 
 #[derive(Deserialize)]
@@ -33,6 +35,15 @@ pub(crate) struct RestoreRelayCopyRequest {
 pub(crate) struct RestoreRelayCopyToRequest {
     pub(crate) user_consented: bool,
     pub(crate) relay_spec: String,
+    #[serde(default)]
+    pub(crate) include_details: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ScheduleRelayRepairRequest {
+    user_consented: bool,
+    relay_spec: String,
 }
 
 #[derive(Deserialize)]
@@ -42,6 +53,28 @@ pub(crate) struct HandoffRelayCopyRequest {
     pub(crate) source_relay: String,
     pub(crate) destination_relay: String,
     pub(crate) expected_vault_lock_generation: Option<u64>,
+    #[serde(default)]
+    pub(crate) include_details: bool,
+}
+
+#[derive(Serialize)]
+pub(crate) struct RelayRepairReport {
+    #[serde(flatten)]
+    replication: MediaReplicationReport,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovery: Option<RecoveryDetails>,
+}
+
+// An acknowledgment can be an idempotent retry. It cannot establish
+// new physical allocation, independent service or earned credit.
+#[derive(Serialize)]
+struct RecoveryDetails {
+    verified_local_bytes: u64,
+    verified_remote_bytes: u64,
+    recovery_ms: u128,
+    replication_ms: u128,
+    acknowledged_copy_bytes: u64,
+    storage_service: &'static str,
 }
 
 pub(crate) enum RelayCopyRoute {
@@ -211,7 +244,8 @@ impl DaemonCore {
         index: usize,
         user_consented: bool,
         route: RelayCopyRoute,
-    ) -> Result<MediaReplicationReport> {
+        include_details: bool,
+    ) -> Result<RelayRepairReport> {
         if !user_consented {
             return Err(DaemonError::ConsentRequired);
         }
@@ -269,8 +303,13 @@ impl DaemonCore {
             .map_err(|_| DaemonError::Conflict("another attachment transfer is running".into()))?;
         let cap = repair_capability(&access.attachment)?;
         let handle = media_replica_handle(cap.blob_cid.as_bytes(), &cap.media_key);
-        self.transfer_repair(source, &destinations, &access, &cap, handle)
-            .await
+        let (replication, recovery) = self
+            .transfer_repair(source, &destinations, &access, &cap, handle)
+            .await?;
+        Ok(RelayRepairReport {
+            replication,
+            recovery: include_details.then_some(recovery),
+        })
     }
 
     async fn transfer_repair(
@@ -280,9 +319,12 @@ impl DaemonCore {
         access: &ReplicaRepairAccess<'_>,
         cap: &AttachmentCapability,
         handle: [u8; 32],
-    ) -> Result<MediaReplicationReport> {
+    ) -> Result<(MediaReplicationReport, RecoveryDetails)> {
         // validate_replica_extent caps the single in-flight buffer at 64 MiB.
         // Retain only ciphertext until both ordered digests have passed.
+        let started = Instant::now();
+        let mut verified_local_bytes = 0_u64;
+        let mut verified_remote_bytes = 0_u64;
         let expected = access
             .attachment
             .sha256_or_b3
@@ -306,8 +348,9 @@ impl DaemonCore {
                             .map(|part| (bytes, Zeroizing::new(part)))
                     })
             };
-            let (ciphertext, plaintext) = if let Some(verified) = local {
-                verified
+            let (ciphertext, plaintext) = if let Some((bytes, part)) = local {
+                verified_local_bytes += bytes.len() as u64;
+                (bytes, part)
             } else {
                 let sources = match &source {
                     RepairSource::Local => {
@@ -322,10 +365,13 @@ impl DaemonCore {
                         automatic_sources.as_deref().unwrap_or_default()
                     }
                 };
-                self.fetch_authenticated_media_chunk(sources, handle, index, cap, || {
-                    self.check_replica_repair(access)
-                })
-                .await?
+                let (bytes, part) = self
+                    .fetch_authenticated_media_chunk(sources, handle, index, cap, || {
+                        self.check_replica_repair(access)
+                    })
+                    .await?;
+                verified_remote_bytes += bytes.len() as u64;
+                (bytes, part)
             };
             ciphertext_digest.update(&ciphertext);
             if let Some(digest) = &mut plaintext_digest {
@@ -341,15 +387,27 @@ impl DaemonCore {
                 "attachment digest mismatch".into(),
             ));
         }
-        self.replicate_media_chunks(handle, &chunks, destinations, Some(access))
-            .await
+        let recovered = Instant::now();
+        let replication = self
+            .replicate_media_chunks(handle, &chunks, destinations, Some(access))
+            .await?;
+        let recovery = RecoveryDetails {
+            verified_local_bytes,
+            verified_remote_bytes,
+            recovery_ms: recovered.duration_since(started).as_millis(),
+            replication_ms: recovered.elapsed().as_millis(),
+            acknowledged_copy_bytes: (verified_local_bytes + verified_remote_bytes)
+                .saturating_mul(replication.replicas_stored as u64),
+            storage_service: "unverified",
+        };
+        Ok((replication, recovery))
     }
 
     pub(crate) async fn schedule_relay_repair(
         &self,
         message_id: &str,
         index: usize,
-        request: RestoreRelayCopyToRequest,
+        request: ScheduleRelayRepairRequest,
     ) -> Result<i64> {
         if !request.user_consented {
             return Err(DaemonError::ConsentRequired);
@@ -516,9 +574,9 @@ impl DaemonCore {
             )
             .await
         {
-            Ok(report) if report.replicas_stored == 1 => "confirmed",
-            Ok(report) if report.relays_paused == Some(1) => "destination_paused",
-            Ok(report) if report.relays_without_space == 1 => "destination_full",
+            Ok((report, _)) if report.replicas_stored == 1 => "confirmed",
+            Ok((report, _)) if report.relays_paused == Some(1) => "destination_paused",
+            Ok((report, _)) if report.relays_without_space == 1 => "destination_full",
             Err(DaemonError::NotFound(_)) => "source_unavailable",
             _ => "unconfirmed",
         }
