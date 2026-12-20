@@ -2446,6 +2446,58 @@ async fn incoming_router_link_carries_a_dm_back_to_its_initiator() {
 }
 
 #[tokio::test]
+async fn private_router_directory_keeps_links_out_of_bootstrap_and_queries() {
+    let upstream = OverlayNode::bind_loopback(true).await.unwrap();
+    let private = OverlayNode::bind(OverlayConfig {
+        relay_enabled: true,
+        private_router_directory: true,
+        ..OverlayConfig::default()
+    })
+    .await
+    .unwrap();
+    let downstream = OverlayNode::bind_loopback(true).await.unwrap();
+    let client = OverlayNode::bind_loopback(false).await.unwrap();
+
+    // Give the upstream a real directory entry before the private router binds.
+    upstream
+        .connect_relay(&downstream.peer_spec())
+        .await
+        .unwrap();
+    private.connect_relay(&upstream.peer_spec()).await.unwrap();
+    downstream
+        .connect_relay(&private.peer_spec())
+        .await
+        .unwrap();
+    client.connect_relay(&private.peer_spec()).await.unwrap();
+
+    // The operator still sees live links for approval in either direction.
+    assert_eq!(
+        private.relay_peers().await,
+        vec![upstream.local_route_hop()]
+    );
+    assert_eq!(
+        upstream.inbound_router_links().await,
+        vec![private.local_route_hop()]
+    );
+    assert_eq!(
+        private.inbound_router_links().await,
+        vec![downstream.local_route_hop()]
+    );
+    assert!(private.known_relay_specs().await.is_empty());
+    assert!(private.discover_mesh_relays().await.is_empty());
+
+    // An ordinary client knows only the private router it explicitly dialed.
+    assert_eq!(client.known_relay_specs().await, vec![private.peer_spec()]);
+    assert_eq!(
+        client.discover_mesh_relays().await,
+        vec![private.peer_spec()]
+    );
+    for node in [upstream, private, downstream, client] {
+        node.shutdown();
+    }
+}
+
+#[tokio::test]
 async fn known_relays_gossip_across_three_nodes_and_adversarial_sanitization() {
     use crate::MAX_GOSSIPED_RELAYS;
     use crate::node::sanitize_relay_spec;

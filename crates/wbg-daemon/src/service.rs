@@ -355,6 +355,7 @@ impl DaemonCore {
             enable_quic: false,
             quic_listen_addr: None,
             relay_enabled: config.relay_enabled,
+            private_router_directory: config.private_router_directory,
             relay_forward_bytes_per_sec: config
                 .managed_router
                 .then_some(MANAGED_ROUTER_FORWARD_BYTES_PER_SEC),
@@ -411,7 +412,7 @@ impl DaemonCore {
         });
 
         core.install_overlay_call_handler().await;
-        if core.config.relay_enabled {
+        if core.config.relay_enabled && !core.config.private_router_directory {
             core.overlay
                 .set_inbound_router_pins(
                     crate::config::read_inbound_routers(&core.config.data_dir).unwrap_or_default(),
@@ -437,11 +438,14 @@ impl DaemonCore {
                 }
             }));
         }
-        if core.discovery_allowed() {
+        if core.discovery_allowed() || core.config.private_router_directory {
             tasks.push(Self::spawn_network_worker(
                 Arc::clone(&core),
                 shutdown_rx.clone(),
             ));
+            if core.config.private_router_directory {
+                core.network.wake.notify_one();
+            }
         }
         if !core.config.relay_enabled {
             if core.relay_forwarding_allowed() {
@@ -1076,6 +1080,15 @@ impl DaemonCore {
         }
         let _guard = self.relay_pins.write().await;
         let mut pins = read_inbound_routers(&self.config.data_dir)?;
+        let directory = self
+            .config
+            .private_router_directory
+            .then(|| self.recommendations());
+        let allowed = |hop: &RouteHop| {
+            directory
+                .as_ref()
+                .is_none_or(|d| d.pins.contains(&hop.to_peer_spec()))
+        };
         let live = self.overlay.inbound_router_links().await;
         if let Some((identity, approved)) = change {
             if approved {
@@ -1083,6 +1096,11 @@ impl DaemonCore {
                     .iter()
                     .find(|h| fingerprint(&h.hop_pk) == identity)
                     .ok_or_else(|| DaemonError::NotFound("connected router".into()))?;
+                if !allowed(hop) {
+                    return Err(DaemonError::Forbidden(
+                        "the router must be in the current signed directory".into(),
+                    ));
+                }
                 if !pins.contains(hop) {
                     if pins
                         .iter()
@@ -1102,8 +1120,9 @@ impl DaemonCore {
                 &self.config.data_dir.join(INBOUND_ROUTERS),
                 &serde_json::to_vec(&specs)?,
             )?;
-            self.overlay.set_inbound_router_pins(pins.clone()).await;
         }
+        let permitted = pins.iter().filter(|hop| allowed(hop)).cloned().collect();
+        self.overlay.set_inbound_router_pins(permitted).await;
         let legacy = self.overlay.legacy_router_links().await;
         let mut links: Vec<_> = live
             .iter()
@@ -1114,7 +1133,8 @@ impl DaemonCore {
                     "address": hop.addr, "fingerprint": fingerprint(&hop.hop_pk),
                     "connected": live.contains(hop) || legacy.contains(hop), "approved": pins.contains(hop),
                     "update_required": legacy.contains(hop), "direction": "incoming",
-                    "can_forward_back": live.contains(hop) && pins.contains(hop),
+                    "directory_allowed": allowed(hop),
+                    "can_forward_back": live.contains(hop) && pins.contains(hop) && allowed(hop),
                 })
             })
             .collect();
@@ -1127,6 +1147,7 @@ impl DaemonCore {
         )
         .router_session();
         let upstreams = self.overlay.relay_peers().await;
+        let outgoing_connected = !upstreams.is_empty();
         let mut probes = stream::iter(upstreams)
             .map(|hop| {
                 let own = &own;
@@ -1140,7 +1161,12 @@ impl DaemonCore {
         while let Some(link) = probes.next().await {
             links.push(link);
         }
-        Ok(json!({"links": links}))
+        Ok(json!({
+            "links": links,
+            "directory_status": directory.map(|d| d.status),
+            "outgoing_connected": outgoing_connected,
+            "incoming_observed": !live.is_empty(),
+        }))
     }
 
     pub(crate) async fn relay_upload_policy(
@@ -2413,7 +2439,10 @@ impl DaemonCore {
         make_primary: bool,
     ) -> Result<ConnectPeerResponse> {
         let (dial_addr, _display_domain) = normalize_relay_endpoint(raw_addr.trim())?;
-        if self.network.offline() || !self.config.peer_spec_allowed(&dial_addr) {
+        if self.config.private_router_directory
+            || self.network.offline()
+            || !self.config.peer_spec_allowed(&dial_addr)
+        {
             return Err(DaemonError::RemoteTransportDisabled);
         }
 

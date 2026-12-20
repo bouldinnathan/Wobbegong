@@ -867,6 +867,28 @@ fn router_links_command(data_dir: &Path, args: &[String]) -> Result<ExitCode, St
         .as_array()
         .filter(|_| status == 200)
         .ok_or("Could not list router links. Check the router service and its saved approvals.")?;
+    if wanted.is_none() {
+        match result["directory_status"].as_str() {
+            Some("ready") => println!("Private router list verified."),
+            Some("absent") => println!(
+                "Running independently. Add a signed router list and its trusted publisher key to connect."
+            ),
+            Some(_) => println!(
+                "Private router list unavailable. Check its signature, expiry, permissions and the system clock."
+            ),
+            None => {}
+        }
+        if let (Some(outgoing), Some(incoming)) = (
+            result["outgoing_connected"].as_bool(),
+            result["incoming_observed"].as_bool(),
+        ) {
+            println!(
+                "Outgoing router link {}. Incoming router link {}. Public reachability is untested.",
+                if outgoing { "connected" } else { "absent" },
+                if incoming { "observed" } else { "unconfirmed" }
+            );
+        }
+    }
     let mut matched = false;
     for link in links {
         let fingerprint = link["fingerprint"]
@@ -890,6 +912,18 @@ fn router_links_command(data_dir: &Path, args: &[String]) -> Result<ExitCode, St
         }
         let approved = link["approved"] == true;
         let connected = link["connected"] == true;
+        if link["directory_allowed"] == false && wanted != Some(false) {
+            if supplied.is_none_or(|value| value == fingerprint) {
+                matched = true;
+                println!(
+                    "{address}  {fingerprint}  Outside this private router list. Return forwarding is disabled."
+                );
+                if wanted == Some(true) && supplied.is_some() {
+                    return Err("Ask the directory operator to authorize this router first.".into());
+                }
+            }
+            continue;
+        }
         if link["update_required"] == true && wanted != Some(false) {
             matched |= wanted.is_none();
             println!(

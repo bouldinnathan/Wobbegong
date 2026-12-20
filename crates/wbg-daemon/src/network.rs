@@ -319,7 +319,10 @@ impl DaemonCore {
 
     // A manual network takes priority, even when all of its routers are down.
     // Never add a recommendation to an existing private configuration.
-    fn recommendations(&self) -> Directory {
+    pub(super) fn recommendations(&self) -> Directory {
+        if self.config.private_router_directory {
+            return router_directory::load(&self.config.data_dir);
+        }
         if self.discovery_allowed()
             && self.config.bootstrap_relays.is_empty()
             && read_saved_relays(&self.config.data_dir).is_ok_and(|pins| pins.is_empty())
@@ -417,6 +420,7 @@ impl DaemonCore {
         tokio::spawn(async move {
             let mut last_scan = None;
             let mut previous = Vec::new();
+            let mut notify_first = core.config.notify_first_router;
             let mut retries = RelayRetries::default();
             let mut cursor = 0;
             loop {
@@ -438,6 +442,23 @@ impl DaemonCore {
                             }
                         }
                         previous = directory.pins;
+                        if core.config.private_router_directory {
+                            // Router profiles have no vault. The directory is
+                            // their only source of outbound connection pins.
+                            {
+                                let _guard = core.relay_pins.write().await;
+                                let mut incoming = crate::config::read_inbound_routers(&core.config.data_dir)
+                                    .unwrap_or_default();
+                                incoming.retain(|hop| previous.contains(&hop.to_peer_spec()));
+                                core.overlay.set_inbound_router_pins(incoming).await;
+                            }
+                            core.try_recommendations(&previous, None, &mut retries, &mut cursor).await;
+                            if notify_first && !core.overlay.relay_peers().await.is_empty() {
+                                notify_first = false;
+                                eprintln!("Connected to the first router in your private directory.");
+                            }
+                            return;
+                        }
                         let Ok(mut session) = core.vault_session().await else {
                             core.network.nearby.lock().await.clear();
                             last_scan = None;
@@ -465,7 +486,7 @@ impl DaemonCore {
                         };
                         let valid = session.clone();
                         let _ = during_vault_session(&mut session, async {
-                            tokio::join!(scan, core.try_recommendations(&previous, &valid, &mut retries, &mut cursor));
+                            tokio::join!(scan, core.try_recommendations(&previous, Some(&valid), &mut retries, &mut cursor));
                             Ok(())
                         }).await;
                     } => {},
@@ -477,7 +498,7 @@ impl DaemonCore {
     async fn try_recommendations(
         &self,
         pins: &[String],
-        session: &watch::Receiver<()>,
+        session: Option<&watch::Receiver<()>>,
         retries: &mut RelayRetries,
         cursor: &mut usize,
     ) {
@@ -512,7 +533,11 @@ impl DaemonCore {
             attempts.push(async move {
                 let _guard = self.relay_pins.read().await;
                 let check = || {
-                    require_vault_session(session)?;
+                    match session {
+                        Some(session) => require_vault_session(session)?,
+                        None if self.config.private_router_directory => {}
+                        None => return Err(DaemonError::VaultLocked),
+                    }
                     if !self.config.peer_spec_allowed(pin)
                         || !self.recommendations().pins.contains(pin)
                     {
@@ -533,7 +558,7 @@ impl DaemonCore {
         }
         while let Some((pin, connected)) = attempts.next().await {
             retries.record(pin.clone(), connected);
-            if connected {
+            if connected && !self.config.private_router_directory {
                 let _ = self.reconcile_primary_relay(None, false).await;
                 self.outbox_notify.notify_one();
                 self.sync_notify.notify_one();
@@ -588,6 +613,86 @@ mod tests {
         })
         .await
         .expect("only the authorized router should be live");
+    }
+
+    #[tokio::test]
+    async fn private_router_profiles_follow_only_their_own_signed_introductions() {
+        fn profile(dir: &Path) -> DaemonConfig {
+            let mut cfg = DaemonConfig::new(dir);
+            cfg.allow_pinned_remote_relays = true;
+            cfg.managed_router = true;
+            cfg.relay_enabled = true;
+            cfg.automatic_relay_discovery = false;
+            cfg.private_router_directory = true;
+            cfg
+        }
+        let root = tempfile::tempdir().unwrap();
+        let east = router(&root.path().join("east")).await;
+        let west = router(&root.path().join("west")).await;
+        let a_dir = root.path().join("profile-a");
+        let b_dir = root.path().join("profile-b");
+        let a = DaemonHandle::spawn(profile(&a_dir)).await.unwrap();
+        assert!(a.overlay().peers().await.is_empty());
+        install_test_directory(&a_dir, &[east.peer_spec()]);
+        install_test_directory(&b_dir, &[west.peer_spec()]);
+        let b = DaemonHandle::spawn(profile(&b_dir)).await.unwrap();
+        a.core.network.wake.notify_one();
+        wait_for_relay(&a, &east.peer_spec()).await;
+        wait_for_relay(&b, &west.peer_spec()).await;
+        assert_ne!(a.overlay().hop_public_key(), b.overlay().hop_public_key());
+        assert!(a.overlay().known_relay_specs().await.is_empty());
+        assert!(b.overlay().known_relay_specs().await.is_empty());
+        assert!(
+            a.core
+                .select_server(SelectServerRequest {
+                    domain: west.peer_spec()
+                })
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            east.overlay().inbound_router_links().await,
+            [a.overlay().local_route_hop()]
+        );
+        let status = a.core.router_links(None).await.unwrap();
+        assert_eq!(status["directory_status"], "ready");
+        assert_eq!(status["outgoing_connected"], true);
+        assert_eq!(status["incoming_observed"], false);
+        assert_eq!(
+            east.core.router_links(None).await.unwrap()["incoming_observed"],
+            true
+        );
+        // Knowing a private listener does not authorize the other profile
+        // to become one of its return paths.
+        west.overlay().connect_relay(&a.peer_spec()).await.unwrap();
+        let other = crate::relay_trust::fingerprint(&west.overlay().hop_public_key());
+        assert!(matches!(
+            a.core.router_links(Some((other, true))).await,
+            Err(DaemonError::Forbidden(_))
+        ));
+        assert!(a.core.router_links(None).await.unwrap()["links"].as_array().unwrap().iter()
+            .any(|link| link["directory_allowed"] == false && link["can_forward_back"] == false));
+        // Removing the signed list withdraws the temporary route, even
+        // when another profile has a healthy router on the same LAN.
+        std::fs::remove_file(a_dir.join("router-directory.json")).unwrap();
+        a.core.network.wake.notify_one();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !a.overlay().peers().await.is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("withdrawn router must disconnect");
+        let identity = a.overlay().hop_public_key();
+        a.shutdown().await;
+        let a = DaemonHandle::spawn(profile(&a_dir)).await.unwrap();
+        assert_eq!(a.overlay().hop_public_key(), identity);
+        assert_eq!(a.core.recommendations().status, "invalid");
+        assert!(a.overlay().peers().await.is_empty());
+        wait_for_relay(&b, &west.peer_spec()).await;
+        for node in [a, b, east, west] {
+            node.shutdown().await;
+        }
     }
 
     #[tokio::test]

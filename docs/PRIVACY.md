@@ -69,6 +69,17 @@ fragmented transfers and memory-only mailboxes may provide no confirmation.
 The sender keeps retrying until the recipient confirms delivery. Only an
 authenticated receipt from the recipient can mark a message delivered or read.
 
+## Development build after v0.1.3 — private router lists
+
+In [private directory mode](PRIVATE_ROUTER_DIRECTORY.md#run-a-router-with-a-private-list)
+each router profile uses its own locally provisioned signer, list, identity
+and approvals. It suppresses LAN announcements and peer list exchanges.
+An approved upstream still sees the connecting IP, the advertised private
+endpoint and the router's public identity. An upstream outside this mode
+can share those details. A connection can outlive removal from the list
+until the next local refresh. Keep group listeners on a trusted network.
+Account and device membership checks remain separate work.
+
 ## Private-alpha identity, storage and cleanup — 2026-10-18
 
 The [current plan](PRIVATE_ALPHA_PLAN.md) uses pseudonymous accounts. Identity

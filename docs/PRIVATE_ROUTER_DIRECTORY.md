@@ -29,6 +29,62 @@ client rechecks recommendations every few seconds and before admission.
 Replacing the list withdraws removed temporary connections. Revoking a
 directory entry does not override a separate manual approval.
 
+## Run a router with a private list
+
+This option requires a development build newer than Linux v0.1.3.
+Use one process, a separate data directory and a different listen address
+or port for each group. Never copy one group's router state into another.
+Each directory has its own identity, mailbox, approvals and trust anchor.
+
+Run these commands from the development checkout. Enter the private IPv4
+address assigned to this computer on the intended LAN or VPN. Leave the
+terminal open while the router runs.
+
+```sh
+(
+  set -eu
+  cargo build --locked -p wbg-daemon --bin wbg --bin wbgd
+  printf 'This computer’s private IPv4 address (for example 192.168.1.50) '
+  read -r address
+  profile="$HOME/.local/state/wobbegong-private-a"
+  install -d -m 700 "$profile"
+  target/debug/wbgd --managed-router --relay --allow-pinned-remote-relays \
+    --data-dir "$profile" --listen-addr "$address:19410" --bootstrap-relay directory
+)
+```
+
+The router starts independently. From a second terminal, check its identity
+and connections.
+
+```sh
+profile="$HOME/.local/state/wobbegong-private-a"
+target/debug/wbg --data-dir "$profile" router fingerprint
+target/debug/wbg --data-dir "$profile" router links
+```
+
+Install the two files described above in this profile. Use a list signed
+for this group. The router checks the files every few seconds, verifies
+each destination before admitting it and tries up to two upstreams. It
+withdraws connections when the list expires, becomes invalid or loses
+an entry. It ignores LAN suggestions, saved client destinations and
+addresses learned from peers. Add `--notify-first-router` for one
+address-free notice when the first connection succeeds.
+
+For a helper behind NAT, include the upstream on the helper's list and
+the helper on the upstream's list. Give the upstream operator the helper's
+fingerprint through a trusted channel. On the upstream, compare it and
+run `target/debug/wbg --data-dir "$profile" router approve`. Check for
+**return forwarding available** on the helper. No port forwarding is
+needed on the helper. Incoming and outgoing links are reported separately.
+An observed link proves nothing about public internet reachability.
+
+For a second group, use a new profile such as `wobbegong-private-b`, a
+distinct listener such as port 19411 and that group's own signer and list.
+Use directory mode throughout both groups. A router running in ordinary
+mode could share an announced address with other peers. These controls
+govern router introductions and return paths. Keep listeners on trusted
+networks. Full user and device membership enforcement remains open.
+
 ## Signed document
 
 The following example shows the format. Placeholder values are not valid
@@ -61,5 +117,5 @@ unpadded base64url for the signature and router keys.
   revoked entries promptly. There is no instant remote revocation or
   protection against replay of a still-valid older list by a local writer.
 
-This controls initial router selection. It does not restrict mesh membership,
+Client lists govern initial router selection. A signed list alone cannot
 isolate an organization or authorize public internet routing.

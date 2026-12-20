@@ -258,6 +258,10 @@ pub struct DaemonConfig {
     pub relay_enabled: bool,
     /// Runs an account-free router with a separate state directory and forwarding limits.
     pub managed_router: bool,
+    /// Restrict a managed router to the signed private directory in its data directory.
+    pub private_router_directory: bool,
+    /// Print one address-free notice on the first successful directory connection.
+    pub notify_first_router: bool,
     /// Answer anonymous local discovery queries on a managed private IPv4 router.
     pub advertise_on_lan: bool,
     /// Optional retention period for newly completed relay replicas.
@@ -298,6 +302,8 @@ impl DaemonConfig {
             ipc_addr: SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)),
             relay_enabled: false,
             managed_router: false,
+            private_router_directory: false,
+            notify_first_router: false,
             advertise_on_lan: false,
             relay_retention_hours: None,
             media_quota_bytes: DEFAULT_BLOCKSTORE_QUOTA_BYTES,
@@ -606,12 +612,19 @@ impl DaemonConfig {
 
     /// Returns whether `spec` is permitted under this daemon's transport policy.
     ///
+    /// - Private routers require pinned private IPv4 endpoints even in experimental builds.
+    ///   The directory worker separately verifies membership before admission.
     /// - Default builds permit only numeric IPv4 loopback (`127.0.0.1:<port>`).
     /// - `allow_pinned_remote_relays` permits loopback and explicitly `#KEY`-pinned
     ///   non-loopback endpoints (rejecting bare/TOFU remote endpoints).
     /// - `experimental-remote` permits arbitrary remote endpoints for disposable tests.
     #[must_use]
     pub(crate) fn peer_spec_allowed(&self, spec: &str) -> bool {
+        if self.private_router_directory {
+            return self.allow_pinned_remote_relays
+                && matches!(parse_peer_spec(spec), Ok((addr, Some(_)))
+                    if addr.parse().is_ok_and(is_private_router_endpoint));
+        }
         if cfg!(feature = "experimental-remote") || is_loopback_peer_spec(spec) {
             return true;
         }
@@ -631,6 +644,32 @@ impl DaemonConfig {
             return Err(DaemonError::InvalidInput(
                 "managed routers require explicitly enabled pinned relay mode".into(),
             ));
+        }
+        if self.private_router_directory {
+            if !self.managed_router
+                || !self.data_dir.is_absolute()
+                || self.automatic_relay_discovery
+                || self.reconnect_saved_relays
+                || self.advertise_on_lan
+                || self.publish_public_handles
+                || !self.bootstrap_relays.is_empty()
+            {
+                return Err(DaemonError::InvalidInput(
+                    "a private directory requires an isolated managed router without other discovery or bootstrap sources".into(),
+                ));
+            }
+            // The in-process directory fixture binds an ephemeral loopback listener.
+            let test_listener = cfg!(test) && is_numeric_ipv4_loopback(self.listen_addr);
+            if !(test_listener || is_private_router_endpoint(self.listen_addr))
+                || self
+                    .relay_advertise_addr
+                    .is_some_and(|addr| !is_private_router_endpoint(addr))
+            {
+                return Err(DaemonError::InvalidInput(
+                    "private directory routers require private IPv4 endpoints with nonzero ports"
+                        .into(),
+                ));
+            }
         }
         if self
             .media_relay_limit
@@ -840,6 +879,12 @@ fn nonempty_env_path(name: &str) -> Option<PathBuf> {
 
 fn is_numeric_ipv4_loopback(addr: SocketAddr) -> bool {
     matches!(addr, SocketAddr::V4(v4) if *v4.ip() == Ipv4Addr::LOCALHOST)
+}
+
+fn is_private_router_endpoint(addr: SocketAddr) -> bool {
+    is_relay_advertise_addr(addr)
+        && matches!(addr, SocketAddr::V4(v4)
+            if v4.ip().is_private() || cfg!(test) && v4.ip().is_loopback())
 }
 
 pub(crate) fn is_loopback_peer_spec(spec: &str) -> bool {

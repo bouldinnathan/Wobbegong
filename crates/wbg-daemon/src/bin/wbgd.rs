@@ -49,6 +49,7 @@ where
     let mut bootstrap_relays: Vec<String> = Vec::new();
     let mut offline = false;
     let mut no_relay_discovery = false;
+    let mut notify_first_router = false;
     let mut publish_public_handles = false;
     let mut allow_pinned_remote_relays = false;
     let mut managed_router = false;
@@ -63,6 +64,7 @@ where
                 relay_enabled = true;
             }
             "--managed-router" => managed_router = true,
+            "--notify-first-router" => notify_first_router = true,
             "--check-router-config" => check_router = true,
             "--relay-retention-hours" => {
                 let value = iter
@@ -200,8 +202,17 @@ where
     if check_router && !managed_router {
         return Err("--check-router-config requires --managed-router");
     }
+    let private_router_directory = bootstrap_relays.iter().any(|value| value == "directory");
+    if notify_first_router && !private_router_directory {
+        return Err("--notify-first-router requires --bootstrap-relay directory");
+    }
+    if private_router_directory && (!managed_router || bootstrap_relays.len() != 1) {
+        return Err(
+            "--bootstrap-relay directory requires --managed-router and no other bootstrap option",
+        );
+    }
     // A first router can answer LAN queries without seeking an upstream.
-    let advertise_on_lan = managed_router && !no_relay_discovery;
+    let advertise_on_lan = managed_router && !no_relay_discovery && !private_router_directory;
     let router_pin = if managed_router {
         if data_dir.as_ref().is_none_or(|path| !path.is_absolute()) || profile.is_some() {
             return Err("a managed router requires its own absolute --data-dir");
@@ -212,16 +223,18 @@ where
         if !is_relay_advertise_addr(listen_addr) {
             return Err("a managed router requires an explicit numeric listen address and port");
         }
-        if matches!(bootstrap_relays.as_slice(), [choice] if choice == "none") {
-            // Explicit first relay. Keep the managed resource limits, but do
-            // not dial an arbitrary upstream or discover one from gossip.
+        if private_router_directory
+            || matches!(bootstrap_relays.as_slice(), [choice] if choice == "none")
+        {
+            // Neither a standalone router nor one managed by the directory
+            // worker should maintain a CLI pin or discover peers from gossip.
             bootstrap_relays.clear();
             no_relay_discovery = true;
             None
         } else {
             let [pin] = bootstrap_relays.as_slice() else {
                 return Err(
-                    "a managed router needs one approved --bootstrap-relay HOST:PORT#KEY or none",
+                    "a managed router needs one --bootstrap-relay choice (HOST:PORT#KEY, none or directory)",
                 );
             };
             let Ok((_, Some(key))) = parse_peer_spec(pin) else {
@@ -240,6 +253,8 @@ where
     cfg.ipc_addr = ipc_addr;
     cfg.relay_enabled = relay_enabled;
     cfg.managed_router = managed_router;
+    cfg.private_router_directory = private_router_directory;
+    cfg.notify_first_router = notify_first_router;
     cfg.advertise_on_lan = advertise_on_lan;
     if relay_advertise_addr.is_some() && !relay_enabled {
         return Err("--relay-advertise-addr requires --relay");
@@ -249,7 +264,7 @@ where
         return Err("--relay-retention-hours requires --relay");
     }
     cfg.relay_retention_hours = retention_hours;
-    cfg.reconnect_saved_relays = !offline;
+    cfg.reconnect_saved_relays = !offline && !private_router_directory;
     cfg.automatic_relay_discovery = !(offline || no_relay_discovery);
     cfg.publish_public_handles = publish_public_handles;
     cfg.allow_pinned_remote_relays = allow_pinned_remote_relays;
@@ -260,6 +275,9 @@ where
         cfg.bootstrap_relays = bootstrap_relays;
     }
     cfg.validate().map_err(|err| match err {
+        DaemonError::InvalidInput(_) if private_router_directory => {
+            "--bootstrap-relay directory requires private IPv4 addresses and nonzero ports for --listen-addr and any --relay-advertise-addr"
+        }
         DaemonError::RemoteTransportDisabled if cfg.overlay_interface.is_some() => {
             "--overlay-interface requires Linux and an experimental-remote disposable-test build"
         }
@@ -323,7 +341,10 @@ fn usage_text() -> &'static str {
         "  --overlay-interface <NAME>  Bind experimental Linux TCP overlay to a network interface\n",
         "  --ipc-addr <127.0.0.1:PORT>   Loopback HTTP/1.1 IPC bind address (default: 127.0.0.1:0)\n",
         "  --relay                       Enable blind onion relay, zero-knowledge DHT & BlockStore hosting\n",
-        "  --managed-router              Use a pinned upstream or --bootstrap-relay none for the first relay\n",
+        "  --managed-router              Choose one --bootstrap-relay value (HOST:PORT#KEY, none or directory)\n",
+        "  --bootstrap-relay none        Start the first managed router without an upstream\n",
+        "  --bootstrap-relay directory   Use only the signed private list in --data-dir, with private IPv4 addresses and no LAN discovery\n",
+        "  --notify-first-router         Print a one-time notice when the first directory router connects\n",
         "  --check-router-config         Validate managed router arguments without starting it\n",
         "  --relay-advertise-addr <IP:PORT>  Advertise a forwarded endpoint in an experimental relay build\n",
         "  --relay-retention-hours <N>   Expire new opaque copies after N hours (requires --relay)\n",
@@ -606,5 +627,59 @@ mod tests {
             ])
             .is_err()
         );
+
+        // A private profile must never fall back to a manual pin, LAN or public discovery.
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = format!("--data-dir={}", dir.path().display());
+        let managed = |options: &[&str]| {
+            parse_cli_args(
+                [
+                    "--managed-router",
+                    "--relay",
+                    "--allow-pinned-remote-relays",
+                    "--listen-addr=10.1.0.2:19410",
+                    &data_dir,
+                ]
+                .into_iter()
+                .chain(options.iter().copied())
+                .map(str::to_owned),
+            )
+        };
+        let directory = "--bootstrap-relay=directory";
+        let Ok(CliAction::Run(private)) =
+            managed(&[directory, "--relay-advertise-addr=192.168.1.2:19410"])
+        else {
+            panic!("expected directory worker without a CLI-maintained pin");
+        };
+        assert!(private.private_router_directory);
+        assert!(!private.notify_first_router);
+        assert!(
+            matches!(managed(&[directory, "--notify-first-router"]), Ok(CliAction::Run(cfg)) if cfg.notify_first_router)
+        );
+        assert!(managed(&["--bootstrap-relay=none", "--notify-first-router"]).is_err());
+        assert!(private.bootstrap_relays.is_empty());
+        assert!(!private.advertise_on_lan);
+        assert!(!private.automatic_relay_discovery);
+        assert!(!private.reconnect_saved_relays);
+        assert!(!private.publish_public_handles);
+        assert!(parse_cli_args([directory.into()]).is_err());
+        let pin = format!("--bootstrap-relay=10.1.0.3:19410#{key}");
+        for conflict in [
+            "--bootstrap-relay=none",
+            directory,
+            &pin,
+            "--offline",
+            "--publish-public-handles",
+            "--listen-addr=198.51.100.5:19410",
+            "--listen-addr=127.0.0.1:19410",
+            "--relay-advertise-addr=198.51.100.6:19410",
+        ] {
+            assert!(managed(&[directory, conflict]).is_err(), "{conflict}");
+        }
+        let Ok(CliAction::Run(first)) = managed(&["--bootstrap-relay=none"]) else {
+            panic!("expected a standalone router");
+        };
+        assert!(!first.private_router_directory && first.advertise_on_lan);
+        assert!(matches!(managed(&[&pin]), Ok(CliAction::RunRouter(..))));
     }
 }

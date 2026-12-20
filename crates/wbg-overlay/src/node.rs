@@ -120,6 +120,9 @@ pub struct OverlayConfig {
     pub tcp_interface: Option<String>,
     /// Reachable relay TCP endpoint when a forwarder exposes a different address or port.
     pub relay_advertise_addr: Option<SocketAddr>,
+    /// Suppress relay gossip in both directions. A pinned tunnel can still
+    /// prove this router's own endpoint to its upstream for return forwarding.
+    pub private_router_directory: bool,
     /// Whether to also bind a `quinn` QUIC UDP endpoint enforcing the same ingress gate.
     pub enable_quic: bool,
     /// Optional explicit UDP bind address for QUIC (defaults to `127.0.0.1:0` when `enable_quic` is true).
@@ -154,6 +157,7 @@ impl Default for OverlayConfig {
             listen_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
             tcp_interface: None,
             relay_advertise_addr: None,
+            private_router_directory: false,
             enable_quic: false,
             quic_listen_addr: None,
             relay_enabled: false,
@@ -188,6 +192,7 @@ impl fmt::Debug for OverlayConfig {
         f.debug_struct("OverlayConfig")
             .field("enable_quic", &self.enable_quic)
             .field("relay_enabled", &self.relay_enabled)
+            .field("private_router_directory", &self.private_router_directory)
             .field("allow_routed_rpc_replies", &self.allow_routed_rpc_replies)
             .field("has_mailbox_dir", &self.mailbox_dir.is_some())
             .field("max_inbound_connections", &self.max_inbound_connections)
@@ -521,6 +526,7 @@ impl ForwardBudget {
 struct NodeState {
     local_addr: SocketAddr,
     relay_advertise_addr: Option<SocketAddr>,
+    private_router_directory: bool,
     quic_addr: Option<SocketAddr>,
     quic_endpoint: Option<Endpoint>,
     relay_enabled: bool,
@@ -842,6 +848,7 @@ impl OverlayNode {
         let state = Arc::new(NodeState {
             local_addr,
             relay_advertise_addr: config.relay_advertise_addr,
+            private_router_directory: config.private_router_directory,
             quic_addr,
             quic_endpoint: quic_endpoint.clone(),
             relay_enabled: config.relay_enabled,
@@ -1308,7 +1315,10 @@ impl OverlayNode {
         check: impl FnOnce(&PeerEntry) -> std::result::Result<(), E>,
     ) -> std::result::Result<PeerEntry, E> {
         let (addr, pinned_pk_opt) = parse_peer_spec(peer_spec)?;
-        let offer_return_path = pinned_pk_opt.is_some() && mode != TcpPeerDial::DiscoveredRelay;
+        // A private managed router may offer its own return path to a
+        // signed-list peer. Ordinary recommendations remain client-only.
+        let offer_return_path = pinned_pk_opt.is_some()
+            && (mode != TcpPeerDial::DiscoveredRelay || self.state.private_router_directory);
         let endpoint = canonical_relay_endpoint(&addr);
         let selected = matches!(mode, TcpPeerDial::Selected { .. });
         let replacement_endpoint =
@@ -1666,13 +1676,17 @@ impl OverlayNode {
     /// Returns up to [`MAX_GOSSIPED_RELAYS`] validated `"host:port#<hop_pk_b64url>"` relay specs
     /// known to this node (from connected `relay_capable` peers and bootstrap/directory gossip,
     /// excluding loopback unless this node's listener is loopback).
+    /// Private directories return an empty list. Live links remain available via [`Self::relay_peers`].
     pub async fn known_relay_specs(&self) -> Vec<String> {
         collect_known_relay_specs(&self.state, MAX_GOSSIPED_RELAYS).await
     }
 
     /// Queries up to [`MAX_GOSSIPED_RELAYS`] connected relays concurrently and
-    /// returns the updated `"host:port#<hop_pk_b64url>"` list.
+    /// returns the updated `"host:port#<hop_pk_b64url>"` list. Private directories skip discovery.
     pub async fn discover_mesh_relays(&self) -> Vec<String> {
+        if self.state.private_router_directory {
+            return Vec::new();
+        }
         let local_pk = self.hop_public_key();
         let mut probes = JoinSet::new();
         for target in self
@@ -1851,7 +1865,12 @@ impl OverlayNode {
     /// Replace local approvals for return paths. This never dials or advertises
     /// a pin. Withdrawal also applies to already connected routers.
     pub async fn set_inbound_router_pins(&self, pins: Vec<RouteHop>) {
-        *self.state.inbound_router_pins.write().await = pins;
+        let mut current = self.state.inbound_router_pins.write().await;
+        if *current == pins {
+            return;
+        }
+        *current = pins;
+        drop(current);
         self.state.forwarding_changed.notify_waiters();
     }
 
@@ -2632,7 +2651,9 @@ where
                             )
                             .map(|hop| (hop, grant.challenge == nonce));
                         }
-                        accept_verified_relay_announcement(state, peer_ip, &sender_spec).await;
+                        if !state.private_router_directory {
+                            accept_verified_relay_announcement(state, peer_ip, &sender_spec).await;
+                        }
                     }
                     let specs = if state.relay_enabled {
                         collect_known_relay_specs(state, MAX_GOSSIPED_RELAYS).await
@@ -3286,7 +3307,7 @@ async fn insert_gossiped_hop(state: &NodeState, hop: RouteHop) {
 }
 
 async fn ingest_gossiped_relays(state: &NodeState, peer_addr: &str, specs: &[String]) {
-    if specs.is_empty() {
+    if state.private_router_directory || specs.is_empty() {
         return;
     }
     let allow_loopback =
@@ -3320,6 +3341,11 @@ async fn accept_verified_relay_announcement(
 }
 
 async fn collect_known_relay_specs(state: &NodeState, limit: usize) -> Vec<String> {
+    // Bootstrap and directory replies share this boundary. Connected peers
+    // are private too, even if no gossip was ever cached.
+    if state.private_router_directory {
+        return Vec::new();
+    }
     let allow_loopback = state.local_addr.ip().to_canonical().is_loopback();
     let self_pk = state.hop_keypair.public_key();
     let mut hops: Vec<RouteHop> = Vec::with_capacity(limit);
@@ -3379,6 +3405,10 @@ async fn announce_and_query_relay_directory(
     peer_addr: &str,
     bind_challenge: Option<[u8; 16]>,
 ) -> Result<()> {
+    // Only a pinned, non-discovery connection offers a return-path challenge.
+    if state.private_router_directory && bind_challenge.is_none() {
+        return Ok(());
+    }
     let reply_eph = HopKeyPair::generate()?;
     let mut nonce = bind_challenge.unwrap_or_default();
     if bind_challenge.is_none() {
@@ -3502,7 +3532,10 @@ fn spawn_outbound_relay_tunnel_task(
             if *shutdown_rx.borrow() {
                 return;
             }
-            if reconnect_attempts == DISCOVERED_TUNNEL_RECONNECT_ATTEMPTS
+            // Only the daemon can revalidate the current signed directory.
+            // Return its temporary slot before attempting another dial.
+            if (state.private_router_directory
+                || reconnect_attempts == DISCOVERED_TUNNEL_RECONNECT_ATTEMPTS)
                 && state
                     .retire_disconnected_discovery_tunnel(relay_hop_pk, &live_writer.subscribe())
                     .await
