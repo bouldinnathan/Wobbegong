@@ -96,10 +96,10 @@ Four checks remain open in the release view.
 
 ### What to work on next
 
-1. **Review public routing before recommending operators.** The installed
-   trial covered two routers. Development builds passed three-router
-   failover and a managed group trial. Keep public recommendations off
-   until operators, abuse controls and shutdown procedures are ready.
+1. **Keep public recommendations off.** The [exposure review](ROUTER_LINKS.md#public-exposure-review)
+   limits the trial to trusted networks. Verify automatic first use on
+   separate installations with a private list. Independent operators and
+   sustained-load evidence are needed before public recommendations.
 2. Follow **Daily usability** in order. Fix the first thing that actually
    stops the conversation. Start using the private text path as soon as it
    works. Keep another way to contact the other person during the trial.
@@ -330,8 +330,10 @@ the compatibility hint. A suggested outside router received no bootstrap
 requests. Losing the router kept a DM queued. Revoking a device closed
 its link and prevented delivery after restart while preserving history.
 This is a development pilot with manually distributed membership files.
-Complete the public exposure review in NET-10
-before enabling public recommendations through NET-07 and NET-12.
+The [public exposure review](ROUTER_LINKS.md#public-exposure-review)
+keeps the trusted-network restriction in place. It documents metadata,
+resource limits, emergency shutdown and remaining operational checks.
+No public list, automatic firewall change or internet rollout is approved.
 Independent and private installations must keep working without a public list.
 
 ### Existing network capabilities and remaining work
@@ -356,7 +358,7 @@ the router identity and the client reconnected on TCP 19410.
 - [ ] NET-07 Publish a signed, expiring list of ready-to-use routers from independent operators. Include verified identities and addresses. Check availability, rotate keys and remove revoked or expired entries. Keep the first-router path usable without the list.
 - [x] NET-08 [released] Schedule retries per peer with jitter. Suspend discovery offline, cancel it on shutdown and resume when connectivity returns.
 - [ ] NET-09 Respect IP disclosure preferences in direct connections and NAT traversal. Evaluate authenticated UDP alongside TCP. Preserve ordering on relay fallback and handoff.
-- [ ] NET-10 Review public exposure, metadata, abuse limits and operator shutdown before enabling internet routing. Leave firewall changes to operators.
+- [x] NET-10 Review public exposure, metadata, abuse limits and operator shutdown before enabling internet routing. Leave firewall changes to operators.
 - [x] NET-11 [released] Exercise two clients and one router on default and custom ports. Cancel, approve, restart, reject a changed key and deliver queued text once.
 - [ ] NET-12 [implemented] In automatic mode, connect two fresh installs through a healthy recommended router by pressing Enter. Verify its identity before use. Try another approved operator on failure. If none qualify, keep local routing available, show the reason and retry later.
 - [x] NET-13 Start a router independently, then discover more routers through authenticated introductions. Join a second private mesh without sharing routes between groups. Make first-discovery celebrations optional.

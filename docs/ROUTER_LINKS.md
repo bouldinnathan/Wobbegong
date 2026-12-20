@@ -73,3 +73,84 @@ browser control port on loopback.
 For a custom installation, put `--data-dir /path/to/router-state` before
 `router` in each command. For unattended administration, `approve` and
 `revoke` accept an exact, independently verified `SHA256:…` fingerprint.
+
+## Public exposure review
+
+**Decision on 2026-12-20 — keep routers on trusted LANs and VPNs.**
+The Linux v0.1.3 packages and the development build at `7ccb22e` have
+limits for individual resources. Neither has been qualified for unrestricted
+internet traffic. Leave automatic public recommendations off. Operators
+control their own firewall, VPN access and port forwarding. This review
+made no network changes.
+
+### What is reachable
+
+| Listener | Intended access | Operator action |
+| --- | --- | --- |
+| Router TCP 19410, or the chosen TCP port | Trusted clients and routers | Restrict the source networks. Enter accepts this computer's private address. Avoid wildcard binds on multi-interface hosts. |
+| Nearby discovery UDP 19410 | Local IPv4 discovery | Keep it local. An enabled responder can hear broadcasts on other interfaces. Use `--no-relay-discovery` when starting the daemon to suppress replies. |
+| Headless browser TCP 28421 by default, desktop gateway and daemon IPC | Loopback only | Never publish these ports. Access the browser through a private tunnel. |
+
+The [installer](../packaging/wobbegong-secure-linux/install-release.sh)
+leaves firewall rules unchanged. A private listen address can still be
+reachable through a NAT rule or routed VPN. Review IPv6 rules separately.
+A helper that opens an outbound link needs no incoming port forward.
+
+### What an operator can observe
+
+Operators see adjacent IPs, connection times, padded sizes and traffic
+direction. Mailbox destinations and directory writer keys can be linked
+across sessions. LAN discovery exposes service presence and the router's
+TCP port. Ordinary routers can share up to 16 known router addresses and
+public keys in a directory reply. An approved return path allows a live
+router session to carry traffic back. It does not regulate who can submit
+on a separate connection. Ordinary profiles accept anonymous submissions.
+Message text and receipt proofs stay sealed in transit.
+
+The development [restricted profiles](PRIVATE_ROUTER_DIRECTORY.md#restrict-a-profile-to-specific-routers-and-devices)
+disable gossip and LAN discovery and authenticate individual submissions.
+They expose a stable device identity to the first router. A signed
+recommendation list by itself controls selection only.
+
+### Resource limits and remaining risks
+
+| Resource | Configured limit | What remains |
+| --- | --- | --- |
+| [Inbound transport](../crates/wbg-overlay/src/node.rs) | 256 connections, 64 per non-loopback IP, 500 frames per second per inbound stream, 64 forwarding jobs | Many users behind one NAT can share an IP limit. These limits cannot ensure fairness. |
+| [Managed forwarding](../crates/wbg-daemon/src/service.rs) | 1 MiB/s total for forwarded envelopes. Development also limits a link to 768 KiB/s and rejects recent replayed frames. | Plain `--relay` has no default byte budget. Other network traffic is separate. |
+| [Mailbox](../crates/wbg-overlay/src/mailbox.rs) | 64 MiB, 1,024 destinations, 512 frames each, expiration after 30 idle days | Busy mailboxes can retain older frames. Eviction can precede delivery. |
+| [Directory](../crates/wbg-vault/src/relay_dht.rs) | 64 MiB and 16,384 rows total, 4 MiB and 1,024 rows per writer | A new writer key is a new identity. Database and filesystem overhead are extra. |
+| [Packaged service](../packaging/wobbegong-secure-linux/public-router.service.in) | 256 MiB memory, 25% of one CPU, 64 MiB media quota and 24-hour retention for new replicas | Separate [upload staging](../crates/wbg-daemon/src/replicas.rs) allows 32 uploads or 64 MiB. These limits do not cap total disk use. |
+
+Before admitting public operators, measure memory, disk growth, bandwidth
+sharing and recovery under sustained load. Confirm service limits on
+the actual host, agree who handles abuse reports and verify emergency
+withdrawal of a listed router. Verify independent operator identities,
+list expiry, key rotation and replacement before publishing any defaults.
+An independent security review remains open. A successful private DM
+trial cannot establish capacity for an internet-facing service.
+
+### Stop a router and check shutdown
+
+If exposure is suspected, remove the relevant NAT or firewall allowances
+and stop the service as its installing user. The following commands leave
+the router disabled and preserve its identity and queued data.
+
+```sh
+systemctl --user disable --now wobbegong-router.service
+systemctl --user show wobbegong-router.service -p ActiveState -p UnitFileState
+ss -lntu 'sport = :19410'
+```
+
+Expect `ActiveState=inactive`, `UnitFileState=disabled` and no router
+listener. Check the selected port too if it differs. Identify any other
+process using that port before acting. Verify the service stays down after
+login or reboot. For a manually launched daemon, stop that process and its
+supervisor separately. A service stopped only by killing the process can
+restart automatically. Revoking a return link alone leaves the listener up.
+
+Withdraw affected invitations and directory entries. Tell peers to
+remove stale pins and compare the replacement fingerprint over a trusted
+channel before reconnecting. Preserve evidence privately. Follow the
+[security reporting procedure](../SECURITY.md) without sharing vaults,
+private keys, tokens, logs with addresses or message contents.

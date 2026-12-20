@@ -101,7 +101,8 @@ The service starts at boot. Automatic setup checks the selected network
 interface again on startup and waits if no private address is available.
 Existing installations keep their settings and identity. Restrict inbound
 access to trusted LAN or VPN peers. The installer leaves firewall rules
-unchanged. Account linking and credit are still planned.
+unchanged. See [router exposure and emergency shutdown](docs/ROUTER_LINKS.md#public-exposure-review).
+Account linking and credit are still planned.
 
 Display your router's address and fingerprint to share with other users.
 

@@ -23,7 +23,9 @@ cookie. A different loopback port cannot authorize a request with the cookie
 alone. A compromised browser, local account or unlocked endpoint can still
 expose content. Never forward the browser port to a public interface.
 
-Use a trusted LAN or VPN for routers. Confirm the relay fingerprint through
+Use a trusted LAN or VPN for routers. See the [public exposure review and
+shutdown procedure](docs/ROUTER_LINKS.md#public-exposure-review).
+Confirm the relay fingerprint through
 a separate channel before trusting a host. Stop on unexpected key changes.
 Compare contact safety codes and enable **Require verified contacts** for
 stricter sending. The signed packages disable direct calls while the new

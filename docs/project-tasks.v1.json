@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-20T12:53:10Z",
+  "updated_at": "2026-12-20T12:55:44Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Linux v0.1.3 passed all six install and update checks. Signed v0.1.4 candidate 5ead7d1 passed the upgrade and offline mailbox trial. Public approval pending. On dev the private group pilot passed with two enrolled members and an outsider. Verified bidirectional DMs, live revocation, outage queue and restart. Policies are distributed manually."
+      "note": "Linux v0.1.3 passed all six installation checks. Signed v0.1.4 candidate 5ead7d1 passed the upgrade and offline mailbox trial. Public approval pending. Dev passed three-router failover and the managed group pilot. NET-10 reviewed public exposure and shutdown. Use trusted LANs or VPNs only. Independent operators and sustained-load evidence are outstanding."
     },
     {
       "id": "B-02",
