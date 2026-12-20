@@ -592,12 +592,16 @@ verified contacts. The sender keeps the encrypted message queued until a
 recipient proof arrives. This is an explicit WBG0 file transfer. The
 separate native v1 carrier still needs production integration and review.
 
-- [ ] EXT-05 Scope transport, storage and publishing permissions separately. Let users choose routes and external services. Test delivery when the normal route disappears.
+- [x] EXT-05 Scope transport, storage and publishing permissions separately. Let users choose routes and external services. Test delivery when the normal route disappears.
 
-  Development builds require an explicitly selected home for new
-  [public handle claims](ALPHA_SECURITY_BOUNDARIES.md#public-handles-in-development-builds).
-  A transport fallback cannot start publishing a handle. Automatic storage
-  placement still needs separate per-router controls.
+  Development builds separate [router media permissions](MEDIA.md#stop-uploads-to-a-router),
+  [public handle publication](ALPHA_SECURITY_BOUNDARIES.md#public-handles-in-development-builds)
+  and [approved routes](PRIVATE_ROUTER_DIRECTORY.md#use-a-backup-path-for-dms).
+  A backup route cannot start publishing a handle. During a local outage,
+  DMs switched to an approved path, queued when both paths went down and
+  arrived in order after recovery. An excluded primary still routed while
+  a standby stored the attachment. [External searches](MEDIA.md#images-in-direct-messages)
+  require a separate choice of provider.
 
 - [ ] EXT-06 Provide sandboxed extensions, scoped bots, signed webhooks and revocable automations. Reveal any plaintext recipient and require approval for expanded access.
 - [ ] EXT-07 Add an optional unified inbox, verified links between platform identities, independent clients, accessible exports and provider-specific permissions.

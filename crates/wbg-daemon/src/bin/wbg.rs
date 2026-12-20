@@ -1675,7 +1675,7 @@ fn execute_subcommand(
                         ("POST", "/api/v1/peers/replace".into(), Some(request), None)
                     }
                     action @ ("save" | "forget" | "reconnect" | "prefer" | "disconnect"
-                    | "resume" | "block" | "unblock") => {
+                    | "resume" | "block" | "unblock" | "deny-media" | "allow-media") => {
                         let spec = pop_positional(&mut rest, "peer_spec")?;
                         if !rest.is_empty() {
                             return Err(format!("Usage: wbg peers {action} HOST:PORT#KEY"));
@@ -2717,6 +2717,8 @@ fn usage_text() -> &'static str {
         "  peers forget <HOST:PORT#KEY>  Remove saved trust and keep the live connection\n",
         "  peers block <HOST:PORT#KEY>  Disconnect and block this key across restarts\n",
         "  peers unblock <HOST:PORT#KEY>  Remove a block without adding trust\n",
+        "  peers deny-media <HOST:PORT#KEY>  Stop new media uploads to this key at all addresses\n",
+        "  peers allow-media <HOST:PORT#KEY>  Clear that restriction using the original denied entry\n",
         "  peers replace <HOST:PORT#OLD_KEY>  Verify and replace a changed key interactively\n",
         "  peers reconnect <HOST:PORT#KEY>  Retry the saved relay and keep a live primary\n",
         "  peers prefer <HOST:PORT#KEY>  Make a connected standby primary for this run\n",

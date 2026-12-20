@@ -1970,6 +1970,7 @@ pub(crate) fn replace_saved_relay(data_dir: &Path, old_spec: &str, new_spec: &st
 }
 
 const ROUTER_BLOCKS: &str = "blocked-routers.json";
+const MEDIA_DENIED_ROUTERS: &str = "media-denied-routers.json";
 
 pub(crate) fn blocked_routers(dir: &Path) -> Result<Vec<String>> {
     // Several different keys can be denied at the same address. These
@@ -1978,10 +1979,22 @@ pub(crate) fn blocked_routers(dir: &Path) -> Result<Vec<String>> {
 }
 
 pub(crate) fn save_router_blocks(dir: &Path, specs: &[String]) -> Result<()> {
+    save_router_denials(&dir.join(ROUTER_BLOCKS), specs)
+}
+
+pub(crate) fn media_denied_routers(dir: &Path) -> Result<Vec<String>> {
+    pin_file_entries(&dir.join(MEDIA_DENIED_ROUTERS))
+}
+
+pub(crate) fn save_media_denied_routers(dir: &Path, specs: &[String]) -> Result<()> {
+    save_router_denials(&dir.join(MEDIA_DENIED_ROUTERS), specs)
+}
+
+fn save_router_denials(path: &Path, specs: &[String]) -> Result<()> {
     if specs.len() > MAX_SAVED_RELAYS {
         return Err(DaemonError::RelayPinsFull);
     }
-    write_atomic_0600(&dir.join(ROUTER_BLOCKS), &serde_json::to_vec(specs)?)
+    write_atomic_0600(path, &serde_json::to_vec(specs)?)
         .map_err(|_| DaemonError::RelayPinSaveFailed)
 }
 

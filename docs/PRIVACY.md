@@ -116,6 +116,16 @@ no contact names, message text or callback address. Replies follow the
 same connections. An affirmative answer describes a momentary path.
 It cannot confirm storage or delivery.
 
+## Development build after v0.1.4 — router media permissions
+
+You can [stop uploads to a router](MEDIA.md#stop-uploads-to-a-router)
+without disconnecting. Wobbegong saves the endpoint and public key in
+this profile so the restriction follows the key across addresses. Routers
+can still store sealed mail and directory records, see traffic timing and
+sizes, and serve existing media. Other people in the conversation can
+still upload their own copies. To avoid using that router entirely,
+choose **Block key** in **Mesh and routers**.
+
 ## Development build after v0.1.4 — forwarding limits
 
 Relays keep a short in-memory record of sealed frame fingerprints to

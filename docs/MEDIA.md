@@ -522,6 +522,39 @@ on the next start to allow incoming copies to use all remaining space.
 `wbg router status` shows the reserve and the quota
 remaining for new relay uploads.
 
+#### Stop uploads to a router
+
+In development builds after v0.1.4, open **Mesh and routers**. Expand
+**Media uploads** on a router and choose **Stop media uploads**. You can
+still route messages and play existing files through it. Use **Allow media
+uploads** to reverse the choice, even if the router is offline.
+
+This setting covers all addresses using that router key. It survives a
+restart or a forgotten connection. New keys allow uploads by default.
+Choose **Only routers I choose** as well to limit discovery. The setting
+applies to this profile on this device. Other people can make their own
+copies. A transfer already sent can finish and existing copies can remain.
+
+New attachments, imported media, Space history snapshots, restores, repairs
+and temporary sharing skip the excluded key. An explicit transfer to that
+key fails. Scheduled jobs may resume when you allow uploads again. When no
+router accepts a new snapshot, Wobbegong keeps the previous history pointer.
+People who join later may miss messages.
+
+Run `wbg status` to find a router in `relay_connections.restore_targets`.
+Replace `HOST:PORT#KEY` with its exact entry to stop uploads.
+
+```sh
+wbg peers deny-media 'HOST:PORT#KEY'
+```
+
+To allow uploads again, use the original entry shown under
+`relay_connections.media_denied_specs`.
+
+```sh
+wbg peers allow-media 'HOST:PORT#KEY'
+```
+
 #### Limit automatic relay copies
 
 On the desktop or headless host, use `wbg` with the same vault selection as
@@ -546,33 +579,33 @@ Use the new browser access code and unlock the same vault after restarting.
 
 Start `wobbegong` or `wbgd` with `--media-relay-limit 2` to override the
 saved setting for one run. Each new encrypted attachment contacts at most
-that many connected relays, starting with the primary. A refusal or lost
+that many eligible relay keys, starting with the primary if allowed. A refusal or lost
 connection uses one attempt and can leave fewer copies. Set the limit to
 `0` to keep new uploads on this device until you explicitly restore a relay
 copy. Run
-`wbg media relay-limit default` and restart to try every connected relay.
+`wbg media relay-limit default` and restart to try every eligible relay.
 If the saved setting is unreadable, automatic relay copies are off at startup
 unless you supply an override. **Account and Vault** and `wbg status` show
 the active limit and flag a saved change or an unreadable setting.
 
 Recipients without a local copy need to reach a relay that has one.
 Open **Relay copy** on a DM attachment with a complete local copy. Choose
-one connected relay or **All connected relays**, then select **Restore relay
+one eligible relay or all eligible relays, then select **Restore relay
 copy**. If the selected relay disconnects or its key changes before the
 restore starts, choose a destination again.
 
 On headless hosts, copy the exact entry from
 `relay_connections.restore_targets` in `wbg status`. Pass it to the CLI to
-restore on that relay. Omit `--relay` to intentionally restore to all connected
-relays.
+restore on that relay. Omit `--relay` to restore to all connected relays
+that allow uploads.
 
 ```sh
 wbg media restore-relay-copy MESSAGE_ID ATTACHMENT_INDEX --relay 'HOST:PORT#KEY' --consent
 ```
 
 The automatic limit applies to new uploads, provider imports, and freshly
-encrypted DM shares. Existing copies keep their retention, and Space history
-uses its own placement path.
+encrypted DM shares. Existing copies keep their retention. Space history
+uses a separate placement path that respects the same router exclusions.
 
 #### Copy between relays
 

@@ -2207,6 +2207,10 @@ impl DaemonCore {
     /// (and connected relay `BlockStore`s) and publishes its pointer to `SPACE_HISTORY_SUBKEY`.
     #[allow(clippy::too_many_lines)]
     pub(crate) async fn publish_space_history_snapshot(&self, space_id: &str) -> Result<usize> {
+        let relays = self.eligible_media_destinations(self.client_routers().await);
+        if relays.is_empty() {
+            return Ok(0);
+        }
         // Merge any newer remote snapshot first so multi-member updates compose cleanly.
         let _ = self.sync_space_history_for_space(space_id).await;
 
@@ -2336,9 +2340,13 @@ impl DaemonCore {
             (raw_ciphertexts, replica_handle, history_cap, entry)
         };
 
-        let relays = self.client_routers().await;
-        self.replicate_media_chunks(replica_handle, &raw_ciphertexts, &relays, None)
+        let report = self
+            .replicate_media_chunks(replica_handle, &raw_ciphertexts, &relays, None)
             .await?;
+        // Keep any previous pointer when no router accepted the replacement.
+        if report.replicas_stored == 0 {
+            return Ok(0);
+        }
 
         self.publish_dht_subkey(history_cap.owner_pk, &history_cap.schema, &entry)
             .await

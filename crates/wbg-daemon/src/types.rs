@@ -175,7 +175,7 @@ pub struct RelayConnectionsStatus {
     pub saved_pins_unavailable: bool,
     /// Available, configured, and previously connected relay endpoints.
     pub entries: Vec<RelayConnectionStatus>,
-    /// Exact authenticated endpoint and key for each available restore destination.
+    /// Connected router specs for reads and routing. Check media_denied_specs before uploads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub restore_targets: Vec<String>,
     /// Paused for this process only. A resume does not add a saved approval.
@@ -184,6 +184,10 @@ pub struct RelayConnectionsStatus {
     /// Blocked public identities, labeled with the endpoint the user chose.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocked_specs: Vec<String>,
+    /// Identities excluded from media uploads at every address. An empty
+    /// array distinguishes a supported setting from an older daemon.
+    #[serde(default)]
+    pub media_denied_specs: Vec<String>,
 }
 
 /// Process-local diagnostics from an account-free router.

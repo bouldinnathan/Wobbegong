@@ -820,6 +820,7 @@ async fn saved_relays_recover_without_replacing_the_working_primary() {
         json!({
             "reconnect_saved_after_unlock": true,
             "discovery_enabled": true,
+            "media_denied_specs": [],
             "restore_targets": [standby_spec],
             "entries": [
                 {"address": standby_addr, "role": "primary", "saved": true, "saved_spec": standby_spec},
@@ -2016,6 +2017,7 @@ async fn relay_tunnel_loss_switches_routes_while_directory_publication_is_stalle
         json!({
             "reconnect_saved_after_unlock": false,
             "discovery_enabled": true,
+            "media_denied_specs": [],
             "restore_targets": [standby.peer_spec()],
             "entries": [
                 {"address": standby_addr, "role": "primary", "saved": false, "save_spec": standby.peer_spec()},
@@ -5360,6 +5362,35 @@ async fn attachment_upload_honors_relay_copy_limit() {
         full_api.get(status).await.1["media_storage"]["used_bytes"],
         17
     );
+    // The primary still has room and remains the routing choice. Filtering
+    // before the one-copy limit lets the spare host this upload instead.
+    let deny = "/api/v1/peers/deny-media";
+    let allow = "/api/v1/peers/allow-media";
+    let primary_pin = json!({"peer_spec": full.peer_spec()});
+    let spare_pin = json!({"peer_spec": spare.peer_spec()});
+    let (code, denied) = sender_api.post(deny, primary_pin.clone()).await;
+    assert_eq!(code, 200);
+    assert_eq!(denied["relay_addr"], full.listen_addr_string());
+    assert_eq!(denied["peer_count"], 2);
+    assert_eq!(
+        denied["relay_connections"]["media_denied_specs"],
+        json!([full.peer_spec()])
+    );
+    let (code, placed) = sender_api.post(upload, payload.clone()).await;
+    assert_eq!(code, 200);
+    assert_eq!(placed["relays_attempted"], 1);
+    assert_eq!(placed["replicas_stored"], 1);
+    assert_eq!(
+        spare_api.get(status).await.1["media_storage"]["used_bytes"],
+        17
+    );
+    assert_eq!(sender_api.post(deny, spare_pin.clone()).await.0, 200);
+    let (code, local) = sender_api.post(upload, payload.clone()).await;
+    assert_eq!(code, 200);
+    assert_eq!(local["relay_copy_limit"], 1);
+    assert_eq!(local["relays_attempted"], 0);
+    assert_eq!(local["replicas_stored"], 0);
+    assert_eq!(sender_api.post(allow, primary_pin).await.0, 200);
     let (code, exact_fit) = sender_api.post(upload, payload.clone()).await;
     assert_eq!(code, 200);
     assert_eq!(exact_fit["replicas_stored"], 1);
@@ -5372,16 +5403,6 @@ async fn attachment_upload_honors_relay_copy_limit() {
         0
     );
     assert_eq!(full_status["media_storage"]["relay_free_upload_slots"], 32);
-    assert_eq!(
-        spare_api.get(status).await.1["media_storage"]["used_bytes"],
-        0
-    );
-
-    assert_eq!(sender_api.post(peers, connect(&spare)).await.0, 200);
-    let (code, placed) = sender_api.post(upload, payload.clone()).await;
-    assert_eq!(code, 200);
-    assert_eq!(placed["relays_attempted"], 1);
-    assert_eq!(placed["replicas_stored"], 1);
     assert_eq!(
         spare_api.get(status).await.1["media_storage"]["used_bytes"],
         17
@@ -5398,6 +5419,28 @@ async fn attachment_upload_honors_relay_copy_limit() {
             .await
             .0,
         200
+    );
+    let offline = sender_api.get(status).await.1;
+    assert_eq!(offline["peer_count"], 0);
+    assert_eq!(
+        offline["relay_connections"]["media_denied_specs"],
+        json!([spare.peer_spec()])
+    );
+    let alias =
+        wbg_overlay::RouteHop::new(full.listen_addr_string(), spare.overlay().hop_public_key());
+    assert_eq!(
+        sender_api
+            .post(allow, json!({"peer_spec": alias.to_peer_spec()}))
+            .await
+            .0,
+        409
+    );
+    let (code, allowed) = sender_api.post(allow, spare_pin).await;
+    assert_eq!(code, 200);
+    assert_eq!(allowed["peer_count"], 0);
+    assert_eq!(
+        allowed["relay_connections"]["media_denied_specs"],
+        json!([])
     );
     assert_eq!(sender_api.post(peers, connect(&spare)).await.0, 200);
     let (code, local) = sender_api.post(upload, payload).await;
@@ -6658,6 +6701,28 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
             .post(&targeted_path, target_request(&full_spec))
             .await,
         (200, replication_report(0, 1, 1))
+    );
+    let pin = json!({"peer_spec": replacement_spec});
+    assert_eq!(
+        sender_api
+            .post("/api/v1/peers/deny-media", pin.clone())
+            .await
+            .0,
+        200
+    );
+    assert_eq!(
+        sender_api
+            .post(
+                &format!("{message_media}/0/repair-relay-copy"),
+                target_request(&replacement_spec)
+            )
+            .await
+            .0,
+        403
+    );
+    assert_eq!(
+        sender_api.post("/api/v1/peers/allow-media", pin).await.0,
+        200
     );
     assert_eq!(
         replacement_api.get("/api/v1/status").await.1["media_storage"]["used_bytes"],

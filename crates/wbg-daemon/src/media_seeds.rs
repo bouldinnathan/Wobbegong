@@ -177,8 +177,7 @@ impl DaemonCore {
             return Err(DaemonError::InvalidInput("choose 15 or 60 minutes".into()));
         }
         let generation = *self.subscribe_vault_locks().borrow();
-        let relay_spec =
-            connected_relay(&self.client_routers().await, &request.relay_spec)?.to_peer_spec();
+        let destination = connected_relay(&self.client_routers().await, &request.relay_spec)?;
         let core = Arc::clone(self);
         let message_id = message_id.to_owned();
         tokio::task::spawn_blocking(move || {
@@ -187,6 +186,8 @@ impl DaemonCore {
             if *core.subscribe_vault_locks().borrow() != generation {
                 return Err(DaemonError::VaultLocked);
             }
+            core.require_media_destination(&destination)?;
+            let relay_spec = destination.to_peer_spec();
             let (contact, attachment) = authorized(rt, &message_id, index)?;
             let cap = repair_capability(&attachment)?;
             let cid = *cap.blob_cid.as_bytes();

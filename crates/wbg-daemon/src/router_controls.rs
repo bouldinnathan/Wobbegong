@@ -1,13 +1,17 @@
-//! A saved approval, a process-local pause and a persistent deny are
-//! independent. Only the saved list can supply a new connection target.
+//! Connection controls and media placement are independent. Only the
+//! saved list can supply a new connection target.
 use super::*;
-use crate::config::{blocked_routers, save_router_blocks, saved_relay_spec};
+use crate::config::{
+    blocked_routers, media_denied_routers, save_media_denied_routers, save_router_blocks,
+    saved_relay_spec,
+};
 use std::path::Path;
 
 #[derive(Clone, Default)]
 pub(super) struct RouterControls {
     pub(super) paused: BTreeMap<[u8; 32], String>,
     pub(super) blocked: BTreeMap<[u8; 32], String>,
+    pub(super) media_denied: BTreeMap<[u8; 32], String>,
 }
 
 impl RouterControls {
@@ -17,6 +21,14 @@ impl RouterControls {
             let (spec, _, key) =
                 saved_relay_spec(&raw).ok_or(DaemonError::SavedRelayPinsUnavailable)?;
             controls.blocked.insert(key, spec);
+        }
+        for raw in media_denied_routers(dir)? {
+            let (spec, _, key) =
+                saved_relay_spec(&raw).ok_or(DaemonError::SavedRelayPinsUnavailable)?;
+            // Keep one unambiguous row for lifting the restriction offline.
+            if controls.media_denied.insert(key, spec).is_some() {
+                return Err(DaemonError::SavedRelayPinsUnavailable);
+            }
         }
         Ok(controls)
     }
@@ -47,6 +59,12 @@ impl RouterControls {
             "unblock" if self.blocked.get(&key) == Some(&spec) => {
                 self.blocked.remove(&key);
             }
+            "deny-media" => {
+                self.media_denied.entry(key).or_insert(spec);
+            }
+            "allow-media" if self.media_denied.get(&key) == Some(&spec) => {
+                self.media_denied.remove(&key);
+            }
             _ => return Err(DaemonError::Conflict("router selection changed".into())),
         }
         Ok(())
@@ -65,6 +83,7 @@ impl DaemonCore {
         let session = self.vault_session().await?;
         let (spec, _, key) = saved_relay_spec(&request.peer_spec)
             .ok_or_else(|| DaemonError::InvalidInput("select a verified router".into()))?;
+        let media_only = matches!(action, "deny-media" | "allow-media");
         {
             let _pins = self.relay_pins.write().await;
             let mut next = self
@@ -72,15 +91,20 @@ impl DaemonCore {
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
-            if matches!(action, "disconnect" | "block") {
-                let live =
-                    self.overlay.peers().await.iter().any(|peer| {
-                        peer.relay_capable && peer.to_route_hop().to_peer_spec() == spec
-                    });
+            if matches!(action, "disconnect" | "block" | "deny-media") {
+                let peers = if media_only {
+                    self.overlay.available_peers().await
+                } else {
+                    self.overlay.peers().await
+                };
+                let live = peers
+                    .iter()
+                    .any(|peer| peer.relay_capable && peer.to_route_hop().to_peer_spec() == spec);
                 // Reject stale rows. Never turn a caller-provided address into
                 // an approval, or apply a previous key's action to a new peer.
                 let known = live
-                    || (action == "block"
+                    || (media_only && next.blocked.get(&key) == Some(&spec))
+                    || (matches!(action, "block" | "deny-media")
                         && (next.paused.get(&key) == Some(&spec)
                             || read_saved_relays(&self.config.data_dir)?.contains(&spec)));
                 if !known || key == self.overlay.hop_public_key() {
@@ -92,35 +116,43 @@ impl DaemonCore {
             {
                 let _vault = self.unlocked.lock().await;
                 require_vault_session(&session)?;
-                if matches!(action, "block" | "unblock") {
+                let mut current = self
+                    .router_controls
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if media_only || matches!(action, "block" | "unblock") {
                     let on_disk = RouterControls::load(&self.config.data_dir)?;
-                    if on_disk.blocked
-                        != self
-                            .router_controls
-                            .read()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .blocked
-                    {
+                    if media_only {
+                        if on_disk.media_denied != current.media_denied {
+                            return Err(DaemonError::Conflict(
+                                "router media permissions changed on disk".into(),
+                            ));
+                        }
+                        let specs: Vec<_> = next.media_denied.values().cloned().collect();
+                        save_media_denied_routers(&self.config.data_dir, &specs)?;
+                    } else if on_disk.blocked != current.blocked {
                         return Err(DaemonError::Conflict(
                             "router blocks changed on disk".into(),
                         ));
+                    } else {
+                        let specs: Vec<_> = next.blocked.values().cloned().collect();
+                        save_router_blocks(&self.config.data_dir, &specs)?;
                     }
-                    let specs: Vec<_> = next.blocked.values().cloned().collect();
-                    save_router_blocks(&self.config.data_dir, &specs)?;
                 }
-                *self
-                    .router_controls
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = next;
+                *current = next;
             }
-            self.overlay.set_excluded_keys(keys).await;
+            if !media_only {
+                self.overlay.set_excluded_keys(keys).await;
+            }
         }
-        if self.reconcile_primary_relay(None, false).await? {
-            self.schedule_directory_publication(false);
+        if !media_only {
+            if self.reconcile_primary_relay(None, false).await? {
+                self.schedule_directory_publication(false);
+            }
+            self.network.wake.notify_one();
+            self.outbox_notify.notify_one();
+            self.sync_notify.notify_one();
         }
-        self.network.wake.notify_one();
-        self.outbox_notify.notify_one();
-        self.sync_notify.notify_one();
         self.emit_peer_status().await;
         Ok(self.status().await)
     }

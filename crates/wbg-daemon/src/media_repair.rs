@@ -280,7 +280,16 @@ impl DaemonCore {
         };
         let relays = self.client_routers().await;
         let (source, destinations) = match route {
-            RelayCopyRoute::Local(None) => (RepairSource::Local, relays),
+            RelayCopyRoute::Local(None) => {
+                let had_relays = !relays.is_empty();
+                let eligible = self.eligible_media_destinations(relays);
+                if had_relays && eligible.is_empty() {
+                    return Err(DaemonError::Forbidden(
+                        "media uploads are disabled for every connected router".into(),
+                    ));
+                }
+                (RepairSource::Local, eligible)
+            }
             RelayCopyRoute::Local(Some(spec)) => {
                 (RepairSource::Local, vec![connected_relay(&relays, &spec)?])
             }
@@ -330,6 +339,11 @@ impl DaemonCore {
         cap: &AttachmentCapability,
         handle: [u8; 32],
     ) -> Result<(MediaReplicationReport, RecoveryDetails)> {
+        // Refuse a denied destination before asking any source about a file.
+        // An explicit request must never be redirected to a different key.
+        for hop in destinations {
+            self.require_media_destination(hop)?;
+        }
         // validate_replica_extent caps the single in-flight buffer at 64 MiB.
         // Retain only ciphertext until both ordered digests have passed.
         let started = Instant::now();
@@ -426,6 +440,7 @@ impl DaemonCore {
         let guard = self.unlocked.lock().await;
         let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
         let destination = connected_relay(&relays, &request.relay_spec)?;
+        self.require_media_destination(&destination)?;
         let (_, attachment) = dm_attachment(rt, message_id, index)?;
         let cap = repair_capability(&attachment)?;
         let handle = media_replica_handle(cap.blob_cid.as_bytes(), &cap.media_key);
@@ -596,6 +611,9 @@ impl DaemonCore {
         let Ok(destination) = connected_relay(&relays, spec) else {
             return "destination_unavailable";
         };
+        if !self.media_upload_allowed(&destination) {
+            return "destination_unavailable";
+        }
         let Ok(_permit) = self.attachment_transfer_slot.try_acquire() else {
             return "transfer_busy";
         };

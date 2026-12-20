@@ -8441,7 +8441,8 @@
       return "Saved on this device. Automatic relay copies are off";
     }
     if (report.relays_attempted === 0) {
-      return "No relay connected";
+      return state.relayConnections?.restore_targets?.length && !relayUploadTargets().length
+        ? "No eligible relay. Check Media uploads in Mesh and routers" : "No relay connected";
     }
     if (report.relays_paused > 0) {
       const pause = relayUploadPauseNotice(report);
@@ -8582,7 +8583,7 @@
     checking: "Checking",
     reported_complete: "Reported complete",
     confirmed: "Upload confirmed",
-    destination_unavailable: "Relay disconnected or key changed",
+    destination_unavailable: "Relay disconnected, key changed or media uploads disabled",
     destination_unchecked: "Could not check relay",
     destination_paused: "Relay uploads paused",
     destination_full: "Relay storage full",
@@ -8617,10 +8618,23 @@
     return state.unlocked && view === relayRepairView && view.session === state.mediaSession;
   }
 
+  // An upload restriction follows the key across addresses. Reads, invitations
+  // and connection controls continue to use the full authenticated target list.
+  function relayUploadTargets() {
+    const connections = state.relayConnections;
+    const targets = connections?.restore_targets || [];
+    if (!connections?.media_denied_specs?.length) return targets;
+    const denied = new Set(connections.media_denied_specs.map(spec => spec.split("#")[1]));
+    return targets.filter(spec => !denied.has(spec.split("#")[1]));
+  }
+
+  const relayCopyPickers = new WeakMap();
+  const MEDIA_UPLOAD_GUIDANCE = "Check Media uploads in Mesh and routers.";
+
   function renderRelayRepairControls(view) {
     const destination = el("relay-repair-destination");
     destination.disabled = view.busy;
-    el("btn-schedule-relay-repair").disabled = view.busy || !destination.value;
+    el("btn-schedule-relay-repair").disabled = view.busy || !relayUploadTargets().includes(destination.value);
     el("btn-refresh-relay-repairs").disabled = view.busy;
     for (const button of el("relay-repair-list").querySelectorAll("button")) {
       button.disabled = view.busy;
@@ -8629,8 +8643,9 @@
 
   function renderRelayRepairTargets(destination = el("relay-repair-destination")) {
     const selected = destination.value;
-    const relays = state.relayConnections?.restore_targets || [];
-    const placeholder = makeEl("option", "", relays.length ? "Choose a connected relay" : "No relay connected");
+    const relays = relayUploadTargets();
+    const placeholder = makeEl("option", "", relays.length ? "Choose a connected relay" :
+      state.relayConnections?.restore_targets?.length ? "No eligible relay · Check Media uploads in Mesh" : "No relay connected");
     placeholder.value = "";
     destination.replaceChildren(placeholder);
     for (const spec of relays) {
@@ -8660,13 +8675,15 @@
     const jobs = view.seedJobs;
     const current = target && verifiedSeedContact(target.contactId);
     const selected = el("relay-seed-destination").value;
-    const connected = Boolean(selected) && (state.relayConnections?.restore_targets || []).includes(selected);
+    const targets = relayUploadTargets();
+    const connected = Boolean(selected) && targets.includes(selected);
     const reason = !target ? "" : !current ? "Temporary sharing requires a verified, unblocked contact in this DM." :
       !view.seedEnabled ? "" :
       jobs.some(job => job.message_id === target.messageId && job.attachment_index === target.attachmentIndex) ?
         "Already sharing this file. Stop sharing before choosing a new router or duration." :
       jobs.length >= 4 ? "Four files are already shared. Stop one under Manage relay repairs first." :
-      !state.relayConnections?.restore_targets?.length ? "Connect to a router before sharing." : "";
+      !state.relayConnections?.restore_targets?.length ? "Connect to a router before sharing." :
+      !targets.length ? MEDIA_UPLOAD_GUIDANCE : "";
     const note = el("relay-seed-eligibility");
     note.textContent = reason;
     note.classList.toggle("hidden", !reason);
@@ -8759,7 +8776,7 @@
       } else {
         status.textContent = error.code === "relay_key_mismatch" ? "That router disconnected or its key changed. Choose a connected router." :
           error.status === 404 ? "A complete local copy is required. Keep the attachment offline first." :
-          error.status === 403 ? "Verify this DM contact and check whether this device allows temporary sharing." :
+          error.status === 403 ? "Verify this DM contact and check whether this device allows temporary sharing. " + MEDIA_UPLOAD_GUIDANCE :
           error.status === 409 ? "This file is already shared or four files are active. Refresh status to check." :
           "Couldn’t confirm the change. Refresh status before trying again.";
       }
@@ -8845,6 +8862,7 @@
       if (currentRelayRepairView(view)) {
         el("relay-repair-status").textContent = error.code === "relay_key_mismatch" ?
           "The selected relay disconnected or its key changed. Choose a connected relay." :
+          error.status === 403 ? "This repair is not allowed. " + MEDIA_UPLOAD_GUIDANCE :
           error.status === 404 ? "That attachment or schedule is unavailable. Refresh to check." :
             error.status === 409 && path.endsWith("/schedule-relay-repair") ?
               "The vault already has 16 repair schedules." : failure;
@@ -8887,7 +8905,7 @@
     const view = relayRepairView;
     const target = view?.target;
     const destination = el("relay-repair-destination").value;
-    if (target && (state.relayConnections?.restore_targets || []).includes(destination)) {
+    if (target && relayUploadTargets().includes(destination)) {
       return requestRelayRepairChange(view, relayAttachmentPath(target.messageId, target.attachmentIndex) +
         "/schedule-relay-repair", { relay_spec: destination, user_consented: true },
         "Repair scheduled.", "Could not schedule the repair.");
@@ -8918,7 +8936,7 @@
       note.textContent = "";
     };
     const panel = makeEl("div", "attachment-local-copy");
-    const details = makeEl("details");
+    const details = makeEl("details", "relay-copy-picker");
     details.appendChild(makeEl("summary", "btn btn-xs btn-secondary", "Relay copy"));
     const source = makeEl("select", "field-input field-input-sm");
     source.setAttribute("aria-label", "Copy source");
@@ -8956,17 +8974,14 @@
     const updateDestinations = () => {
       const chosen = destination.value;
       const sourceKey = source.value.split("#")[1];
+      const targets = relayUploadTargets().filter(spec => spec.split("#")[1] !== sourceKey);
       destination.replaceChildren();
-      addOption(destination, "", "Choose relay destination");
-      if (source.value === "device") {
-        addOption(destination, "all", "All connected relays");
+      addOption(destination, "", targets.length ? "Choose relay destination" : "No eligible destination · Check Mesh");
+      if (source.value === "device" && targets.length) {
+        addOption(destination, "all", "All eligible relays");
       }
       if (source.value) {
-        for (const spec of state.relayConnections?.restore_targets || []) {
-          if (spec.split("#")[1] !== sourceKey) {
-            addRelayOption(destination, spec);
-          }
-        }
+        for (const spec of targets) addRelayOption(destination, spec);
       }
       destination.value = Array.from(destination.children).some((option) => option.value === chosen) ? chosen : "";
     };
@@ -8979,13 +8994,15 @@
         source.value === "device" ? "Restore relay copy" :
           source.value === "auto" ? "Repair relay copy" : "Copy between relays";
     };
-    details.addEventListener("toggle", () => {
+    const refreshPicker = () => {
       if (details.open) {
         updateSources();
         updateDestinations();
         updateRestoreButton();
       }
-    });
+    };
+    relayCopyPickers.set(details, refreshPicker);
+    details.addEventListener("toggle", refreshPicker);
     source.addEventListener("change", () => {
       clearNote();
       updateDestinations();
@@ -8999,6 +9016,12 @@
       const selectedSource = source.value;
       const selected = destination.value;
       if (!state.unlocked || button.disabled || state.relayRestoreInFlight.has(path)) {
+        return;
+      }
+      const targets = relayUploadTargets();
+      if (selected === "all" ? selectedSource !== "device" || !targets.length : !targets.includes(selected)) {
+        refreshPicker();
+        showToast("Choose an eligible destination. " + MEDIA_UPLOAD_GUIDANCE, "error");
         return;
       }
       const autoSource = selectedSource === "auto";
@@ -9040,6 +9063,7 @@
         if (state.mediaSession === session && notes === state.relayRecoveryNotes) {
           showToast(mediaReadBusy(err) ? err.message :
             err.code === "relay_key_mismatch" ? "A selected relay is unavailable or its key changed. Choose a connected relay." :
+            err.status === 403 ? "This copy is not allowed. " + MEDIA_UPLOAD_GUIDANCE :
             err.status === 404 && autoSource ? "No complete, verified copy was available on this device or another relay." :
             err.status === 404 && handoff ? "The source relay did not provide a complete, verified copy." :
             err.status === 404 ? "A complete local copy is required to restore this attachment." :
@@ -14718,7 +14742,14 @@
   }
 
   function renderMeshModalList() {
-    if (relayRepairView?.target) refreshSeedTargets(relayRepairView);
+    if (relayRepairView?.target) {
+      renderRelayRepairTargets();
+      renderRelayRepairControls(relayRepairView);
+      refreshSeedTargets(relayRepairView);
+    }
+    for (const picker of document.querySelectorAll("details.relay-copy-picker[open]")) {
+      relayCopyPickers.get(picker)?.();
+    }
     renderNetwork();
     const ul = el("mesh-peers-list");
     ul.replaceChildren();
@@ -14736,6 +14767,18 @@
     }
     const labels = { primary: "Primary relay", standby: "Standby relay", unavailable: "Unavailable relay" };
     const listedRelays = new Set(entries.map(({ address }) => address));
+    const mediaSupported = state.unlocked && Array.isArray(relayConnections?.media_denied_specs);
+    const denied = new Map();
+    const listedDenials = new Set();
+    if (mediaSupported) {
+      for (const spec of relayConnections.media_denied_specs) denied.set(spec.split("#")[1], spec);
+    }
+    const addMediaControl = (row, spec) => {
+      if (!mediaSupported) return;
+      const original = denied.get(spec.split("#")[1]);
+      if (original) listedDenials.add(original);
+      row.appendChild(relayMediaControl(original || spec, Boolean(original)));
+    };
     // A stop applies to the key at every address. Undo uses the exact spec
     // returned by the daemon even if a saved alias is listed first.
     const stopped = new Map();
@@ -14783,6 +14826,7 @@
       }
       if (state.unlocked && (live || saved)) {
         row.classList.add("relay-save-candidate");
+        addMediaControl(row, live || saved);
         row.appendChild(relayAccessControls(live || saved, Boolean(live), stop));
         if (stop) listedStops.add(stop.spec);
       }
@@ -14792,7 +14836,14 @@
       if (!state.unlocked || listedStops.has(stop.spec)) continue;
       const [address, key] = stop.spec.split("#");
       const row = makeEl("li", "relay-save-candidate", address + " · " + shortId(key));
+      if (denied.has(key)) addMediaControl(row, stop.spec);
       row.appendChild(relayAccessControls(stop.spec, false, stop));
+      ul.appendChild(row);
+    }
+    for (const spec of denied.values()) {
+      if (listedDenials.has(spec)) continue;
+      const row = makeEl("li", "relay-save-candidate", relayDisplayName(spec));
+      addMediaControl(row, spec);
       ul.appendChild(row);
     }
     for (const p of state.connectedPeers) {
@@ -14844,6 +14895,24 @@
       }
     });
     return button;
+  }
+
+  function relayMediaControl(spec, denied) {
+    const [address, key] = spec.split("#");
+    const details = makeEl("details");
+    details.appendChild(makeEl("summary", "", "Media uploads · " + (denied ? "Off" : "Allowed")));
+    details.appendChild(makeEl("p", "muted-note",
+      "Applies to new attachment and Space history copies at every address using key " + shortId(key) +
+      ". Messages, playback and directory access are unchanged."));
+    details.appendChild(makeEl("p", "muted-note", denied ?
+      "Allowing uploads can resume scheduled repairs and temporary sharing." :
+      "Stopping uploads includes repairs and temporary sharing. Existing copies can remain."));
+    details.appendChild(relayConnectionControl(address, denied ? "allow-media" : "deny-media", spec, {
+      label: denied ? "Allow media uploads" : "Stop media uploads", pending: "Updating…",
+      failure: "Could not change media uploads.",
+      success: denied ? "Media uploads allowed for this key." : "Media uploads stopped for this key.",
+    }));
+    return details;
   }
 
   function relayAccessControls(spec, live, stop) {
@@ -14920,6 +14989,14 @@
               "The relay connection changed. Reopen Mesh and review the current entry.";
           } else if (err.code === "forbidden") {
             message = "This router is controlled by the host configuration. Ask the operator before changing it.";
+          } else if (action === "deny-media" || action === "allow-media") {
+            if (err.code === "relay_key_mismatch") {
+              message = "This router or its key changed. Reopen Mesh and review the entry.";
+            } else if (err.code === "relay_pin_save_failed") {
+              message = "Could not save the media upload setting. Check that this profile is writable.";
+            } else if (err.code === "relay_pins_full") {
+              message = "The media restriction list is full. Review Media uploads in Mesh and routers.";
+            }
           } else if (["disconnect", "block", "unblock", "resume"].includes(action)) {
             if (err.code === "relay_key_mismatch") {
               message = "The selected relay or its key changed. Reopen Mesh to check the current entry.";

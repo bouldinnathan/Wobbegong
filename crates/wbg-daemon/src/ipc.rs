@@ -2418,7 +2418,7 @@ async fn dispatch_json_route(
                 "v1",
                 "peers",
                 action @ ("save" | "forget" | "reconnect" | "prefer" | "disconnect" | "resume"
-                | "block" | "unblock"),
+                | "block" | "unblock" | "deny-media" | "allow-media"),
             ],
         ) => {
             let req: RelayPinRequest = parse_json_body(body)?;
@@ -2426,7 +2426,7 @@ async fn dispatch_json_route(
                 "forget" => core.forget_relay(req).await?,
                 "reconnect" => core.reconnect_saved_relay(req).await?,
                 "prefer" => core.prefer_connected_relay(req).await?,
-                "disconnect" | "resume" | "block" | "unblock" => {
+                "disconnect" | "resume" | "block" | "unblock" | "deny-media" | "allow-media" => {
                     core.change_router_access(action, req).await?
                 }
                 _ => core.save_live_relay(req).await?,

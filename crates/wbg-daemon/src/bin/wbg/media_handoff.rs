@@ -145,6 +145,18 @@ fn prepare(ipc: &DaemonIpcFile, source: &str, destination: &str) -> Result<Value
     {
         return Err("choose two different relay keys".into());
     }
+    if let Some((_, key)) = destination.split_once('#')
+        && state["relay_connections"]["media_denied_specs"]
+            .as_array()
+            .is_some_and(|specs| {
+                specs.iter().filter_map(Value::as_str).any(|spec| {
+                    spec.split_once('#')
+                        .is_some_and(|(_, denied)| denied == key)
+                })
+            })
+    {
+        return Err("media uploads to this destination are disabled in Mesh and routers".into());
+    }
     let generation = state["vault_lock_generation"]
         .as_u64()
         .ok_or("the daemon did not report its vault lock generation")?;

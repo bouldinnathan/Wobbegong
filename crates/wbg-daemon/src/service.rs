@@ -1069,6 +1069,7 @@ impl DaemonCore {
             restore_targets,
             disconnected_specs: controls.paused.values().cloned().collect(),
             blocked_specs: controls.blocked.values().cloned().collect(),
+            media_denied_specs: controls.media_denied.values().cloned().collect(),
         }
     }
 
@@ -7079,6 +7080,29 @@ impl DaemonCore {
         rt.check_media_grant(handle)
     }
 
+    pub(crate) fn media_upload_allowed(&self, hop: &RouteHop) -> bool {
+        self.router_controls
+            .read()
+            .is_ok_and(|controls| !controls.media_denied.contains_key(&hop.hop_pk))
+    }
+
+    pub(crate) fn require_media_destination(&self, hop: &RouteHop) -> Result<()> {
+        if !self.media_upload_allowed(hop) {
+            return Err(DaemonError::Forbidden(
+                "media uploads to this router are disabled".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Transport stays available for reads and sealed messages. Aliases of
+    /// the same router count as one destination, even under a copy limit.
+    pub(crate) fn eligible_media_destinations(&self, mut relays: Vec<RouteHop>) -> Vec<RouteHop> {
+        let mut seen = BTreeSet::new();
+        relays.retain(|hop| self.media_upload_allowed(hop) && seen.insert(hop.hop_pk));
+        relays
+    }
+
     async fn replicate_new_attachment(
         &self,
         handle: [u8; 32],
@@ -7092,10 +7116,11 @@ impl DaemonCore {
             });
         }
         let mut relays = self.client_routers().await;
+        if let Some(primary) = self.primary_relay_addr.lock().await.as_deref() {
+            relays.sort_by_key(|hop| hop.addr != primary);
+        }
+        let mut relays = self.eligible_media_destinations(relays);
         if let Some(limit) = relay_limit {
-            if let Some(primary) = self.primary_relay_addr.lock().await.as_deref() {
-                relays.sort_by_key(|hop| hop.addr != primary);
-            }
             relays.truncate(usize::from(limit));
         }
         let mut report = self
@@ -7119,6 +7144,9 @@ impl DaemonCore {
         }
         let part_hashes = replica_part_hashes(chunks);
         'relay: for hop in relays {
+            if repair.is_none() && !self.media_upload_allowed(hop) {
+                continue;
+            }
             if repair.is_none() && !self.may_send_copy(report.relays_attempted) {
                 break;
             }
@@ -7139,6 +7167,13 @@ impl DaemonCore {
                         return Err(DaemonError::RelayKeyMismatch);
                     }
                     self.check_replica_repair(access).await?;
+                }
+                // A key can be denied while waiting for another chunk's
+                // acknowledgment or rechecking an explicit repair grant.
+                if repair.is_some() {
+                    self.require_media_destination(hop)?;
+                } else if !self.media_upload_allowed(hop) {
+                    continue 'relay;
                 }
                 let result = self
                     .overlay

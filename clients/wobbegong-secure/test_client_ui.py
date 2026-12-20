@@ -2429,6 +2429,9 @@ globalThis.document = {
     if (sel === "[data-close-modal]") return closeModalBtns;
     if (sel === "[data-gate-tab]") return gateTabs;
     if (sel === "[data-inspector-tab]") return inspectorTabs;
+    if (sel === "details.relay-copy-picker[open]") {
+      return findNodes(byId.get("message-timeline"), node => node.open && node.classList?.contains("relay-copy-picker"));
+    }
     return [];
   },
   addEventListener(type, fn) {
@@ -2723,6 +2726,8 @@ const unavailableRelaySpec = "unavailable.test:8080#" + "u".repeat(43);
 const restoreRelaySpec = "relay.thedead.dog:8080#" + "r".repeat(43);
 const handoffDestinationSpec = "standby.thedead.dog:8080#" + "s".repeat(43);
 let invitationStatus = null;
+let mediaRouterFixture = null;
+const mediaRouterActions = [];
 let damagedRelayPins = false;
 let relayPinWriteFails = false;
 let relayPinsFull = false;
@@ -2789,6 +2794,16 @@ globalThis.window = {
     winListeners.get(type).push(fn);
   },
   async fetch(path, init = {}) {
+    if (mediaRouterFixture && ["/api/v1/status", "/api/v1/peers/deny-media", "/api/v1/peers/allow-media"].includes(path)) {
+      if (init.method === "POST") {
+        const body = JSON.parse(init.body);
+        mediaRouterActions.push({ path, body });
+        if (path.endsWith("/deny-media")) mediaRouterFixture.media_denied_specs.push(body.peer_spec);
+        else mediaRouterFixture.media_denied_specs = mediaRouterFixture.media_denied_specs.filter(spec => spec !== body.peer_spec);
+      }
+      return Response.json({ unlocked: true, relay_addr: mediaRouterFixture.restore_targets[0]?.split("#")[0],
+        relay_connections: mediaRouterFixture });
+    }
     if (path === "/api/v1/account/public-handle") {
       if (init.method === "POST") {
         const { action } = JSON.parse(init.body);
@@ -3975,6 +3990,7 @@ const copySavedRelay = routerInvite(connectedRelayRow);
 const primaryInvite = routerInvite(byId.get("mesh-peers-list").children[0]);
 if (!removeRelay || !copySavedRelay || !primaryInvite || relayForgetCalls.length ||
     routerInvite(byId.get("mesh-peers-list").children[1]) ||
+    collectText(connectedRelayRow).includes("Media uploads") ||
     collectText(connectedRelayRow).includes(unavailableRelaySpec.split("#")[1])) {
   throw new Error("Only confirmed, saved connections should offer an invitation outside the removal controls");
 }
@@ -6909,6 +6925,60 @@ await restoreDetails.dispatch("toggle");
 const chosenSpec = restoreRelaySpec;
 if (!relayDestination.children.some((option) => option.value === chosenSpec)) {
   throw new Error("The relay restore picker must list the available pinned destination");
+}
+{
+  const alias = "other-address.test:19410#" + chosenSpec.split("#")[1];
+  const primary = { address: chosenSpec.split("#")[0], role: "primary", saved: true, saved_spec: chosenSpec };
+  const backup = { address: handoffDestinationSpec.split("#")[0], role: "standby", saved: false };
+  mediaRouterFixture = { entries: [primary, backup], media_denied_specs: [],
+    restore_targets: [chosenSpec, alias, handoffDestinationSpec] };
+  const mesh = byId.get("mesh-peers-list");
+  const openMesh = () => byId.get("mesh-status-pill").click();
+  const mediaButton = label => findNodes(mesh, node => node.tagName === "BUTTON" && node.textContent === label)[0];
+  const containsOption = (picker, value) => picker.children.some(option => option.value === value);
+  const readSource = findNodes(restoreDetails, node => node.getAttribute?.("aria-label") === "Copy source")[0];
+  const routeBefore = relayPreferCalls.length;
+  await openMesh();
+  relayDestination.value = chosenSpec;
+  await relayDestination.dispatch("change");
+  await mediaButton("Stop media uploads").click();
+  if (mediaRouterActions[0]?.path !== "/api/v1/peers/deny-media" ||
+      mediaRouterActions[0].body.peer_spec !== chosenSpec || !routerInvite(mesh.children[0]) ||
+      !containsOption(readSource, chosenSpec) || !containsOption(readSource, alias) ||
+      relayDestination.value || !restoreRelay.disabled || containsOption(relayDestination, chosenSpec) ||
+      containsOption(relayDestination, alias) || !containsOption(relayDestination, handoffDestinationSpec) ||
+      !containsOption(relayDestination, "all")) {
+    throw new Error("Denying uploads must remove every alias as a destination while retaining reads, routing and invitations");
+  }
+  await closeModalBtns[0].click();
+  await findNodes(restoreDetails, node => node.textContent === "Schedule repair…")[0].click();
+  for (const id of ["relay-repair-destination", "relay-seed-destination"]) {
+    const picker = byId.get(id);
+    if (containsOption(picker, chosenSpec) || containsOption(picker, alias) || !containsOption(picker, handoffDestinationSpec)) {
+      throw new Error("Repairs and temporary sharing must respect the same upload permission");
+    }
+  }
+  await byId.get("btn-close-relay-repairs").click();
+  // The denied router was forgotten and disconnected. Its original key must still be reversible.
+  mediaRouterFixture.entries = [backup];
+  mediaRouterFixture.restore_targets = [handoffDestinationSpec];
+  await openMesh();
+  await mediaButton("Stop media uploads").click();
+  if (containsOption(relayDestination, "all") || !restoreRelay.disabled || !containsOption(readSource, handoffDestinationSpec)) {
+    throw new Error("All-relay restore must be unavailable when every active router denies uploads");
+  }
+  await mediaButton("Allow media uploads").click();
+  await mediaButton("Allow media uploads").click();
+  if (mediaRouterActions.length !== 4 || mediaRouterActions[2].body.peer_spec !== handoffDestinationSpec ||
+      mediaRouterActions[3].path !== "/api/v1/peers/allow-media" || mediaRouterActions[3].body.peer_spec !== chosenSpec ||
+      relayPreferCalls.length !== routeBefore || relayRestoreCalls.length || relayScheduleCalls.length || seedCalls.length) {
+    throw new Error("Allowing an offline key must use its original spec without routing changes or copy requests");
+  }
+  mediaRouterFixture.entries = [primary, backup];
+  mediaRouterFixture.restore_targets = [chosenSpec, handoffDestinationSpec];
+  await openMesh();
+  await closeModalBtns[0].click();
+  mediaRouterFixture = null;
 }
 relayDestination.value = chosenSpec;
 await relayDestination.dispatch("change");
