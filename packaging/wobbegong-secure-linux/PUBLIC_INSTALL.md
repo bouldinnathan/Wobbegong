@@ -89,6 +89,35 @@ use that number for the **last** port in the SSH command. Leave the browser
 address on your workstation at `http://127.0.0.1:28421/`. Keep both ends
 on loopback. A router runs independently and needs no browser code.
 
+## If a paired browser is lost or untrusted
+
+Use a trusted terminal on the host as the Linux user running Wobbegong.
+For a headless service with an explicitly selected vault, add
+`--service-vault` after `wbg` in every command, as in
+`wbg --service-vault ui sessions`.
+
+If safe, [check your passphrase](#check-before-locking-your-last-open-vault)
+before locking your last open vault. Choose the action that fits your situation.
+
+- **Disconnect one browser.** Find its ID with `wbg ui sessions` and replace
+  `ID` in `wbg ui revoke-session ID`. Other sessions and unused pairing codes
+  keep working.
+- **Disconnect every browser.** If you cannot identify the browser or a code
+  may have leaked, `wbg ui revoke-access` ends all sessions and cancels unused
+  codes. The vault keeps its current lock state.
+- **Disconnect everyone and lock this vault.** In development builds after
+  staged v0.1.4, the owner-only `wbg ui lockdown` revokes every session and
+  pending manual and desktop pairing code, then locks the vault. Check the
+  revocation counts and lock confirmation. On older builds, run
+  `wbg ui revoke-access` followed by `wbg account lock` and check both results.
+
+To reconnect after lockdown, generate a fresh code on the host with
+`wbg ui access-code`, pair a trusted browser and enter the vault passphrase.
+
+These steps cannot erase copies already taken, rotate account keys or fix
+a compromised host. If someone may have used your account, warn trusted
+contacts through another channel.
+
 ## Check local status in a development build
 
 Run one command as the user running Wobbegong.

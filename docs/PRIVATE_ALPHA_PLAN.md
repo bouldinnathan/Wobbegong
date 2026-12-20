@@ -301,10 +301,29 @@ A service configured to use an existing vault keeps that selection. If
 `vault.db` or `vault.salt` becomes unavailable, it reports the vault as
 invalid and refuses account creation there. Restore the files to the same
 folder to check and unlock the existing vault again.
-Use `wbg ui revoke-access` from the same host account and vault selection to
-invalidate all paired browser sessions and unused codes. It closes active
-browser requests while the daemon and its current vault lock state continue.
-A fresh pairing code is required to connect again.
+
+**Lost or untrusted browser**
+
+Use a trusted terminal on the host as the owner of the running vault. Keep
+the same vault selection on every command, including `--service-vault` for
+an explicitly selected headless vault. If you can identify the browser in
+`wbg ui sessions`, use `wbg ui revoke-session ID` to disconnect just that
+session. If you cannot identify it or a pairing code may have leaked,
+revoke all access.
+
+- `wbg ui revoke-access` ends all browser sessions and cancels unused pairing
+  codes. It leaves the vault's lock state unchanged.
+- In development builds after staged v0.1.4, the owner-only `wbg ui lockdown`
+  revokes all sessions and pending manual and desktop pairing codes, then
+  locks this vault. Check the reported counts and lock confirmation.
+- On older builds, run `wbg ui revoke-access` followed by `wbg account lock`.
+  Check both results. Locking alone leaves browsers paired.
+
+If safe, confirm the passphrase before locking your last open vault. After
+lockdown, the owner must issue a fresh pairing code for a trusted browser,
+which then needs the vault passphrase. Revocation cannot erase prior copies,
+rotate account keys or secure a compromised host. Warn trusted contacts
+through another channel if someone may have impersonated you.
 
 The local browser and CLI APIs share two slots for requests above 128 KiB and
 chunked uploads. A third large request gets a retryable busy response. Small

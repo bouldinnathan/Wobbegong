@@ -500,6 +500,13 @@ when a peer leaves. Follow the [shared storage decisions](DISCORD_COMMUNITY_BETA
 
 - [x] COM-01 Unify invitations, visual safety-code checks, blocking, reporting and removal. Explain recovery choices during signup. Development builds offer [contact blocking](PRIVACY.md#development-build-after-v014--blocking-a-contact), [private report previews](PRIVACY.md#development-build-after-v014--private-dm-reports) and [reversible removal](PRIVACY.md#remove-or-restore-a-contact). Restoring keeps the block. Reports require manual sharing.
 - [ ] COM-02 List active sessions and devices. Contain compromise, rotate credentials, end sessions, warn trusted contacts and show revocation progress.
+
+The host can [list and revoke browser sessions](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#if-a-paired-browser-is-lost-or-untrusted).
+Development builds add `wbg ui lockdown` for this vault. The owner receives
+counts of disconnected browsers and cancelled tickets plus a lock
+confirmation. Account key rotation, warnings to verified contacts and
+lost-device revocation across independent installations remain open.
+
 - [ ] COM-03 Finish encrypted channels, groups, threads, roles and search. Display effective audience, external participants and forwarding permissions.
 - [ ] COM-04 Rotate membership keys and enforce current access across history, media, caches and linked devices. Block backfill after a ban.
 - [ ] COM-05 Record affirmative agreement to versioned rules. Enforce export, retention, erasure, moderation, appeals and audit permissions.

@@ -61,6 +61,7 @@ const MAX_ARCHIVE_SELECTION_BYTES: usize = 64 * 1024 * 1024;
 const ARCHIVES_PATH: &str = "/api/v1/archives/discord";
 const ARCHIVE_SEARCH_PATH: &str = "/api/v1/archives/discord/search";
 const CHECK_PASSPHRASE_PATH: &str = "/api/v1/account/check-passphrase";
+const UI_LOCKDOWN_PATH: &str = "/api/v1/ui/lockdown";
 
 fn percent_encode_segment(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() + 8);
@@ -105,7 +106,7 @@ fn send_ipc_to(
 
     let body_bytes = Zeroizing::new(match body {
         Some(val) => serde_json::to_vec(val).map_err(|_| "failed to encode JSON body")?,
-        None if method == "POST" => b"{}".to_vec(),
+        None if method == "POST" && path != UI_LOCKDOWN_PATH => b"{}".to_vec(),
         None => Vec::new(),
     });
 
@@ -161,6 +162,10 @@ fn send_ipc_to(
         .and_then(|s| s.parse::<u16>().ok())
         .ok_or_else(|| "invalid HTTP status code".to_string())?;
 
+    // Older hosts may return a plain-text 404 for an unknown command.
+    if path == UI_LOCKDOWN_PATH && status_code == 404 {
+        return Ok((status_code, Value::Null));
+    }
     let payload_bytes = &raw_resp[hdr_end + 4..];
     let json_val: Value = if payload_bytes.is_empty() {
         json!({})
@@ -1451,14 +1456,40 @@ fn execute_subcommand(
                         None,
                         "the daemon refused to revoke browser access",
                     ),
-                    _ => return Err("expected wbg ui url [--port], access-code, cancel-code, sessions, revoke-session ID, or revoke-access".into()),
+                    [command] if command == "lockdown" => (
+                        "POST",
+                        UI_LOCKDOWN_PATH,
+                        None,
+                        "the daemon did not confirm browser revocation and vault lock",
+                    ),
+                    _ => return Err("expected wbg ui url [--port], access-code, cancel-code, sessions, revoke-session ID, revoke-access, or lockdown".into()),
                 };
                 let (status, mut reply) = send_ipc_request(data_dir, method, path, body.as_ref())?;
+                if status == 404 && path == UI_LOCKDOWN_PATH {
+                    return Err(
+                        "This host does not support lockdown. Run 'wbg ui revoke-access' then 'wbg account lock'. Use the same vault selection for both commands, including any --service-vault, --profile or --data-dir option before the command.".into(),
+                    );
+                }
                 if status == 404 {
                     return Err("start wobbegong in headless mode for this vault first".into());
                 }
                 if status != 200 {
                     return Err(refusal.into());
+                }
+                if path == UI_LOCKDOWN_PATH {
+                    let (Some(true), Some(true), Some(sessions), Some(codes)) = (
+                        reply["locked"].as_bool(),
+                        reply["revoked"].as_bool(),
+                        reply["sessions_revoked"].as_u64(),
+                        reply["codes_cancelled"].as_u64(),
+                    ) else {
+                        return Err(refusal.into());
+                    };
+                    println!(
+                        "Vault locked. Browser sessions revoked: {sessions}. Unused codes cancelled: {codes}.\n\
+                         Other copies were not erased. To reconnect, use a fresh browser access code and your vault passphrase."
+                    );
+                    return Ok(ExitCode::SUCCESS);
                 }
                 if path == "/api/v1/ui/url" {
                     let addr = reply["listen_addr"]
@@ -2543,7 +2574,8 @@ fn usage_text() -> &'static str {
         "  ui cancel-code           Cancel the unused code and keep paired browsers connected\n",
         "  ui sessions              List paired headless browsers\n",
         "  ui revoke-session <ID>   Disconnect one headless browser\n",
-        "  ui revoke-access        Revoke headless browser sessions and unused codes\n",
+        "  ui revoke-access         Revoke headless browser sessions and unused codes\n",
+        "  ui lockdown              Revoke all browser sessions and unused codes and lock this vault\n",
         "  vault list                List local vault files without starting the daemon\n",
         "  vault list --selected     Inspect the vault selected by the launcher\n",
         "  vault list --under <DIR>  Search a chosen folder and nearby subfolders\n",

@@ -118,6 +118,8 @@ pub(crate) struct HeadlessUi {
 pub(crate) struct UiPairing {
     state: Mutex<UiPairingState>,
     revoked: watch::Sender<()>,
+    // Serialize owner lockdown with sign-in, never with reading an HTTP body.
+    activation: tokio::sync::RwLock<()>,
 }
 
 #[derive(Default)]
@@ -163,6 +165,7 @@ impl Default for UiPairing {
         Self {
             state: Mutex::default(),
             revoked: watch::channel(()).0,
+            activation: tokio::sync::RwLock::new(()),
         }
     }
 }
@@ -233,6 +236,10 @@ impl UiPairing {
         directory: &std::path::Path,
     ) -> Result<String> {
         use std::io::Write as _;
+        let _access = self
+            .activation
+            .try_read()
+            .map_err(|_| DaemonError::LocalRequestBusy)?;
         let code = random_ui_token()?;
         let mut file = tempfile::Builder::new()
             .prefix("wbg-")
@@ -278,6 +285,10 @@ a{{color:inherit}}form{{display:none}}
     }
 
     pub(crate) fn issue(&self) -> Result<Zeroizing<String>> {
+        let _access = self
+            .activation
+            .try_read()
+            .map_err(|_| DaemonError::LocalRequestBusy)?;
         let code = random_ui_token()?;
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.pending = Some((code.clone(), Instant::now() + UI_CODE_LIFETIME));
@@ -420,10 +431,24 @@ a{{color:inherit}}form{{display:none}}
         true
     }
 
-    fn revoke(&self) {
+    fn revoke(&self) -> (usize, usize) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let sessions = state.sessions.len();
+        let now = Instant::now();
+        let codes = usize::from(
+            state
+                .pending
+                .as_ref()
+                .is_some_and(|(_, expiry)| *expiry > now),
+        ) + usize::from(
+            state
+                .desktop
+                .as_ref()
+                .is_some_and(|(_, expiry, _)| *expiry > now),
+        );
         *state = UiPairingState::default();
         self.revoked.send_replace(());
+        (sessions, codes)
     }
 }
 
@@ -1215,6 +1240,29 @@ async fn serve_ui_gateway_request(
             return write_ui_error_response(stream, &error).await;
         }
     };
+    // Cancellation of the connection alone cannot stop an unlock already
+    // being polled. A queued activation must reauthenticate after lockdown.
+    let activation = if let UiAccess::Pairing(pairing) = &state.access
+        && parsed.method == "POST"
+        && matches!(
+            seg_refs.as_slice(),
+            ["api", "v1", "account", "create" | "unlock"]
+        ) {
+        let guard = pairing.activation.read().await;
+        if !state.has_browser_access(&parsed.headers) {
+            drop(guard);
+            return write_ui_json_response(
+                stream,
+                401,
+                "Unauthorized",
+                &json!({ "error": "browser_access_required" }),
+            )
+            .await;
+        }
+        Some(guard)
+    } else {
+        None
+    };
     let mut response = dispatch_json_route(
         core,
         &parsed.method,
@@ -1223,6 +1271,7 @@ async fn serve_ui_gateway_request(
         paired_generation,
     )
     .await;
+    drop(activation);
     drop(body);
     if let UiAccess::Pairing(pairing) = &state.access
         && let Ok(serde_json::Value::Object(fields)) = &mut response
@@ -1754,8 +1803,13 @@ async fn handle_ipc_connection(
         .iter()
         .map(String::as_str)
         .eq(["api", "v1", "ui", "cancel-code"]);
+    let lockdown = segments
+        .iter()
+        .map(String::as_str)
+        .eq(["api", "v1", "ui", "lockdown"]);
     if parsed.method == "POST"
         && (cancel_code
+            || lockdown
             || segments
                 .iter()
                 .map(String::as_str)
@@ -1772,6 +1826,25 @@ async fn handle_ipc_connection(
                 200,
                 "OK",
                 &json!({ "cancelled": ui.pairing.cancel_code() }),
+            )
+            .await;
+        }
+        if lockdown {
+            // This route exists only on capability-authenticated owner IPC.
+            // Do not hold the synchronous pairing mutex across a vault lock.
+            let (sessions, codes, locked) = {
+                let _exclusive = ui.pairing.activation.write().await;
+                let (sessions, codes) = ui.pairing.revoke();
+                (sessions, codes, core.lock_account().await.locked)
+            };
+            return write_json_response(
+                &mut stream,
+                200,
+                "OK",
+                &json!({
+                    "revoked": true, "locked": locked,
+                    "sessions_revoked": sessions, "codes_cancelled": codes,
+                }),
             )
             .await;
         }
@@ -3646,6 +3719,25 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+        let address = "127.0.0.1:18420".parse().unwrap();
+        let temp = std::env::temp_dir();
+        let handoff = pairing.desktop_launch(address, &temp).unwrap();
+        let path = reqwest::Url::parse(&handoff)
+            .unwrap()
+            .to_file_path()
+            .unwrap();
+        let _manual = pairing.issue().unwrap();
+        let _exclusive = pairing.activation.write().await;
+        assert_eq!(pairing.revoke(), (2, 2));
+        assert!(!path.exists());
+        assert!(matches!(
+            pairing.issue(),
+            Err(DaemonError::LocalRequestBusy)
+        ));
+        assert!(matches!(
+            pairing.desktop_launch(address, &temp),
+            Err(DaemonError::LocalRequestBusy)
+        ));
     }
 
     #[tokio::test]

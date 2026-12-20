@@ -72,6 +72,7 @@ the tunnel open.
 
 Open `http://127.0.0.1:28421/` on the workstation and create or unlock the
 service's vault. The vault locks after restart. Keep the browser port private.
+If you lose a paired browser, [review or end its access from the host](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#if-a-paired-browser-is-lost-or-untrusted).
 
 ## Router
 

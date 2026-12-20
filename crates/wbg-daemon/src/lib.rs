@@ -1009,6 +1009,7 @@ mod tests {
             ("GET", "/api/v1/ui/sessions"),
             ("POST", "/api/v1/ui/revoke-session"),
             ("POST", "/api/v1/ui/cancel-code"),
+            ("POST", "/api/v1/ui/lockdown"),
         ] {
             assert!(
                 raw_http(ui, &request(path, cookie, method))
@@ -1310,6 +1311,52 @@ mod tests {
         let browser_locked = json_body(&browser_locked);
         assert_eq!(browser_locked["locked"], true);
         assert_eq!(browser_locked["vault_lock_generation"], generation + 1);
+        let unlock = browser_unlock(fresh_cookie, "headless-session-fixture");
+        assert!(raw_http(ui, &unlock).await.starts_with("HTTP/1.1 200 "));
+        let mut events = open_events(fresh_cookie).await;
+        let pending = access_code(&raw_http(ipc, &mint).await);
+        let lockdown = owner_request("POST", "/api/v1/ui/lockdown", "");
+        let result = json_body(&raw_http(ipc, &lockdown).await);
+        assert_eq!(
+            result,
+            serde_json::json!({
+                "locked": true, "revoked": true, "sessions_revoked": 1, "codes_cancelled": 1
+            })
+        );
+        timeout(Duration::from_secs(2), events.read_to_end(&mut Vec::new()))
+            .await
+            .expect("lockdown closes existing event streams")
+            .unwrap();
+        assert!(raw_http(ui, &unlock).await.starts_with("HTTP/1.1 401 "));
+        assert!(
+            raw_http(ui, &pair(&pending, &origin))
+                .await
+                .starts_with("HTTP/1.1 403 ")
+        );
+        assert_eq!(
+            json_body(&raw_http(ipc, &list).await)["sessions"],
+            serde_json::json!([])
+        );
+        assert_eq!(
+            json_body(&raw_http(ipc, &lockdown).await),
+            serde_json::json!({
+                "locked": true, "revoked": true, "sessions_revoked": 0, "codes_cancelled": 0
+            })
+        );
+        let replacement = access_code(&raw_http(ipc, &mint).await);
+        let new_browser = browser_auth(&raw_http(ui, &pair(&replacement, &origin)).await);
+        let status =
+            json_body(&raw_http(ui, &request("/api/v1/status", &new_browser, "GET")).await);
+        assert_eq!(status["unlocked"], false);
+        assert_eq!(status["vault_lock_generation"], generation + 2);
+        assert!(
+            raw_http(
+                ui,
+                &browser_unlock(&new_browser, "headless-session-fixture")
+            )
+            .await
+            .starts_with("HTTP/1.1 200 ")
+        );
         daemon.shutdown().await;
     }
 }
