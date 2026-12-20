@@ -288,7 +288,7 @@ pub(crate) struct DaemonCore {
     /// Vaultless persistent zero-knowledge DHT store (`<data-dir>/relay-dht/dht.sqlite`) when `relay_enabled`.
     pub(crate) relay_dht: Option<Arc<RelayDhtStore>>,
     /// Orders local vault creation, activation, and lock without holding relay setup.
-    account_transition: Mutex<()>,
+    account_transition: Arc<Mutex<()>>,
     /// Keeps a previously populated directory out of new-account onboarding.
     existing_vault_seen: AtomicBool,
     pub(crate) unlocked: Mutex<Option<UnlockedRuntime>>,
@@ -423,7 +423,7 @@ impl DaemonCore {
             youtube_metadata: crate::youtube::YouTubeMetadata::from_environment(),
             history_search_slot: Arc::new(Semaphore::new(1)),
             relay_dht,
-            account_transition: Mutex::new(()),
+            account_transition: Arc::new(Mutex::new(())),
             existing_vault_seen: AtomicBool::new(existing_vault_seen),
             unlocked: Mutex::new(None),
             vault_lock_generation: watch::channel(0).0,
@@ -1486,6 +1486,42 @@ impl DaemonCore {
             },
             vault_lock_generation,
         })
+    }
+
+    /// Verify only the current session. Never activate a vault, pair a new
+    /// browser, refresh routes or replace an in-progress call.
+    pub(crate) async fn check_open_passphrase(
+        &self,
+        req: PassphraseRequest,
+        paired_generation: Option<u64>,
+    ) -> Result<()> {
+        // Serialize memory-intensive derivations with unlock. Do not queue
+        // a second passphrase or let a cancelled request outlive Lock.
+        let transition = Arc::clone(&self.account_transition)
+            .try_lock_owned()
+            .map_err(|_| DaemonError::LocalRequestBusy)?;
+        let (vault, session) = {
+            let guard = self.unlocked.lock().await;
+            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            if paired_generation.is_some_and(|g| g != *self.vault_lock_generation.borrow()) {
+                return Err(DaemonError::VaultLocked);
+            }
+            if req.passphrase.is_empty() {
+                return Err(DaemonError::InvalidPassphrase);
+            }
+            (Arc::clone(&rt.vault), rt.session_lifetime.subscribe())
+        };
+        let checked = tokio::task::spawn_blocking(move || {
+            let checked = vault.verify_passphrase(req.passphrase.as_bytes());
+            drop(req);
+            drop(vault);
+            drop(transition);
+            checked
+        })
+        .await
+        .map_err(|_| DaemonError::Io)?;
+        require_vault_session(&session)?;
+        Ok(checked?)
     }
 
     pub(crate) async fn unlock_account(

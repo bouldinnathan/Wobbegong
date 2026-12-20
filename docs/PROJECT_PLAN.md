@@ -85,9 +85,11 @@ Four checks remain open in the release view.
   the temporary file. The development build uses a private Snap handoff
   directory. Live confirmation of that fix and two physical devices remain
   open. Ubuntu 26.04 is outside the supported installer list.
-- **DAY-06** — Restart, unlock and saved history passed. The browser vault
-  still requires its files and passphrase. Native recovery tools use a
-  different profile.
+- **DAY-06** — Restart, unlock and saved history passed. The
+  [open-vault passphrase check](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-before-locking-your-last-open-vault)
+  helps protect a user's last working session. This account still needs
+  its files and passphrase. Enrolling a replacement device remains open
+  because native recovery tools use a different profile.
 - **REL-04** — Direct calls stay disabled in the public packages until
   independent review of the new session handling.
 - **MEDIA-06** — Chromium and Firefox cleared channel screen sharing on

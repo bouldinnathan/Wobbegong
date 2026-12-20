@@ -188,11 +188,11 @@
             <div id="gate-create-domain-actions" class="relay-setup-hint relay-options hidden"></div>
             <div id="gate-handle-preview" class="handle-preview-badge">Create a local account without a relay</div>
             <label class="field-label" for="gate-create-passphrase">New vault passphrase</label>
-            <input type="password" id="gate-create-passphrase" class="field-input" placeholder="At least 8 characters" minlength="8" required>
+            <input type="password" id="gate-create-passphrase" class="field-input" placeholder="At least 8 characters" minlength="8" required aria-describedby="gate-recovery-note">
             <button type="submit" id="gate-create-button" class="btn btn-emerald btn-block" disabled>Create account</button>
           </form>
 
-          <p class="muted-note">Keep your vault and passphrase. A new account cannot open your previous conversations.</p>
+          <p id="gate-recovery-note" class="muted-note">Keep the original vault and save your passphrase privately. There is no passphrase reset. A paired browser or a new account cannot restore a lost vault.</p>
           <button type="button" id="gate-recover-access" class="btn btn-secondary btn-sm">Recover access</button>
           <p id="gate-browser-session" class="muted-note hidden"></p>
           <button type="button" id="btn-gate-disconnect-browser" class="btn btn-secondary btn-sm hidden">Disconnect this browser</button>
@@ -544,12 +544,18 @@
       </div>
       <div class="modal-body">
         <div class="modal-section">
-          <h4>Vault Session Control</h4>
-          <div class="inline-row">
-            <input type="password" id="modal-unlock-passphrase" class="field-input" placeholder="Vault passphrase to unlock...">
-            <button type="button" id="btn-modal-unlock" class="btn btn-primary btn-sm">Unlock</button>
+          <div class="inline-row vault-session-heading">
+            <h4>Vault Session Control</h4>
             <button type="button" id="btn-modal-lock" class="btn btn-danger btn-sm">Lock Vault</button>
           </div>
+          <form id="vault-passphrase-form" class="stack-form hidden" autocomplete="off">
+            <label for="modal-unlock-passphrase" class="field-label">Check your passphrase without locking any browser</label>
+            <div class="inline-row">
+              <input type="password" id="modal-unlock-passphrase" class="field-input" placeholder="Vault passphrase" autocomplete="off" required>
+              <button type="submit" id="btn-modal-unlock" class="btn btn-primary btn-sm">Check passphrase</button>
+            </div>
+            <p id="vault-passphrase-status" class="muted-note" role="status"></p>
+          </form>
           <p id="vault-browser-session" class="muted-note hidden"></p>
           <p id="vault-build-info" class="muted-note hidden">
             <span id="vault-build-version"></span>
@@ -653,7 +659,8 @@
             <input type="text" id="modal-create-alias" class="field-input" aria-label="Account name" maxlength="64">
             <input type="text" id="modal-create-domain" class="field-input" aria-label="Relay host (optional)" placeholder="Optional relay host or host:port">
             <div id="modal-create-domain-actions" class="relay-setup-hint relay-options hidden"></div>
-            <input type="password" id="modal-create-passphrase" class="field-input" placeholder="Vault passphrase (min 8 chars)" minlength="8" required>
+            <input type="password" id="modal-create-passphrase" class="field-input" placeholder="Vault passphrase (min 8 chars)" minlength="8" required aria-describedby="modal-recovery-note">
+            <p id="modal-recovery-note" class="muted-note">You’ll need this vault and its passphrase to reopen the account. Save the passphrase privately. There is no reset.</p>
             <button type="submit" class="btn btn-emerald btn-sm">Create WBG0 Account</button>
           </form>
         </div>
@@ -677,7 +684,7 @@
         <details id="recovery-browser">
           <summary>I have the original computer and need a new browser</summary>
           <ol>
-            <li>If your vault is open, check the passphrase there first. Close this guide, open <strong>Account and Vault</strong>, enter the passphrase and choose <strong>Unlock</strong>. A wrong passphrase leaves the vault open. If the check fails, clear the field and keep the session open.</li>
+            <li>If your vault is open, close this guide, open <strong>Account and Vault</strong>, enter the passphrase and choose <strong>Check passphrase</strong>. The field clears automatically. A wrong passphrase leaves the vault open. Keep your session open while you try again.</li>
             <li><strong>A newly paired browser can see an open vault immediately.</strong> Use a trusted, separate browser or browser profile. Another tab can replace your current pairing.</li>
             <li>Keep Wobbegong running. On the original computer, run one pair of commands as the user who runs Wobbegong. For the default vault, use
               <button class="copy-command" type="button"><code>wbg ui url</code><span>Copy</span></button>

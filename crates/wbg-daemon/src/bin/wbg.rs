@@ -56,6 +56,7 @@ const MAX_ARCHIVE_SNAPSHOT_FILE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_ARCHIVE_SELECTION_BYTES: usize = 64 * 1024 * 1024;
 const ARCHIVES_PATH: &str = "/api/v1/archives/discord";
 const ARCHIVE_SEARCH_PATH: &str = "/api/v1/archives/discord/search";
+const CHECK_PASSPHRASE_PATH: &str = "/api/v1/account/check-passphrase";
 
 fn percent_encode_segment(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() + 8);
@@ -1289,7 +1290,7 @@ fn execute_subcommand(
             }
 
             "account" => {
-                let sub = pop_positional(&mut rest, "create|unlock|lock")?;
+                let sub = pop_positional(&mut rest, "create|unlock|check-passphrase|lock")?;
                 match sub.as_str() {
                     "create" => {
                         let from_stdin = take_flag(&mut rest, "--passphrase-stdin");
@@ -1305,13 +1306,25 @@ fn execute_subcommand(
                             None,
                         )
                     }
-                    "unlock" => {
+                    "unlock" | "check-passphrase" => {
                         let from_stdin = take_flag(&mut rest, "--passphrase-stdin");
+                        let path = if sub == "check-passphrase" {
+                            if !rest.is_empty() {
+                                rest.zeroize();
+                                return Err(
+                                    "usage: wbg account check-passphrase [--passphrase-stdin]"
+                                        .into(),
+                                );
+                            }
+                            CHECK_PASSPHRASE_PATH
+                        } else {
+                            "/api/v1/account/unlock"
+                        };
                         let passphrase =
                             account_passphrase(data_dir, &mut rest, from_stdin, false)?;
                         (
                             "POST",
-                            "/api/v1/account/unlock".to_string(),
+                            path.to_string(),
                             Some(json!({ "passphrase": passphrase.as_str() })),
                             None,
                         )
@@ -1319,7 +1332,7 @@ fn execute_subcommand(
                     "lock" => ("POST", "/api/v1/account/lock".to_string(), None, None),
                     _ => {
                         return Err(
-                            "unknown account subcommand (expected create|unlock|lock)".into()
+                            "unknown account subcommand (expected create|unlock|check-passphrase|lock)".into()
                         );
                     }
                 }
@@ -2241,6 +2254,21 @@ fn execute_subcommand(
         }
     })?;
 
+    if path == CHECK_PASSPHRASE_PATH {
+        // Only report a confirmed result. Never echo arbitrary response fields.
+        if status == 200 && resp_json["verified"] == true {
+            println!("{}", json!({ "verified": true }));
+            return Ok(ExitCode::SUCCESS);
+        }
+        match resp_json["error"].as_str() {
+            Some(error @ ("invalid_passphrase" | "vault_locked" | "unauthorized")) => {
+                println!("{}", json!({ "error": error }));
+                return Ok(ExitCode::FAILURE);
+            }
+            _ => return Err("the daemon could not verify the passphrase".into()),
+        }
+    }
+
     if status == 200
         && let Some(out_path) = maybe_out_path
     {
@@ -2284,8 +2312,9 @@ fn usage_text() -> &'static str {
         "  vault forget             Resume automatic discovery on the next start\n",
         "  account create --alias <ALIAS> [--passphrase-stdin]\n",
         "  account unlock [--passphrase-stdin]\n",
+        "  account check-passphrase [--passphrase-stdin]  Check the unlocked vault without changing the session\n",
         "  account lock\n",
-        "    Create and unlock prompt in a terminal. Use --passphrase-stdin for a pipe.\n",
+        "    Create, unlock and check-passphrase use a hidden terminal prompt. Use --passphrase-stdin for a pipe.\n",
         "  handles [status]          Show public discovery and pending withdrawals for this unlocked account\n",
         "  handles withdraw          Stop renewal locally and send signed withdrawals to approved routers\n",
         "  handles retry             Retry pending withdrawals on approved live routers\n",

@@ -2131,6 +2131,11 @@ async fn dispatch_json_route(
             let req: PassphraseRequest = parse_json_body(body)?;
             to_val(core.unlock_account(req).await?)
         }
+        ("POST", ["api", "v1", "account", "check-passphrase"]) => {
+            core.check_open_passphrase(parse_json_body(body)?, paired_generation)
+                .await?;
+            Ok(json!({ "verified": true }))
+        }
         ("GET", ["api", "v1", "account", "public-handle"]) => {
             core.public_handle_control(None, paired_generation).await
         }

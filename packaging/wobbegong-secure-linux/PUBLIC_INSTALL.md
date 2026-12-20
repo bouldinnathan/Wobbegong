@@ -41,6 +41,22 @@ Open the printed address locally. A new tab may need a fresh code. Video
 range playback requires service workers. Keep the original browser account
 vault and passphrase. Another device cannot reset them.
 
+### Check before locking your last open vault
+
+In development builds after v0.1.4, open **Account and Vault → Check
+passphrase**. The field clears after each attempt. You can also run the
+following command as the user running Wobbegong. Type the passphrase
+at the hidden prompt.
+
+```sh
+wbg account check-passphrase
+```
+
+If the check fails, keep your last working session open while you find
+the correct passphrase. Avoid restarting, updating or locking the app.
+The check only verifies the open vault. You still need its original files
+to reopen the same account, and a paired browser cannot replace them.
+
 ## Pair a headless client
 
 The original v0.1.0 installer and README told everyone to use

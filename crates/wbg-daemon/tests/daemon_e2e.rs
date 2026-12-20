@@ -282,6 +282,7 @@ async fn reauthentication_preserves_the_live_vault_session() {
     let lock = "/api/v1/account/lock";
     let calls = "/api/v1/calls/active";
     let passphrase = "vault-session-test";
+    let check = "/api/v1/account/check-passphrase";
     let correct = json!({ "passphrase": passphrase });
     let (code, created) = api
         .post(
@@ -313,11 +314,28 @@ async fn reauthentication_preserves_the_live_vault_session() {
         .post(unlock, json!({ "passphrase": "wrong-passphrase" }))
         .await;
     assert_eq!(wrong, (403, json!({ "error": "invalid_passphrase" })));
+    assert_eq!(
+        api.post(check, json!({"passphrase":"incorrect"})).await,
+        wrong
+    );
+    assert_eq!(
+        api.post(check, correct.clone()).await,
+        (200, json!({"verified":true}))
+    );
+    assert_eq!(
+        api.get("/api/v1/status").await.1["vault_lock_generation"],
+        opened["vault_lock_generation"]
+    );
     assert_eq!(api.get(calls).await, (200, roster.clone()));
     assert_eq!(api.post(unlock, correct.clone()).await, (200, opened));
     assert_eq!(api.get(calls).await, (200, roster));
 
     assert_eq!(api.post(lock, json!({})).await.0, 200);
+    assert_eq!(
+        api.post(check, correct.clone()).await,
+        (403, json!({"error":"vault_locked"}))
+    );
+    assert_eq!(api.get("/api/v1/status").await.1["unlocked"], false);
     assert_eq!(api.get(calls).await.0, 403);
     assert_eq!(api.post(unlock, correct).await.0, 200);
     assert_eq!(api.get(calls).await, (200, json!({ "calls": [] })));

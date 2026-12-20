@@ -2042,6 +2042,21 @@ body.pairing {
   margin: 0;
   font-size: 13.5px;
 }
+.vault-session-heading {
+  justify-content: space-between;
+}
+.vault-session-heading,
+#vault-passphrase-form .inline-row {
+  flex-wrap: wrap;
+}
+#modal-unlock-passphrase {
+  flex: 1 1 11rem;
+  min-width: 0;
+}
+#vault-passphrase-status {
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
 
 .muted-note {
   margin: 0;

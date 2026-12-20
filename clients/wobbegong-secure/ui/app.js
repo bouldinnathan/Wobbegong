@@ -110,6 +110,7 @@
   let attachmentShare = null;
   let relayRepairView = null;
   let profileDiskRequest = null;
+  let vaultPassphraseCheck = null;
   let publicHandleRequest = null;
   let requestLimitsView = null;
   let localMediaInventory = null;
@@ -1484,10 +1485,7 @@
       clearPendingDms();
     }
     if (modalId !== "modal-vault") {
-      clearPublicHandle();
-      clearRequestLimits();
-      clearProfileDiskUse();
-      clearLocalMediaInventory();
+      clearVaultPanel();
     }
     if (modalId !== "modal-voice-note") {
       clearVoiceNote();
@@ -1652,6 +1650,65 @@
       // Usage is unavailable when the local daemon cannot report its blockstore.
     }
     label.textContent = "Encrypted block storage usage unavailable.";
+  }
+
+  function clearVaultPanel() {
+    clearPassphraseCheck();
+    el("modal-create-passphrase").value = "";
+    clearPublicHandle();
+    clearRequestLimits();
+    clearProfileDiskUse();
+    clearLocalMediaInventory();
+  }
+
+  function clearPassphraseCheck() {
+    vaultPassphraseCheck?.abort();
+    vaultPassphraseCheck = null;
+    el("modal-unlock-passphrase").value = "";
+    el("modal-unlock-passphrase").disabled = false;
+    el("btn-modal-unlock").disabled = false;
+    el("vault-passphrase-status").textContent = "";
+  }
+
+  async function checkVaultPassphrase(event) {
+    event.preventDefault();
+    const field = el("modal-unlock-passphrase");
+    const button = el("btn-modal-unlock");
+    const status = el("vault-passphrase-status");
+    const open = () => state.unlocked && !el("modal-vault").classList.contains("hidden");
+    if (!open() || vaultPassphraseCheck || !field.value) {
+      field.value = "";
+      return;
+    }
+    const session = state.mediaSession;
+    const controller = new AbortController();
+    vaultPassphraseCheck = controller;
+    const current = () => vaultPassphraseCheck === controller && session === state.mediaSession && open();
+    field.disabled = button.disabled = true;
+    status.textContent = "Checking passphrase…";
+    const failed = "Couldn’t check the passphrase. Keep this session open and try again.";
+    try {
+      const request = apiRequest("POST", "/api/v1/account/check-passphrase", { passphrase: field.value }, controller.signal);
+      field.value = "";
+      const result = await request;
+      if (current()) {
+        status.textContent = result.verified === true ? "Passphrase verified. Your vault is still open." : failed;
+      }
+    } catch (error) {
+      if (!current()) return;
+      if (error.code === "vault_locked") {
+        clearBrowserVault();
+        return;
+      }
+      status.textContent = error.code === "invalid_passphrase" ?
+        "Incorrect passphrase. Your vault is still open. Try again before locking or restarting." : failed;
+    } finally {
+      if (vaultPassphraseCheck === controller) {
+        vaultPassphraseCheck = null;
+        field.value = "";
+        field.disabled = button.disabled = false;
+      }
+    }
   }
 
   function resetHandleConsent() {
@@ -2036,10 +2093,7 @@
     clearPendingDms();
     clearComposerMediaPicker();
     clearVoiceNote();
-    clearPublicHandle();
-    clearRequestLimits();
-    clearProfileDiskUse();
-    clearLocalMediaInventory();
+    clearVaultPanel();
     clearYouTubeReview();
     clearAttachmentShare();
     clearRelayRepairView();
@@ -2161,10 +2215,7 @@
     clearTimelineSearch();
     clearPendingDms();
     dismissMediaQuotaNotice();
-    clearPublicHandle();
-    clearRequestLimits();
-    clearProfileDiskUse();
-    clearLocalMediaInventory();
+    clearVaultPanel();
     if (!el("modal-voice-note").classList.contains("hidden")) {
       closeModals();
     }
@@ -2298,9 +2349,7 @@
     }
     if (status.account !== undefined) {
       if (state.account?.account_id !== status.account?.account_id) {
-        clearPublicHandle();
-        clearRequestLimits();
-        clearProfileDiskUse();
+        clearVaultPanel();
       }
       state.account = state.unlocked ? status.account || null : null;
     }
@@ -5564,6 +5613,8 @@
     const gate = el("vault-gate-panel");
     const conv = el("conversation-panel");
     document.body.classList.toggle("vault-locked", !state.unlocked);
+    el("vault-passphrase-form").classList.toggle("hidden", !state.unlocked);
+    el("btn-modal-lock").classList.toggle("hidden", !state.unlocked);
     el("public-handle").classList.toggle("hidden", !state.unlocked);
     el("request-limits").classList.toggle("hidden", !state.unlocked);
     el("btn-profile-disk-use").classList.toggle("hidden", !state.unlocked);
@@ -13220,9 +13271,7 @@
     }
     // Ignore status responses requested before this browser opened the vault.
     state.mediaSession += 1;
-    clearPublicHandle();
-    clearRequestLimits();
-    clearProfileDiskUse();
+    clearVaultPanel();
     state.vaultViewRequiresUnlock = false;
     state.account = account;
     state.unlocked = true;
@@ -13230,6 +13279,7 @@
 
   async function lockVault() {
     const session = state.mediaSession;
+    clearPassphraseCheck();
     if (voiceNote) {
       closeModals();
     }
@@ -14132,13 +14182,9 @@
     }, true);
 
     // Vault Modal Forms
-    el("btn-modal-unlock").addEventListener("click", async () => {
-      try {
-        await unlockVault(el("modal-unlock-passphrase").value);
-        el("modal-unlock-passphrase").value = "";
-      } catch (err) {
-        showToast("Unlock failed: " + err.message, "error");
-      }
+    el("vault-passphrase-form").addEventListener("submit", checkVaultPassphrase);
+    el("modal-unlock-passphrase").addEventListener("input", () => {
+      el("vault-passphrase-status").textContent = "";
     });
     el("btn-modal-lock").addEventListener("click", lockVault);
     el("require-verified-contacts").addEventListener("change", changeVerificationPolicy);

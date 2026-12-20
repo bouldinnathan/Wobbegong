@@ -274,6 +274,15 @@ current session. Locking the vault still ends that session for every browser.
 An earlier account creation or unlock response cannot override a lock the
 browser has already observed.
 
+Development builds add **Check passphrase** to **Account and Vault**.
+This action requires access to the open vault. It checks the current
+passphrase without unlocking, starting a new browser session, changing
+the account or dropping calls. A lock invalidates access for every
+browser, including a browser waiting for the check. The CLI equivalent
+is `wbg account check-passphrase`. It prompts privately and rejects a
+passphrase supplied as a command argument. A successful check cannot
+restore missing files or enroll a replacement device.
+
 If an event stream falls behind the daemon's queue, the daemon closes it so
 the browser can reconnect. On reconnect the browser refreshes its Space list
 and the selected channel's saved history before applying queued events. A

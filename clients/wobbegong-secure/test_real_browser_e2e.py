@@ -401,13 +401,22 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
         except ImportError as exc:
             self.skipTest(f"Python playwright package is unavailable: {exc}")
 
-        def pair(browser, name):
+        passphrase = "disposable vault fixture"
+        incorrect = "wrong disposable passphrase"
+
+        def start_and_pair(browser, name):
             profile = self.temp_dir / name
             launcher = self._spawn([
                 str(locate_wbg_binary("wobbegong")), "--data-dir", str(profile),
                 "--ui-port", "0", "--offline", "--headless",
             ])
             launcher.wait_for_regex(r"Wobbegong E2EE ready at http://127\.0\.0\.1:\d+/")
+            page = pair(browser, name)
+            expect(page.locator("#gate-vault-discovery")).not_to_have_text("Checking for a vault…")
+            return launcher, page
+
+        def pair(browser, name):
+            profile = self.temp_dir / name
             cli = [str(locate_wbg_binary("wbg")), "--data-dir", str(profile), "ui"]
             url = subprocess.check_output([*cli, "url"], text=True, timeout=10).strip()
             page = browser.new_page(viewport=VIEWPORT)
@@ -416,8 +425,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             code = subprocess.check_output([*cli, "access-code"], text=True, timeout=10).strip()
             page.get_by_label("Browser access code").fill(code)
             page.get_by_role("button", name="Connect browser").click()
-            expect(page.locator("#gate-vault-discovery")).not_to_have_text("Checking for a vault…")
-            return launcher, page
+            return page
 
         def api(page, endpoint, data=None):
             headers = {
@@ -434,7 +442,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
         def create(page, name):
             page.locator('[data-gate-tab="create"]').click()
             page.locator("#gate-create-alias").fill(name)
-            page.locator("#gate-create-passphrase").fill("disposable vault fixture")
+            page.locator("#gate-create-passphrase").fill(passphrase)
             page.locator("#gate-create-button").click()
             expect(page.locator("#vault-status-label")).to_have_text("SQLCipher Unlocked")
             return api(page, "status")
@@ -442,12 +450,12 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
         opts = {"executable_path": path} if (path := locate_chromium_executable()) else {}
         with sync_playwright() as pw:
             browser = pw.chromium.launch(**opts)
-            host, source = pair(browser, "source")
+            host, source = start_and_pair(browser, "source")
             source.locator("#gate-recover-access").click()
             expect(source.locator("#recovery-files")).to_have_attribute("open", "")
             source.keyboard.press("Escape")
             original = create(source, "pilot")
-            peer, contact = pair(browser, "contact")
+            peer, contact = start_and_pair(browser, "contact")
             other = create(contact, "diver")
             api(source, "peers/connect", {"addr": other["listen_addr"], "relay": False})
             api(contact, "peers/connect", {"addr": original["listen_addr"], "relay": False})
@@ -459,23 +467,59 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             contact.locator("#btn-send-message").click()
             source.locator("#contacts-list").get_by_text("diver", exact=True).click()
             expect(source.locator("#message-timeline")).to_contain_text(message)
+
+            # A separate browser pairing shares the open vault, never the source cookie.
+            observer = pair(browser, "source")
+            expect(observer.locator("#vault-status-label")).to_have_text("SQLCipher Unlocked")
+            observed = api(observer, "status")
+            self.assertTrue(observed["browser_session_id"] != original["browser_session_id"])
+            self.assertTrue(observed["account"]["account_id"] == original["account"]["account_id"])
+            observer.locator("#contacts-list").get_by_text("diver", exact=True).click()
             source.locator("#vault-status-pill").click()
+            field = source.locator("#modal-unlock-passphrase")
+            feedback = source.locator("#vault-passphrase-status")
+            for attempt, code, result in (
+                (incorrect, 403, "Incorrect passphrase"),
+                (passphrase, 200, "Passphrase verified"),
+            ):
+                field.fill(attempt)
+                with source.expect_response("**/api/v1/account/check-passphrase") as checked:
+                    source.locator("#btn-modal-unlock").click()
+                self.assertEqual(checked.value.status, code)
+                expect(feedback).to_contain_text(result)
+                self.assertTrue(field.evaluate("input => !input.value"))
+                for page, before in ((source, original), (observer, observed), (contact, other)):
+                    current = api(page, "status")
+                    self.assertTrue(current["unlocked"])
+                    self.assertTrue(current["browser_session_id"] == before["browser_session_id"])
+                    self.assertEqual(current["vault_lock_generation"], before["vault_lock_generation"])
+                    self.assertTrue(current["account"]["account_id"] == before["account"]["account_id"])
+                    expect(page.locator("#vault-status-label")).to_have_text("SQLCipher Unlocked")
+                    expect(page.locator("#message-timeline .msg-body")).to_have_count(1)
+
+            field.fill(passphrase)
+            source.locator("#modal-vault [data-close-modal]").click()
+            self.assertTrue(field.evaluate("input => !input.value"))
+            source.locator("#vault-status-pill").click()
+            expect(feedback).to_be_empty()
             source.locator("#vault-recover-access").click()
             expect(source.locator("#recovery-status")).to_contain_text("before locking")
             source.keyboard.press("Escape")
             source.locator("#btn-quick-lock").click()
             expect(source.locator("#vault-status-label")).to_have_text("Vault Locked")
+            expect(observer.locator("#vault-status-label")).to_have_text("Vault Locked")
+            observer.close()
             source.close()
             contact.close()
             peer.stop()
             host.stop()
 
             # No browser storage, active peer, copied database or reused pairing proof.
-            _, fresh = pair(browser, "source")
+            _, fresh = start_and_pair(browser, "source")
             expect(fresh.locator("#gate-unlock-button")).to_be_enabled()
             expect(fresh.locator("#gate-create-button")).to_be_disabled()
             self.assertIsNone(api(fresh, "status").get("account"))
-            fresh.locator("#gate-unlock-passphrase").fill("wrong disposable passphrase")
+            fresh.locator("#gate-unlock-passphrase").fill(incorrect)
             fresh.locator("#gate-unlock-button").click()
             expect(fresh.locator("#gate-vault-discovery")).to_contain_text("could not be unlocked")
             fresh.locator("#gate-recover-access").click()
@@ -483,7 +527,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             expect(fresh.locator("#recovery-lost")).to_contain_text("no passphrase reset")
             fresh.keyboard.press("Escape")
             self.assertIsNone(api(fresh, "status").get("account"))
-            fresh.locator("#gate-unlock-passphrase").fill("disposable vault fixture")
+            fresh.locator("#gate-unlock-passphrase").fill(passphrase)
             fresh.locator("#gate-unlock-button").click()
             expect(fresh.locator("#vault-status-label")).to_have_text("SQLCipher Unlocked")
             self.assertEqual(api(fresh, "status")["account"]["account_id"], original["account"]["account_id"])
