@@ -593,6 +593,12 @@ recipient proof arrives. This is an explicit WBG0 file transfer. The
 separate native v1 carrier still needs production integration and review.
 
 - [ ] EXT-05 Scope transport, storage and publishing permissions separately. Let users choose routes and external services. Test delivery when the normal route disappears.
+
+  Development builds require an explicitly selected home for new
+  [public handle claims](ALPHA_SECURITY_BOUNDARIES.md#public-handles-in-development-builds).
+  A transport fallback cannot start publishing a handle. Automatic storage
+  placement still needs separate per-router controls.
+
 - [ ] EXT-06 Provide sandboxed extensions, scoped bots, signed webhooks and revocable automations. Reveal any plaintext recipient and require approval for expanded access.
 - [ ] EXT-07 Add an optional unified inbox, verified links between platform identities, independent clients, accessible exports and provider-specific permissions.
 - [ ] EXT-08 Build a light native desktop experience with optional browser access. Offer simple and advanced layouts, declarative themes, search, quiet hours and per-device privacy controls.

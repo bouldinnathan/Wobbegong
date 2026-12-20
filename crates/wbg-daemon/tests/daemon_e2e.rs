@@ -13875,41 +13875,89 @@ async fn private_default_does_not_republish_cached_public_handle_to_new_relay() 
         .await
         .unwrap();
     let public_api = IpcTestClient::from_handle(&public);
+    // Pin a working route without selecting a public directory.
+    let pin = relay_one.peer_spec();
     assert_eq!(
         public_api
-            .post(
-                "/api/v1/account/create",
-                json!({
-                    "alias": "Alice",
-                    "passphrase": "alice-handle-passphrase",
-                    "home_domain": relay_one_addr,
-                }),
-            )
+            .post("/api/v1/peers/connect", json!({"addr": pin, "relay": true}))
             .await
             .0,
         200
     );
-    let cap = wbg_dht::derive_handle_lookup_capability(&format!("alice@{relay_one_addr}")).unwrap();
+    let address = format!("alice@{relay_one_addr}");
+    let cap = wbg_dht::derive_handle_lookup_capability(&address).unwrap();
     let relay_one_hop = public.overlay().relay_peers().await[0].clone();
     let handle_path = "/api/v1/account/public-handle";
-    assert_eq!(
-        public_api.get(handle_path).await.1["tracked_destinations"],
-        1
-    );
-    let wbg_overlay::AppReply::DhtGetResult {
-        signed_subkey_cbor: Some(original),
-        ..
-    } = public
-        .overlay()
-        .call_direct(
+    let lookup = || {
+        public.overlay().call_direct(
             &relay_one_hop,
-            wbg_overlay::AppCall::DhtGet {
+            AppCall::DhtGet {
                 record_id: cap.record_id.to_bytes(),
                 subkey: wbg_dht::HANDLE_DIRECTORY_SUBKEY,
             },
         )
-        .await
-        .unwrap()
+    };
+    for (path, request) in [
+        (
+            "/api/v1/account/create",
+            json!({"alias": "Alice", "passphrase": "alice-handle-passphrase"}),
+        ),
+        (
+            "/api/v1/account/unlock",
+            json!({"passphrase": "alice-handle-passphrase"}),
+        ),
+    ] {
+        let (code, account) = public_api.post(path, request).await;
+        assert_eq!(code, 200);
+        assert!(account["address"].is_null());
+        let (_, status) = public_api.get("/api/v1/status").await;
+        assert_eq!(status["relay_addr"], relay_one_addr);
+        assert!(status["account"]["address"].is_null());
+        let (code, settings) = public_api.get(handle_path).await;
+        assert_eq!(code, 200);
+        assert_eq!(settings["launch_enabled"], true);
+        assert_eq!(settings["home_selected"], false);
+        assert_eq!(settings["publishing"], false);
+        assert_eq!(settings["tracked_destinations"], 0);
+        if path == "/api/v1/account/create" {
+            assert_eq!(
+                public_api.post("/api/v1/account/lock", json!({})).await.0,
+                200
+            );
+        }
+    }
+    assert_eq!(
+        public_api
+            .post(handle_path, json!({"action":"publish"}))
+            .await
+            .0,
+        409
+    );
+    assert_eq!(
+        public_api.get(handle_path).await.1["tracked_destinations"],
+        0
+    );
+    assert!(matches!(
+        lookup().await.unwrap(),
+        AppReply::DhtGetResult {
+            signed_subkey_cbor: None,
+            ..
+        }
+    ));
+
+    let (code, selected) = public_api
+        .post("/api/v1/server/select", json!({"domain": pin}))
+        .await;
+    assert_eq!(code, 200);
+    assert_eq!(selected["account"]["address"], address);
+    let (_, settings) = public_api.get(handle_path).await;
+    assert_eq!(settings["home_selected"], true);
+    assert_eq!(settings["publishing"], true);
+    assert_eq!(settings["tracked_destinations"], 1);
+    let AppReply::DhtGetResult {
+        signed_subkey_cbor: Some(original),
+        ..
+    } = lookup().await.unwrap()
     else {
         panic!("missing public card")
     };

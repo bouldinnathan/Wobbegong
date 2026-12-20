@@ -2042,15 +2042,25 @@
   }
 
   function renderPublicHandle(info) {
-    const { launch_enabled: enabled, withdrawn, publishing, pending_withdrawals: pending, tracked_destinations: tracked } = info;
+    const { launch_enabled: enabled, home_selected: homeSelected, withdrawn, publishing,
+      pending_withdrawals: pending, tracked_destinations: tracked } = info;
     if (![enabled, withdrawn, publishing].every(value => typeof value === "boolean") ||
+        (homeSelected !== undefined && typeof homeSelected !== "boolean") ||
         ![pending, tracked].every(value => Number.isSafeInteger(value) && value >= 0)) {
       throw new Error("invalid_handle_status");
     }
-    const note = withdrawn ? "Withdrawn on this device. Renewal is off." :
+    // Older daemons have no home_selected field. A connected backup alone
+    // cannot tell us whether the user selected a publication destination.
+    const needsHome = enabled && homeSelected === false;
+    let note = withdrawn ? "Withdrawn on this device. Renewal is off." :
       publishing ? "Public handle renewal is enabled." :
       enabled ? "Public discovery is enabled for this launch. The handle is currently inactive." :
       "Public discovery is off for this launch. You can still share a personal invitation.";
+    if (needsHome) {
+      note = withdrawn
+        ? "Withdrawn on this device. Choose a router under Mesh and routers → Home relay before publishing again."
+        : "Inactive until you choose a router under Mesh and routers → Home relay. Choosing one may publish your handle unless you withdraw it first.";
+    }
     const history = tracked > 0 || pending > 0;
     el("public-handle-status").textContent = note + (history ?
       " Tracking " + tracked + (tracked === 1 ? " destination. " : " destinations. ") +
@@ -2058,7 +2068,7 @@
     el("public-handle-settings").classList.toggle("hidden", !enabled && !history && !withdrawn);
     el("public-handle-withdraw").classList.toggle("hidden", withdrawn);
     el("public-handle-retry").classList.toggle("hidden", !pending);
-    el("public-handle-consent").classList.toggle("hidden", !enabled || !withdrawn);
+    el("public-handle-consent").classList.toggle("hidden", !enabled || needsHome || !withdrawn);
   }
 
   async function updatePublicHandle(action) {
@@ -2075,6 +2085,7 @@
     publicHandleRequest = controller;
     const current = () => sameAccount() && publicHandleRequest === controller && panel.open;
     settings.disabled = true;
+    el("public-handle-consent").classList.add("hidden");
     resetHandleConsent();
     status.textContent = action ? "Updating public discovery…" : "Checking public discovery…";
     try {
@@ -2094,7 +2105,7 @@
       } else if (current()) {
         status.textContent = error.code === "relay_pins_unavailable" ? RELAY_PINS_UNAVAILABLE :
           action === "publish" && ["forbidden", "conflict"].includes(error.code) ?
-            "Check that Wobbegong started with --publish-public-handles and an approved router is connected. Reopen Public handle to check status." :
+            "Check the --publish-public-handles launch option and your selection under Mesh and routers → Home relay. Connect an approved router and reopen Public handle." :
             "Couldn’t confirm public discovery settings. Close and reopen Public handle to check again.";
       }
     } finally {
@@ -2794,7 +2805,10 @@
     if (typeof status.dm_calls_enabled === "boolean") {
       state.dmCallsEnabled = status.dm_calls_enabled;
     }
-    state.publicHandlePublicationEnabled = status.public_handle_publication_enabled === true;
+    if (typeof status.public_handle_publication_enabled === "boolean") {
+      state.publicHandlePublicationEnabled = status.public_handle_publication_enabled;
+    }
+    el("mesh-home-publication").classList.toggle("hidden", !state.publicHandlePublicationEnabled);
     if (typeof status.relay_preview_enabled === "boolean") {
       state.relayPreviewEnabled = status.relay_preview_enabled;
       for (const hint of document.querySelectorAll(".relay-setup-hint")) {
@@ -16407,7 +16421,7 @@
       return updatePublicHandle();
     });
     el("public-handle-confirm").addEventListener("change", event => {
-      el("public-handle-publish").disabled = !event.target.checked;
+      el("public-handle-publish").disabled = !event.target.checked || el("public-handle-consent").classList.contains("hidden");
     });
     for (const action of ["withdraw", "publish", "retry"]) {
       el("public-handle-" + action).addEventListener("click", () => updatePublicHandle(action));

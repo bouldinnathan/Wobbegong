@@ -1397,7 +1397,7 @@ fn public_handle_body(args: &[String]) -> Result<Option<Value>, String> {
         eprintln!(
             "Anyone who guesses user@host can look up your name, public keys, routing information and update time.\n\
              Router operators can observe lookups. Copies may remain after withdrawal.\n\
-             Publishing needs an unlocked account, --publish-public-handles and an approved live router."
+             Publishing needs an unlocked account, --publish-public-handles and a connected home relay selected in Mesh and routers."
         );
         eprint!("Type PUBLISH to enable public discovery again, or press Enter to cancel. ");
         let mut answer = String::new();
@@ -2670,7 +2670,7 @@ fn usage_text() -> &'static str {
         "  handles withdraw          Stop renewal locally and send signed withdrawals to approved routers\n",
         "  handles retry             Retry pending withdrawals on approved live routers\n",
         "  handles publish           Confirm public discovery again in a terminal\n",
-        "    Publishing requires --publish-public-handles and an approved live router.\n",
+        "    Publishing requires --publish-public-handles and a connected home relay selected in Mesh and routers.\n",
         "    Updated clients reject records after 24 hours. Old or copied records can remain.\n",
         "  requests [limits]          Show request limits and blocked senders for the unlocked account\n",
         "  requests limits HOURLY DAILY  Set rolling limits (0–1000 each, defaults 10 and 50)\n",

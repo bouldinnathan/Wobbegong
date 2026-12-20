@@ -79,7 +79,15 @@ DM routes are separate. Neither requires publishing a handle.
 ### Public handles in development builds
 
 Publication starts off. Launching a client with `--publish-public-handles`
-allows renewal on its connected, pinned home router. General replication
+allows renewal on its connected, pinned home router. In development builds
+after v0.1.4 you must also select a home when creating the account or under
+**Mesh and routers → Home relay**. A connected fallback or bootstrap router
+never becomes the public directory just because it carries messages. Run
+`wbg handles` to check `home_selected` and `publishing`. Those fields describe
+your settings. A router may be offline or unable to accept the claim.
+Withdraw before switching homes if you want to retire the previous address.
+Withdrawal retries use the original tracked destinations even when no home
+is selected. General replication
 skips these records. A remote lookup requires a live connection to the
 approved router for that address. Typing a handle cannot approve a remote
 connection. An explicitly entered loopback address also works for local

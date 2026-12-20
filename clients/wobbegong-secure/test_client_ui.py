@@ -2710,6 +2710,8 @@ const initialStatusGate = new Promise((resolve) => { releaseInitialStatus = reso
 let recheckedVaultStatus = "";
 const vaultRecheckRequests = [];
 let mediaStorageOverride = null;
+const handleActions = [];
+let handleStatus = null;
 const relaySaveCalls = [];
 const relayReconnectCalls = [];
 let relayReconnectFails = true;
@@ -2787,6 +2789,16 @@ globalThis.window = {
     winListeners.get(type).push(fn);
   },
   async fetch(path, init = {}) {
+    if (path === "/api/v1/account/public-handle") {
+      if (init.method === "POST") {
+        const { action } = JSON.parse(init.body);
+        handleActions.push(action);
+        if (action === "withdraw") Object.assign(handleStatus, { withdrawn: true, pending_withdrawals: 1 });
+        if (action === "retry") Object.assign(handleStatus, { tracked_destinations: 0, pending_withdrawals: 0 });
+        if (action === "publish") Object.assign(handleStatus, { withdrawn: false, publishing: true });
+      }
+      return Response.json(handleStatus);
+    }
     if (path === "/api/v1/account/verification-policy" && init.method === "POST") {
       requiredContacts = JSON.parse(init.body).require_verified_contacts;
       return Response.json({ require_verified_contacts: requiredContacts });
@@ -3620,6 +3632,10 @@ globalThis.window = {
     if (path === "/api/v1/status" && response.ok) {
       const status = await response.json();
       status.require_verified_contacts = requiredContacts;
+      if (handleStatus?.withdrawn && status.account) {
+        status.account.address = null;
+        status.public_handle_publication_enabled = false;
+      }
       if (recheckedVaultStatus) {
         status.vault_status = recheckedVaultStatus;
       }
@@ -3846,8 +3862,58 @@ if (!clipboardWrites.includes("headless-operator@thedead.dog")) {
   throw new Error("Clicking local handle address did not copy to clipboard");
 }
 
+// A fallback domain in general status is not an explicit publication choice.
+{
+  await byId.get("vault-status-pill").click();
+  const panel = byId.get("public-handle");
+  const note = byId.get("public-handle-status");
+  const confirm = byId.get("public-handle-confirm");
+  const publish = byId.get("public-handle-publish");
+  const hidden = id => byId.get("public-handle-" + id).classList.contains("hidden");
+  const showHandle = async open => { panel.open = open; await panel.dispatch("toggle"); };
+  handleStatus = { launch_enabled: true, home_selected: false, withdrawn: false, publishing: false,
+    pending_withdrawals: 0, tracked_destinations: 1 };
+  await showHandle(true);
+  if (!note.textContent.includes("Mesh and routers → Home relay") || !note.textContent.includes("may publish") ||
+      hidden("withdraw") || !hidden("consent") || handleActions.length) {
+    throw new Error("No selected home must explain the publication risk and still allow withdrawal");
+  }
+  await byId.get("public-handle-withdraw").click();
+  if (!hidden("consent") || hidden("retry") || !note.textContent.includes("Withdrawn")) {
+    throw new Error("Without a selected home, a withdrawn handle should offer retry without publishing");
+  }
+  confirm.checked = true;
+  await confirm.dispatch("change");
+  await publish.dispatch("click");
+  if (!publish.disabled || handleActions.join() !== "withdraw") throw new Error("A fallback router must never enable publish");
+  await byId.get("public-handle-retry").click();
+  if (!hidden("retry") || handleActions.join() !== "withdraw,retry") throw new Error("Withdrawal retries must work without a home");
+  await showHandle(false);
+  delete handleStatus.home_selected;
+  await showHandle(true);
+  if (hidden("consent") || confirm.checked || !publish.disabled) throw new Error("Legacy status must preserve explicit consent");
+  await showHandle(false);
+  handleStatus.home_selected = true;
+  await showHandle(true);
+  if (hidden("consent") || !publish.disabled) throw new Error("Choosing a home must preserve a withdrawal");
+  confirm.checked = true;
+  await confirm.dispatch("change");
+  await publish.click();
+  if (!note.textContent.includes("renewal is enabled") || handleActions.join() !== "withdraw,retry,publish") {
+    throw new Error("Publishing again must require a separate, confirmed action");
+  }
+  await showHandle(false);
+  await waitForUi(() => byId.get("local-account-address").textContent === "headless-operator@thedead.dog",
+    "Publishing again must refresh the local handle");
+  handleStatus = null;
+  await globalThis.document.dispatch("keydown", { key: "Escape" });
+}
+
 // 1b. Switch server domain via #server-domain-form (POST /api/v1/server/select)
 await byId.get("mesh-status-pill").click();
+if (byId.get("mesh-home-publication").classList.contains("hidden")) {
+  throw new Error("Selecting a Home relay must explain the risk of publishing when public discovery is enabled");
+}
 byId.get("server-domain-input").value = "relay.thedead.dog";
 await byId.get("server-domain-form").dispatch("submit");
 await new Promise((r) => setTimeout(r, 80));

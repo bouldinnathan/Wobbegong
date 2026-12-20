@@ -946,14 +946,9 @@ impl DaemonCore {
         self.emit_event(&event, data);
     }
 
-    pub(crate) async fn compute_home_and_relay(&self) -> (Option<String>, Option<String>) {
-        self.home_and_relay_from(&self.overlay.available_peers().await)
-            .await
-    }
-
-    async fn home_and_relay_from(&self, peers: &[PeerEntry]) -> (Option<String>, Option<String>) {
+    pub(crate) async fn primary_relay_from(&self, peers: &[PeerEntry]) -> Option<String> {
         let preferred_relay = self.primary_relay_addr.lock().await.clone();
-        let relay_addr = if let Some(ref pref) = preferred_relay
+        if let Some(ref pref) = preferred_relay
             && peers.iter().any(|p| p.relay_capable && p.addr == *pref)
         {
             Some(pref.clone())
@@ -962,8 +957,13 @@ impl DaemonCore {
                 .iter()
                 .find(|p| p.relay_capable)
                 .map(|p| p.addr.clone())
-        };
+        }
+    }
 
+    // Keep the transport label available to older clients. A suggested
+    // endpoint must never supply an address for public discovery.
+    async fn home_and_relay_from(&self, peers: &[PeerEntry]) -> (Option<String>, Option<String>) {
+        let relay_addr = self.primary_relay_from(peers).await;
         let explicit_home = self.home_domain.lock().await.clone();
         let home_domain = if let Some(saved) = explicit_home {
             Some(saved)
@@ -1087,6 +1087,7 @@ impl DaemonCore {
     pub(crate) async fn status(&self) -> StatusResponse {
         let peers_entries = self.overlay.available_peers().await;
         let (home_domain, relay_addr) = self.home_and_relay_from(&peers_entries).await;
+        let selected_home = self.home_domain.lock().await.clone();
         let relay_connections = self
             .relay_connections(&peers_entries, relay_addr.as_deref())
             .await;
@@ -1096,9 +1097,10 @@ impl DaemonCore {
                 && guard
                     .as_ref()
                     .is_some_and(|rt| !rt.vault.handles_withdrawn().unwrap_or(true));
-            let account = guard
-                .as_ref()
-                .and_then(|rt| rt.account_summary(home_domain.as_deref(), publishing).ok());
+            let account = guard.as_ref().and_then(|rt| {
+                rt.account_summary(selected_home.as_deref(), publishing)
+                    .ok()
+            });
             let required = guard
                 .as_ref()
                 .is_some_and(|rt| rt.vault.require_verified_contacts().unwrap_or(true));
@@ -1673,7 +1675,7 @@ impl DaemonCore {
         let _ = self.publish_local_directory_record().await;
         let _ = self.publish_local_handle_claims().await;
 
-        let (home_domain, _) = self.compute_home_and_relay().await;
+        let home_domain = self.home_domain.lock().await.clone();
         let address = home_domain
             .as_deref()
             .filter(|_| self.config.publish_public_handles)
@@ -1745,7 +1747,7 @@ impl DaemonCore {
             .map(|runtime| Arc::clone(&runtime.vault));
         if let Some(vault) = active_vault {
             vault.verify_passphrase(req.passphrase.as_bytes())?;
-            let (home_domain, _) = self.compute_home_and_relay().await;
+            let home_domain = self.home_domain.lock().await.clone();
             let runtime = self.unlocked.lock().await;
             let account = runtime
                 .as_ref()
@@ -1928,7 +1930,7 @@ impl DaemonCore {
 
         self.install_unlocked_runtime(runtime).await;
 
-        let (home_domain, _) = self.compute_home_and_relay().await;
+        let home_domain = self.home_domain.lock().await.clone();
         let address = home_domain
             .as_deref()
             .filter(|_| publish_address)
@@ -2783,6 +2785,7 @@ impl DaemonCore {
             .await?;
         save_home_domain(&self.config.data_dir, &display_domain)?;
         *self.home_domain.lock().await = Some(display_domain);
+        self.handle_changes.send_replace(());
         let _ = self.publish_local_handle_claims().await;
         let _ = self.discover_and_connect_mesh_relays(true).await;
         Ok(self.status().await)

@@ -110,6 +110,11 @@ impl DaemonCore {
         let session = self.vault_session().await?;
         let launch = self.config.publish_public_handles;
         if let Some(command) = action {
+            if command == "publish" && launch && self.home_domain.lock().await.is_none() {
+                return Err(DaemonError::Conflict(
+                    "choose a home relay before publishing".into(),
+                ));
+            }
             {
                 let guard = self.unlocked.lock().await;
                 require_vault_session(&session)?;
@@ -138,6 +143,7 @@ impl DaemonCore {
                 tokio::time::timeout(Duration::from_secs(4), self.publish_local_handle_claims())
                     .await;
         }
+        let home_selected = self.home_domain.lock().await.is_some();
         let guard = self.unlocked.lock().await;
         require_vault_session(&session)?;
         if generation.is_some_and(|g| g != *self.vault_lock_generation.borrow()) {
@@ -147,7 +153,8 @@ impl DaemonCore {
         let withdrawn = vault.handles_withdrawn()?;
         let targets = vault.handle_targets()?.len();
         Ok(
-            json!({"launch_enabled":launch,"withdrawn":withdrawn,"publishing":launch && !withdrawn,
+            json!({"launch_enabled":launch,"home_selected":home_selected,"withdrawn":withdrawn,
+            "publishing":launch && home_selected && !withdrawn,
             "tracked_destinations":targets,"pending_withdrawals":if withdrawn { targets } else { 0 }}),
         )
     }
@@ -172,7 +179,10 @@ impl DaemonCore {
         if peers.is_empty() {
             return Ok(());
         }
-        let (home, primary) = self.compute_home_and_relay().await;
+        let home = self.home_domain.lock().await.clone();
+        let primary = self
+            .primary_relay_from(&self.overlay.available_peers().await)
+            .await;
         let (withdraw, targets) = {
             let guard = self.unlocked.lock().await;
             require_vault_session(session)?;

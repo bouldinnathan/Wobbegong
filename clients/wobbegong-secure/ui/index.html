@@ -564,7 +564,7 @@
             <dd><code>WBG0</code> (Ed25519 / X25519 / XChaCha20-Poly1305 / BLAKE3)</dd>
             <dt>Handle Address</dt>
             <dd><code id="sec-local-address" class="code-break">Locked</code></dd>
-            <dt>Home Relay Domain</dt>
+            <dt>Relay domain</dt>
             <dd><code id="sec-home-domain" class="code-break">Offline</code></dd>
             <dt>AccountId</dt>
             <dd><button type="button" id="sec-local-account-id" class="compact-code code-copy" aria-label="Copy account ID" title="Copy account ID" disabled>Locked</button></dd>
@@ -740,7 +740,7 @@
             <div class="stack-form">
               <p id="public-handle-status" role="status"></p>
               <p class="muted-note">When you publish, anyone who guesses <code>user@host</code> can look up your display name, public keys, routing information and last publication time. Router operators can observe lookups.</p>
-              <p class="muted-note">Publishing requires an unlocked account, an approved connected router and the <code>--publish-public-handles</code> launch option.</p>
+              <p class="muted-note">To publish, launch with <code>--publish-public-handles</code>, unlock your account and connect to your chosen Home relay as the primary router.</p>
               <fieldset id="public-handle-settings" class="stack-form hidden" disabled>
                 <legend>Public discovery</legend>
                 <p class="muted-note">Withdrawal stops renewal here until you publish again. Wobbegong retries signed withdrawals when approved routers reconnect. Updated clients reject records after 24 hours. Older clients and anyone who copied a record may keep it.</p>
@@ -955,19 +955,20 @@
         </details>
         <div class="modal-section" id="mesh-home-connect">
           <h4>Home relay</h4>
+          <p id="mesh-home-publication" class="muted-note hidden">Choosing a Home relay may publish your handle there unless you withdrew it. Connecting a backup does not change your Home relay.</p>
           <p class="muted-note relay-setup-hint hidden">Enter a hostname or IP. The recommended router port is TCP 19410. For another port use host:port.</p>
           <form id="server-domain-form" class="stack-form" autocomplete="off">
             <label class="field-label" for="server-domain-input">Relay host</label>
             <input type="text" id="server-domain-input" class="field-input" placeholder="relay.example.org" required>
             <div id="server-domain-input-actions" class="relay-setup-hint relay-options hidden"></div>
-            <button type="submit" class="btn btn-emerald btn-sm">Connect to relay</button>
+            <button type="submit" class="btn btn-emerald btn-sm">Set Home relay and connect</button>
           </form>
         </div>
 
         <div class="modal-section">
           <dl class="kv-list">
-            <dt>Active Home Domain</dt>
-            <dd><code id="mesh-modal-domain">thedead.dog</code></dd>
+            <dt>Relay domain</dt>
+            <dd><code id="mesh-modal-domain"></code></dd>
             <dt>Local Overlay Listener</dt>
             <dd><code id="mesh-modal-listen">127.0.0.1:0</code></dd>
             <dt>Active Overlay Peers</dt>
