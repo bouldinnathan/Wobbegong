@@ -2512,6 +2512,8 @@ let holdSharedVideoHistory = false;
 let releaseSharedVideoHistory = null;
 let holdNextWatchPlayback = false;
 let releaseWatchPlayback = null;
+let holdNextWatchReply = false;
+let stalledWatchReply = null;
 const dmRetryCalls = [];
 const pendingDmRequests = [];
 const confirmedPendingDms = new Set();
@@ -3477,6 +3479,13 @@ globalThis.window = {
     }
     const headers = Object.assign({}, init.headers || {}, { Cookie: cookieHeader });
     const response = await globalThis.fetch(baseUrl + path, Object.assign({}, init, { headers }));
+    if (path.endsWith("/watch-sync") && holdNextWatchReply) {
+      holdNextWatchReply = false;
+      // Deliver the peer event but stall the local POST even after cancellation.
+      return new Promise((resolve) => {
+        stalledWatchReply = { signal: init.signal, release: () => resolve(response) };
+      });
+    }
     if (path === "/api/v1/events" && response.ok) {
       // Interrupt the actual response body. Node can drop a composed fetch
       // signal long after the response headers have already arrived.
@@ -6594,8 +6603,10 @@ if (watchSyncCalls.length || watchRefreshTimers.size || !watchPlayer.paused ||
   throw new Error("Opening the watch player must use the existing video and await consent");
 }
 dropWatchRequests = 1;
+holdNextWatchReply = true;
 await byId.get("btn-watch-follow").click();
-await waitForUi(() => !watchPlayer.paused, "Follow must recover after the first sync request is lost");
+await waitForUi(() => !watchPlayer.paused && stalledWatchReply,
+  "Follow must recover after the first sync request is lost");
 if (watchPlayer.currentTime !== 8.75 || watchPlayer.playbackRate !== 1.5 || watchSyncCalls.length !== 2 ||
     !watchSyncCalls.every((request) => request.attachment_index === 2)) {
   throw new Error("Follow must reject other contacts, catch up at the shared speed, and retry lost requests");
@@ -6607,6 +6618,9 @@ holdNextSpacesSnapshot = true;
 watchStream.abort();
 await waitForUi(() => watchPlayer.paused && byId.get("watch-status").textContent.includes("Connection lost"),
   "An interrupted event stream must pause the active follower");
+if (!stalledWatchReply.signal?.aborted) {
+  throw new Error("Disconnect must cancel the stalled sync request");
+}
 await waitForUi(() => fixtureEventStream !== watchStream && releaseSpacesSnapshot,
   "The watcher should wait while reconnect loads its conversation state", 2000);
 await byId.get("btn-watch-resync").click();
@@ -6618,6 +6632,7 @@ releaseSpacesSnapshot = null;
 await waitForUi(() => watchSyncCalls.length === requestsBeforeWatchReconnect + 1 && watchPlayer.paused &&
     watchPlayer.currentTime === 9.5 && byId.get("watch-status").textContent.includes("Following"),
   "The follower must stay paused at the host's fresh position after reconnecting");
+stalledWatchReply.release();
 
 await byId.get("btn-watch-resync").click();
 await waitForUi(() => watchPlayer.paused && watchPlayer.currentTime === 9.5 && watchPlayer.playbackRate === 1,

@@ -1279,9 +1279,13 @@ stream reconnect can request a fresh position while following.
 The sharing player sends a periodic position update to correct drift and
 recover missed play or pause changes. After about 24 seconds without an
 update, Wobbegong pauses the follower and makes one bounded resync attempt.
-An interrupted event connection also pauses following. The current player
-stays open and can apply a new host update when the connection returns.
-**Stop syncing** cancels pending retries, returns control to the viewer
+An interrupted event connection also pauses following. Each outgoing sync
+request has a five-second deadline. Disconnecting cancels a stalled request
+so the next connection can immediately ask for the current position.
+The player stays open, including an already authorized YouTube player.
+Small seeks while paused are applied even when the same change would count
+as normal drift during playback.
+**Stop syncing** cancels pending sends and retries, returns control to the viewer
 and leaves the player open. The player and browser may prompt a follower to
 press Play again. Guests who encounter a playback restriction can open the
 link on YouTube.

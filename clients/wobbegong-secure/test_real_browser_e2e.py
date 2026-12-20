@@ -569,6 +569,20 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             page.set_default_timeout(8000)
             page.add_init_script("""
                 if (window === window.top) {
+                    // Interrupt only the live event stream. Hold its replacement until
+                    // the test has observed the paused player and disconnected status.
+                    const fetch = window.fetch.bind(window);
+                    let reconnect;
+                    window.fetch = async (url, init) => {
+                        if (url !== "/api/v1/events") return fetch(url, init);
+                        if (reconnect) await reconnect;
+                        const stream = new AbortController();
+                        window.fixtureDisconnectEvents = () => {
+                            reconnect = new Promise(resolve => { window.fixtureReconnectEvents = resolve; });
+                            stream.abort();
+                        };
+                        return fetch(url, {...init, signal: AbortSignal.any([init.signal, stream.signal])});
+                    };
                     const start = window.setInterval.bind(window);
                     const stop = window.clearInterval.bind(window);
                     let watchTimer;
@@ -611,18 +625,32 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                                 getCurrentTime: () => position,
                                 getDuration: () => 120,
                                 getPlaybackRate: () => 1,
-                                pauseVideo: () => {{ window.fixtureCalls.push("pause"); state = 2; }},
-                                seekTo: (value) => {{ position = value; window.fixtureCalls.push("seek"); }},
+                                pauseVideo: () => {{
+                                    window.fixtureCalls.push("pause");
+                                    state = 2;
+                                    document.documentElement.dataset.fixtureState = "paused";
+                                }},
+                                seekTo: (value) => {{
+                                    position = value;
+                                    window.fixtureCalls.push("seek");
+                                    document.documentElement.dataset.fixturePositionMs = Math.round(value * 1000);
+                                }},
                                 playVideo: () => {{
                                     window.fixtureCalls.push("play");
                                     state = 1;
-                                    document.documentElement.dataset.fixtureResumed = "yes";
+                                    document.documentElement.dataset.fixtureState = "playing";
                                 }},
                             }};
                             window.fixtureLocalPlay = () => {{
                                 state = 1;
                                 options.events.onStateChange({{data: state}});
                             }};
+                            window.fixtureLocalPause = (value) => {{
+                                position = value;
+                                state = 2;
+                                options.events.onStateChange({{data: state}});
+                            }};
+                            window.fixtureLocalSeek = (value) => {{ position = value; }};
                             {player_events}
                         }}}};
                         window.onYouTubeIframeAPIReady();
@@ -738,7 +766,9 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             message = local_api(peer_url, peer_dm + "/send", {"body": f"Watch together {video_url}"})["message"]
             link = page.locator("#message-timeline .md-safe-link").filter(has_text=video_url)
             link.click()
-            page.get_by_role("button", name="YouTube options").click()
+            page.locator("#message-timeline .md-safe-link + .inline-row").get_by_role(
+                "button", name="YouTube options"
+            ).click()
             load.click()
             expect(status).to_contain_text("YouTube player loaded")
             page.get_by_role("button", name="Follow contact").click()
@@ -759,8 +789,26 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
             renderer.evaluate("() => window.fixtureLocalPlay()")
             expect(watch_status).to_have_text("Following your contact’s playback.")
             self.assertEqual(renderer.evaluate("() => window.fixtureCalls"), ["pause", "seek"])
+            host_signal(8250, False)
+            expect(renderer).to_have_attribute("data-fixture-position-ms", "8250")
+            self.assertEqual(renderer.evaluate("() => window.fixtureCalls"), ["pause", "seek", "seek"])
             host_signal(11000, True)
-            expect(renderer).to_have_attribute("data-fixture-resumed", "yes")
+            expect(renderer).to_have_attribute("data-fixture-state", "playing")
+            contacts_before_drop = len(checks), len(provider_requests)
+            page.evaluate("() => window.fixtureDisconnectEvents()")
+            expect(watch_status).to_contain_text("Connection lost")
+            expect(renderer).to_have_attribute("data-fixture-state", "paused")
+            with page.expect_request(lambda req: req.method == "POST" and req.url.endswith("/watch-sync")
+                                     and req.post_data_json["signal"]["action"] == "request") as resync:
+                page.evaluate("() => window.fixtureReconnectEvents()")
+            self.assertEqual(resync.value.post_data_json["message_id"], message["message_id"])
+            self.assertEqual(resync.value.post_data_json["youtube_video_id"], video_id)
+            expect(watch_status).to_contain_text("Waiting for your contact")
+            host_signal(16000, True)
+            expect(renderer).to_have_attribute("data-fixture-state", "playing")
+            expect(watch_status).to_have_text("Following your contact’s playback.")
+            self.assertGreaterEqual(int(renderer.get_attribute("data-fixture-position-ms")), 16000)
+            self.assertEqual((len(checks), len(provider_requests)), contacts_before_drop)
             page.get_by_role("button", name="Stop syncing").click()
             with page.expect_request(lambda req: req.method == "POST" and req.url.endswith("/watch-sync")) as sent:
                 page.get_by_role("button", name="Share my playback").click()
@@ -771,6 +819,14 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                 page.evaluate("() => window.fixtureRefreshPlayback()")
             self.assertEqual(refreshed.value.post_data_json, sent.value.post_data_json)
             self.assertEqual(len(provider_requests), provider_contacts)
+            # A seek while paused can change the position without a player state event.
+            # Require the normal sampler to announce it before the 8-second refresh.
+            for action, milliseconds in (("fixtureLocalPause", 20000), ("fixtureLocalSeek", 20250)):
+                with page.expect_request(lambda req: req.method == "POST" and req.url.endswith("/watch-sync")
+                                         and req.post_data_json["signal"].get("position_ms") == milliseconds,
+                                         timeout=3500) as paused:
+                    renderer.evaluate("(_, [action, ms]) => window[action](ms / 1000)", [action, milliseconds])
+                self.assertFalse(paused.value.post_data_json["signal"]["playing"])
             page.locator("#btn-quick-lock").evaluate("(button) => button.click()")
             expect(player).to_have_count(0)
             expect(page.locator("#vault-gate-panel")).to_be_visible()

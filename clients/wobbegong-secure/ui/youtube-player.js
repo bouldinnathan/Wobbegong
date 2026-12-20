@@ -1,6 +1,8 @@
 "use strict";
 
 function youtubeWatchControls(player, videoId, notify) {
+  // A paused player has no playback drift to ignore. Keep small manual seeks in sync.
+  const pausedSeekTolerance = 0.01;
   let mode = null;
   let sampleTimer = null;
   let previous = null;
@@ -28,7 +30,8 @@ function youtubeWatchControls(player, videoId, notify) {
     const playing = state === 1;
     const rate = player.getPlaybackRate();
     const expected = previous && previous.position + (previous.playing ? (now - previous.now) * previous.rate / 1000 : 0);
-    if (force || !previous || playing !== previous.playing || Math.abs(position - expected) > 0.7) {
+    const tolerance = state === 2 ? pausedSeekTolerance : 0.7;
+    if (force || !previous || playing !== previous.playing || Math.abs(position - expected) > tolerance) {
       notify("wbg-youtube-playback", { positionMs: Math.min(86400000, Math.round(position * 1000)), playing });
     }
     previous = { position, playing, now, rate: rate > 0 && Number.isFinite(rate) ? rate : 1 };
@@ -58,7 +61,7 @@ function youtubeWatchControls(player, videoId, notify) {
     if (!playing && state === 1) {
       player.pauseVideo();
     }
-    if (Math.abs(position - player.getCurrentTime()) > 0.65) {
+    if (Math.abs(position - player.getCurrentTime()) > (playing ? 0.65 : pausedSeekTolerance)) {
       player.seekTo(position, true);
     }
     if (playing && state === 2) {

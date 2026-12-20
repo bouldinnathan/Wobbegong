@@ -67,6 +67,7 @@
     unchecked: "Unchecked",
   };
   const WATCH_REQUEST_WAIT_MS = [2000, 4000, 4000];
+  const WATCH_SEND_TIMEOUT_MS = 5000;
   const WATCH_PLAYBACK_REFRESH_MS = 8000;
   const WATCH_PLAYBACK_TIMEOUT_MS = 3 * WATCH_PLAYBACK_REFRESH_MS;
   const HAVE_FUTURE_DATA = 3;
@@ -3258,6 +3259,7 @@
           clearStaleSavedDiscordView();
           clearSharedVideoActivity();
           for (const watch of [state.watchSession, youtubeReview?.watch]) {
+            if (watch?.mode === "share") cancelWatchSignals(watch);
             if (holdWatchFollower(watch)) {
               setWatchSyncStatus(watch, WATCH_DISCONNECTED_NOTE);
             }
@@ -6540,6 +6542,7 @@
       updateTimer: null,
       refreshTimer: null,
       queuedPlayback: null,
+      sending: null,
       outbound: Promise.resolve(),
     };
   }
@@ -6853,6 +6856,15 @@
     return applyWatchPlayback();
   }
 
+  function cancelWatchSignals(watch) {
+    watch.modeRevision += 1;
+    watch.queuedPlayback = null;
+    watch.sending?.controller.abort();
+    watch.sending = null;
+    // A stalled response from an old session cannot hold up the new route.
+    watch.outbound = Promise.resolve();
+  }
+
   function sendWatchSignal(watch, signal) {
     const isCurrent = () => watch === state.watchSession || watch === youtubeReview?.watch;
     const { modeRevision, followRequest } = watch;
@@ -6873,7 +6885,8 @@
       if (playback && watch.queuedPlayback === playback) {
         watch.queuedPlayback = null;
       }
-      if (!state.unlocked || watch.vaultSession !== state.mediaSession ||
+      if (!state.unlocked || !state.streamConnected || watch.vaultSession !== state.mediaSession ||
+          watch.modeRevision !== modeRevision ||
           (action !== "stop" && !isActive())) {
         return;
       }
@@ -6891,11 +6904,19 @@
           return;
         }
       }
-      await apiRequest("POST", "/api/v1/dms/" + encodeURIComponent(watch.contactId) + "/watch-sync", {
-        message_id: watch.messageId,
-        ...(watch.videoId ? { youtube_video_id: watch.videoId } : { attachment_index: watch.attachmentIndex }),
-        signal: update,
-      });
+      const controller = new AbortController();
+      watch.sending = { controller, action };
+      const deadline = window.setTimeout(() => controller.abort(), WATCH_SEND_TIMEOUT_MS);
+      try {
+        await apiRequest("POST", "/api/v1/dms/" + encodeURIComponent(watch.contactId) + "/watch-sync", {
+          message_id: watch.messageId,
+          ...(watch.videoId ? { youtube_video_id: watch.videoId } : { attachment_index: watch.attachmentIndex }),
+          signal: update,
+        }, controller.signal);
+      } finally {
+        window.clearTimeout(deadline);
+        if (watch.sending?.controller === controller) watch.sending = null;
+      }
       if (action === "playback" && isActive() && !watch.streamFailed) {
         setWatchSyncStatus(watch, WATCH_SHARING_NOTE);
       }
@@ -6944,6 +6965,7 @@
     if (watch?.mode !== "follow") {
       return false;
     }
+    if (watch.followRequest || watch.sending?.action === "request") cancelWatchSignals(watch);
     clearWatchRequest(watch);
     clearWatchPlaybackTimeout(watch);
     watch.pendingPlayback = null;
@@ -7047,6 +7069,7 @@
   }
 
   function stopWatchSync(watch, notify) {
+    cancelWatchSignals(watch);
     clearWatchRequest(watch);
     clearWatchPlaybackTimeout(watch);
     if (watch.updateTimer !== null) {
@@ -7061,9 +7084,7 @@
       sendWatchSignal(watch, { action: "stop" });
     }
     watch.mode = null;
-    watch.modeRevision += 1;
     watch.pendingPlayback = null;
-    watch.queuedPlayback = null;
   }
 
   function clearWatchSession(notify = true) {
