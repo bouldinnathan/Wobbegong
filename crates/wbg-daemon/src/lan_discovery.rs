@@ -91,7 +91,7 @@ fn is_query(packet: &[u8], from: SocketAddr) -> bool {
         && matches!(from.ip(), IpAddr::V4(ip) if ip.is_private())
 }
 
-pub(crate) async fn respond(listen: SocketAddr) {
+pub(crate) async fn respond(listen: SocketAddr, router_node: &wbg_overlay::OverlayNode) {
     let SocketAddr::V4(router) = listen else {
         return;
     };
@@ -108,7 +108,7 @@ pub(crate) async fn respond(listen: SocketAddr) {
     let mut window = Instant::now();
     let mut seen = Vec::with_capacity(MAX_REPLIES_PER_SECOND);
     while let Ok((len, from)) = socket.recv_from(&mut packet).await {
-        if !is_query(&packet[..len], from) {
+        if !is_query(&packet[..len], from) || router_node.router_draining() {
             continue;
         }
         if window.elapsed() >= Duration::from_secs(1) {

@@ -112,6 +112,41 @@ systemctl --user restart wobbegong-router.service
 These settings apply to this router alone. They do not cap total disk use,
 all traffic on your connection or usage across the network.
 
+## Drain a router before stopping it
+
+In development builds after v0.1.4, use **Wobbegong Router Settings**
+on the router computer. Choose `pause` to stop taking new media copies
+while continuing to forward messages. Choose `drain` to stop accepting
+new forwards, mailbox deposits, media uploads and directory registrations.
+Existing uploads can finish. Recipients can still collect queued mail and
+read hosted copies. To start a drain and check its progress from a terminal,
+run these commands as the user who installed the router.
+
+```sh
+wbg router drain start
+wbg router drain
+```
+
+Check again later with `wbg router drain` or choose `refresh` in Settings.
+`drained` means the router saw no active forwards, pending uploads or
+queued mail at that check. Mail can wait for a recipient to reconnect or
+expire. An empty queue does not prove delivery or transfer to another router.
+Hosted media is counted separately and stays available until expiry or
+withdrawal. The router remains running.
+
+Choose `off` to stop the service and disable automatic startup. Draining
+survives restarts. To accept work again, start the service if needed and
+choose `cancel` or run `wbg router drain cancel`. This restores the previous
+media pause setting.
+
+**Withdrawing copies is irreversible.** It may remove the last available
+copy of a file. Confirm that someone else has a copy before proceeding.
+While draining, wait for `pending_uploads` to reach zero. Only then use
+`wbg router media withdraw --consent` to remove up to 32 hosted copies
+from this router. Check `remaining_copies` before deciding whether to
+repeat. Withdrawal leaves personal files, mail, directory records, router
+identity and copies held elsewhere alone.
+
 ## Check whether the router is doing work
 
 The development build adds a summary to `wbg router links`. It includes

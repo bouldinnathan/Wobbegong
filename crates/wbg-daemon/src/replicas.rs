@@ -42,6 +42,7 @@ pub(crate) struct ReplicaStaging {
     retention_ms: Option<u64>,
     local_reserve_bytes: u64,
     uploads_paused: bool,
+    draining: bool,
 }
 
 impl ReplicaStaging {
@@ -51,11 +52,20 @@ impl ReplicaStaging {
             retention_ms,
             local_reserve_bytes,
             uploads_paused: false,
+            draining: false,
         }
     }
 
     pub(crate) fn uploads_paused(&self) -> bool {
-        self.uploads_paused
+        self.uploads_paused || self.draining
+    }
+
+    pub(crate) fn set_draining(&mut self, draining: bool) {
+        self.draining = draining;
+    }
+
+    pub(crate) fn pending_uploads(&self) -> usize {
+        self.pending.len()
     }
 
     pub(crate) fn set_uploads_paused(&mut self, paused: bool) {
@@ -79,7 +89,7 @@ impl ReplicaStaging {
     }
 
     pub(crate) fn new_copy_limit_bytes(&self, reserved_bytes: usize) -> usize {
-        if self.uploads_paused || self.free_upload_slots() == 0 {
+        if self.uploads_paused() || self.free_upload_slots() == 0 {
             return 0;
         }
         MAX_STAGED_BYTES.saturating_sub(reserved_bytes)
@@ -147,7 +157,7 @@ impl ReplicaStaging {
             if index != 0 {
                 return Err(Rejected);
             }
-            if self.uploads_paused {
+            if self.uploads_paused() {
                 return Err(UploadsPaused);
             }
             let reserved = self.reserved_bytes();

@@ -1826,6 +1826,46 @@ async fn handle_ipc_connection(
             Err(err) => write_error_response(&mut stream, &err).await,
         };
     }
+    if path.as_slice() == ["api", "v1", "host", "router-drain"] {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct DrainRequest {
+            draining: bool,
+        }
+        let update = match parsed.method.as_str() {
+            "GET" => Ok(None),
+            "POST" => {
+                parse_json_body::<DrainRequest>(&body.bytes).map(|request| Some(request.draining))
+            }
+            _ => Err(DaemonError::NotFound("router drain".into())),
+        };
+        drop(body);
+        let result = match update {
+            Ok(update) => core.router_drain(update).await,
+            Err(err) => Err(err),
+        };
+        return match result {
+            Ok(value) => write_json_response(&mut stream, 200, "OK", &value).await,
+            Err(err) => write_error_response(&mut stream, &err).await,
+        };
+    }
+    if parsed.method == "POST" && path.as_slice() == ["api", "v1", "host", "router-withdraw"] {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct WithdrawRequest {
+            user_consented: bool,
+        }
+        let request = parse_json_body::<WithdrawRequest>(&body.bytes);
+        drop(body);
+        let result = match request {
+            Ok(request) => core.withdraw_router_media(request.user_consented).await,
+            Err(err) => Err(err),
+        };
+        return match result {
+            Ok(value) => write_json_response(&mut stream, 200, "OK", &value).await,
+            Err(err) => write_error_response(&mut stream, &err).await,
+        };
+    }
     if path.as_slice() == ["api", "v1", "host", "relay-uploads"] {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]

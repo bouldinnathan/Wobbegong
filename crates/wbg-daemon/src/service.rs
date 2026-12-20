@@ -406,8 +406,10 @@ impl DaemonCore {
             .map(|hours| u64::from(hours.get()) * 3_600_000);
         let mut replica_staging =
             ReplicaStaging::new(replica_retention_ms, config.relay_local_reserve_bytes);
+        let router_draining = config.relay_enabled && blockstore.router_draining()?;
         if config.relay_enabled {
             replica_staging.set_uploads_paused(blockstore.relay_uploads_paused()?);
+            replica_staging.set_draining(router_draining);
         }
 
         let overlay = OverlayNode::bind(OverlayConfig {
@@ -417,6 +419,7 @@ impl DaemonCore {
             enable_quic: false,
             quic_listen_addr: None,
             relay_enabled: config.relay_enabled,
+            router_draining,
             private_router_directory: config.private_router_directory,
             mesh_access: policy.access.clone().with_excluded(controls.keys()),
             relay_forward_bytes_per_sec: config
@@ -524,11 +527,12 @@ impl DaemonCore {
         }
         if core.config.managed_router && core.config.advertise_on_lan {
             let listen = core.config.listen_addr;
+            let router = Arc::clone(&core);
             let mut stop = shutdown_rx.clone();
             tasks.push(tokio::spawn(async move {
                 tokio::select! {
                     _ = stop.changed() => {},
-                    () = crate::lan_discovery::respond(listen) => {},
+                    () = crate::lan_discovery::respond(listen, &router.overlay) => {},
                 }
             }));
         }
@@ -1071,6 +1075,7 @@ impl DaemonCore {
             relay_connections: Some(relay_connections),
             router: self.config.relay_enabled.then(|| RouterStatus {
                 forward_kib_s: Some(self.config.relay_forward_kib_s),
+                draining: self.overlay.router_draining(),
                 mailbox_pending,
                 mailbox_evicted_since_start,
                 mailbox_expired_since_start,
@@ -1316,6 +1321,82 @@ impl DaemonCore {
         }))
     }
 
+    pub(crate) async fn router_drain(
+        self: &Arc<Self>,
+        update: Option<bool>,
+    ) -> Result<serde_json::Value> {
+        if !self.config.relay_enabled {
+            return Err(DaemonError::Forbidden("draining requires a router".into()));
+        }
+        let core = Arc::clone(self);
+        let (draining, paused, pending, usage) = tokio::task::spawn_blocking(move || {
+            // Do not let a replica slip between the persisted decision and
+            // the gate used by new uploads. Existing stages can still finish.
+            let mut staging = core.replica_staging.lock().map_err(|_| DaemonError::Io)?;
+            if let Some(enabled) = update
+                && enabled != core.overlay.router_draining()
+            {
+                core.blockstore.set_router_draining(enabled)?;
+                staging.set_draining(enabled);
+                core.overlay.set_router_draining(enabled);
+            }
+            staging.expire(Instant::now());
+            Ok::<_, DaemonError>((
+                core.overlay.router_draining(),
+                staging.uploads_paused(),
+                staging.pending_uploads(),
+                core.blockstore.relay_storage_usage(unix_ms())?,
+            ))
+        })
+        .await
+        .map_err(|_| DaemonError::Io)??;
+        let forwards = self.overlay.active_forwards();
+        let (mail, _, _) = self.overlay.mailbox_counts().await;
+        Ok(json!({
+            "draining": draining,
+            "active_forwards": forwards,
+            "pending_uploads": pending,
+            "mailbox_pending": mail,
+            "uploads_paused": paused,
+            "drained": draining && pending == 0 && forwards == 0 && mail == 0,
+            "hosted_media_copies": usage.active_copies + usage.expired_copies,
+            "hosted_media_bytes": usage.active_bytes + usage.expired_bytes,
+        }))
+    }
+
+    pub(crate) async fn withdraw_router_media(
+        self: &Arc<Self>,
+        consent: bool,
+    ) -> Result<serde_json::Value> {
+        if !consent {
+            return Err(DaemonError::ConsentRequired);
+        }
+        if !self.config.relay_enabled {
+            return Err(DaemonError::Forbidden(
+                "withdrawal requires a router".into(),
+            ));
+        }
+        let core = Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            let mut staging = core.replica_staging.lock().map_err(|_| DaemonError::Io)?;
+            staging.expire(Instant::now());
+            if !core.overlay.router_draining() || staging.pending_uploads() != 0 {
+                return Err(DaemonError::Conflict(
+                    "start draining and wait for pending uploads to finish".into(),
+                ));
+            }
+            let removed = core.blockstore.withdraw_router_replicas()?;
+            let usage = core.blockstore.relay_storage_usage(unix_ms())?;
+            Ok(json!({
+                "replicas_removed": removed.replicas_removed,
+                "ciphertext_bytes_freed": removed.ciphertext_bytes_freed,
+                "remaining_copies": usage.active_copies + usage.expired_copies,
+            }))
+        })
+        .await
+        .map_err(|_| DaemonError::Io)?
+    }
+
     pub(crate) async fn relay_upload_policy(
         self: &Arc<Self>,
         update: Option<bool>,
@@ -1329,6 +1410,11 @@ impl DaemonCore {
         tokio::task::spawn_blocking(move || {
             // Serialize the durable policy and in-memory policy with upload admission.
             let mut staging = core.replica_staging.lock().map_err(|_| DaemonError::Io)?;
+            if update.is_some() && core.overlay.router_draining() {
+                return Err(DaemonError::Conflict(
+                    "cancel the router drain first".into(),
+                ));
+            }
             if let Some(paused) = update
                 && paused != staging.uploads_paused()
             {
@@ -1843,6 +1929,16 @@ impl DaemonCore {
             return Err(membership::denied());
         }
         self.expire_relay_directory()?;
+        if self.overlay.router_draining() {
+            // Clients re-register before withdrawing a handle or revoking an
+            // invite. Confirm only an exact existing record, without creating
+            // one or refreshing its expiry.
+            return if self.dht.get_record_descriptor(record_id) == Some((owner_pk, schema)) {
+                Ok(record_id)
+            } else {
+                Err(DaemonError::Conflict("router is draining".into()))
+            };
+        }
         let bytes = schema.to_canonical_cbor()?;
         self.dht
             .register_record_persisted(record_id, owner_pk, schema, || {

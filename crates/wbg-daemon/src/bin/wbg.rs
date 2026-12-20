@@ -982,6 +982,71 @@ fn router_limits_command(data_dir: &Path, args: &[String]) -> Result<ExitCode, S
     Ok(ExitCode::SUCCESS)
 }
 
+#[derive(serde::Deserialize, serde::Serialize)]
+struct RouterDrainStatus {
+    draining: bool,
+    active_forwards: u64,
+    pending_uploads: u64,
+    mailbox_pending: u64,
+    hosted_media_copies: u64,
+    hosted_media_bytes: u64,
+    drained: bool,
+    uploads_paused: bool,
+}
+
+fn router_drain(data_dir: &Path, draining: Option<bool>) -> Result<RouterDrainStatus, String> {
+    let body = draining.map(|enabled| json!({ "draining": enabled }));
+    let method = if body.is_some() { "POST" } else { "GET" };
+    let (status, result) =
+        send_ipc_request(data_dir, method, "/api/v1/host/router-drain", body.as_ref())?;
+    if status == 404 {
+        return Err("Update the local router to use drain controls.".into());
+    }
+    if status != 200 {
+        return Err(ipc_action_error("Router drain", status, &result));
+    }
+    let state: RouterDrainStatus = serde_json::from_value(result)
+        .map_err(|_| "The router did not report complete drain progress.")?;
+    if draining.is_some_and(|enabled| enabled != state.draining) {
+        return Err("Could not confirm the change. Check wbg router drain.".into());
+    }
+    Ok(state)
+}
+
+fn router_withdraw_command(data_dir: &Path, args: &[String]) -> Result<ExitCode, String> {
+    if args != ["--consent"] {
+        return Err(
+            "Withdrawal permanently removes hosted media from this router, possibly the last available copy. Mail and router identity are preserved. Start with wbg router drain start and wait for pending uploads to finish. To remove one batch, use wbg router media withdraw --consent.".into(),
+        );
+    }
+    eprintln!(
+        "Withdrawing one batch of hosted media. This could remove the last copy. Mail and router identity are preserved."
+    );
+    let (status, result) = send_ipc_request(
+        data_dir,
+        "POST",
+        "/api/v1/host/router-withdraw",
+        Some(&json!({ "user_consented": true })),
+    )
+    .map_err(|err| {
+        format!("{err}. Withdrawal unconfirmed. Check wbg router drain before retrying.")
+    })?;
+    if status != 200 {
+        return Err(format!(
+            "{}. Check wbg router drain. Drain must be active and pending uploads must be zero.",
+            ipc_action_error("Media withdrawal", status, &result)
+        ));
+    }
+    let remaining = result["remaining_copies"]
+        .as_u64()
+        .ok_or("Withdrawal unconfirmed. Check wbg router drain before retrying.")?;
+    println!("{result}");
+    if remaining > 0 {
+        eprintln!("More copies remain. Review wbg router drain before withdrawing another batch.");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn router_links_command(data_dir: &Path, args: &[String]) -> Result<ExitCode, String> {
     const LINKS: &str = "/api/v1/host/router-links";
     let (wanted, supplied) = match args {
@@ -993,7 +1058,7 @@ fn router_links_command(data_dir: &Path, args: &[String]) -> Result<ExitCode, St
         }
         _ => {
             return Err(
-                "Use wbg router key, invite, fingerprint, links, status, settings, limits, storage usage, media relay-uploads, approve [FINGERPRINT] or revoke [FINGERPRINT].".into(),
+                "Use wbg router key, invite, fingerprint, links, status, settings, limits, drain, storage usage, media relay-uploads, media withdraw, approve [FINGERPRINT] or revoke [FINGERPRINT].".into(),
             );
         }
     };
@@ -2386,7 +2451,11 @@ fn usage_text() -> &'static str {
         "  router limits [--media-mib N] [--local-reserve-mib N] [--retention-hours N] [--forward-kib-s N]\n",
         "    Save any subset for the next restart. Forwarding admission is 128 to 1024 KiB/s.\n",
         "  router storage usage       Measure the router's disk use by category\n",
+        "  router drain [start|cancel]  Show progress, refuse new forwards, mail and uploads, or resume\n",
+        "    Existing mail can still be collected. Draining never withdraws media or stops the service.\n",
         "  router media relay-uploads [pause|resume]  Manage new router media copies\n",
+        "  router media withdraw --consent  Permanently remove one batch of hosted media, possibly the last copy\n",
+        "    Requires active drain and no pending uploads. Keeps mail and router identity.\n",
         "  router approve [FINGERPRINT]  Allow a verified router to receive return traffic\n",
         "  router revoke [FINGERPRINT]   Withdraw return forwarding, including while offline\n",
         "  peers save <HOST:PORT#KEY>  Save a connected relay for reconnect\n",
@@ -2487,6 +2556,26 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
         match args.as_slice() {
             [_, cmd, options @ ..] if cmd == "limits" => {
                 return router_limits_command(
+                    explicit.as_deref().ok_or("Missing router directory")?,
+                    options,
+                );
+            }
+            [_, cmd, options @ ..] if cmd == "drain" => {
+                let draining = match options {
+                    [] => None,
+                    [action] if action == "start" => Some(true),
+                    [action] if action == "cancel" => Some(false),
+                    _ => return Err("Use wbg router drain [start|cancel].".into()),
+                };
+                let status = router_drain(
+                    explicit.as_deref().ok_or("Missing router directory")?,
+                    draining,
+                )?;
+                println!("{}", json!(status));
+                return Ok(ExitCode::SUCCESS);
+            }
+            [_, cmd, action, options @ ..] if cmd == "media" && action == "withdraw" => {
+                return router_withdraw_command(
                     explicit.as_deref().ok_or("Missing router directory")?,
                     options,
                 );

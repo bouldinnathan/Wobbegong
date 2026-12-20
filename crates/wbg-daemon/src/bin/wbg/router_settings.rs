@@ -7,7 +7,9 @@ use std::process::{Command, ExitCode, Stdio};
 
 use serde_json::json;
 
-use super::{RouterLimits, default_router_directory, send_ipc_request};
+use super::{
+    RouterDrainStatus, RouterLimits, default_router_directory, router_drain, send_ipc_request,
+};
 
 const UNIT: &str = "wobbegong-router.service";
 const UPLOADS: &str = "/api/v1/host/relay-uploads";
@@ -53,7 +55,7 @@ fn inspect_service() -> Option<Service> {
     })
 }
 
-fn display_router(dir: &Path) -> Option<bool> {
+fn display_router(dir: &Path, drain: Option<&RouterDrainStatus>) -> Option<bool> {
     let (200, status) = send_ipc_request(dir, "GET", "/api/v1/status", None).ok()? else {
         return None;
     };
@@ -63,17 +65,43 @@ fn display_router(dir: &Path) -> Option<bool> {
         return None;
     }
     let media = &status["media_storage"];
-    let paused = media["relay_uploads_paused"].as_bool()?;
+    let paused = drain
+        .map(|state| state.draining || state.uploads_paused)
+        .or_else(|| media["relay_uploads_paused"].as_bool())?;
     let quota = media["quota_bytes"].as_u64()? / (1024 * 1024);
     println!(
         "router-{suffix}    Connected peers {}    Waiting for delivery {}",
         status["peer_count"].as_u64()?,
-        router["mailbox_pending"].as_u64()?
+        drain
+            .map(|state| state.mailbox_pending)
+            .or_else(|| router["mailbox_pending"].as_u64())?
     );
     println!(
         "New encrypted media copies are {}. Media quota {quota} MiB.",
         if paused { "paused" } else { "allowed" }
     );
+    if let Some(state) = drain {
+        println!(
+            "Hosted media copies {} ({} encrypted bytes)    Active forwards {}    Uploads in progress {}",
+            state.hosted_media_copies,
+            state.hosted_media_bytes,
+            state.active_forwards,
+            state.pending_uploads
+        );
+        if state.draining {
+            if state.drained {
+                println!(
+                    "Drained. The service is still running. Hosted media stays until expiry or withdrawal."
+                );
+            } else {
+                println!(
+                    "Draining. Type refresh to check progress. Queued mail may need recipients to reconnect."
+                );
+            }
+        }
+    } else {
+        println!("Drain status unavailable. Check wbg router drain.");
+    }
     Some(paused)
 }
 
@@ -214,11 +242,14 @@ pub(super) fn run() -> Result<ExitCode, String> {
             "unknown"
         };
         println!("\nRouter {live}    Automatic startup {start}");
-        let paused = if state.active {
-            display_router(&dir)
+        let (drain, paused) = if state.active {
+            let drain = router_drain(&dir, None).ok();
+            let paused = display_router(&dir, drain.as_ref());
+            (drain, paused)
         } else {
-            None
+            (None, None)
         };
+        let draining = drain.as_ref().map(|status| status.draining);
         if state.active && paused.is_none() {
             println!("Router details unavailable. Check wbg router links.");
         }
@@ -231,7 +262,20 @@ pub(super) fn run() -> Result<ExitCode, String> {
             println!("  off     Stop forwarding and disable automatic startup. Delivery may pause");
         }
         println!("  limits  View or change media quota, reserve, retention and forwarding limits");
-        match paused {
+        match draining {
+            Some(false) => {
+                println!(
+                    "  drain   Refuse new forwards, mail and uploads. Keep serving existing copies"
+                );
+                println!("          Queued mail can still be collected. The router stays on");
+            }
+            Some(true) => println!(
+                "  cancel  Accept new traffic again and restore the previous upload setting"
+            ),
+            None => {}
+        }
+        let media_choice = paused.filter(|_| draining != Some(true));
+        match media_choice {
             Some(false) => println!("  pause   Stop accepting new encrypted media copies"),
             Some(true) => println!("  resume  Allow new encrypted media copies within the quota"),
             None => {}
@@ -246,7 +290,12 @@ pub(super) fn run() -> Result<ExitCode, String> {
                     println!("Could not complete the limits change. {err}");
                 }
             }
-            action @ ("pause" | "resume") if paused == Some(action == "resume") => {
+            action @ ("drain" | "cancel") if draining == Some(action == "cancel") => {
+                if let Err(err) = router_drain(&dir, Some(action == "drain")) {
+                    println!("Could not confirm the drain change. {err}");
+                }
+            }
+            action @ ("pause" | "resume") if media_choice == Some(action == "resume") => {
                 if !set_media(&dir, action == "pause") {
                     println!(
                         "Could not confirm the media setting. Check wbg router media relay-uploads."

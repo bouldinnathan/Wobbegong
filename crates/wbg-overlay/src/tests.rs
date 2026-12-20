@@ -1890,6 +1890,7 @@ async fn restart_relay_after_corrupt_tail(
         if let Ok(rebound) = OverlayNode::bind(OverlayConfig {
             listen_addr: relay_addr,
             relay_enabled: true,
+            router_draining: true,
             hop_keypair: Some(relay_kp.clone()),
             mailbox_dir: Some(mailbox_path.to_path_buf()),
             ..OverlayConfig::default()
@@ -1911,6 +1912,33 @@ async fn restart_relay_after_corrupt_tail(
         2048
     );
     relay_v2
+}
+
+async fn verify_draining_mailbox(sender: &OverlayNode, relay: &OverlayNode, bob_pk: [u8; 32]) {
+    assert!(relay.router_draining());
+    let route = PrivateRoute::with_relays(
+        vec![relay.local_route_hop()],
+        RouteHop::new(format_tunnel_addr(&bob_pk), bob_pk),
+    )
+    .unwrap();
+    let refused = relay.dropped_disallowed_relays();
+    let stored = sender
+        .send_message_route_report(
+            None,
+            &route,
+            AppMessage::DmRatchetFrame {
+                sender_id: [0x11; 32],
+                recipient_id: [0x22; 32],
+                msg_id: "refused-during-drain".into(),
+                payload: b"sealed DM".to_vec(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!stored);
+    assert_eq!(relay.dropped_disallowed_relays(), refused + 1);
+    assert_eq!(relay.active_forwards(), 0);
+    assert_eq!(relay.mailbox_stats(&bob_pk).await, (2, 2048));
 }
 
 #[tokio::test]
@@ -1988,6 +2016,9 @@ async fn persistent_disk_mailbox_survives_relay_restart_reconnect_epoch_and_flus
     .expect("alice auto-reconnected to restarted relay");
     assert!(alice.tunnel_bind_epoch() >= 2);
 
+    verify_draining_mailbox(&sender, &relay_v2, bob_pk).await;
+    relay_v2.set_router_draining(false);
+    assert!(!relay_v2.router_draining());
     sender
         .send_message_route(
             None,
@@ -2010,7 +2041,8 @@ async fn persistent_disk_mailbox_survives_relay_restart_reconnect_epoch_and_flus
         AppMessage::DmReceiptAck { ref msg_id, state: 2, .. } if msg_id == "post-restart-live"
     ));
 
-    // Sender goes offline before Bob comes online ("ships in the night")!
+    // Old mail remains collectable during drain, even across an interrupted receipt.
+    relay_v2.set_router_draining(true);
     sender.shutdown();
     // TCP carried the complete batch, but the receiving tunnel closed before
     // its receipt. Closing it must leave the original disk queue available.
@@ -2383,6 +2415,13 @@ async fn incoming_router_link_carries_a_dm_back_to_its_initiator() {
     );
     hub.set_inbound_router_pins(vec![entry.clone(), alice.local_route_hop()])
         .await;
+    assert!(alice.relay_can_forward(&safety, &entry).await);
+    hub.set_router_draining(true);
+    assert_eq!(
+        alice.relay_forward_status(&safety, &entry, true).await,
+        crate::ForwardingStatus::NoRoute
+    );
+    hub.set_router_draining(false);
     assert!(alice.relay_can_forward(&safety, &entry).await);
     assert!(!bob.relay_can_forward(&leaf_local, &safety).await);
     assert!(!alice.relay_can_forward(&safety, &leaf_local).await);

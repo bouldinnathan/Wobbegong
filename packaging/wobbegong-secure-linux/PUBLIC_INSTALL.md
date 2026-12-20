@@ -256,11 +256,15 @@ or stop the system service.
 | `on` | Start the configured router now and enable automatic startup again. It retries the approved upstream if one is configured. |
 | `pause` | Refuse new media copies. In-progress transfers may finish. Keep forwarding messages and serving retained copies. |
 | `resume` | Accept new encrypted media copies within the router's configured quota. |
+| `drain` | Refuse new forwarding, mailbox deposits, media uploads and directory registrations. Leave the service running so recipients can collect queued mail. |
+| `cancel` | End a drain and restore the previous media pause setting. |
 | `limits` | Edit storage, retention and forwarding limits. Press Enter to keep a value. After saving, you can restart a running router to apply the changes. |
 | `refresh` | Show the current status again. |
 
-The menu shows only the applicable choices. Media admission survives
-restart. Running the updated installer again preserves a previously
+The menu shows only the applicable choices. Pause and drain both survive
+restart. Use `refresh` to check queued work before stopping. Draining keeps
+hosted copies. Read the [drain and withdrawal guide](https://github.com/bouldinnathan/Wobbegong/blob/dev/docs/ROUTER_LINKS.md#drain-a-router-before-stopping-it)
+before removing any copies. Running the updated installer again preserves a previously
 disabled, configured router. A standalone first router waits for peers.
 An upstream connection is useful only after the other operator has
 [approved the return path](https://github.com/bouldinnathan/Wobbegong/blob/dev/docs/ROUTER_LINKS.md).

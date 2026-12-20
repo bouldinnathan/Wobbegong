@@ -183,6 +183,9 @@ pub struct RelayConnectionsStatus {
 /// Process-local diagnostics from an account-free router.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouterStatus {
+    /// New forwarding, replica uploads and directory registrations are paused.
+    #[serde(default)]
+    pub draining: bool,
     /// Active forwarding admission budget in KiB per second.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forward_kib_s: Option<u32>,

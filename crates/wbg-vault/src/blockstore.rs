@@ -28,6 +28,8 @@ pub const BLOCKS_DB_FILENAME: &str = "blocks.db";
 
 const RELAY_EXPIRY_NOTICE_MS: u64 = 24 * 60 * 60 * 1_000;
 const MAX_RELAY_EXPIRY_NOTICES: i64 = 4_096;
+const RELAY_CLEANUP_BATCH: i64 = 32;
+const ROUTER_DRAINING: &str = "SELECT EXISTS(SELECT 1 FROM router_drain WHERE singleton = 1)";
 
 const BLOCKSTORE_SCHEMA_SQL: &str = r"
 CREATE TABLE IF NOT EXISTS encrypted_blocks (
@@ -47,6 +49,9 @@ CREATE TABLE IF NOT EXISTS undated_relay_replicas (
     storage_key BLOB PRIMARY KEY NOT NULL CHECK (length(storage_key) = 32)
 );
 CREATE TABLE IF NOT EXISTS relay_upload_pause (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1)
+);
+CREATE TABLE IF NOT EXISTS router_drain (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1)
 );
 CREATE TABLE IF NOT EXISTS expired_relay_replicas (
@@ -99,16 +104,18 @@ pub struct RelayStorageUsage {
     pub active_copies: u64,
     /// Payload bytes occupied by those replicas.
     pub active_bytes: u64,
+    /// Number of expired replicas whose ciphertext is still stored.
+    pub expired_copies: u64,
     /// Payload bytes still held by expired relay copies.
     pub expired_bytes: u64,
     /// First deadline strictly after the time of this snapshot.
     pub next_expiry_ms: Option<u64>,
 }
 
-/// Ciphertext removed by one committed batch of expiry cleanup.
+/// Ciphertext removed by one committed batch of expiry cleanup or local withdrawal.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ReclaimedRelayStorage {
-    /// Number of expired opaque replicas removed.
+    /// Number of opaque replicas removed from this store.
     pub replicas_removed: usize,
     /// Payload bytes freed for future blockstore writes.
     pub ciphertext_bytes_freed: u64,
@@ -901,7 +908,6 @@ impl BlockStore {
     /// # Errors
     /// Returns an error on database failure.
     pub fn prune_expired_opaque_replicas(&self, now_ms: u64) -> Result<ReclaimedRelayStorage> {
-        const BATCH: i64 = 32;
         let mut conn = self.lock_conn()?;
         let cutoff = i64::try_from(now_ms).unwrap_or(i64::MAX);
         let keys = {
@@ -909,8 +915,10 @@ impl BlockStore {
                 "SELECT storage_key FROM relay_replica_deadlines WHERE expires_at_ms <= ?1
                  ORDER BY expires_at_ms, storage_key LIMIT ?2",
             )?;
-            stmt.query_map(params![cutoff, BATCH], |row| row.get::<_, Vec<u8>>(0))?
-                .collect::<std::result::Result<Vec<_>, _>>()?
+            stmt.query_map(params![cutoff, RELAY_CLEANUP_BATCH], |row| {
+                row.get::<_, Vec<u8>>(0)
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?
         };
         let mut reclaimed = ReclaimedRelayStorage::default();
         if keys.is_empty()
@@ -1273,6 +1281,75 @@ impl BlockStore {
         Ok(())
     }
 
+    /// Reads the router drain setting independently of the media upload pause.
+    ///
+    /// # Errors
+    /// Returns an error if the saved setting cannot be read.
+    pub fn router_draining(&self) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        Ok(conn.query_row(ROUTER_DRAINING, [], |row| row.get(0))?)
+    }
+
+    /// Persists the operator's drain decision without changing existing copies.
+    ///
+    /// # Errors
+    /// Returns an error if the blockstore cannot save the setting.
+    pub fn set_router_draining(&self, draining: bool) -> Result<()> {
+        let conn = self.lock_conn()?;
+        if draining {
+            conn.execute(
+                "INSERT INTO router_drain VALUES (1) ON CONFLICT DO NOTHING",
+                [],
+            )?;
+        } else {
+            conn.execute("DELETE FROM router_drain WHERE singleton = 1", [])?;
+        }
+        Ok(())
+    }
+
+    /// Withdraws up to 32 tracked relay copies from this router, including
+    /// undated and expired copies. The caller checks role, consent and staging.
+    ///
+    /// # Errors
+    /// Rolls back the batch if the router is not draining or a database operation fails.
+    pub fn withdraw_router_replicas(&self) -> Result<ReclaimedRelayStorage> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !tx.query_row(ROUTER_DRAINING, [], |row| row.get::<_, bool>(0))? {
+            return Err(VaultError::InvalidInput(
+                "Start draining the router before withdrawing hosted copies.".into(),
+            ));
+        }
+        let batch = {
+            let mut stmt = tx.prepare(
+                "SELECT storage_key,
+                        (SELECT COALESCE(SUM(byte_len), 0) FROM encrypted_blocks
+                         WHERE blob_cid = hosted.storage_key)
+                 FROM (SELECT storage_key FROM relay_replica_deadlines
+                       UNION ALL SELECT storage_key FROM undated_relay_replicas) hosted
+                 WHERE NOT EXISTS (SELECT 1 FROM managed_attachment_blobs
+                                   WHERE blob_cid = hosted.storage_key)
+                 LIMIT ?1",
+            )?;
+            stmt.query_map([RELAY_CLEANUP_BATCH], |row| {
+                Ok((row.get::<_, [u8; 32]>(0)?, row.get::<_, i64>(1)?))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        let mut reclaimed = ReclaimedRelayStorage::default();
+        for (key, bytes) in batch {
+            if delete_block_rows(&tx, &key)? != 0 {
+                reclaimed.replicas_removed += 1;
+                reclaimed.ciphertext_bytes_freed = reclaimed
+                    .ciphertext_bytes_freed
+                    .checked_add(u64::try_from(bytes).map_err(|_| VaultError::CounterOverflow)?)
+                    .ok_or(VaultError::CounterOverflow)?;
+            }
+        }
+        tx.commit()?;
+        Ok(reclaimed)
+    }
+
     /// Reads relay retention totals without retrieving or changing encrypted chunks.
     ///
     /// # Errors
@@ -1280,21 +1357,23 @@ impl BlockStore {
     pub fn relay_storage_usage(&self, now_ms: u64) -> Result<RelayStorageUsage> {
         let conn = self.lock_conn()?;
         let cutoff = i64::try_from(now_ms).unwrap_or(i64::MAX);
-        let (used_bytes, expired_bytes, next_expiry, active_copies, active_bytes):
-            (i64, i64, Option<i64>, i64, i64) = conn.query_row(
+        let (used_bytes, expired_copies, expired_bytes, next_expiry, active_copies, active_bytes):
+            (i64, i64, i64, Option<i64>, i64, i64) = conn.query_row(
             "WITH active_keys AS (
                 SELECT storage_key FROM relay_replica_deadlines WHERE expires_at_ms > ?1
                 UNION SELECT storage_key FROM undated_relay_replicas
+             ), expired AS (
+                SELECT COUNT(DISTINCT d.storage_key) AS copies, COALESCE(SUM(b.byte_len), 0) AS bytes
+                FROM relay_replica_deadlines d JOIN encrypted_blocks b ON b.blob_cid = d.storage_key
+                WHERE d.expires_at_ms <= ?1
              )
              SELECT (SELECT COALESCE(SUM(byte_len), 0) FROM encrypted_blocks),
-                    (SELECT COALESCE(SUM(b.byte_len), 0)
-                     FROM relay_replica_deadlines d JOIN encrypted_blocks b ON b.blob_cid = d.storage_key
-                     WHERE d.expires_at_ms <= ?1),
+                    (SELECT copies FROM expired), (SELECT bytes FROM expired),
                     (SELECT MIN(expires_at_ms) FROM relay_replica_deadlines WHERE expires_at_ms > ?1),
                     COUNT(DISTINCT k.storage_key), COALESCE(SUM(b.byte_len), 0)
              FROM active_keys k JOIN encrypted_blocks b ON b.blob_cid = k.storage_key",
             [cutoff],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
         )?;
         Ok(RelayStorageUsage {
             quota_bytes: self.max_total_bytes(),
@@ -1305,6 +1384,8 @@ impl BlockStore {
                 .map_err(|_| VaultError::CorruptVault("negative live replica count".into()))?,
             active_bytes: u64::try_from(active_bytes)
                 .map_err(|_| VaultError::CorruptVault("negative live replica bytes".into()))?,
+            expired_copies: u64::try_from(expired_copies)
+                .map_err(|_| VaultError::CorruptVault("negative expired replica count".into()))?,
             expired_bytes: u64::try_from(expired_bytes)
                 .map_err(|_| VaultError::CorruptVault("negative expired replica bytes".into()))?,
             next_expiry_ms: decode_replica_deadline(next_expiry)?,
@@ -1519,6 +1600,77 @@ fn set_file_permissions_0600(path: &Path) -> Result<()> {
 #[cfg(not(unix))]
 fn set_file_permissions_0600(_path: &Path) -> Result<()> {
     Ok(())
+}
+
+#[test]
+fn router_withdrawal_requires_persisted_drain_and_preserves_local_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = BlockStore::open_default(dir.path()).unwrap();
+    let saved = *blake3::hash(b"saved").as_bytes();
+    let local = *blake3::hash(b"local").as_bytes();
+    store.save_offline_attachment(&saved, &[b"saved"]).unwrap();
+    store.put_verified_blob(&local, &[b"local"]).unwrap();
+    store.put_chunk(&[99; 32], 0, b"other").unwrap();
+    for id in 0..33 {
+        let deadline = match id {
+            0 => Some(100),
+            1 => Some(200),
+            _ => None,
+        };
+        store
+            .put_opaque_replica_with_deadline(&[id; 32], &[b"ab", b"cd"], deadline)
+            .unwrap();
+    }
+    store.set_relay_uploads_paused(true).unwrap();
+    assert!(!store.router_draining().unwrap());
+    assert!(matches!(
+        store.withdraw_router_replicas(),
+        Err(VaultError::InvalidInput(_))
+    ));
+    store.set_router_draining(true).unwrap();
+    drop(store);
+
+    let store = BlockStore::open_default(dir.path()).unwrap();
+    assert!(store.router_draining().unwrap());
+    // Fail after one two-chunk replica has been deleted from the 69 stored chunks.
+    store
+        .lock_conn()
+        .unwrap()
+        .execute_batch(
+            "CREATE TEMP TRIGGER fail_withdrawal BEFORE DELETE ON encrypted_blocks
+             WHEN (SELECT COUNT(*) FROM encrypted_blocks) = 67
+             BEGIN SELECT RAISE(ABORT, 'withdrawal interrupted'); END;",
+        )
+        .unwrap();
+    assert!(matches!(
+        store.withdraw_router_replicas(),
+        Err(VaultError::Sqlite(_))
+    ));
+    drop(store);
+
+    let store = BlockStore::open_default(dir.path()).unwrap();
+    let before = store.relay_storage_usage(100).unwrap();
+    assert_eq!(before.active_copies, 32);
+    assert_eq!((before.expired_copies, before.expired_bytes), (1, 4));
+    for expected in [32, 1, 0] {
+        let removed = store.withdraw_router_replicas().unwrap();
+        assert_eq!(removed.replicas_removed, expected);
+        assert_eq!(removed.ciphertext_bytes_freed, expected as u64 * 4);
+    }
+    let after = store.relay_storage_usage(100).unwrap();
+    assert_eq!(
+        (after.active_copies, after.expired_copies, after.used_bytes),
+        (0, 0, 15)
+    );
+    assert_eq!(store.verified_blob_size(&saved).unwrap(), Some(5));
+    assert_eq!(store.verified_blob_size(&local).unwrap(), Some(5));
+    assert_eq!(store.get_chunk(&[99; 32], 0).unwrap().unwrap(), b"other");
+    assert!(store.router_draining().unwrap());
+    store.set_router_draining(false).unwrap();
+    drop(store);
+    let reopened = BlockStore::open_default(dir.path()).unwrap();
+    assert!(!reopened.router_draining().unwrap());
+    assert!(reopened.relay_uploads_paused().unwrap());
 }
 
 #[test]

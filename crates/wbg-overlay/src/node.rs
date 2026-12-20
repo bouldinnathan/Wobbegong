@@ -137,6 +137,8 @@ pub struct OverlayConfig {
     pub quic_listen_addr: Option<SocketAddr>,
     /// Whether this node forwards intermediate `PeelOutcome::Forward` onion envelopes blindly.
     pub relay_enabled: bool,
+    /// Start a relay with new forwarding paused. Existing mail remains readable.
+    pub router_draining: bool,
     /// Allow RPC callers to direct replies onto a different socket or private route.
     pub allow_routed_rpc_replies: bool,
     /// Restrict outbound connections to numeric IPv4 127.0.0.1.
@@ -170,6 +172,7 @@ impl Default for OverlayConfig {
             enable_quic: false,
             quic_listen_addr: None,
             relay_enabled: false,
+            router_draining: false,
             allow_routed_rpc_replies: false,
             loopback_only: false,
             hop_keypair: None,
@@ -275,7 +278,7 @@ struct FragmentAssembly {
 struct ActiveTunnelWriter {
     id: u64,
     activity: Arc<AtomicU64>,
-    sender: mpsc::Sender<SealedEnvelope>,
+    sender: mpsc::Sender<LiveDelivery>,
     router: Option<(SocketAddr, mpsc::Sender<PendingRelayForward>)>,
     legacy_router: Option<SocketAddr>,
     abort: tokio::task::AbortHandle,
@@ -480,7 +483,12 @@ pub fn canonical_relay_endpoint(address: &str) -> String {
 struct PendingRelayForward {
     envelope: SealedEnvelope,
     _permit: OwnedSemaphorePermit,
+    _activity: Arc<()>,
 }
+
+// The live writer has its own bounded queue. Retain the activity marker
+// without tying up a shared forwarding permit needed to flush old mail.
+type LiveDelivery = (SealedEnvelope, Arc<()>);
 
 struct OutboundRelayTunnel {
     slot: OutboundRelaySlot,
@@ -552,10 +560,22 @@ struct ForwardWindow {
     active: HashSet<blake3::Hash>,
     fifo: VecDeque<(Instant, blake3::Hash)>,
     budget: Option<ForwardBudget>,
+    draining: bool,
+    // One owner here and one handle moved with each admitted frame.
+    activity: Arc<()>,
+}
+
+enum ForwardAdmission {
+    Draining,
+    Limited,
+    Accepted(Arc<()>),
 }
 
 impl ForwardWindow {
-    fn admit(&mut self, key: blake3::Hash, bytes: usize) -> bool {
+    fn admit(&mut self, key: blake3::Hash, bytes: usize) -> ForwardAdmission {
+        if self.draining {
+            return ForwardAdmission::Draining;
+        }
         let now = Instant::now();
         while self
             .fifo
@@ -567,7 +587,7 @@ impl ForwardWindow {
             }
         }
         if self.active.contains(&key) || self.budget.as_mut().is_some_and(|b| !b.take(bytes)) {
-            return false;
+            return ForwardAdmission::Limited;
         }
         if self.fifo.len() >= FORWARD_REPLAY_SLOTS
             && let Some((_, old)) = self.fifo.pop_front()
@@ -576,7 +596,7 @@ impl ForwardWindow {
         }
         self.active.insert(key);
         self.fifo.push_back((now, key));
-        true
+        ForwardAdmission::Accepted(Arc::clone(&self.activity))
     }
 }
 
@@ -682,6 +702,16 @@ fn tcp_socket_on_interface(address: SocketAddr, interface: &str) -> Result<TcpSo
 }
 
 impl NodeState {
+    fn forward_window(&self) -> std::sync::MutexGuard<'_, ForwardWindow> {
+        self.forward_window
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn router_draining(&self) -> bool {
+        self.forward_window().draining
+    }
+
     // One-based seconds distinguish an event in the startup second from
     // no event. Concurrent writers can only advance the recorded time.
     fn mark(&self, event: &AtomicU64) {
@@ -968,6 +998,7 @@ impl OverlayNode {
             forward_slots: Arc::new(Semaphore::new(MAX_RELAY_FORWARD_JOBS)),
             forward_window: StdMutex::new(ForwardWindow {
                 budget: config.relay_forward_bytes_per_sec.map(ForwardBudget::new),
+                draining: config.relay_enabled && config.router_draining,
                 ..ForwardWindow::default()
             }),
             // Leave capacity for concurrent links without making an otherwise
@@ -1125,6 +1156,26 @@ impl OverlayNode {
     #[must_use]
     pub fn dropped_rate_limited(&self) -> u64 {
         self.state.dropped_rate_limited.load(Ordering::SeqCst)
+    }
+
+    /// Stop or resume new forwarding without interrupting accepted writes,
+    /// mailbox collection or control traffic on existing connections.
+    pub fn set_router_draining(&self, draining: bool) {
+        self.state.forward_window().draining = self.state.relay_enabled && draining;
+        self.state.forwarding_changed.notify_waiters();
+    }
+
+    /// Whether this relay is refusing new forwarding work.
+    #[must_use]
+    pub fn router_draining(&self) -> bool {
+        self.state.router_draining()
+    }
+
+    /// Admitted envelopes still being processed, queued for a live writer or
+    /// handed to the mailbox. Stored mail and control receipts are separate.
+    #[must_use]
+    pub fn active_forwards(&self) -> usize {
+        Arc::strong_count(&self.state.forward_window().activity) - 1
     }
 
     /// Returns the monotonic epoch incremented every time an outbound relay `TunnelBind`
@@ -2628,7 +2679,7 @@ where
         .map(|(addr, _)| addr);
     let ack_env = seal_tunnel_keepalive(&client_hop_pk, &challenge)?;
     write_envelope_frame_shared(writer_mutex, &ack_env, state.io_timeout).await?;
-    let (tx, mut rx) = mpsc::channel::<SealedEnvelope>(TUNNEL_CHANNEL_CAPACITY);
+    let (tx, mut rx) = mpsc::channel::<LiveDelivery>(TUNNEL_CHANNEL_CAPACITY);
     let (forward_tx, mut forwards) = mpsc::channel::<PendingRelayForward>(MAX_RELAY_FORWARD_JOBS);
     let (receipt_tx, mut receipt_rx) = mpsc::channel(1);
     let conn_id = state.next_tunnel_conn_id.fetch_add(1, Ordering::SeqCst);
@@ -2656,13 +2707,13 @@ where
             loop {
                 tokio::select! {
                     message = rx.recv() => {
-                        let Some(env) = message else { break };
+                        let Some((env, activity)) = message else { break };
                         if !state_clone.device_allowed(&client_hop_pk)
                             || (state_clone.managed() && router_addr.is_some()) {
                             break;
                         }
                         if write_envelope_frame_shared(&writer_clone, &env, io_timeout).await.is_err() {
-                            undelivered.push(env);
+                            undelivered.push((env, activity));
                             break;
                         }
                         state_clone.record_tunnel_write(&written);
@@ -2690,11 +2741,12 @@ where
             undelivered.push(env);
         }
         if !undelivered.is_empty() && state_clone.device_allowed(&client_hop_pk) {
+            let (envelopes, _activity): (Vec<_>, Vec<_>) = undelivered.into_iter().unzip();
             state_clone
                 .tunnel_mailboxes
                 .lock()
                 .await
-                .enqueue_batch(client_hop_pk, undelivered);
+                .enqueue_batch(client_hop_pk, envelopes);
         }
         let _ = writer_clone.lock().await.shutdown().await;
     });
@@ -3112,20 +3164,6 @@ where
                         state.dropped_rate_limited.fetch_add(1, Ordering::SeqCst);
                         continue;
                     };
-                    let digest = blake3::hash(envelope.as_wire_bytes());
-                    if !state
-                        .forward_window
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .admit(digest, bytes)
-                    {
-                        state.dropped_rate_limited.fetch_add(1, Ordering::SeqCst);
-                        continue;
-                    }
-                    let pending = PendingRelayForward {
-                        envelope,
-                        _permit: permit,
-                    };
                     // Replies never open a connection. On a persistent link
                     // they must be sealed for the actual bound peer. A bad
                     // reply key must not tear down an unrelated router link.
@@ -3133,14 +3171,32 @@ where
                         peer_ip.is_some() && bound_tunnel.is_none() && pending_bind.is_none();
                     let request =
                         storage.filter(|r| standalone || submitting_peer == Some(r.reply_pk));
+                    let digest = blake3::hash(envelope.as_wire_bytes());
+                    let admission = state.forward_window().admit(digest, bytes);
+                    let activity = match admission {
+                        ForwardAdmission::Accepted(activity) => activity,
+                        ForwardAdmission::Limited => {
+                            state.dropped_rate_limited.fetch_add(1, Ordering::SeqCst);
+                            continue;
+                        }
+                        ForwardAdmission::Draining => {
+                            drop(permit);
+                            state.dropped_disallowed_relays.fetch_add(1, Ordering::SeqCst);
+                            if let Some(report) = request {
+                                storage_report::reply(writer_mutex, report, None, state.io_timeout)
+                                    .await?;
+                            }
+                            continue;
+                        }
+                    };
                     match destination {
                         RelayDestination::Tunnel(target) => {
                             // Queue in stream order. Spawning one task per
                             // envelope lets later DMs win the mailbox lock.
-                            let PendingRelayForward { envelope, _permit } = pending;
                             let request = request.filter(|r| r.confirmation.is_some());
-                            let stored =
-                                forward_to_tunnel(state, target, envelope, request.is_some()).await;
+                            let stored = forward_to_tunnel(
+                                state, target, (envelope, activity), request.is_some(),
+                            ).await;
                             if let Some(report) = request {
                                 let confirmation = report.confirmation.filter(|_| stored);
                                 storage_report::reply(
@@ -3153,6 +3209,7 @@ where
                             }
                         }
                         RelayDestination::Tcp(_) | RelayDestination::RouterSession => {
+                            let pending = PendingRelayForward { envelope, _permit: permit, _activity: activity };
                             let writer = match next_hop_pk {
                                 Some(key) => state.relay_forward_writer(destination, &key).await,
                                 None => None,
@@ -3230,7 +3287,8 @@ where
                                             &next_key,
                                         )
                                         .await
-                                        .is_some();
+                                        .is_some()
+                                    && !state.router_draining();
                                 let request = crate::onion::StorageRequest {
                                     ticket,
                                     reply_pk: origin,
@@ -3311,7 +3369,7 @@ where
 async fn forward_to_tunnel(
     state: &NodeState,
     target_hop_pk: [u8; 32],
-    envelope: SealedEnvelope,
+    delivery: LiveDelivery,
     request_storage: bool,
 ) -> bool {
     if !state.device_allowed(&target_hop_pk) {
@@ -3325,20 +3383,21 @@ async fn forward_to_tunnel(
         }
         _ => Some(env),
     };
-    let Some(envelope) = try_live(&*state.tunnel_senders.lock().await, envelope) else {
+    let Some(delivery) = try_live(&*state.tunnel_senders.lock().await, delivery) else {
         return false;
     };
     let mut store = Arc::clone(&state.tunnel_mailboxes).lock_owned().await;
     if !state.device_allowed(&target_hop_pk) {
         return false;
     }
-    let Some(envelope) = try_live(&*state.tunnel_senders.lock().await, envelope) else {
+    let Some((envelope, activity)) = try_live(&*state.tunnel_senders.lock().await, delivery) else {
         return false;
     };
     if request_storage {
         // The owned lock bounds disk work to one job. A new tunnel's
         // initial flush waits for that job even if this stream closes.
         return tokio::task::spawn_blocking(move || {
+            let _activity = activity;
             store.enqueue_with_receipt(target_hop_pk, envelope)
         })
         .await
@@ -3434,7 +3493,7 @@ async fn dispatch_local_packet<W: AsyncWrite + Unpin>(
 }
 
 async fn forwarding_status(state: &NodeState, hop: &RouteHop) -> ForwardingStatus {
-    if !state.router_allowed(&hop.hop_pk) {
+    if state.router_draining() || !state.router_allowed(&hop.hop_pk) {
         return ForwardingStatus::NoRoute;
     }
     let Some(destination) = RelayDestination::parse(&hop.addr) else {
@@ -3475,6 +3534,7 @@ async fn execute_call_handler(state: &NodeState, request: AppCall) -> AppReply {
         let mut status = forwarding_status(state, &next_hop).await;
         if wait
             && state.relay_enabled
+            && !state.router_draining()
             && matches!(
                 status,
                 ForwardingStatus::NoRoute | ForwardingStatus::ApprovalRequired
@@ -3483,6 +3543,9 @@ async fn execute_call_handler(state: &NodeState, request: AppCall) -> AppReply {
             && timeout(RELAY_FORWARD_WAIT, changed).await.is_ok()
         {
             status = forwarding_status(state, &next_hop).await;
+        }
+        if state.router_draining() {
+            status = ForwardingStatus::NoRoute;
         }
         return AppReply::RelayForwardStatus {
             available: status == ForwardingStatus::Available,

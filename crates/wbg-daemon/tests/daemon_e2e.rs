@@ -85,10 +85,11 @@ impl IpcTestClient {
             body_bytes.len()
         );
 
-        stream.write_all(req.as_bytes()).await.unwrap();
-        if !body_bytes.is_empty() {
-            stream.write_all(&body_bytes).await.unwrap();
-        }
+        // Unauthorized IPC requests can be rejected at the end of the
+        // headers. Send their tiny body in the same write to avoid a reset.
+        let mut request = req.into_bytes();
+        request.extend_from_slice(&body_bytes);
+        stream.write_all(&request).await.unwrap();
         stream.flush().await.unwrap();
 
         let mut resp = Vec::new();
@@ -5314,6 +5315,25 @@ async fn owner_can_pause_new_relay_uploads_without_interrupting_existing_copies(
         .unwrap();
     let owner = IpcTestClient::from_handle(&relay);
     let route = "/api/v1/host/relay-uploads";
+    let drain = "/api/v1/host/router-drain";
+    let withdraw = "/api/v1/host/router-withdraw";
+    let consent = json!({"user_consented":true});
+    assert_eq!(IpcTestClient::from_handle(&sender).get(drain).await.0, 403);
+    assert_eq!(
+        IpcTestClient::from_handle(&sender)
+            .post(withdraw, consent.clone())
+            .await
+            .0,
+        403
+    );
+    assert_eq!(owner.post(withdraw, consent.clone()).await.0, 409);
+    assert_eq!(
+        owner
+            .raw_request("POST", withdraw, None, Some(&consent))
+            .await
+            .0,
+        401
+    );
     assert_eq!(
         owner
             .raw_request("POST", route, None, Some(&json!({ "paused": true })))
@@ -5344,6 +5364,17 @@ async fn owner_can_pause_new_relay_uploads_without_interrupting_existing_copies(
         404
     );
 
+    for (path, payload) in [
+        (drain, json!({"draining": true})),
+        (withdraw, consent.clone()),
+    ] {
+        assert_eq!(
+            ui_gateway_request(ui, "POST", path, Some(&cookie), Some(&payload))
+                .await
+                .0,
+            404
+        );
+    }
     let head = vec![5; wbg_crypto::MEDIA_CHUNK_BYTES + 16];
     let tail = vec![6; 17];
     let total = (head.len() + tail.len()) as u64;
@@ -5401,6 +5432,11 @@ async fn owner_can_pause_new_relay_uploads_without_interrupting_existing_copies(
     assert_eq!(status["media_storage"]["relay_new_copy_limit_bytes"], 0);
 
     let new_replica = || staging_call([2; 32], 0, 17, vec![7; 17]);
+    let progress = cli(&["router", "drain", "start"]);
+    assert_eq!(progress["pending_uploads"], 1);
+    assert_eq!(progress["drained"], false);
+    assert_eq!(owner.post(withdraw, consent.clone()).await.0, 409);
+    assert_eq!(owner.post(route, json!({"paused":false})).await.0, 409);
     assert_eq!(
         sender
             .overlay()
@@ -5433,6 +5469,19 @@ async fn owner_can_pause_new_relay_uploads_without_interrupting_existing_copies(
     relay.shutdown().await;
     let relay = DaemonHandle::spawn(config).await.unwrap();
     assert_eq!(cli(&["media", "relay-uploads"]), json!({ "paused": true }));
+    let owner = IpcTestClient::from_handle(&relay);
+    let progress = cli(&["router", "drain"]);
+    assert_eq!(progress["drained"], true);
+    assert_eq!(progress["draining"], true);
+    assert_eq!(progress["hosted_media_copies"], 1);
+    assert_eq!(progress["hosted_media_bytes"], total);
+    assert_eq!(
+        owner
+            .post(withdraw, json!({"user_consented":false}))
+            .await
+            .0,
+        403
+    );
     let hop = sender
         .overlay()
         .connect_peer(&relay.peer_spec())
@@ -5464,6 +5513,13 @@ async fn owner_can_pause_new_relay_uploads_without_interrupting_existing_copies(
             .unwrap(),
         rejected
     );
+    let removed = cli(&["router", "media", "withdraw", "--consent"]);
+    assert_eq!(removed["replicas_removed"], 1);
+    assert_eq!(removed["ciphertext_bytes_freed"], total);
+    assert_eq!(removed["remaining_copies"], 0);
+    let cancelled = cli(&["router", "drain", "cancel"]);
+    assert_eq!(cancelled["draining"], false);
+    assert_eq!(cancelled["uploads_paused"], true);
     assert_eq!(
         cli(&["media", "relay-uploads", "resume"]),
         json!({ "paused": false })
@@ -12689,6 +12745,7 @@ async fn private_default_does_not_republish_cached_public_handle_to_new_relay() 
     let mut config = fast_daemon_config(&tmp.path().join("relay-one"), true);
     config.listen_addr = relay_one_addr.parse().unwrap();
     let relay_one = DaemonHandle::spawn(config).await.unwrap();
+    relay_one.overlay().set_router_draining(true);
     assert_eq!(
         api.post(
             "/api/v1/peers/reconnect",
@@ -12703,6 +12760,21 @@ async fn private_default_does_not_republish_cached_public_handle_to_new_relay() 
     assert_eq!(status["withdrawn"], true);
     assert_eq!(status["publishing"], false);
     assert_eq!(status["pending_withdrawals"], 0);
+    let fresh = wbg_dht::derive_handle_lookup_capability("new@draining.example").unwrap();
+    assert!(matches!(
+        renewed
+            .overlay()
+            .call_direct(
+                &relay_one_hop,
+                wbg_overlay::AppCall::DhtRegister {
+                    owner_pk: fresh.owner_pk,
+                    schema_cbor: fresh.schema.to_canonical_cbor().unwrap(),
+                },
+            )
+            .await
+            .unwrap(),
+        wbg_overlay::AppReply::DhtRegistered { error: Some(_), .. }
+    ));
     let wbg_overlay::AppReply::DhtGetResult {
         signed_subkey_cbor: Some(replacement),
         ..
