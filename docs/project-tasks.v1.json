@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-20T10:29:32Z",
+  "updated_at": "2026-12-20T10:51:18Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Two clients on separate routers exchanged encrypted DMs and receipts over one approved link, recovered a queued DM once and reconnected after restart. Firefox and Chromium pairing followed the saved theme. Next, refresh signed contact routes across routers and wake retries when a downstream link recovers. Android trial updater builds need signing and device verification. Firefox Snap, recovery, calls, media and physical device checks remain open."
+      "note": "Two clients on separate routers exchanged encrypted DMs and receipts over one approved link. Queued recovery, restart and a signed primary route change passed locally. NET-28 adds one installed two-network trial because the local test cannot confirm a forwarded hostname and a different LAN address. Next, check prompt retries and mixed versions. Android signing, Firefox Snap, account recovery and physical device checks remain open."
     },
     {
       "id": "B-02",

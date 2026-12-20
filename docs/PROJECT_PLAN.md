@@ -12,7 +12,8 @@ or VPN. Keep the browser interface on loopback. Use a known relay and
 non-sensitive messages during the experimental trial. No public port,
 paid service, shared storage or automatic discovery is needed for this path.
 
-Run `./watch_coverage` for progress, `./watch_coverage --list ROUTING` for
+From the repository root, run `./watch_coverage` (also `./watch-coverage`)
+for progress, `./watch_coverage --list ROUTING` for
 the next three updates, `./watch_coverage --list DAILY` for the first session
 and `./watch_coverage --plan` for this file. Mark a verified
 result with `./watch_coverage --check DAY-01`. See the
@@ -46,7 +47,8 @@ Four checks remain open in the release view.
 ### What to work on next
 
 1. **Make DMs work through two routers first.** Start with NET-19 through
-   NET-23. Each person should need only their own router. Verify that a
+   NET-23, then check the installed routers in NET-28. Each person should
+   need only their own router. Verify that a
    single connection initiated by either router carries messages and
    receipts both ways. Then add diagnostics and extend the mesh.
 2. Follow **Daily usability** in order. Fix the first thing that actually
@@ -69,7 +71,7 @@ verified work in this plan, never elapsed effort or security assurance.
 
 | View | Dashboard label | Steps in order |
 | --- | --- | --- |
-| ROUTING | DM routing updates | NET-19 NET-20 NET-21 NET-22 NET-23 NET-24 NET-25 NET-13 NET-14 NET-26 NET-27 NET-16 NET-17 NET-18 NET-10 NET-07 NET-12 |
+| ROUTING | DM routing updates | NET-19 NET-20 NET-21 NET-22 NET-23 NET-28 NET-24 NET-25 NET-13 NET-14 NET-26 NET-27 NET-16 NET-17 NET-18 NET-10 NET-07 NET-12 |
 | DAILY | Daily usability | DAY-01 DAY-09 DAY-02 DAY-03 REL-05 DAY-04 REL-06 NET-11 DAY-05 DAY-06 REL-03 |
 | RELEASE | Linux release v0.1.2 | DAY-01 DAY-02 DAY-03 REL-05 DAY-04 REL-06 NET-11 DAY-05 DAY-06 REL-03 REL-01 REL-02 REL-04 REL-09 REL-17 NET-02 NET-08 DAY-07 DAY-08 MEDIA-06 REL-16 REL-19 |
 | NETWORK | Networking | ROUTING NET |
@@ -192,6 +194,7 @@ targets. Publishing a signed update still requires owner approval.
 - [ ] NET-21 Wake queued messages and receipts as soon as an approved route returns. Preserve order across outages and restarts, suppress duplicates and back off when no path works. Keep strict, offline and private routing choices intact.
 - [ ] NET-22 Negotiate forwarding support with older routers. Preserve compatible routes and queued messages. If a required feature is missing, identify which router needs an update without silently changing trust or privacy settings.
 - [x] NET-23 Pass the six-step, two-router check in `./watch_coverage --plan`. Confirm encrypted DMs and receipts both ways, one copy after an outage and automatic recovery after both routers restart. Each client must use only its own router.
+- [ ] NET-28 Repeat the two-router DM check on installed packages across separate networks. Router B dials a verified hostname and forwarded port for router A while A's client uses its LAN address and TCP 19410. Require messages and receipts both ways with no inbound port on B. Keep messages queued on a key mismatch.
 
 **NET-23 acceptance check** — Use one bounded run with disposable accounts.
 The existing single-router result in NET-11 remains valid for that setup.
@@ -208,6 +211,15 @@ The existing single-router result in NET-11 remains valid for that setup.
 6. Restart both routers and exchange another DM in each direction. Require
    no manual reconnect, extra port forwarding, key re-entry or direct
    connection to the other person's router.
+
+**NET-28 field check** — The local process test cannot establish whether
+the installed services work through address translation. Use one isolated
+two-network trial with disposable accounts. Upgrade one router at a time,
+check which side needs updating, then follow the six steps above. Inspect
+both ends with `wbg router links` and [verify approval](ROUTER_LINKS.md).
+Record separately when each message arrives and when its receipt returns.
+Check that changing the upstream key stops forwarding until the operator
+verifies the replacement. Leave real firewalls and user conversations alone.
 
 ### Round 2 — Delivery status and recovery (target v0.1.4)
 
