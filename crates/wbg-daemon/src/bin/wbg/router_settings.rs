@@ -7,7 +7,7 @@ use std::process::{Command, ExitCode, Stdio};
 
 use serde_json::json;
 
-use super::{default_router_directory, send_ipc_request};
+use super::{RouterLimits, default_router_directory, send_ipc_request};
 
 const UNIT: &str = "wobbegong-router.service";
 const UPLOADS: &str = "/api/v1/host/relay-uploads";
@@ -115,6 +115,64 @@ fn change_service(enable: bool) {
     }
 }
 
+fn change_limits(dir: &Path) -> Result<(), String> {
+    let saved = RouterLimits::load(dir).map_err(|err| err.to_string())?;
+    let mut limits = saved;
+    println!("Press Enter to keep each saved value in brackets. Type cancel to discard changes.");
+    println!("New media copies cannot use the reserve. Existing copies keep their deadlines.");
+    println!("The rate controls how much encrypted data the router accepts for forwarding.");
+    for (label, field) in [
+        ("Media quota in MiB, at least 1", &mut limits.media_mib),
+        (
+            "Local reserve in MiB, 0 to the quota",
+            &mut limits.local_reserve_mib,
+        ),
+        (
+            "Retention for new media copies in hours, at least 1",
+            &mut limits.retention_hours,
+        ),
+        (
+            "Forwarding admission in KiB/s, 128 to 1024",
+            &mut limits.forward_kib_s,
+        ),
+    ] {
+        loop {
+            let answer = ask(&format!("{label} [{field}] "))?;
+            if answer == "cancel" {
+                return Ok(());
+            }
+            if answer.is_empty() {
+                break;
+            }
+            if let Ok(value) = answer.parse::<u32>() {
+                *field = value;
+                break;
+            }
+            println!("Enter a whole number or press Enter to keep the saved value.");
+        }
+    }
+    if limits == saved {
+        return Ok(());
+    }
+    limits.save(dir).map_err(|err| err.to_string())?;
+    println!("Saved. The new limits apply the next time the router starts.");
+    if inspect_service().is_some_and(|state| state.active)
+        && matches!(
+            ask("Restart the router now? Forwarding will pause briefly. [y/N] ")?.as_str(),
+            "y" | "yes"
+        )
+    {
+        if systemctl(&["try-restart"]).is_some()
+            && inspect_service().is_some_and(|state| state.active)
+        {
+            println!("Router restarted.");
+        } else {
+            println!("Could not confirm restart. Check systemctl --user status {UNIT}.");
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn run() -> Result<ExitCode, String> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err("Open wbg router settings in a local terminal.".into());
@@ -172,6 +230,7 @@ pub(super) fn run() -> Result<ExitCode, String> {
         if can_disable {
             println!("  off     Stop forwarding and disable automatic startup. Delivery may pause");
         }
+        println!("  limits  View or change media quota, reserve, retention and forwarding limits");
         match paused {
             Some(false) => println!("  pause   Stop accepting new encrypted media copies"),
             Some(true) => println!("  resume  Allow new encrypted media copies within the quota"),
@@ -182,6 +241,11 @@ pub(super) fn run() -> Result<ExitCode, String> {
             "refresh" => {}
             "on" if can_enable => change_service(true),
             "off" if can_disable => change_service(false),
+            "limits" => {
+                if let Err(err) = change_limits(&dir) {
+                    println!("Could not complete the limits change. {err}");
+                }
+            }
             action @ ("pause" | "resume") if paused == Some(action == "resume") => {
                 if !set_media(&dir, action == "pause") {
                     println!(

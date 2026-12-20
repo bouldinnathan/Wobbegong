@@ -63,7 +63,7 @@ class NativeLayoutTests(unittest.TestCase):
         self.assertNotIn(b"wobbegong-secure-private", guide)
         for setting in (b"--allow-pinned-remote-relays", b"--choose-vault", b"--offline",
                         b"--no-open", b"28421", b"headless-vault.path", b"--managed-router",
-                        b"router.env", b"64 MiB", b"24 hours"):
+                        b"router.env", b"64 MiB", b"24 hours", b"wbg router limits"):
             self.assertIn(setting, guide)
         self.assertEqual(debian["usr/share/doc/wobbegong/THIRD_PARTY_NOTICES.txt"], (b"notices", 0o644))
         for program in ("wobbegong", "wbgd", "wbg"):
@@ -90,9 +90,18 @@ class NativeLayoutTests(unittest.TestCase):
                       '--service-vault-file "%E/wobbegong/headless-vault.path"', unit)
         router = files["usr/lib/systemd/user/wobbegong-router.service"][0].decode()
         self.assertIn("EnvironmentFile=%E/wobbegong/router.env", router)
-        self.assertIn("ExecStart=/usr/bin/wbgd --managed-router --relay --allow-pinned-remote-relays "
-                      "--media-quota-mib 64 --relay-retention-hours 24 --data-dir %S/wobbegong-router "
-                      "--listen-addr ${WBG_ROUTER_LISTEN} --bootstrap-relay ${WBG_ROUTER_BOOTSTRAP}", router)
+        # Preflight and both launchers must read the same saved router limits.
+        local = (PACKAGE_DIR / "wobbegong-router.service").read_text()
+        for unit, binary in ((router, "/usr/bin/wbgd"), (local, "%h/.local/wobbegong-router/bin/wbgd")):
+            self.assertIn(f"ExecStart={binary} --managed-router --relay --allow-pinned-remote-relays "
+                          "--data-dir %S/wobbegong-router --listen-addr ${WBG_ROUTER_LISTEN} "
+                          "--bootstrap-relay ${WBG_ROUTER_BOOTSTRAP}", unit.splitlines())
+        for name in ("install-release.sh", "install-router.sh"):
+            installer = (PACKAGE_DIR / name).read_text().replace("\\\n", " ")
+            preflight, = (line for line in installer.splitlines() if "--check-router-config" in line)
+            self.assertIn("--managed-router", preflight)
+            self.assertNotIn("--media-quota-mib", preflight)
+            self.assertNotIn("--relay-retention-hours", preflight)
 
     def test_private_packages_stay_offline_with_family_help(self):
         for family, doc in (("debian", "DEBIAN.md"), ("arch", "ARCH.md")):

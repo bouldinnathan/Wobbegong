@@ -481,6 +481,7 @@ case "$mode" in
             printf '%s\n' 'Keeping the existing router settings, upstream and identity.'
         fi
         printf '%s\n' 'To manage this router, open Wobbegong Router Settings or run wbg router settings.'
+        printf '%s\n' 'Choose limits to edit storage and forwarding allowances, or run wbg router limits to review them.'
         if [ "$router_unit_state" = disabled ]; then
             systemctl --user daemon-reload
             printf '%s\n' 'Your Wobbegong router remains disabled. Setup did not start it.'

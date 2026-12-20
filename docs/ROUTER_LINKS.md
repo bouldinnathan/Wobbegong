@@ -74,6 +74,44 @@ records or replicas move automatically. Keep the old folder until you
 have accounted for that data. The `profile-role` file prevents later
 launches from switching the purpose of a folder.
 
+## Change router limits
+
+In development builds after v0.1.4, run `wbg router settings` as the user
+who installed the router and type `limits`. Press Enter to keep a value.
+After saving, the menu offers to restart a running router.
+
+For scripts, `wbg router limits` prints the saved values as JSON. The
+managed router reads them at startup from the owner-only file
+`router-limits.json` in its state folder. If you haven't saved limits yet,
+an earlier saved media quota still applies.
+
+| Option | Default | What it controls |
+| --- | --- | --- |
+| `--media-mib` | 64 MiB | Encrypted media quota, at least 1 MiB. Mailboxes and directory records have separate limits. |
+| `--local-reserve-mib` | 0 MiB | Part of that quota kept free from incoming copies. Choose any whole number from zero to the media quota. |
+| `--retention-hours` | 24 hours | Lifetime of each new copy, at least one hour. Existing copies keep their expiry dates. |
+| `--forward-kib-s` | 1024 KiB/s | This router's allowance for forwarding envelopes, from 128 to 1024 KiB/s. Each link may use up to 75% of it. |
+
+Supply any subset of the options. Omitted settings keep their saved values.
+This example reserves 16 MiB within a 128 MiB quota, keeps new copies for
+two days and halves the default forwarding allowance.
+
+```sh
+wbg router limits --media-mib 128 --local-reserve-mib 16 --retention-hours 48 --forward-kib-s 512
+```
+
+To restore all four defaults, run `wbg router limits default`. Neither
+saving nor resetting deletes data or restarts the service. To apply the
+saved settings now, run the following command. It briefly interrupts
+forwarding and starts the router if stopped. Skip it to keep the router off.
+
+```sh
+systemctl --user restart wobbegong-router.service
+```
+
+These settings apply to this router alone. They do not cap total disk use,
+all traffic on your connection or usage across the network.
+
 ## Check whether the router is doing work
 
 The development build adds a summary to `wbg router links`. It includes
@@ -221,10 +259,10 @@ recommendation list by itself controls selection only.
 | Resource | Configured limit | What remains |
 | --- | --- | --- |
 | [Inbound transport](../crates/wbg-overlay/src/node.rs) | 256 connections, 64 per non-loopback IP, 500 frames per second per inbound stream, 64 forwarding jobs | Many users behind one NAT can share an IP limit. These limits cannot ensure fairness. |
-| [Forwarding](../crates/wbg-daemon/src/service.rs) | Development builds enforce 1 MiB/s per daemon and 768 KiB/s per link for forwarded envelopes in both `--relay` and `--managed-router` modes. They reject recent replayed frames. | Other network traffic is separate. Older plain `--relay` builds may have no default byte budget. |
+| [Forwarding](../crates/wbg-daemon/src/service.rs) | Development builds default to 1 MiB/s per daemon and 768 KiB/s per link for forwarded envelopes in both `--relay` and `--managed-router` modes. They reject recent replayed frames. | Other network traffic is separate. Older plain `--relay` builds may have no default byte budget. |
 | [Mailbox](../crates/wbg-overlay/src/mailbox.rs) | 64 MiB, 1,024 destinations, 512 frames each, expiration after 30 idle days | Busy mailboxes can retain older frames. Eviction can precede delivery. |
 | [Directory](../crates/wbg-vault/src/relay_dht.rs) | 64 MiB and 16,384 rows total, 4 MiB and 1,024 rows per writer | A new writer key is a new identity. Database and filesystem overhead are extra. |
-| [Packaged service](../packaging/wobbegong-secure-linux/public-router.service.in) | 256 MiB memory, 25% of one CPU, 64 MiB media quota and 24-hour retention for new replicas | Separate [upload staging](../crates/wbg-daemon/src/replicas.rs) allows 32 uploads or 64 MiB. These limits do not cap total disk use. |
+| [Packaged service](../packaging/wobbegong-secure-linux/public-router.service.in) | 256 MiB memory and 25% of one CPU. [Media defaults](#change-router-limits) are 64 MiB and 24-hour retention for new replicas. | Separate [upload staging](../crates/wbg-daemon/src/replicas.rs) allows 32 uploads or 64 MiB. These limits do not cap total disk use. |
 
 Before admitting public operators, measure memory, disk growth, bandwidth
 sharing and recovery under sustained load. Confirm service limits on

@@ -20,7 +20,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
-use wbg_daemon::config::default_router_directory;
+use wbg_daemon::config::{RouterLimits, default_router_directory};
 use wbg_daemon::{
     CAPABILITY_HEADER, DISCORD_ARCHIVE_MAX_MESSAGES, DISCORD_ARCHIVE_MAX_SOURCE_BYTES,
     DISCORD_ARCHIVE_MAX_SOURCE_PARTS, DISCORD_ARCHIVE_SNAPSHOT_FORMAT, DaemonConfig, DaemonError,
@@ -940,6 +940,48 @@ fn print_router_activity(result: &serde_json::Value) {
     }
 }
 
+fn router_limits_command(data_dir: &Path, args: &[String]) -> Result<ExitCode, String> {
+    const USAGE: &str = "wbg router limits [--media-mib N] [--local-reserve-mib N] [--retention-hours N] [--forward-kib-s N]\n       wbg router limits default";
+    if args == ["--help"] || args == ["-h"] {
+        println!("Usage: {USAGE}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let limits = if args == ["default"] {
+        RouterLimits::default()
+    } else {
+        let mut limits = RouterLimits::load(data_dir).map_err(|err| err.to_string())?;
+        let mut rest = args.to_vec();
+        for (flag, field) in [
+            ("--media-mib", &mut limits.media_mib),
+            ("--local-reserve-mib", &mut limits.local_reserve_mib),
+            ("--retention-hours", &mut limits.retention_hours),
+            ("--forward-kib-s", &mut limits.forward_kib_s),
+        ] {
+            if let Some(value) = take_opt(&mut rest, flag)? {
+                *field = value
+                    .parse()
+                    .map_err(|_| format!("Use a nonnegative whole number for {flag}."))?;
+            }
+        }
+        if !rest.is_empty() {
+            return Err(format!("Unknown or repeated option. Use {USAGE}"));
+        }
+        limits
+    };
+    if !args.is_empty() {
+        limits.save(data_dir).map_err(|err| err.to_string())?;
+        eprintln!("Saved. Restart the managed router using this directory to apply the limits.");
+        #[cfg(target_os = "linux")]
+        if default_router_directory().as_deref() == Some(data_dir) {
+            eprintln!(
+                "For the installed router, run systemctl --user try-restart wobbegong-router.service"
+            );
+        }
+    }
+    println!("{}", json!(limits));
+    Ok(ExitCode::SUCCESS)
+}
+
 fn router_links_command(data_dir: &Path, args: &[String]) -> Result<ExitCode, String> {
     const LINKS: &str = "/api/v1/host/router-links";
     let (wanted, supplied) = match args {
@@ -951,7 +993,7 @@ fn router_links_command(data_dir: &Path, args: &[String]) -> Result<ExitCode, St
         }
         _ => {
             return Err(
-                "Use wbg router key, invite, fingerprint, links, status, storage usage, media relay-uploads, approve [FINGERPRINT] or revoke [FINGERPRINT].".into(),
+                "Use wbg router key, invite, fingerprint, links, status, settings, limits, storage usage, media relay-uploads, approve [FINGERPRINT] or revoke [FINGERPRINT].".into(),
             );
         }
     };
@@ -2340,6 +2382,9 @@ fn usage_text() -> &'static str {
         "  router links               Show uptime, peer activity, retries, links and return paths\n",
         "  router status              Inspect the router without selecting a chat vault\n",
         "  router settings            Manage the installed Linux router and new media copies\n",
+        "  router limits [default]    Show saved managed router limits or restore defaults\n",
+        "  router limits [--media-mib N] [--local-reserve-mib N] [--retention-hours N] [--forward-kib-s N]\n",
+        "    Save any subset for the next restart. Forwarding admission is 128 to 1024 KiB/s.\n",
         "  router storage usage       Measure the router's disk use by category\n",
         "  router media relay-uploads [pause|resume]  Manage new router media copies\n",
         "  router approve [FINGERPRINT]  Allow a verified router to receive return traffic\n",
@@ -2440,6 +2485,12 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
             );
         }
         match args.as_slice() {
+            [_, cmd, options @ ..] if cmd == "limits" => {
+                return router_limits_command(
+                    explicit.as_deref().ok_or("Missing router directory")?,
+                    options,
+                );
+            }
             [_, cmd] if cmd == "status" => {
                 args.remove(0);
             }

@@ -37,12 +37,112 @@ const PROFILE_ROLE_FILENAME: &str = "profile-role";
 #[cfg(windows)]
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const MEDIA_LIMIT_FILENAME: &str = "media-limit-mib";
+const ROUTER_LIMITS_FILENAME: &str = "router-limits.json";
 const MEDIA_RELAY_LIMIT_FILENAME: &str = "media-relay-limit";
 const MAX_MEDIA_LIMIT_FILE_BYTES: u64 = 11;
 const INVALID_MEDIA_LIMIT: &str = "saved media limit is invalid or unreadable";
 const INVALID_MEDIA_RELAY_LIMIT: &str = "saved attachment relay limit is invalid or unreadable";
 pub(crate) const BYTES_PER_MIB: u64 = 1024 * 1024;
 const MAX_MEDIA_RELAY_LIMIT: u8 = 32;
+
+/// Local operator settings for the managed, account-free router.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RouterLimits {
+    /// Total encrypted media payload allowance in MiB.
+    pub media_mib: u32,
+    /// Media allowance excluded from new relay uploads.
+    pub local_reserve_mib: u32,
+    /// Lifetime of new relay copies. Existing deadlines stay unchanged.
+    pub retention_hours: u32,
+    /// Aggregate forwarding admission budget in KiB per second.
+    pub forward_kib_s: u32,
+}
+
+impl Default for RouterLimits {
+    fn default() -> Self {
+        Self {
+            media_mib: 64,
+            local_reserve_mib: 0,
+            retention_hours: 24,
+            forward_kib_s: 1024,
+        }
+    }
+}
+
+impl RouterLimits {
+    fn validate(&self) -> Result<()> {
+        if self.media_mib == 0 || self.local_reserve_mib > self.media_mib {
+            return Err(DaemonError::InvalidInput(
+                "Choose at least 1 MiB of media space and a reserve no larger than that limit."
+                    .into(),
+            ));
+        }
+        if self.retention_hours == 0 || !(128..=1024).contains(&self.forward_kib_s) {
+            return Err(DaemonError::InvalidInput(
+                "Choose at least one hour of retention and 128 to 1024 KiB/s of forwarding.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Load one complete policy, honoring an older saved media cap until
+    /// the operator has explicitly saved the router's limits.
+    ///
+    /// # Errors
+    /// An unreadable, incomplete or invalid policy never restores a larger allowance.
+    pub fn load(dir: &Path) -> Result<Self> {
+        let invalid = || {
+            DaemonError::InvalidInput(
+            "Cannot read the saved router limits. Check file permissions or use wbg router limits default.".into(),
+        )
+        };
+        let limits = match open_local_setting_for_read(&dir.join(ROUTER_LIMITS_FILENAME), 512) {
+            Ok(file) => {
+                let mut data = Vec::new();
+                file.take(513).read_to_end(&mut data)?;
+                if data.len() > 512 {
+                    return Err(invalid());
+                }
+                serde_json::from_slice(&data).map_err(|_| invalid())?
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let mut limits = Self::default();
+                if let Some(mib) = read_saved_media_limit(dir)? {
+                    limits.media_mib = mib.get();
+                }
+                limits
+            }
+            Err(_) => return Err(invalid()),
+        };
+        limits.validate()?;
+        Ok(limits)
+    }
+
+    /// Atomically replace only an initialized router's local settings.
+    ///
+    /// # Errors
+    /// Rejects invalid limits, client vaults and unsafe or unwritable paths.
+    pub fn save(&self, dir: &Path) -> Result<()> {
+        self.validate()?;
+        let mut role = String::new();
+        open_local_setting_for_read(&dir.join(PROFILE_ROLE_FILENAME), 16)
+            .map_err(|_| {
+                DaemonError::InvalidInput(
+                    "Start the installed router once before changing limits.".into(),
+                )
+            })?
+            .take(17)
+            .read_to_string(&mut role)?;
+        if role != "router\n" {
+            return Err(DaemonError::ProfileRoleConflict);
+        }
+        write_atomic_0600(
+            &dir.join(ROUTER_LIMITS_FILENAME),
+            &serde_json::to_vec(self)?,
+        )
+    }
+}
 
 /// Filename inside `<data-dir>` persisting the node's 32-byte `X25519` onion hop key.
 pub const HOP_KEY_FILENAME: &str = "hop.key";
@@ -271,6 +371,8 @@ pub struct DaemonConfig {
     pub media_quota_bytes: u64,
     /// Keep this much of the block quota available for local writes at relay admission.
     pub relay_local_reserve_bytes: u64,
+    /// Aggregate admission budget for forwarded encrypted envelopes.
+    pub relay_forward_kib_s: u32,
     /// Maximum relays contacted for each automatically replicated attachment.
     /// `None` tries all connected relays. `Some(0)` stores the upload locally only.
     pub media_relay_limit: Option<u8>,
@@ -312,6 +414,7 @@ impl DaemonConfig {
             relay_retention_hours: None,
             media_quota_bytes: DEFAULT_BLOCKSTORE_QUOTA_BYTES,
             relay_local_reserve_bytes: 0,
+            relay_forward_kib_s: RouterLimits::default().forward_kib_s,
             media_relay_limit: None,
             sync_interval: DEFAULT_SYNC_INTERVAL,
             bootstrap_relays: Vec::new(),
@@ -654,6 +757,11 @@ impl DaemonConfig {
     /// or non-loopback overlay unless `allow_pinned_remote_relays` (with `#KEY`-pinned
     /// remote bootstrap relays) or `experimental-remote` is enabled.
     pub fn validate(&self) -> Result<()> {
+        if self.relay_enabled && !(128..=1024).contains(&self.relay_forward_kib_s) {
+            return Err(DaemonError::InvalidInput(
+                "Router forwarding must be between 128 and 1024 KiB/s.".into(),
+            ));
+        }
         if self.managed_router && (!self.relay_enabled || !self.allow_pinned_remote_relays) {
             return Err(DaemonError::InvalidInput(
                 "managed routers require explicitly enabled pinned relay mode".into(),

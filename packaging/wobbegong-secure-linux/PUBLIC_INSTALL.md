@@ -16,7 +16,7 @@ the package alone does not enable either service.
 | --- | --- |
 | Desktop | The menu runs `/usr/bin/wobbegong --allow-pinned-remote-relays`. **Choose existing vault** adds `--choose-vault`. **Open offline** runs `/usr/bin/wobbegong --offline` to skip automatic connections for this launch. |
 | Headless | `wobbegong-headless.service` uses the same pinned relay policy with `--no-open` and a loopback browser interface on port **28421**. The optional files `~/.config/wobbegong/headless-vault.path` and `~/.config/wobbegong/headless.env` select the vault and override service defaults respectively. |
-| Router | `wobbegong-router.service` runs `/usr/bin/wbgd --managed-router --relay --allow-pinned-remote-relays` with the address and upstream in `~/.config/wobbegong/router.env`. It needs no account. It limits the media store to **64 MiB** and expires new relayed media after **24 hours**. Message queues have separate limits. |
+| Router | `wobbegong-router.service` runs `/usr/bin/wbgd --managed-router --relay --allow-pinned-remote-relays` with the address and upstream in `~/.config/wobbegong/router.env`. It needs no account. The defaults are **64 MiB** for media and **24 hours** for new copies. Message queues have separate limits. |
 
 If you set `XDG_CONFIG_HOME`, use that directory in place of `~/.config`.
 The desktop and headless client honor saved mesh preferences. A nearby
@@ -256,6 +256,7 @@ or stop the system service.
 | `on` | Start the configured router now and enable automatic startup again. It retries the approved upstream if one is configured. |
 | `pause` | Refuse new media copies. In-progress transfers may finish. Keep forwarding messages and serving retained copies. |
 | `resume` | Accept new encrypted media copies within the router's configured quota. |
+| `limits` | Edit storage, retention and forwarding limits. Press Enter to keep a value. After saving, you can restart a running router to apply the changes. |
 | `refresh` | Show the current status again. |
 
 The menu shows only the applicable choices. Media admission survives
@@ -265,6 +266,19 @@ An upstream connection is useful only after the other operator has
 [approved the return path](https://github.com/bouldinnathan/Wobbegong/blob/dev/docs/ROUTER_LINKS.md).
 The suggested router name comes from its saved public identity. It
 doesn't identify an owner or earn account credit.
+
+Run `wbg router limits` to see the saved values. For example, to give a
+running router 128 MiB for media and keep all other settings, run
+
+```sh
+wbg router limits --media-mib 128 && systemctl --user restart wobbegong-router.service
+```
+
+Restarting briefly interrupts forwarding and starts a stopped service.
+If you want the router to stay off, save the limits without restarting.
+Existing data and expiry dates stay intact. See the
+[router limits guide](https://github.com/bouldinnathan/Wobbegong/blob/dev/docs/ROUTER_LINKS.md#change-router-limits)
+for defaults, reserved space and forwarding allowances.
 
 ## Share a router invitation
 

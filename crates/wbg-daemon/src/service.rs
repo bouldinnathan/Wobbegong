@@ -107,7 +107,6 @@ pub(crate) mod request_limits;
 mod router_controls;
 
 const INITIAL_ONE_TIME_PREKEYS: u32 = 16;
-const ROUTER_FORWARD_BYTES_PER_SEC: usize = 1024 * 1024;
 const DM_HISTORY_PAGE_SIZE: u16 = 32;
 const MAX_RECENT_COMMONS_COPIES: usize = 24;
 const MAX_STARTUP_RELAY_ATTEMPTS: usize = 4;
@@ -422,7 +421,7 @@ impl DaemonCore {
             mesh_access: policy.access.clone().with_excluded(controls.keys()),
             relay_forward_bytes_per_sec: config
                 .relay_enabled
-                .then_some(ROUTER_FORWARD_BYTES_PER_SEC),
+                .then_some(config.relay_forward_kib_s as usize * 1024),
             allow_routed_rpc_replies: false,
             loopback_only: !config.allows_remote_overlay(),
             hop_keypair: Some(hop_keypair),
@@ -1071,6 +1070,7 @@ impl DaemonCore {
             relay_addr,
             relay_connections: Some(relay_connections),
             router: self.config.relay_enabled.then(|| RouterStatus {
+                forward_kib_s: Some(self.config.relay_forward_kib_s),
                 mailbox_pending,
                 mailbox_evicted_since_start,
                 mailbox_expired_since_start,
@@ -1153,6 +1153,11 @@ impl DaemonCore {
     }
 
     fn configured_media_limit(&self) -> Result<u64> {
+        if self.config.managed_router {
+            return Ok(u64::from(
+                crate::config::RouterLimits::load(&self.config.data_dir)?.media_mib,
+            ) * BYTES_PER_MIB);
+        }
         Ok(read_saved_media_limit(&self.config.data_dir)?
             .map_or(DEFAULT_BLOCKSTORE_QUOTA_BYTES, |mib| {
                 u64::from(mib.get()) * BYTES_PER_MIB

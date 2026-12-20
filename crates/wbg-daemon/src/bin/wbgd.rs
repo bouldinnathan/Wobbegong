@@ -301,7 +301,17 @@ where
         }
         _ => "refusing non-loopback --ipc-addr; strictly 127.0.0.1:<port> is required",
     })?;
-    if quota_bytes.is_none() && !cfg.requires_explicit_vault() {
+    if managed_router {
+        let limits = wbg_daemon::config::RouterLimits::load(&cfg.data_dir).map_err(
+            |_| "Cannot load router limits. Check the saved file or run wbg router limits default.",
+        )?;
+        cfg.media_quota_bytes = quota_bytes.unwrap_or(u64::from(limits.media_mib) * 1024 * 1024);
+        cfg.relay_retention_hours =
+            retention_hours.or(std::num::NonZeroU32::new(limits.retention_hours));
+        cfg.relay_forward_kib_s = limits.forward_kib_s;
+        local_reserve =
+            Some(local_reserve.unwrap_or(u64::from(limits.local_reserve_mib) * 1024 * 1024));
+    } else if quota_bytes.is_none() && !cfg.requires_explicit_vault() {
         cfg.load_saved_media_quota().map_err(|_| {
             "saved media limit is invalid or unreadable. Run wbg media limit default for this directory."
         })?;
@@ -356,6 +366,7 @@ fn usage_text() -> &'static str {
         "    Use a separate --data-dir or the default $XDG_STATE_HOME/wobbegong-router\n",
         "    (normally ~/.local/state/wobbegong-router).\n",
         "  --managed-router              Requires --relay and an absolute --data-dir\n",
+        "                                Reads wbg router limits (64 MiB, 24 h, 1024 KiB/s by default)\n",
         "    Choose one --bootstrap-relay value (HOST:PORT#KEY, none or directory).\n",
         "  --bootstrap-relay none        Start the first managed router without an upstream\n",
         "  --bootstrap-relay directory   Use only the signed private list in --data-dir, with private IPv4 addresses and no LAN discovery\n",
