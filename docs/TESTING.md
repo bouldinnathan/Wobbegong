@@ -186,7 +186,7 @@ For an approved private GitHub release, include the package, its inventory,
 `wobbegong-packages.v1.json`, and its detached signature as release assets.
 Give testers the exact tag and asset filename alongside the independently
 approved commit and pinned publisher key.
-[Fetch and verify commands](../README.md#verify-a-privately-distributed-test-package)
+[Fetch and verify commands](../DEVELOPMENT.md#verify-a-privately-distributed-test-package)
 
 ### Rotate a private test publisher key
 
@@ -262,7 +262,7 @@ that installed file across updates.
 Use `--update-revocations` for later lists. It saves the signed list and
 advances the local minimum version atomically. It also honors the version of
 a signed list already installed using separate KRL and signature files.
-[Linux commands](../README.md#verify-a-privately-distributed-test-package)
+[Linux commands](../DEVELOPMENT.md#verify-a-privately-distributed-test-package)
 · [Windows commands](../packaging/wobbegong-secure-windows/INSTALL.md#install-from-a-signed-zip)
 
 Refresh the signed list at least every seven days. The verifier uses the
@@ -322,7 +322,7 @@ other release environments, and remaining dependency relationships is still
 open.
 Public release also needs an approved signing root, authenticated distribution
 and freshness checks for revocations, and the release review.
-[Verification steps](../README.md#verify-a-privately-distributed-test-package)
+[Verification steps](../DEVELOPMENT.md#verify-a-privately-distributed-test-package)
 
 ## Transition summary
 

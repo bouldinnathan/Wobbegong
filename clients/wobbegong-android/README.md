@@ -177,5 +177,5 @@ An interrupted write can leave an incomplete file with some providers.
 
 The [test package workflow](../../.github/workflows/test-packages.yml) builds
 this APK when package inputs change on `testing`. It uses the same packager
-as the [rebuild command](../../README.md#rebuild-test-packages).
+as the [rebuild command](../../DEVELOPMENT.md#rebuild-test-packages).
 [Platform support](../../docs/PLATFORM_SUPPORT.md)

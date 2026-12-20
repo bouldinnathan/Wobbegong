@@ -6,7 +6,7 @@ unsigned archive needs separate source and handoff verification.
 
 For a signed download, the repository's verification command accepts
 `--install-linux`. It installs from the verified archive without a separate
-extraction step. [Signed download instructions](https://github.com/bouldinnathan/Wobbegong/blob/dev/README.md#verify-a-privately-distributed-test-package)
+extraction step. [Signed download instructions](https://github.com/bouldinnathan/Wobbegong/blob/dev/DEVELOPMENT.md#verify-a-privately-distributed-test-package)
 Use `--install-linux-service` to install and enable headless startup at login.
 
 From the extracted archive directory, paste this to install and start the

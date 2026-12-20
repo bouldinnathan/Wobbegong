@@ -17,7 +17,7 @@ the independently approved full commit before installing the native programs.
 The adjacent inventory has its own signed checksum in the manifest; pass the
 `.cdx.json` file to the verifier separately to check it.
 See the [signed download
-instructions](https://github.com/bouldinnathan/Wobbegong/blob/dev/README.md#verify-a-privately-distributed-test-package).
+instructions](https://github.com/bouldinnathan/Wobbegong/blob/dev/DEVELOPMENT.md#verify-a-privately-distributed-test-package).
 
 For an archive built from a trusted checkout, extract it and run this from the
 archive's root directory:

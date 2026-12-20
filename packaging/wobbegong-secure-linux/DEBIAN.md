@@ -16,7 +16,7 @@ python3 scripts/build_package.py debian --output-dir target/debian-test
 
 For a downloaded test package, use the command that verifies the publisher
 and approved commit before passing the checked bytes to APT.
-[Signed package installation](../../README.md#install-a-signed-debian-or-arch-package)
+[Signed package installation](../../DEVELOPMENT.md#install-a-signed-debian-or-arch-package)
 
 From the checkout after a local build, paste this block.
 

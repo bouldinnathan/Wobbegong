@@ -1,5 +1,14 @@
 # Wobbegong on Linux
 
+Choose [desktop](https://github.com/bouldinnathan/Wobbegong#readme),
+[headless](https://github.com/bouldinnathan/Wobbegong#headless-client) or
+[router](https://github.com/bouldinnathan/Wobbegong#router) on the install
+page. Each command downloads the installer and checks its digest before
+running it. Run only the command for your role. If it stops, see
+[Fix missing tools](#fix-missing-tools).
+
+## Open the desktop app
+
 Open Wobbegong from the application menu. Accept the suggested name or enter
 your own and choose a vault passphrase. Keep your vault and passphrase safe.
 Chrome, Chromium, Brave and Firefox can open the desktop window. You do not
@@ -16,6 +25,77 @@ keep the launcher running and run `/usr/bin/wbg ui url` in another terminal.
 Open the printed address locally. A new tab may need a fresh code. Video
 range playback requires service workers. Keep the original browser account
 vault and passphrase. Another device cannot reset them.
+
+## Pair a headless client
+
+The original v0.1.0 installer and README told everyone to use
+`--service-vault`. A fresh install uses the default vault. Adding that
+flag can produce “no vault was explicitly selected for the Linux user
+service”. You do not need to create another account or move any files.
+
+Sign in as the Linux user who runs the service. This block checks for the
+same selection file as the current installer. It prints the local browser
+address and issues one code for the running service.
+
+```sh
+(
+  set --
+  if [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/wobbegong/headless-vault.path" ]; then
+    set -- --service-vault
+  fi
+  /usr/bin/wbg "$@" ui url && /usr/bin/wbg "$@" ui access-code
+)
+```
+
+If the service cannot open the selected vault, reconnect its drive and
+check `systemctl --user status wobbegong-headless.service` before retrying.
+Keep the selection file intact. A browser code pairs the browser. Your
+vault passphrase unlocks the account after each restart.
+
+On another computer, use the [SSH tunnel instructions](https://github.com/bouldinnathan/Wobbegong#headless-client).
+The default browser port is **28421**. If `ui url` prints another port,
+use that number for the **last** port in the SSH command. Leave the browser
+address on your workstation at `http://127.0.0.1:28421/`. Keep both ends
+on loopback. A router runs independently and needs no browser code.
+
+## Fix missing tools
+
+The signed packages support **x86-64** Linux. Check with `uname -m` and
+`cat /etc/os-release` if the installer rejects the system. Use a normal
+login with permission to run `sudo`. If `sudo` is missing or your account
+cannot use it, ask the system administrator to install `sudo` and grant
+the required access. Run the installer as your regular user.
+
+If `curl`, `sha256sum`, `mktemp`, `ip`, `flock` or `gpg` is missing,
+run the command for your distribution and retry the original installer.
+The router uses `ip` to choose its address before installing packages.
+
+**Ubuntu 24.04 and Debian 13**
+
+```sh
+sudo apt-get update && sudo apt-get install curl ca-certificates coreutils iproute2 util-linux gpg
+```
+
+**Arch Linux and Manjaro**
+
+This refreshes packages and upgrades the **entire system**. Review the
+transaction before confirming.
+
+```sh
+sudo pacman -Syu --needed curl ca-certificates coreutils iproute2 util-linux gnupg
+```
+
+- **No graphical session.** Open a terminal from your desktop for
+  `--desktop`. For a server reached over SSH, use `--headless` or `--router`.
+- **No systemd user session.** Sign in directly as the service user, then
+  run `systemctl --user status`. A root shell or `sudo su` often lacks
+  that user's session. On a minimal Ubuntu or Debian host with systemd,
+  run `sudo apt-get install dbus-user-session libpam-systemd`, sign
+  out and sign back in. Arch and Manjaro need systemd and a working user
+  bus. Check with `systemctl --user is-active dbus.socket` after signing in.
+- **Checksum, certificate or publisher key error.** Stop. Check the system
+  clock and network, then copy the whole command again from the official
+  install page. Keep the verification steps intact.
 
 ## Connect
 

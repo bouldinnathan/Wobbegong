@@ -6,7 +6,7 @@ configuration. It records its source commit, architecture, toolchain, and
 payload hashes. Archive metadata is deterministic for identical binaries.
 Native compatibility across Linux distributions requires separate testing.
 
-From a clean committed Linux checkout with the [source prerequisites](../../README.md#get-the-source), run:
+From a clean committed Linux checkout with the [source prerequisites](../../DEVELOPMENT.md#get-the-source), run:
 
 ```sh
 python3 packaging/wobbegong-secure-linux/build.py \
@@ -38,7 +38,7 @@ python3 scripts/package_manifest.py \
 Deliver the entire output through your trusted private invitation channel. The
 invite pins the SHA-256 of the locally verified archive. The tester pastes that
 output once to download, check, extract, install, and open Wobbegong using `curl`
-and standard Linux utilities. Use the [signed package workflow](../../README.md#verify-a-privately-distributed-test-package)
+and standard Linux utilities. Use the [signed package workflow](../../DEVELOPMENT.md#verify-a-privately-distributed-test-package)
 for reinstalling, updating, or taking an existing revocation policy into account.
 
 ## Paired native profile candidate

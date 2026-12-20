@@ -26,7 +26,7 @@ Git checkout. Paste this block to build and install one fresh local package.
 
 For a downloaded test package, use the command that verifies the publisher
 and approved commit before passing the checked bytes to pacman.
-[Signed package installation](../../README.md#install-a-signed-debian-or-arch-package)
+[Signed package installation](../../DEVELOPMENT.md#install-a-signed-debian-or-arch-package)
 
 The builder creates a `PKGBUILD` and a checksum-pinned payload under
 `target/arch-package/<version>/`. Rebuilding the same payload with the same

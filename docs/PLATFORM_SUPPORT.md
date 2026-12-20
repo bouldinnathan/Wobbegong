@@ -102,7 +102,7 @@ remain subject to the platform gates below. The one-shot portability probe
 rules still apply to other early platform work.
 
 The owner also requested an internal Windows x64 package. The
-[rebuild command](../README.md#rebuild-test-packages) produces this ZIP and
+[rebuild command](../DEVELOPMENT.md#rebuild-test-packages) produces this ZIP and
 the Linux and Android packages. The private test-package workflow has a
 Windows Server 2025 job for archive integrity, loopback UI startup, account
 creation, uninstall and reinstall with vault preservation, and standalone vault
