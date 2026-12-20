@@ -11,6 +11,8 @@ use crate::models::{
     ReactionSummary, ReceiptState, RelayRepairJob, SavedMessageMatch, SavedMessageSearchPage,
     SenderKeyRecord, SpaceRecord, SpaceSearchMatch, TombstoneRecord,
 };
+use ed25519_dalek::{Signer, SigningKey};
+use rand_core::OsRng;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -154,6 +156,13 @@ CREATE TABLE IF NOT EXISTS local_account (
     route_secret_blob BLOB NOT NULL,
     local_seq_floor INTEGER NOT NULL CHECK (local_seq_floor >= 0),
     created_at_ms INTEGER NOT NULL CHECK (created_at_ms >= 0)
+);
+
+CREATE TABLE IF NOT EXISTS linked_routers (
+    router_pk BLOB PRIMARY KEY NOT NULL CHECK (length(router_pk) = 32),
+    controller_pk BLOB UNIQUE NOT NULL CHECK (length(controller_pk) = 32),
+    controller_seed BLOB NOT NULL CHECK (length(controller_seed) = 32),
+    confirmed INTEGER NOT NULL DEFAULT 0 CHECK (confirmed IN (0, 1))
 );
 
 CREATE TABLE IF NOT EXISTS call_sequence_reservations (
@@ -723,6 +732,115 @@ impl VaultDb {
 
     fn lock_conn(&self) -> Result<MutexGuard<'_, Connection>> {
         self.conn.lock().map_err(|_| VaultError::LockPoisoned)
+    }
+
+    /// Stores a fresh, independent controller key for a pending router link.
+    /// Only the public controller key leaves the encrypted account vault.
+    ///
+    /// # Errors
+    /// Rejects duplicate routers, more than 32 links, or a failed write.
+    pub fn begin_router_link(&self, router: [u8; 32]) -> Result<[u8; 32]> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let count: i64 =
+            tx.query_row("SELECT COUNT(*) FROM linked_routers", [], |row| row.get(0))?;
+        if count >= 32 {
+            return Err(VaultError::InvalidInput("router link limit reached".into()));
+        }
+        let signer = SigningKey::generate(&mut OsRng);
+        let controller = signer.verifying_key().to_bytes();
+        if tx.execute(
+            "INSERT INTO linked_routers (router_pk, controller_pk, controller_seed)
+             VALUES (?1, ?2, ?3) ON CONFLICT(router_pk) DO NOTHING",
+            params![
+                router.as_slice(),
+                controller.as_slice(),
+                signer.as_bytes().as_slice()
+            ],
+        )? == 0
+        {
+            return Err(VaultError::InvalidInput(
+                "router link already exists".into(),
+            ));
+        }
+        tx.commit()?;
+        Ok(controller)
+    }
+
+    /// Lists router keys, public controller keys and confirmation states.
+    ///
+    /// # Errors
+    /// Returns an error if the public link metadata cannot be read.
+    pub fn router_links(&self) -> Result<Vec<([u8; 32], [u8; 32], bool)>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT router_pk, controller_pk, confirmed FROM linked_routers ORDER BY router_pk",
+        )?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Signs a router control request with the exact pending or confirmed link.
+    ///
+    /// # Errors
+    /// Rejects other message domains, missing links and inconsistent key material.
+    pub fn sign_router_request(
+        &self,
+        router: [u8; 32],
+        controller: [u8; 32],
+        message: &[u8],
+    ) -> Result<[u8; 64]> {
+        if !message.starts_with(b"wbg-router-control-v1\0") {
+            return Err(VaultError::InvalidInput(
+                "invalid router control request".into(),
+            ));
+        }
+        let conn = self.lock_conn()?;
+        let seed = conn
+            .query_row(
+                "SELECT controller_seed FROM linked_routers WHERE router_pk = ?1 AND controller_pk = ?2",
+                params![router.as_slice(), controller.as_slice()],
+                |row| row.get::<_, [u8; 32]>(0).map(Zeroizing::new),
+            )
+            .optional()?
+            .ok_or_else(|| VaultError::NotFound("router link".into()))?;
+        let signer = SigningKey::from_bytes(&seed);
+        if signer.verifying_key().to_bytes() != controller {
+            return Err(VaultError::CorruptVault(
+                "inconsistent router controller key".into(),
+            ));
+        }
+        Ok(signer.sign(message).to_bytes())
+    }
+
+    /// Confirms only the controller that started this link.
+    ///
+    /// # Errors
+    /// Returns an error if the exact link is missing or the write fails.
+    pub fn confirm_router_link(&self, router: [u8; 32], controller: [u8; 32]) -> Result<()> {
+        if self.lock_conn()?.execute(
+            "UPDATE linked_routers SET confirmed = 1 WHERE router_pk = ?1 AND controller_pk = ?2",
+            params![router.as_slice(), controller.as_slice()],
+        )? == 0
+        {
+            return Err(VaultError::NotFound("router link".into()));
+        }
+        Ok(())
+    }
+
+    /// Removes this vault's exact controller and its signing secret.
+    ///
+    /// # Errors
+    /// Returns an error if the link is missing, was replaced or could not be deleted.
+    pub fn forget_router_link(&self, router: [u8; 32], controller: [u8; 32]) -> Result<()> {
+        if self.lock_conn()?.execute(
+            "DELETE FROM linked_routers WHERE router_pk = ?1 AND controller_pk = ?2",
+            params![router.as_slice(), controller.as_slice()],
+        )? == 0
+        {
+            return Err(VaultError::NotFound("router link".into()));
+        }
+        Ok(())
     }
 
     /// Records recurring consent, returning the existing ID on an identical retry.

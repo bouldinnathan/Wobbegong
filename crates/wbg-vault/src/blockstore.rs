@@ -54,6 +54,11 @@ CREATE TABLE IF NOT EXISTS relay_upload_pause (
 CREATE TABLE IF NOT EXISTS router_drain (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1)
 );
+CREATE TABLE IF NOT EXISTS router_controller (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    controller_pk BLOB NOT NULL CHECK (length(controller_pk) = 32),
+    uploads_paused INTEGER NOT NULL DEFAULT 0 CHECK (uploads_paused IN (0, 1))
+);
 CREATE TABLE IF NOT EXISTS expired_relay_replicas (
     storage_key BLOB PRIMARY KEY NOT NULL CHECK (length(storage_key) = 32),
     expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms > 0)
@@ -1277,6 +1282,81 @@ impl BlockStore {
             )?;
         } else {
             conn.execute("DELETE FROM relay_upload_pause WHERE singleton = 1", [])?;
+        }
+        Ok(())
+    }
+
+    /// Returns the current controller's public key, if this router is claimed.
+    ///
+    /// # Errors
+    /// Returns an error if the controller record cannot be read.
+    pub fn router_controller(&self) -> Result<Option<[u8; 32]>> {
+        let conn = self.lock_conn()?;
+        Ok(conn
+            .query_row(
+                "SELECT controller_pk FROM router_controller WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Installs one public controller key after both sides approve the claim.
+    ///
+    /// # Errors
+    /// Rejects any second claim, including a replay, or a failed write.
+    pub fn claim_router(&self, controller: [u8; 32]) -> Result<()> {
+        if self.lock_conn()?.execute(
+            "INSERT INTO router_controller (singleton, controller_pk) VALUES (1, ?1)
+             ON CONFLICT(singleton) DO NOTHING",
+            [controller.as_slice()],
+        )? == 0
+        {
+            return Err(VaultError::InvalidInput("router is already claimed".into()));
+        }
+        Ok(())
+    }
+
+    /// Reads only the active controller's upload pause. Unclaimed routers return false.
+    ///
+    /// # Errors
+    /// Returns an error if the setting cannot be read.
+    pub fn router_controller_paused(&self) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM router_controller WHERE singleton = 1 AND uploads_paused = 1)",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Changes the linked controller's upload pause independently of local policy.
+    ///
+    /// # Errors
+    /// Rejects a revoked or mismatched controller, or a failed write.
+    pub fn set_router_controller_paused(&self, controller: [u8; 32], paused: bool) -> Result<()> {
+        if self.lock_conn()?.execute(
+            "UPDATE router_controller SET uploads_paused = ?1
+             WHERE singleton = 1 AND controller_pk = ?2",
+            params![paused, controller.as_slice()],
+        )? == 0
+        {
+            return Err(VaultError::NotFound("router controller".into()));
+        }
+        Ok(())
+    }
+
+    /// Revokes the exact controller and its pause without changing the operator's pause.
+    ///
+    /// # Errors
+    /// Rejects a revoked or mismatched controller, or a failed deletion.
+    pub fn unclaim_router(&self, controller: [u8; 32]) -> Result<()> {
+        if self.lock_conn()?.execute(
+            "DELETE FROM router_controller WHERE singleton = 1 AND controller_pk = ?1",
+            [controller.as_slice()],
+        )? == 0
+        {
+            return Err(VaultError::NotFound("router controller".into()));
         }
         Ok(())
     }

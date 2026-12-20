@@ -124,6 +124,24 @@ forward, the relay discards entries at least ten seconds old. All entries
 disappear on shutdown. It contains no destination, account name or message text. It
 is never written to the mailbox or logs. Fresh retries use new envelopes.
 
+## Development build after v0.1.4 — optional router control
+
+A [router claim](ROUTER_LINKS.md#link-your-own-router) creates a new
+control key in the account's encrypted vault for that router alone. The
+router stores the public key and whether the controller paused uploads.
+It can recognize requests from the same controller and observe network
+addresses, timing and traffic volume. The claim sends no account name,
+contact list or messaging keys. The linked account can inspect uptime,
+drain status and whether new uploads are allowed.
+
+Keep the private invitation and eight-digit code out of shared terminals,
+logs and chat. They may remain in terminal scrollback or clipboard history.
+Anyone with access to the router's local daemon credentials can start or
+approve a claim or revoke the current controller. Keep the account vault
+locked when unattended. Revoke a lost controller on the router with
+`wbg router unclaim`. Removing the account's saved key alone leaves the
+router's approval in place. A backup may contain a copy of the key.
+
 ## Private-alpha identity, storage and cleanup — 2026-10-18
 
 The [current plan](PRIVATE_ALPHA_PLAN.md) uses pseudonymous accounts. Identity

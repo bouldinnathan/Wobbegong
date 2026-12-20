@@ -269,7 +269,9 @@ disabled, configured router. A standalone first router waits for peers.
 An upstream connection is useful only after the other operator has
 [approved the return path](https://github.com/bouldinnathan/Wobbegong/blob/dev/docs/ROUTER_LINKS.md).
 The suggested router name comes from its saved public identity. It
-doesn't identify an owner or earn account credit.
+doesn't identify an owner or earn account credit. To manage your own
+router from an unlocked account, follow [Link your own router](https://github.com/bouldinnathan/Wobbegong/blob/dev/docs/ROUTER_LINKS.md#link-your-own-router).
+The optional link requires approval on both computers.
 
 Run `wbg router limits` to see the saved values. For example, to give a
 running router 128 MiB for media and keep all other settings, run

@@ -102,7 +102,9 @@ interface again on startup and waits if no private address is available.
 Existing installations keep their settings and identity. Restrict inbound
 access to trusted LAN or VPN peers. The installer leaves firewall rules
 unchanged. See [router exposure and emergency shutdown](docs/ROUTER_LINKS.md#public-exposure-review).
-Account linking and credit are still planned.
+Development builds after v0.1.4 support [optional router linking](docs/ROUTER_LINKS.md#link-your-own-router)
+for checking uptime and pausing new media uploads. Contribution credit is
+still planned. A router can keep helping without an account.
 
 Display your router's address and fingerprint to share with other users.
 

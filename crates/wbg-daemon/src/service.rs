@@ -99,6 +99,8 @@ mod managed_mesh_tests;
 mod membership;
 #[path = "network.rs"]
 mod network;
+#[path = "node_links.rs"]
+pub(crate) mod node_links;
 #[path = "relay_replace.rs"]
 mod relay_replace;
 #[path = "request_limits.rs"]
@@ -300,6 +302,8 @@ pub(crate) struct DaemonCore {
     handle_publish_lock: Mutex<()>,
     handle_changes: watch::Sender<()>,
     router_controls: StdRwLock<router_controls::RouterControls>,
+    node_owner: StdMutex<node_links::RouterOwner>,
+    node_link_operation: Mutex<()>,
     members: Arc<StdRwLock<crate::mesh_access::Members>>,
     pub(crate) config: DaemonConfig,
     pub(crate) overlay: OverlayNode,
@@ -407,8 +411,10 @@ impl DaemonCore {
         let mut replica_staging =
             ReplicaStaging::new(replica_retention_ms, config.relay_local_reserve_bytes);
         let router_draining = config.relay_enabled && blockstore.router_draining()?;
+        let node_owner = node_links::RouterOwner::load(&blockstore, config.relay_enabled)?;
         if config.relay_enabled {
             replica_staging.set_uploads_paused(blockstore.relay_uploads_paused()?);
+            replica_staging.set_controller_paused(blockstore.router_controller_paused()?);
             replica_staging.set_draining(router_draining);
         }
 
@@ -443,6 +449,8 @@ impl DaemonCore {
             handle_publish_lock: Mutex::new(()),
             handle_changes: watch::channel(()).0,
             router_controls: StdRwLock::new(controls),
+            node_owner: StdMutex::new(node_owner),
+            node_link_operation: Mutex::new(()),
             members: Arc::new(StdRwLock::new(policy.members.clone())),
             config,
             overlay,
@@ -1420,7 +1428,7 @@ impl DaemonCore {
                 ));
             }
             if let Some(paused) = update
-                && paused != staging.uploads_paused()
+                && paused != staging.local_pause()
             {
                 core.blockstore.set_relay_uploads_paused(paused)?;
                 staging.set_uploads_paused(paused);
@@ -2156,6 +2164,15 @@ impl DaemonCore {
             return self
                 .overlay
                 .connect_saved_relay_checked(&spec, |_| require_vault_session(session))
+                .await;
+        }
+        // The operator may also have supplied the exact key and endpoint at
+        // launch. Preserve that pin on the client tunnel. A bare hostname or
+        // a key learned through a different peer cannot enter this branch.
+        if !self.config.relay_enabled && self.is_explicitly_pinned_remote_relay(&spec, &[]) {
+            return self
+                .overlay
+                .connect_saved_relay_checked(&spec, |_| Ok(()))
                 .await;
         }
         // Recheck hints under the pin lock. A concurrent Forget must not
@@ -7157,6 +7174,9 @@ fn handle_overlay_rpc_call(call: AppCall, core: &DaemonCore) -> AppReply {
         AppCall::RelayForwardCheck { .. } => AppReply::RelayForwardStatus {
             available: false,
             status: None,
+        },
+        AppCall::RouterControl { request } => AppReply::RouterControl {
+            response: core.handle_router_control(request),
         },
     }
 }

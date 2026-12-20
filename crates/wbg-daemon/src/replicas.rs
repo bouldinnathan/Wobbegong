@@ -42,6 +42,7 @@ pub(crate) struct ReplicaStaging {
     retention_ms: Option<u64>,
     local_reserve_bytes: u64,
     uploads_paused: bool,
+    controller_paused: bool,
     draining: bool,
 }
 
@@ -52,12 +53,21 @@ impl ReplicaStaging {
             retention_ms,
             local_reserve_bytes,
             uploads_paused: false,
+            controller_paused: false,
             draining: false,
         }
     }
 
     pub(crate) fn uploads_paused(&self) -> bool {
-        self.uploads_paused || self.draining
+        self.uploads_paused || self.controller_paused || self.draining
+    }
+
+    pub(crate) fn set_controller_paused(&mut self, paused: bool) {
+        self.controller_paused = paused;
+    }
+
+    pub(crate) fn local_pause(&self) -> bool {
+        self.uploads_paused
     }
 
     pub(crate) fn set_draining(&mut self, draining: bool) {

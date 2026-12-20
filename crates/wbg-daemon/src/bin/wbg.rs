@@ -43,6 +43,8 @@ mod discord_package;
 mod discrub;
 #[path = "wbg/media_handoff.rs"]
 mod media_handoff;
+#[path = "wbg/node_links.rs"]
+mod node_links;
 #[cfg(target_os = "linux")]
 #[path = "wbg/router_settings.rs"]
 mod router_settings;
@@ -1062,7 +1064,7 @@ fn router_links_command(data_dir: &Path, args: &[String]) -> Result<ExitCode, St
         }
         _ => {
             return Err(
-                "Use wbg router key, invite, fingerprint, links, status, settings, limits, drain, storage usage, media relay-uploads, media withdraw, approve [FINGERPRINT] or revoke [FINGERPRINT].".into(),
+                "Use wbg router key, invite, claim, unclaim, fingerprint, links, status, settings, limits, drain, storage usage, media relay-uploads, media withdraw, approve [FINGERPRINT] or revoke [FINGERPRINT].".into(),
             );
         }
     };
@@ -1288,6 +1290,7 @@ fn execute_subcommand(
                 return Ok(ExitCode::SUCCESS);
             }
             "status" => ("GET", "/api/v1/status".to_string(), None, None),
+            "nodes" => return node_links::account(data_dir, &rest),
             "storage" if rest == ["usage"] => ("GET", "/api/v1/storage/usage".into(), None, None),
             "storage" => return Err("Usage: wbg storage usage".into()),
             "handles" => {
@@ -2444,6 +2447,14 @@ fn usage_text() -> &'static str {
         "  relay trust <HOST[:PORT]>  Inspect and approve an upstream relay for router setup\n",
         "  relay invite               Print this profile's router invitation (HOST:PORT#KEY)\n",
         "  router invite              Print the installed router's invitation (HOST:PORT#KEY)\n",
+        "  router claim [start|status|approve|cancel]  Link this router to one account. Start is the default\n",
+        "  router unclaim             Revoke the linked account here and keep the router identity\n",
+        "  nodes link                 Paste a private claim invitation into a hidden terminal prompt\n",
+        "  nodes list                 List this account's pending and linked routers\n",
+        "  nodes status ID            Check approval, upload settings and uptime\n",
+        "  nodes pause|resume ID      Pause or resume new media uploads on a linked router\n",
+        "  nodes unlink ID            Ask the router to revoke this account's control\n",
+        "  nodes forget ID            Remove the local entry only. The router may stay linked\n",
         "  mesh key                   Print this profile's public mesh key (unpadded base64url)\n",
         "  router key                 Print the installed router's public mesh key\n",
         "  relay fingerprint          Show this router's address and public fingerprint\n",
@@ -2559,6 +2570,12 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
             );
         }
         match args.as_slice() {
+            [_, cmd, ..] if matches!(cmd.as_str(), "claim" | "unclaim") => {
+                return node_links::router(
+                    explicit.as_deref().ok_or("Missing router directory")?,
+                    &args[1..],
+                );
+            }
             [_, cmd, options @ ..] if cmd == "limits" => {
                 return router_limits_command(
                     explicit.as_deref().ok_or("Missing router directory")?,

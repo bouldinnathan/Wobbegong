@@ -1966,6 +1966,22 @@ impl OverlayNode {
                 })
     }
 
+    // A discovered tunnel can be promoted for reconnect without having been
+    // pinned at handshake time. Require a new pinned session in that case.
+    async fn require_control_tunnel(&self, peer: &RouteHop) -> Result<()> {
+        self.state.check_router(Some(&peer.hop_pk))?;
+        let tunnels = self.state.outbound_tunnels.lock().await;
+        if !tunnels.get(&peer.hop_pk).is_some_and(|link| {
+            link.pinned_session
+                && link.slot.discovery.is_none()
+                && link.endpoint == canonical_relay_endpoint(&peer.addr)
+                && link.live_writer().is_some()
+        }) {
+            return Err(OverlayError::MeshAccessDenied);
+        }
+        Ok(())
+    }
+
     /// Returns up to [`MAX_GOSSIPED_RELAYS`] validated `"host:port#<hop_pk_b64url>"` relay specs
     /// known to this node (from connected `relay_capable` peers and bootstrap/directory gossip,
     /// excluding loopback unless this node's listener is loopback).
@@ -2130,6 +2146,10 @@ impl OverlayNode {
     ///
     /// Returns an error if TCP delivery, `SealedEnvelope` verification, or RPC correlation fails.
     pub async fn call_direct(&self, peer: &RouteHop, request: AppCall) -> Result<AppReply> {
+        let control = matches!(request, AppCall::RouterControl { .. });
+        if control {
+            self.require_control_tunnel(peer).await?;
+        }
         let call_id = OverlayPacket::random_call_id()?;
         let reply_eph = HopKeyPair::generate()?;
         let packet = OverlayPacket::Call {
@@ -2144,6 +2164,9 @@ impl OverlayNode {
             build_onion_envelope_with_route_id(std::slice::from_ref(peer), None, &payload_bytes)?;
 
         let mut stream = self.state.submission_stream(peer).await?;
+        if control {
+            self.require_control_tunnel(peer).await?;
+        }
 
         write_envelope_frame(&mut stream, &outbound_env, self.state.io_timeout).await?;
 
@@ -2457,6 +2480,7 @@ fn spawn_tcp_accept_loop(
                                         Some(peer_ip),
                                         None,
                                         None,
+                                        true,
                                     ) => {}
                                 }
                             });
@@ -2518,6 +2542,7 @@ fn spawn_quic_accept_loop(
                                     Some(peer_ip),
                                     None,
                                     None,
+                                    false,
                                 )
                                 .await
                                 .is_err()
@@ -2971,6 +2996,7 @@ async fn process_inbound_stream<R, W>(
     peer_ip: Option<IpAddr>,
     outbound_mailbox: Option<(&[u8; 32], &[u8; 16])>,
     outbound_activity: Option<&AtomicU64>,
+    mut fresh_control_stream: bool,
 ) -> Result<()>
 where
     R: AsyncRead + Unpin,
@@ -3030,6 +3056,16 @@ where
             ) {
                 state.check_mesh(peer.as_ref())?;
             }
+            // Only a fresh TCP submission may carry a control request. The
+            // restricted mesh handshake can precede its first packet.
+            let first_submission = fresh_control_stream;
+            fresh_control_stream = first_submission
+                && matches!(
+                    frame,
+                    VerifiedFrame::Bootstrap(_)
+                        | VerifiedFrame::Onion(PeelOutcome::TunnelBind { .. })
+                )
+                && state.restricted();
             match frame {
                 VerifiedFrame::CleanEof => return Ok(()),
                 VerifiedFrame::Bootstrap(hello) => {
@@ -3396,7 +3432,17 @@ where
                             }
                             continue;
                         }
-                        dispatch_local_packet(state, route_id, packet, writer_mutex).await?;
+                        let control_submission = first_submission
+                            && matches!(packet, OverlayPacket::Call { request: AppCall::RouterControl { .. }, .. })
+                            && state.relay_enabled
+                            && bound_tunnel.is_none()
+                            && pending_bind.is_none()
+                            && (!state.managed()
+                                || submission_key.as_ref().is_some_and(|key| state.device_allowed(key)));
+                        dispatch_local_packet(state, route_id, packet, writer_mutex, control_submission).await?;
+                        if control_submission {
+                            return Ok(());
+                        }
                     }
                 }
             }
@@ -3435,7 +3481,7 @@ where
             state
                 .delivered_local_envelopes
                 .fetch_add(1, Ordering::SeqCst);
-            let _ = dispatch_local_packet(state, route_id, packet, writer).await;
+            let _ = dispatch_local_packet(state, route_id, packet, writer, false).await;
         }
     }
     Ok(())
@@ -3487,6 +3533,7 @@ async fn dispatch_local_packet<W: AsyncWrite + Unpin>(
     route_id: Option<[u8; 16]>,
     packet: OverlayPacket,
     stream_writer: &Arc<Mutex<W>>,
+    control_submission: bool,
 ) -> Result<()> {
     let resolved_packet = match packet {
         OverlayPacket::Fragment {
@@ -3535,6 +3582,11 @@ async fn dispatch_local_packet<W: AsyncWrite + Unpin>(
             }
             state.inbound_notify.notify_one();
         }
+        // Direct calls consume their own replies on the submitting stream.
+        OverlayPacket::Reply {
+            response: AppReply::RouterControl { .. },
+            ..
+        } => {}
         OverlayPacket::Reply { call_id, response } => {
             if let Some(tx) = state.pending_calls.lock().await.remove(&call_id) {
                 let _ = tx.send(response);
@@ -3545,6 +3597,14 @@ async fn dispatch_local_packet<W: AsyncWrite + Unpin>(
             reply_to,
             request,
         } => {
+            // Fragments and mailbox deliveries never receive submission status.
+            if matches!(request, AppCall::RouterControl { .. })
+                && (!control_submission
+                    || route_id.is_some()
+                    || !matches!(reply_to, Some(ReplyRoute::StreamEphemeral { .. })))
+            {
+                return Ok(());
+            }
             if state.managed() && !state.router_allowed(&state.hop_keypair.public_key()) {
                 return Err(OverlayError::MeshAccessDenied);
             }
@@ -3755,6 +3815,18 @@ async fn send_packet_along_hops(
     packet: &OverlayPacket,
     state: &NodeState,
 ) -> Result<()> {
+    if matches!(
+        packet,
+        OverlayPacket::Call {
+            request: AppCall::RouterControl { .. },
+            ..
+        } | OverlayPacket::Reply {
+            response: AppReply::RouterControl { .. },
+            ..
+        }
+    ) {
+        return Err(OverlayError::MeshAccessDenied);
+    }
     let serialized = packet.to_bytes()?;
     let first = hops.first().ok_or(OverlayError::InvalidRouteLength(0))?;
     state.check_route(hops, packet)?;
@@ -4395,7 +4467,7 @@ async fn run_active_client_tunnel(
         changed = shutdown_rx.changed() => {
             changed.is_err() || *shutdown_rx.borrow()
         }
-        _ = process_inbound_stream(state, &mut reader, &writer_mutex, None, mailbox_binding, Some(activity)) => {
+        _ = process_inbound_stream(state, &mut reader, &writer_mutex, None, mailbox_binding, Some(activity), false) => {
             *shutdown_rx.borrow()
         }
         () = outgoing => *shutdown_rx.borrow(),

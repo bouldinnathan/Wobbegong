@@ -74,6 +74,77 @@ records or replicas move automatically. Keep the old folder until you
 have accounted for that data. The `profile-role` file prevents later
 launches from switching the purpose of a folder.
 
+## Link your own router
+
+This optional feature requires development builds after v0.1.4 on both
+computers. It lets one unlocked account check uptime and pause or resume
+new media uploads. The router can keep running without an account.
+Linking does not award credit, copy messages, open another port or let
+the account delete files, change routes or stop the service.
+
+Use a private terminal on each machine. First connect to your router
+from **Mesh** on the account computer. Verify and save the router key.
+An automatically discovered router alone is ineligible. If you just
+saved a discovered router, reconnect to it before linking.
+
+**1. On the router**, run the following command as the user who installed it.
+
+```sh
+wbg router claim
+```
+
+Keep the private invitation to yourself. It lasts five minutes, ends on
+restart and can be used once. Starting a new claim invalidates the previous
+one. The ordinary invitation from `wbg router invite` only connects peers.
+
+**2. On the account computer**, unlock the account, run the next command
+and paste the private invitation at the hidden prompt. Type `yes` only if
+you started this claim. Keep the eight digits and the router ID handy.
+
+```sh
+wbg nodes link
+```
+
+If this account runs in a headless service with a selected vault, use
+`wbg --service-vault nodes link` and keep that option for account commands.
+Use `--profile NAME` for a named account. A paired browser cannot link
+or control routers.
+
+**3. Back on the router**, enter the eight digits from your own account
+when prompted. A mismatch cancels this attempt.
+
+```sh
+wbg router claim approve
+```
+
+**4. On the account computer**, run the status command shown by step 2.
+You can also run `wbg nodes list` to find the saved ID. The list shows
+the last confirmed state. Use `wbg nodes status ID` for a live check,
+replacing `ID` with the complete value starting with `router-`.
+
+Each link uses a separate control key in the encrypted account vault.
+The router stores its public counterpart. The router checks a fresh
+signed request for each operation. It never needs your account passphrase
+or messaging keys. One account can keep up to 32 links, including pending
+ones. Each router accepts one controller.
+
+| Where | Command | Effect |
+| --- | --- | --- |
+| Account | `wbg nodes pause ID` | Pause new uploads. Existing uploads can finish. |
+| Account | `wbg nodes resume ID` | Remove the account pause. A local pause or drain still applies. |
+| Account | `wbg nodes unlink ID` | Revoke control on the connected router and remove the local key after confirmation. |
+| Router | `wbg router claim status` | Check whether a claim is pending or approved. |
+| Router | `wbg router claim cancel` | Cancel an unfinished claim. |
+| Router | `wbg router unclaim` | Revoke a lost controller locally, even if that account is offline. |
+| Account | `wbg nodes forget ID` | Delete only the saved local key, for example after cancellation or local revocation on the router. |
+
+If a claim expires or fails, check the router first. Cancel any pending
+claim and forget its local entry before starting again. If a linked router
+is offline, a failed unlink leaves the local key in place. Retry when
+connected or revoke directly on the router. Forgetting alone cannot
+revoke a lost device. Revocation removes the account pause and preserves
+the router identity, local settings, mail and hosted files.
+
 ## Change router limits
 
 In development builds after v0.1.4, run `wbg router settings` as the user

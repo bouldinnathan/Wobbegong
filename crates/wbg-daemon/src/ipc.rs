@@ -1826,6 +1826,24 @@ async fn handle_ipc_connection(
             Err(err) => write_error_response(&mut stream, &err).await,
         };
     }
+    if parsed.method == "POST"
+        && matches!(
+            path.as_slice(),
+            ["api", "v1", "host", "router-claim" | "nodes"]
+        )
+    {
+        let request = parse_json_body::<crate::service::node_links::LinkCommand>(&body.bytes);
+        drop(body);
+        let result = match request {
+            Ok(command) if path[3] == "router-claim" => core.router_claim(command),
+            Ok(command) => core.account_node_command(command).await,
+            Err(err) => Err(err),
+        };
+        return match result {
+            Ok(value) => write_json_response(&mut stream, 200, "OK", &value).await,
+            Err(err) => write_error_response(&mut stream, &err).await,
+        };
+    }
     if path.as_slice() == ["api", "v1", "host", "router-drain"] {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]

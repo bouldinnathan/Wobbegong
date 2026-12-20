@@ -2278,6 +2278,150 @@ async fn wait_for_trial_receipt(api: &IpcTestClient, scope: &str, sent: &Value, 
 #[cfg(not(feature = "experimental-remote"))]
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
+async fn router_claim_requires_both_hosts_and_survives_restart_until_revoked() {
+    let tmp = TempDir::new().unwrap();
+    let mut cfg = fast_daemon_config(&tmp.path().join("router"), true);
+    cfg.managed_router = true;
+    cfg.automatic_relay_discovery = false;
+    cfg.allow_pinned_remote_relays = true;
+    let mut router = DaemonHandle::spawn(cfg.clone()).await.unwrap();
+    cfg.listen_addr = router.listen_addr();
+    let pin = router.peer_spec();
+    let profile = tmp.path().join("alice");
+    let (client, api) = strict_dm_client(&profile, "Alice", &pin).await;
+    let owner = IpcTestClient::from_handle(&router);
+    let host = "/api/v1/host/router-claim";
+    let nodes = "/api/v1/host/nodes";
+    let uploads = "/api/v1/host/relay-uploads";
+    let issue = json!({"action":"start"});
+    assert_eq!(api.post(host, issue.clone()).await.0, 403);
+    assert_eq!(owner.post(nodes, json!({"action":"list"})).await.0, 403);
+    let ui = router
+        .spawn_ui_gateway("127.0.0.1:0".parse().unwrap())
+        .await
+        .unwrap();
+    let cookie = pair_ui_gateway(&router, ui).await;
+    assert_eq!(
+        ui_gateway_request(ui, "POST", host, Some(&cookie), Some(&issue))
+            .await
+            .0,
+        404
+    );
+    let (status, offer) = owner.post(host, issue.clone()).await;
+    assert_eq!(status, 200);
+    let link = json!({"action":"link","invitation":offer["invitation"]});
+    let (status, pending) = api.post(nodes, link.clone()).await;
+    assert_eq!(status, 200, "first claim request");
+    let id = pending["id"].as_str().unwrap();
+    let command = |action: &str| json!({"action":action,"id":id});
+    assert_eq!(
+        api.post(nodes, command("pause")).await.1["state"],
+        "pending"
+    );
+    assert_eq!(owner.get(uploads).await.1["paused"], false);
+    let (other, other_api) = strict_dm_client(&tmp.path().join("other"), "Other", &pin).await;
+    assert_eq!(other_api.post(nodes, link.clone()).await.0, 403);
+    assert_eq!(
+        owner
+            .post(host, json!({"action":"approve","code":pending["code"]}))
+            .await
+            .0,
+        200
+    );
+    assert_eq!(owner.post(host, issue.clone()).await.0, 409);
+    assert_eq!(other_api.post(nodes, link.clone()).await.0, 403);
+    assert_eq!(
+        other_api.post(nodes, json!({"action":"list"})).await.1["nodes"],
+        json!([])
+    );
+    other.shutdown().await;
+    assert_eq!(
+        api.post(nodes, command("status")).await.1["state"],
+        "linked"
+    );
+    assert_eq!(
+        api.post(nodes, command("pause")).await.1["uploads_paused"],
+        true
+    );
+    assert_eq!(owner.get(uploads).await.1["paused"], true);
+    assert_eq!(api.post("/api/v1/account/lock", json!({})).await.0, 200);
+    assert_eq!(api.post(nodes, command("resume")).await.0, 403);
+    client.shutdown().await;
+    router.shutdown().await;
+
+    let router = DaemonHandle::spawn(cfg).await.unwrap();
+    assert_eq!(router.peer_spec(), pin);
+    let owner = IpcTestClient::from_handle(&router);
+    assert_eq!(owner.post(host, issue.clone()).await.0, 409);
+    assert_eq!(owner.get(uploads).await.1["paused"], true);
+    let client = DaemonHandle::spawn(strict_dm_config(&profile))
+        .await
+        .unwrap();
+    let api = IpcTestClient::from_handle(&client);
+    unlock_existing(&api).await;
+    assert_eq!(
+        api.post(nodes, json!({"action":"list"})).await.1["nodes"],
+        json!([{"id":id,"state":"linked"}])
+    );
+    let hop = router.overlay().local_route_hop();
+    tokio::time::timeout(Duration::from_secs(4), async {
+        while !client.overlay().has_live_relay_tunnel(&hop).await {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("saved router pin reconnects");
+    assert_eq!(
+        api.post(nodes, command("resume")).await.1["uploads_paused"],
+        false
+    );
+    assert_eq!(owner.post(uploads, json!({"paused":true})).await.0, 200);
+    assert_eq!(
+        api.post(nodes, command("resume")).await.1["uploads_paused"],
+        true
+    );
+    assert_eq!(
+        api.post(nodes, command("unlink")).await.1["state"],
+        "unlinked"
+    );
+    assert_eq!(owner.get(uploads).await.1["paused"], true);
+    assert_eq!(api.post(nodes, link).await.0, 403);
+    let offer = owner.post(host, issue).await.1;
+    let pending = api
+        .post(
+            nodes,
+            json!({"action":"link","invitation":offer["invitation"]}),
+        )
+        .await
+        .1;
+    assert_eq!(
+        owner
+            .post(host, json!({"action":"approve","code":pending["code"]}))
+            .await
+            .0,
+        200
+    );
+    assert_eq!(
+        api.post(nodes, command("status")).await.1["state"],
+        "linked"
+    );
+    assert_eq!(owner.post(host, json!({"action":"revoke"})).await.0, 200);
+    assert_eq!(
+        api.post(nodes, command("resume")).await.1["state"],
+        "unavailable"
+    );
+    assert_eq!(
+        api.post(nodes, command("forget")).await.1["state"],
+        "forgotten"
+    );
+    assert_eq!(router.peer_spec(), pin);
+    client.shutdown().await;
+    router.shutdown().await;
+}
+
+#[cfg(not(feature = "experimental-remote"))]
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn two_router_dms_and_receipts_recover_once_after_outage_and_restart() {
     let tmp = TempDir::new().unwrap();
     let hub_dir = tmp.path().join("hub");

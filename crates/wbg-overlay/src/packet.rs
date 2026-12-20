@@ -195,6 +195,120 @@ pub enum ReplicaAvailability {
     Missing,
 }
 
+/// Operations available to a separately authorized router controller.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RouterAction {
+    /// Read aggregate service status.
+    Status,
+    /// Pause new replica uploads.
+    Pause,
+    /// Allow new replica uploads within the operator's policy.
+    Resume,
+    /// Revoke this controller.
+    Unlink,
+}
+
+/// A private control request. The daemon verifies the controller and
+/// consumes the single-use token or challenge before granting any authority.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum RouterRequest {
+    /// Ask the operator to approve a new link.
+    Claim {
+        /// Owner-issued, short-lived invitation.
+        token: [u8; 32],
+        /// Dedicated controller verification key.
+        controller: [u8; 32],
+        /// Proof of possession for this invitation.
+        #[serde(with = "router_signature")]
+        signature: Vec<u8>,
+    },
+    /// Request a fresh single-use challenge.
+    Challenge {
+        /// Linked controller verification key.
+        controller: [u8; 32],
+    },
+    /// Authorize a single action.
+    Authorize {
+        /// Linked controller verification key.
+        controller: [u8; 32],
+        /// Challenge issued by this router.
+        challenge: [u8; 32],
+        /// Requested operation.
+        action: RouterAction,
+        /// Controller signature for this challenge and action.
+        #[serde(with = "router_signature")]
+        signature: Vec<u8>,
+    },
+}
+
+/// Router control response, returned only on the requesting stream.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum RouterResponse {
+    /// The operator must still confirm this claim.
+    Pending,
+    /// The operation was not authorized.
+    Denied,
+    /// Single-use authorization challenge.
+    Challenge {
+        /// Fresh router nonce.
+        challenge: [u8; 32],
+    },
+    /// Aggregate status without identities or traffic details.
+    Status {
+        /// Whether the owner paused new replica uploads.
+        uploads_paused: bool,
+        /// Whether the router is draining.
+        draining: bool,
+        /// Seconds since the router started.
+        uptime_seconds: u64,
+    },
+    /// The controller no longer has access.
+    Unlinked,
+}
+
+impl fmt::Debug for RouterAction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RouterAction([REDACTED])")
+    }
+}
+
+impl fmt::Debug for RouterRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RouterRequest([REDACTED])")
+    }
+}
+
+impl fmt::Debug for RouterResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RouterResponse([REDACTED])")
+    }
+}
+
+mod router_signature {
+    use serde::{Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        if bytes.len() != 64 {
+            return Err(serde::ser::Error::custom(
+                "invalid controller signature length",
+            ));
+        }
+        crate::byte_serde::serialize(bytes, serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        let bytes = crate::byte_serde::deserialize(deserializer)?;
+        if bytes.len() != 64 {
+            return Err(serde::de::Error::custom(
+                "invalid controller signature length",
+            ));
+        }
+        Ok(bytes)
+    }
+}
+
 /// Correlated request payloads sent inside `OverlayPacket::Call`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AppCall {
@@ -311,6 +425,11 @@ pub enum AppCall {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         wait: bool,
     },
+    /// A direct, independently authorized router operation.
+    RouterControl {
+        /// Private request body.
+        request: RouterRequest,
+    },
 }
 
 impl AppCall {
@@ -331,6 +450,7 @@ impl AppCall {
             Self::ReplicaProbe { .. } => "ReplicaProbe",
             Self::RouteDescriptorFetch { .. } => "RouteDescriptorFetch",
             Self::RelayForwardCheck { .. } => "RelayForwardCheck",
+            Self::RouterControl { .. } => "RouterControl",
             Self::Ping { .. } => "Ping",
         }
     }
@@ -469,6 +589,11 @@ pub enum AppReply {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         status: Option<ForwardingStatus>,
     },
+    /// Same-stream reply to a direct router control request.
+    RouterControl {
+        /// Private response body.
+        response: RouterResponse,
+    },
 }
 
 impl AppReply {
@@ -489,6 +614,7 @@ impl AppReply {
             Self::ReplicaProbeResult { .. } => "ReplicaProbeResult",
             Self::RouteDescriptorResult { .. } => "RouteDescriptorResult",
             Self::RelayForwardStatus { .. } => "RelayForwardStatus",
+            Self::RouterControl { .. } => "RouterControl",
             Self::Pong { .. } => "Pong",
             Self::Error { .. } => "Error",
         }
