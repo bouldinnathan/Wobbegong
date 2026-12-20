@@ -32,8 +32,24 @@ The trial upgraded from v0.1.2 one router at a time, preserved both
 identities and identified the older peer. Both clients received all six
 messages in order, including the queued messages after an outage and
 after rejecting a replacement key. Delivery and read receipts worked
-in both directions. Both router processes restarted. A complete host
-reboot and the separate Debian, Ubuntu and Arch checks remain open.
+in both directions. Both router processes restarted.
+
+On an Arch Linux VM a fresh signed v0.1.2 installation upgraded to
+v0.1.3 through pacman. Declining the full system upgrade left the
+machine unchanged. Accepting it migrated the old feed, and the separate
+automatic update opt-in enabled the timer. Enter chose a private interface
+and an independent router. A second machine connected on TCP 19410 using
+only the host and a verified fingerprint. After a full OS reboot, the
+same router identity, listener and update timer returned automatically.
+The second machine connected again. Uninstall removed the test services,
+timer, feed and package.
+
+Headless pairing passed on Arch and with the signed Debian package on an
+Ubuntu 26.04 VM. Both the default and a moved, explicitly selected vault
+rejected reuse of a pairing code, restarted locked, reopened the same
+account over SSH and released the vault lock on stop. Ubuntu 26.04 is
+outside the installer support list. The Ubuntu 24.04 and Debian 13
+installer checks are tracked separately in REL-13 and REL-14.
 
 ### Linux v0.1.2 release check
 
@@ -147,12 +163,12 @@ browser access behind SSH. Review protocol changes independently.
 - [x] REL-12 [released] Remove only project services, timers and feed entries on request. Preserve data by default and document separate permanent deletion.
 - [ ] REL-13 Verify fresh install and upgrade on Ubuntu 24.04, including APT migration and update preferences.
 - [ ] REL-14 Verify fresh install and upgrade on Debian 13, including removal, reinstall and same-account unlock.
-- [ ] REL-15 Verify fresh install and upgrade on Arch Linux, including pacman migration and full-system upgrade consent.
+- [x] REL-15 [released] Verify fresh install and upgrade on Arch Linux, including pacman migration and full-system upgrade consent.
 - [x] REL-16 [released] Verify fresh install and upgrade on Manjaro, including timer changes, removal and preserved node identity.
 - [x] REL-17 [released] Check Firefox and Chromium launcher pairing, a second browser, cancellation and manual recovery without leaking codes.
-- [ ] REL-18 Check headless pairing on both package families with default and selected vaults. Restart locked, unlock over SSH and release the vault on stop.
+- [x] REL-18 [released] Check headless pairing on both package families with default and selected vaults. Restart locked, unlock over SSH and release the vault on stop.
 - [x] REL-19 [released] Update PRIVACY.md and SECURITY.md. Link shipped capabilities to the exact release, including discovery limits, repair, streaming and disk use.
-- [ ] REL-20 [implemented] Make Enter accept a working default at every Wobbegong router prompt. Show plain-language examples and let users correct mistakes. On a fresh host with a usable LAN address, verify a second client can connect on TCP 19410 after setup and after reboot without an account or a manually entered address.
+- [x] REL-20 [released] Make Enter accept a working default at every Wobbegong router prompt. Show plain-language examples and let users correct mistakes. On a fresh host with a usable LAN address, verify a second client can connect on TCP 19410 after setup and after reboot without an account or a manually entered address.
 
 ### Router setup examples for REL-20
 

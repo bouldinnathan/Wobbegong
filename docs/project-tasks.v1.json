@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-20T11:32:44Z",
+  "updated_at": "2026-12-20T11:46:36Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Linux 0.1.3 published after the owner-approved two-network upgrade trial. Live APT and pacman downloads and signatures verified. NET-24 on dev confirms offline storage across router restart with sender retries disabled. Recipient proof clears the queue. Remaining work includes host reboot, Debian, Ubuntu, Arch, mesh routing, account recovery and mobile."
+      "note": "Linux v0.1.3 published. All 16 patch checks passed, including the installed two-router trial, Arch migration, automatic timer, accountless startup and reconnect after OS reboot. Headless pairing passed on both package families. NET-24 verified on dev. Android update checks passed with API 35. Ubuntu 24.04, Debian 13, private mesh routing, account recovery and signed mobile delivery remain open."
     },
     {
       "id": "B-02",

@@ -234,12 +234,21 @@ fn ui_request(addr: SocketAddr, path: &str, cookie: &str, body: Option<&str>) ->
     response
 }
 
-fn session_cookie(response: &str) -> &str {
-    response
+fn browser_auth(response: &str) -> String {
+    assert!(response.starts_with("HTTP/1.1 200 "));
+    let cookie = response
         .lines()
         .find_map(|line| line.strip_prefix("Set-Cookie: "))
         .and_then(|set_cookie| set_cookie.split(';').next())
-        .expect("the UI must issue a local browser session")
+        .expect("the UI must issue a local browser session");
+    let proof = response
+        .split_once(r#"name="wbg-origin-proof" content=""#)
+        .and_then(|(_, body)| body.split_once('"'))
+        .expect("pairing must return a separate browser proof")
+        .0;
+    assert!(proof.len() == 64 && proof.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    assert!(!cookie.contains(proof));
+    format!("{cookie}\r\nX-Wbg-Ui-Session: {proof}")
 }
 
 fn assert_launcher_needs_selection(launcher: &mut Command, guidance: &str) {
@@ -703,7 +712,8 @@ fn headless_service_and_control_cli_use_the_same_existing_vault() {
         assert_eq!(response.stdout, expected.as_bytes());
     }
     let pairing = ui_request(addr, "/pair", "", Some(&format!("code={}", code.trim())));
-    assert!(pairing.starts_with("HTTP/1.1 303 "));
+    let auth = browser_auth(&pairing);
+    assert!(ui_request(addr, "/api/v1/status", &auth, None).starts_with("HTTP/1.1 200 "));
     let account = request(
         root,
         None,
@@ -1180,11 +1190,10 @@ fn named_vault_uses_the_same_account_in_desktop_headless_and_cli() {
     assert!(issued.status.success());
     let code = String::from_utf8(issued.stdout).unwrap();
     let pairing = ui_request(addr, "/pair", "", Some(&format!("code={}", code.trim())));
-    assert!(pairing.starts_with("HTTP/1.1 303 "));
-    let cookie = session_cookie(&pairing);
+    let auth = browser_auth(&pairing);
     let unlocked = request(root, Some(&profile_dir), &["account", "unlock", PASSPHRASE]).unwrap();
     assert_eq!(unlocked["account_id"], account["account_id"]);
-    let browser_status = ui_request(addr, "/api/v1/status", cookie, None);
+    let browser_status = ui_request(addr, "/api/v1/status", &auth, None);
     let (_, body) = browser_status.split_once("\r\n\r\n").unwrap();
     let browser: Value = serde_json::from_str(body).unwrap();
     assert_eq!(browser["account"]["account_id"], account["account_id"]);
@@ -1196,7 +1205,7 @@ fn named_vault_uses_the_same_account_in_desktop_headless_and_cli() {
     let unused = String::from_utf8(unused.stdout).unwrap();
     let blocked = ui_request(addr, "/pair", "", Some(&format!("code={}", unused.trim())));
     assert!(blocked.starts_with("HTTP/1.1 403 "));
-    assert!(ui_request(addr, "/api/v1/status", cookie, None).starts_with("HTTP/1.1 200 "));
+    assert!(ui_request(addr, "/api/v1/status", &auth, None).starts_with("HTTP/1.1 200 "));
     drop(headless_browser);
 
     let legacy_default = root.join("share/wobbegong");
