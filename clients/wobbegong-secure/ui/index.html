@@ -928,8 +928,10 @@
               For a custom folder or named profile, use the same vault options you started with.
             </li>
             <li>Open the printed address locally or use the local end of your SSH tunnel. Keep the port private. Paste the one-use code within five minutes. If locked, choose <strong>Existing vault</strong> and enter the original passphrase.</li>
-            <li>Check your account ID and recent messages in the new browser. Only then, if you’re finished with the old browser, choose <strong>Disconnect this browser</strong> there. Both use the same vault on the original computer.</li>
+            <li>Confirm your account ID and recent message history in the new browser. Keep it open and unlocked. Both browsers still need the vault on the original computer.</li>
+            <li>When you’re finished with the old browser, choose <strong>Disconnect this browser</strong> there, or use the optional handoff below.</li>
           </ol>
+          <p><strong>Optional handoff.</strong> Find <strong>Browser session</strong> in <strong>Account and Vault</strong> in each browser. On the original computer, as the vault owner, run <code>wbg ui handoff OLD_ID --keep NEW_ID</code> with the same vault options as above. Replace <code>OLD_ID</code> and <code>NEW_ID</code> with the old and new session IDs. The command refuses to disconnect the old browser unless the new one has an active connection.</p>
         </details>
         <details id="recovery-files">
           <summary>I reinstalled Wobbegong or changed drives</summary>

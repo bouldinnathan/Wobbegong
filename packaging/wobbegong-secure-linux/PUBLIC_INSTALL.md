@@ -271,6 +271,31 @@ use that number for the **last** port in the SSH command. Leave the browser
 address on your workstation at `http://127.0.0.1:28421/`. Keep both ends
 on loopback. A router runs independently and needs no browser code.
 
+## Switch to a replacement browser
+
+Development builds after v0.1.4 can disconnect an old browser while checking
+that its replacement is connected to the same unlocked vault. Keep both
+windows open. Pair the new browser and check that you can read your history.
+Find the **Browser session** ID in **Account and Vault** in each window.
+
+Run this on the original host as the Linux user running Wobbegong. If you
+selected a service vault, add `--service-vault` after `wbg` in both commands.
+
+```sh
+(
+  wbg ui sessions &&
+  printf 'Old browser session ID to disconnect: ' && read -r old_id &&
+  printf 'New browser session ID to keep: ' && read -r new_id &&
+  wbg ui handoff "$old_id" --keep "$new_id"
+)
+```
+
+If either ID is missing, both are the same or the new browser has no active
+connection to the unlocked vault, the host leaves the old session alone.
+If the command loses its connection, check `wbg ui sessions` before retrying.
+The host checks access at the time of the switch. The replacement still
+depends on this host and its vault. It cannot recover a lost host.
+
 ## If a paired browser is lost or untrusted
 
 Use a trusted terminal on the host as the Linux user running Wobbegong.

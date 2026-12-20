@@ -10,7 +10,7 @@
 
 use std::fmt::Write as _;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
@@ -139,6 +139,8 @@ struct PairedBrowser {
     vault_generation: u64,
     // Dropped when this browser is disconnected. Existing requests stop then.
     lifetime: watch::Sender<()>,
+    // Only authenticated event streams in this lock generation hold clones.
+    event_streams: Arc<()>,
 }
 
 #[derive(Serialize)]
@@ -150,6 +152,17 @@ struct BrowserSessionSummary {
 #[derive(serde::Deserialize)]
 struct RevokeBrowserSession {
     id: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowserHandoff {
+    old_id: String,
+    keep_id: String,
+}
+
+fn valid_session_id(id: &str) -> bool {
+    id.len() == UI_SESSION_ID_HEX_LEN && id.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 impl UiPairingState {
@@ -349,6 +362,7 @@ a{{color:inherit}}form{{display:none}}
             origin_proof: origin_proof.clone(),
             vault_generation,
             lifetime: watch::channel(()).0,
+            event_streams: Arc::new(()),
         });
         if desktop {
             state.desktop = None;
@@ -381,8 +395,46 @@ a{{color:inherit}}form{{display:none}}
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(index) = state.session_index(candidate) {
             let session = &mut state.sessions[index];
-            session.vault_generation = session.vault_generation.max(vault_generation);
+            if session.vault_generation < vault_generation {
+                session.vault_generation = vault_generation;
+                session.event_streams = Arc::new(());
+            }
         }
+    }
+
+    fn event_stream(&self, candidate: &[u8], generation: u64) -> Option<Weak<()>> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let session = &state.sessions[state.session_index(candidate)?];
+        (session.vault_generation == generation).then(|| Arc::downgrade(&session.event_streams))
+    }
+
+    fn handoff(&self, request: BrowserHandoff, generation: u64) -> Result<()> {
+        if !valid_session_id(&request.old_id)
+            || !valid_session_id(&request.keep_id)
+            || request.old_id.eq_ignore_ascii_case(&request.keep_id)
+        {
+            return Err(DaemonError::InvalidInput(
+                "choose two distinct browser session IDs".into(),
+            ));
+        }
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        // A remembered session can outlive a browser window. Require an
+        // authenticated connection to the current open vault and do both
+        // lookups under the same registry lock as the removal.
+        let ready = state.sessions.iter().any(|session| {
+            session.id.eq_ignore_ascii_case(&request.keep_id)
+                && session.vault_generation == generation
+                && Arc::strong_count(&session.event_streams) > 1
+        });
+        let old = state
+            .sessions
+            .iter()
+            .position(|s| s.id.eq_ignore_ascii_case(&request.old_id));
+        let Some(index) = old.filter(|_| ready) else {
+            return Err(DaemonError::Conflict("browser handoff unavailable".into()));
+        };
+        state.sessions.swap_remove(index);
+        Ok(())
     }
 
     fn session_id(&self, candidate: &[u8]) -> Option<String> {
@@ -405,7 +457,7 @@ a{{color:inherit}}form{{display:none}}
     }
 
     fn revoke_session(&self, id: &str) -> Result<bool> {
-        if id.len() != UI_SESSION_ID_HEX_LEN || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        if !valid_session_id(id) {
             return Err(DaemonError::InvalidInput(
                 "expected a 16-digit hexadecimal browser session ID".into(),
             ));
@@ -1230,7 +1282,14 @@ async fn serve_ui_gateway_request(
         && seg_refs.as_slice() == ["api", "v1", "events"]
     {
         drop(body);
-        return stream_ndjson_events(stream, core, shutdown_rx, paired_generation).await;
+        let registration = match (&state.access, paired_generation) {
+            (UiAccess::Pairing(pairing), Some(generation)) => state
+                .browser_cookie(&parsed.headers)
+                .and_then(|token| pairing.event_stream(token.as_bytes(), generation)),
+            _ => None,
+        };
+        return stream_ndjson_events(stream, core, shutdown_rx, paired_generation, registration)
+            .await;
     }
 
     let _response_slot = match reserve_buffered_response(core, &parsed.method, &seg_refs).await {
@@ -1811,7 +1870,12 @@ async fn handle_ipc_connection(
             .iter()
             .map(String::as_str)
             .eq(["api", "v1", "ui", "revoke-session"]);
-    if list_sessions || revoke_session {
+    let handoff = parsed.method == "POST"
+        && segments
+            .iter()
+            .map(String::as_str)
+            .eq(["api", "v1", "ui", "handoff"]);
+    if list_sessions || revoke_session || handoff {
         let Some(ui) = pairing.get() else {
             return write_error_response(&mut stream, &DaemonError::NotFound("headless UI".into()))
                 .await;
@@ -1824,6 +1888,34 @@ async fn handle_ipc_connection(
                 &json!({ "sessions": ui.pairing.list_sessions() }),
             )
             .await;
+        }
+        if handoff {
+            let request = parse_json_body::<BrowserHandoff>(&body.bytes);
+            drop(body);
+            let result = {
+                let vault = core.unlocked.lock().await;
+                request.and_then(|request| {
+                    if vault.is_none() {
+                        return Err(DaemonError::Conflict(
+                            "unlock the replacement browser".into(),
+                        ));
+                    }
+                    ui.pairing
+                        .handoff(request, *core.subscribe_vault_locks().borrow())
+                })
+            };
+            return match result {
+                Ok(()) => {
+                    write_json_response(
+                        &mut stream,
+                        200,
+                        "OK",
+                        &json!({ "revoked": true, "kept": true }),
+                    )
+                    .await
+                }
+                Err(err) => write_error_response(&mut stream, &err).await,
+            };
         }
         let result = parse_json_body::<RevokeBrowserSession>(&body.bytes)
             .and_then(|request| ui.pairing.revoke_session(&request.id));
@@ -1928,7 +2020,7 @@ async fn handle_ipc_connection(
         && segments[2] == "events"
     {
         drop(body);
-        return stream_ndjson_events(&mut stream, &core, shutdown_rx, None).await;
+        return stream_ndjson_events(&mut stream, &core, shutdown_rx, None, None).await;
     }
 
     let path: Vec<_> = segments.iter().map(String::as_str).collect();
@@ -3184,6 +3276,7 @@ async fn stream_ndjson_events(
     core: &DaemonCore,
     shutdown_rx: watch::Receiver<bool>,
     paired_generation: Option<u64>,
+    registration: Option<Weak<()>>,
 ) -> Result<()> {
     let rx = core.subscribe_events();
     let mut vault_locks = core.subscribe_vault_locks();
@@ -3200,6 +3293,7 @@ async fn stream_ndjson_events(
         vault_locks,
         shutdown_rx,
         paired_generation.is_some(),
+        registration,
     )
     .await
 }
@@ -3211,6 +3305,7 @@ async fn write_event_stream(
     mut vault_locks: watch::Receiver<u64>,
     mut shutdown_rx: watch::Receiver<bool>,
     close_on_vault_lock: bool,
+    registration: Option<Weak<()>>,
 ) -> Result<()> {
     let headers = concat!(
         "HTTP/1.1 200 OK\r\n",
@@ -3223,6 +3318,9 @@ async fn write_event_stream(
     );
     write_http_parts(stream, STREAM_WRITE_TIMEOUT, &[headers.as_bytes()]).await?;
     write_ndjson_chunk(stream, initial).await?;
+    // An opening or failed stream cannot vouch for the replacement browser.
+    // This reference also drops on cancellation and early disconnect.
+    let connected = registration.as_ref().and_then(Weak::upgrade);
 
     let mut disconnect_probe = [0u8; 16];
     loop {
@@ -3263,6 +3361,7 @@ async fn write_event_stream(
         }
     }
 
+    drop(connected);
     write_http_parts(stream, STREAM_WRITE_TIMEOUT, &[b"0\r\n\r\n"]).await
 }
 
@@ -3907,6 +4006,7 @@ mod tests {
                 locks_rx,
                 shutdown_rx,
                 false,
+                None,
             ),
         )
         .await

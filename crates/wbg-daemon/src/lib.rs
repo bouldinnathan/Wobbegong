@@ -986,6 +986,13 @@ mod tests {
                 &serde_json::json!({"id": id}).to_string(),
             )
         };
+        let handoff = |old_id: &str, keep_id: &str| {
+            owner_request(
+                "POST",
+                "/api/v1/ui/handoff",
+                &serde_json::json!({"old_id": old_id, "keep_id": keep_id}).to_string(),
+            )
+        };
         let code = access_code(&raw_http(ipc, &mint).await);
         let pair = |code: &str, origin: &str| {
             format!(
@@ -1037,6 +1044,7 @@ mod tests {
             ("GET", "/api/v1/ui/url"),
             ("GET", "/api/v1/ui/sessions"),
             ("POST", "/api/v1/ui/revoke-session"),
+            ("POST", "/api/v1/ui/handoff"),
             ("POST", "/api/v1/ui/cancel-code"),
             ("POST", "/api/v1/ui/lockdown"),
             ("POST", "/api/v1/host/dm-file/export"),
@@ -1176,6 +1184,11 @@ mod tests {
         let locked_status = json_body(&locked_status);
         assert_eq!(locked_status["unlocked"], false);
         assert_eq!(locked_status["vault_lock_generation"], generation);
+        let transfer = handoff(
+            &first_id.to_ascii_uppercase(),
+            &second_id.to_ascii_uppercase(),
+        );
+        assert!(raw_http(ipc, &transfer).await.starts_with("HTTP/1.1 409 "));
         let reopened = raw_http(
             ipc,
             &owner_request(
@@ -1232,6 +1245,15 @@ mod tests {
         let first_reopened =
             raw_http(ui, &browser_unlock(cookie, "headless-session-fixture")).await;
         assert!(first_reopened.starts_with("HTTP/1.1 200 "));
+        for invalid in [
+            handoff("invalid", second_id),
+            handoff(&first_id, "invalid"),
+            handoff(&first_id, &first_id.to_ascii_uppercase()),
+        ] {
+            assert!(raw_http(ipc, &invalid).await.starts_with("HTTP/1.1 400 "));
+        }
+        // A host unlock did not reauthorize the other browser's previous stream.
+        assert!(raw_http(ipc, &transfer).await.starts_with("HTTP/1.1 409 "));
         let contacts = raw_http(ui, &request("/api/v1/contacts", cookie, "GET")).await;
         assert!(contacts.starts_with("HTTP/1.1 200 "));
         let blocked = raw_http(ui, &request("/api/v1/contacts", second_cookie, "GET")).await;
@@ -1243,6 +1265,13 @@ mod tests {
         )
         .await;
         assert!(second_reopened.starts_with("HTTP/1.1 200 "));
+        // The replacement has authenticated but has not resumed live events.
+        assert!(raw_http(ipc, &transfer).await.starts_with("HTTP/1.1 409 "));
+        assert!(
+            raw_http(ui, &request("/api/v1/contacts", cookie, "GET"))
+                .await
+                .starts_with("HTTP/1.1 200 ")
+        );
         let (mut events, mut second_events) =
             tokio::join!(open_events(cookie), open_events(second_cookie));
         let latest = read_event(&mut second_events, "peer_status").await;
@@ -1252,15 +1281,33 @@ mod tests {
         let bad_origin =
             disconnect.replacen("\r\n\r\n", "\r\nOrigin: https://example.invalid\r\n\r\n", 1);
         assert!(raw_http(ui, &bad_origin).await.starts_with("HTTP/1.1 401 "));
+        // Independently revoked sessions cannot replace an active browser.
+        let spare_code = access_code(&raw_http(ipc, &mint).await);
+        let spare_cookie = browser_auth(&raw_http(ui, &pair(&spare_code, &origin)).await);
+        let spare =
+            json_body(&raw_http(ui, &request("/api/v1/status", &spare_cookie, "GET")).await);
+        let spare_id = spare["browser_session_id"].as_str().unwrap();
         let retained_code = access_code(&raw_http(ipc, &mint).await);
         assert!(
             raw_http(ipc, &revoke_one("invalid"))
                 .await
                 .starts_with("HTTP/1.1 400 ")
         );
-        let revoked_one = raw_http(ipc, &revoke_one(&first_id)).await;
+        let revoked_one = raw_http(ipc, &revoke_one(spare_id)).await;
         assert!(revoked_one.starts_with("HTTP/1.1 200 "));
         assert_eq!(json_body(&revoked_one)["revoked"], true);
+        assert!(
+            raw_http(ipc, &handoff(&first_id, spare_id))
+                .await
+                .starts_with("HTTP/1.1 409 ")
+        );
+        let transferred = raw_http(ipc, &transfer).await;
+        assert!(transferred.starts_with("HTTP/1.1 200 "));
+        assert_eq!(
+            json_body(&transferred),
+            serde_json::json!({"revoked": true, "kept": true})
+        );
+        assert!(raw_http(ipc, &transfer).await.starts_with("HTTP/1.1 409 "));
         assert_eq!(
             json_body(&raw_http(ipc, &revoke_one(&first_id)).await)["revoked"],
             false
@@ -1270,7 +1317,7 @@ mod tests {
         assert_eq!(listing_after["sessions"][0]["id"], second_id);
         timeout(Duration::from_secs(2), events.read_to_end(&mut Vec::new()))
             .await
-            .expect("targeted revocation closes the first active event stream")
+            .expect("handoff closes the first active event stream")
             .unwrap();
         assert!(
             raw_http(ui, &request("/api/v1/status", cookie, "GET"))
