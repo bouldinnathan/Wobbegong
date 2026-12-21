@@ -204,6 +204,9 @@ pub(crate) struct MediaRelayStatus {
     /// Local monitoring preference. Never sent with the relay probe.
     #[serde(skip_serializing_if = "Option::is_none")]
     copy_goal: Option<u8>,
+    /// Encrypted size of one full copy, independent of the number reported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ciphertext_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     relays: Option<Vec<RelayProbeReport>>,
 }
@@ -720,12 +723,10 @@ impl DaemonCore {
             let guard = self.unlocked.lock().await;
             let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
             let attachment = message_attachment(rt, message_id, index)?;
-            validate_replica_extent(&attachment)?;
+            let ciphertext_bytes = validate_replica_extent(&attachment)?;
             let cid = parse_wbg0_or_hex_32(&attachment.blob_cid)?;
             let key = Zeroizing::new(parse_wbg0_or_hex_32(&attachment.media_key)?);
             let handle = media_replica_handle(&cid, &MediaKey::from_bytes(*key));
-            let ciphertext_bytes =
-                attachment.total_bytes + u64::from(attachment.chunk_count) * TAG_BYTES as u64;
             (Arc::downgrade(&rt.vault), handle, ciphertext_bytes)
         };
         self.probe_attachment_relays(
@@ -789,6 +790,7 @@ impl DaemonCore {
         }
         if message.scope_kind == MessageScopeKind::Dm {
             status.copy_goal = rt.vault.relay_copy_goal(&message.scope_id)?;
+            status.ciphertext_bytes = include_details.then_some(ciphertext_bytes);
         }
         let count =
             u32::try_from(ciphertext_bytes.div_ceil((MEDIA_CHUNK_BYTES + TAG_BYTES) as u64))

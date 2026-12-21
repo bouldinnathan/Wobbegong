@@ -8033,9 +8033,13 @@
     }
   }
 
-  function describeRelayCopies(status, contactId = null) {
-    const goal = contactId && state.relayCopyGoals
+  function relayCopyGoal(status, contactId) {
+    return contactId && state.relayCopyGoals
       ? state.relayCopyGoals.goals.get(contactId) : status.copy_goal;
+  }
+
+  function describeRelayCopies(status, contactId = null) {
+    const goal = relayCopyGoal(status, contactId);
     const complete = status.complete || 0;
     const retention = complete > 0 ? relayRetentionAdvice(status, Boolean(contactId)) : "";
     if (goal > 0) {
@@ -8095,11 +8099,13 @@
 
   function rememberRelayProbeDetails(path, status, blobId) {
     const reports = state.relayCopyReports;
+    const previous = reports.get(path);
     reports.delete(path);
     if (reports.size >= MAX_RELAY_COPY_REPORTS) {
       reports.delete(reports.keys().next().value);
     }
     const result = { ...status, blobId, checkedAt: new Date().toLocaleTimeString() };
+    result.reservePercent = previous?.blobId === blobId ? previous?.reservePercent : undefined;
     reports.set(path, result);
     return result;
   }
@@ -9025,6 +9031,54 @@
       .filter(Boolean).join(" · ");
   }
 
+  function renderRelayStorageEstimate(container, report, contactId) {
+    container.replaceChildren();
+    if (!contactId || !report) return;
+    const goal = relayCopyGoal(report, contactId);
+    const bytes = report.ciphertext_bytes;
+    if (!Number.isInteger(goal) || goal < 1 || goal > 32 ||
+        !Number.isSafeInteger(bytes) || bytes <= 0 || !Number.isSafeInteger(bytes * goal * 100) ||
+        !Number.isSafeInteger(report.complete) || report.complete < 0) return;
+    const details = makeEl("details", "attachment-local-copy");
+    details.appendChild(makeEl("summary", "btn btn-xs btn-secondary", "Estimate relay storage"));
+    const planned = goal * bytes;
+    const extra = Math.max(0, goal - report.complete) * bytes;
+    const copies = goal === 1 ? " copy" : " copies";
+    details.appendChild(makeEl("p", "muted-note",
+      formatByteSize(planned) + " for " + goal + copies + " including encryption. " +
+      formatByteSize(extra) + " beyond the complete copies reported."));
+    const label = makeEl("label", "field-label", "Reserve percent");
+    const reserve = makeEl("input", "field-input field-input-sm");
+    reserve.type = "number";
+    reserve.min = "0";
+    reserve.max = "100";
+    reserve.step = "1";
+    reserve.inputMode = "numeric";
+    reserve.setAttribute("aria-label", "Reserve percent");
+    reserve.value = String(report.reservePercent ?? 10);
+    label.appendChild(reserve);
+    details.appendChild(label);
+    const estimate = makeEl("p", "muted-note");
+    estimate.setAttribute("role", "status");
+    const update = () => {
+      const valid = /^\d{1,3}$/.test(reserve.value) && Number(reserve.value) <= 100;
+      reserve.setAttribute("aria-invalid", String(!valid));
+      if (!valid) {
+        estimate.textContent = "Choose a whole number from 0 to 100.";
+        return;
+      }
+      report.reservePercent = Number(reserve.value);
+      const headroom = Math.ceil(planned * report.reservePercent / 100);
+      estimate.textContent = formatByteSize(headroom) + " reserve · " + formatByteSize(planned + headroom) + " total";
+    };
+    reserve.addEventListener("input", update);
+    update();
+    details.appendChild(estimate);
+    details.appendChild(makeEl("p", "muted-note",
+      "Estimate for this file only. Excludes disk and database overhead. No space is reserved or charged."));
+    container.appendChild(details);
+  }
+
   function renderRelayCopyCheck(message, attachmentIndex, filename, blobId) {
     const attachment = relayAttachmentPath(message.message_id, attachmentIndex);
     const contactId = message.scope_kind === "dm" ? message.scope_id : null;
@@ -9038,16 +9092,19 @@
     summary.setAttribute("role", "status");
     const list = makeEl("ul", "relay-copy-details muted-note");
     list.setAttribute("aria-label", "Last relay check");
+    const estimate = makeEl("div");
     const renderCheck = (last) => {
       summary.classList.toggle("hidden", !last);
       summary.textContent = last ? "Last check " + last.checkedAt + " · " + describeRelayCopies(last, contactId) : "";
       renderRelayProbeDetails(list, last?.relays);
+      renderRelayStorageEstimate(estimate, last, contactId);
     };
     if (state.relayCopyReports.get(attachment)?.blobId !== blobId) state.relayCopyReports.delete(attachment);
     renderCheck(state.relayCopyReports.get(attachment));
     report.appendChild(button);
     report.appendChild(summary);
     report.appendChild(list);
+    report.appendChild(estimate);
     button.type = "button";
     button.setAttribute("aria-label", label + " for " + filename);
     button.disabled = pending;

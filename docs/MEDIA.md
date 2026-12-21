@@ -303,6 +303,20 @@ for the same router key. Different keys can belong to one operator.
 The timestamp is the last check. Check again after a repair or network
 change. Use **Relay copy** to choose another destination.
 
+In development builds after v0.1.4, expand **Estimate relay storage** on
+the checked DM attachment. A 19-byte encrypted file with a three-copy goal
+needs 57 bytes for the payloads. If one relay reports a complete copy, two
+more full copies would take 38 bytes. The default 10% reserve adds 6 bytes
+to the goal, rounded up once, for a total of 63 bytes.
+
+Try a different whole percentage from 0 to 100. This changes only that
+estimate while the report is in memory. It makes no router request. The
+calculation includes encryption tags and excludes disk and database
+overhead. A partial copy may already use space. Repeated references to the
+same file can use the same copy, so avoid adding their estimates together.
+No capacity or credit is granted. Detailed DM checks expose the encrypted
+size of one copy as `ciphertext_bytes` in the terminal.
+
 ### Choose where new DM files go
 
 In development builds, open the conversation and choose **Inspector →

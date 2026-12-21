@@ -3557,7 +3557,8 @@ globalThis.window = {
       }
       if (path === "/api/v1/messages/seed-read-msg-1/attachments/2/check-relays" &&
           relayGoalChanges.at(-1)?.copies === 3) {
-        return Response.json({ complete: 1, partial: 0, expired: 0, missing: 0, unchecked: 1, copy_goal: 3, relays: [
+        return Response.json({ complete: 1, partial: 0, expired: 0, missing: 0, unchecked: 1,
+          copy_goal: 3, ciphertext_bytes: 19, relays: [
           { relay_spec: restoreRelaySpec, status: "complete" },
           { relay_spec: handoffDestinationSpec, status: "unchecked" },
         ] });
@@ -7285,12 +7286,35 @@ if (!goalReport.includes("1 of 3") || !goalReport.includes("1 unchecked") ||
     !attachmentRelayChecks.at(-1).body.include_details || mediaDownloads.length !== downloadsBeforeGoal) {
   throw new Error("Only complete relay copies count toward the goal, even when a copy is available offline");
 }
+{
+  const estimate = findNodes(attachmentCard("offline.webm"), node =>
+    node.tagName === "SUMMARY" && node.textContent === "Estimate relay storage")[0]?.parentNode;
+  if (estimate?.tagName !== "DETAILS") throw new Error("The checked DM file needs a storage estimate");
+  const uploads = mediaUploads.length;
+  estimate.open = true;
+  await estimate.dispatch("toggle");
+  const reserve = findNodes(estimate, node =>
+    node.tagName === "INPUT" && node.getAttribute("aria-label") === "Reserve percent")[0];
+  if (String(reserve?.value) !== "10" ||
+      !["57 B for 3 copies", "38 B", "6 B reserve", "63 B total"].every(part => collectText(estimate).includes(part))) {
+    throw new Error("Count encrypted bytes for three copies, two beyond reports, and round the 10% reserve up once");
+  }
+  for (const [percent, expected] of [["0", "57 B total"], ["101", "0 to 100"], ["25", "72 B total"]]) {
+    reserve.value = percent;
+    await reserve.dispatch("input");
+    if (!collectText(estimate).includes(expected)) throw new Error("Wrong relay estimate at " + percent + "%");
+  }
+  if (mediaUploads.length !== uploads || relayVerifyCalls.length || seedCalls.length || relayGoalChanges.length !== 1) {
+    throw new Error("Estimating storage must stay local and leave the saved goal unchanged");
+  }
+}
 goalInput.value = "0";
 await goalForm.dispatch("submit");
 if (relayGoalChanges.length !== 2 || relayGoalChanges[1].contact_id !== bobAlertsContact ||
     relayGoalChanges[1].copies !== 0 || attachmentRelayChecks.length + videoRelayChecks.length !== checksBeforeGoal + 1 ||
+    collectText(attachmentCard("offline.webm")).includes("57 B for 3 copies") ||
     mediaDownloads.length !== downloadsBeforeGoal || relayRestoreCalls.length || relayScheduleCalls.length) {
-  throw new Error("Clearing the DM copy goal must not start another check or transfer");
+  throw new Error("Clearing the DM copy goal must drop its estimate without another check or transfer");
 }
 nextRelayCheck = { complete: 1, earliest_relay_expiry_ms: relayDeadline };
 await findNodes(attachmentCard("offline.webm"), node =>

@@ -6894,6 +6894,7 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
     let mut expected_details = [(&full_spec, "missing"), (&replacement_spec, "complete")];
     expected_details.sort_unstable_by_key(|(spec, _)| *spec);
     let mut detailed_file_status = expected_file_status;
+    detailed_file_status["ciphertext_bytes"] = json!(10 + 16);
     detailed_file_status["relays"] = json!(
         expected_details
             .into_iter()
@@ -7403,6 +7404,8 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
         .await;
     assert_eq!(code, 200);
     assert_eq!(details["unchecked"], 1);
+    assert_eq!(details["copy_goal"], 3);
+    assert_eq!(details["ciphertext_bytes"], used);
     assert_eq!(details["earliest_relay_expiry_ms"], expiry);
     assert!(details["relays"].as_array().unwrap().contains(&json!({
         "relay_spec": source_spec, "status": "complete", "expires_at_ms": expiry,

@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-21T00:15:56Z",
+  "updated_at": "2026-12-21T00:20:02Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Dev linked accounts can read one hour of new router totals after operator opt-in. Old counts stayed local. Expiry, cancellation, restart, replay refusal and unlink passed. These measurements earn no credit."
+      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Dev DM storage estimates count each encrypted copy once and round the adjustable reserve up once on the total. Recalculating sent no requests. This does not allocate space or provide sponsorship."
     },
     {
       "id": "B-02",
