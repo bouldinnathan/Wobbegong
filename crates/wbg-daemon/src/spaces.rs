@@ -270,6 +270,34 @@ const SPACE_RULES_V1: &[&str] = &[
     "After removal, this app clears local channel history when it learns of the change. Offline devices may learn later. Saved downloads and screenshots can remain.",
 ];
 
+fn house_rules_digest(text: Option<&str>) -> Result<Option<[u8; 32]>> {
+    let Some(text) = text else { return Ok(None) };
+    if text.is_empty() || text.len() > 2048 || text.trim() != text ||
+        text.chars().any(|c| (c != '\n' && c.is_control()) ||
+            matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+    {
+        return Err(DaemonError::InvalidInput(
+            "Use up to 2,048 bytes of plain text for the house rules.".into(),
+        ));
+    }
+    Ok(Some(*blake3::hash(text.as_bytes()).as_bytes()))
+}
+
+fn seal_space_membership(
+    rt: &UnlockedRuntime,
+    id: &str,
+    epoch_key: &SpaceEpochKey,
+    members: &[IdentityDescriptor],
+    rules: Option<&str>,
+) -> Result<SpaceEpochBundle> {
+    Ok(match house_rules_digest(rules)? {
+        Some(digest) => {
+            SpaceEpochBundle::seal_with_house_rules(&rt.identity, id, epoch_key, members, digest)?
+        }
+        None => SpaceEpochBundle::seal(&rt.identity, id, epoch_key, members)?,
+    })
+}
+
 impl DaemonCore {
     // -------------------------------------------------------------------------
     // Serverless Spaces: Create, List, Channel, Invite, Join & Epoch Revocation
@@ -294,11 +322,12 @@ impl DaemonCore {
             let now_ms = unix_ms();
             let epoch = 1u64;
             let epoch_key = SpaceEpochKey::generate(epoch)?;
-            let bundle = SpaceEpochBundle::seal(
-                &rt.identity,
+            let bundle = seal_space_membership(
+                rt,
                 &space_id,
                 &epoch_key,
                 std::slice::from_ref(&rt.descriptor),
+                req.house_rules_v1.as_deref(),
             )?;
             // A DHT address depends on owner and schema, not the record
             // secret. Give each new Space a distinct roster without changing
@@ -315,6 +344,7 @@ impl DaemonCore {
 
             let space_rec = SpaceRecord {
                 space_id: space_id.clone(),
+                house_rules_v1: req.house_rules_v1,
                 name: name.clone(),
                 owner_id: rt.account_id_str.clone(),
                 epoch,
@@ -738,12 +768,16 @@ impl DaemonCore {
         let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
         let review = Self::join_review(rt, &pkg, &bundle)?;
         let cap = Self::space_member_cap(&pkg, &bundle)?;
-        Ok(json!({
+        let mut response = json!({
             "space_name": sanitize_space_or_channel_name(&pkg.name, "space name")?,
             "member_count": bundle.entries.len(), "review": review, "rules": SPACE_RULES_V1,
             "legacy_record": legacy_manifest(&cap),
             "record_conflict": Self::space_record_conflict(rt, &pkg, &cap)?,
-        }))
+        });
+        if let Some(text) = pkg.house_rules_v1 {
+            response["house_rules_v1"] = text.into();
+        }
+        Ok(response)
     }
 
     pub(crate) async fn dismiss_space_invitation(
@@ -867,11 +901,15 @@ impl DaemonCore {
                 "access_revision": rt.vault.space_access_revision(id)?,
             }))
         };
-        Ok(json!({
+        let mut response = json!({
             "rules_version": SPACE_RULES_VERSION, "rules": SPACE_RULES_V1,
             "legacy_record": legacy_space_record(space),
             "accepted_at_ms": accepted, "local_removal": removal,
-        }))
+        });
+        if let Some(text) = &space.house_rules_v1 {
+            response["house_rules_v1"] = json!(text);
+        }
+        Ok(response)
     }
 
     /// Forget one joined Space without publishing a roster or claiming the
@@ -947,6 +985,11 @@ impl DaemonCore {
     /// Join only after the recipient accepts this exact offer and rules version.
     pub(crate) async fn join_space(&self, req: JoinSpaceRequest) -> Result<SpaceEnvelopeResponse> {
         let (pkg, pending) = self.join_package(&req).await?;
+        if pkg.house_rules_v1.is_some() != req.accept_house_rules_v1 {
+            return Err(DaemonError::InvalidInput(
+                "Review and separately accept this Space's house rules before joining.".into(),
+            ));
+        }
         let review = req.accept.as_ref().ok_or_else(|| {
             DaemonError::InvalidInput("Review and accept the Space rules before joining.".into())
         })?;
@@ -1033,7 +1076,10 @@ impl DaemonCore {
         }
         let advertised = Self::space_member_cap(&current, &roster)
             .map_err(|_| DaemonError::SpaceMembershipUnavailable)?;
-        if advertised.record_id != cap.record_id || advertised.secret != cap.secret {
+        if advertised.record_id != cap.record_id
+            || advertised.secret != cap.secret
+            || current.house_rules_v1 != pkg.house_rules_v1
+        {
             return Err(DaemonError::SpaceMembershipUnavailable);
         }
         Ok(())
@@ -1138,11 +1184,18 @@ impl DaemonCore {
             }
 
             let remaining_descriptors = Self::collect_member_descriptors(rt, &members)?;
-            let (new_epoch_key, new_bundle) = SpaceEpochBundle::rotate_epoch(
-                &rt.identity,
+            let new_epoch_key = SpaceEpochKey::generate(
+                space
+                    .epoch
+                    .checked_add(1)
+                    .ok_or(CryptoError::InvalidSessionState)?,
+            )?;
+            let new_bundle = seal_space_membership(
+                rt,
                 space_id,
-                space.epoch,
+                &new_epoch_key,
                 &remaining_descriptors,
+                space.house_rules_v1.as_deref(),
             )?;
             let next_epoch = new_epoch_key.epoch();
 
@@ -1284,6 +1337,11 @@ impl DaemonCore {
         pkg: &SpaceSyncPackage,
         bundle: &SpaceEpochBundle,
     ) -> Result<RecordCapability> {
+        // Signed removal is processed first, even if someone stripped the
+        // separate owner text. Never display or activate unverified rules.
+        if house_rules_digest(pkg.house_rules_v1.as_deref())? != bundle.house_rules_v1_digest {
+            return Err(DaemonError::SpaceMembershipUnavailable);
+        }
         let cap = RecordCapability::decode_token(&pkg.dht_member_cap_token)?;
         if cap.owner_pk != bundle.issuer.ed25519_pk
             || cap.writer_secret.is_some()
@@ -1350,6 +1408,7 @@ impl DaemonCore {
         Self::space_member_cap(pkg, bundle)?;
         let summary = SpaceRecord {
             space_id: pkg.space_id.clone(),
+            house_rules_v1: pkg.house_rules_v1.clone(),
             name: sanitize_space_or_channel_name(&pkg.name, "space name")?,
             owner_id: pkg.owner_id.clone(),
             epoch: bundle.epoch,
@@ -1480,6 +1539,7 @@ impl DaemonCore {
 
             let space_rec = SpaceRecord {
                 space_id: pkg.space_id.clone(),
+                house_rules_v1: pkg.house_rules_v1.clone(),
                 name: sanitize_space_or_channel_name(&pkg.name, "space name")?,
                 owner_id: pkg.owner_id.clone(),
                 epoch: epoch_key.epoch(),
@@ -4063,6 +4123,9 @@ impl DaemonCore {
                     || bundle.issuer.account_id().to_wbg0_string() != space.owner_id
                     || bundle.space_id != space.space_id
                     || bundle.epoch != space.epoch
+                    || pkg.house_rules_v1 != space.house_rules_v1
+                    || house_rules_digest(pkg.house_rules_v1.as_deref())?
+                        != bundle.house_rules_v1_digest
                 {
                     return Ok(false);
                 }
@@ -4161,12 +4224,13 @@ impl DaemonCore {
         let epoch_key = reconstruct_space_epoch_key(space)?;
         let members = space.member_ids()?;
         let descriptors = Self::collect_member_descriptors(rt, &members)?;
-        Ok(SpaceEpochBundle::seal(
-            &rt.identity,
+        seal_space_membership(
+            rt,
             &space.space_id,
             &epoch_key,
             &descriptors,
-        )?)
+            space.house_rules_v1.as_deref(),
+        )
     }
 
     fn build_space_sync_package(
@@ -4211,6 +4275,7 @@ impl DaemonCore {
 
         Ok(SpaceSyncPackage {
             space_id: space.space_id.clone(),
+            house_rules_v1: space.house_rules_v1.clone(),
             name: space.name.clone(),
             owner_id: space.owner_id.clone(),
             epoch_bundle_bytes: bundle.to_bytes()?,

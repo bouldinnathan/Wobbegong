@@ -2339,6 +2339,27 @@ body.pairing {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
+.house-rules, #create-space-house[open] {
+  padding: 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+}
+#create-space-house summary {
+  cursor: pointer;
+}
+#create-space-house[open] summary {
+  margin-bottom: 10px;
+}
+#create-space-house textarea {
+  width: 100%;
+  resize: vertical;
+}
+.house-rules [dir="auto"] {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  unicode-bidi: plaintext;
+  margin-block: 10px;
+}
 :is(#space-post-export, #space-local-removal) {
   border-top: 1px solid var(--border-strong);
   padding-top: 12px;

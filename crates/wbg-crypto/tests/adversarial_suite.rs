@@ -496,6 +496,40 @@ fn space_epoch_bundle_member_revocation() {
     assert_eq!(parsed_ep1.open(&alice).unwrap(), epoch1_key);
     assert_eq!(parsed_ep1.open(&bob).unwrap(), epoch1_key);
     assert_eq!(parsed_ep1.open(&mallory).unwrap(), epoch1_key);
+    assert!(
+        serde_json::to_value(&parsed_ep1)
+            .unwrap()
+            .get("house_rules_v1_digest")
+            .is_none()
+    );
+
+    // Existing clients ignore unknown fields. Only the original terms can
+    // accompany the issuer's signature, including when there were no rules.
+    let digest = [42; 32];
+    let mut altered = parsed_ep1.clone();
+    altered.house_rules_v1_digest = Some(digest);
+    assert_eq!(
+        altered.verify(),
+        Err(CryptoError::SignatureVerificationFailed)
+    );
+    let with_rules = SpaceEpochBundle::seal_with_house_rules(
+        &alice,
+        &parsed_ep1.space_id,
+        &epoch1_key,
+        &[alice.descriptor(), bob.descriptor()],
+        digest,
+    )
+    .unwrap();
+    let mut parsed = SpaceEpochBundle::from_bytes(&with_rules.to_bytes().unwrap()).unwrap();
+    assert_eq!(parsed.house_rules_v1_digest, Some(digest));
+    assert_eq!(parsed.open(&bob).unwrap(), epoch1_key);
+    for terms in [None, Some([43; 32])] {
+        parsed.house_rules_v1_digest = terms;
+        assert_eq!(
+            parsed.verify(),
+            Err(CryptoError::SignatureVerificationFailed)
+        );
+    }
 
     // Rotate to Epoch 2, revoking Mallory.
     let (epoch2_key, bundle_ep2) = SpaceEpochBundle::rotate_epoch(

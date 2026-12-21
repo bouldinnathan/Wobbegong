@@ -419,7 +419,9 @@ Check the owner’s full account ID with someone you trust. An invitation’s
 display name can be misleading.
 
 Read the member count and all the rules. To join, tick **I agree to these
-Space rules** and select **Accept and join**. To clear a pending invitation
+Space rules**. If the owner added house rules, read the separate box and
+tick **I also agree to the owner’s house rules**. Select **Accept and join**.
+To clear a pending invitation
 locally, select **Dismiss invitation**. Dismissing leaves the owner’s member
 list intact. Ask the owner to remove you if you want to leave that list.
 Another invitation may arrive. Blocking requests from that owner clears
@@ -429,7 +431,8 @@ their pending invitations and prevents new ones.
 listed your account as a member. The development client verifies the
 signed roster and keeps the invitation unopened in the encrypted vault.
 It does not join channels, fetch history, adopt the invitation’s routes or
-open that key during review. Older clients can open the invitation directly.
+open that key during review. Older clients can open invitations for Spaces
+without house rules directly. They cannot verify new house-rule invitations.
 Each pending offer expires seven days after first receipt. The vault holds
 up to 128 offers totaling 8 MiB of invitation data. Dismissing or expiring
 an offer does not invalidate a separately copied code.
@@ -439,9 +442,21 @@ the local cache and already connected routers. A signed invitation still
 works offline, so the device may learn about a removal later. Membership
 and the acceptance record are saved together. **Space rules** shows the
 current version and the local acceptance time. Owners and people who
-joined on older builds may have no recorded agreement. This first version
-has fixed rules. Owner-written policies and changes to terms are still
-under development.
+joined on older builds may have no recorded agreement.
+
+**Creating a Space with house rules.** In **Spaces & channels**, expand
+**Add house rules** before creating the Space. Use up to 2,048 bytes of
+plain text. Anyone with the invitation can read it. The text is fixed
+for that Space. Choosing no house rules keeps the existing invitation
+format. Changing the rules later is not supported.
+
+The owner signs a digest of the exact text with the membership list.
+Wobbegong refuses a changed or missing copy and requires separate local
+agreement before activation. Leaving clears the text from the active
+Space. A record of the accepted digest prevents a different version
+from silently replacing it on rejoin. House rules cannot grant software
+permissions, impose automatic deletion or prevent an outside recording.
+An owner does not receive proof of a member’s agreement.
 
 For a [terminal walkthrough](../crates/wbg-daemon/README.md#review-a-space-before-joining),
 run `wbg spaces list`. Keep invitation codes private.

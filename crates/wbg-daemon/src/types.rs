@@ -910,10 +910,14 @@ pub struct MarkReadResponse {
 }
 
 /// Request body for `POST /api/v1/spaces`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateSpaceRequest {
     /// Human-readable Space name.
     pub name: String,
+    /// Optional immutable owner text, separate from the platform disclosures.
+    #[serde(default)]
+    pub house_rules_v1: Option<String>,
 }
 
 /// Public channel view inside a [`SpaceView`].
@@ -1089,6 +1093,9 @@ pub struct JoinSpaceRequest {
     /// Required to activate a membership. Omit when asking for review.
     #[serde(default)]
     pub accept: Option<SpaceJoinReview>,
+    /// Separate acknowledgment of the owner's exact text in this reviewed package.
+    #[serde(default)]
+    pub accept_house_rules_v1: bool,
 }
 
 impl fmt::Debug for JoinSpaceRequest {
@@ -1782,6 +1789,9 @@ pub struct DmReceiptKey(pub(crate) [u8; 32]);
 pub struct SpaceSyncPackage {
     /// Space identifier.
     pub space_id: String,
+    /// Must match the optional digest authenticated in the membership bundle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub house_rules_v1: Option<String>,
     /// Space display name.
     pub name: String,
     /// Owner `AccountId`.

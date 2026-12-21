@@ -57,6 +57,8 @@ mod router_settings;
 mod update_status;
 
 const MAX_PASSPHRASE_INPUT_BYTES: usize = 4096;
+const MAX_HOUSE_RULES_BYTES: usize = 2048;
+const CREATE_WITH_RULES_PATH: &str = "/api/v1/spaces/create-with-rules";
 const MAX_ARCHIVE_SEARCH_INPUT_BYTES: usize = 16 * 1024;
 const MAX_ARCHIVE_SNAPSHOT_FILE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_ARCHIVE_SELECTION_BYTES: usize = 64 * 1024 * 1024;
@@ -208,7 +210,7 @@ fn send_ipc_to(
         };
         return Ok((status_code, refusal));
     }
-    if (path == UI_LOCKDOWN_PATH && status_code == 404)
+    if (matches!(path, UI_LOCKDOWN_PATH | CREATE_WITH_RULES_PATH) && status_code == 404)
         || (matches!(path, "/api/v1/host/router-health" | DIRECTORY_PROBE_PATH)
             && status_code != 200)
         || (matches!(path, UI_HANDOFF_PATH | UI_REVOKE_OTHERS_PATH) && status_code != 200)
@@ -2326,13 +2328,57 @@ fn terminal_json(value: &Value) -> String {
     output
 }
 
-fn space_rules_text(rules: &Value, version: &Value) -> Option<String> {
+fn checked_house_rules(raw: &str) -> Option<&str> {
+    // Check controls before trimming, including stray CR, escape and bidi controls.
+    if raw.chars().any(|ch| {
+        (ch.is_control() && ch != '\n')
+            || matches!(
+                ch,
+                '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+            )
+    }) {
+        return None;
+    }
+    let rules = raw.trim();
+    (!rules.is_empty() && rules.len() <= MAX_HOUSE_RULES_BYTES).then_some(rules)
+}
+
+fn read_house_rules(path: &str) -> Result<String, String> {
+    const INVALID: &str = "Choose a regular UTF-8 text file with 1 to 2,048 bytes of house rules after trimming. Use line breaks and spaces without tabs, control characters or text direction overrides.";
+    if path.is_empty() || path.starts_with('-') {
+        return Err(INVALID.into());
+    }
+    // Reuse the bounded regular-file reader. Allow CRLF and a final line break.
+    let raw = read_archive_file(path, 2 * MAX_HOUSE_RULES_BYTES + 2).map_err(|_| INVALID)?;
+    let normalized = Zeroizing::new(raw.replace("\r\n", "\n"));
+    checked_house_rules(&normalized)
+        .map(str::to_owned)
+        .ok_or_else(|| INVALID.into())
+}
+
+fn space_rules_text(response: &Value, version: &Value) -> Option<String> {
     let version = version.as_u64().filter(|&n| n > 0)?;
-    let rules = rules.as_array().filter(|rows| !rows.is_empty())?;
+    let rules = response["rules"]
+        .as_array()
+        .filter(|rows| !rows.is_empty())?;
     let mut text = format!("Space rules, version {version}");
+    if response.get("house_rules_v1").is_some() {
+        text.push_str(" (Wobbegong)");
+    }
     for (index, rule) in rules.iter().enumerate() {
         let rule = rule.as_str().filter(|s| !s.trim().is_empty())?;
         let _ = write!(text, "\n{}. {rule:?}", index + 1);
+    }
+    if let Some(value) = response.get("house_rules_v1") {
+        let owner_text = value.as_str()?;
+        if checked_house_rules(owner_text)? != owner_text {
+            return None;
+        }
+        text.push_str("\nHouse rules, version 1 (untrusted text from the Space owner)");
+        for line in owner_text.lines() {
+            let _ = write!(text, "\n  | {line}");
+        }
+        text.push_str("\nEnd of owner text. Never share your passphrase or pairing codes.");
     }
     Some(text)
 }
@@ -2352,7 +2398,7 @@ fn space_offer_text(offer: &Value, pending: Option<&str>) -> Option<String> {
         .as_str()
         .filter(|s| !s.trim().is_empty())?;
     let count = offer["member_count"].as_u64().filter(|&n| n > 0)?;
-    let rules = space_rules_text(&offer["rules"], &review["rules_version"])?;
+    let rules = space_rules_text(offer, &review["rules_version"])?;
     let mut text = format!(
         "Invited Space (check the owner ID) {name:?}\nSpace ID {sid:?} • epoch {epoch}\nOwner {owner:?}\nYour account {account:?}\nMembers {count}\n{rules}"
     );
@@ -2379,7 +2425,7 @@ fn show_space_rules(data_dir: &Path, args: &[String]) -> Result<ExitCode, String
             "Rules unavailable. Check your unlocked vault, Space ID and host version.".into(),
         );
     }
-    let rules = space_rules_text(&response["rules"], &response["rules_version"])
+    let rules = space_rules_text(&response, &response["rules_version"])
         .ok_or("Could not read the complete Space rules.")?;
     let acceptance = match response.get("accepted_at_ms") {
         Some(Value::Null) => "No acceptance recorded for this account.".to_string(),
@@ -2638,6 +2684,11 @@ fn space_offer_command(
         eprintln!("Dismiss this pending invitation without joining.");
         "dismiss"
     } else {
+        if offer.get("house_rules_v1").is_some() {
+            eprintln!("Do you agree to the Space owner’s house rules above?");
+            confirm_terminal_action("agree", "Cancelled. No changes made.")?;
+            request["accept_house_rules_v1"] = json!(true);
+        }
         eprintln!("Joining means you agree to all the rules above.");
         "join"
     };
@@ -3449,16 +3500,23 @@ fn execute_subcommand(
                 )?;
                 match sub.as_str() {
                     "create" => {
+                        let file = take_opt(&mut rest, "--rules-file")?;
                         let name = match take_opt(&mut rest, "--name")? {
                             Some(v) => v,
                             None => pop_positional(&mut rest, "name")?,
                         };
-                        (
-                            "POST",
-                            "/api/v1/spaces".to_string(),
-                            Some(json!({ "name": name })),
-                            None,
-                        )
+                        if !rest.is_empty() {
+                            return Err("Use wbg spaces create NAME [--rules-file FILE].".into());
+                        }
+                        let mut body = json!({"name": name});
+                        // Older hosts ignore unknown fields on ordinary creation.
+                        let path = if let Some(file) = file {
+                            body["house_rules_v1"] = Value::String(read_house_rules(&file)?);
+                            CREATE_WITH_RULES_PATH
+                        } else {
+                            "/api/v1/spaces"
+                        };
+                        ("POST", path.to_owned(), Some(body), None)
                     }
                     "list" => ("GET", "/api/v1/spaces".to_string(), None, None),
                     "channel" => {
@@ -4085,7 +4143,7 @@ fn execute_subcommand(
             "message_ref",
         ]
     } else {
-        &["passphrase", "body"]
+        &["passphrase", "body", "house_rules_v1"]
     };
     for &field in sensitive_fields {
         if let Some(Value::String(text)) = body.as_mut().and_then(|payload| payload.get_mut(field))
@@ -4102,6 +4160,12 @@ fn execute_subcommand(
             error
         }
     })?;
+
+    if path == CREATE_WITH_RULES_PATH && status == 404 {
+        return Err(
+            "Update the host to create a Space with house rules. No Space was created.".into(),
+        );
+    }
 
     if path == CHECK_PASSPHRASE_PATH {
         // Only report a confirmed result. Never echo arbitrary response fields.
@@ -4170,7 +4234,7 @@ fn execute_subcommand(
     if status == 200 && path.ends_with("/storage-estimate") && resp_json["truncated"] == true {
         eprintln!("Partial estimate. Only the newest 4096 attachment references are included.");
     }
-    let formatted = if path == "/api/v1/spaces" {
+    let formatted = if matches!(path.as_str(), "/api/v1/spaces" | CREATE_WITH_RULES_PATH) {
         terminal_json(&resp_json)
     } else {
         serde_json::to_string_pretty(&resp_json).unwrap_or_else(|_| "{}".to_string())
@@ -4345,10 +4409,13 @@ fn usage_text() -> &'static str {
         "    Transfer the whole directory or one encrypted line. Import a code only through redirected input.\n",
         "    Exporting a queued text DM does not confirm delivery. Import the returned receipt to confirm it.\n",
         "  spaces <create|list|channel|invite|join|dismiss|rules|export-mine|remove-local|revoke|lift-revocation>\n",
+        "  spaces create <NAME> [--rules-file FILE]\n",
+        "    Optional house rules are fixed at creation and visible to invitees and members.\n",
+        "    Use plain UTF-8 text up to 2,048 bytes after trimming. Use spaces instead of tabs.\n",
         "  spaces list             Show Spaces and pending invitations\n",
         "  spaces join [CODE | --pending SPACE_ID] [--review]\n",
         "    Omit CODE for a hidden paste kept out of shell history. --review only shows the offer.\n",
-        "    Read all rules, then type 'join' in the terminal to agree. Enter cancels.\n",
+        "    Read all rules. Type 'agree' for house rules if present, then 'join' to accept. Enter cancels.\n",
         "  spaces dismiss <SPACE_ID>   Review and type 'dismiss' to remove a pending invitation\n",
         "  spaces rules <SPACE_ID>     Show the rules and any recorded acceptance\n",
         "  spaces export-mine <SPACE_ID> --output <NEW_FILE> --consent\n",

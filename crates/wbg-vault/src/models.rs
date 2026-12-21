@@ -214,9 +214,18 @@ pub struct SpaceRecord {
     /// Space creation timestamp in Unix epoch milliseconds.
     #[zeroize(skip)]
     pub created_at_ms: u64,
+    /// Immutable owner terms for an active Space. Legacy Spaces have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub house_rules_v1: Option<String>,
 }
 
 impl SpaceRecord {
+    pub(crate) fn valid_house_rules(&self) -> bool {
+        self.house_rules_v1
+            .as_deref()
+            .is_none_or(|text| text.len() <= 2048 && !text.trim().is_empty())
+    }
+
     /// Parses `member_ids_json` into a typed `Vec<String>`.
     ///
     /// # Errors
@@ -245,6 +254,7 @@ impl fmt::Debug for SpaceRecord {
             .field("epoch", &self.epoch)
             .field("epoch_key_bytes", &"[REDACTED]")
             .field("dht_cap", &"[REDACTED]")
+            .field("house_rules_v1", &"[REDACTED]")
             .field("created_at_ms", &self.created_at_ms)
             .finish_non_exhaustive()
     }

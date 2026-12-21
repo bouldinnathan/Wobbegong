@@ -12,6 +12,7 @@ const DISK_CANARIES: &[&[u8]] = &[
     b"CANARY_CONTACT_DHT_CAP_SECRET_3377",
     b"CANARY_DOUBLE_RATCHET_STATE_2288",
     b"CANARY_SPACE_SECRET_CLUB_1199",
+    b"CANARY_HOUSE_RULES_3124",
     b"CANARY_EPOCH_KEY_SECRET_0011",
     b"CANARY_CHANNEL_NAME_OPS_2233",
     b"CANARY_SENDER_KEY_CHAIN_3344",
@@ -183,6 +184,7 @@ fn populate_canary_vault(vault: &VaultDb) {
             member_ids_json: r#"["WBG0:acct_alice_self_certifying_id","WBG0:bob_id"]"#.to_string(),
             revoked_ids_json: "[]".to_string(),
             created_at_ms: 1_700_000_003_000,
+            house_rules_v1: Some("CANARY_HOUSE_RULES_3124".into()),
         })
         .expect("put space");
     vault
@@ -750,10 +752,12 @@ fn debug_implementations_redact_all_secret_fields() {
         member_ids_json: "[]".to_string(),
         revoked_ids_json: "[]".to_string(),
         created_at_ms: 1,
+        house_rules_v1: Some("SECRET_HOUSE_RULES".into()),
     };
     let space_dbg = format!("{space:?}");
     assert!(!space_dbg.contains("SECRET_EPOCH_KEY"));
     assert!(!space_dbg.contains("SECRET_SPACE_CAP"));
+    assert!(!space_dbg.contains("SECRET_HOUSE_RULES"));
 
     let msg = sample_message("m1", MessageScopeKind::Dm, "c1", "SECRET_BODY_TEXT");
     let msg_dbg = format!("{msg:?}");
@@ -876,6 +880,7 @@ fn spaces_channels_and_sender_keys_epoch_lifecycle() {
         member_ids_json: r#"["WBG0:alice","WBG0:peer_1","WBG0:mallory"]"#.to_string(),
         revoked_ids_json: "[]".to_string(),
         created_at_ms: 500,
+        house_rules_v1: None,
     };
     vault.put_space(&space).expect("put space epoch 0");
     assert_eq!(space.member_ids().unwrap().len(), 3);

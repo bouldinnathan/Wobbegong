@@ -1068,7 +1068,7 @@ installations remain open.
 
 - [ ] COM-05 Record affirmative agreement to versioned rules. Enforce export, retention, erasure, moderation, appeals and audit permissions.
 
-  In development builds, recipients [review fixed Space rules](PRIVACY.md#before-joining-a-space)
+  In development builds, recipients [review Space rules](PRIVACY.md#before-joining-a-space)
   before activating a pushed or pasted invitation. The vault records the
   accepted version with membership. An existing membership never implies
   consent. Members can [remove a Space locally](PRIVACY.md#remove-a-space-from-this-vault)
@@ -1080,9 +1080,12 @@ installations remain open.
   saves current text written in this vault and counts unconfirmed posts
   attributed to the account. The Linux-hosted Android gateway accepted
   the same file selection after restart and unlock. It rejected a different
-  account and the old choice after leaving and rejoining. The Android
-  system picker, owner-defined terms, changes to rules, earlier-post
-  choices and the remaining policy controls are open.
+  account and the old choice after leaving and rejoining.
+  New Spaces may add fixed owner-written house rules. Membership signatures
+  bind the text and the recipient must agree separately. A change or
+  omission failed review, while a signed removal still took effect when
+  the text was missing. The Android system picker, later changes to rules,
+  earlier-post choices and the remaining policy controls are open.
 
 - [x] COM-06 Preview selected Discord channels, omissions and duplicate counts. Resume interrupted imports and preserve observed versions and deletions.
 - [ ] COM-07 Verify a permitted ongoing source and each viewer’s eligibility. Pause on uncertainty and revoke stale access. Exclude Discord DMs and private groups.

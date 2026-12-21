@@ -324,7 +324,8 @@ CREATE TABLE IF NOT EXISTS spaces (
     dht_cap BLOB NOT NULL,
     member_ids_json TEXT NOT NULL,
     revoked_ids_json TEXT NOT NULL,
-    created_at_ms INTEGER NOT NULL CHECK (created_at_ms >= 0)
+    created_at_ms INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    house_rules_v1 TEXT
 );
 
 -- An offer holds the original sealed invitation, never an opened Space key.
@@ -352,6 +353,7 @@ CREATE TABLE IF NOT EXISTS accepted_space_rules (
     owner_id TEXT NOT NULL,
     rules_version INTEGER NOT NULL CHECK (rules_version > 0),
     accepted_at_ms INTEGER NOT NULL CHECK (accepted_at_ms >= 0),
+    house_rules_v1_digest BLOB CHECK (length(house_rules_v1_digest) = 32),
     PRIMARY KEY (account_id, space_id, owner_id, rules_version)
 );
 
@@ -3593,29 +3595,40 @@ impl VaultDb {
     ///
     /// # Errors
     ///
-    /// Returns [`VaultError`] on database write failure.
+    /// Returns [`VaultError`] on a change of owner or house rules, an attempt
+    /// to reactivate a removed Space without acceptance, or a database failure.
     pub fn put_space(&self, space: &SpaceRecord) -> Result<()> {
         let conn = self.lock_conn()?;
-        Self::write_space(&conn, space)
+        Self::write_space(&conn, space, false)
     }
 
-    fn write_space(conn: &Connection, space: &SpaceRecord) -> Result<()> {
+    fn write_space(conn: &Connection, space: &SpaceRecord, accepting: bool) -> Result<()> {
+        if !space.valid_house_rules()
+            || (space.house_rules_v1.is_some() && space.epoch_key_bytes.is_empty())
+        {
+            return Err(VaultError::InvalidInput("invalid Space house rules".into()));
+        }
         let epoch = u64_to_sql(space.epoch, "epoch")?;
         let created_at = u64_to_sql(space.created_at_ms, "created_at_ms")?;
-        conn.execute(
+        // IS compares the exact text, including the absence of terms. Only
+        // acceptance checks the prior consent digest when reopening a Space.
+        let written = conn.execute(
             "INSERT INTO spaces (
                 space_id, name, owner_id, epoch, epoch_key_bytes,
-                dht_cap, member_ids_json, revoked_ids_json, created_at_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                dht_cap, member_ids_json, revoked_ids_json, created_at_ms, house_rules_v1
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(space_id) DO UPDATE SET
                 name = excluded.name,
-                owner_id = excluded.owner_id,
                 epoch = excluded.epoch,
                 epoch_key_bytes = excluded.epoch_key_bytes,
                 dht_cap = excluded.dht_cap,
                 member_ids_json = excluded.member_ids_json,
                 revoked_ids_json = excluded.revoked_ids_json,
-                created_at_ms = excluded.created_at_ms",
+                created_at_ms = excluded.created_at_ms,
+                house_rules_v1 = excluded.house_rules_v1
+             WHERE spaces.owner_id = excluded.owner_id AND (
+                (length(spaces.epoch_key_bytes) > 0 AND spaces.house_rules_v1 IS excluded.house_rules_v1)
+                OR (?11 AND length(spaces.epoch_key_bytes) = 0))",
             params![
                 space.space_id,
                 space.name,
@@ -3626,8 +3639,15 @@ impl VaultDb {
                 space.member_ids_json,
                 space.revoked_ids_json,
                 created_at,
+                space.house_rules_v1,
+                accepting,
             ],
         )?;
+        if written != 1 {
+            return Err(VaultError::InvalidInput(
+                "Space membership, owner or house rules changed".into(),
+            ));
+        }
         Ok(())
     }
 
@@ -3641,7 +3661,7 @@ impl VaultDb {
         let row = conn
             .query_row(
                 "SELECT space_id, name, owner_id, epoch, epoch_key_bytes,
-                        dht_cap, member_ids_json, revoked_ids_json, created_at_ms
+                        dht_cap, member_ids_json, revoked_ids_json, created_at_ms, house_rules_v1
                  FROM spaces WHERE space_id = ?1",
                 params![space_id],
                 read_space_tuple,
@@ -3659,7 +3679,7 @@ impl VaultDb {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
             "SELECT space_id, name, owner_id, epoch, epoch_key_bytes,
-                    dht_cap, member_ids_json, revoked_ids_json, created_at_ms
+                    dht_cap, member_ids_json, revoked_ids_json, created_at_ms, house_rules_v1
              FROM spaces ORDER BY created_at_ms ASC, space_id ASC",
         )?;
         let rows = stmt.query_map([], read_space_tuple)?;
@@ -3749,7 +3769,7 @@ impl VaultDb {
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let updated = tx.execute(
-            "UPDATE spaces SET name = '', epoch = ?2, epoch_key_bytes = X'',
+            "UPDATE spaces SET name = '', house_rules_v1 = NULL, epoch = ?2, epoch_key_bytes = X'',
                     dht_cap = X'', member_ids_json = '[]', revoked_ids_json = '[]'
              WHERE space_id = ?1 AND (
                 (?3 IS NULL AND epoch < ?2) OR
@@ -6513,6 +6533,25 @@ fn initialize_connection(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(SCHEMA_SQL)?;
     ensure_messages_edited_at_column(&tx)?;
+    // Legacy rows remain NULL. Opening a vault never invents an agreement.
+    if !tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('spaces') WHERE name = 'house_rules_v1')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )? {
+        tx.execute_batch("ALTER TABLE spaces ADD COLUMN house_rules_v1 TEXT;")?;
+    }
+    if !tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('accepted_space_rules')
+                       WHERE name = 'house_rules_v1_digest')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )? {
+        tx.execute_batch(
+            "ALTER TABLE accepted_space_rules ADD COLUMN house_rules_v1_digest BLOB
+             CHECK (length(house_rules_v1_digest) = 32);",
+        )?;
+    }
     // Install after migrating vaults that predate message edits.
     tx.execute_batch(
         "CREATE TRIGGER IF NOT EXISTS invalidate_local_channel_post
@@ -6889,6 +6928,7 @@ type RawSpaceTuple = (
     String,
     String,
     i64,
+    Option<String>,
 );
 
 fn read_space_tuple(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawSpaceTuple> {
@@ -6902,6 +6942,7 @@ fn read_space_tuple(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawSpaceTuple> 
         row.get(6)?,
         row.get(7)?,
         row.get(8)?,
+        row.get(9)?,
     ))
 }
 
@@ -6916,6 +6957,7 @@ fn tuple_to_space(raw: RawSpaceTuple) -> Result<SpaceRecord> {
         member_ids_json: raw.6,
         revoked_ids_json: raw.7,
         created_at_ms: sql_to_u64(raw.8, "created_at_ms")?,
+        house_rules_v1: raw.9,
     })
 }
 

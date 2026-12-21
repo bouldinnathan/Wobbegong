@@ -1369,6 +1369,12 @@
             <p class="muted-note">Check the owner’s full account ID with someone you trust. The Space name alone can be misleading.</p>
             <ol id="join-space-rules" class="space-rules-list"></ol>
             <label class="checkbox-row"><input type="checkbox" id="join-space-agree" autocomplete="off" aria-describedby="join-space-record-warning"> I agree to these Space rules.</label>
+            <section id="join-space-house" class="house-rules hidden">
+              <h4>House rules from the owner · Version 1</h4>
+              <p class="muted-note">The owner wrote this text. It cannot change app permissions or guarantee deletion.</p>
+              <p id="join-space-house-text" dir="auto"></p>
+              <label class="checkbox-row"><input type="checkbox" id="join-space-house-agree" autocomplete="off"> I also agree to the owner’s house rules.</label>
+            </section>
             <div class="inline-row">
               <button type="button" id="join-space-accept" class="btn btn-primary btn-sm" disabled>Accept and join</button>
               <button type="button" id="join-space-dismiss" class="btn btn-secondary btn-sm hidden">Dismiss invitation</button>
@@ -1379,7 +1385,14 @@
           <h4>Create Serverless Space</h4>
           <form id="create-space-form" class="stack-form" autocomplete="off">
             <input type="text" id="create-space-name" class="field-input" placeholder="Space name (e.g. Reef Research)" required>
-            <button type="submit" class="btn btn-primary btn-sm">Create Space (Epoch #1)</button>
+            <details id="create-space-house">
+              <summary>Add house rules (optional)</summary>
+              <label for="create-space-house-text">Rules for people joining this Space</label>
+              <textarea class="field-input" id="create-space-house-text" rows="4" maxlength="2048"
+                placeholder="For example, ask before sharing someone else’s photos." aria-describedby="create-space-house-hint"></textarea>
+              <p class="muted-note" id="create-space-house-hint">Up to 2,048 bytes of plain text. Rules are fixed once you create the Space. Invitees need an updated app and must agree before joining. Anyone with the invitation can read the rules. Leave out private information.</p>
+            </details>
+            <button type="submit" class="btn btn-primary btn-sm">Create Space</button>
           </form>
         </div>
 
@@ -1409,6 +1422,10 @@
         <p id="space-rules-status" class="muted-note" role="status"></p>
         <p id="space-rules-record-warning" class="space-record-warning" role="status"></p>
         <ol id="space-rules-list" class="space-rules-list"></ol>
+        <section id="space-house" class="house-rules hidden">
+          <h4>House rules from the owner · Version 1</h4>
+          <p id="space-house-text" dir="auto"></p>
+        </section>
         <section id="space-post-export" class="stack-form hidden" aria-labelledby="space-export-title">
           <h4 id="space-export-title">Save my posts</h4>
           <p id="space-export-scope">Save text and dates for posts this vault can confirm you wrote here. Media is excluded. Older posts and edits made elsewhere may be missing.</p>

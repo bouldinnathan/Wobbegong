@@ -1478,6 +1478,9 @@ mod tests {
             .core
             .create_space(CreateSpaceRequest {
                 name: "Workshop".into(),
+                house_rules_v1: Some(
+                    "Please ask before sharing photos.\nKeep names private.".into(),
+                ),
             })
             .await
             .unwrap()
@@ -1517,6 +1520,7 @@ mod tests {
             .core
             .create_space(CreateSpaceRequest {
                 name: "Withdrawn".into(),
+                house_rules_v1: None,
             })
             .await
             .unwrap()
@@ -1583,6 +1587,9 @@ mod tests {
             .unwrap();
         let mut exclusion: SpaceSyncPackage =
             crate::service::decode_cbor_slice(&cap.open_subkey(&latest).unwrap()).unwrap();
+        assert_eq!(exclusion.house_rules_v1, package.house_rules_v1);
+        // Missing owner text must never keep a signed removal from taking effect.
+        exclusion.house_rules_v1 = None;
         exclusion
             .dht_member_cap_token
             .clone_from(&old_package.dht_member_cap_token);
@@ -1609,10 +1616,26 @@ mod tests {
         assert_eq!(pending.invitations.len(), 1);
         let first = core.review_space_join(request.clone()).await.unwrap();
         assert_eq!(first["space_name"], "Workshop");
+        assert_eq!(
+            first["house_rules_v1"],
+            "Please ask before sharing photos.\nKeep names private."
+        );
+        for replacement in [None, Some("Replacement".to_owned())] {
+            let mut altered = package.clone();
+            altered.house_rules_v1 = replacement;
+            let mut untrusted = JoinSpaceRequest::default();
+            untrusted.space_invite_code = wbg_crypto::encode_wbg0_cbor_string(&altered).unwrap();
+            assert!(matches!(
+                core.review_space_join(untrusted).await,
+                Err(DaemonError::SpaceMembershipUnavailable)
+            ));
+        }
         assert_eq!(first["legacy_record"], false);
         assert_eq!(first["record_conflict"], false);
         assert!(core.join_space(request.clone()).await.is_err());
         request.accept = Some(serde_json::from_value(first["review"].clone()).unwrap());
+        assert!(core.join_space(request.clone()).await.is_err());
+        request.accept_house_rules_v1 = true;
         let mut changed = package.clone();
         changed.name = "Another name".into();
         core.handle_space_invite_frame(&crate::service::encode_cbor_vec(&changed).unwrap())
@@ -1656,6 +1679,7 @@ mod tests {
         assert!(core.list_spaces().await.unwrap().invitations.is_empty());
         let rules = core.space_rules(&space.space_id).await.unwrap();
         assert_eq!(rules["legacy_record"], false);
+        assert_eq!(rules["house_rules_v1"], first["house_rules_v1"]);
         assert!(rules["accepted_at_ms"].is_u64());
         assert_eq!(rules["local_removal"]["channel_count"], 0);
         let mut events = core.subscribe_events();
@@ -1823,6 +1847,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(fresh["review"]["access_revision"], 1);
+        assert_eq!(fresh["house_rules_v1"], first["house_rules_v1"]);
         pasted.accept = Some(serde_json::from_value(fresh["review"].clone()).unwrap());
         reopened.core.join_space(pasted.clone()).await.unwrap();
         assert!(matches!(
@@ -1924,7 +1949,10 @@ mod tests {
         };
         for name in ["Removed", "Retained"] {
             let space = core
-                .create_space(CreateSpaceRequest { name: name.into() })
+                .create_space(CreateSpaceRequest {
+                    name: name.into(),
+                    house_rules_v1: None,
+                })
                 .await
                 .unwrap()
                 .space;

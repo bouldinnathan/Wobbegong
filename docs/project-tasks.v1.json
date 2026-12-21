@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-21T13:22:30Z",
+  "updated_at": "2026-12-21T14:07:33Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Dev only. Three accounts exchanged call media through a relay with fresh keys on audience changes. A phone worker saved sealed DMs for offline unlock. Linux 0.1.4-2 remains unpublished. The signed Android update and physical Wi-Fi switching still need a device."
+      "note": "Dev only. Private owner broadcasts, fixed house rules with separate agreement, standby router handoff, live linked-router reads and full-disk retry of sealed Android mail passed focused local checks. Linux 0.1.4-2 remains unpublished. Physical phone and desktop work, independent review and Android signing remain open."
     },
     {
       "id": "B-02",

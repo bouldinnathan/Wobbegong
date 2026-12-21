@@ -22,25 +22,44 @@ fn prune_offers(conn: &Connection) -> Result<()> {
 // New admission only. After removal, lifting an exclusion and reissuing
 // membership need not rotate the key again. Only explicit pasted invitations
 // may rejoin at that same epoch, never a push or an older invitation.
-fn check_offer(tx: &Transaction<'_>, space: &SpaceRecord, pasted: bool) -> Result<i64> {
+fn check_offer(
+    tx: &Transaction<'_>,
+    space: &SpaceRecord,
+    pasted: bool,
+) -> Result<(i64, Option<blake3::Hash>)> {
     check_sender(tx, &space.owner_id)?;
     let epoch = u64_to_sql(space.epoch, "epoch")?;
+    let digest = space
+        .house_rules_v1
+        .as_ref()
+        .map(|text| blake3::hash(text.as_bytes()));
     prune_offers(tx)?;
+    // Even a higher epoch or a new version of the built-in rules cannot
+    // replace, add or drop the owner's terms after a prior acceptance.
     let stale: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM spaces WHERE space_id = ?1
             AND (owner_id != ?2 OR epoch > ?3 OR (epoch = ?3 AND NOT ?4)
                  OR length(epoch_key_bytes) > 0))
          OR EXISTS (SELECT 1 FROM pending_space_offers WHERE space_id = ?1
-            AND (owner_id != ?2 OR epoch > ?3))",
-        params![space.space_id, space.owner_id, epoch, pasted],
+            AND (owner_id != ?2 OR epoch > ?3))
+         OR EXISTS (SELECT 1 FROM accepted_space_rules
+            WHERE account_id = (SELECT account_id FROM local_account WHERE singleton_id = 1)
+              AND space_id = ?1 AND owner_id = ?2 AND house_rules_v1_digest IS NOT ?5)",
+        params![
+            space.space_id,
+            space.owner_id,
+            epoch,
+            pasted,
+            digest.as_ref().map(|hash| hash.as_bytes().as_slice()),
+        ],
         |row| row.get(0),
     )?;
     if stale {
         return Err(VaultError::InvalidInput(
-            "stale Space offer or owner mismatch".into(),
+            "stale Space offer, owner or house rules mismatch".into(),
         ));
     }
-    Ok(epoch)
+    Ok((epoch, digest))
 }
 
 fn limits(conn: &Connection) -> Result<(u32, u32)> {
@@ -197,12 +216,13 @@ impl VaultDb {
             || space.name.len() > 320
             || space.owner_id.is_empty()
             || space.owner_id.len() > 256
+            || !space.valid_house_rules()
         {
             return Err(VaultError::InvalidInput("invalid Space offer".into()));
         }
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let epoch = check_offer(&tx, space, false)?;
+        let (epoch, _) = check_offer(&tx, space, false)?;
         let (count, bytes, replacing): (u32, u32, bool) = tx.query_row(
             "SELECT COUNT(*), COALESCE(SUM(length(payload)), 0),
                     EXISTS (SELECT 1 FROM pending_space_offers WHERE space_id = ?1)
@@ -323,6 +343,7 @@ impl VaultDb {
         expected: Option<&[u8]>,
     ) -> Result<()> {
         if rules_version == 0
+            || !space.valid_house_rules()
             || space.epoch_key_bytes.len() != 32
             || !space.member_ids()?.iter().any(|id| id == account_id)
             || space.revoked_ids()?.iter().any(|id| id == account_id)
@@ -333,7 +354,7 @@ impl VaultDb {
         }
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let epoch = check_offer(&tx, space, expected.is_none())?;
+        let (epoch, digest) = check_offer(&tx, space, expected.is_none())?;
         let removed = tx.execute(
             "DELETE FROM pending_space_offers WHERE space_id = ?1 AND
                 (?2 IS NULL OR (payload = ?2 AND name = ?3 AND epoch = ?4 AND expires_at_s > unixepoch()))",
@@ -344,16 +365,23 @@ impl VaultDb {
                 "Space offer changed or expired".into(),
             ));
         }
-        Self::write_space(&tx, space)?;
+        Self::write_space(&tx, space, true)?;
         let recorded = tx.execute(
-            "INSERT INTO accepted_space_rules (account_id, space_id, owner_id, rules_version, accepted_at_ms)
-             SELECT account_id, ?2, ?3, ?4, CAST(unixepoch('subsec') * 1000 AS INTEGER)
+            "INSERT INTO accepted_space_rules (account_id, space_id, owner_id, rules_version,
+                                               accepted_at_ms, house_rules_v1_digest)
+             SELECT account_id, ?2, ?3, ?4, CAST(unixepoch('subsec') * 1000 AS INTEGER), ?5
              FROM local_account WHERE singleton_id = 1 AND account_id = ?1
                AND NOT EXISTS (SELECT 1 FROM accepted_space_rules WHERE account_id = ?1
                                AND space_id = ?2 AND owner_id = ?3 AND rules_version > ?4)
              ON CONFLICT(account_id, space_id, owner_id, rules_version) DO UPDATE SET
                 accepted_at_ms = excluded.accepted_at_ms",
-            params![account_id, space.space_id, space.owner_id, rules_version],
+            params![
+                account_id,
+                space.space_id,
+                space.owner_id,
+                rules_version,
+                digest.as_ref().map(|hash| hash.as_bytes().as_slice()),
+            ],
         )?;
         if recorded != 1 {
             return Err(VaultError::InvalidInput(
@@ -427,6 +455,7 @@ mod tests {
             member_ids_json: serde_json::to_string(&[owner, member]).unwrap(),
             revoked_ids_json: "[]".into(),
             created_at_ms: 0,
+            house_rules_v1: None,
         }
     }
 
@@ -568,6 +597,20 @@ mod tests {
             .unwrap();
         space.epoch = 2;
         assert!(vault.stage_space_offer(&space, b"two").unwrap());
+        // Reopen an earlier vault with an existing membership and agreement.
+        let mut legacy = offer(&owner, &account);
+        legacy.space_id = "legacy".into();
+        vault
+            .accept_space_offer(&legacy, &account, 1, None)
+            .unwrap();
+        vault
+            .lock_conn()
+            .unwrap()
+            .execute_batch(
+                "ALTER TABLE spaces DROP COLUMN house_rules_v1;
+                 ALTER TABLE accepted_space_rules DROP COLUMN house_rules_v1_digest;",
+            )
+            .unwrap();
         drop(vault);
         let vault = VaultDb::open_existing(dir.path(), b"offer fixture").unwrap();
         let remaining: i64 = vault
@@ -597,7 +640,18 @@ mod tests {
                 .accept_space_offer(&space, &owner, 1, Some(b"two"))
                 .is_err()
         );
-        assert!(vault.list_spaces().unwrap().is_empty());
+        assert_eq!(vault.list_spaces().unwrap(), [legacy.clone()]);
+        legacy.house_rules_v1 = Some("A new restriction".into());
+        assert!(vault.put_space(&legacy).is_err());
+        vault
+            .record_space_revocation(&legacy.space_id, 2, |_, _| None)
+            .unwrap();
+        legacy.epoch = 2;
+        assert!(
+            vault
+                .accept_space_offer(&legacy, &account, 1, None)
+                .is_err()
+        );
         assert_eq!(vault.pending_space_offer(id).unwrap().unwrap(), b"two");
         assert!(
             vault
@@ -628,6 +682,7 @@ mod tests {
         space.epoch = 3;
         assert!(vault.stage_space_offer(&space, b"stale").is_err());
         space.epoch = 4;
+        space.house_rules_v1 = Some("Give credit for artwork.".into());
         vault.stage_space_offer(&space, b"new").unwrap();
         vault.set_request_sender_blocked(&owner, true).unwrap();
         assert!(vault.pending_space_offers().unwrap().is_empty());
@@ -658,10 +713,38 @@ mod tests {
                 .is_none()
         );
         vault.set_request_limits(0, 0).unwrap();
+        let mut changed = space.clone();
+        changed.house_rules_v1 = None;
+        assert!(vault.put_space(&changed).is_err());
+        changed.house_rules_v1 = Some("Different terms".into());
+        assert!(vault.put_space(&changed).is_err());
+        assert_eq!(vault.get_space(id).unwrap().as_ref(), Some(&space));
         vault.record_space_revocation(id, 5, |_, _| None).unwrap();
+        assert!(
+            vault
+                .get_space(id)
+                .unwrap()
+                .unwrap()
+                .house_rules_v1
+                .is_none()
+        );
         space.epoch = 5;
+        assert!(vault.put_space(&space).is_err());
+        changed.epoch = 5;
+        assert!(
+            vault
+                .accept_space_offer(&changed, &account, 2, None)
+                .is_err()
+        );
+        changed.house_rules_v1 = None;
+        assert!(
+            vault
+                .accept_space_offer(&changed, &account, 2, None)
+                .is_err()
+        );
         assert!(vault.stage_space_offer(&space, b"push").is_err());
         vault.accept_space_offer(&space, &account, 2, None).unwrap();
+        assert_eq!(vault.get_space(id).unwrap().as_ref(), Some(&space));
         assert_eq!(
             vault
                 .accepted_space_rules(id, &account, &owner)

@@ -62,7 +62,20 @@ Review alone leaves the invitation pending. To proceed, run
 `wbg spaces join --pending SPACE_ID`. For a code sent separately, run
 `wbg spaces join` and paste it at the hidden prompt. This keeps the code
 out of your shell history. Check the full owner ID, membership count and
-rules. Type `join` to agree or press Enter to cancel.
+rules. If the owner added house rules, the terminal displays them
+separately and asks you to type `agree`. Type `join` to accept the
+Space rules and enter, or press Enter to cancel.
+
+To include [fixed house rules](../../docs/PRIVACY.md#before-joining-a-space)
+when creating a new Space, choose a UTF-8 text file of up to 2,048 bytes.
+Leave out secrets. People who receive an invitation can read the text.
+
+```sh
+wbg spaces create "Reef Research" --rules-file ./house-rules.txt
+```
+
+Use the updated client and daemon on all participating devices. Omit
+`--rules-file` to create a Space without additional house rules.
 
 Use `wbg spaces dismiss SPACE_ID` and type `dismiss` to remove the
 invitation locally. Only the owner can remove you from their roster.

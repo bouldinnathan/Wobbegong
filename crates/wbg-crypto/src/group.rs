@@ -30,6 +30,7 @@ pub const MAX_SKIPPED_SENDER_KEYS: usize = 256;
 
 const EPOCH_WRAP_DOMAIN: &str = "wbg.v0.space-epoch-wrap";
 const EPOCH_BUNDLE_SIG_DOMAIN: &[u8] = b"wbg.v0.space-epoch-bundle";
+const EPOCH_BUNDLE_HOUSE_RULES_V1_DOMAIN: &[u8] = b"wbg.v0.space-epoch-bundle.house-rules-v1";
 const SK_CHAIN_STEP_INPUT: &[u8] = b"wbg.v0.sk-chain-step\x01";
 const SK_MSG_KEY_INPUT: &[u8] = b"wbg.v0.sk-msg-key\x02";
 const SK_NONCE_DOMAIN: &str = "wbg.v0.sk-hedged-nonce";
@@ -129,9 +130,13 @@ pub struct SpaceEpochBundle {
     pub issuer: IdentityDescriptor,
     /// Canonically sorted per-member KEM-wrapped epoch keys.
     pub entries: Vec<WrappedEpochKey>,
-    /// `Ed25519` signature by `issuer` over `(space_id, epoch, entries)`.
+    /// `Ed25519` signature by `issuer` over the membership and any house rules digest.
     #[serde(with = "serde_sig64")]
     pub signature: [u8; 64],
+    /// Public digest of the application's versioned house rules, when present.
+    /// The application must match it to the terms shown before accepting them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub house_rules_v1_digest: Option<[u8; 32]>,
 }
 
 impl SpaceEpochBundle {
@@ -160,12 +165,20 @@ impl SpaceEpochBundle {
         epoch: u64,
         issuer_id: &AccountId,
         entries: &[WrappedEpochKey],
+        house_rules_v1_digest: Option<&[u8; 32]>,
     ) -> Vec<u8> {
         let space_bytes = space_id.as_bytes();
         let space_len = u32::try_from(space_bytes.len()).unwrap_or(u32::MAX);
         let count = u32::try_from(entries.len()).unwrap_or(u32::MAX);
         let mut buf = Vec::with_capacity(128 + entries.len() * 112);
-        buf.extend_from_slice(EPOCH_BUNDLE_SIG_DOMAIN);
+        // Keep the original transcript byte-for-byte when absent. A reader
+        // that ignores the optional CBOR field must reject a rules bundle.
+        if let Some(digest) = house_rules_v1_digest {
+            buf.extend_from_slice(EPOCH_BUNDLE_HOUSE_RULES_V1_DOMAIN);
+            buf.extend_from_slice(digest);
+        } else {
+            buf.extend_from_slice(EPOCH_BUNDLE_SIG_DOMAIN);
+        }
         buf.extend_from_slice(&SUITE_TAG);
         buf.extend_from_slice(&space_len.to_be_bytes());
         buf.extend_from_slice(space_bytes);
@@ -194,6 +207,38 @@ impl SpaceEpochBundle {
         space_id: &str,
         epoch_key: &SpaceEpochKey,
         authorized_members: &[IdentityDescriptor],
+    ) -> Result<Self> {
+        Self::seal_bundle(issuer, space_id, epoch_key, authorized_members, None)
+    }
+
+    /// Seal the epoch key and authenticate the supplied house rules digest.
+    /// Retain the digest when reissuing membership or rotating the epoch.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::seal`].
+    pub fn seal_with_house_rules(
+        issuer: &IdentityKeyPair,
+        space_id: &str,
+        epoch_key: &SpaceEpochKey,
+        authorized_members: &[IdentityDescriptor],
+        digest: [u8; 32],
+    ) -> Result<Self> {
+        Self::seal_bundle(
+            issuer,
+            space_id,
+            epoch_key,
+            authorized_members,
+            Some(digest),
+        )
+    }
+
+    fn seal_bundle(
+        issuer: &IdentityKeyPair,
+        space_id: &str,
+        epoch_key: &SpaceEpochKey,
+        authorized_members: &[IdentityDescriptor],
+        house_rules_v1_digest: Option<[u8; 32]>,
     ) -> Result<Self> {
         let mut deduped: BTreeMap<AccountId, &IdentityDescriptor> = BTreeMap::new();
         for member in authorized_members {
@@ -242,8 +287,13 @@ impl SpaceEpochBundle {
             });
         }
 
-        let transcript =
-            Self::bundle_signing_transcript(space_id, epoch_key.epoch(), &issuer_id, &entries);
+        let transcript = Self::bundle_signing_transcript(
+            space_id,
+            epoch_key.epoch(),
+            &issuer_id,
+            &entries,
+            house_rules_v1_digest.as_ref(),
+        );
         let signature = issuer.sign(&transcript);
 
         Ok(Self {
@@ -253,11 +303,14 @@ impl SpaceEpochBundle {
             issuer: issuer_desc,
             entries,
             signature,
+            house_rules_v1_digest,
         })
     }
 
     /// Generate a fresh `previous_epoch + 1` [`SpaceEpochKey`] and wrap it only for
     /// `remaining_members` (cryptographically excluding revoked members).
+    /// For Spaces with house rules, generate the next key and call
+    /// [`Self::seal_with_house_rules`] with the current digest instead.
     ///
     /// # Errors
     ///
@@ -288,8 +341,13 @@ impl SpaceEpochBundle {
         }
         self.issuer.verify()?;
         let issuer_id = self.issuer.account_id();
-        let transcript =
-            Self::bundle_signing_transcript(&self.space_id, self.epoch, &issuer_id, &self.entries);
+        let transcript = Self::bundle_signing_transcript(
+            &self.space_id,
+            self.epoch,
+            &issuer_id,
+            &self.entries,
+            self.house_rules_v1_digest.as_ref(),
+        );
         self.issuer.verify_message(&transcript, &self.signature)
     }
 

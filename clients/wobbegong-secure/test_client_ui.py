@@ -2789,6 +2789,7 @@ let releaseSpaceRemoval = null;
 const localSpaceReview = { account_id: "WBG0:local_acct_01", owner_id: "WBG0:host_01",
   space_id: "joined-space-local", space_name: "Joined Mesh Guild", epoch: 3, channel_count: 2, accepted_at_ms: null };
 const entryRules = ["Keep posts private.", "Members see <all> channels."];
+const ownerTerms = "Ask before sharing photos.\nKeep <names> private.";
 const entryReview = space_id => ({ space_id, owner_id: "WBG0:host_01", account_id: "WBG0:local_acct_01",
   epoch: 3, rules_version: 2, package_id: "fixture-package-" + space_id });
 let pendingSpaces = [];
@@ -4026,6 +4027,7 @@ globalThis.window = {
       spaceEntryCalls.push({ path, body });
       if (path.endsWith("/join-review")) {
         const response = Response.json({ space_name: "Joined Mesh Guild", member_count: 2, rules: entryRules,
+          house_rules_v1: body.space_invite_code === "WBG0:space_inv_test" ? ownerTerms : undefined,
           legacy_record: body.pending_space_id === "dismiss-this" || body.space_invite_code === "WBG0:space_inv_test",
           record_conflict: body.pending_space_id === "dismiss-this",
           review: entryReview(body.pending_space_id ||
@@ -11170,6 +11172,7 @@ const pendingReview = () => byId.get("space-invitations-list").querySelectorAll(
 const enterCode = byId.get("join-space-code");
 const reviewEntry = () => byId.get("join-space-form").dispatch("submit");
 const agreeRules = byId.get("join-space-agree");
+const agreeHouse = byId.get("join-space-house-agree");
 const acceptSpace = byId.get("join-space-accept");
 const agreeAndJoin = async () => {
   agreeRules.checked = true;
@@ -11217,18 +11220,29 @@ if (agreeRules.disabled || !joinWarning.textContent.includes("including removals
     joinWarning.textContent.includes("blocked")) throw new Error("An older record alone must allow agreement");
 agreeRules.checked = true;
 await agreeRules.dispatch("change");
+if (!acceptSpace.disabled || agreeHouse.checked || agreeHouse.disabled ||
+    byId.get("join-space-house-text").textContent !== ownerTerms ||
+    byId.get("join-space-house-text").children.length) {
+  throw new Error("House rules must be shown as plain text and require separate agreement");
+}
+agreeHouse.checked = true;
+await agreeHouse.dispatch("change");
+if (acceptSpace.disabled) throw new Error("Agreeing to both sets of rules should permit this join");
 enterCode.value = "WBG0:changed";
 await enterCode.dispatch("input");
 await acceptSpace.click();
-if (!spaceControlHidden("join-space-review") || agreeRules.checked || spaceEntryCalls.length !== 4) {
+if (!spaceControlHidden("join-space-review") || agreeRules.checked || agreeHouse.checked ||
+    byId.get("join-space-house-text").textContent || spaceEntryCalls.length !== 4) {
   throw new Error("Editing an invitation must invalidate the review and its consent");
 }
 enterCode.value = "WBG0:space_inv_test";
 await reviewEntry();
 peerChannelMessage = "member-moderation-sample";
+agreeHouse.checked = true;
+await agreeHouse.dispatch("change");
 await agreeAndJoin();
 if (!isDeepStrictEqual(spaceEntryCalls.at(-1), { path: "/api/v1/spaces/join",
-    body: { space_invite_code: "WBG0:space_inv_test", accept: entryReview("joined-space-code") } }) ||
+    body: { space_invite_code: "WBG0:space_inv_test", accept: entryReview("joined-space-code"), accept_house_rules_v1: true } }) ||
     enterCode.value || agreeRules.checked) throw new Error("Joining must bind the exact code and rules review");
 await new Promise((r) => setTimeout(r, 60));
 if (spaceInvite.textContent || manualSpaceInvite.value) {

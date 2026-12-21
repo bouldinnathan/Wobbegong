@@ -4851,6 +4851,8 @@
     el("join-space-review").classList.add("hidden");
     for (const id of ["join-space-name", "join-space-owner", "join-space-summary"]) el(id).textContent = "";
     el("join-space-rules").replaceChildren();
+    displayHouseRules("join-space-house");
+    el("join-space-house-agree").checked = false;
     el("join-space-record-warning").textContent = "";
     el("join-space-agree").checked = false;
     el("join-space-accept").disabled = true;
@@ -4862,6 +4864,10 @@
 
   function clearSpaceDialogs() {
     clearSpaceReview();
+    el("create-space-house-text").value = "";
+    el("create-space-house").open = false;
+    el("create-space-name").value = "";
+    displayHouseRules("space-house");
     el("join-space-code").value = "";
     clearSpacePostExport();
     spaceRulesView = null;
@@ -4877,6 +4883,23 @@
         !rules.length || !rules.every(nonemptyText)) return false;
     list.replaceChildren(...rules.map(text => makeEl("li", "", text)));
     return true;
+  }
+
+  function validHouseRules(text) {
+    return nonemptyText(text) && text.trim() === text && new TextEncoder().encode(text).length <= 2048 &&
+      !/[\x00-\x09\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u.test(text);
+  }
+
+  function displayHouseRules(id, text) {
+    const show = text !== undefined && validHouseRules(text);
+    el(id).classList.toggle("hidden", !show);
+    el(id + "-text").textContent = show ? text : "";
+    return show || text === undefined;
+  }
+
+  function agreedToSpaceRules(view) {
+    return currentSpaceReview(view) && view.review && !view.conflict && !view.saving &&
+      el("join-space-agree").checked && (!view.hasHouseRules || el("join-space-house-agree").checked);
   }
 
   function currentSpaceReview(view) {
@@ -4897,17 +4920,19 @@
     el("join-space-status").textContent = "Checking invitation…";
     el("join-space-preview").disabled = true;
     try {
-      const { review, space_name: name, member_count: members, rules, legacy_record, record_conflict } =
+      const { review, space_name: name, member_count: members, rules, legacy_record, record_conflict, house_rules_v1: house } =
         await apiRequest("POST", "/api/v1/spaces/join-review", input);
       if (!currentSpaceReview(view)) return;
       if (review?.account_id !== account || !nonemptyText(review.owner_id) || !nonemptyText(review.space_id) ||
           !nonemptyText(review.package_id) || !Number.isSafeInteger(review.epoch) || review.epoch < 1 ||
           !nonemptyText(name) || !Number.isSafeInteger(members) || members < 1 ||
           (offer && (review.space_id !== offer.space_id || review.owner_id !== offer.owner_id || name !== offer.space_name)) ||
-          !displaySpaceRules(el("join-space-rules"), review.rules_version, rules)) {
+          !displaySpaceRules(el("join-space-rules"), review.rules_version, rules) ||
+          !displayHouseRules("join-space-house", house)) {
         return clearSpaceReview("Could not verify this invitation and its rules. Request a fresh invitation.");
       }
       view.review = review;
+      view.hasHouseRules = house !== undefined;
       view.conflict = record_conflict === true;
       el("join-space-status").textContent = "";
       el("join-space-name").textContent = name;
@@ -4916,6 +4941,7 @@
         " · Rules version " + review.rules_version;
       el("join-space-record-warning").textContent = spaceRecordWarning(legacy_record === true, false, view.conflict);
       el("join-space-agree").disabled = view.conflict;
+      el("join-space-house-agree").disabled = view.conflict || !view.hasHouseRules;
       el("join-space-dismiss").disabled = false;
       el("join-space-dismiss").classList.toggle("hidden", !offer);
       el("join-space-review").classList.remove("hidden");
@@ -4937,15 +4963,16 @@
   async function finishSpaceReview(dismiss) {
     const view = spaceReview;
     if (!currentSpaceReview(view) || !view.review || view.saving ||
-        (dismiss ? !view.offer : view.conflict || !el("join-space-agree").checked)) return;
+        (dismiss ? !view.offer : !agreedToSpaceRules(view))) return;
     view.saving = true;
     el("join-space-code").readOnly = true;
-    for (const id of ["join-space-agree", "join-space-accept", "join-space-dismiss"]) el(id).disabled = true;
+    for (const id of ["join-space-agree", "join-space-house-agree", "join-space-accept", "join-space-dismiss"]) el(id).disabled = true;
     const status = el("join-space-status");
     status.textContent = dismiss ? "Dismissing invitation…" : "Joining Space…";
     try {
       const result = await apiRequest("POST", "/api/v1/spaces/" + (dismiss ? "dismiss" : "join"),
-        dismiss ? { ...view.input, review: view.review } : { ...view.input, accept: view.review });
+        dismiss ? { ...view.input, review: view.review } : { ...view.input, accept: view.review,
+          ...(view.hasHouseRules ? { accept_house_rules_v1: true } : {}) });
       if (!state.unlocked || state.account?.account_id !== view.account || state.mediaSession !== view.session) return;
       if (dismiss ? result.dismissed !== true : normalizeSpace(result.space || result)?.space_id !== view.review.space_id) {
         throw new Error("unexpected_space_response");
@@ -5127,11 +5154,12 @@
     const status = el("space-rules-status");
     status.textContent = "Loading rules…";
     try {
-      const { rules_version: version, rules, accepted_at_ms: accepted, local_removal: review, legacy_record, export_selection } =
+      const { rules_version: version, rules, accepted_at_ms: accepted, local_removal: review, legacy_record, export_selection, house_rules_v1: house } =
         await apiRequest("GET", "/api/v1/spaces/" + encodeURIComponent(view.id) + "/rules");
       if (!currentSpaceRules(view)) return;
       if (legacy_record === true && !space.legacy_record) recordWarning.textContent = spaceRecordWarning(true, owner);
-      if (!displaySpaceRules(el("space-rules-list"), version, rules)) throw new Error("invalid_rules");
+      if (!displaySpaceRules(el("space-rules-list"), version, rules) ||
+          !displayHouseRules("space-house", house)) throw new Error("invalid_rules");
       const recorded = Number.isSafeInteger(accepted) && accepted > 0 && Number.isFinite(new Date(accepted).getTime());
       status.textContent = "Rules version " + version + (recorded
         ? " · Accepted on " + new Date(accepted).toLocaleString() : " · No acceptance recorded for this version.");
@@ -21069,8 +21097,20 @@
     el("create-space-form").addEventListener("submit", async (ev) => {
       ev.preventDefault();
       const name = el("create-space-name").value.trim();
+      const field = el("create-space-house-text");
+      const house = field.value.trim();
+      if (house && (!validHouseRules(house) || !el("create-space-house").open)) {
+        el("create-space-house").open = true;
+        field.focus();
+        showToast(validHouseRules(house) ? "Review the house rules before creating this Space." :
+          "Use up to 2,048 bytes of plain text. Use spaces and new lines without tabs or direction overrides.", "info");
+        return;
+      }
+      const session = state.mediaSession;
       try {
-        const res = await apiRequest("POST", "/api/v1/spaces", { name });
+        const res = house ? await apiRequest("POST", "/api/v1/spaces/create-with-rules", { name, house_rules_v1: house }) :
+          await apiRequest("POST", "/api/v1/spaces", { name });
+        if (!state.unlocked || session !== state.mediaSession) return;
         const created = normalizeSpace(res.space || res);
         el("create-space-name").value = "";
         closeModals();
@@ -21078,9 +21118,11 @@
         if (created) {
           await selectSpace(created.space_id);
         }
-        showToast("Created serverless Space: " + name, "success");
+        showToast("Created Space “" + name + "”.", "success");
       } catch (err) {
-        showToast("Create Space failed: " + err.message, "error");
+        if (session !== state.mediaSession) return;
+        showToast(house && err.status === 404 ? "Update the host before creating a Space with house rules." :
+          "Could not create this Space. " + err.message, "error");
       }
     });
 
@@ -21089,10 +21131,11 @@
       ev.preventDefault();
       return reviewSpaceJoin();
     });
-    el("join-space-agree").addEventListener("change", () => {
-      el("join-space-accept").disabled = !currentSpaceReview(spaceReview) || !spaceReview.review ||
-        spaceReview.conflict || spaceReview.saving || !el("join-space-agree").checked;
-    });
+    for (const id of ["join-space-agree", "join-space-house-agree"]) {
+      el(id).addEventListener("change", () => {
+        el("join-space-accept").disabled = !agreedToSpaceRules(spaceReview);
+      });
+    }
     el("join-space-accept").addEventListener("click", () => finishSpaceReview(false));
     el("join-space-dismiss").addEventListener("click", () => finishSpaceReview(true));
 

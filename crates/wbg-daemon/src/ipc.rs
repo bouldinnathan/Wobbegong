@@ -3237,8 +3237,15 @@ async fn dispatch_json_route(
             to_val(core.mark_dm_read(contact_id, req).await?)
         }
 
-        ("POST", ["api", "v1", "spaces"]) => {
+        ("POST", ["api", "v1", "spaces"] | ["api", "v1", "spaces", "create-with-rules"]) => {
             let req: CreateSpaceRequest = parse_json_body(body)?;
+            // Older hosts ignore unknown JSON fields. Use a distinct endpoint
+            // so creation can never quietly discard the owner's house rules.
+            if (segments.len() == 4) != req.house_rules_v1.is_some() {
+                return Err(DaemonError::InvalidInput(
+                    "Use create-with-rules and include the Space's house rules.".into(),
+                ));
+            }
             to_val(core.create_space(req).await?)
         }
         ("GET", ["api", "v1", "spaces"]) => to_val(core.list_spaces().await?),
