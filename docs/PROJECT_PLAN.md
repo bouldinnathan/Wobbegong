@@ -1334,6 +1334,14 @@ restarts left stopped services alone and reported a skipped start as a
 failure for both roles. Real boot after a withdrawal,
 missed notices and independent incident response remain open.
 
+The public desktop menu and interactive installer in development use
+the same [local activation check](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-before-a-service-starts)
+before opening a vault. With the real CLI and simulated Debian and Manjaro
+packages, all three menu actions stopped on a withdrawal or malformed
+record. Healthy and corrected revisions reached the intended launch
+command once. Older packages, portable copies and direct invocations
+of `/usr/bin/wobbegong` stay outside this menu check.
+
 Development [APT setup](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#updates)
 requires a current or newer revision in the refreshed Wobbegong feed.
 An isolated Debian 13 package database had Wobbegong installed and a

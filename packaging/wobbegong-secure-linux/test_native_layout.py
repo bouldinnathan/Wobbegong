@@ -72,13 +72,14 @@ class NativeLayoutTests(unittest.TestCase):
     def test_public_launcher_and_installer_agree(self):
         files = layout(PUBLIC, "debian")
         entry = desktop(files, "org.wobbegong.Wobbegong.desktop")
-        command = "/usr/bin/wobbegong --allow-pinned-remote-relays"
+        command = "/usr/bin/wbg desktop"
         self.assertEqual(entry["Desktop Entry"]["Name"], "Wobbegong")
+        self.assertEqual(entry["Desktop Entry"]["TryExec"], "/usr/bin/wbg")
         self.assertEqual(entry["Desktop Entry"]["Exec"], command)
         self.assertIn(f"'Exec={command}'", (PACKAGE_DIR / "install-release.sh").read_text())
         self.assertEqual(entry["Desktop Entry"]["Actions"], "ChooseVault;Offline;")
         self.assertEqual(entry["Desktop Action ChooseVault"]["Exec"], command + " --choose-vault")
-        self.assertEqual(entry["Desktop Action Offline"]["Exec"], "/usr/bin/wobbegong --offline")
+        self.assertEqual(entry["Desktop Action Offline"]["Exec"], command + " --offline")
         unit, settings = headless(files)
         self.assertEqual(settings, {
             "WBG_HEADLESS_PROGRAM": "/usr/bin/wobbegong",

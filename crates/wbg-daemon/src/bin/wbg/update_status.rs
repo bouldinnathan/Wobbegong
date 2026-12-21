@@ -1,4 +1,4 @@
-//! Read-only package status and explicit one-shot Linux user service restarts.
+//! Linux package status, desktop activation and explicit user service restarts.
 
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -505,6 +505,66 @@ fn guarded_restart(role: &str, expected: Option<&str>) -> Result<(), &'static st
     Ok(())
 }
 
+fn check_activation() -> Result<CheckedPackage, &'static str> {
+    // A concurrent upgrade can temporarily lock even unrelated packages.
+    // Leave time within the service's 30 s budget for the probes and startup.
+    check_package(&installed_record(Duration::from_secs(15))?, None)
+}
+
+fn desktop_flags(args: &[String]) -> Result<&'static [&'static str], &'static str> {
+    match args {
+        [] => Ok(&["--allow-pinned-remote-relays"]),
+        [action] if action == "--choose-vault" => {
+            Ok(&["--allow-pinned-remote-relays", "--choose-vault"])
+        }
+        [action] if action == "--offline" => Ok(&["--offline"]),
+        _ => Err("Use wbg desktop, wbg desktop --choose-vault or wbg desktop --offline."),
+    }
+}
+
+fn desktop_problem(reason: &'static str) -> String {
+    use std::io::IsTerminal;
+    if !std::io::stderr().is_terminal()
+        && (std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some())
+    {
+        // Public launchers have no terminal. Only pass fixed local guidance,
+        // never package-manager output, paths from the vault or user input.
+        let title = "Wobbegong could not start";
+        for (program, args) in [
+            (
+                "/usr/bin/zenity",
+                &["--error", "--no-markup", "--title", title, "--text", reason][..],
+            ),
+            ("/usr/bin/notify-send", &[title, reason][..]),
+        ] {
+            if Command::new(program)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+            {
+                break;
+            }
+        }
+    }
+    reason.to_owned()
+}
+
+pub(super) fn launch_desktop(args: &[String]) -> Result<std::process::ExitCode, String> {
+    use std::os::unix::process::CommandExt;
+    let flags = desktop_flags(args)?;
+    // The notice lock remains held until exec closes it. Do not hold it for
+    // the lifetime of a chat, and never fall back to a program on PATH.
+    let package = check_activation().map_err(desktop_problem)?;
+    let _ = Command::new("/usr/bin/wobbegong").args(flags).exec();
+    drop(package);
+    Err(desktop_problem(
+        "Could not open the installed desktop app. Repair the Wobbegong package and try again.",
+    ))
+}
+
 pub(super) fn manage_updates(action: &str, args: &[String]) -> Result<(), &'static str> {
     // ExecCondition runs in the user service itself. Do not query systemd,
     // start another service or connect to the daemon here.
@@ -512,10 +572,7 @@ pub(super) fn manage_updates(action: &str, args: &[String]) -> Result<(), &'stat
         if !args.is_empty() {
             return Err("Usage: wbg updates check-activation");
         }
-        // A concurrent upgrade can temporarily lock even unrelated packages.
-        // Leave time within the 30 s startup budget for the full guard and startup.
-        let record = installed_record(Duration::from_secs(15))?;
-        return check_package(&record, None).map(drop);
+        return check_activation().map(drop);
     }
     if action == "run-scheduled" {
         return scheduled_restart(args);
@@ -663,6 +720,20 @@ pub(super) fn show(config: &DaemonConfig) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packaged_desktop_only_accepts_the_three_menu_actions() {
+        let flags =
+            |args: &[&str]| desktop_flags(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(flags(&[]).unwrap(), ["--allow-pinned-remote-relays"]);
+        assert_eq!(
+            flags(&["--choose-vault"]).unwrap(),
+            ["--allow-pinned-remote-relays", "--choose-vault"]
+        );
+        assert_eq!(flags(&["--offline"]).unwrap(), ["--offline"]);
+        assert!(flags(&["--offline", "--allow-pinned-remote-relays"]).is_err());
+        assert!(flags(&["--data-dir", "/tmp"]).is_err());
+    }
 
     #[test]
     fn scheduled_restarts_are_scoped_and_require_headless_lock_consent() {

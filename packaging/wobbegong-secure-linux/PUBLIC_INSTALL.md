@@ -28,7 +28,7 @@ the package alone does not enable either service.
 
 | Role | Default behavior |
 | --- | --- |
-| Desktop | The menu runs `/usr/bin/wobbegong --allow-pinned-remote-relays`. **Choose existing vault** adds `--choose-vault`. **Open offline** runs `/usr/bin/wobbegong --offline` to skip automatic connections for this launch. |
+| Desktop | In development packages after v0.1.4, the menu runs `/usr/bin/wbg desktop`. **Choose existing vault** adds `--choose-vault`. **Open offline** uses `/usr/bin/wbg desktop --offline` to skip automatic connections for this launch. |
 | Headless | `wobbegong-headless.service` uses the same pinned relay policy with `--no-open` and a loopback browser interface on port **28421**. The optional files `~/.config/wobbegong/headless-vault.path` and `~/.config/wobbegong/headless.env` select the vault and override service defaults respectively. |
 | Router | `wobbegong-router.service` runs `/usr/bin/wbgd --managed-router --relay --allow-pinned-remote-relays` with the address and upstream in `~/.config/wobbegong/router.env`. It needs no account. The defaults are **64 MiB** for media and **24 hours** for new copies. Message queues have separate limits. |
 
@@ -238,6 +238,18 @@ your own and choose a vault passphrase. Keep your vault and passphrase safe.
 Chrome, Chromium, Brave and Firefox can open the desktop window. You do not
 need Thunderbird, Signal or any specific browser. Reopen the app from the menu
 after a package upgrade.
+
+In development packages after v0.1.4, all three desktop menu actions
+run the [local package check](#check-before-a-service-starts) before
+opening a vault. Interactive setup uses the same launcher when the
+installed package includes it. If the menu opens no window, run
+`/usr/bin/wbg desktop` in a terminal to see why. For a withdrawn
+revision, install a corrected signed package before trying again.
+
+Older packages keep their original launch commands. Starting
+`/usr/bin/wobbegong` directly bypasses this check. A user archive or
+[portable desktop](#portable-desktop) runs separately from the APT or
+pacman installation and does not use its startup check.
 
 ### Check which vault will open
 
@@ -811,8 +823,9 @@ person over a separate trusted channel for each new account. A familiar
 name or short ID alone cannot establish identity. Some lookalike names
 will not trigger the warning.
 
-To skip automatic connections once, quit the running app and use
-`/usr/bin/wobbegong --offline`. Reopen the normal menu entry to use a remote relay.
+To skip automatic connections once, quit the running app and choose
+**Open offline** from the application menu. Reopen the normal menu entry
+to use a remote relay.
 Desktop clients need no inbound firewall rule.
 
 ## Automatic connections
@@ -1179,9 +1192,9 @@ For a withdrawal, install a corrected signed package first.
 
 If you set `XDG_STATE_HOME`, use the same location in your terminal and
 the systemd user manager. A different location can hide an earlier
-withdrawal. This check depends on the packaged unit and the record
-already saved for that login. It cannot detect a missed notice or
-protect a program launched directly.
+withdrawal. This check depends on the packaged service or desktop
+launcher and the record already saved for that login. It cannot detect
+a missed notice or protect a program launched directly.
 
 After fixing the cause, start only the service you use. Check its status
 even if the start command succeeded. A skipped service can be inactive.

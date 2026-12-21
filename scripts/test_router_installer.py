@@ -120,6 +120,8 @@ case "${0##*/} $*" in
     'wbg vault list --selected')
         printf '%s\n' '[{' '  "data_dir": "/home/tester/desktop",' '  "vault_status": "missing"' '}]' ;;
     'wbg status') exit 1 ;;
+    'wbg desktop') [ ! -f "$HOME/skipped" ] || exit 1 ;;
+    'wobbegong '*) ;;
     'wbg ui url') echo http://127.0.0.1:28421/ ;;
     'wbg relay trust '*) exit 1 ;;
     'wbg '*' status') echo '  "relay_addr": "10.1.0.3:19410",' ;;
@@ -176,6 +178,10 @@ class RouterInstallerTests(unittest.TestCase):
             "--ro-bind", self.home / "passwd", "/etc/passwd", "--ro-bind", INSTALLER, "/installer",
         ]
         (self.home / "etc").mkdir(exist_ok=True)
+        menu = self.home / "menu.desktop"
+        if menu.exists():
+            command.extend(["--setenv", "DISPLAY", ":99", "--ro-bind", menu,
+                            "/usr/share/applications/org.wobbegong.Wobbegong.desktop"])
         for name in "ip ss sudo systemctl curl gpg wbg wbgd wobbegong dpkg-query dpkg apt-cache apt-config pacman vercmp".split():
             if missing_wbgd and name == "wbgd":
                 continue
@@ -257,6 +263,27 @@ class RouterInstallerTests(unittest.TestCase):
         self.assertNotIn("sudo ", calls)
         self.assertFalse(self.config.exists())
 
+    def test_desktop_setup_never_retries_a_rejected_activation_with_a_legacy_launcher(self):
+        (self.home / "os-release").write_text("ID=debian\nVERSION_ID=13\n")
+        menu = self.home / "menu.desktop"
+        log = self.home / "calls"
+        current = "wbg desktop"
+        previous = "wobbegong --allow-pinned-remote-relays"
+        for entry, launch, expected in (
+            (current, current, 0),
+            (previous, previous, 0),
+            (current + " --unknown", previous + " --no-relay-discovery", 0),
+            (current, current, 1),
+        ):
+            with self.subTest(entry=entry, rejected=bool(expected)):
+                menu.write_text(f"[Desktop Entry]\nExec=/usr/bin/{entry}\n")
+                if expected:
+                    (self.home / "skipped").touch()
+                log.write_text("")
+                self.sandbox("/installer", "--desktop", answers="\n", expected=expected)
+                self.assertEqual([line for line in log.read_text().splitlines()
+                                  if line.startswith(("wbg desktop", "wobbegong "))], [launch])
+
     def unattended(self, *options, arch=False, answers="", expected=0, ubuntu=None):
         system = "ID=arch\n" if arch else "ID=debian\nVERSION_ID=13\n"
         if ubuntu:
@@ -332,7 +359,7 @@ class RouterInstallerTests(unittest.TestCase):
         self.assertEqual(setting.read_text(), "saved preference")
         setting.write_text(APT_ORIGIN)
         calls = self.unattended("--desktop", "--manual-updates")
-        self.assertNotRegex(calls, r"(?m)^wobbegong ")
+        self.assertNotRegex(calls, r"(?m)^(wobbegong |wbg desktop)")
         self.assertFalse(setting.exists())
         calls = self.unattended("--desktop", "--auto-updates")
         self.assertIn("unattended-upgrades", calls)

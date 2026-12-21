@@ -3938,6 +3938,7 @@ fn usage_text() -> &'static str {
         "    Stop the profile and back up both files first. Enter independently verified public keys at the prompts.\n",
         "    Use --transit for the profile's separate list of intermediary routers.\n",
         "  storage usage            Measure local profile disk use by category in bytes\n",
+        "  desktop [--choose-vault|--offline]  Check and open the installed Linux desktop app\n",
         "  updates                  Show Linux update settings, versions and restart instructions\n",
         "  updates check-activation  Check the installed Linux package and saved withdrawals locally\n",
         "  updates restart router WHEN                 Restart now or after 1–1440 minutes\n",
@@ -4278,6 +4279,13 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
     #[cfg(target_os = "linux")]
     if args == ["router", "settings"] {
         return router_settings::run();
+    }
+    #[cfg(target_os = "linux")]
+    if let [group, flags @ ..] = args.as_slice()
+        && group == "desktop"
+    {
+        // Do not select a vault or look up IPC credentials before this check.
+        return update_status::launch_desktop(flags);
     }
     #[cfg(target_os = "linux")]
     if let [group, action, rest @ ..] = args.as_slice()

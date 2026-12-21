@@ -1524,12 +1524,16 @@ case "$mode" in
         fi
         printf '%s\n' 'If no window opens, keep this terminal open. In another terminal run:' \
             '/usr/bin/wbg ui url' 'Open that URL in a local browser, then run:' '/usr/bin/wbg ui access-code'
-        # Match the installed package, including older packages that predate
-        # the distinction between a nearby suggestion and an approved pin.
-        if grep -Fxq 'Exec=/usr/bin/wobbegong --allow-pinned-remote-relays' \
-            /usr/share/applications/org.wobbegong.Wobbegong.desktop 2>/dev/null; then
+        # Match fixed menu lines only. Never retry a rejected launch with
+        # a legacy command that skips the package activation check.
+        menu=/usr/share/applications/org.wobbegong.Wobbegong.desktop
+        if grep -Fxq 'Exec=/usr/bin/wbg desktop' "$menu" 2>/dev/null; then
+            /usr/bin/wbg desktop
+        elif grep -Fxq 'Exec=/usr/bin/wobbegong --allow-pinned-remote-relays' "$menu" 2>/dev/null; then
             /usr/bin/wobbegong --allow-pinned-remote-relays
         else
+            # Older packages predate the distinction between a nearby
+            # suggestion and an approved pin.
             /usr/bin/wobbegong --allow-pinned-remote-relays --no-relay-discovery
         fi
         ;;
