@@ -8,13 +8,15 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import textwrap
 import time
 
 
-PLAN = Path(__file__).resolve().parent / "docs" / "PROJECT_PLAN.md"
+ROOT = Path(__file__).resolve().parent
+PLAN = ROOT / "docs" / "PROJECT_PLAN.md"
 SECTION = re.compile(r"## ([A-Z]+) \| (.+)")
 STEP = re.compile(r"- \[([ xX])\] ([A-Z]+-\d{2,}) (?:\[([a-z]+)\] )?(.+)")
 VIEW = re.compile(r"\| ([A-Z]+) \| ([^|]+) \| ([A-Z0-9 -]+) \|")
@@ -186,6 +188,41 @@ def meter(steps: list[Step], width: int) -> str:
     return f"{bar}{done:>3}/{total:<3} {done / total:6.1%}"
 
 
+def recent(count: int) -> str:
+    """Read only the local branch. An archive may sit inside another repository."""
+    unavailable = "Local dev history unavailable. Use --once to see checklist progress."
+    if not (ROOT / ".git").exists():
+        return unavailable
+    try:
+        log = subprocess.run(
+            ["git", "--no-pager", "--no-replace-objects", "--git-dir=.git", "log",
+             "--no-show-signature", "--no-notes", "--no-decorate", "--no-color", "--no-patch",
+             "--format=%H%x09%s", "-n", str(count), "refs/heads/dev", "--"],
+            cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            env={"PATH": os.environ.get("PATH", os.defpath), "GIT_CONFIG_NOSYSTEM": "1",
+                 "GIT_CONFIG_GLOBAL": os.devnull, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "",
+                 "GIT_TERMINAL_PROMPT": "0"}, timeout=3, check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return unavailable
+
+    lines = ["Recent commits on local dev  |  Checklist counts unchanged"]
+    width = min(100, max(36, shutil.get_terminal_size().columns - 1))
+    for row in log.stdout.split(b"\n"):
+        digest, _, raw = row.partition(b"\t")
+        if not re.fullmatch(rb"[0-9a-f]{40}(?:[0-9a-f]{24})?", digest):
+            continue
+        # Show plain prose only. Hide the entire subject for addresses, paths,
+        # terminal controls, long tokens or likely credentials.
+        subject = raw.decode("utf-8", errors="replace")
+        if (not re.fullmatch(r"[A-Za-z0-9 ,()'’+#–—-]{1,240}\.?", subject)
+                or re.search(r"[A-Za-z0-9-]{24}|\d{6}|\b(?:password|token|secret|bearer)\b", subject, re.I)):
+            subject = "[subject omitted]"
+        lines.append(textwrap.fill(subject, width, initial_indent=digest[:8].decode() + "  ",
+                                   subsequent_indent=" " * 10))
+    return "\n".join(lines) if len(lines) > 1 else unavailable
+
+
 def blocker_details(plan: Plan) -> str:
     width = min(100, max(36, shutil.get_terminal_size().columns - 1))
     lines = []
@@ -297,6 +334,8 @@ def main() -> int:
         epilog="With no flags, watch in a terminal or print one snapshot when piped.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--once", action="store_true", help="print progress and next steps once")
+    mode.add_argument("--recent", nargs="?", const=5, type=int, metavar="COUNT",
+                      help="show recent commits on local dev (1–20, default 5)")
     mode.add_argument("--blockers", action="store_true", help="show requests for help and engineering blockers with next actions")
     mode.add_argument("--watch", action="store_true", help="watch for changes even when piped")
     mode.add_argument("--plan", action="store_true", help="print the full plan, exit criteria and references")
@@ -310,6 +349,11 @@ def main() -> int:
     args = parser.parse_args()
     if not 0.2 <= args.interval <= 60:
         parser.error("interval must be between 0.2 and 60 seconds")
+    if args.recent is not None:
+        if not 1 <= args.recent <= 20:
+            parser.error("--recent count must be between 1 and 20")
+        print(recent(args.recent))
+        return 0
     if args.blockers:
         print(blocker_details(parse(PLAN.read_text(encoding="utf-8"))))
         return 0
@@ -343,6 +387,8 @@ def main() -> int:
             if live and previous_blockers is not None:
                 changed_requests = prioritize_requests(plan, previous_blockers)
             screen = display(plan, args.list, live)
+            if args.once:
+                screen += "\nRecent work on local dev  |  ./watch-coverage --recent"
             if live:
                 states = {s.code: s.state for s in plan.steps.values()}
                 if changed_requests:

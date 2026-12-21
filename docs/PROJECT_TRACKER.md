@@ -7,6 +7,14 @@ Both names start the same watcher. The dashboard refreshes
 when the [delivery plan](PROJECT_PLAN.md) changes. Press Ctrl+C to leave.
 Use `--once` for a snapshot or `--watch` to keep watching when piping output.
 
+Use `./watch-coverage --recent` to see the last five commits on local
+`dev`, including progress on tasks still waiting for hardware or review.
+Choose one to twenty with a count, for example `./watch-coverage --recent 10`.
+Each entry shows a short commit ID and a subject when it passes a plain-text
+filter. Keep sensitive information out of commit messages. The command
+doesn't contact a remote, change task counts or establish release readiness.
+In a source archive or without a local `dev` branch, use `--once` instead.
+
 Start with `./watch_coverage --list ROUTING` for the three routing rounds.
 NET-19 through NET-23 cover two-router delivery. NET-28 checks the installed
 services across separate networks and a forwarded port. NET-24 and NET-25
