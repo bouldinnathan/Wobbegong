@@ -4111,6 +4111,7 @@ if (process.argv.includes("--android-wifi")) {
   const pin = address + "#" + "k".repeat(43);
   const urls = [], posts = [];
   let retryPin;
+  let holdHomePreview = false, releaseHomePreview;
   const status = { unlocked: false, vault_exists: false, relay_preview_enabled: true,
     account: null, relay_connections: { entries: [] } };
   const accountActions = [];
@@ -4167,6 +4168,7 @@ if (process.argv.includes("--android-wifi")) {
     if (path === "/api/v1/network") return Response.json({ ...networkFixture,
       active_mode: "relay_only", mode: "relay_only", android_wifi_scan_allowed: true });
     if (retryPin && path === "/api/v1/server/preview") {
+      if (holdHomePreview) await new Promise(resolve => { releaseHomePreview = resolve; });
       return Response.json({ peer_spec: retryPin, needs_approval: false });
     }
     if (retryPin && path === "/api/v1/server/select") {
@@ -4384,8 +4386,38 @@ if (process.argv.includes("--android-wifi")) {
   }
   if (posts.length) throw new Error("Malformed and contact invitations must not contact a router");
   for (const host of ["relay.test", "2001:db8::6"]) {
-    input.value = host + "#" + "k".repeat(43);
-    await expectSelection(input.value, (host.includes(":") ? "[" + host + "]" : host) + ":19410#" + "k".repeat(43));
+    const invitation = host + "#" + "k".repeat(43);
+    input.value = invitation;
+    await input.dispatch("input");
+    if (input.value !== host) throw new Error("A pasted Home invitation must show only its address");
+    await expectSelection(invitation, (host.includes(":") ? "[" + host + "]" : host) + ":19410#" + "k".repeat(43));
+  }
+  const homeAction = label => findNodes(byId.get("server-domain-input-actions"), n => n.textContent === label)[0];
+  input.setSelectionRange = (start, end) => { input.selectionStart = start; input.selectionEnd = end; };
+  await homeAction("Change port").click();
+  if (input.value.slice(input.selectionStart, input.selectionEnd) !== "19410") throw new Error("Select just the port");
+  input.value = "[2001:db8::6]:20700";
+  await input.dispatch("input");
+  const changedPort = input.value + "#" + "k".repeat(43);
+  await expectSelection(changedPort, changedPort);
+  input.value = "other.test";
+  await input.dispatch("input");
+  await submit();
+  if (posts.length || !homeAction("Use a host")) throw new Error("A changed host needs a fresh pin or explicit host mode");
+  await homeAction("Use a host").click();
+  input.value = pin;
+  await input.dispatch("input");
+  if (input.value !== address || !homeAction("Use a host")) throw new Error("Direct paste should include the pin");
+  retryPin = pin;
+  holdHomePreview = true;
+  const closing = submit();
+  await waitForUi(() => releaseHomePreview, "Expected a Home preview");
+  await closeModalBtns[0].click();
+  await byId.get("mesh-status-pill").click();
+  releaseHomePreview();
+  await closing;
+  if (posts.length !== 1 || input.readOnly || !homeAction("Use an invitation") || input.value !== oldHome) {
+    throw new Error("Reopening Mesh must discard the previous pin and cancel its pending preview");
   }
   process.exit(0);
 }

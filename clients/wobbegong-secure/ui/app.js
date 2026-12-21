@@ -2205,7 +2205,7 @@
 
   function openModal(modalId) {
     clearSpaceDialogs();
-    if (activeModal === el("modal-mesh")) clearMeshPeerInput();
+    if (activeModal === el("modal-mesh")) clearMeshInputs();
     if (state.spaceInviteScope) clearSpaceInviteReview();
     if (state.spaceInviteScope?.revoke) clearSpaceRevokeReview();
     if (activeModal === el("modal-recovery")) clearRecoveryWarning();
@@ -3129,7 +3129,7 @@
 
   function closeModals() {
     clearSpaceDialogs();
-    if (activeModal === el("modal-mesh")) clearMeshPeerInput();
+    if (activeModal === el("modal-mesh")) clearMeshInputs();
     clearRecoveryWarning();
     clearWifiScan();
     const opener = modalOpener;
@@ -3285,7 +3285,7 @@
 
   function purgeUnlockedClientState() {
     coveredScope = null;
-    clearMeshPeerInput();
+    clearMeshInputs();
     clearSpaceDialogs();
     setSpaceInvitations([]);
     clearRecoveryWarning();
@@ -17645,7 +17645,7 @@
     return entry?.saved === true && !connections.saved_pins_unavailable &&
       (entry.role === "primary" || entry.role === "standby") &&
       typeof spec === "string" && spec.startsWith(entry.address + "#") &&
-      looksLikeRelayInvitation(spec) && /#[A-Za-z0-9_-]{43}$/.test(spec) &&
+      completeRouterInvitation(spec) &&
       !connections.blocked_specs?.some(sameKey) && !connections.disconnected_specs?.some(sameKey) &&
       (!entry.prefer_spec || entry.prefer_spec === spec) &&
       Array.isArray(connections.restore_targets) && connections.restore_targets.includes(spec);
@@ -17945,6 +17945,12 @@
       Number(port) > 0 && Number(port) <= 65535 && parts[1] !== host + ":";
   }
 
+  function completeRouterInvitation(raw) {
+    return looksLikeRelayInvitation(raw) && /#[A-Za-z0-9_-]{43}$/.test(raw);
+  }
+
+  let resetHomeRelayForm;
+
   // Keep enrollment and relay selection on the same proof and recovery path.
   function bindRelayForm(formId, inputId, submit, signup = false) {
     const form = el(formId);
@@ -17955,6 +17961,18 @@
     const placeholder = input.placeholder;
     let busy = false;
     let invitation = false;
+    let pin = null;
+    let generation = 0;
+    function setInvitationMode(enabled) {
+      invitation = enabled;
+      invite.textContent = enabled ? "Use a host" : "Use an invitation";
+      input.placeholder = enabled ? "host#public_key or host:port#public_key" : placeholder;
+    }
+    function setBusy(value) {
+      busy = value;
+      input.readOnly = value;
+      for (const button of [invite, changePort, offline]) button.disabled = value;
+    }
     function action(label, handler) {
       const button = makeEl("button", "btn btn-xs btn-secondary", label);
       button.type = "button";
@@ -17978,13 +17996,14 @@
       input.value = endpoint + raw.slice(address.length);
       input.focus();
       input.setSelectionRange(host.length + 1, endpoint.length);
-      note.textContent = "Type the operator’s TCP port, then submit again.";
+      note.textContent = (pin ? "Invitation key included. " : "") + "Type the operator’s TCP port, then submit again.";
       updateGateHandlePreview();
     });
     const invite = action("Use an invitation", () => {
-      invitation = !invitation;
-      invite.textContent = invitation ? "Use a host" : "Use an invitation";
-      input.placeholder = invitation ? "host#public_key or host:port#public_key" : placeholder;
+      if (pin) input.value = "";
+      pin = null;
+      setInvitationMode(!invitation);
+      retry.classList.add("hidden");
       note.textContent = invitation ?
         "Paste the operator’s router invitation. The default is TCP 19410. Contact invites are separate." : "";
       input.focus();
@@ -18004,40 +18023,72 @@
       }
     });
     actions.appendChild(note);
+    if (!signup) {
+      resetHomeRelayForm = () => {
+        generation++;
+        pin = null;
+        input.value = "";
+        setInvitationMode(false);
+        setBusy(false);
+        retry.classList.add("hidden");
+        note.textContent = "";
+      };
+    }
     input.addEventListener("input", () => {
       if (!busy) {
         retry.classList.add("hidden");
+        if (!signup) {
+          const raw = input.value.trim();
+          if (completeRouterInvitation(raw)) {
+            const [address, key] = raw.split("#");
+            pin = { host: relayHostAndPort(address).host, key };
+            input.value = address;
+            setInvitationMode(true);
+          } else if (pin && (raw.includes("#") || relayHostAndPort(raw).host !== pin.host)) {
+            // Keep invitation mode. A new host must never silently lose
+            // the expected key and fall back to first-use approval.
+            pin = null;
+            note.textContent = "Address changed. Paste the new invitation or choose Use a host.";
+          }
+          if (pin) note.textContent = "Invitation key included. Changing the host clears it.";
+        }
         if (!invitation) note.textContent = "";
       }
     });
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       if (busy) return;
-      const raw = signup && androidWebView && !state.relayPreviewEnabled ? "" : input.value.trim();
+      const address = input.value.trim();
+      const pinned = pin && !address.includes("#") && relayHostAndPort(address).host === pin.host;
+      const raw = signup && androidWebView && !state.relayPreviewEnabled ? "" :
+        pinned ? address + "#" + pin.key : address;
       if (invitation && !looksLikeRelayInvitation(raw)) {
         note.textContent = "Use host#public_key or host:port#public_key from the operator, or choose Use a host.";
         input.focus();
         return;
       }
       const session = state.mediaSession;
+      const attempt = ++generation;
+      const current = () => attempt === generation && session === state.mediaSession &&
+        (signup || (state.unlocked && activeModal === el("modal-mesh") && input.value.trim() === address));
       const { host, port } = relayHostAndPort(raw.split("#")[0]);
       const attempted = host.length > 255 || /^WBG0:/i.test(host) ? "Relay" : host + ":" + port;
-      busy = true;
-      input.readOnly = true;
+      if (!current()) return;
+      setBusy(true);
       retry.classList.add("hidden");
-      for (const button of [invite, changePort, offline]) button.disabled = true;
       try {
         note.textContent = raw ? "Checking " + attempted + "…" : "";
-        const relay = await approvedRelay(raw, () => { note.textContent = "Waiting for relay approval."; });
-        if (relay === null || state.mediaSession !== session) {
+        const relay = await approvedRelay(raw, () => { note.textContent = "Waiting for relay approval."; }, null, current);
+        if (!current()) return;
+        if (relay === null) {
           note.textContent = "Connection cancelled. No changes made.";
           return;
         }
         note.textContent = relay ? "Connecting to " + relay.split("#")[0] + "…" : "";
         await submit(relay);
-        note.textContent = "";
+        if (attempt === generation) note.textContent = pin ? "Invitation key included." : "";
       } catch (error) {
-        if (session !== state.mediaSession) return;
+        if (!current()) return;
         if (raw && state.relayPreviewEnabled) {
           note.textContent = attempted + " · " + error.message;
           retry.classList.remove("hidden");
@@ -18045,9 +18096,7 @@
           showToast((signup ? "Account creation failed: " : "Server domain selection failed: ") + error.message, "error");
         }
       } finally {
-        busy = false;
-        input.readOnly = false;
-        for (const button of [invite, changePort, offline]) button.disabled = false;
+        if (attempt === generation) setBusy(false);
       }
     });
   }
@@ -18056,6 +18105,11 @@
   // memory for verification until the address is edited or Mesh closes.
   let meshPeerInvitation = "";
   let meshPeerAttempt = 0;
+
+  function clearMeshInputs() {
+    resetHomeRelayForm?.();
+    clearMeshPeerInput();
+  }
 
   function clearMeshPeerInput() {
     clearRouterInvitationCopy();
@@ -19653,7 +19707,7 @@
     const peerInput = el("mesh-peer-addr");
     peerInput.addEventListener("input", () => {
       const raw = peerInput.value.trim();
-      meshPeerInvitation = looksLikeRelayInvitation(raw) && /#[A-Za-z0-9_-]{43}$/.test(raw) ? raw : "";
+      meshPeerInvitation = completeRouterInvitation(raw) ? raw : "";
       if (meshPeerInvitation) peerInput.value = raw.split("#")[0];
       el("mesh-peer-pin-note").textContent = meshPeerInvitation
         ? "Invitation key included. Editing the address clears it." : "";

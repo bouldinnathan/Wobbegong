@@ -542,6 +542,10 @@ When clipboard access fails in **Mesh**, the shared client rechecks
 the saved router against the live connection before offering manual
 copying on one line. The gateway check covered a delayed refusal, a
 changed key and clearing the invitation when focus moved away.
+Pasting an invitation into **Home relay** shows only its address.
+The hosted phone check kept the key through an IPv6 port change,
+required a new choice after a host edit and ignored a delayed preview
+after closing and reopening Mesh.
 
 The Android trial offers a [single Wi-Fi search](../clients/wobbegong-android/README.md#find-your-first-router-on-wi-fi)
 for the first router. The phone asks before broadcasting on its default

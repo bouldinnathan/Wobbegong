@@ -36,6 +36,9 @@ v0.1.4, run `wbg router invite --qr` on the trusted router. Before
 unlocking the phone app, scan the terminal using a trusted offline QR
 reader and copy the text. In Chats, tap **Choose a router**, then **Use
 an invitation**. Paste the text and tap **Set Home relay and connect**.
+The Home field shows just the address and confirms that the key is
+included. **Change port** keeps the key. If you change the host, paste
+its invitation or tap **Use a host** to check its fingerprint instead.
 The code supplies the address, port and expected public key. If the key
 matches, the app can connect without a separate fingerprint prompt.
 This only connects the router. You still need a contact invitation.

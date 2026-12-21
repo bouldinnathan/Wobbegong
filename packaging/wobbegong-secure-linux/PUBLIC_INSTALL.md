@@ -992,6 +992,13 @@ connect. Anyone who can see the terminal or its scrollback can read the
 address and public key. A trusted invitation supplies the expected key
 so you may see no separate fingerprint prompt. If you cannot verify who
 displayed the code, ask the operator for the fingerprint separately.
+
+In **Mesh → Home relay**, you can paste the full invitation directly.
+The field shows only the address and confirms that the key is included.
+**Change port** keeps the key for the same host. If you edit the host,
+paste its invitation or choose **Use a host** to review its fingerprint.
+Closing Mesh discards the pasted key and cancels a pending preview.
+
 For a custom profile, use `wbg --data-dir "$profile" relay invite --qr`.
 Use a LAN or VPN address for the phone. If the terminal wraps the image,
 widen it or use the one-line invitation instead.
