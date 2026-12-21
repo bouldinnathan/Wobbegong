@@ -239,6 +239,11 @@ The separate [Wobbegong Local prototype](clients/wobbegong-local/README.md) runs
 
 ## Development and private testing
 
+For unreleased changes on `dev`, [run a separate Linux preview](DEVELOPMENT.md#try-the-development-build).
+From a checkout, `./watch-coverage --recent` shows the latest changes,
+`./watch-coverage --once` shows verified progress and
+`./watch-coverage --blockers` lists outstanding requests for help.
+
 See [source builds and private packages](DEVELOPMENT.md) for build tools,
 test invitations, archive installation and developer checks. Installing the
 public Linux release requires no checkout or compiler.

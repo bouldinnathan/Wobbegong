@@ -12,19 +12,51 @@ archives. Use only the section that matches the build you have.
 
 ## Try the development build
 
-To try the connection flow from a development checkout with the
-[Linux build prerequisites](#linux-source-build-requirements), run this in
-the repository root. Close any running instance first. This example uses a
-separate profile so your existing account stays untouched.
+Use a trusted `dev` checkout on Linux with the
+[build prerequisites](#linux-source-build-requirements). Run the commands
+from the repository root. This builds the desktop, CLI and daemon without
+replacing your installed package or starting a router. Use a separate test
+account with non-sensitive messages.
+
+**First launch** creates a separate profile named `preview`. If that
+profile already exists, use the reopen command instead.
 
 ```sh
-cargo run --locked -p wbg-daemon --bin wobbegong -- --profile preview --allow-pinned-remote-relays
+cargo build --locked -p wbg-daemon --bins && ./target/debug/wobbegong --profile preview --new-profile --allow-pinned-remote-relays
 ```
 
 Leave the host blank. After you unlock, **Review nearby router** lets you
 check a local router’s fingerprint with its operator and choose **Trust and
 connect**. You can also enter a host under **Mesh**. Wobbegong reconnects to
 approved routers automatically. A first router can run on its own.
+
+**Reopen the same account** after closing the desktop. This stops if
+the original vault is missing.
+
+```sh
+./target/debug/wobbegong --profile preview --existing-profile --allow-pinned-remote-relays
+```
+
+**Update and reopen** from a clean checkout tracking `origin/dev`.
+Close the preview first. Package updates follow the published release
+and do not update this checkout.
+
+```sh
+git switch dev && git pull --ff-only origin dev && cargo build --locked -p wbg-daemon --bins && ./target/debug/wobbegong --profile preview --existing-profile --allow-pinned-remote-relays
+```
+
+**If a DM is pending**, keep the preview open and run this in a second
+terminal from the same repository root.
+
+```sh
+./target/debug/wbg --profile preview doctor
+```
+
+A locally queued DM still needs a route. A message waiting for a receipt
+may already have arrived. See [two-router checks](docs/ROUTER_LINKS.md#if-messages-only-travel-one-way)
+before resending. For a group that requires restricted membership, follow
+the [private group setup](docs/PRIVATE_ROUTER_DIRECTORY.md#set-up-a-group-without-editing-json)
+on separate profiles.
 
 See [automatic connections and privacy settings](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#automatic-connections).
 The older v0.1.2 packages require a host on first use. There is
