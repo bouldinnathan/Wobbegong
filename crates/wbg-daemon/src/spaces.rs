@@ -1949,6 +1949,10 @@ impl DaemonCore {
                 frame,
                 vault,
             } => {
+                // The author may have deleted this DM since the vault guard was released.
+                if vault.get_tombstone(message_id)?.is_some() {
+                    return Err(DaemonError::Conflict("message was deleted".to_string()));
+                }
                 self.deliver_or_queue_route_push(
                     &vault,
                     format!("dmedit:{message_id}:{edited_at_ms}"),

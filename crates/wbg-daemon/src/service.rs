@@ -4545,7 +4545,10 @@ impl DaemonCore {
             contact.updated_at_ms = session.updated_at_ms;
         }
         let sender_id_str = contact.contact_id.as_str();
-        if !matches!(&decoded, DmWirePayload::Chat { .. }) {
+        if !matches!(
+            &decoded,
+            DmWirePayload::Chat { .. } | DmWirePayload::Edit { .. }
+        ) {
             rt.vault.commit_inbound_dm(session, contact, None)?;
         }
         match decoded {
@@ -4625,10 +4628,13 @@ impl DaemonCore {
                 edited_at_ms,
                 ..
             } => {
-                if rt
-                    .vault
-                    .edit_message(&message_id, sender_id_str, &new_body, edited_at_ms)?
-                {
+                if rt.vault.commit_inbound_dm_edit(
+                    session,
+                    contact,
+                    &message_id,
+                    &new_body,
+                    edited_at_ms,
+                )? {
                     Ok(InboundDmOutcome::Edit {
                         message_id,
                         body: new_body,

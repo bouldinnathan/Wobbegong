@@ -69,6 +69,25 @@ fragmented transfers and memory-only mailboxes may provide no confirmation.
 The sender keeps retrying until the recipient confirms delivery. Only an
 authenticated receipt from the recipient can mark a message delivered or read.
 
+## DM edits in the revised Linux v0.1.4 candidate
+
+Deleting a DM cancels its queued original and edits on this device.
+The vault rejects late edit retries and clears obsolete queued edits when it
+opens. A packet already in transit or held by a router may still arrive
+before the deletion notice. Saved copies and screenshots can survive.
+
+If an authenticated edit arrives first, the receiving vault holds the newest
+edit for that sender and message. It only appears when the original arrives.
+An edit alone does not send a delivery receipt. The waiting entry survives
+a restart and is cleared on deletion. It expires seven days after first
+receipt. Expired entries are removed on opening the vault or processing
+the next incoming DM.
+
+The queue can hold edits for 16 missing originals per contact and 128 per
+vault. A newer edit for an existing entry can still replace it at capacity.
+If the queue fills or the original arrives after expiry, you may see the
+original text. Send important corrections as a new message.
+
 ## Development build after v0.1.3 — private router lists
 
 In [private directory mode](PRIVATE_ROUTER_DIRECTORY.md#run-a-router-with-a-private-list)

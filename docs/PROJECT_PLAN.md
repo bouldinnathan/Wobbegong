@@ -33,6 +33,10 @@ marked **Stored remotely** and locked its vault. After the mailbox router
 restarted, the recipient reopened the vault and received that DM once.
 Unlocking the sender cleared the pending entry with a recipient receipt.
 
+The revised candidate includes [two DM edit fixes](PRIVACY.md#dm-edits-in-the-revised-linux-v014-candidate).
+The earlier package trial above covers only `5ead7d1a7922`. The revised
+build needs a separate upgrade check and a publication decision.
+
 ### Linux v0.1.3 release check
 
 The signed packages built from `0d8c678fa27c` passed the NET-28 trial on

@@ -982,11 +982,145 @@ fn outbound_dm_rolls_back_before_retry_packet_can_be_stored() {
         .commit_outbound_dm(&session, &msg, &outbox, &receipt_key)
         .unwrap();
     assert!(vault.has_outbox_entry(&outbox.entry_id).unwrap());
+    let queued = |id: &str| OutboxEntry {
+        entry_id: id.to_owned(),
+        ..outbox.clone()
+    };
+    let edits = ["dmedit:dm-2:101", "dmedit:dm-2:102"];
+    let untouched = [
+        "dmedit:dm-20:101",
+        "dmedit:dm-2:other:101",
+        "del:dm-2:WBG0:peer",
+    ];
+    for id in edits.into_iter().chain(untouched) {
+        vault.enqueue_outbox(&queued(id)).unwrap();
+    }
     vault
         .apply_tombstone(&msg.message_id, &msg.sender_id, msg.created_at_ms)
         .unwrap();
     assert!(!vault.has_outbox_entry(&outbox.entry_id).unwrap());
     assert!(vault.get_message(&msg.message_id).unwrap().unwrap().deleted);
+    for id in edits {
+        assert!(!vault.has_outbox_entry(id).unwrap());
+        assert!(matches!(
+            vault.enqueue_outbox(&queued(id)),
+            Err(VaultError::Tombstoned(ref parent)) if parent == "dm-2"
+        ));
+    }
+    for id in untouched {
+        assert!(vault.has_outbox_entry(id).unwrap());
+    }
+
+    // Recreate a pre-fix journal containing an edit left behind by deletion.
+    drop(vault);
+    {
+        let salt = fs::read(dir.path().join(VAULT_SALT_FILENAME)).unwrap();
+        let key = derive_vault_key(passphrase, &salt.try_into().unwrap()).unwrap();
+        let conn = rusqlite::Connection::open(dir.path().join(VAULT_DB_FILENAME)).unwrap();
+        let raw_key = crate::kdf::format_sqlcipher_raw_key(&key);
+        conn.pragma_update(None, "key", raw_key.as_str()).unwrap();
+        conn.execute(
+            "INSERT INTO outbox_journal (entry_id, target_id, packet_bytes, attempts, next_retry_ms, created_at_ms)
+             VALUES (?1, ?2, ?3, 1, 0, 0)",
+            rusqlite::params![edits[0], outbox.target_id, outbox.packet_bytes],
+        )
+        .unwrap();
+    }
+    let vault = VaultDb::open_existing(dir.path(), passphrase).unwrap();
+    assert!(!vault.has_outbox_entry(edits[0]).unwrap());
+    for id in untouched {
+        assert!(vault.has_outbox_entry(id).unwrap());
+    }
+}
+
+#[test]
+fn inbound_dm_edits_wait_for_the_right_original_and_respect_deletion() {
+    let dir = TempDir::new().unwrap();
+    let passphrase = b"early-edit-test";
+    let vault = VaultDb::open(dir.path(), passphrase).unwrap();
+    vault
+        .put_local_account(&sample_account("local", 1))
+        .unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        * 1000;
+    let contact = ContactRecord {
+        contact_id: "WBG0:peer".into(),
+        alias: "Peer".into(),
+        descriptor_cbor: vec![1],
+        safety_code: "12345".into(),
+        verified: true,
+        route_blob: vec![1],
+        dht_record_cap_opt: None,
+        updated_at_ms: now,
+    };
+    let session = DmSessionRecord {
+        contact_id: contact.contact_id.clone(),
+        ratchet_state_bytes: vec![1],
+        updated_at_ms: now,
+    };
+    let edit = |db: &VaultDb, id: &str, text: &str, timestamp| {
+        db.commit_inbound_dm_edit(&session, &contact, id, text, timestamp)
+            .unwrap()
+    };
+    let deliver = |db: &VaultDb, id: &str, time| {
+        let mut msg = sample_message(id, MessageScopeKind::Dm, &contact.contact_id, "original");
+        msg.sender_id.clone_from(&contact.contact_id);
+        msg.receipt_state = ReceiptState::DeliveredToRecipient;
+        let mut received = session.clone();
+        received.updated_at_ms = time;
+        db.commit_inbound_dm(&received, &contact, Some((&msg, Some(&[19; 32]))))
+            .unwrap();
+        db.get_message(id).unwrap().unwrap()
+    };
+    assert!(!edit(&vault, "late", "second", 2));
+    assert!(!edit(&vault, "late", "first", 1));
+    assert!(!edit(&vault, "late", "latest", 3));
+    assert!(vault.get_message("late").unwrap().is_none());
+    assert!(vault.dm_receipt_key("late").unwrap().is_none());
+    drop(vault);
+    let vault = VaultDb::open_existing(dir.path(), passphrase).unwrap();
+    let stored = deliver(&vault, "late", now);
+    assert_eq!(stored.body, "latest");
+    assert_eq!(stored.edited_at_ms, Some(3));
+    assert!(!edit(&vault, "late", "duplicate", 3));
+    assert!(edit(&vault, "late", "visible", 4));
+    let mut other = contact.clone();
+    other.contact_id = "WBG0:other".into();
+    let mut stranger = session.clone();
+    stranger.contact_id.clone_from(&other.contact_id);
+    for id in ["late", "another"] {
+        assert!(
+            !vault
+                .commit_inbound_dm_edit(&stranger, &other, id, "wrong sender", 9)
+                .unwrap()
+        );
+    }
+    assert_eq!(vault.get_message("late").unwrap().unwrap().body, "visible");
+    assert_eq!(deliver(&vault, "another", now).body, "original");
+    assert!(!edit(&vault, "deleted", "before deletion", 2));
+    vault
+        .apply_tombstone("deleted", &contact.contact_id, now)
+        .unwrap();
+    assert!(!edit(&vault, "deleted", "after deletion", 3));
+    let deleted = deliver(&vault, "deleted", now);
+    assert!(deleted.deleted && deleted.body.is_empty());
+    for n in 0..17 {
+        assert!(!edit(&vault, &format!("bounded-{n}"), "queued", 2));
+    }
+    assert!(!edit(&vault, "bounded-0", "updated at capacity", 3));
+    assert_eq!(
+        deliver(&vault, "bounded-0", now).body,
+        "updated at capacity"
+    );
+    assert_eq!(deliver(&vault, "bounded-16", now).body, "original");
+    assert!(!edit(&vault, "expired", "too late", 5));
+    assert_eq!(
+        deliver(&vault, "expired", now + 7 * 86_400_000).body,
+        "original"
+    );
 }
 
 #[test]
