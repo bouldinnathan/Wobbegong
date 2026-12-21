@@ -277,7 +277,12 @@ using the full file while you free space and retry the staged save.
 
 In **Account and Vault**, enable **Automatically save DM videos as I watch**
 to start saving when you stream a supported attachment from a DM or
-from the video picker. The preference starts off and is saved in this browser.
+from the video picker. In development builds after v0.1.4 the preference
+starts off separately for each vault in this browser. If you enabled it
+on an older build, turn it on again for each vault where you want it.
+Opening a work vault at the same browser address as a personal one
+does not carry over permission to save. Manual saves remain available.
+
 Already saved videos play from their existing copy. If another video has an
 active save, playback continues for the session and the first save keeps its
 progress. Choose **Cancel save as you watch** for an individual video. Turn off

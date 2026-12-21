@@ -188,6 +188,19 @@ which to apply. Leave accent and layout unchecked when copying to an older
 client that does not recognize them. The code carries no account data,
 permissions, router approvals, privacy controls or network and storage settings.
 
+### Automatic DM video saving
+
+In development builds after v0.1.4, [automatic saving](MEDIA.md#video-transfer-and-playback)
+applies to one vault in one browser at the app’s current address and port.
+A new vault starts with automatic saving off, even if someone enabled it
+in an older build in this browser. The encrypted vault holds a random
+label for this preference. The browser can remember the choice under that
+label without storing an account ID. People using the same browser profile
+can see saved preferences. The label grants no account access.
+
+Disabling automatic saving stops new saves. Cancel any active save in the
+player and manage existing copies separately. Manual saves still work.
+
 ## Development build after v0.1.4 — quiet hours
 
 In **Account and Vault → Quiet hours**, enable the schedule, choose the

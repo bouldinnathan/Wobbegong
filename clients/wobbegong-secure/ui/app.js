@@ -391,6 +391,45 @@
     }
   }
 
+  // A browser origin may serve different vaults. Never migrate a browser-wide
+  // opt-in or use an account identifier as a persistent browser storage key.
+  let dmVideoPrefKey = "";
+
+  function dmVideoKey(account) {
+    const scope = account?.media_preference_scope;
+    return state.unlocked && typeof scope === "string" && /^[0-9a-f]{32}$/.test(scope)
+      ? PREF_KEY_SAVE_DM_VIDEOS + "." + scope : "";
+  }
+
+  function autoSaveDmVideos() {
+    return !!dmVideoPrefKey && dmVideoPrefKey === dmVideoKey(state.account) &&
+      el("save-dm-videos").checked && readUiPref(dmVideoPrefKey, "0") === "1";
+  }
+
+  function dmVideoPlayLabel() {
+    return el("save-dm-videos").checked ? "Play and save as you watch" : "Open video for this session";
+  }
+
+  function syncDmVideoPreference(account, force = false, requested = null) {
+    const key = dmVideoKey(account);
+    const input = el("save-dm-videos");
+    if (!force && key === dmVideoPrefKey) return;
+    const saving = requested !== null && key && key === dmVideoPrefKey;
+    if (saving) writeUiPref(key, requested ? "1" : "0");
+    dmVideoPrefKey = key;
+    input.disabled = !key;
+    const stored = key ? readUiPref(key, "") : "";
+    const failed = saving && stored !== (requested ? "1" : "0");
+    input.checked = !failed && stored === "1";
+    el("save-dm-videos-help").textContent = failed
+      ? "This browser couldn’t save the change. Automatic saving is off for this session."
+      : key ? "Only for this vault in this browser. Turning this off stops new saves. Cancel an active save in the player."
+        : "Automatic saving is unavailable for this vault. You can still choose Save as you watch for individual videos.";
+    // Keep current players and their explicit save/cancel controls intact.
+    for (const button of document.querySelectorAll(".dm-video-open")) button.textContent = dmVideoPlayLabel();
+    for (const button of document.querySelectorAll(".dm-video-save")) button.classList.toggle("hidden", input.checked);
+  }
+
   function stripDefaultRelayPort(endpointRaw) {
     const cleaned = String(endpointRaw || "").trim();
     if (!cleaned) {
@@ -3253,6 +3292,7 @@
     cancelVideoExport();
     showPhonePane("list");
     state.mediaSession += 1;
+    syncDmVideoPreference(null);
     state.offlineDmCodes = false;
     if (offlineDm) closeModals();
     clearOfflineSaveSubmissions();
@@ -3451,6 +3491,7 @@
         clearVaultPanel();
       }
       state.account = state.unlocked ? status.account || null : null;
+      syncDmVideoPreference(state.account);
     }
     const hasQolStatus =
       Object.prototype.hasOwnProperty.call(status, "home_domain") ||
@@ -8636,18 +8677,19 @@
       ? " (" + formatByteSize(att.total_bytes) + ")" : " (size unknown)";
   }
 
-  function renderAttachmentOpenControls(att, openRangePlayer = null, isCurrent = () => true, autoSave = false) {
+  function renderAttachmentOpenControls(att, openRangePlayer = null, isCurrent = () => true, canAutoSave = false) {
     const controls = makeEl("div", "attachment-actions");
     const defaultKeep = el("cache-downloaded-media").checked;
     const isVideo = att.mime?.startsWith("video/");
     const fullVideo = isVideo && !openRangePlayer;
     const sessionLabel = fullVideo ? "Open full video for this session" + videoSizeLabel(att) :
-      autoSave ? "Play and save as you watch" :
+      canAutoSave ? dmVideoPlayLabel() :
       isVideo ? "Open video for this session" : "Open for this session";
     const keepLabel = fullVideo ? "Open full video and keep offline" + videoSizeLabel(att) : "Open and keep offline";
     for (const [keepOffline, label] of [[false, sessionLabel], [true, keepLabel]]) {
       const style = keepOffline === defaultKeep ? "btn-primary" : "btn-secondary";
       const button = makeEl("button", "btn btn-xs " + style, label);
+      if (canAutoSave && !keepOffline) button.classList.add("dm-video-open");
       button.type = "button";
       button.addEventListener("click", async () => {
         if (!state.unlocked || !isCurrent() || state.mediaFetchInFlight.has(attachmentKey(att))) {
@@ -8662,7 +8704,7 @@
         } else {
           await fetchDecryptedAttachment(att, { keepOffline, isCurrent });
         }
-        button.textContent = label;
+        button.textContent = canAutoSave && !keepOffline ? dmVideoPlayLabel() : label;
         for (const action of controls.children) {
           action.disabled = false;
         }
@@ -8792,15 +8834,16 @@
   function renderVideoOpenControls(att, message, attachmentIndex, isCurrent) {
     const supportsRanges = supportsVideoRanges(att);
     const canSaveWhilePlaying = supportsRanges && message.scope_kind === "dm";
-    const autoSave = canSaveWhilePlaying && el("save-dm-videos").checked;
+    const session = state.mediaSession;
+    const owner = state.account?.account_id;
+    const canOpen = () => state.unlocked && session === state.mediaSession &&
+      owner === state.account?.account_id && isCurrent() &&
+      (!canSaveWhilePlaying || (state.navMode === "dm" && state.activeContactId === message.scope_id));
     const openRangePlayer = async (copyStatus = null) => {
-      const session = state.mediaSession;
-      const canOpen = () => state.unlocked && session === state.mediaSession && isCurrent() &&
-        (!canSaveWhilePlaying || (state.navMode === "dm" && state.activeContactId === message.scope_id));
       if (!canOpen()) {
         return;
       }
-      if (autoSave) {
+      if (!copyStatus && canSaveWhilePlaying && autoSaveDmVideos()) {
         copyStatus = await startAutomaticVideoSave(message.message_id, attachmentIndex, canOpen);
         if (!canOpen()) {
           return;
@@ -8809,12 +8852,13 @@
       const url = videoRangeUrl(message.message_id, attachmentIndex);
       openWatchSession(message, attachmentIndex, { url, filename: att.filename, attachment: att, copyStatus });
     };
-    const controls = renderAttachmentOpenControls(att, supportsRanges ? openRangePlayer : null, isCurrent, autoSave);
-    if (canSaveWhilePlaying && !autoSave) {
-      const save = makeEl("button", "btn btn-xs btn-secondary", "Save as you watch");
+    const controls = renderAttachmentOpenControls(att, supportsRanges ? openRangePlayer : null, isCurrent, canSaveWhilePlaying);
+    if (canSaveWhilePlaying) {
+      const save = makeEl("button", "btn btn-xs btn-secondary dm-video-save", "Save as you watch");
+      save.classList.toggle("hidden", el("save-dm-videos").checked);
       save.type = "button";
       save.addEventListener("click", async () => {
-        const session = state.mediaSession;
+        if (!canOpen()) return;
         for (const action of controls.children) {
           action.disabled = true;
         }
@@ -9248,6 +9292,7 @@
   }
 
   async function startAutomaticVideoSave(messageId, attachmentIndex, isCurrent) {
+    if (!isCurrent() || !autoSaveDmVideos()) return null;
     try {
       return await postVideoCopyAction(messageId, attachmentIndex, "start-video-save-if-idle");
     } catch (err) {
@@ -9776,7 +9821,7 @@
         entry.fullSessionFile = true;
       } else {
         entry.url = videoRangeUrl(messageId, attachmentIndex);
-        if (el("save-dm-videos").checked) {
+        if (autoSaveDmVideos()) {
           entry.copyStatus = await startAutomaticVideoSave(messageId, attachmentIndex, isCurrent);
           if (!isCurrent()) {
             return;
@@ -13005,7 +13050,7 @@
     player.tabIndex = 0;
     player.setAttribute("aria-label", name);
     const note = el("saved-video-status");
-    const autoSave = !stored && el("save-dm-videos").checked;
+    const autoSave = !stored && autoSaveDmVideos();
     const preview = {
       player, search, entry, messageId: entry.message_id, buttonKey, offline: stored,
       localOnly: stored,
@@ -18288,6 +18333,7 @@
     state.vaultViewRequiresUnlock = false;
     state.account = account;
     state.unlocked = true;
+    syncDmVideoPreference(account);
   }
 
   async function lockVault() {
@@ -19242,6 +19288,9 @@
     window.addEventListener("focus", refreshQuietHours);
     window.addEventListener("storage", event => {
       if (event.key === PREF_KEY_QUIET_HOURS || event.key === null) loadQuietHours();
+      if (dmVideoPrefKey && (event.key === dmVideoPrefKey || event.key === null)) {
+        syncDmVideoPreference(state.account, true);
+      }
     });
     el("btn-cycle-theme").addEventListener("click", cycleTheme);
 
@@ -20397,11 +20446,14 @@
       renderTimeline();
       renderThreadDrawer();
     });
-    const saveDmVideos = el("save-dm-videos");
-    saveDmVideos.checked = readUiPref(PREF_KEY_SAVE_DM_VIDEOS, "0") === "1";
-    saveDmVideos.addEventListener("change", () => {
-      writeUiPref(PREF_KEY_SAVE_DM_VIDEOS, saveDmVideos.checked ? "1" : "0");
-      renderTimeline();
+    try {
+      window.localStorage?.removeItem(PREF_KEY_SAVE_DM_VIDEOS);
+    } catch (_err) {
+      // The legacy key is never read, even if it cannot be removed.
+    }
+    syncDmVideoPreference(null, true);
+    el("save-dm-videos").addEventListener("change", () => {
+      syncDmVideoPreference(state.account, true, el("save-dm-videos").checked);
     });
     updateGateHandlePreview();
     bindUiEvents();

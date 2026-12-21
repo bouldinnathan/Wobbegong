@@ -921,9 +921,10 @@
             Highlight the option to keep opened attachments offline
           </label>
           <label>
-            <input type="checkbox" id="save-dm-videos">
+            <input type="checkbox" id="save-dm-videos" aria-describedby="save-dm-videos-help" disabled>
             Automatically save DM videos as I watch
           </label>
+          <p id="save-dm-videos-help" class="muted-note" role="status"></p>
           <p id="media-storage-usage" class="muted-note" role="status"></p>
           <p id="media-storage-configuration" class="muted-note hidden" role="status"></p>
           <p class="muted-note">The media limit counts only encrypted blocks. Chat defaults to 256 MiB.</p>

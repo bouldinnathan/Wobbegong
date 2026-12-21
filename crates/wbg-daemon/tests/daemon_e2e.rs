@@ -1804,6 +1804,17 @@ async fn saved_relay_reconnects_after_restart_and_unlock() {
         )
         .await;
     assert_eq!(status, 200);
+    let scope = account["media_preference_scope"].as_str().unwrap();
+    assert_eq!(scope.len(), 32);
+    assert!(
+        scope
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    );
+    assert_eq!(
+        first_api.get("/api/v1/status").await.1["account"]["media_preference_scope"],
+        scope
+    );
     let relay_addr = relay.listen_addr_string();
     let pinned = relay.peer_spec();
     let (status, _) = first_api
@@ -1824,6 +1835,8 @@ async fn saved_relay_reconnects_after_restart_and_unlock() {
     let (_, locked) = api.get("/api/v1/status").await;
     assert_eq!(locked["unlocked"], false);
     assert_eq!(locked["peer_count"], 0);
+    assert!(locked["account"].is_null());
+    assert!(!locked.to_string().contains(scope));
 
     let (status, unlocked) = api
         .post(
@@ -1833,6 +1846,7 @@ async fn saved_relay_reconnects_after_restart_and_unlock() {
         .await;
     assert_eq!(status, 200);
     assert_eq!(unlocked["account_id"], account["account_id"]);
+    assert_eq!(unlocked["media_preference_scope"], scope);
     wait_until(Duration::from_secs(3), || async {
         let (_, status) = api.get("/api/v1/status").await;
         status["peer_count"] == 1 && status["relay_addr"] == relay_addr

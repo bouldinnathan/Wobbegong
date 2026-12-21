@@ -164,6 +164,14 @@ CREATE TABLE IF NOT EXISTS local_account (
     created_at_ms INTEGER NOT NULL CHECK (created_at_ms >= 0)
 );
 
+-- A local namespace for browser preferences, independent of account credentials.
+CREATE TABLE IF NOT EXISTS media_preference_scope (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    label BLOB NOT NULL CHECK (typeof(label) = 'blob' AND length(label) = 16)
+);
+INSERT INTO media_preference_scope (singleton, label)
+SELECT 1, randomblob(16) WHERE NOT EXISTS (SELECT 1 FROM media_preference_scope);
+
 CREATE TABLE IF NOT EXISTS linked_routers (
     router_pk BLOB PRIMARY KEY NOT NULL CHECK (length(router_pk) = 32),
     controller_pk BLOB UNIQUE NOT NULL CHECK (length(controller_pk) = 32),
@@ -1138,6 +1146,20 @@ impl VaultDb {
 
     fn lock_conn(&self) -> Result<MutexGuard<'_, Connection>> {
         self.conn.lock().map_err(|_| VaultError::LockPoisoned)
+    }
+
+    /// Reads this vault's nonsecret label for local media preferences.
+    /// The label grants no access and is unrelated to account or device keys.
+    ///
+    /// # Errors
+    /// Fails if the label is missing, malformed or unreadable.
+    pub fn media_preference_scope(&self) -> Result<[u8; 16]> {
+        let conn = self.lock_conn()?;
+        Ok(conn.query_row(
+            "SELECT label FROM media_preference_scope WHERE singleton = 1",
+            [],
+            |row| row.get::<_, [u8; 16]>(0),
+        )?)
     }
 
     /// Stores a fresh, independent controller key for a pending router link.

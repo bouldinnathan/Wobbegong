@@ -168,6 +168,7 @@ pub(crate) struct UnlockedRuntime {
     pub(crate) discord_archives_changed: watch::Sender<()>,
     pub(crate) account_id: AccountId,
     pub(crate) account_id_str: String,
+    media_preference_scope: Option<[u8; 16]>,
     pub(crate) alias: String,
     pub(crate) identity: IdentityKeyPair,
     pub(crate) descriptor: IdentityDescriptor,
@@ -299,6 +300,7 @@ impl UnlockedRuntime {
             account_id: self.account_id_str.clone(),
             alias: self.alias.clone(),
             identity_pk: self.descriptor.to_wbg0_string()?,
+            media_preference_scope: self.media_preference_scope.map(hex::encode),
             address: home_domain
                 .filter(|_| {
                     publish_public_handles && !self.vault.handles_withdrawn().unwrap_or(true)
@@ -1792,8 +1794,12 @@ impl DaemonCore {
         };
         self.existing_vault_seen.store(true, Ordering::Relaxed);
 
+        // A missing local preference disables automatic saving. It must
+        // never prevent the user from opening the vault.
+        let media_preference_scope = vault.media_preference_scope().ok();
         let runtime = UnlockedRuntime {
             members: Arc::clone(&self.members),
+            media_preference_scope,
             vault,
             session_lifetime: watch::channel(()).0,
             discord_archives_changed: watch::channel(()).0,
@@ -1855,6 +1861,7 @@ impl DaemonCore {
                 account_id: account_id_str,
                 alias,
                 identity_pk,
+                media_preference_scope: media_preference_scope.map(hex::encode),
                 address,
             },
             vault_lock_generation,
@@ -2061,8 +2068,10 @@ impl DaemonCore {
         let _ = vault.update_local_route_secret(&private_route.to_bytes()?);
         let publish_address = self.config.publish_public_handles && !vault.handles_withdrawn()?;
 
+        let media_preference_scope = vault.media_preference_scope().ok();
         let runtime = UnlockedRuntime {
             members: Arc::clone(&self.members),
+            media_preference_scope,
             // An unreadable preference must not block recovery. Settings
             // and automatic uploads still check the saved table directly.
             relay_read_groups: vault.relay_storage_groups().unwrap_or_default(),
@@ -2109,6 +2118,7 @@ impl DaemonCore {
             account_id: account_id_str,
             alias: local.alias.clone(),
             identity_pk,
+            media_preference_scope: media_preference_scope.map(hex::encode),
             address,
         })
     }

@@ -396,6 +396,7 @@ class MockWbgdHandler(http.server.BaseHTTPRequestHandler):
             st.passphrase = str(body.get("passphrase", ""))
             st.account = {
                 "account_id": "WBG0:local_acct_01",
+                "media_preference_scope": "a" * 32,
                 "alias": alias,
                 "identity_pk": "WBG0:ed25519_pk_01",
                 "address": f"{alias.lower()}@{home_domain.lower()}",
@@ -2602,8 +2603,8 @@ globalThis.document = {
     if (sel === "details.relay-copy-picker[open]") {
       return findNodes(byId.get("message-timeline"), node => node.open && node.classList?.contains("relay-copy-picker"));
     }
-    if (sel === ".relay-placement-report") {
-      return findNodes(byId.get("message-timeline"), node => node.classList?.contains("relay-placement-report"));
+    if ([".relay-placement-report", ".dm-video-open", ".dm-video-save"].includes(sel)) {
+      return findNodes(byId.get("message-timeline"), node => node.classList?.contains(sel.slice(1)));
     }
     if (sel === ".dm-recipient-label") {
       return ["search-dm-contact", "search-results-list", "attachment-share-contact", "pending-dms-list", "message-timeline"]
@@ -2821,7 +2822,11 @@ let archiveStorageFull = false;
 const archiveSearchCalls = [];
 const archiveOpenCalls = [];
 const focusedArchiveRequests = [];
-const localStore = new Map();
+const videoPref = "wbg_ui_pref_save_dm_videos";
+const videoPrefA = videoPref + "." + "a".repeat(32);
+const otherVault = { account_id: "WBG0:another_account", media_preference_scope: "b".repeat(32) };
+let useOtherVault = false;
+const localStore = new Map([[videoPref, "1"]]);
 
 class FakeAudioContext {
   constructor(opts = {}) {
@@ -2974,6 +2979,7 @@ globalThis.window = {
   localStorage: {
     getItem: (k) => (localStore.has(k) ? localStore.get(k) : null),
     setItem: (k, v) => { localStore.set(k, String(v)); },
+    removeItem: (k) => { localStore.delete(k); },
   },
   setTimeout(fn, ms) {
     if (ms === 24000 || (ms === 3000 && videoStallTimeouts)) {
@@ -4024,8 +4030,12 @@ globalThis.window = {
       holdNextVaultUnlock = false;
       return new Promise((resolve) => { releaseVaultUnlock = () => resolve(response); });
     }
+    if (path === "/api/v1/account/unlock" && useOtherVault && response.ok) {
+      return Response.json({ ...await response.json(), ...otherVault });
+    }
     if (path === "/api/v1/status" && response.ok) {
       const status = await response.json();
+      if (useOtherVault && status.account) Object.assign(status.account, otherVault);
       status.require_verified_contacts = requiredContacts;
       if (handleStatus?.withdrawn && status.account) {
         status.account.address = null;
@@ -4196,6 +4206,9 @@ if (process.argv.includes("--android-wifi")) {
   unlock.value = "fixture";
   await byId.get("gate-unlock-form").dispatch("submit");
   await waitForUi(() => byId.get("vault-status-label").textContent === "SQLCipher Unlocked", "WebView unlock");
+  if (!byId.get("save-dm-videos").disabled || byId.get("save-dm-videos").checked) {
+    throw new Error("An older vault without a media preference scope must keep automatic saves disabled");
+  }
   await byId.get("vault-status-pill").click();
   await byId.get("vault-recover-access").click();
   if (!guide.textContent.includes("Switching apps") || hidden("recovery-android-check") ||
@@ -5510,7 +5523,16 @@ await alertsFixturePost("/api/v1/contacts/dm-alerts", { contact_id: bobAlertsCon
       shareAccent.checked || accent.value !== "default") {
     throw new Error("Only the theme should be selected for sharing at first");
   }
+  const saveVideos = byId.get("save-dm-videos");
+  if (saveVideos.checked || saveVideos.disabled || localStore.has(videoPref)) {
+    throw new Error("Do not inherit browser-wide automatic video saving in a vault");
+  }
+  saveVideos.checked = true;
+  await saveVideos.dispatch("change");
+  if (localStore.get(videoPrefA) !== "1") throw new Error("Expected scoped video saving before settings transfer");
   await copySettings(base);
+  saveVideos.checked = false;
+  await saveVideos.dispatch("change");
   quiet.checked = true;
   await quiet.dispatch("change");
   await copySettings({ ...base, quiet_hours: { enabled: true, start: from, end: to } });
@@ -6924,7 +6946,7 @@ if (relayVideo.src !== "/media/video/relay-commons-message/0" ||
     commonsRequests.length !== providerBeforeOfflineSearch ||
     pickerVideoSaveCalls.at(-1)?.action !== "start-video-save-if-idle" ||
     pickerVideoSaveCalls.at(-1)?.priorSource ||
-    localStore.get("wbg_ui_pref_save_dm_videos") !== "1") {
+    localStore.get(videoPrefA) !== "1") {
   throw new Error("The picker must persist consent and start saving before opening relay playback");
 }
 const keepPickerVideo = byId.get("btn-saved-video-keep");
@@ -8025,8 +8047,16 @@ if (sessionPlayer.src !== quotaVideoPath ||
 }
 await globalThis.document.dispatch("keydown", { key: "Escape" });
 videoSaveBusy = false;
+const oldPlayAndSave = playAndSave();
+const savesBeforeOptOut = videoRetentionCalls.length;
 saveDmVideos.checked = false;
 await saveDmVideos.dispatch("change");
+await oldPlayAndSave.click();
+if (oldPlayAndSave.textContent !== "Open video for this session" ||
+    videoRetentionCalls.length !== savesBeforeOptOut || sessionPlayer.src !== quotaVideoPath) {
+  throw new Error("An existing play button must honor opting out without reloading the conversation");
+}
+await globalThis.document.dispatch("keydown", { key: "Escape" });
 const openOffline = findNodes(attachmentCard("offline.webm"), (node) =>
   node.tagName === "BUTTON" && node.textContent === "Open and keep offline")[0];
 await openOffline.click();
@@ -10957,6 +10987,8 @@ await waitForUi(() => messageCardById("owner-moderation-sample"), "Reopen the or
 await openFixtureThread("owner-moderation-sample");
 if (threadInput.value) throw new Error("Unlock must not restore an offscreen thread draft");
 await byId.get("rail-dm-home").click();
+saveDmVideos.checked = true;
+await saveDmVideos.dispatch("change");
 for (const stale of [false, true]) {
   await contactButton("navigator").click();
   mainComposer.value = "Private draft during reconnect";
@@ -10975,14 +11007,20 @@ for (const stale of [false, true]) {
   await waitForUi(() => document.body.classList.contains("vault-locked"),
     "A locked reconnect must clear the vault even when the live lock event was missed");
   if (mainComposer.value || collectText(byId.get("contacts-list")).includes("cara") ||
+      saveDmVideos.checked || !saveDmVideos.disabled ||
       browserNavigations.length || lockedBrowserSession.textContent !== "Browser session 1234abcd5678ef90") {
     throw new Error("A lock must clear private content and keep this browser paired");
   }
   holdLockedReconnect = false;
+  useOtherVault = !stale; // Same browser and origin, first open B, then return to A.
   byId.get("gate-unlock-passphrase").value = "strong-passphrase-99";
   await byId.get("gate-unlock-form").dispatch("submit");
   await waitForUi(() => byId.get("stream-status-label").textContent === "NDJSON Live",
     "A fresh unlock must reconnect the paired browser", 2500);
+  if (saveDmVideos.disabled || saveDmVideos.checked === useOtherVault || localStore.get(videoPrefA) !== "1" ||
+      [...localStore.keys()].some(key => key.startsWith(videoPref) && key !== videoPrefA)) {
+    throw new Error("Only the originally opted-in vault should save videos automatically on this browser");
+  }
   if (stale) {
     releaseLockedReconnect();
     await new Promise(resolve => setTimeout(resolve, 0));

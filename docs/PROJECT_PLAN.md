@@ -907,6 +907,15 @@ installations remain open.
 - [ ] COM-07 Verify a permitted ongoing source and each viewer’s eligibility. Pause on uncertainty and revoke stale access. Exclude Discord DMs and private groups.
 - [ ] COM-08 Select export, Markdown, wiki, gaming and Git tools from user feedback. Check recording consent, extension isolation, API, bot and federation permissions.
 - [ ] COM-09 Support personal, work and temporary identities with optional recovery. Restrict management of company accounts to their disclosed scope and prevent cross-profile leaks.
+
+  Development builds keep [automatic DM video saving](PRIVACY.md#automatic-dm-video-saving)
+  separate for each vault in a browser. Chromium opened two accounts
+  with the same name at the same address. An older browser-wide opt-in
+  was ignored. Enabling it for the first vault left the second off.
+  Reopening the first vault restored its own preference. The label stayed
+  out of locked status responses and the browser settings export.
+  Company management and temporary identities remain open.
+
 - [ ] COM-10 Offer owner, shared and delegated governance, succession and approval for destructive actions. Resolve disconnected policy conflicts without restoring revoked access.
 
   Development builds require the owner to [review a member removal](PRIVACY.md#development-build-after-v014--space-removal)

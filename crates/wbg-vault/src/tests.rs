@@ -264,10 +264,15 @@ fn sqlcipher_raw_disk_file_contains_zero_plaintext_canaries() {
     let passphrase = b"correct-horse-battery-staple-wbg0";
     let db_path = dir.path().join(VAULT_DB_FILENAME);
     let salt_path = dir.path().join(VAULT_SALT_FILENAME);
+    let scope;
 
     {
         let vault = VaultDb::open(dir.path(), passphrase).expect("open on-disk vault");
         populate_canary_vault(&vault);
+        scope = vault.media_preference_scope().unwrap();
+        let other = VaultDb::open_in_memory(passphrase).unwrap();
+        populate_canary_vault(&other);
+        assert_ne!(other.media_preference_scope().unwrap(), scope);
         vault
             .remember_verified_dm_route("WBG0:bob_id", 15, b"current route")
             .unwrap();
@@ -303,6 +308,7 @@ fn sqlcipher_raw_disk_file_contains_zero_plaintext_canaries() {
     }
 
     let reopened = VaultDb::open_existing(dir.path(), passphrase).expect("reopen vault");
+    assert_eq!(reopened.media_preference_scope().unwrap(), scope);
     reopened
         .remember_verified_dm_route("WBG0:bob_id", 14, b"old route")
         .unwrap();
@@ -379,7 +385,8 @@ fn offline_verification_checks_all_pages_without_changing_the_vault() {
             [],
         )
         .unwrap();
-        conn.execute_batch("DROP TABLE linked_routers;").unwrap();
+        conn.execute_batch("DROP TABLE linked_routers; DROP TABLE media_preference_scope;")
+            .unwrap();
     }
     fs::write(path.join(".vault-setup-salt"), salt).unwrap();
     fs::set_permissions(&db, fs::Permissions::from_mode(0o400)).unwrap();

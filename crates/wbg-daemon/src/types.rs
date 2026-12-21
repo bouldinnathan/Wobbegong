@@ -22,6 +22,10 @@ pub struct AccountSummary {
     pub alias: String,
     /// Self-signed public `IdentityDescriptor` encoded as `"WBG0:<b64url>"`.
     pub identity_pk: String,
+    /// Random local namespace for this browser's video preference.
+    /// This grants no access and must never be advertised to peers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_preference_scope: Option<String>,
     /// Canonical `user@domain` address only when public handle publication is enabled.
     /// Presence does not confirm that a relay accepted the latest claim.
     #[serde(default)]
