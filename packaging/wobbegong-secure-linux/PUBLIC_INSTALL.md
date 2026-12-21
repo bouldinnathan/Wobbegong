@@ -232,6 +232,26 @@ Chrome, Chromium, Brave and Firefox can open the desktop window. You do not
 need Thunderbird, Signal or any specific browser. Reopen the app from the menu
 after a package upgrade.
 
+### Check which vault will open
+
+If you use several accounts, check the folder before you unlock one.
+For a profile named `work`, run this in a private terminal.
+
+```sh
+wbg --profile work vault list --selected
+```
+
+If the folder looks right and the vault is **found**, open it with
+`wobbegong --profile work`. A **missing** result means you may be about
+to create a new account. Check the name and folder first.
+
+In development builds after v0.1.4, choose only one vault option.
+Use `--profile work` for a named profile, `--data-dir "/path/to/vault"`
+for a specific folder or `wbg --service-vault status` for an explicitly
+selected service vault. Put the option before the command. Repeating
+or combining these choices stops the command. To send message text
+that looks like a vault option, pass it explicitly with `--body`.
+
 ### Manual browser pairing
 
 If the window never opens or asks for a code, leave Wobbegong running.

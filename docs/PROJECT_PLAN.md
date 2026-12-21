@@ -908,6 +908,11 @@ installations remain open.
 - [ ] COM-08 Select export, Markdown, wiki, gaming and Git tools from user feedback. Check recording consent, extension isolation, API, bot and federation permissions.
 - [ ] COM-09 Support personal, work and temporary identities with optional recovery. Restrict management of company accounts to their disclosed scope and prevent cross-profile leaks.
 
+  The development launcher, daemon and CLI reject [conflicting vault choices](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-which-vault-will-open).
+  Both argument orders stopped before creating files. A conflicting lock
+  command left the intended account unlocked. A misplaced folder option
+  cannot become a DM or channel post by accident.
+
   Development builds keep [automatic DM video saving](PRIVACY.md#automatic-dm-video-saving)
   separate for each vault in a browser. Chromium opened two accounts
   with the same name at the same address. An older browser-wide opt-in

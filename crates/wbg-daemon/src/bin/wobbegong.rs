@@ -72,8 +72,25 @@ where
     let mut open_window = true;
     let mut keep_alive = false;
 
-    let mut iter = args.into_iter();
+    let is_selector = |arg: &str| {
+        matches!(
+            arg.split('=').next(),
+            Some("--profile" | "--data-dir" | "--service-vault-file" | "--choose-vault")
+        )
+    };
+    let mut iter = args.into_iter().peekable();
     while let Some(arg) = iter.next() {
+        if is_selector(&arg)
+            && (profile.is_some()
+                || explicit_data_dir.is_some()
+                || service_vault_file.is_some()
+                || choose_vault
+                || iter.peek().is_some_and(|next| is_selector(next)))
+        {
+            return Err(
+                "Choose one vault. Use --profile, --data-dir, --choose-vault or --service-vault-file once.",
+            );
+        }
         match arg.as_str() {
             "-h" | "--help" => return Ok(CliAction::Help),
             "-V" | "--version" => return Ok(CliAction::Version),
@@ -190,16 +207,12 @@ where
         }
     }
 
-    if choose_vault && (explicit_data_dir.is_some() || profile.is_some() || !open_window) {
-        return Err(
-            "--choose-vault requires desktop mode and cannot be combined with --profile or --data-dir",
-        );
+    if choose_vault && !open_window {
+        return Err("--choose-vault requires desktop mode");
     }
     let service_vault = if let Some(file) = service_vault_file {
-        if open_window || !file.is_absolute() || explicit_data_dir.is_some() || profile.is_some() {
-            return Err(
-                "--service-vault-file requires headless mode and an absolute file path without --data-dir or --profile",
-            );
+        if open_window || !file.is_absolute() {
+            return Err("--service-vault-file requires headless mode and an absolute file path");
         }
         read_headless_vault_selection(&file)
             .map_err(|_| "the selected service vault is unavailable or incomplete")?
@@ -601,10 +614,12 @@ async fn main() -> ExitCode {
                 return ExitCode::from(1);
             }
 
-            println!(
-                "Wobbegong E2EE ready at {ui_url} (profile: {}) — press Ctrl+C to lock and exit.",
-                opts.profile.as_deref().unwrap_or("default")
-            );
+            let profile = opts
+                .profile
+                .as_deref()
+                .map(|name| format!(" (requested profile: {name})"))
+                .unwrap_or_default();
+            println!("Wobbegong E2EE ready at {ui_url}{profile} — press Ctrl+C to lock and exit.");
             if !cfg!(target_os = "linux")
                 && open_window
                 && io::stdout().is_terminal()

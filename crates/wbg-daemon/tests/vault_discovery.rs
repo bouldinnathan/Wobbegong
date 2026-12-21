@@ -200,6 +200,7 @@ fn start_browser_launcher(launcher: &mut Command) -> (Process, SocketAddr) {
         let _ = std::io::copy(&mut stdout, &mut std::io::sink());
     });
     let notice = receive.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(!notice.contains("(profile: default)"));
     let addr = notice
         .split_whitespace()
         .find_map(|word| word.strip_prefix("http://"))
@@ -1056,6 +1057,32 @@ fn named_vault_uses_the_same_account_in_desktop_headless_and_cli() {
     let root = temp.path();
     let app_dir = root.join("share/wobbegong-secure");
     let profile_dir = app_dir.join("profiles/field-notes");
+    let path = app_dir.to_str().unwrap();
+    let data_flag = format!("--data-dir={path}");
+    for selectors in [
+        ["--profile", "field-notes", data_flag.as_str()],
+        ["--data-dir", path, "--profile=other"],
+        ["--profile=other", "--profile", "field-notes"],
+        [data_flag.as_str(), "--data-dir", path],
+    ] {
+        for launcher in [DESKTOP, DAEMON, CLI] {
+            let mut launch = command(launcher, root);
+            launch.args(selectors);
+            match launcher {
+                CLI => launch.arg("status"),
+                DESKTOP => launch.args(["--offline", "--no-open"]),
+                _ => launch.arg("--offline"),
+            };
+            assert_launcher_needs_selection(&mut launch, "Choose one vault");
+        }
+    }
+    assert!(!app_dir.exists());
+    for group in ["dm", "channel"] {
+        assert_launcher_needs_selection(
+            command(CLI, root).args([group, "send", "fixture", &data_flag]),
+            "Use --body",
+        );
+    }
     let desktop = start(
         DESKTOP,
         root,
@@ -1082,6 +1109,21 @@ fn named_vault_uses_the_same_account_in_desktop_headless_and_cli() {
         ],
     )
     .expect("create the named vault through the desktop");
+    let selected = command(CLI, root)
+        .env("WBG_DATA_DIR", &app_dir)
+        .args(["--profile=Field-Notes", "status"])
+        .output()
+        .unwrap();
+    assert!(selected.status.success());
+    let selected: Value = serde_json::from_slice(&selected.stdout).unwrap();
+    assert_eq!(selected["account"]["account_id"], account["account_id"]);
+    assert_launcher_needs_selection(
+        command(CLI, root)
+            .args(["--profile=other", "account", "lock", "--data-dir"])
+            .arg(&profile_dir),
+        "Choose one vault",
+    );
+    assert_eq!(status(root, &profile_dir)["unlocked"], true);
     drop(desktop);
 
     let incomplete = b"partial copy of the default vault";
@@ -1095,7 +1137,12 @@ fn named_vault_uses_the_same_account_in_desktop_headless_and_cli() {
     assert!(request(root, Some(&app_dir), &["account", "unlock", PASSPHRASE]).is_none());
     drop(invalid);
 
-    let reopened_desktop = start(DESKTOP, root, &["--offline", "--no-open", "--ui-port", "0"]);
+    let (reopened_desktop, _) = start_browser_launcher(command(DESKTOP, root).args([
+        "--offline",
+        "--no-open",
+        "--ui-port",
+        "0",
+    ]));
     let locked = status(root, &profile_dir);
     assert_eq!(locked["vault_status"], "found");
     assert_eq!(locked["unlocked"], false);

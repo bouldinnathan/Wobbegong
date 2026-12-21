@@ -55,8 +55,16 @@ where
     let mut managed_router = false;
     let mut check_router = false;
 
-    let mut iter = args.into_iter();
+    let is_selector = |arg: &str| matches!(arg.split('=').next(), Some("--profile" | "--data-dir"));
+    let mut iter = args.into_iter().peekable();
     while let Some(arg) = iter.next() {
+        if is_selector(&arg)
+            && (profile.is_some()
+                || data_dir.is_some()
+                || iter.peek().is_some_and(|next| is_selector(next)))
+        {
+            return Err("Choose one vault. Use --profile or --data-dir once.");
+        }
         match arg.as_str() {
             "-h" | "--help" => return Ok(CliAction::Help),
             "-V" | "--version" => return Ok(CliAction::Version),

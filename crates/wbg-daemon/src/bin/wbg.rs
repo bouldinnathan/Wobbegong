@@ -3092,6 +3092,9 @@ fn execute_subcommand(
                             Some(v) => v,
                             None => pop_positional(&mut rest, "body")?,
                         };
+                        if !rest.is_empty() {
+                            return Err("Unexpected DM arguments. Put vault options before dm send.".into());
+                        }
                         let seg = percent_encode_segment(&cid);
                         (
                             "POST",
@@ -3298,6 +3301,9 @@ fn execute_subcommand(
                             Some(v) => v,
                             None => pop_positional(&mut rest, "body")?,
                         };
+                        if !rest.is_empty() {
+                            return Err("Unexpected channel arguments. Put vault options before channel send.".into());
+                        }
                         let seg = percent_encode_segment(&ch_id);
                         (
                             "POST",
@@ -4168,6 +4174,13 @@ fn rotate_directory(profile: &Path, issue: &Path, transit: bool) -> Result<ExitC
     Ok(ExitCode::SUCCESS)
 }
 
+fn is_vault_selector(arg: &str) -> bool {
+    matches!(
+        arg.split('=').next(),
+        Some("--data-dir" | "--profile" | "--service-vault")
+    )
+}
+
 fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
     if args.first().is_some_and(|command| command == "directory") {
         const USAGE: &str = "Usage: wbg directory check DIR, wbg directory install PROFILE ISSUE_DIR (Linux), or wbg directory rotate PROFILE ISSUE_DIR [--transit] (Linux).";
@@ -4270,8 +4283,78 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
         println!("{}", approve_relay(preview)?);
         return Ok(ExitCode::SUCCESS);
     }
-    let mut explicit = take_opt(&mut args, "--data-dir")?.map(PathBuf::from);
+    const CHOOSE_ONE: &str =
+        "Choose one vault. Use --profile, --data-dir or --service-vault once before the command.";
+    let mut explicit = None;
+    let mut profile = None;
+    let mut service_vault = false;
+    if args.first().is_some_and(|arg| is_vault_selector(arg)) {
+        let flag = args.remove(0);
+        if flag == "--service-vault" {
+            service_vault = true;
+        } else {
+            let (name, value) = match flag.split_once('=') {
+                Some((name, value)) => (name, value.to_owned()),
+                None => {
+                    if args.first().is_some_and(|arg| is_vault_selector(arg)) {
+                        return Err(CHOOSE_ONE.into());
+                    }
+                    (flag.as_str(), pop_positional(&mut args, &flag)?)
+                }
+            };
+            match name {
+                "--data-dir" if !value.trim().is_empty() => explicit = Some(PathBuf::from(value)),
+                "--profile" => profile = Some(parse_vault_profile(&value)?),
+                _ => return Err(CHOOSE_ONE.into()),
+            }
+        }
+    }
+    if args.first().is_some_and(|arg| is_vault_selector(arg)) {
+        return Err(CHOOSE_ONE.into());
+    }
+    // Older callers also put --data-dir after these commands. Never search
+    // message bodies or other free-form arguments for a vault to open.
+    if matches!(
+        args.first().map(String::as_str),
+        Some("router" | "status" | "doctor" | "ui" | "mesh" | "storage" | "relay" | "updates")
+    ) || matches!(args.as_slice(), [group, action, ..]
+            if (group == "vault" && action == "list") || (group == "account" && action == "lock"))
+    {
+        if let Some(dir) = take_opt(&mut args, "--data-dir")? {
+            if dir.trim().is_empty()
+                || is_vault_selector(&dir)
+                || explicit.is_some()
+                || profile.is_some()
+                || service_vault
+            {
+                return Err(CHOOSE_ONE.into());
+            }
+            explicit = Some(PathBuf::from(dir));
+        }
+        if args.iter().any(|arg| is_vault_selector(arg)) {
+            return Err(CHOOSE_ONE.into());
+        }
+    } else if matches!(args.as_slice(), [group, action, ..]
+        if matches!(group.as_str(), "dm" | "channel") && action == "send")
+    {
+        // A trailing --data-dir=PATH with no body must not send a private path.
+        // Only an explicit --body can quote selector-like message text.
+        if args
+            .windows(2)
+            .any(|pair| pair[0] != "--body" && is_vault_selector(&pair[1]))
+        {
+            return Err(
+                "Put vault options before the command. Use --body to send literal option text."
+                    .into(),
+            );
+        }
+    } else if args.iter().any(|arg| is_vault_selector(arg)) {
+        return Err(CHOOSE_ONE.into());
+    }
     if args.first().is_some_and(|group| group == "router") {
+        if profile.is_some() || service_vault {
+            return Err("Use --data-dir for a custom router directory.".into());
+        }
         if explicit.is_none() {
             explicit = Some(
                 default_router_directory()
@@ -4346,23 +4429,6 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
             }
         }
     }
-    let service_vault = args.first().is_some_and(|arg| arg == "--service-vault");
-    if service_vault {
-        args.remove(0);
-    }
-    // Parse the profile only before the command so a message body can use the same text.
-    let profile = match args.first().map(String::as_str) {
-        Some("--profile") => {
-            args.remove(0);
-            Some(parse_vault_profile(&pop_positional(&mut args, "profile")?)?)
-        }
-        Some(flag) if flag.starts_with("--profile=") => {
-            let profile = parse_vault_profile(&flag["--profile=".len()..])?;
-            args.remove(0);
-            Some(profile)
-        }
-        _ => None,
-    };
     if matches!(args.as_slice(), [command, action] if command == "dm" && action == "new-send-id") {
         let mut id = [0; 16];
         getrandom::getrandom(&mut id).map_err(|_| "could not generate a direct send ID")?;
@@ -4405,9 +4471,6 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
         return discrub::inspect_zip(Path::new(input));
     }
     if service_vault {
-        if explicit.is_some() || profile.is_some() {
-            return Err("--service-vault cannot be combined with --data-dir or --profile".into());
-        }
         let selection = headless_vault_selection_file()
             .ok_or("could not find the Linux user service configuration directory")?;
         explicit = Some(
