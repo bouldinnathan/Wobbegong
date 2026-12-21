@@ -806,9 +806,12 @@ pub struct MessageView {
     pub deleted: bool,
     /// Creation timestamp in Unix epoch milliseconds.
     pub created_at_ms: u64,
-    /// Optional author-signed edit timestamp in Unix epoch milliseconds (`None` when unedited or deleted).
+    /// Edit timestamp in Unix epoch milliseconds (`None` when unedited or deleted).
     #[serde(default)]
     pub edited_at_ms: Option<u64>,
+    /// Only the current edited channel text is covered. Older snapshots may lack a proof.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_verified: Option<bool>,
 }
 
 /// Formats [`ReceiptState`] in canonical `PascalCase` expected by `WBG_E2E_SPEC.md` and `ui/app.js`.
@@ -1942,6 +1945,9 @@ pub struct SpaceHistoryMessage {
     /// Optional edit timestamp (ms).
     #[serde(default)]
     pub edited_at_ms: Option<u64>,
+    /// Existing author edit signature and descriptor, encoded as base64.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_proof: Option<String>,
     /// Aggregated reactions (`emoji -> sender_ids`).
     #[serde(default)]
     pub reactions: Vec<SpaceHistoryReaction>,

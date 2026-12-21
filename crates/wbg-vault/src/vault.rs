@@ -422,6 +422,19 @@ CREATE INDEX IF NOT EXISTS idx_channel_posts_by_sender
 CREATE TABLE IF NOT EXISTS local_channel_posts (
     message_id TEXT PRIMARY KEY NOT NULL REFERENCES messages(message_id) ON DELETE CASCADE
 ) WITHOUT ROWID;
+-- Only the current edit can have evidence. Removing the channel must also
+-- remove it even on paths that do not delete the message row itself.
+CREATE TABLE IF NOT EXISTS channel_edit_proofs (
+    message_id TEXT PRIMARY KEY NOT NULL REFERENCES messages(message_id) ON DELETE CASCADE,
+    channel_id TEXT NOT NULL REFERENCES channels(channel_id) ON DELETE CASCADE,
+    proof BLOB NOT NULL CHECK (length(proof) BETWEEN 1 AND 16384)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_channel_edit_proofs_channel ON channel_edit_proofs(channel_id);
+CREATE TRIGGER IF NOT EXISTS invalidate_moved_channel_proofs
+AFTER UPDATE OF space_id ON channels WHEN NEW.space_id IS NOT OLD.space_id
+BEGIN
+    DELETE FROM channel_edit_proofs WHERE channel_id = OLD.channel_id;
+END;
 CREATE INDEX IF NOT EXISTS idx_messages_pending_dm
     ON messages(sender_id, created_at_ms DESC, message_id DESC)
     WHERE scope_kind = 'dm' AND deleted = 0 AND receipt_state IN ('queued_local', 'accepted_by_carrier');
@@ -4152,6 +4165,72 @@ impl VaultDb {
         Ok(true)
     }
 
+    /// Save opaque edit evidence only if the live post still matches the
+    /// verified edit exactly. A stale write leaves any newer proof intact.
+    /// The caller verifies the signature and current Space access.
+    ///
+    /// # Errors
+    /// Rejects empty or oversized proofs, unrepresentable times and database failures.
+    pub fn save_channel_edit_proof(
+        &self,
+        message_id: &str,
+        channel_id: &str,
+        author_id: &str,
+        body: &str,
+        edited_at_ms: u64,
+        proof: &[u8],
+    ) -> Result<bool> {
+        let edited = u64_to_sql(edited_at_ms, "edited_at_ms")?;
+        let conn = self.lock_conn()?;
+        Self::insert_channel_edit_proof(
+            &conn, message_id, channel_id, author_id, body, edited, proof,
+        )
+    }
+
+    fn insert_channel_edit_proof(
+        conn: &Connection,
+        message_id: &str,
+        channel_id: &str,
+        author_id: &str,
+        body: &str,
+        edited: i64,
+        proof: &[u8],
+    ) -> Result<bool> {
+        if proof.is_empty() || proof.len() > 16 * 1024 {
+            return Err(VaultError::InvalidInput(
+                "invalid channel edit proof size".into(),
+            ));
+        }
+        let saved = conn.execute(
+            "INSERT INTO channel_edit_proofs (message_id, channel_id, proof)
+             SELECT m.message_id, m.scope_id, ?6
+             FROM messages m JOIN channels c ON c.channel_id = m.scope_id
+             JOIN spaces s ON s.space_id = c.space_id
+             WHERE m.message_id = ?1 AND m.scope_kind = 'channel' AND m.scope_id = ?2
+               AND m.sender_id = ?3 AND m.body = ?4 AND m.edited_at_ms = ?5
+               AND m.deleted = 0 AND length(s.epoch_key_bytes) > 0
+             ON CONFLICT(message_id) DO NOTHING",
+            params![message_id, channel_id, author_id, body, edited, proof],
+        )?;
+        Ok(saved == 1)
+    }
+
+    /// Read the current channel edit evidence, if any, after authorizing access.
+    /// Older posts have no proof unless one was explicitly saved.
+    ///
+    /// # Errors
+    /// Returns an error if the database cannot be read.
+    pub fn channel_edit_proof(&self, message_id: &str) -> Result<Option<Vec<u8>>> {
+        let conn = self.lock_conn()?;
+        Ok(conn
+            .query_row(
+                "SELECT proof FROM channel_edit_proofs WHERE message_id = ?1",
+                [message_id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// Visit locally authored text in chronological order after the caller
     /// authorizes Space access. Return the count of otherwise matching posts
     /// skipped because their origin is unknown. Do not re-enter this vault
@@ -4327,7 +4406,7 @@ impl VaultDb {
         new_body: &str,
         edited_at_ms: u64,
     ) -> Result<bool> {
-        self.edit_message_inner(message_id, sender_id, new_body, edited_at_ms, false)
+        self.edit_message_inner(message_id, sender_id, new_body, edited_at_ms, false, None)
     }
 
     /// Apply a local edit without upgrading an unconfirmed post to local origin.
@@ -4342,7 +4421,37 @@ impl VaultDb {
         new_body: &str,
         edited_at_ms: u64,
     ) -> Result<bool> {
-        self.edit_message_inner(message_id, sender_id, new_body, edited_at_ms, true)
+        self.edit_message_inner(message_id, sender_id, new_body, edited_at_ms, true, None)
+    }
+
+    /// Atomically apply a caller-verified channel edit and its opaque proof.
+    /// The first proof for an already matching edit can be added without
+    /// rewriting the post. Only a local edit can preserve proven local origin.
+    /// A timestamp from an unsigned, nonlocal snapshot cannot block a
+    /// verified correction, even when the snapshot claims a later edit.
+    ///
+    /// # Errors
+    /// As for [`Self::edit_message`]. Also rejects a different channel,
+    /// an invalid proof size, or a local edit by another account.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_verified_channel_edit(
+        &self,
+        message_id: &str,
+        channel_id: &str,
+        author_id: &str,
+        body: &str,
+        edited_at_ms: u64,
+        proof: &[u8],
+        local: bool,
+    ) -> Result<bool> {
+        self.edit_message_inner(
+            message_id,
+            author_id,
+            body,
+            edited_at_ms,
+            local,
+            Some((channel_id, proof)),
+        )
     }
 
     fn edit_message_inner(
@@ -4352,6 +4461,7 @@ impl VaultDb {
         new_body: &str,
         edited_at_ms: u64,
         local_channel: bool,
+        verified: Option<(&str, &[u8])>,
     ) -> Result<bool> {
         let edit_sql = u64_to_sql(edited_at_ms, "edited_at_ms")?;
         let mut conn = self.lock_conn()?;
@@ -4369,21 +4479,28 @@ impl VaultDb {
             return Err(VaultError::Tombstoned(message_id.to_string()));
         }
 
-        let existing: Option<(String, i64, Option<i64>)> = tx
+        let existing: Option<(String, i64, Option<i64>, bool)> = tx
             .query_row(
-                "SELECT sender_id, deleted, edited_at_ms FROM messages WHERE message_id = ?1",
-                params![message_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                "SELECT sender_id, deleted, edited_at_ms,
+                        ?2 IS NULL OR (scope_kind = 'channel' AND scope_id = ?2)
+                 FROM messages WHERE message_id = ?1",
+                params![message_id, verified.map(|(channel, _)| channel)],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()?;
 
-        let Some((stored_sender, deleted_i64, prev_edit_opt)) = existing else {
+        let Some((stored_sender, deleted_i64, prev_edit_opt, scope_matches)) = existing else {
             tx.commit()?;
             return Ok(false);
         };
 
         if deleted_i64 != 0 {
             return Err(VaultError::Tombstoned(message_id.to_string()));
+        }
+        if !scope_matches {
+            return Err(VaultError::InvalidInput(
+                "channel edit scope mismatch".into(),
+            ));
         }
 
         let author_matches: bool = stored_sender.as_bytes().ct_eq(sender_id.as_bytes()).into();
@@ -4393,11 +4510,25 @@ impl VaultDb {
             ));
         }
 
+        let mut proof_only = false;
         if let Some(prev_i64) = prev_edit_opt {
             let prev_ms = sql_to_u64(prev_i64, "edited_at_ms")?;
             if edited_at_ms <= prev_ms {
-                tx.commit()?;
-                return Ok(false);
+                if verified.is_none() {
+                    return Ok(false);
+                }
+                let (same_body, protected): (bool, bool) = tx.query_row(
+                    "SELECT body = ?2,
+                            EXISTS(SELECT 1 FROM channel_edit_proofs WHERE message_id = ?1) OR
+                            EXISTS(SELECT 1 FROM local_channel_posts WHERE message_id = ?1)
+                     FROM messages WHERE message_id = ?1",
+                    params![message_id, new_body],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                proof_only = edited_at_ms == prev_ms && same_body;
+                if protected && !proof_only {
+                    return Ok(false);
+                }
             }
         }
 
@@ -4410,15 +4541,26 @@ impl VaultDb {
             [message_id],
             |row| row.get::<_, bool>(0),
         ).optional()?.ok_or_else(|| VaultError::InvalidInput("expected a local channel post".into()))?;
-        tx.execute(
-            "UPDATE messages SET body = ?1, edited_at_ms = ?2 WHERE message_id = ?3 AND deleted = 0",
-            params![new_body, edit_sql, message_id],
-        )?;
-        if keep_origin {
+        if !proof_only {
             tx.execute(
-                "INSERT INTO local_channel_posts (message_id) VALUES (?1)",
-                [message_id],
+                "UPDATE messages SET body = ?1, edited_at_ms = ?2 WHERE message_id = ?3 AND deleted = 0",
+                params![new_body, edit_sql, message_id],
             )?;
+            if keep_origin {
+                tx.execute(
+                    "INSERT INTO local_channel_posts (message_id) VALUES (?1)",
+                    [message_id],
+                )?;
+            }
+        }
+        if let Some((channel, proof)) = verified {
+            // A mismatch or an existing proof must never commit a partial edit.
+            if !Self::insert_channel_edit_proof(
+                &tx, message_id, channel, sender_id, new_body, edit_sql, proof,
+            )? {
+                tx.rollback()?;
+                return Ok(false);
+            }
         }
         tx.commit()?;
         Ok(true)
@@ -6554,7 +6696,8 @@ fn initialize_connection(conn: &mut Connection) -> Result<()> {
     }
     // Install after migrating vaults that predate message edits.
     tx.execute_batch(
-        "CREATE TRIGGER IF NOT EXISTS invalidate_local_channel_post
+        "DROP TRIGGER IF EXISTS invalidate_local_channel_post;
+         CREATE TRIGGER IF NOT EXISTS invalidate_channel_post_evidence
          AFTER UPDATE OF body, created_at_ms, edited_at_ms, sender_id, scope_kind, scope_id, deleted ON messages
          WHEN OLD.scope_kind = 'channel' AND (
               NEW.body IS NOT OLD.body OR NEW.created_at_ms IS NOT OLD.created_at_ms
@@ -6562,6 +6705,7 @@ fn initialize_connection(conn: &mut Connection) -> Result<()> {
               OR NEW.scope_kind IS NOT OLD.scope_kind OR NEW.scope_id IS NOT OLD.scope_id OR NEW.deleted = 1)
          BEGIN
             DELETE FROM local_channel_posts WHERE message_id = OLD.message_id;
+            DELETE FROM channel_edit_proofs WHERE message_id = OLD.message_id;
          END;",
     )?;
     if !tx.query_row(

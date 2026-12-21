@@ -17161,6 +17161,7 @@ async fn space_history_sync_message_editing_and_ephemeral_typing() {
         )
         .await;
     assert_eq!(ch_edit_code, 200);
+    assert_eq!(ch_edit_resp["message"]["edit_verified"], true);
     let ch1_edit_ts = ch_edit_resp["message"]["edited_at_ms"].as_u64().unwrap();
 
     let bob_ch_edit_ev = recv_matching_event(&mut bob_events, Duration::from_secs(10), |ev| {
@@ -17172,6 +17173,7 @@ async fn space_history_sync_message_editing_and_ephemeral_typing() {
         "Early message synced & edited for Charlie (v2)"
     );
     assert_eq!(bob_ch_edit_ev["data"]["scope_id"], general_id);
+    assert_eq!(bob_ch_edit_ev["data"]["edit_verified"], true);
 
     let (react_code, _) = bob_c
         .post(
@@ -17297,6 +17299,8 @@ async fn space_history_sync_message_editing_and_ephemeral_typing() {
         "Early message synced & edited for Charlie (v2)"
     );
     assert_eq!(synced_1["edited_at_ms"], ch1_edit_ts);
+    assert_eq!(synced_1["edit_verified"], true);
+    assert!(synced_1.get("edit_proof").is_none());
     assert_eq!(synced_1["reactions"]["🦈"], json!([bob_id]));
     assert_eq!(synced_1["attachments"][0], attachment);
 
@@ -17308,6 +17312,7 @@ async fn space_history_sync_message_editing_and_ephemeral_typing() {
     assert_eq!(synced_2["body"], "");
     assert_eq!(synced_2["attachments"], json!([]));
     assert!(synced_2["edited_at_ms"].is_null());
+    assert!(synced_2.get("edit_verified").is_none());
 
     // Only Alice's local text survives this export. No reaction, earlier
     // version, attachment key, deleted post or late joiner's copy belongs.

@@ -54,6 +54,144 @@ use crate::types::{
 
 const SPACE_OWNER_SLOTS: u16 = 8;
 
+// Reuse the exact live edit signature and public descriptor. No routes,
+// previous text or unrelated attachment metadata belong in a proof.
+fn channel_edit_proof(signature: &[u8], author: &IdentityDescriptor) -> Result<Vec<u8>> {
+    let mut proof = signature.to_vec();
+    proof.extend_from_slice(&author.to_bytes()?);
+    Ok(proof)
+}
+
+fn verifies_channel_edit(
+    proof: &[u8],
+    channel: &str,
+    message: &str,
+    author: &str,
+    body: &str,
+    at: u64,
+) -> bool {
+    if proof.len() > 16 * 1024 || body.len() > 64 * 1024 || at > i64::MAX as u64 {
+        return false;
+    }
+    let Some((signature, descriptor)) = proof.split_first_chunk::<64>() else {
+        return false;
+    };
+    let Ok(identity) = IdentityDescriptor::from_bytes(descriptor) else {
+        return false;
+    };
+    let id = identity.account_id();
+    id.to_wbg0_string() == author
+        && identity
+            .verify_message(
+                &edit_signing_transcript("channel", channel, message, &id.to_bytes(), body, at),
+                signature,
+            )
+            .is_ok()
+}
+
+pub(crate) fn saved_edit_proof(vault: &VaultDb, rec: &MessageRecord) -> Result<Option<Vec<u8>>> {
+    let Some(at) = rec
+        .edited_at_ms
+        .filter(|_| !rec.deleted && rec.scope_kind == MessageScopeKind::Channel)
+    else {
+        return Ok(None);
+    };
+    Ok(vault.channel_edit_proof(&rec.message_id)?.filter(|proof| {
+        verifies_channel_edit(
+            proof,
+            &rec.scope_id,
+            &rec.message_id,
+            &rec.sender_id,
+            &rec.body,
+            at,
+        )
+    }))
+}
+
+// An older writer may omit a proof. A malformed or mismatched one cannot
+// silently become an older, unverified claim.
+fn history_edit_proof(message: &SpaceHistoryMessage) -> std::result::Result<Option<Vec<u8>>, ()> {
+    if message.deleted {
+        return Ok(None);
+    }
+    let Some(encoded) = &message.edit_proof else {
+        return Ok(None);
+    };
+    let at = message.edited_at_ms.ok_or(())?;
+    if encoded.len() > 16_384usize.div_ceil(3) * 4 {
+        return Err(());
+    }
+    let proof = STANDARD.decode(encoded).map_err(|_| ())?;
+    if !verifies_channel_edit(
+        &proof,
+        &message.channel_id,
+        &message.message_id,
+        &message.sender_id,
+        &message.body,
+        at,
+    ) {
+        return Err(());
+    }
+    Ok(Some(proof))
+}
+
+#[test]
+fn space_edit_proof_binds_author_channel_message_body_and_time() {
+    let author = wbg_crypto::IdentityKeyPair::generate().unwrap();
+    let descriptor = author.descriptor();
+    let id = descriptor.account_id();
+    let signed = author.sign(&edit_signing_transcript(
+        "channel",
+        "a",
+        "m",
+        &id.to_bytes(),
+        "safe",
+        42,
+    ));
+    let proof = channel_edit_proof(&signed, &descriptor).unwrap();
+    let mut row = SpaceHistoryMessage {
+        message_id: "m".into(),
+        channel_id: "a".into(),
+        thread_root_id: None,
+        reply_to_id: None,
+        sender_id: id.to_wbg0_string(),
+        sender_alias: "Alias".into(),
+        body: "safe".into(),
+        attachments_json: "[]".into(),
+        embed_json: String::new(),
+        deleted: false,
+        created_at_ms: 40,
+        edited_at_ms: Some(42),
+        edit_proof: Some(STANDARD.encode(&proof)),
+        reactions: vec![],
+    };
+    assert_eq!(history_edit_proof(&row), Ok(Some(proof)));
+    for field in [
+        "body",
+        "sender_id",
+        "channel_id",
+        "message_id",
+        "edited_at_ms",
+        "edit_proof",
+    ] {
+        let mut changed = row.clone();
+        match field {
+            "body" => changed.body.push('!'),
+            "sender_id" => changed.sender_id.push('!'),
+            "channel_id" => changed.channel_id.push('!'),
+            "message_id" => changed.message_id.push('!'),
+            "edited_at_ms" => changed.edited_at_ms = Some(43),
+            _ => changed.edit_proof = Some("malformed".into()),
+        }
+        assert!(history_edit_proof(&changed).is_err(), "{field}");
+    }
+    row.edit_proof = None;
+    assert_eq!(history_edit_proof(&row), Ok(None));
+    row.deleted = true;
+    row.edit_proof = Some("malformed".into());
+    assert_eq!(history_edit_proof(&row), Ok(None));
+}
+
 /// An in-flight channel action belongs to one local membership. Rejoining
 /// from the same invitation need not change the owner's key epoch.
 pub(crate) struct SpaceAccess {
@@ -2078,6 +2216,15 @@ impl DaemonCore {
             }
             Self::ensure_active_space_member(&space, &rt.account_id_str)?;
             Self::ensure_active_space_member(&space, &author_id_str)?;
+            if rt
+                .vault
+                .get_channel(channel_id)?
+                .is_none_or(|channel| channel.space_id != space_id)
+            {
+                return Err(DaemonError::Forbidden(
+                    "channel is outside this Space".into(),
+                ));
+            }
 
             let epoch_key = reconstruct_space_epoch_key(&space)?;
             let dist = SenderKeyDistribution::open_with_epoch_key(
@@ -2190,9 +2337,16 @@ impl DaemonCore {
                 );
                 author_desc.verify_message(&transcript, &sig_arr)?;
 
-                let updated =
-                    rt.vault
-                        .edit_message(target_id, &author_id_str, &wire.body, edited_at_ms)?;
+                let proof = channel_edit_proof(&sig_arr, &author_desc)?;
+                let updated = rt.vault.apply_verified_channel_edit(
+                    target_id,
+                    channel_id,
+                    &author_id_str,
+                    &wire.body,
+                    edited_at_ms,
+                    &proof,
+                    false,
+                )?;
                 let owner_slot2 = if space.owner_id == rt.account_id_str {
                     self.append_and_seal_owner_channel_sync_log(
                         rt,
@@ -2295,6 +2449,7 @@ impl DaemonCore {
                         "message_id": message_id,
                         "body": body,
                         "edited_at_ms": edited_at_ms,
+                        "edit_verified": true,
                         "scope_id": scope_id,
                     }),
                 );
@@ -2848,11 +3003,14 @@ impl DaemonCore {
                 )?,
                 MessageScopeKind::Channel => {
                     Self::active_channel_space(rt, &scope_id)?;
-                    rt.vault.edit_local_channel_message(
+                    rt.vault.apply_verified_channel_edit(
                         message_id,
+                        &scope_id,
                         &rt.account_id_str,
                         &req.body,
                         edited_at_ms,
+                        &channel_edit_proof(&sig, &rt.descriptor)?,
+                        true,
                     )?
                 }
             };
@@ -3085,6 +3243,7 @@ impl DaemonCore {
                 "message_id": message_id,
                 "body": view.body,
                 "edited_at_ms": edited_at_ms,
+                "edit_verified": view.edit_verified,
                 "scope_id": scope_id,
             }),
         );
@@ -3294,6 +3453,8 @@ impl DaemonCore {
                         deleted: rec.deleted,
                         created_at_ms: rec.created_at_ms,
                         edited_at_ms: if rec.deleted { None } else { rec.edited_at_ms },
+                        edit_proof: saved_edit_proof(&rt.vault, &rec)?
+                            .map(|proof| STANDARD.encode(proof)),
                         reactions,
                     });
                 }
@@ -3516,7 +3677,11 @@ impl DaemonCore {
             let mut new_reactions = Vec::new();
             let mut new_deletes = Vec::new();
 
-            for hm in snapshot.messages {
+            // Never emit a stale text or edit event for a post also deleted
+            // later in this same snapshot.
+            let mut messages = snapshot.messages;
+            messages.sort_by_key(|message| !message.deleted);
+            for hm in messages {
                 // Apply known deletions even if another peer was unavailable.
                 // Live backfill and frame replay wait for a successful poll.
                 if !complete && !hm.deleted {
@@ -3526,6 +3691,10 @@ impl DaemonCore {
                     fully_merged = false;
                     continue;
                 }
+                let Ok(proof) = history_edit_proof(&hm) else {
+                    // One invalid edit can't hold up the signed frame log.
+                    continue;
+                };
                 match rt.vault.get_message(&hm.message_id)? {
                     None => {
                         if hm.deleted {
@@ -3560,8 +3729,18 @@ impl DaemonCore {
                             created_at_ms: hm.created_at_ms,
                             edited_at_ms: if hm.deleted { None } else { hm.edited_at_ms },
                         };
-                        rt.vault.put_message(&rec)?;
-                        if !hm.deleted {
+                        let stored_live = rt.vault.put_message(&rec)? && !hm.deleted;
+                        if stored_live {
+                            if let (Some(at), Some(proof)) = (rec.edited_at_ms, proof.as_deref()) {
+                                rt.vault.save_channel_edit_proof(
+                                    &rec.message_id,
+                                    &rec.scope_id,
+                                    &rec.sender_id,
+                                    &rec.body,
+                                    at,
+                                    proof,
+                                )?;
+                            }
                             for r in &hm.reactions {
                                 for sid in &r.sender_ids {
                                     let _ =
@@ -3596,15 +3775,18 @@ impl DaemonCore {
                             self.offline_message_removed();
                             new_deletes.push(hm.message_id);
                         } else if !existing.deleted && !hm.deleted {
-                            if let Some(remote_edit_ts) = hm.edited_at_ms
-                                && existing
-                                    .edited_at_ms
-                                    .is_none_or(|local_ts| remote_edit_ts > local_ts)
-                                && rt.vault.edit_message(
+                            // A legacy first observation remains unconfirmed.
+                            // Its timestamp cannot replace an existing post.
+                            if let (Some(remote_edit_ts), Some(proof)) =
+                                (hm.edited_at_ms, proof.as_deref())
+                                && rt.vault.apply_verified_channel_edit(
                                     &hm.message_id,
+                                    &hm.channel_id,
                                     &hm.sender_id,
                                     &hm.body,
                                     remote_edit_ts,
+                                    proof,
+                                    false,
                                 )?
                             {
                                 new_edits.push((
@@ -3670,6 +3852,7 @@ impl DaemonCore {
                     "message_id": message_id,
                     "body": body,
                     "edited_at_ms": edited_at_ms,
+                    "edit_verified": true,
                     "scope_id": scope_id,
                 }),
             );

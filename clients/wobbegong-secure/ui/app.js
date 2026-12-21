@@ -1036,6 +1036,11 @@
     return summary;
   }
 
+  function hasVerifiedEdit(row) {
+    return row.scope_kind !== "dm" && row.edit_verified === true && typeof row.body === "string" &&
+      Number.isSafeInteger(row.edited_at_ms) && row.edited_at_ms > 0;
+  }
+
   function normalizeMessage(raw, defaultScopeKind, defaultScopeId) {
     if (!raw || typeof raw !== "object") {
       return null;
@@ -1065,6 +1070,7 @@
         embed = null;
       }
     }
+    const scopeKind = String(raw.scope_kind || defaultScopeKind || "dm").toLowerCase();
     const deleted = Boolean(raw.deleted || raw.tombstoned);
     let editedAtMs = null;
     if (raw.edited_at_ms !== undefined && raw.edited_at_ms !== null) {
@@ -1072,7 +1078,7 @@
     }
     return {
       message_id: String(msgId),
-      scope_kind: String(raw.scope_kind || defaultScopeKind || "dm").toLowerCase(),
+      scope_kind: scopeKind,
       scope_id: String(raw.scope_id || raw.contact_id || raw.channel_id || defaultScopeId || ""),
       thread_root_id: raw.thread_root_id || null,
       reply_to_id: raw.reply_to_id || null,
@@ -1087,6 +1093,7 @@
       reactions: raw.reactions || {},
       deleted,
       edited_at_ms: choose(deleted, null, editedAtMs),
+      edit_verified: !deleted && scopeKind === "channel" && hasVerifiedEdit(raw),
       created_at_ms: Number(raw.created_at_ms || raw.timestamp_ms || Date.now()),
     };
   }
@@ -1261,13 +1268,25 @@
     }
   }
 
+  // An unconfirmed clock can be far ahead. Prefer the exact signed text,
+  // then compare timestamps only between versions with the same evidence.
+  function keepExistingEdit(row, change, history = false) {
+    const signed = hasVerifiedEdit(row);
+    if (signed !== hasVerifiedEdit(change)) return signed;
+    const previous = Number(row.edited_at_ms) || 0;
+    const incoming = Number(change.edited_at_ms) || 0;
+    if (previous !== incoming) return previous > incoming;
+    return previous > 0 && (signed || history);
+  }
+
   function mergeMessageChange(row, change) {
     if (row.deleted || row.tombstoned) return;
     if (change.deleted) {
-      Object.assign(row, { deleted: true, body: "", attachments: [], embed: null, edited_at_ms: null });
-    } else if (change.edited_at_ms >= (Number(row.edited_at_ms) || 0)) {
+      Object.assign(row, { deleted: true, body: "", attachments: [], embed: null, edited_at_ms: null, edit_verified: false });
+    } else if (!keepExistingEdit(row, change)) {
       row.body = change.body;
       row.edited_at_ms = change.edited_at_ms;
+      row.edit_verified = hasVerifiedEdit(change);
     }
   }
 
@@ -1340,8 +1359,9 @@
     if (!state.unlocked || !id) return;
     const target = findMessageById(id);
     const change = deleted ? { deleted: true } :
-      { body: String(data.body ?? ""), edited_at_ms: Number(data.edited_at_ms || Date.now()) };
-    if (!deleted && (target?.deleted || target?.edited_at_ms > change.edited_at_ms)) return;
+      { body: String(data.body ?? ""), edited_at_ms: Number(data.edited_at_ms || Date.now()),
+        edit_verified: target?.scope_kind !== "dm" && hasVerifiedEdit(data) };
+    if (!deleted && target && (target.deleted || keepExistingEdit(target, change))) return;
     const attachments = target?.attachments || [];
     if (target) mergeMessageChange(target, change);
     if (deleted) {
@@ -1396,16 +1416,13 @@
     if (idx >= 0) {
       const prev = list[idx];
       const mergedDeleted = Boolean(prev.deleted || msg.deleted);
-      const previousEdit = Number(prev.edited_at_ms) || 0;
-      const incomingEdit = Number(msg.edited_at_ms) || 0;
-      const preserveEdit = previousEdit > incomingEdit
-        || (historyRemovals && previousEdit > 0 && previousEdit === incomingEdit);
-      const mergedEdited = Math.max(previousEdit, incomingEdit) || null;
+      const version = keepExistingEdit(prev, msg, Boolean(historyRemovals)) ? prev : msg;
       list[idx] = Object.assign({}, prev, msg, {
         receipt_state: maxReceiptState(prev.receipt_state, msg.receipt_state),
         deleted: mergedDeleted,
-        edited_at_ms: choose(mergedDeleted, null, mergedEdited),
-        body: choose(mergedDeleted, "", choose(preserveEdit, prev.body, msg.body)),
+        edited_at_ms: mergedDeleted ? null : version.edited_at_ms,
+        edit_verified: !mergedDeleted && hasVerifiedEdit(version),
+        body: mergedDeleted ? "" : version.body,
         attachments: choose(mergedDeleted, [], msg.attachments),
         embed: choose(mergedDeleted, null, msg.embed),
       });
@@ -13067,10 +13084,23 @@
     );
     authorRow.appendChild(makeEl("span", "msg-time", formatTimestamp(msg.created_at_ms)));
 
-    if (msg.edited_at_ms && !msg.deleted) {
-      const editedBadge = makeEl("span", "msg-edited-badge", "(edited)");
-      editedBadge.title = "Edited at " + formatTimestamp(msg.edited_at_ms);
-      authorRow.appendChild(editedBadge);
+    const edit = state.messageEdit;
+    const editingHere = isMine && edit?.messageId === msg.message_id && edit.listId === listId;
+    if (msg.edited_at_ms && !msg.deleted && !(editingHere && msg.scope_kind === "channel")) {
+      const when = "Edited at " + formatTimestamp(msg.edited_at_ms);
+      if (msg.scope_kind === "channel") {
+        const signed = hasVerifiedEdit(msg);
+        const info = makeEl("details", "msg-edit-info");
+        info.appendChild(makeEl("summary", "", signed ? "Signed edit" : "Unconfirmed edit"));
+        info.appendChild(makeEl("p", "", when + ". " + (signed ?
+          "The signature covers only the edited text. It does not confirm attachments, the original sender’s approval or anyone’s identity." :
+          "Wobbegong could not verify a signature for this edited text.")));
+        authorRow.appendChild(info);
+      } else {
+        const editedBadge = makeEl("span", "msg-edited-badge", "(edited)");
+        editedBadge.title = when;
+        authorRow.appendChild(editedBadge);
+      }
     }
 
     if (msg.scope_kind === "dm" && !msg.deleted) {
@@ -13176,8 +13206,7 @@
       return card;
     }
 
-    const edit = state.messageEdit;
-    if (isMine && edit?.messageId === msg.message_id && edit.listId === listId) {
+    if (editingHere) {
       const editBox = makeEl("div", "msg-edit-box");
       const editArea = makeEl("textarea", "field-textarea msg-edit-textarea");
       editArea.setAttribute("aria-label", "Edit message");
@@ -19642,6 +19671,7 @@
       if (finished) state.messageEdit = null;
       applyMessageChange({
         message_id: messageId, body: updated.body ?? body, edited_at_ms: updated.edited_at_ms,
+        edit_verified: hasVerifiedEdit(updated),
       }, false);
       if (restore) focusEditTrigger(edit);
       showToast("Updated encrypted message.", "success");

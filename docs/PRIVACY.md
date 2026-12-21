@@ -496,6 +496,26 @@ updates cannot silently switch it to a different record. A newer signed
 membership list that removes you still takes effect when received.
 This cannot recover updates that never reached the device.
 
+### Check an edited Space post
+
+In a development build, open **Signed edit** beside a post to see what
+Wobbegong checked. The account that signed the change approved that text
+for this message, channel and edit time. The signature does not verify the
+account holder’s real name, original post, attachments or reactions. The
+time comes from the signing device.
+
+**Unconfirmed edit** means this vault has no matching author signature.
+An older app may have saved or forwarded the change without it. Check with
+the author separately before acting on the text. An unsigned edit in shared
+history cannot replace a post already here. A valid signed edit can correct
+an unconfirmed copy even when the unconfirmed timestamp looks newer.
+
+Current clients keep only the latest matching proof with the post, remove
+it on deletion and pass it along in encrypted Space history. Older clients
+can omit the proof or accept unconfirmed replacements. Keep every client in
+the Space up to date. Removing a saved proof cannot erase older exports or
+copies retained by other people.
+
 ### When Space history is missing
 
 An updated development client checks the latest known history before

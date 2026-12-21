@@ -1079,6 +1079,12 @@ installations remain open.
 
 - [ ] COM-05 Record affirmative agreement to versioned rules. Enforce export, retention, erasure, moderation, appeals and audit permissions.
 
+  Development clients [verify edited Space text](PRIVACY.md#check-an-edited-space-post)
+  in live messages and shared history. An edit must match the channel,
+  author, message, text and timestamp. Unsigned history can show an
+  unconfirmed first copy but cannot overwrite an existing post. The proof
+  does not certify original posts or removals in shared history.
+
   In development builds, recipients [review Space rules](PRIVACY.md#before-joining-a-space)
   before activating a pushed or pasted invitation. The vault records the
   accepted version with membership. An existing membership never implies

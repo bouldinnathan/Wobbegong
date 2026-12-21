@@ -3126,6 +3126,23 @@ body.pairing {
   font-style: italic;
 }
 
+.msg-edit-info {
+  max-width: 44ch;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.msg-edit-info summary {
+  width: fit-content;
+  line-height: 24px;
+  cursor: pointer;
+}
+
+.msg-edit-info p {
+  margin: 2px 0 4px;
+  line-height: 1.45;
+}
+
 .msg-edit-box {
   margin-top: 6px;
   display: flex;

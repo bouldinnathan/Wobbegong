@@ -4078,7 +4078,8 @@ globalThis.window = {
     if (peerChannelMessage && path.startsWith("/api/v1/channels/") && path.endsWith("/messages") && response.ok) {
       const history = await response.json();
       history.messages.push({ message_id: peerChannelMessage, sender_id: "WBG0:other_member",
-        body: "A post by another member", created_at_ms: 123 });
+        body: "A post by another member", created_at_ms: 123, edited_at_ms: 999,
+        ...(peerChannelMessage === "owner-moderation-sample" ? { edit_verified: true } : {}) });
       peerChannelMessage = null;
       return Response.json(history);
     }
@@ -4100,6 +4101,8 @@ globalThis.window = {
               JSON.stringify({ event: "dm_retention_updated", data: retentionSnapshot }) + "\n")),
             reaction: (message_id, reactions) => controller.enqueue(new TextEncoder().encode(
               JSON.stringify({ event: "reaction_update", data: { message_id, reactions } }) + "\n")),
+            channelEdit: (message_id, body, edited_at_ms, edit_verified) => controller.enqueue(new TextEncoder().encode(
+              JSON.stringify({ event: "message_edited", data: { message_id, body, edited_at_ms, edit_verified } }) + "\n")),
             channelPost: (channel_id, thread_root_id) => controller.enqueue(new TextEncoder().encode(
               JSON.stringify({ event: "channel_message", data: { channel_id, message: {
                 message_id: thread_root_id ? "reaction-reply" : "unread-channel-post", thread_root_id,
@@ -10973,6 +10976,10 @@ if (!messageAction(messageCardById("owner-moderation-sample"), "Delete") ||
 const threadInput = byId.get("thread-compose-input");
 const openFixtureThread = id => messageAction(messageCardById(id), "Thread").click();
 await openFixtureThread("owner-moderation-sample");
+if (!collectText(messageCardById("owner-moderation-sample")).includes("Signed edit") ||
+    !collectText(byId.get("thread-root-container")).includes("only the edited text")) {
+  throw new Error("Signed history needs a text-only explanation in chat and the thread");
+}
 threadInput.value = "An offscreen thread draft before lock";
 await threadInput.dispatch("input");
 await byId.get("compose-dock").dispatch("drop", { dataTransfer: { files: [pickerFile] } });
@@ -11390,6 +11397,18 @@ await waitForUi(() => collectText(channelTimeline).includes("Previously saved fi
 const otherRoot = channelTimeline.children.find(card => collectText(card).includes("Previously saved fixture channel history"));
 await openFixtureThread("member-moderation-sample");
 if (threadInput.value) throw new Error("Thread drafts must stay in their original Space");
+{
+  const id = "member-moderation-sample";
+  const bothShow = (body, label) => [messageCardById(id), byId.get("thread-root-container").children[0]]
+    .every(card => card && collectText(card).includes(body) &&
+      findNodes(card, node => node.tagName === "SUMMARY" && node.textContent === label).length === 1);
+  if (!bothShow("A post by another member", "Unconfirmed edit")) {
+    throw new Error("History without a signature must label the edit as unconfirmed");
+  }
+  fixtureEventStream.channelEdit(id, "New member text", 125, true);
+  await waitForUi(() => bothShow("New member text", "Signed edit"), "An untrusted future date cannot block a signed edit");
+  fixtureEventStream.channelEdit(id, "Unconfirmed replacement", 1000, false);
+}
 threadInput.value = "Reply only to the other member";
 await threadInput.dispatch("input");
 await openFixtureThread(otherRoot.dataset.messageId);
@@ -11425,6 +11444,10 @@ if (threadInput.value) throw new Error("A second thread in the same channel must
   }
 }
 await openFixtureThread("member-moderation-sample");
+if (!collectText(byId.get("thread-root-container")).includes("Signed edit") ||
+    !collectText(byId.get("thread-root-container")).includes("New member text")) {
+  throw new Error("An unconfirmed event must not replace signed text or inherit its signature");
+}
 if (threadInput.value !== "Reply only to the other member") {
   throw new Error("Returning to a thread must restore its unsent reply");
 }
@@ -11451,7 +11474,11 @@ await joinedChannel("notes").click();
 mainComposer.value = "Notes from fixture channel";
 await mainComposer.dispatch("input");
 await mainForm.dispatch("submit");
+peerChannelMessage = "member-moderation-sample";
 await joinedChannel("general").click();
+await waitForUi(() => !peerChannelMessage && messageCardById("member-moderation-sample") &&
+  collectText(messageCardById("member-moderation-sample")).includes("New member text"),
+  "Unconfirmed history must not replace the current signed text");
 await byId.get("btn-open-search").click();
 timelineSearch.value = "fixture channel";
 await timelineSearch.dispatch("input");

@@ -2270,17 +2270,51 @@ fn channel_export_requires_local_origin_through_edits_and_removal() {
     let legacy = post("legacy", "unconfirmed");
     let author = &legacy.sender_id;
     let time = legacy.created_at_ms;
+    let verified = |id: &str, text: &str, offset: u64, local: bool| {
+        vault.apply_verified_channel_edit(
+            id,
+            "chan-ops",
+            author,
+            text,
+            time + offset,
+            text.as_bytes(),
+            local,
+        )
+    };
+    let proof = |id: &str| vault.channel_edit_proof(id).unwrap();
     vault.put_message(&legacy).unwrap();
     assert!(vault.put_local_channel_message(&legacy).is_err());
     vault
         .edit_local_channel_message("legacy", author, "updated", time + 2)
         .unwrap();
+    // An unsigned snapshot's timestamp is not authoritative. Once a
+    // verified correction is saved it cannot be replaced by a stale edit.
+    assert!(verified("legacy", "correction", 1, false).unwrap());
+    assert!(!verified("legacy", "older", 0, false).unwrap());
+    assert!(!verified("legacy", "different", 1, false).unwrap());
+    assert!(
+        vault
+            .apply_verified_channel_edit(
+                "legacy",
+                "another-channel",
+                author,
+                "misdirected",
+                time + 9,
+                b"proof",
+                false
+            )
+            .is_err()
+    );
+    assert_eq!(proof("legacy").as_deref(), Some(b"correction".as_slice()));
     let mut other = post("other", "someone else");
     other.sender_id = "WBG0:bob_id".into();
     assert!(vault.put_local_channel_message(&other).is_err());
     assert!(vault.get_message("other").unwrap().is_none());
     let dm = sample_message("dm", MessageScopeKind::Dm, "chan-ops", "private");
     assert!(vault.put_local_channel_message(&dm).is_err());
+    vault.put_message(&dm).unwrap();
+    assert!(verified("dm", "forbidden", 1, false).is_err());
+    assert!(proof("dm").is_none());
     vault.put_message(&other).unwrap();
     vault.put_local_channel_message(&post("empty", "")).unwrap();
     assert_eq!(export(), (vec![], 1));
@@ -2295,6 +2329,24 @@ fn channel_export_requires_local_origin_through_edits_and_removal() {
     vault
         .edit_local_channel_message("b", author, "local", time + 3)
         .unwrap();
+    // First proof for the identical local edit keeps its export marker.
+    assert!(!verified("b", "wrong", 3, false).unwrap());
+    assert!(verified("b", "local", 3, false).unwrap());
+    assert!(!verified("b", "local", 3, false).unwrap());
+    assert!(
+        vault
+            .apply_verified_channel_edit(
+                "b",
+                "chan-ops",
+                author,
+                "too large",
+                time + 4,
+                &[0; 16_385],
+                true
+            )
+            .is_err()
+    );
+    assert_eq!(proof("b").as_deref(), Some(b"local".as_slice()));
     assert_eq!(
         export(),
         (
@@ -2311,6 +2363,8 @@ fn channel_export_requires_local_origin_through_edits_and_removal() {
     });
     assert!(matches!(stopped, Err(VaultError::InvalidInput(_))));
     vault.edit_message("b", author, "remote", time + 4).unwrap();
+    assert!(proof("b").is_none());
+    assert!(verified("b", "same time correction", 4, false).unwrap());
     later.body = "overwritten".into();
     vault.put_message(&later).unwrap();
     assert_eq!(export(), (vec![], 3));
@@ -2318,9 +2372,17 @@ fn channel_export_requires_local_origin_through_edits_and_removal() {
     vault
         .put_local_channel_message(&post("gone", "remove"))
         .unwrap();
+    assert!(verified("gone", "still mine", 1, true).unwrap());
+    assert_eq!(export().0.len(), 1);
     vault
         .apply_tombstone("gone", author, time + 5, |_, _| None)
         .unwrap();
+    assert!(proof("gone").is_none());
+    assert!(
+        !vault
+            .save_channel_edit_proof("gone", "chan-ops", author, "still mine", time + 1, b"late")
+            .unwrap()
+    );
     vault
         .apply_tombstone("before", author, time + 6, |_, _| None)
         .unwrap();
@@ -2334,10 +2396,30 @@ fn channel_export_requires_local_origin_through_edits_and_removal() {
     vault
         .put_local_channel_message(&post("active", "mine"))
         .unwrap();
+    assert!(verified("active", "imported", 1, false).unwrap());
+    assert_eq!(export(), (vec![], 4));
+    let mut snapshot = post("snapshot", "received");
+    snapshot.edited_at_ms = Some(time + 3);
+    vault.put_message(&snapshot).unwrap();
+    let attach = |text| {
+        vault
+            .save_channel_edit_proof(
+                "snapshot",
+                "chan-ops",
+                author,
+                text,
+                time + 3,
+                b"snapshot proof",
+            )
+            .unwrap()
+    };
+    assert!(!attach("different"));
+    assert!(attach("received"));
     vault
         .record_space_revocation("space-alpha", 1, |_, _| None)
         .unwrap();
     assert_eq!(export(), (vec![], 0));
+    assert!(proof("active").is_none() && proof("snapshot").is_none());
 }
 
 #[test]
