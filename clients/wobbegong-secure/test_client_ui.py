@@ -9940,6 +9940,17 @@ await contactButton("cara").click();
   brief();
   if (watchPlayer.src === smallUrl) throw new Error("Slow progress is not a stall");
   await watchPlayer.dispatch("stalled");
+  const [beforeHide] = videoStallTimeouts.values();
+  document.hidden = true;
+  await document.dispatch("visibilitychange");
+  await watchPlayer.dispatch("waiting");
+  if (videoStallTimeouts.size) throw new Error("Background time cannot count toward a video switch");
+  document.hidden = false;
+  await document.dispatch("visibilitychange");
+  beforeHide();
+  if (watchPlayer.src === smallUrl || videoStallTimeouts.size !== 1) {
+    throw new Error("Returning to the player must grant a fresh three seconds to recover");
+  }
   const [switchAfterStall] = videoStallTimeouts.values();
   switchAfterStall();
   videoStallTimeouts = null;

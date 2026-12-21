@@ -10244,6 +10244,7 @@
     if (!watch && session !== savedVideoPreview) return;
     window.clearTimeout(session.stallTimer);
     session.stallTimer = null;
+    session.stallOnResume = false;
     session.canRetry = retry;
     const note = el(watch ? "watch-stream-status" : "saved-video-status");
     if ((retry || offerFile) && session.failedSwitch?.position >= 1) {
@@ -10264,6 +10265,10 @@
     if (!session?.rangeUrl || session.fullSessionFile || session.stallTimer != null || session.canRetry) return;
     const player = session.player;
     if (!session.fileSwitch && (player.paused || player.ended)) return;
+    if (document.hidden && session === state.watchSession && !session.fileSwitch) {
+      session.stallOnResume = true;
+      return;
+    }
     const position = player.currentTime;
     const timer = window.setTimeout(() => {
       if (timer !== session.stallTimer) return;
@@ -21844,6 +21849,17 @@
     window.addEventListener("blur", clearRouterInvitationCopy);
     document.addEventListener("visibilitychange", () => {
       renderAndroidNetworkControls();
+      // Background throttling can stop the clock and defer timers. A
+      // hidden interval says nothing about the viewer's connection.
+      const watch = state.watchSession;
+      if (document.hidden && watch?.stallTimer != null && !watch.fileSwitch) {
+        window.clearTimeout(watch.stallTimer);
+        watch.stallTimer = null;
+        watch.stallOnResume = true;
+      } else if (!document.hidden && watch?.stallOnResume) {
+        watch.stallOnResume = false;
+        if (watch.player.readyState < 3) watchForStall(watch);
+      }
       if (playbackDetails.open && !document.hidden) refreshPlaybackDetails();
       if (!document.hidden) refreshQuietHours();
       if (savedVideoPreview) renderSavedVideoStorage(savedVideoPreview);
