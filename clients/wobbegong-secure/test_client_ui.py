@@ -4237,7 +4237,14 @@ if (process.argv.includes("--android-wifi")) {
     return this.dispatch("close");
   };
   window.fetch = async (path, init) => {
-    if (path === "/api/v1/events") return new Promise(() => {});
+    if (path === "/api/v1/events") return new Response(new ReadableStream());
+    if (path === "/api/v1/contacts") return Response.json({
+      contacts: ["Ada", "Bea"].map(alias => ({ alias, contact_id: "WBG0:" + alias, verified: true })),
+      dm_blocks: { revision: 1, blocked_contacts: [] },
+    });
+    if (path.startsWith("/api/v1/dms/") && path.endsWith("/messages") && !JSON.parse(init.body).body) {
+      return Response.json({ messages: [] });
+    }
     if (path.startsWith("/api/v1/account/") && init.method === "POST") {
       const action = path.split("/").at(-1);
       accountActions.push(action);
@@ -4546,6 +4553,30 @@ if (process.argv.includes("--android-wifi")) {
   await closing;
   if (posts.length !== 1 || input.readOnly || !homeAction("Use an invitation") || input.value !== oldHome) {
     throw new Error("Reopening Mesh must discard the previous pin and cancel its pending preview");
+  }
+  await closeModalBtns[0].click();
+  const compose = byId.get("compose-input");
+  compose.getClientRects = () => [{}];
+  const share = async (action, text) => {
+    let accepted = false;
+    await document.dispatch("wbg-android-share-" + action, {
+      cancelable: true, detail: { request: "4".repeat(32), text }, preventDefault() { accepted = true; },
+    });
+    return accepted;
+  };
+  const selectChat = alias => findNodes(byId.get("contacts-list"),
+    node => node.tagName === "BUTTON" && collectText(node).includes(alias))[0].click();
+  await waitForUi(() => byId.get("stream-status-label").textContent === "NDJSON Live",
+    "A shared draft requires an up-to-date event stream");
+  await selectChat("Ada");
+  if (!await share("check")) throw new Error("An empty open DM should accept a draft check");
+  await selectChat("Bea");
+  if (await share("text", "For Ada") || compose.value) throw new Error("Never share to a different recipient");
+  const shared = "A draft only\nhttps://example.invalid/shared";
+  posts.length = 0;
+  if (!await share("check") || !await share("text", shared) || await share("check") ||
+      await share("text", "Replace me") || compose.value !== shared || posts.length) {
+    throw new Error("Add shared text once without sending, typing or replacing the draft");
   }
   process.exit(0);
 }
@@ -9815,7 +9846,44 @@ await contactButton("cara").click();
       commonsRequests.length !== external || mediaDownloads.length !== downloads) {
     throw new Error("Play smaller must request only the selected stream and never fetch the original or contact a provider");
   }
-  await document.dispatch("keydown", { key: "Escape" });
+  const switchVersion = byId.get("btn-watch-switch-version");
+  const smallUrl = watchPlayer.src;
+  const saves = videoRetentionCalls.length;
+  if (byId.get("watch-version-choice").classList.contains("hidden") ||
+      !switchVersion.textContent.includes("original (15 B)")) {
+    throw new Error("Show the original file size before a switch");
+  }
+  watchPlayer.currentTime = 11;
+  watchPlayer.playbackRate = 1.5;
+  await watchPlayer.play();
+  await byId.get("btn-watch-share").click();
+  const sharing = watchSyncCalls.length;
+  await switchVersion.click();
+  await watchPlayer.dispatch("loadedmetadata");
+  await waitForUi(() => watchSyncCalls.at(-1).signal.action === "stop", "Switching stops the previous watch session");
+  if (watchPlayer.src !== smallUrl.replace(/\/0$/, "/1") || watchPlayer.currentTime !== 11 ||
+      watchPlayer.playbackRate !== 1.5 || watchPlayer.paused || watchRefreshTimers.size ||
+      watchSyncCalls.at(-1).attachment_index !== 0 || !switchVersion.textContent.includes("smaller version (4 B)")) {
+    throw new Error("Switching must resume the exact paired original locally at the same time and speed");
+  }
+  watchPlayer.pause();
+  watchPlayer.currentTime = 14;
+  await switchVersion.click();
+  await watchPlayer.dispatch("loadedmetadata");
+  if (watchPlayer.src !== smallUrl || !watchPlayer.paused || watchPlayer.currentTime !== 14 ||
+      watchPlayer.playbackRate !== 1.5 || watchSyncCalls.length !== sharing + 1 ||
+      videoRetentionCalls.length !== saves || commonsRequests.length !== external || mediaDownloads.length !== downloads) {
+    throw new Error("Switching back preserves pause without syncing, saving or fetching a full file");
+  }
+  await watchPlayer.play();
+  await switchVersion.click();
+  await alertsFixturePost("/api/v1/messages/" + encodeURIComponent(watchSyncCalls.at(-1).message_id) + "/delete", {});
+  await waitForUi(() => !watchPlayer.src, "Deleting the DM must stop a pending switch");
+  await watchPlayer.dispatch("loadedmetadata");
+  await switchVersion.click();
+  if (watchPlayer.src || !watchPlayer.paused || !byId.get("watch-version-choice").classList.contains("hidden")) {
+    throw new Error("Late metadata or a stale click must not reopen either video");
+  }
 }
 
 if (fakeDocEl.dataset.theme !== "abyssal-slate") {

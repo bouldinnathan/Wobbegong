@@ -7,6 +7,24 @@ storage and locks when it leaves the foreground. Its WebView and IPC stay on
 loopback. Device recovery, public router discovery, external link previews
 and production distribution are outside this build.
 
+## Share text to a DM
+
+In a development build, choose **Share → Wobbegong** in another Android app.
+Unlock the vault, open the DM you want and tap **Add to draft**. Review
+the recipient and text, edit if needed and tap **Send** yourself. The sender
+app cannot choose a contact. If the composer already has a draft or an
+attachment, choose another DM or finish your draft first. Close dialogs and
+stop screen sharing before trying again.
+
+Tap **Discard** to drop the offer. Wobbegong holds it in memory for up to
+two minutes and clears it when the client leaves the foreground. Switching
+apps locks Wobbegong and may clear unsent drafts. Android and the source
+app may retain the original text.
+
+Only plain text is accepted, up to 4,096 UTF-16 units (some emoji use two).
+Windows line breaks become single newlines. Files, HTML, other control
+characters and bidirectional overrides are rejected.
+
 ## Transfer display settings
 
 In development builds after staged v0.1.4, open **Account and Vault →

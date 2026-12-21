@@ -3552,6 +3552,7 @@
     cancelVideoExport();
     showPhonePane("list");
     state.mediaSession += 1;
+    androidShareTarget = null;
     syncDmVideoPreference(null);
     state.offlineDmCodes = false;
     state.mobileMailWarningShown = false;
@@ -9041,6 +9042,49 @@
     return dmBlocked(contactId) || verificationRequired(contactId);
   }
 
+  // The native share bar asks twice. Bind its one-use request to the visible
+  // conversation before it passes any text across the WebView boundary.
+  let androidShareTarget = null;
+
+  function emptyAndroidDm(request) {
+    if (!androidWebView || typeof request !== "string" || !/^[a-f0-9]{32}$/.test(request) ||
+        !state.streamConnected || document.visibilityState !== "visible" ||
+        state.dmBlockUpdate || state.call.screenCapture) return null;
+    const scope = viewedScope();
+    const history = state.dmHistory;
+    if (scope?.kind !== "dm" || !dmBlockContact() || dmSendRestricted(scope.id) ||
+        history?.contactId !== scope.id || history.loading || history.failed) return null;
+    const input = el("compose-input");
+    const key = scopeKey("dm", scope.id);
+    const draft = state.composeDrafts.get(key);
+    if (state.composeDraftKey !== key || input.disabled || input.readOnly || input.value ||
+        !input.getClientRects().length || getComputedStyle(input).visibility !== "visible" ||
+        !draft || draft.text || draft.reply || draft.embed || draft.sending || draft.dmSendAttempt ||
+        stagedAttachmentsForScope(scope).length) return null;
+    return { request, history, draft, revision: draft.revision, session: state.mediaSession };
+  }
+
+  function addAndroidSharedText(event) {
+    const pending = androidShareTarget;
+    androidShareTarget = null;
+    if (!pending || !event.cancelable) return;
+    const target = emptyAndroidDm(event.detail?.request);
+    if (!target || target.request !== pending.request || target.history !== pending.history ||
+        target.session !== pending.session || target.draft !== pending.draft ||
+        target.revision !== pending.revision) return;
+    const text = event.detail?.text;
+    if (typeof text !== "string" || text.length > 4096 || !text.trim() ||
+        /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ud800-\udfff]/u.test(text)) return;
+    // No input event, typing signal, URL preview, attachment lookup or send.
+    target.draft.text = text;
+    target.draft.revision += 1;
+    el("compose-input").value = text;
+    event.preventDefault();
+    renderComposeStaging();
+    el("compose-input").focus();
+    showToast("Draft only. Check the recipient and text before sending.", "info");
+  }
+
   function contactPolicyLabel(contactId) {
     if (dmBlocked(contactId)) return DM_BLOCKED_NOTE;
     const verified = state.contacts.some(c => c.contact_id === contactId && c.verified);
@@ -9656,7 +9700,8 @@
       streamFailed: false,
       savedOffline: entry.availableOffline === true || (copyStatus !== null && copyStatus.saved_chunks === copyStatus.total_chunks),
       fullSessionFile: Boolean(inlinePlayer) || entry.fullSessionFile === true,
-      fileSwitch: null,
+      fileSwitch: entry.resume ?? null,
+      alternate: pairedVideo(message, attachmentIndex),
       copyStatus,
       copyStatusError: false,
       copyCheck: 0,
@@ -9668,13 +9713,53 @@
     renderWatchCopyStatus(state.watchSession);
     refreshWatchCopyStatus(state.watchSession);
     setWatchControls(inlinePlayer ? "One person shares playback. The other can follow from this video." : "");
-    openModal("modal-watch");
+    if (entry.resume) {
+      watchForStall(state.watchSession);
+    } else {
+      openModal("modal-watch");
+    }
+  }
+
+  function switchWatchVersion() {
+    const watch = state.watchSession;
+    if (!watch?.alternate || activeModal !== el("modal-watch") || !state.unlocked ||
+        watch.vaultSession !== state.mediaSession || state.navMode !== "dm" ||
+        state.activeContactId !== watch.contactId || dmBlocked(watch.contactId)) return;
+    const message = state.messagesByScope.get(scopeKey("dm", watch.contactId))
+      ?.find(row => row.message_id === watch.messageId && row.scope_id === watch.contactId);
+    const alternate = pairedVideo(message, watch.attachmentIndex);
+    if (alternate?.signature !== watch.alternate.signature) {
+      clearWatchSession(false);
+      closeModals();
+      showToast("The video choice changed. Reopen the message to check the available files.", "info");
+      return;
+    }
+    if (watch.retentionPending || state.mediaFetchInFlight.has(attachmentKey(watch.attachment))) {
+      showToast("Wait for the current file operation to finish before switching.", "info");
+      return;
+    }
+    const { file, index } = alternate;
+    const cached = state.decryptedMediaCache.get(attachmentKey(file));
+    // A new session retires the old sync target and outstanding status reads.
+    // Reuse only this exact copy, otherwise stream this index without opting into a save.
+    openWatchSession(message, index, {
+      attachment: file, filename: file.filename, fullSessionFile: Boolean(cached),
+      availableOffline: cached?.availableOffline,
+      url: cached?.url ?? videoRangeUrl(message.message_id, index),
+      resume: watch.failedSwitch || watch.fileSwitch || playbackPosition(watch.player),
+    });
   }
 
   function setWatchControls(status) {
     const watch = state.watchSession;
     const mode = watch?.mode;
     const blocked = watch?.allowSync && dmBlocked(watch.contactId);
+    const alternate = !blocked && watch?.alternate;
+    el("watch-version-choice").classList.toggle("hidden", !alternate);
+    el("watch-current-version").textContent = alternate
+      ? (alternate.smaller ? "Original" : "Smaller version") + " · " + watch.attachment.filename : "";
+    el("btn-watch-switch-version").textContent = alternate
+      ? (alternate.smaller ? "Switch to smaller version" : "Switch to original") + videoSizeLabel(alternate.file) : "";
     el("watch-status").textContent = blocked ? "DMs blocked. Playback controls are local." : status;
     el("btn-watch-share").classList.toggle("hidden", !watch?.allowSync || blocked || Boolean(mode));
     el("btn-watch-follow").classList.toggle("hidden", !watch?.allowSync || blocked || Boolean(mode));
@@ -10476,6 +10561,7 @@
       return;
     }
     stopWatchSync(watch, notify);
+    watch.fileSwitch = null;
     playbackNotice(watch);
     state.watchSession = null;
     renderRelayProbeDetails(el("watch-relay-details"), null);
@@ -11823,32 +11909,50 @@
 
   function canPairVideos(small, original) {
     return supportsVideoRanges(small) && supportsVideoRanges(original) &&
-      !small.commons_source && !original.commons_source && small.blob_cid && original.blob_cid &&
-      small.media_key && original.media_key && small.media_key !== original.media_key &&
+      !small.commons_source && !original.commons_source &&
+      [small.blob_cid, original.blob_cid, small.media_key, original.media_key].every(value => typeof value === "string" && value) &&
+      canonicalMediaCid(small.media_key) !== canonicalMediaCid(original.media_key) &&
       canonicalMediaCid(small.blob_cid) !== canonicalMediaCid(original.blob_cid) &&
       Number.isSafeInteger(small.total_bytes) && Number.isSafeInteger(original.total_bytes) &&
       small.total_bytes > 0 && small.total_bytes < original.total_bytes;
   }
 
-  function renderVideoChoice(card, att, message, isCurrent) {
-    if (message.scope_kind !== "dm" || !supportsVideoRanges(att)) return;
+  function pairedVideo(message, currentIndex) {
+    if (message?.scope_kind !== "dm" || message.deleted) return null;
     const files = message.attachments;
-    if (att.smaller_video_for) {
-      const original = files.find(file => file.blob_cid === att.smaller_video_for);
-      if (original && canPairVideos(att, original)) {
-        card.appendChild(makeEl("p", "muted-note", "Sender’s smaller version of " +
-          original.filename + videoSizeLabel(original) + ". Actions here apply to the smaller file."));
-      }
+    const current = files?.[currentIndex];
+    if (!supportsVideoRanges(current)) return null;
+    const id = current.smaller_video_for ?? current.blob_cid;
+    const original = files.find(file => file.blob_cid === id);
+    const small = files.find(file => file.smaller_video_for === id);
+    if (!canPairVideos(small, original) || original.smaller_video_for != null ||
+        (current !== small && current !== original)) return null;
+    // Reject ambiguous slots, chains and multiple choices for one original.
+    const cids = new Set([canonicalMediaCid(id), canonicalMediaCid(small.blob_cid)]);
+    if (files.some(file => file !== small && file !== original &&
+        (cids.has(canonicalMediaCid(file.blob_cid)) || cids.has(canonicalMediaCid(file.smaller_video_for))))) return null;
+    const file = current === original ? small : original;
+    const index = files.indexOf(file);
+    // Keep the reviewed slots and file metadata in memory only. A later edit
+    // or history refresh must never redirect a prior choice to another stream.
+    const describe = att => [att.blob_cid, att.media_key, att.filename, att.mime, att.total_bytes,
+      att.chunk_count, att.sha256_or_b3, att.smaller_video_for];
+    const signature = JSON.stringify([currentIndex, index, describe(current), describe(file)]);
+    return { file, index, smaller: file === small, signature };
+  }
+
+  function renderVideoChoice(card, message, attachmentIndex, isCurrent) {
+    const choice = pairedVideo(message, attachmentIndex);
+    if (!choice) return;
+    if (!choice.smaller) {
+      card.appendChild(makeEl("p", "muted-note", "Sender’s smaller version of " +
+        choice.file.filename + videoSizeLabel(choice.file) + ". Actions here apply to the smaller file."));
       return;
     }
-    const index = files.findIndex(file => file.smaller_video_for === att.blob_cid && canPairVideos(file, att));
-    if (index < 0) return;
-    const small = files[index];
-    const key = attachmentKey(small);
+    const { file: small, index } = choice;
     const valid = () => {
       if (!isCurrent()) return false;
-      const file = findMessageById(message.message_id)?.attachments?.[index];
-      return file?.smaller_video_for === att.blob_cid && attachmentKey(file) === key;
+      return pairedVideo(findMessageById(message.message_id), attachmentIndex)?.signature === choice.signature;
     };
     const { canOpen, openRangePlayer } = videoPlaybackActions(small, message, index, valid);
     const panel = makeEl("div", "video-choice");
@@ -11898,7 +12002,7 @@
     );
     metaRow.appendChild(makeEl("span", "attachment-cid", shortId(String(att.blob_cid || "64KiB-AEAD"))));
     card.appendChild(metaRow);
-    renderVideoChoice(card, att, message, isCurrent);
+    renderVideoChoice(card, message, attachmentIndex, isCurrent);
     if (state.unlocked && message.message_id && att.blob_cid && att.media_key) {
       card.appendChild(renderRelayCopyCheck(message, attachmentIndex, filename, att.blob_cid));
     }
@@ -19629,6 +19733,7 @@
     }
     // Ignore status responses requested before this browser opened the vault.
     state.mediaSession += 1;
+    androidShareTarget = null;
     state.offlineDmCodes = false;
     if (offlineDm) closeModals();
     clearOfflineSaveSubmissions();
@@ -20363,6 +20468,7 @@
       }
     });
     el("btn-watch-retry-stream").addEventListener("click", () => retryVideoStream(state.watchSession));
+    el("btn-watch-switch-version").addEventListener("click", switchWatchVersion);
     el("btn-saved-video-retry").addEventListener("click", () => retryVideoStream(savedVideoPreview));
     el("btn-watch-save-offline").addEventListener("click", () => openCompleteWatchFile(true));
     el("btn-watch-save-progress").addEventListener("click", toggleWatchVideoRetention);
@@ -20423,6 +20529,13 @@
       }
     });
     document.addEventListener("click", closeEmojiPicker);
+    if (androidWebView) {
+      document.addEventListener("wbg-android-share-check", (event) => {
+        androidShareTarget = event.cancelable ? emptyAndroidDm(event.detail?.request) : null;
+        if (androidShareTarget) event.preventDefault();
+      });
+      document.addEventListener("wbg-android-share-text", addAndroidSharedText);
+    }
     document.addEventListener("wbg-android-back", (ev) => {
       if (backWithinWorkspace()) {
         ev.preventDefault();

@@ -16,6 +16,7 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.view.Gravity;
+import android.view.View;
 import android.view.WindowManager;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
@@ -42,6 +43,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -66,6 +68,9 @@ public final class MainActivity extends Activity {
     private WebView webView;
     private AlertDialog restartPrompt;
     private AlertDialog transferPrompt;
+    private ShareTextActivity.Draft sharedText;
+    private LinearLayout shareBar;
+    private final Runnable expireSharedText = this::discardSharedText;
     private final Runnable expireTransferStatus = this::renderTransferStatus;
     private Runnable startupTimeout;
     private Runnable unregisterSystemBack;
@@ -74,10 +79,40 @@ public final class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        if (savedInstanceState == null) receiveShare(getIntent());
         updatesAvailable = AppUpdates.available(this);
         if (updatesAvailable) AppUpdates.registerShortcut(this);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             unregisterSystemBack = registerSystemBack();
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        receiveShare(intent);
+    }
+
+    private void receiveShare(Intent intent) {
+        ShareTextActivity.Draft next = ShareTextActivity.take(intent);
+        if (next == null) return;
+        long remaining = next.expiresAt - SystemClock.elapsedRealtime();
+        if (remaining <= 0 || sharedText != null || clientBusy()) {
+            next.clear();
+            return;
+        }
+        sharedText = next;
+        mainHandler.postDelayed(expireSharedText, remaining);
+    }
+
+    private void discardSharedText() {
+        mainHandler.removeCallbacks(expireSharedText);
+        if (sharedText != null) sharedText.clear();
+        sharedText = null;
+        if (shareBar != null) {
+            shareBar.setVisibility(View.GONE);
+            shareBar.removeAllViews();
+            shareBar = null;
         }
     }
 
@@ -172,6 +207,7 @@ public final class MainActivity extends Activity {
     }
 
     private void stopClient() {
+        discardSharedText();
         mailboxSettings.dismiss();
         dismissTransferStatus();
         if (restartPrompt != null) {
@@ -214,6 +250,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        discardSharedText();
         dismissTransferStatus();
         if (unregisterSystemBack != null) {
             unregisterSystemBack.run();
@@ -339,6 +376,94 @@ public final class MainActivity extends Activity {
     private boolean currentPage(WebView view, Session session) {
         return foreground.active() && active == session && !session.stopped && webView == view
             && view.getUrl() != null && isEngineOrigin(Uri.parse(view.getUrl()), session.uiPort);
+    }
+
+    private View withShareBar(WebView view, Session session, String url) {
+        ShareTextActivity.Draft draft = sharedText;
+        if (draft == null) return view;
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        shareBar = new LinearLayout(this);
+        shareBar.setOrientation(LinearLayout.VERTICAL);
+        TextView help = new TextView(this);
+        help.setText("Shared text · Unlock and open a DM with no draft. Review before sending.");
+        help.setPadding(16, 8, 16, 0);
+        shareBar.addView(help);
+        LinearLayout actions = new LinearLayout(this);
+        Button add = new Button(this);
+        add.setText("Add to draft");
+        add.setFilterTouchesWhenObscured(true);
+        Button discard = new Button(this);
+        discard.setText("Discard");
+        discard.setOnClickListener(button -> discardSharedText());
+        add.setOnClickListener(button -> {
+            if (sharedText != draft || startupTimeout != null || !currentPage(view, session)
+                    || !url.equals(view.getUrl())) return;
+            String request = draft.begin(SystemClock.elapsedRealtime());
+            if (request == null) return;
+            add.setEnabled(false);
+            // Only the private composer can check the actual recipient, lock,
+            // attachments and unfinished sends. Offer no text until it agrees.
+            String check = "!document.dispatchEvent(new CustomEvent('wbg-android-share-check',"
+                + "{cancelable:true,detail:{request:'" + request + "'}}))";
+            shareStep(view, url, check, allowed -> {
+                if (sharedText != draft) return;
+                if (!currentPage(view, session) || !url.equals(view.getUrl())) {
+                    discardSharedText();
+                    return;
+                }
+                String text = draft.afterCheck(request, "true".equals(allowed), SystemClock.elapsedRealtime());
+                if (text == null) {
+                    shareDeclined(draft, request, add);
+                    return;
+                }
+                // Encode as data only. The app rechecks the exact draft and session
+                // at insertion. Never simulate typing, submit or read the clipboard.
+                String encoded = Base64.getEncoder().encodeToString(text.getBytes(StandardCharsets.UTF_8));
+                String insert = "!document.dispatchEvent(new CustomEvent('wbg-android-share-text',"
+                    + "{cancelable:true,detail:{request:'" + request + "',text:"
+                    + "new TextDecoder('utf-8',{ignoreBOM:true}).decode(Uint8Array.from(atob('"
+                    + encoded + "'),c=>c.charCodeAt(0)))}}))";
+                discard.setEnabled(false);
+                shareStep(view, url, insert, accepted -> {
+                    if (sharedText != draft) return;
+                    if ("false".equals(accepted) && currentPage(view, session) && url.equals(view.getUrl())) {
+                        discard.setEnabled(true);
+                        shareDeclined(draft, request, add);
+                    } else {
+                        // A missing acknowledgement cannot safely authorize a retry.
+                        discardSharedText();
+                    }
+                });
+            });
+        });
+        actions.addView(add, new LinearLayout.LayoutParams(0, -2, 1));
+        actions.addView(discard, new LinearLayout.LayoutParams(0, -2, 1));
+        shareBar.addView(actions);
+        page.addView(shareBar);
+        page.addView(view, new LinearLayout.LayoutParams(-1, 0, 1));
+        return page;
+    }
+
+    private void shareStep(WebView view, String url, String expression, ValueCallback<String> reply) {
+        try {
+            // Check again inside the renderer in case navigation raced the tap.
+            view.evaluateJavascript("location.href===" + JSONObject.quote(url)
+                + "&&(" + expression + ")", reply);
+        } catch (RuntimeException | LinkageError unavailable) {
+            discardSharedText();
+        }
+    }
+
+    private void shareDeclined(ShareTextActivity.Draft draft, String request, Button add) {
+        if (SystemClock.elapsedRealtime() >= draft.expiresAt) {
+            discardSharedText();
+            return;
+        }
+        draft.declined(request);
+        add.setEnabled(true);
+        Toast.makeText(this, "Open an unlocked DM you can send to with no draft, then try again.",
+            Toast.LENGTH_SHORT).show();
     }
 
     enum NativeRequest {
@@ -569,7 +694,7 @@ public final class MainActivity extends Activity {
                     Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
             }
         });
-        setContentView(view);
+        setContentView(withShareBar(view, session, url));
         view.loadUrl(url, Collections.singletonMap("X-Wbg-Ui-Bootstrap", token));
     }
 

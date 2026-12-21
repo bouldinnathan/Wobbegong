@@ -98,6 +98,16 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(trial.get("package"), "org.wobbegong.android.trial")
         self.assertEqual(trial.find("application/activity").get(ns + "name"),
                          "org.wobbegong.android.test.MainActivity")
+        for manifest in (debug, trial):
+            share, = [activity for activity in manifest.findall("application/activity")
+                      if activity.get(ns + "name") == "org.wobbegong.android.test.ShareTextActivity"]
+            self.assertEqual(share.get(ns + "noHistory"), "true")
+            self.assertEqual(share.get(ns + "excludeFromRecents"), "true")
+            intent, = share.findall("intent-filter")
+            action, = intent.findall("action")
+            data, = intent.findall("data")
+            self.assertEqual(action.get(ns + "name"), "android.intent.action.SEND")
+            self.assertEqual(data.attrib, {ns + "mimeType": "text/plain"})
         self.assertEqual(trial.find("application/service").get(ns + "name"),
                          "org.wobbegong.android.test.MailboxCheckService")
         self.assertEqual(trial.get(ns + "versionCode"), "2")
@@ -153,6 +163,7 @@ import org.wobbegong.android.test.MainActivity.TransferPolicy;
 import org.wobbegong.android.test.MainActivity.TransferSample;
 import org.wobbegong.android.test.MainActivity.NativeRequest;
 import org.wobbegong.android.test.MainActivity.StartupRetry;
+import org.wobbegong.android.test.ShareTextActivity.Draft;
 public class Check {
     private static HttpURLConnection fakeRequest(Source source, OutputStream request) throws IOException {
         return new HttpURLConnection(new URL("http://127.0.0.1" + source.endpoint)) {
@@ -540,8 +551,31 @@ public class Check {
         assert socket.sent.size() == 0;
     }
 
+    private static void shareDraft() {
+        String limit = new String(new char[4096]).replace('\0', 'x');
+        assert Draft.from(limit, 0) != null;
+        for (String bad : new String[] {null, "", " \r\n", "\u200b", "x\ry", "x\0y", "x\u202e",
+                                        "\ud800", limit + "x"}) {
+            assert Draft.from(bad, 0) == null;
+        }
+        Draft draft = Draft.from("a'\"\r\n\ud83d\udc1f", 0);
+        String first = draft.begin(1);
+        assert first.matches("[0-9a-f]{32}") && draft.begin(2) == null;
+        assert draft.afterCheck(first, false, 3) == null;
+        draft.declined(first);
+        String next = draft.begin(4);
+        assert !first.equals(next) && draft.afterCheck(first, true, 5) == null;
+        assert "a'\"\n\ud83d\udc1f".equals(draft.afterCheck(next, true, 6));
+        assert draft.afterCheck(next, true, 7) == null;
+        draft.clear();
+        assert draft.begin(8) == null && draft.afterCheck(next, true, 9) == null;
+        Draft late = Draft.from("test", 0);
+        assert late.afterCheck(late.begin(119999), true, 120000) == null;
+    }
+
     public static void main(String[] args) throws Exception {
         foregroundHandoff();
+        shareDraft();
         documentExports();
         wifiReplies();
         updateRecovery();
