@@ -446,6 +446,9 @@ for interrupted downloads, blocked installs, storage and package conflicts.
 The signed APK, Android startup recovery and in-place installation still
 need a device trial.
 
+The Android trial labels its local default **Phone only** and hides
+remote host fields until the user enables Router only. The hosted phone
+check covered signup, the saved choice and returning to Offline.
 After saving network settings, the Android trial offers **Restart now**
 with a confirmation that calls end, unsent drafts clear and the vault
 locks. A Linux-hosted Android engine reopened locked with Router only

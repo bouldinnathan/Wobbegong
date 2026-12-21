@@ -16,9 +16,12 @@ build with **Router only** and a running [Linux router](../../packaging/wobbegon
 
 1. On the Linux router, run `wbg router fingerprint` as the service user.
    Keep the address and fingerprint handy. The router can see the phone’s IP.
-2. On the phone, unlock the vault or create a test account with **Relay host**
-   blank. Open **Chats → NET**. Choose **Router only** and tap **Save for next
-   launch**. Leave the two-router requirement off for a single-router trial.
+2. On the phone, unlock the vault or create a test account. The default
+   **Phone only** mode keeps connections on this device. Older builds
+   call it **Automatic** and may show a **Relay host** field at signup.
+   Leave that field blank. Open **Chats → NET**, choose **Router only**
+   and tap **Save for next launch**. Leave the two-router requirement
+   off for a single-router trial.
 3. On current development builds, tap **Restart now** and confirm.
    Restarting ends calls, clears unsent drafts and locks the vault.
    If you need to finish something first, cancel and restart later.

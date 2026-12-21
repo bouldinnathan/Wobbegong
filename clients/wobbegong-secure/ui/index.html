@@ -32,8 +32,8 @@
 
     <div class="ribbon-center">
       <button type="button" id="mesh-status-pill" class="ribbon-pill" title="Configure P2P Overlay &amp; Blind Relay Onion Routes">
-        <span id="mesh-status-dot" class="status-dot dot-emerald"></span>
-        <span id="mesh-status-label">SealedEnvelope Onion · 0 Peers · 127.0.0.1</span>
+        <span id="mesh-status-dot" class="status-dot dot-muted"></span>
+        <span id="mesh-status-label">Checking connections…</span>
       </button>
     </div>
 
@@ -182,11 +182,12 @@
           <form id="gate-create-form" class="gate-form hidden" autocomplete="off">
             <label class="field-label" for="gate-create-alias">Account name</label>
             <input type="text" id="gate-create-alias" class="field-input" maxlength="64">
-            <label class="field-label" for="gate-create-domain">Relay host (optional)</label>
+            <label class="field-label" id="gate-create-domain-label" for="gate-create-domain">Relay host (optional)</label>
             <input type="text" id="gate-create-domain" class="field-input" placeholder="Hostname or IP, optional :port" autocomplete="off">
             <p class="muted-note relay-setup-hint hidden">Leave blank to use your network settings after setup. A host uses TCP 19410 unless you specify a port.</p>
             <div id="gate-create-domain-actions" class="relay-setup-hint relay-options hidden"></div>
             <div id="gate-handle-preview" class="handle-preview-badge">Create a local account without a relay</div>
+            <p id="android-account-network" class="muted-note hidden">To chat with someone on another device, create your account first. Then open Chats → NET, choose Router only, save and restart.</p>
             <label class="field-label" for="gate-create-passphrase">New vault passphrase</label>
             <input type="password" id="gate-create-passphrase" class="field-input" placeholder="At least 8 characters" minlength="8" required aria-describedby="gate-recovery-note">
             <button type="submit" id="gate-create-button" class="btn btn-emerald btn-block" disabled>Create account</button>
@@ -1047,8 +1048,8 @@
           <form id="network-form" class="stack-form">
             <label for="network-mode" class="field-label">Network mode on next launch</label>
             <select id="network-mode" class="field-input">
-              <option value="automatic">Automatic — find routers and use trusted ones</option>
-              <option value="saved_only">Only routers I choose — no discovery</option>
+              <option id="network-mode-automatic" value="automatic">Automatic — find routers and use trusted ones</option>
+              <option id="network-mode-saved" value="saved_only">Only routers I choose — no discovery</option>
               <option value="relay_only">Router only — no direct peer connections</option>
               <option value="offline">Offline — no mesh connections</option>
             </select>

@@ -583,7 +583,7 @@ impl DaemonCore {
             "active_mode": self.network.active.mode, "active_strict": self.network.active.strict,
             "restart_required": *prefs != self.network.active,
             "settings_unavailable": saved.is_err(),
-            "discovery_enabled": self.config.automatic_relay_discovery,
+            "discovery_enabled": self.discovery_allowed(),
             "lan_enabled": lan_enabled,
             "android_wifi_scan_allowed": android_wifi_scan_allowed,
             "nearby": nearby,
@@ -1439,6 +1439,7 @@ mod tests {
         let alice_id = create(&first, "Alice").await;
         let status = first.core.request_network_scan().await.unwrap();
         assert_eq!(status["active_mode"], "relay_only");
+        assert_eq!(status["discovery_enabled"], false);
         assert_eq!(status["lan_enabled"], false);
         assert_eq!(status["android_wifi_scan_allowed"], true);
         assert!(!first.core.network.scan_requested.load(Ordering::Relaxed));

@@ -721,7 +721,9 @@
       } else if (detail === "relay_verification_failed") {
         message = "The service replied, but Wobbegong couldn’t verify its identity. Confirm the address, port and fingerprint with the operator through another channel. Keep any saved key.";
       } else if (detail === "remote_transport_disabled") {
-        message = "Remote relays are disabled for this launch. Open the installed Wobbegong app or start with --allow-pinned-remote-relays.";
+        message = androidWebView
+          ? "In Chats → NET, choose Router only, save and restart. Unlock your vault and connect to your router."
+          : "Remote relays are disabled for this launch. Open the installed Wobbegong app or start with --allow-pinned-remote-relays.";
       } else if (detail === "mesh_access_denied") {
         message = "Check Mesh for a disconnected or blocked router. On a private mesh, confirm the invitation and both profiles’ access lists with the administrator.";
       } else if (detail === "relay_pins_unavailable") {
@@ -3182,6 +3184,12 @@
       state.relayPreviewEnabled = status.relay_preview_enabled;
       for (const hint of document.querySelectorAll(".relay-setup-hint")) {
         hint.classList.toggle("hidden", !state.relayPreviewEnabled);
+      }
+      if (androidWebView) {
+        for (const id of ["gate-create-domain-label", "gate-create-domain", "modal-create-domain"]) {
+          el(id).classList.toggle("hidden", !state.relayPreviewEnabled);
+        }
+        el("android-account-network").classList.toggle("hidden", state.relayPreviewEnabled);
       }
     }
     if (typeof status.dm_send_deduplication === "boolean") {
@@ -7178,16 +7186,21 @@
     const peers = state.peerCount + (state.peerCount === 1 ? " peer" : " peers");
     const route = !state.unlocked ? "Vault locked" :
       !state.streamConnected ? "Refreshing connection status…" :
+      state.network?.active_mode === "offline" ? "Offline · Mesh connections off" :
+      phoneOnlyNetwork() ? "Phone only · Choose Router only in NET to connect" :
       state.relayAddr ? "Blind Relay · " + (state.network?.active_strict ? "Strict routing" :
         state.network?.single_relay ? "Single-router path possible" : peers) +
         " · " + state.relayAddr.split("#")[0] :
       state.network?.active_mode === "relay_only" ? "Router only · Waiting for a connected router" :
       state.peerCount ? "Direct connection · " + peers :
-      state.network?.active_mode === "offline" ? "Offline · Mesh connections off" :
       state.offlineLaunch ? "Offline launch · Automatic connections off" :
       state.relayConnections?.entries?.some(entry => entry.role === "unavailable") ?
         "Relay unavailable · Messages queued locally" : state.network?.discovery_enabled ?
           "Waiting for a trusted router" : "Offline · No connected peers";
+    const inactive = !state.unlocked || state.network?.active_mode === "offline" || phoneOnlyNetwork();
+    const live = state.streamConnected && (state.relayAddr || state.peerCount > 0);
+    el("mesh-status-dot").className = "status-dot " + (inactive ? "dot-muted" :
+      live && !currentRoutingIssue(state.network?.diagnostics) ? "dot-emerald" : "dot-amber");
     el("mesh-status-label").textContent = route;
     el("mesh-route-status").textContent = route;
     el("mesh-modal-domain").textContent = activeDomain;
@@ -11235,7 +11248,9 @@
     // A single local connection can carry an approved two-router route.
     // A network-wide failure is not proof of a problem with this contact.
     const issue = direct && state.relayAddr && currentRoutingIssue(state.network?.diagnostics);
-    const message = noPeers && state.network?.active_mode === "relay_only" ? "Router only is active. Connect to a trusted router in Mesh. Queued messages will retry when a route is available."
+    const message = noPeers && phoneOnlyNetwork() ? "Messages stay on this phone. In Chats → NET, choose Router only, save and restart to connect."
+      : noPeers && state.network?.active_mode === "offline" ? "Mesh connections are off. Messages queue here while offline."
+      : noPeers && state.network?.active_mode === "relay_only" ? "Router only is active. Connect to a trusted router in Mesh. Queued messages will retry when a route is available."
       : noPeers ? "No peers connected. Encrypted DMs queue here and retry when a route is available."
       : reconnecting ? "Live updates are reconnecting. Delivery status may be delayed."
       : issue ? "Pending DMs · " + issue : "";
@@ -15755,6 +15770,11 @@
     return state.navMode === "space" ? state.activeSpaceId : state.activeContactId;
   }
 
+  function phoneOnlyNetwork() {
+    return androidWebView && !state.relayPreviewEnabled &&
+      ["automatic", "saved_only"].includes(state.network?.active_mode);
+  }
+
   function networkChanged() {
     return state.network && (state.network.settings_unavailable || el("network-mode").value !== state.network.mode ||
       el("network-strict").checked !== state.network.strict);
@@ -16138,8 +16158,9 @@
     el("mesh-peer-option").classList.toggle("hidden", routerOnly);
     el("mesh-peer-relay").disabled = routerOnly;
     if (routerOnly) el("mesh-peer-relay").checked = true;
-    el("mesh-home-connect").classList.toggle("hidden", offline);
-    el("mesh-peer-connect").classList.toggle("hidden", offline);
+    const cannotConnect = offline || (androidWebView && !state.relayPreviewEnabled);
+    el("mesh-home-connect").classList.toggle("hidden", cannotConnect);
+    el("mesh-peer-connect").classList.toggle("hidden", cannotConnect);
     const nearby = nearbyRouters();
     const shortcut = el("nearby-router-shortcut");
     shortcut.classList.toggle("hidden", !nearby.length || Boolean(state.relayAddr));
@@ -16164,11 +16185,16 @@
     el("scan-routers").classList.toggle("hidden", data.active_mode !== "automatic" || !data.lan_enabled || !state.relayPreviewEnabled);
     const notes = [];
     if (data.settings_unavailable) notes.push("Network settings could not be read. Save your choices again before restarting.");
-    if (offline) notes.push("Offline mode is active. Choose another mode and restart to connect.");
+    if (offline) notes.push(androidWebView ? "Offline mode is active. To connect, choose Router only, save and restart." :
+      "Offline mode is active. Choose another mode and restart to connect.");
+    else if (phoneOnlyNetwork()) notes.push(data.restart_required && data.mode === "relay_only"
+      ? "Phone only is still active. Restart and unlock, then return here to choose a router."
+      : "Phone only is active. To chat with another device, choose Router only below, save and restart. Then return here to connect.");
     else if (routerOnly) notes.push("Router only is active. Direct peer connections and automatic LAN discovery are off.");
     else if (data.active_mode === "saved_only") notes.push("Only routers you choose are allowed. Discovery is off.");
     else if (!data.discovery_enabled) notes.push("Discovery is off for this launch.");
     else notes.push(routerListStatus(data, nearby.length > 0));
+    if (androidWebView && routerOnly) notes.push("Keep Wobbegong open and unlocked to send and receive messages.");
     if (nearby.length) notes.push("Only approve a nearby router after checking its fingerprint with the operator.");
     if (data.single_relay && !data.active_strict) notes.push("A single-router path can expose more traffic metadata to one operator.");
     el("network-status").textContent = notes.join(" ");
@@ -16527,7 +16553,8 @@
 
   function updateGateHandlePreview() {
     const aliasVal = accountName(el("gate-create-alias"));
-    const domainVal = stripDefaultRelayPort(el("gate-create-domain").value.trim());
+    const domainVal = androidWebView && !state.relayPreviewEnabled ? "" :
+      stripDefaultRelayPort(el("gate-create-domain").value.trim());
     el("gate-handle-preview").textContent =
       domainVal
         ? state.publicHandlePublicationEnabled
@@ -16611,9 +16638,11 @@
         input.value = "";
         updateGateHandlePreview();
         retry.classList.add("hidden");
-        note.textContent = "After setup, Wobbegong uses your network settings. Choose Open offline from the app menu to skip automatic connections.";
+        note.textContent = androidWebView ? "After setup, choose a router in Chats → NET." :
+          "After setup, Wobbegong uses your network settings. Choose Open offline from the app menu to skip automatic connections.";
       } else {
-        note.textContent = "Quit Wobbegong and choose Open offline from the app menu to skip automatic connections. Current connections remain unchanged.";
+        note.textContent = androidWebView ? "Choose Offline above, save and restart to turn off mesh connections." :
+          "Quit Wobbegong and choose Open offline from the app menu to skip automatic connections. Current connections remain unchanged.";
       }
     });
     actions.appendChild(note);
@@ -16626,7 +16655,7 @@
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       if (busy) return;
-      const raw = input.value.trim();
+      const raw = signup && androidWebView && !state.relayPreviewEnabled ? "" : input.value.trim();
       if (invitation && !/^[^#\s]+:[0-9]+#[^#\s]+$/.test(raw)) {
         note.textContent = "Use the full host:port#public_key from the operator, or choose Use a host.";
         input.focus();
@@ -18090,6 +18119,8 @@
     });
     el("scan-routers").addEventListener("click", () => refreshNetwork("scan"));
     if (androidWebView) {
+      el("network-mode-automatic").textContent = "Phone only (default)";
+      el("network-mode-saved").textContent = "Saved routers on this phone only";
       el("android-network-restart").addEventListener("click", event => {
         if (androidRestartAllowed() && visibleAndroidTap(event)) {
           window.location.assign("/android/restart-network");
