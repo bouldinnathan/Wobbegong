@@ -742,6 +742,8 @@ separate native v1 carrier still needs production integration and review.
   selected pairing, account, trust, receipt and action controls across
   four themes. Text reached 4.5:1 and focus rings exceeded 3:1. Reduced
   motion disables transitions and hides the moving call level meter.
+  Turning it on stops open GIFs. Chromium checked keyboard focus, manual
+  playback and reuse of the saved preview without a second download.
   Physical input methods and screen readers still need verification.
 
 - [ ] EXT-10 Separate view-only sharing from remote assistance. Require explicit grants, visible controls, an immediate stop and separately enrolled unattended administration.

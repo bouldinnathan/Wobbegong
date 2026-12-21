@@ -952,6 +952,11 @@ frames. Saved GIF previews and opened GIF attachments also start with a still
 frame. Choose **Play animation** to see it move or **Stop animation** to return
 to the still frame. The controls use the same opened copy.
 
+In development builds after v0.1.4, turning on reduced motion also stops
+GIFs already playing. A full-size GIF closes and focus returns to **Play
+animation**. An open picker keeps your search and uses the saved GIF it
+already has. You can still play or stop individual previews.
+
 Bob sends Alice a GIF. In their DM, Alice can search the GIF picker by
 filename and select the result marked **From this DM** to reuse the original
 attachment reference. To share it with Carol, Alice opens Carol's DM, finds

@@ -9824,6 +9824,9 @@ process.exit(0);
             bundled_requests = []
             page.on("request", lambda request: bundled_requests.append(request.url)
                     if request.url.endswith("/gif-coffee.gif") else None)
+            saved_requests = []
+            page.on("request", lambda request: saved_requests.append(request.url)
+                    if request.url.endswith("/preview-saved-gif") else None)
             page.route("**/api/v1/media/list-local", lambda route: route.fulfill(json={
                 "entries": [{
                     "message_id": "saved-motion-message", "attachment_index": 0, "stored_bytes": len(gif),
@@ -9920,6 +9923,28 @@ process.exit(0);
             open_picker.press("Enter")
             expect(bundled.locator("img")).to_have_attribute("src", "/gif-coffee.gif")
             expect(bundled.locator("canvas")).to_have_count(0)
+            query.fill("saved-coffee")
+            preview.press("Enter")
+            expect(saved.locator("img")).to_have_attribute("src", re.compile(r"^blob:"))
+            before_pause = len(saved_requests)
+            page.emulate_media(reduced_motion="reduce")
+            expect(saved.locator("canvas")).to_be_visible()
+            expect(query).to_have_value("saved-coffee")
+            expect(saved.get_by_role("button", name="Hide preview of saved-coffee.gif")).to_be_focused()
+            check_animation_controls(saved, "saved-coffee.gif", "An illustrated coffee cup.")
+            self.assertEqual(len(saved_requests), before_pause)
+            picker.get_by_role("button", name="Close media picker", exact=True).click()
+
+            page.emulate_media(reduced_motion="no-preference")
+            shared.get_by_role("button", name="Play animation for shared-coffee.gif").click()
+            shared.get_by_role("button", name="Open image shared-coffee.gif").press("Enter")
+            expect(lightbox).to_be_visible()
+            page.emulate_media(reduced_motion="reduce")
+            expect(lightbox).to_be_hidden()
+            self.assertIsNone(lightbox.get_attribute("src"))
+            expect(shared.get_by_role("button", name="Play animation for shared-coffee.gif")).to_be_focused()
+            open_picker.press("Enter")
+            expect(bundled.locator("canvas")).to_be_visible()
             bundled.click()
             draft_description = "A cup of coffee hugs a person."
             page.get_by_role("textbox", name="Alt text for gif-coffee.gif").fill(draft_description)

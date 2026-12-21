@@ -100,6 +100,8 @@
     { name: "Sprinting", tags: "run running fast hurry", path: "/gif-sprinting.gif" },
   ];
   const bundledGifFrames = new Map();
+  const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+  const pauseGif = new WeakMap();
   const MAX_SHARED_GIF_RESULTS = 48;
   const RELAY_PINS_UNAVAILABLE = "Saved relay keys are unavailable. Restore a valid relays.json in this vault's directory to allow new connections.";
   const RELAY_KEY_MISMATCH = "Relay identity verification failed. Saved keys are unchanged. Check with the operator through a separate trusted channel. For a planned change, choose Review key replacement in Mesh.";
@@ -12836,16 +12838,40 @@
     return frame;
   }
 
+  function pauseOpenGifs(event) {
+    if (!event.matches) return;
+    if (lightboxOpener?.closest(".gif-motion-preview")) closeModals();
+    for (const panel of document.querySelectorAll(".gif-motion-preview")) {
+      pauseGif.get(panel)?.();
+    }
+  }
+
   function gifPreview(url, { image = previewImage(), imageControl = image, blob, name, focusKey, description } = {}) {
     if (description) {
       image.alt = description;
     }
-    if (!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
-      image.src = url;
-      return imageControl;
-    }
-
+    // The saved-media picker can reattach the same preview after a refresh.
+    // Keep its root stable and only decode a still when motion is reduced.
     const panel = makeEl("span", "gif-motion-preview");
+    let stop;
+    function pause() {
+      const zoomFocused = imageControl !== image && document.activeElement === imageControl;
+      image.removeAttribute("src");
+      stop ??= addGifPlaybackControls(panel, url, { image, imageControl, blob, name, focusKey, description });
+      const playButton = stop();
+      if (zoomFocused) playButton?.focus();
+    }
+    pauseGif.set(panel, pause);
+    if (reducedMotion?.matches) {
+      pause();
+    } else {
+      image.src = url;
+      panel.appendChild(imageControl);
+    }
+    return panel;
+  }
+
+  function addGifPlaybackControls(panel, url, { image, imageControl, blob, name, focusKey, description }) {
     const frame = makeEl("canvas", "gif-still-frame hidden");
     const status = makeEl("small", "muted-note hidden");
     const session = state.mediaSession;
@@ -12882,7 +12908,6 @@
         updatePlayback();
       });
       panel.appendChild(button);
-      updatePlayback();
     } else {
       frame.setAttribute("aria-hidden", "true");
       image.setAttribute("aria-hidden", "true");
@@ -12916,7 +12941,11 @@
       }
     }
     void drawStillFrame();
-    return panel;
+    return () => {
+      playing = false;
+      updatePlayback();
+      return button;
+    };
   }
 
   async function stageBundledGif(gif, scope) {
@@ -17596,6 +17625,7 @@
       showPhonePane(pane === "list" ? "conversation" : "list");
     });
     phoneLayout?.addEventListener("change", markVisibleConversationRead);
+    reducedMotion?.addEventListener("change", pauseOpenGifs);
     phoneLayout?.addEventListener("change", syncInspectorButton);
     tabletLayout?.addEventListener("change", syncInspectorButton);
     el("vault-status-pill").addEventListener("click", () => openModal("modal-vault"));
