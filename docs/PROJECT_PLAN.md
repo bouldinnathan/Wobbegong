@@ -534,10 +534,13 @@ to a [non-consuming activity check](ROUTER_LINKS.md#check-for-waiting-mail-witho
 The overlay library can ask one pinned private router whether the
 device has waiting envelopes. The [Android notification trial](../clients/wobbegong-android/README.md#try-mailbox-notifications)
 requires separate consent for a temporary schedule on the current Wi-Fi.
-Two Linux-hosted phone engines and a private router distinguished empty
-from waiting. Two checks left the queued DM intact. Unlocking collected it
+The Android job binds its socket to that network. The native worker uses
+inherited pipes and cannot switch the check to the default connection.
+A Linux-hosted Java bridge with the native worker isolated from the
+network distinguished empty from waiting on a private router. Cancelling
+before connection stopped the exchange. Two checks left the queued DM intact. Unlocking collected it
 once and returned a receipt. Physical scheduling, notification delivery,
-background calls and actual background message collection remain open.
+Wi-Fi changes, background calls and actual background message collection remain open.
 
 On Android 10 and later, switching
 to another app in split-screen stops the session even when both apps

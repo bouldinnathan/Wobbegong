@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 
 use std::io::{self, Read};
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -18,6 +18,32 @@ async fn main() -> ExitCode {
         eprintln!("Wobbegong Android engine could not run.");
         ExitCode::FAILURE
     }
+}
+
+// The Android parent alone owns the socket bound to the approved Network.
+// After the profile lease, pin and consent checks, give it one numeric
+// endpoint. Exchange two framed requests over inherited pipes, then return
+// the result on stdout. No listener, default route or DNS fallback.
+async fn mailbox_pipe(
+    addr: SocketAddr,
+) -> io::Result<impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> {
+    use tokio::io::AsyncWriteExt;
+
+    let mut output = tokio::io::stdout();
+    output.write_all(b"WMB1").await?;
+    match addr.ip().to_canonical() {
+        IpAddr::V4(ip) => {
+            output.write_u8(4).await?;
+            output.write_all(&ip.octets()).await?;
+        }
+        IpAddr::V6(ip) => {
+            output.write_u8(6).await?;
+            output.write_all(&ip.octets()).await?;
+        }
+    }
+    output.write_u16(addr.port()).await?;
+    output.flush().await?;
+    Ok(tokio::io::join(tokio::io::stdin(), output))
 }
 
 async fn start() -> Result<(), ()> {
@@ -35,19 +61,10 @@ async fn start() -> Result<(), ()> {
                 let id = wbg_daemon::mobile_mailbox_target(&path).map_err(|_| ())?;
                 println!("{id}");
             }
-            Some("--mailbox-check") => {
-                let mut input = Zeroizing::new([0u8; 66]);
-                let mut pipe = io::stdin().take(66);
-                let mut used = 0;
-                while used < input.len() {
-                    let n = pipe.read(&mut input[used..]).map_err(|_| ())?;
-                    if n == 0 {
-                        break;
-                    }
-                    used += n;
-                }
-                if used != 65
-                    || input[64] != b'\n'
+            Some("--mailbox-pipe") => {
+                let mut input = Zeroizing::new([0u8; 65]);
+                io::stdin().read_exact(input.as_mut()).map_err(|_| ())?;
+                if input[64] != b'\n'
                     || !input[..64]
                         .iter()
                         .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
@@ -55,7 +72,7 @@ async fn start() -> Result<(), ()> {
                     return Err(());
                 }
                 let target = std::str::from_utf8(&input[..64]).map_err(|_| ())?;
-                let waiting = wbg_daemon::check_mobile_mailbox(&path, target)
+                let waiting = wbg_daemon::check_mobile_mailbox(&path, target, mailbox_pipe)
                     .await
                     .map_err(|_| ())?;
                 println!("{}", if waiting { "waiting" } else { "empty" });

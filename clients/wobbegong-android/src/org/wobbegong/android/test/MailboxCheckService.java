@@ -96,14 +96,15 @@ public final class MailboxCheckService extends JobService {
     }
 
     // Android can relax job constraints. Recheck actual conditions independently.
-    private boolean allowed(JobParameters params) {
-        if (Build.VERSION.SDK_INT < 28 || foreground || !enabled(this)) return false;
+    private Network approvedNetwork(JobParameters params) {
+        if (Build.VERSION.SDK_INT < 28 || foreground || !enabled(this)) return null;
         Bundle consent = params.getTransientExtras();
         long network = consent.getLong("network");
         Network selected = params.getNetwork();
         return selected != null && selected.getNetworkHandle() == network
             && MailboxProcess.validTarget(consent.getString("target"))
-            && current(consent.getLong("start"), SystemClock.elapsedRealtime(), network, wifi(this));
+            && current(consent.getLong("start"), SystemClock.elapsedRealtime(), network, wifi(this))
+            ? selected : null;
     }
 
     @Override
@@ -111,7 +112,7 @@ public final class MailboxCheckService extends JobService {
         if (params.getJobId() != ID || running != null) return false;
         try {
             if (foreground) return false;
-            if (!allowed(params)) {
+            if (approvedNetwork(params) == null) {
                 disable(this);
                 return false;
             }
@@ -124,7 +125,7 @@ public final class MailboxCheckService extends JobService {
                 private void recheck() {
                     if (process != request) return;
                     try {
-                        if (allowed(params)) return;
+                        if (approvedNetwork(params) != null) return;
                     } catch (RuntimeException unavailable) { /* stop */ }
                     finish(null);
                 }
@@ -136,7 +137,13 @@ public final class MailboxCheckService extends JobService {
             new Thread(() -> {
                 String result = null;
                 try {
-                    if (allowed(params)) result = request.check(this, target);
+                    // Only this job's approved Wi-Fi can carry the probe. A
+                    // change of default route must never move it to cellular.
+                    result = request.check(this, target, () -> {
+                        Network selected = approvedNetwork(params);
+                        if (selected == null) throw new java.io.IOException();
+                        return selected.getSocketFactory().createSocket();
+                    });
                 } catch (RuntimeException unavailable) { /* Unknown, never empty. */ }
                 final String outcome = result;
                 main.post(() -> { if (process == request) finish(outcome); });
@@ -153,7 +160,7 @@ public final class MailboxCheckService extends JobService {
         if (params == null) return;
         stop();
         try {
-            if (outcome == null || !allowed(params)) return;
+            if (outcome == null || approvedNetwork(params) == null) return;
             NotificationManager manager = getSystemService(NotificationManager.class);
             if ("empty".equals(outcome)) {
                 manager.cancel(ID);

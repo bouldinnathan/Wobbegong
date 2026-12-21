@@ -29,7 +29,7 @@ required-features = ["android-app"]
 experimental-remote = []
 # Development-only until the new ratcheted call setup receives independent review.
 preview-dm-calls = []
-android-app = []
+android-app = ["tokio/io-std"]
 
 [dependencies]
 base64.workspace = true

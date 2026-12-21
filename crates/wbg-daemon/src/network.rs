@@ -128,13 +128,21 @@ pub fn mobile_mailbox_target(dir: &Path) -> Result<String> {
 /// Returns an error if the profile is active, the selection changed or the
 /// router cannot confirm its current mailbox state. Errors mean unknown.
 #[cfg(feature = "android-app")]
-pub async fn check_mobile_mailbox(dir: &Path, approved_target: &str) -> Result<bool> {
+pub async fn check_mobile_mailbox<S, F>(
+    dir: &Path,
+    approved_target: &str,
+    connect: impl FnOnce(std::net::SocketAddr) -> F,
+) -> Result<bool>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    F: std::future::Future<Output = std::io::Result<S>>,
+{
     let _lease = crate::config::lock_vault_copy(dir)?;
     let (device, router, target) = mobile_mailbox_inputs(dir)?;
     if approved_target != target {
         return Err(DaemonError::ConsentRequired);
     }
-    Ok(wbg_overlay::node::check_mailbox_activity(&router, &device, false).await?)
+    Ok(wbg_overlay::node::check_mailbox_activity_via(&router, &device, false, connect).await?)
 }
 
 pub(super) struct NetworkState {
@@ -2140,7 +2148,8 @@ mod tests {
                         .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
             );
             assert!(matches!(
-                crate::check_mobile_mailbox(&alice_dir, &target).await,
+                crate::check_mobile_mailbox(&alice_dir, &target, tokio::net::TcpStream::connect)
+                    .await,
                 Err(DaemonError::DataDirInUse)
             ));
             target
@@ -2154,7 +2163,8 @@ mod tests {
             let other = RouteHop::new(relay.listen_addr_string(), [8; 32]).to_peer_spec();
             save_connected_relay(&alice_dir, &other).unwrap();
             assert!(matches!(
-                crate::check_mobile_mailbox(&alice_dir, &approved).await,
+                crate::check_mobile_mailbox(&alice_dir, &approved, tokio::net::TcpStream::connect)
+                    .await,
                 Err(DaemonError::ConsentRequired)
             ));
             save_connected_relay(&alice_dir, &pin).unwrap();

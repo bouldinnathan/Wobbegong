@@ -4186,6 +4186,26 @@ pub async fn check_mailbox_activity(
     device: &HopKeyPair,
     managed_mesh: bool,
 ) -> Result<bool> {
+    check_mailbox_activity_via(router, device, managed_mesh, TcpStream::connect).await
+}
+
+/// Run the same one-shot exchange over a caller-selected transport. A phone
+/// can bind that transport to the user's approved network. The connector
+/// receives only the validated endpoint, never the device key.
+///
+/// # Errors
+/// Caller transport failures and unverified responses mean unknown. Never
+/// fall back to a different network or collect mail on a check connection.
+pub async fn check_mailbox_activity_via<S, F>(
+    router: &RouteHop,
+    device: &HopKeyPair,
+    managed_mesh: bool,
+    connect: impl FnOnce(SocketAddr) -> F,
+) -> Result<bool>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    F: Future<Output = std::io::Result<S>>,
+{
     let addr = router
         .addr
         .parse::<SocketAddr>()
@@ -4197,7 +4217,7 @@ pub async fn check_mailbox_activity(
         return Err(OverlayError::InvalidPeerAddress);
     }
     timeout(DEFAULT_IO_TIMEOUT, async {
-        let mut stream = TcpStream::connect(addr)
+        let mut stream = connect(addr)
             .await
             .map_err(|error| OverlayError::TcpConnect(error.kind()))?;
         let reply =
@@ -4236,7 +4256,7 @@ pub async fn check_mailbox_activity(
 }
 
 async fn perform_bootstrap_client_handshake_full(
-    stream: &mut TcpStream,
+    stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
     io_timeout: Duration,
     managed_mesh: bool,
 ) -> Result<BootstrapReply> {

@@ -132,7 +132,9 @@ this first trial.
 Android schedules occasional checks, roughly every 30 minutes for up
 to eight hours. The schedule is temporary and does not survive a reboot.
 Checks require the same active Wi-Fi connection, a stopped chat engine
-and the same device and router keys. If you reconnect to Wi-Fi or
+and the same device and router keys. Android opens the socket on that
+specific Wi-Fi network. If the connection drops, the check stops without
+retrying on cellular or a different Wi-Fi network. If you reconnect or
 change routers, turn checks off and enable them again. Battery limits,
 Android restrictions, a disabled router or an outage can delay or
 prevent an alert. This feature has not been verified on a physical phone.

@@ -137,10 +137,15 @@ import android.content.pm.PackageInstaller;
 import java.io.*;
 import java.net.HttpURLConnection;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.SocketAddress;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.wobbegong.android.test.AppUpdates.Policy;
 import org.wobbegong.android.test.DocumentExport.Source;
 import org.wobbegong.android.test.MainActivity.ClientForeground;
@@ -365,6 +370,129 @@ public class Check {
         }
     }
 
+    // Exercise the Android worker's handoff without a real router or Android network.
+    private static byte[] frames(int... lengths) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(bytes);
+        for (int length : lengths) {
+            out.writeInt(length);
+            if (length > 0 && length <= 131072) {
+                byte[] payload = new byte[length];
+                Arrays.fill(payload, (byte) (length / 1024));
+                out.write(payload);
+            }
+        }
+        return bytes.toByteArray();
+    }
+
+    private static DataInputStream pipe(byte[] address, int port, byte[] requests) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(bytes);
+        out.writeBytes("WMB1");
+        out.writeByte(address.length == 4 ? 4 : 6);
+        out.write(address);
+        out.writeShort(port);
+        out.write(requests);
+        out.writeBytes("waiting\n");
+        return new DataInputStream(new ByteArrayInputStream(bytes.toByteArray()));
+    }
+
+    private static class JobSocket extends Socket {
+        final ByteArrayOutputStream sent = new ByteArrayOutputStream();
+        final ByteArrayInputStream replies;
+        InetSocketAddress destination;
+        int timeout;
+        JobSocket(byte[] frames) { replies = new ByteArrayInputStream(frames); }
+        @Override public void setSoTimeout(int ms) { timeout = ms; }
+        @Override public void connect(SocketAddress address, int ms) throws IOException {
+            assert destination == null && ms > 0 && ms <= 10000;
+            destination = (InetSocketAddress) address;
+            assert !destination.isUnresolved();
+        }
+        @Override public InputStream getInputStream() { return replies; }
+        @Override public OutputStream getOutputStream() { return sent; }
+    }
+
+    private static void mailboxPipe(String target) throws Exception {
+        byte[] digest = (target + "\n").getBytes(StandardCharsets.US_ASCII);
+        byte[] requests = frames(1024, 65536);
+        byte[] loopback = {127, 0, 0, 1};
+        byte[] loopback6 = new byte[16];
+        loopback6[15] = 1;
+        byte[] ula = loopback6.clone();
+        ula[0] = (byte) 0xfd;
+        for (byte[] ip : new byte[][] {loopback, {10, 0, 0, 1}, {(byte) 172, 31, 1, 3},
+                {(byte) 192, (byte) 168, 44, 1}, loopback6, ula}) {
+            int firstReply = ip.length == 4 ? 4096 : 16384;
+            JobSocket socket = new JobSocket(frames(firstReply, 131072, 16384));
+            DataInputStream child = pipe(ip, 65535, requests);
+            ByteArrayOutputStream input = new ByteArrayOutputStream();
+            new MailboxProcess().exchange(target, () -> {
+                assert Arrays.equals(input.toByteArray(), digest);
+                return socket;
+            }, child, input);
+            assert socket.isClosed() && socket.timeout > 0 && socket.timeout <= 10000;
+            assert Arrays.equals(socket.destination.getAddress().getAddress(), ip);
+            assert socket.destination.getPort() == 65535 && Arrays.equals(socket.sent.toByteArray(), requests);
+            assert socket.replies.available() == 16384 + 4; // Exactly two replies.
+            byte[] result = new byte[8];
+            child.readFully(result);
+            assert "waiting".equals(MailboxProcess.parseResult(false, result));
+            assert Arrays.equals(Arrays.copyOfRange(input.toByteArray(), 65, input.size()), frames(firstReply, 131072));
+        }
+        byte[] mapped = new byte[16];
+        mapped[10] = mapped[11] = (byte) 0xff;
+        mapped[12] = 127;
+        mapped[15] = 1;
+        for (byte[] ip : new byte[][] {{8, 8, 8, 8}, {(byte) 169, (byte) 254, 0, 1},
+                {(byte) 172, 32, 0, 1}, new byte[16], mapped, loopback}) {
+            try {
+                new MailboxProcess().exchange(target, () -> { throw new AssertionError("Unexpected socket"); },
+                    pipe(ip, ip == loopback ? 0 : 19410, requests), new ByteArrayOutputStream());
+                throw new AssertionError("Invalid mailbox destination");
+            } catch (IOException refused) {}
+        }
+        for (String prefix : new String[] {"WMB2\4", "WMB1" + "4", "WMB1\5", "WMB1\6"}) {
+            try {
+                DataInputStream invalid = new DataInputStream(new ByteArrayInputStream(
+                    (prefix + "123456").getBytes(StandardCharsets.US_ASCII)));
+                new MailboxProcess().exchange(target, () -> { throw new AssertionError("Unexpected socket"); },
+                    invalid, new ByteArrayOutputStream());
+                throw new AssertionError("Invalid pipe header passed");
+            } catch (IOException refused) {}
+        }
+        for (int length : new int[] {-1, 0, 1023, 2048, 131073, Integer.MAX_VALUE, 4096}) {
+            byte[] bad = length == 4096 ? Arrays.copyOf(frames(length), 42) : frames(length);
+            for (boolean inbound : new boolean[] {false, true}) {
+                JobSocket socket = new JobSocket(inbound ? bad : requests);
+                ByteArrayOutputStream input = new ByteArrayOutputStream();
+                try {
+                    new MailboxProcess().exchange(target, () -> socket,
+                        pipe(loopback, 19410, inbound ? requests : bad), input);
+                    throw new AssertionError("Invalid or incomplete frame passed");
+                } catch (IOException refused) {}
+                assert socket.isClosed() && Arrays.equals(input.toByteArray(), digest);
+                assert socket.sent.size() == (inbound ? 4 + 1024 : 0);
+            }
+        }
+        MailboxProcess cancelled = new MailboxProcess();
+        CountDownLatch closed = new CountDownLatch(1);
+        JobSocket socket = new JobSocket(requests) {
+            @Override public void close() throws IOException { super.close(); closed.countDown(); }
+            @Override public void connect(SocketAddress address, int ms) throws IOException {
+                cancelled.cancel();
+                try {
+                    assert closed.await(1, TimeUnit.SECONDS) : "Cancellation must close the socket during connect";
+                } catch (InterruptedException failure) { throw new AssertionError(failure); }
+            }
+        };
+        try {
+            cancelled.exchange(target, () -> socket, pipe(loopback, 19410, requests), new ByteArrayOutputStream());
+            throw new AssertionError("Cancelled mailbox check returned");
+        } catch (InterruptedIOException refused) {}
+        assert socket.sent.size() == 0;
+    }
+
     public static void main(String[] args) throws Exception {
         foregroundHandoff();
         documentExports();
@@ -407,6 +535,7 @@ public class Check {
             assert TransferSample.current(sample, 15100) == TransferPolicy.UNKNOWN;
         }
         String target = new String(new char[64]).replace('\0', 'a');
+        mailboxPipe(target);
         assert MailboxProcess.validTarget(target);
         assert !MailboxProcess.validTarget(target.toUpperCase(java.util.Locale.ROOT));
         assert !MailboxProcess.validTarget(target + "a");
