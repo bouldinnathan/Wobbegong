@@ -1995,13 +1995,8 @@ impl DaemonCore {
             .get_local_account()?
             .ok_or(DaemonError::VaultNotInitialized)?;
 
-        let parsed_bundle = decode_identity_bundle(&local.identity_seed_or_keys_blob)?;
-        let secret_arr: [u8; 64] = parsed_bundle
-            .identity_secret
-            .as_slice()
-            .try_into()
-            .map_err(|_| DaemonError::InvalidInput("corrupt identity secret length".to_string()))?;
-        let identity = IdentityKeyPair::from_secret_bytes(&secret_arr);
+        let (parsed_bundle, identity) =
+            checked_identity(&local.account_id, &local.identity_seed_or_keys_blob)?;
         let descriptor = identity.descriptor();
         let account_id = descriptor.account_id();
         let account_id_str = account_id.to_wbg0_string();
@@ -8615,18 +8610,36 @@ fn sanitize_alias(raw: &str) -> Result<String> {
     Ok(cleaned)
 }
 
-fn decode_identity_bundle(raw: &[u8]) -> Result<PersistedIdentityBundle> {
-    if raw.len() == 64 {
-        return Ok(PersistedIdentityBundle {
+/// Validate the stored account binding before either activation or offline verification.
+pub(crate) fn checked_identity(
+    account: &str,
+    raw: &[u8],
+) -> Result<(PersistedIdentityBundle, IdentityKeyPair)> {
+    let bundle = if raw.len() == 64 {
+        PersistedIdentityBundle {
             version: 1,
             identity_secret: raw.to_vec(),
             directory_cap_token: String::new(),
             pending_invite_tokens: Vec::new(),
             active_contact_invites: Vec::new(),
             known_endpoints: BTreeMap::new(),
-        });
+        }
+    } else {
+        decode_cbor_slice(raw).map_err(|_| DaemonError::InvalidVault)?
+    };
+    if bundle.version != 1 {
+        return Err(DaemonError::InvalidVault);
     }
-    decode_cbor_slice(raw)
+    let secret: &[u8; 64] = bundle
+        .identity_secret
+        .as_slice()
+        .try_into()
+        .map_err(|_| DaemonError::InvalidVault)?;
+    let identity = IdentityKeyPair::from_secret_bytes(secret);
+    if identity.account_id().to_wbg0_string() != account {
+        return Err(DaemonError::InvalidVault);
+    }
+    Ok((bundle, identity))
 }
 
 fn reconstruct_signed_prekey(rec: &PreKeyRecord) -> Result<SignedPreKeyPair> {

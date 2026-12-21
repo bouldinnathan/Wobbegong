@@ -11494,10 +11494,11 @@ async fn ipc_security_gates_and_vault_restart_lock() {
         assert_eq!(error["error"], "explicit_user_consent_required");
     }
 
+    let password = "correct-horse-battery-staple";
     let (cr_code, cr_val) = client
         .post(
             "/api/v1/account/create",
-            json!({ "alias": "Alice", "passphrase": "correct-horse-battery-staple" }),
+            json!({ "alias": "Alice", "passphrase": password }),
         )
         .await;
     assert_eq!(cr_code, 200);
@@ -11606,16 +11607,34 @@ async fn ipc_security_gates_and_vault_restart_lock() {
 
     // Unlock with right passphrase -> restores exact identity.
     let (unlock_status, unlocked_resp) = client2
-        .post(
-            "/api/v1/account/unlock",
-            json!({ "passphrase": "correct-horse-battery-staple" }),
-        )
+        .post("/api/v1/account/unlock", json!({ "passphrase": password }))
         .await;
     assert_eq!(unlock_status, 200);
     assert_eq!(unlocked_resp["account_id"], alice_id);
     assert_eq!(unlocked_resp["alias"], "Alice");
 
     restarted.shutdown().await;
+
+    // A valid database and passphrase must not activate a different identity.
+    {
+        let vault = VaultDb::open_existing(&node_dir, password.as_bytes()).unwrap();
+        let mut local = vault.get_local_account().unwrap().unwrap();
+        local.account_id = wbg_crypto::AccountId([17; 32]).to_wbg0_string();
+        vault.put_local_account(&local).unwrap();
+    }
+    let mismatched = DaemonHandle::spawn(fast_daemon_config(&node_dir, false))
+        .await
+        .unwrap();
+    let api = IpcTestClient::from_handle(&mismatched);
+    let (code, error) = api
+        .post("/api/v1/account/unlock", json!({"passphrase": password}))
+        .await;
+    assert_eq!(code, 422);
+    assert_eq!(error, json!({"error": "invalid_vault"}));
+    let (_, status) = api.get("/api/v1/status").await;
+    assert_eq!(status["unlocked"], false);
+    assert!(status["account"].is_null());
+    mismatched.shutdown().await;
 }
 
 #[tokio::test]

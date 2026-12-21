@@ -47,11 +47,12 @@ pub(crate) fn verify_offline_media(
     let mut files = Vec::<BackupFile>::new();
     let mut by_cid = HashMap::<_, usize>::new();
     let mut report = crate::config::OfflineMediaReport::default();
-    report.truncated = wbg_vault::VaultDb::verify_offline_dm_attachments(
+    report.truncated = wbg_vault::VaultDb::verify_offline_profile(
         dir,
         passphrase,
         expected,
-        ESTIMATE_REFERENCES,
+        crate::config::backup_identity_matches,
+        Some(ESTIMATE_REFERENCES),
         |raw| {
             let invalid = || VaultError::InvalidInput("inconsistent DM attachment metadata".into());
             let att: AttachmentRef = serde_json::from_str(raw).map_err(|_| invalid())?;

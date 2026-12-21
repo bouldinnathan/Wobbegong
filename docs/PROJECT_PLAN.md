@@ -107,7 +107,9 @@ Four checks remain open in the release view.
   [local browser diagnostics](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-local-status-in-a-development-build).
 - **DAY-06** — Restart, unlock and saved history passed. The
   [open-vault passphrase check](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-before-locking-your-last-open-vault)
-  helps protect a user's last working session. This account still needs
+  helps protect a user's last working session. An unlock with a valid
+  passphrase and a mismatched chat identity left the test vault locked.
+  This account still needs
   its files and passphrase. Enrolling a replacement device remains open
   because native recovery tools use a different profile.
 - **REL-04** — Direct calls stay disabled in the public packages until
@@ -921,7 +923,11 @@ and the [existing import formats](ROADMAP.md#discord-style-dataset-imports).
   builds can [check a stopped vault copy](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-a-stopped-vault-backup)
   without selecting or migrating it. The optional `--match-account` check
   rejected another account’s backup with the same passphrase. Neither
-  ID appeared in the output. The optional [local DM file check](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-saved-dm-files-in-a-backup)
+  ID appeared in the output. Even without an ID from the original client,
+  the check now compares the saved chat identity with the recorded ID.
+  A different valid identity under the same ID and an unreadable identity
+  both failed. A matching older 64-byte identity and a current chat backup
+  passed without changes. The optional [local DM file check](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-saved-dm-files-in-a-backup)
   authenticates saved attachments under the backup’s recorded permissions.
   A read-only trial counted two references to one file once, distinguished
   an absent file from a damaged middle part and refused linked databases

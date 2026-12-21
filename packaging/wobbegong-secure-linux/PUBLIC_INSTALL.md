@@ -307,10 +307,16 @@ was made. Neither belongs on the command line.
 printf 'Backup folder: ' && IFS= read -r backup && [ -n "$backup" ] && wbg vault verify "$backup" --match-account
 ```
 
+Every check verifies database integrity and confirms that the saved
+chat identity produces the account ID recorded in the database. Unlock
+also checks this before starting a session. Keep all copies if the
+identity is unreadable, unsupported or inconsistent.
+
 If you have no independent record of the ID, omit `--match-account`.
-That checks database integrity and the presence of an account record.
-Any intact account using that passphrase could pass. If the ID does
-not match, keep both copies and check which profile you backed up.
+Any intact account using that passphrase could then pass. If the ID you
+enter differs, keep both copies and check which profile you backed up.
+The check does not establish ownership of a device or test every contact
+and session.
 
 The check reads the encrypted database without opening a live session.
 It leaves the backup untouched and keeps your usual vault selected.

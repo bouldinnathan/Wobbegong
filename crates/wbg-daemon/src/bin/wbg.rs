@@ -960,6 +960,8 @@ fn verify_vault_command(dir: &Path, options: &[String]) -> Result<ExitCode, Stri
             "A vault journal is present. Keep the files together. Make a new copy after a clean shutdown. Do not remove the journal.",
         DaemonError::InvalidInput(reason) if reason == "vault account mismatch" =>
             "This backup does not match the expected account ID. Keep all copies and check the ID and backup folder.",
+        DaemonError::InvalidInput(reason) if reason == "invalid stored account identity" =>
+            "The saved identity is unreadable, unsupported or belongs to a different account. Keep all copies and check the backup source and app version.",
         DaemonError::InvalidInput(reason) if reason == "pending blockstore journal" =>
             "The media store has a pending journal. Preserve it and make a new copy after a clean shutdown.",
         DaemonError::InvalidInput(reason) if reason == "invalid backup directory" =>
@@ -4488,12 +4490,13 @@ fn stopped_vault_comparison_rejects_stale_copies_busy_or_aliased_inputs() {
         verify_vault_command(&backup, &["--client-settings".into()]),
         Err(message) if message.contains("--compare-current")
     ));
-    let account = wbg_crypto::AccountId([17; 32]);
+    let identity = wbg_crypto::IdentityKeyPair::generate().unwrap();
+    let account = identity.account_id();
     let passphrase = b"disposable comparison";
     let owner = LocalAccountRecord {
         account_id: account.to_wbg0_string(),
         alias: "fixture".into(),
-        identity_seed_or_keys_blob: vec![1],
+        identity_seed_or_keys_blob: identity.to_secret_bytes().to_vec(),
         route_secret_blob: vec![2],
         local_seq_floor: 1,
         created_at_ms: 1,
@@ -4603,6 +4606,27 @@ fn stopped_vault_comparison_rejects_stale_copies_busy_or_aliased_inputs() {
         matches!(compare(&source), Err(DaemonError::Conflict(reason)) if reason == "stopped vault files differ")
     );
     assert!(snapshot() == before);
+
+    // The stored ID alone still matches in both damaged copies. Neither
+    // the basic check nor a media check may report a usable identity.
+    let other = wbg_crypto::IdentityKeyPair::generate().unwrap();
+    let mut damaged = owner;
+    for blob in [other.to_secret_bytes().to_vec(), vec![1]] {
+        damaged.identity_seed_or_keys_blob = blob;
+        let vault = VaultDb::open_existing(&backup, passphrase).unwrap();
+        vault.put_local_account(&damaged).unwrap();
+        drop(vault);
+        let prior = snapshot();
+        for result in [
+            verify_vault_copy(&backup, passphrase),
+            verify_vault_copy_with_media(&backup, passphrase, Some(&account)).map(|_| ()),
+        ] {
+            assert!(
+                matches!(result, Err(DaemonError::InvalidInput(reason)) if reason == "invalid stored account identity")
+            );
+        }
+        assert!(snapshot() == prior);
+    }
 }
 
 #[test]

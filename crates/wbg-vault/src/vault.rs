@@ -872,6 +872,44 @@ impl VaultDb {
         Ok(truncated)
     }
 
+    /// Check a stopped profile under the caller's exclusive directory lease.
+    /// The application validates its identity encoding against the recorded
+    /// account ID before any attachment visitor runs. Both callbacks borrow
+    /// sensitive values from the same read-only connection. Never log them.
+    /// With no attachment limit the inventory is skipped. Otherwise returns
+    /// true if the inventory exceeded the limit.
+    ///
+    /// # Errors
+    /// Fails on verification, identity or inventory errors without migration.
+    #[cfg(target_os = "linux")]
+    pub fn verify_offline_profile(
+        dir: &Path,
+        passphrase: &[u8],
+        expected: Option<&wbg_crypto::AccountId>,
+        check_identity: impl FnOnce(&str, &[u8]) -> bool,
+        attachment_limit: Option<u32>,
+        visit: impl FnMut(&str) -> Result<()>,
+    ) -> Result<bool> {
+        let conn = Self::open_verified_offline(dir, passphrase, expected)?;
+        let valid = conn.query_row(LOCAL_ACCOUNT_SELECT, [], |row| {
+            Ok(check_identity(
+                row.get_ref(0)?.as_str()?,
+                row.get_ref(2)?.as_blob()?,
+            ))
+        })?;
+        if !valid {
+            return Err(VaultError::InvalidInput(
+                "invalid stored account identity".into(),
+            ));
+        }
+        let truncated = match attachment_limit {
+            Some(limit) => Self::visit_dm_attachments_on(&conn, None, limit, visit)?,
+            None => false,
+        };
+        conn.close().map_err(|(_, err)| err)?;
+        Ok(truncated)
+    }
+
     #[cfg(target_os = "linux")]
     fn open_verified_offline(
         dir: &Path,

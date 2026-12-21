@@ -1972,9 +1972,29 @@ pub fn verify_vault_copy_with_account(
 ) -> Result<()> {
     let dir = backup_directory(dir)?;
     let _lease = lock_vault_copy(&dir)?;
-    Ok(VaultDb::verify_offline_with_account(
-        &dir, passphrase, expected,
-    )?)
+    verify_stopped_account(&dir, passphrase, expected)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn backup_identity_matches(account: &str, raw: &[u8]) -> bool {
+    crate::service::checked_identity(account, raw).is_ok()
+}
+
+#[cfg(target_os = "linux")]
+fn verify_stopped_account(
+    dir: &Path,
+    passphrase: &[u8],
+    expected: Option<&wbg_crypto::AccountId>,
+) -> Result<()> {
+    VaultDb::verify_offline_profile(
+        dir,
+        passphrase,
+        expected,
+        backup_identity_matches,
+        None,
+        |_| Ok(()),
+    )?;
+    Ok(())
 }
 
 /// Aggregate results for a stopped backup's active DM attachments.
@@ -2118,7 +2138,7 @@ fn compare_stopped_vaults(
             &backup, passphrase, expected,
         )?)
     } else {
-        VaultDb::verify_offline_with_account(&backup, passphrase, expected)?;
+        verify_stopped_account(&backup, passphrase, expected)?;
         None
     };
     let mut left = vec![0; 64 * 1024];
