@@ -132,16 +132,37 @@ encrypted attachment retrieved by a fresh client with the uploader offline.
 2. Run `systemctl --user stop "$unit"` for the selected service. Check
    that `systemctl --user is-active "$unit"` prints `inactive`.
    Make an encrypted cold backup of the entire vault or router state
-   directory, including `hop.key` and `blocks/`, plus the user's
+   directory, including `hop.key`, `profile-role`, `router-identity.pub`
+   when present and `blocks/`, plus the user's
    `${XDG_CONFIG_HOME:-$HOME/.config}/wobbegong/` settings and systemd
    overrides. Preserve ownership and permissions. Exclude IPC credentials such as
    `daemon-ipc.json`. Keep one writer per profile. Never start a live clone.
 3. Run the [update command for the guest OS](../README.md#updates).
    Arch and Manjaro upgrade the whole system. Confirm the original data
    disk is mounted and the profile and `hop.key` are present before
-   starting. An empty router directory generates a different identity.
+   starting. Keep your recorded fingerprint separate from both directories.
 4. Run `systemctl --user daemon-reload && systemctl --user start "$unit"`.
    Check `wbg updates`, unlock the headless vault and compare the recorded
    identity, quota and service limits. Reopen a saved message and an
    offline attachment, or check `wbg router links` on the router. Stop
    on any identity mismatch and check the selected directory and disk.
+
+### When a router cannot verify its identity
+
+Development builds after v0.1.4 refuse to replace a missing `hop.key`
+when the router role, identity record or old stores are still present.
+On first startup or upgrade the daemon records the current public key in
+`router-identity.pub` beside the private key. The managed service at the
+default location keeps a second copy in
+`${XDG_CONFIG_HOME:-$HOME/.config}/wobbegong/`. With that copy intact,
+the service can detect an empty state disk or another router's profile.
+Custom state directories rely on their own files.
+
+If verification fails, stop the service. Check the mount, selected
+directory, ownership and permissions. Restore the matching state and
+settings from the same backup. Never delete the records to force startup.
+If all records are gone, an empty directory can still look like a new
+install. An older backup without a public record can only establish a
+baseline from its existing key. Compare the fingerprint with your separate
+record before reconnecting peers. A match checks identity alone. Check the
+stored data and permissions separately.

@@ -467,7 +467,11 @@ async fn main() -> ExitCode {
                     eprintln!("wbgd error: {err}. Check the selected vault directory.");
                     return ExitCode::from(1);
                 }
-                Err(err @ (DaemonError::InvalidMeshAccess | DaemonError::ProfileRoleConflict)) => {
+                Err(
+                    err @ (DaemonError::InvalidMeshAccess
+                    | DaemonError::ProfileRoleConflict
+                    | DaemonError::InvalidHopKey),
+                ) => {
                     eprintln!("wbgd error: {err}");
                     return ExitCode::from(1);
                 }

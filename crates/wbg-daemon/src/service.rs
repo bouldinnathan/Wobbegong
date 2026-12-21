@@ -58,10 +58,9 @@ use crate::commons_media::{
 };
 use crate::config::{
     BYTES_PER_MIB, DaemonConfig, acquire_data_dir_lock, append_saved_relay, forget_saved_relay,
-    is_loopback_peer_spec, load_or_create_hop_key, load_saved_home_domain,
-    normalize_relay_endpoint, read_saved_media_limit, read_saved_media_relay_limit,
-    read_saved_relays, relay_pin_address, require_saved_relay_slot, save_connected_relay,
-    save_home_domain, saved_relay_at,
+    is_loopback_peer_spec, load_saved_home_domain, normalize_relay_endpoint,
+    read_saved_media_limit, read_saved_media_relay_limit, read_saved_relays, relay_pin_address,
+    require_saved_relay_slot, save_connected_relay, save_home_domain, saved_relay_at,
 };
 use crate::error::{DaemonError, Result};
 use crate::media_repair::{ReplicaRepairAccess, dm_attachment, validate_replica_extent};
@@ -430,7 +429,7 @@ impl DaemonCore {
             config.load_saved_media_quota()?;
         }
         let vault_status = config.vault_status();
-        crate::config::bind_profile_role(&config, vault_status)?;
+        let hop_keypair = crate::config::bind_profile_identity(&config, vault_status)?;
         let network = network::NetworkState::load(&mut config);
         let existing_vault_seen = vault_status == VaultStatus::Found;
         if config.media_relay_limit.is_none() {
@@ -439,7 +438,6 @@ impl DaemonCore {
                 read_saved_media_relay_limit(&config.data_dir).unwrap_or(Some(0));
         }
 
-        let hop_keypair = load_or_create_hop_key(&config.data_dir)?;
         let controls = router_controls::RouterControls::load(&config.data_dir)?;
         let mut policy = crate::mesh_access::startup(
             &config.data_dir,

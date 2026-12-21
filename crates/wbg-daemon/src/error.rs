@@ -49,7 +49,9 @@ pub enum DaemonError {
     RelaySetup(OverlayError),
 
     /// The persisted local transport identity could not be read safely.
-    #[error("invalid or unreadable node identity file (hop.key)")]
+    #[error(
+        "Cannot verify this node's identity. Check the data disk, hop.key and private permissions. Restore the original profile if files are missing or mismatched."
+    )]
     InvalidHopKey,
 
     /// The profile is restricted and its policy is missing or unsafe.

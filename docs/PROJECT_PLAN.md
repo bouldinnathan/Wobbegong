@@ -569,8 +569,9 @@ NODE-10 has [Linux hosting instructions](LINUX_HOSTING.md) and a rootless
 router container. A signed v0.1.3 to staged v0.1.4 Manjaro upgrade preserved
 identity, non-default limits and a three-chunk replica with its original
 expiry. A fresh client recovered it with the sender offline. A transient
-service enforced CPU and memory limits. NAS hardware and Home Assistant
-deployment and upgrade checks remain open.
+service enforced CPU and memory limits. Development builds also
+[check router identity on startup](LINUX_HOSTING.md#when-a-router-cannot-verify-its-identity).
+NAS hardware and Home Assistant deployment and upgrade checks remain open.
 
 **Exit** — A router contributes before registration, survives updates, links
 later and loses remote privileges on revocation. Local counters alone earn
@@ -873,6 +874,12 @@ and the invited Beta review remain separate checks.
 - [x] BETA-01 Resolve selected Alpha feedback on usability, performance, accessibility and reliability. Publish known limitations for the candidate.
 - [ ] BETA-02 Run a bounded cross-platform check of invitations, encrypted DMs, offline delivery, recovery and lost-device revocation.
 - [ ] BETA-03 Verify operator setup, monitoring, backup, restoration and updates with an independent host. Use diagnostics that exclude private content.
+
+  An isolated Linux trial with the default managed layout refused both
+  an empty state disk and a complete profile from another router. Restoring
+  an encrypted cold backup returned the original fingerprint on TCP 19410.
+  Repeat with an independent operator and verify retrieval of hosted data.
+
 - [ ] BETA-04 Record the exact build, environments, results, blockers and owner decision under B-02 before expanding invitations.
 
 **Exit** — The owner approves the exact candidate for a wider invited group.

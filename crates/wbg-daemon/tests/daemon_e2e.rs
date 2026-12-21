@@ -10684,7 +10684,27 @@ async fn daemon_keeps_its_hop_key_when_startup_rejects_an_unsafe_copy() {
     };
     let path = dir.path().join(HOP_KEY_FILENAME);
     let original = dir.path().join("parked-hop-key");
+    let marker = dir.path().join("router-identity.pub");
+    let public = config().existing_hop_public_key().unwrap().unwrap();
+    assert_eq!(fs::read(&marker).unwrap(), public);
     fs::rename(&path, &original).unwrap();
+    assert_rejected().await;
+    assert!(!path.exists());
+    let replacement = HopKeyPair::generate().unwrap();
+    fs::write(&path, replacement.secret_bytes()).unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_rejected().await;
+    assert!(config().existing_hop_public_key().is_err());
+    assert_eq!(fs::read(&marker).unwrap(), public);
+    fs::remove_file(&path).unwrap();
+    // Older backups may predate both markers. Leftover stores alone must
+    // never authorize replacing a missing identity.
+    fs::remove_file(&marker).unwrap();
+    assert_rejected().await;
+    fs::remove_file(dir.path().join("profile-role")).unwrap();
+    assert_rejected().await;
+    assert!(!path.exists() && !marker.exists());
     fs::write(&path, b"truncated").unwrap();
     #[cfg(unix)]
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
@@ -10716,6 +10736,7 @@ async fn daemon_keeps_its_hop_key_when_startup_rejects_an_unsafe_copy() {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     }
     let restarted = DaemonHandle::spawn(config()).await.unwrap();
+    assert_eq!(fs::read(&marker).unwrap(), public);
     assert_eq!(
         restarted.peer_spec().split_once('#').unwrap().1,
         original_public_key

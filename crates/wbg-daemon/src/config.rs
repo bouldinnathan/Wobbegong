@@ -34,6 +34,7 @@ const MAX_DAEMON_IPC_BYTES: usize = 4096;
 
 const DAEMON_LOCK_FILENAME: &str = "daemon.lock";
 const PROFILE_ROLE_FILENAME: &str = "profile-role";
+const ROUTER_IDENTITY_FILENAME: &str = "router-identity.pub";
 #[cfg(windows)]
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const MEDIA_LIMIT_FILENAME: &str = "media-limit-mib";
@@ -667,7 +668,16 @@ impl DaemonConfig {
     /// # Errors
     /// Returns an error if the identity file is invalid, unsafe or unreadable.
     pub fn existing_hop_public_key(&self) -> Result<Option<[u8; 32]>> {
-        Ok(read_hop_key(&self.data_dir.join(HOP_KEY_FILENAME))?.map(|key| key.public_key()))
+        let public =
+            read_hop_key(&self.data_dir.join(HOP_KEY_FILENAME))?.map(|key| key.public_key());
+        for dir in router_identity_dirs(&self.data_dir) {
+            if let Some(expected) = router_identity(&dir)?
+                && public != Some(expected)
+            {
+                return Err(DaemonError::InvalidHopKey);
+            }
+        }
+        Ok(public)
     }
 
     /// Applies the selected data directory's saved media quota before startup.
@@ -1604,10 +1614,13 @@ pub fn default_router_directory() -> Option<PathBuf> {
         .map(|state| state.join("wobbegong-router"))
 }
 
-/// Called with the directory lease held, before opening a hop key, listener,
+/// Called with the directory lease held, before opening a listener,
 /// block store or network settings. Preserve older mixed profiles as clients
 /// so their chat history remains accessible. Never serve their router stores.
-pub(crate) fn bind_profile_role(config: &DaemonConfig, vault: VaultStatus) -> Result<()> {
+pub(crate) fn bind_profile_identity(
+    config: &DaemonConfig,
+    vault: VaultStatus,
+) -> Result<HopKeyPair> {
     let dir = &config.data_dir;
     let marker = dir.join(PROFILE_ROLE_FILENAME);
     let role = if config.relay_enabled {
@@ -1618,28 +1631,117 @@ pub(crate) fn bind_profile_role(config: &DaemonConfig, vault: VaultStatus) -> Re
     if config.relay_enabled && vault != VaultStatus::Missing {
         return Err(DaemonError::ProfileRoleConflict);
     }
-    match open_local_setting_for_read(&marker, 16) {
+    let established = match open_local_setting_for_read(&marker, 16) {
         Ok(file) => {
             let mut stored = String::new();
             file.take(17).read_to_string(&mut stored)?;
             if stored != role {
                 return Err(DaemonError::ProfileRoleConflict);
             }
-            return Ok(());
+            true
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
         Err(error) => return Err(error.into()),
-    }
-    if !config.relay_enabled && vault != VaultStatus::Found {
-        for name in ["relay-dht", "mailboxes"] {
-            match fs::symlink_metadata(dir.join(name)) {
-                Ok(_) => return Err(DaemonError::ProfileRoleConflict),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
+    };
+    if !config.relay_enabled {
+        if !established {
+            if vault != VaultStatus::Found
+                && has_profile_files(dir, &["relay-dht", "mailboxes", ROUTER_IDENTITY_FILENAME])?
+            {
+                return Err(DaemonError::ProfileRoleConflict);
             }
+            write_atomic_0600(&marker, role.as_bytes())?;
+        }
+        return load_or_create_hop_key(dir);
+    }
+    let key = load_router_identity(dir, established, config.managed_router)?;
+    if !established {
+        write_atomic_0600(&marker, role.as_bytes())?;
+    }
+    Ok(key)
+}
+
+fn has_profile_files(dir: &Path, names: &[&str]) -> Result<bool> {
+    for name in names {
+        match fs::symlink_metadata(dir.join(name)) {
+            Ok(_) => return Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
         }
     }
-    write_atomic_0600(&marker, role.as_bytes())
+    Ok(false)
+}
+
+// Only the installed router uses the user's shared configuration folder.
+// Keep an independent copy there so an empty state mount cannot impersonate
+// a first launch. Explicit custom profiles never share this binding.
+fn router_identity_dirs(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    let config = xdg_config_root()
+        .filter(|root| root.is_absolute() && default_router_directory().as_deref() == Some(dir))
+        .map(|root| root.join("wobbegong"));
+    std::iter::once(dir.to_owned()).chain(config)
+}
+
+fn router_identity(dir: &Path) -> Result<Option<[u8; 32]>> {
+    let file = match open_private_local_file(&dir.join(ROUTER_IDENTITY_FILENAME)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(DaemonError::InvalidHopKey),
+    };
+    let mut bytes = Vec::new();
+    file.take(33)
+        .read_to_end(&mut bytes)
+        .map_err(|_| DaemonError::InvalidHopKey)?;
+    bytes
+        .try_into()
+        .map(Some)
+        .map_err(|_| DaemonError::InvalidHopKey)
+}
+
+fn load_router_identity(dir: &Path, established: bool, managed: bool) -> Result<HopKeyPair> {
+    let mut expected = None;
+    let mut missing = Vec::new();
+    for folder in router_identity_dirs(dir) {
+        match router_identity(&folder)? {
+            Some(public) => {
+                if expected
+                    .replace(public)
+                    .is_some_and(|other| other != public)
+                {
+                    return Err(DaemonError::InvalidHopKey);
+                }
+            }
+            None if folder == dir || managed => missing.push(folder),
+            None => {}
+        }
+    }
+    let key = match read_hop_key(&dir.join(HOP_KEY_FILENAME))? {
+        Some(key) => key,
+        None => {
+            if established
+                || expected.is_some()
+                || has_profile_files(dir, &["relay-dht", "mailboxes", "blocks"])?
+            {
+                return Err(DaemonError::InvalidHopKey);
+            }
+            create_hop_key(&dir.join(HOP_KEY_FILENAME))?
+        }
+    };
+    if expected.is_some_and(|public| public != key.public_key()) {
+        return Err(DaemonError::InvalidHopKey);
+    }
+    for folder in missing {
+        // First start or first upgrade with a valid key. Never overwrite a
+        // marker that appeared while this profile was being initialized.
+        // The configuration directory may also contain unrelated settings.
+        // Leave its existing permissions alone.
+        fs::create_dir_all(&folder)?;
+        let path = folder.join(ROUTER_IDENTITY_FILENAME);
+        stage_in_existing_dir(&folder, &key.public_key())?
+            .persist_noclobber(&path)
+            .map_err(|error| error.error)?;
+    }
+    Ok(key)
 }
 
 /// Changes the local vault passphrase while the daemon is stopped.
@@ -1741,6 +1843,10 @@ pub fn write_atomic_0600(path: &Path, bytes: &[u8]) -> Result<()> {
 fn stage_private_local_file(path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
     let parent = path.parent().ok_or(DaemonError::Io)?;
     ensure_private_dir(parent)?;
+    stage_in_existing_dir(parent, bytes)
+}
+
+fn stage_in_existing_dir(parent: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
     let mut file = tempfile::Builder::new()
         .prefix(".wbg-write-")
         .tempfile_in(parent)?;
@@ -1760,9 +1866,13 @@ pub(crate) fn load_or_create_hop_key(data_dir: &Path) -> Result<HopKeyPair> {
     if let Some(key) = read_hop_key(&path)? {
         return Ok(key);
     }
+    create_hop_key(&path)
+}
+
+fn create_hop_key(path: &Path) -> Result<HopKeyPair> {
     let key = HopKeyPair::generate()?;
-    stage_private_local_file(&path, key.secret_bytes())?
-        .persist_noclobber(&path)
+    stage_private_local_file(path, key.secret_bytes())?
+        .persist_noclobber(path)
         .map_err(|error| error.error)?;
     Ok(key)
 }
