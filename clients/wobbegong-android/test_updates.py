@@ -128,11 +128,13 @@ class TrialTests(unittest.TestCase):
 
 JVM_CHECK = r"""
 package org.wobbegong.android.test;
+import android.content.pm.PackageInstaller;
 import java.io.*;
 import java.net.InetAddress;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Locale;
 import org.wobbegong.android.test.AppUpdates.Policy;
 import org.wobbegong.android.test.DocumentExport.Source;
 import org.wobbegong.android.test.MainActivity.TransferPolicy;
@@ -216,9 +218,34 @@ public class Check {
         }
     }
 
+    private static void expectInstallHint(int status, String hint) {
+        assert Policy.installFailure(status).toLowerCase(Locale.ROOT).contains(hint) : hint;
+    }
+
+    private static void updateRecovery() {
+        expectInstallHint(PackageInstaller.STATUS_FAILURE_STORAGE, "space");
+        expectInstallHint(PackageInstaller.STATUS_FAILURE_BLOCKED, "blocked");
+        expectInstallHint(PackageInstaller.STATUS_FAILURE_CONFLICT, "conflict");
+        assert Policy.installFailure(PackageInstaller.STATUS_FAILURE_CONFLICT).contains("Never uninstall");
+        expectInstallHint(PackageInstaller.STATUS_FAILURE_INCOMPATIBLE, "compatible");
+        expectInstallHint(PackageInstaller.STATUS_FAILURE_INVALID, "invalid");
+        expectInstallHint(PackageInstaller.STATUS_FAILURE_ABORTED, "stopped");
+        expectInstallHint(PackageInstaller.STATUS_FAILURE_TIMEOUT, "timed out");
+        expectInstallHint(PackageInstaller.STATUS_PENDING_USER_ACTION, "confirmation");
+        String unknown = Policy.installFailure(Integer.MAX_VALUE);
+        assert !unknown.trim().isEmpty() && unknown.equals(Policy.installFailure(Integer.MIN_VALUE));
+        for (int status : new int[] {404, 410}) {
+            assert Policy.downloadFailure(status).toLowerCase(Locale.ROOT).contains("unavailable");
+        }
+        assert Policy.downloadFailure(429).toLowerCase(Locale.ROOT).contains("later");
+        String fallback = Policy.downloadFailure(598);
+        assert !fallback.trim().isEmpty() && fallback.equals(Policy.downloadFailure(599));
+    }
+
     public static void main(String[] args) throws Exception {
         documentExports();
         wifiReplies();
+        updateRecovery();
         assert TransferPolicy.power(true, 60, false, 1);
         assert TransferPolicy.power(true, 100, false, 0);
         assert !TransferPolicy.power(false, 100, false, 0);

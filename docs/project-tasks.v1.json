@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-21T01:01:19Z",
+  "updated_at": "2026-12-21T01:04:01Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Interactive Space invites review the exact recipient and membership first. Three temporary vaults confirmed Enter cancels, concurrent membership changes block the grant, and typed add and reissue work. Scripts need --review to require a terminal."
+      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Dev Android trial distinguishes download problems and eight installer outcomes, with recovery guidance that preserves vault data. Six host checks passed. Signed hardware update and failure recovery remain unverified."
     },
     {
       "id": "B-02",

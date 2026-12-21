@@ -438,9 +438,11 @@ desktop enrollment and background delivery remain open.
 Development builds of the signed trial offer [Version & updates](../clients/wobbegong-android/README.md#update-a-signed-trial)
 before unlock, in Account and Vault and on startup failure. Opening the
 screen locks an open vault. The user chooses when to contact GitHub.
-The host browser and Java checks cover the entry points and navigation
-rules. The signed APK, Android startup recovery and in-place installation
-still need a device trial.
+The host browser and Java checks cover the entry points, navigation
+rules and [update recovery guidance](../clients/wobbegong-android/README.md#if-an-update-stops)
+for interrupted downloads, blocked installs, storage and package conflicts.
+The signed APK, Android startup recovery and in-place installation still
+need a device trial.
 
 The Android trial offers a [single Wi-Fi search](../clients/wobbegong-android/README.md#find-your-first-router-on-wi-fi)
 for the first router. The phone asks before broadcasting on its default

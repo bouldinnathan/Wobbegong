@@ -41,7 +41,7 @@ public final class AppUpdates extends Activity {
     private static final String SOURCE =
         "https://github.com/bouldinnathan/Wobbegong/releases/download/android-trial/wobbegong-android.apk";
     private static final int MAX_BYTES = 128 * 1024 * 1024;
-    private static final String RETRY = " Your installed app and vault are unchanged. Try again later.";
+    private static final String KEEP_DATA = " Keep Wobbegong Trial and its data on this device.";
     private static WeakReference<AppUpdates> current = new WeakReference<>(null);
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private PackageInfo installed;
@@ -169,13 +169,20 @@ public final class AppUpdates extends Activity {
         File file = null;
         try {
             file = File.createTempFile("trial-update-", ".apk", getCacheDir());
-            download(file);
+            int status = download(file);
+            if (status != 200) {
+                runOnUiThread(() -> showCheck(Policy.downloadFailure(status)));
+                return;
+            }
             PackageInfo update = getPackageManager().getPackageArchiveInfo(file.getPath(), signatureFlags());
             if (update == null || update.applicationInfo == null
-                    || update.applicationInfo.minSdkVersion > Build.VERSION.SDK_INT
                     || !Policy.matches(installed.packageName, signer(installed),
                                        update.packageName, signer(update))) {
                 throw new SecurityException();
+            }
+            if (update.applicationInfo.minSdkVersion > Build.VERSION.SDK_INT) {
+                runOnUiThread(() -> showCheck(Policy.installFailure(PackageInstaller.STATUS_FAILURE_INCOMPATIBLE)));
+                return;
             }
             if (!Policy.newer(code(installed), code(update))) {
                 runOnUiThread(() -> showCheck("No newer signed trial is available."));
@@ -194,9 +201,12 @@ public final class AppUpdates extends Activity {
                     "Continue", this::offerInstall);
             });
         } catch (SecurityException invalid) {
-            runOnUiThread(() -> showCheck("Wrong app, incompatible APK or unrecognized signer." + RETRY));
+            runOnUiThread(() -> showCheck("Could not verify this APK against the installed app and signer. "
+                + "Ask the publisher for a verified build. Never uninstall the app or clear its data to retry."));
+        } catch (java.net.SocketTimeoutException timedOut) {
+            runOnUiThread(() -> showCheck("The download timed out. Check your connection and try again." + KEEP_DATA));
         } catch (IOException | RuntimeException failed) {
-            runOnUiThread(() -> showCheck("Could not get a complete trial update from GitHub." + RETRY));
+            runOnUiThread(() -> showCheck(Policy.downloadFailure(-1)));
         } finally {
             if (file != null) file.delete();
         }
@@ -212,7 +222,7 @@ public final class AppUpdates extends Activity {
                         Uri.parse("package:" + getPackageName())));
                 } catch (RuntimeException unavailable) {
                     awaitingPermission = false;
-                    showCheck("Install settings are unavailable." + RETRY);
+                    showCheck("Install settings are unavailable. Check the rules for this Android profile." + KEEP_DATA);
                 }
             });
             return;
@@ -256,7 +266,8 @@ public final class AppUpdates extends Activity {
         } catch (IOException | RuntimeException failed) {
             abandon(installer, sessionId);
             sessionId = -1;
-            runOnUiThread(() -> showCheck("Android could not stage this update." + RETRY));
+            runOnUiThread(() -> showCheck("Android could not prepare the update. Check free space and "
+                + "whether this profile permits app installs." + KEEP_DATA));
         } finally {
             file.delete();
         }
@@ -297,7 +308,7 @@ public final class AppUpdates extends Activity {
             }
             owner.sessionId = -1;
             if (status == PackageInstaller.STATUS_SUCCESS) owner.finish();
-            else owner.showCheck("Android canceled or could not install the update." + RETRY);
+            else owner.showCheck(Policy.installFailure(status));
         }
     }
 
@@ -321,6 +332,42 @@ public final class AppUpdates extends Activity {
     }
 
     static final class Policy {
+        // Only show fixed guidance. Installer messages and HTTP bodies can
+        // include package names, local paths or temporary download URLs.
+        static String installFailure(int status) {
+            switch (status) {
+                case PackageInstaller.STATUS_PENDING_USER_ACTION:
+                    return "Android could not show confirmation. Keep this screen open while retrying." + KEEP_DATA;
+                case PackageInstaller.STATUS_FAILURE_ABORTED:
+                    return "Installation stopped before it finished. Check again when ready." + KEEP_DATA;
+                case PackageInstaller.STATUS_FAILURE_TIMEOUT:
+                    return "Installation timed out. Keep the update screen open and confirm when Android asks." + KEEP_DATA;
+                case PackageInstaller.STATUS_FAILURE_BLOCKED:
+                    return "Android blocked installation. Check this profile’s install permissions or ask its administrator." + KEEP_DATA;
+                case PackageInstaller.STATUS_FAILURE_STORAGE:
+                    return "Android could not store the update. Free up space outside Wobbegong and try again." + KEEP_DATA;
+                case PackageInstaller.STATUS_FAILURE_CONFLICT:
+                    return "Android reported a package conflict. Ask the publisher to check the app and signing certificate. "
+                        + "Never uninstall the app or clear its data to get around a conflict.";
+                case PackageInstaller.STATUS_FAILURE_INCOMPATIBLE:
+                    return "This build is incompatible with the device or Android version. Ask the publisher for a compatible APK." + KEEP_DATA;
+                case PackageInstaller.STATUS_FAILURE_INVALID:
+                    return "Android rejected an invalid APK. Confirm the package and signing certificate with the publisher before retrying." + KEEP_DATA;
+                default:
+                    return "Android could not install the update. Reopen Version & updates to check your installed build." + KEEP_DATA;
+            }
+        }
+
+        static String downloadFailure(int status) {
+            if (status == 404 || status == 410) {
+                return "The trial APK is unavailable on GitHub. Check with the publisher before trying again." + KEEP_DATA;
+            }
+            if (status == 429 || status == 403 || status >= 500) {
+                return "GitHub could not serve the update. Try again later." + KEEP_DATA;
+            }
+            return "The download did not finish. Check your connection and free space, then try again." + KEEP_DATA;
+        }
+
         static boolean canOpen(boolean trial, boolean currentPage, boolean mainFrame,
                                boolean gesture, String method, String encodedPath,
                                String query, String fragment) {
@@ -361,7 +408,7 @@ public final class AppUpdates extends Activity {
         }
     }
 
-    private static void download(File file) throws IOException {
+    private static int download(File file) throws IOException {
         URL url = new URL(SOURCE);
         for (int redirects = 0; redirects <= 4; redirects++) {
             if (!Policy.allowed(url)) throw new IOException();
@@ -379,14 +426,14 @@ public final class AppUpdates extends Activity {
                     url = new URL(url, location);
                     continue;
                 }
-                if (status != 200) throw new IOException();
+                if (status != 200) return status;
                 long expected = connection.getContentLengthLong();
                 if (expected == 0 || expected > MAX_BYTES) throw new IOException();
                 try (InputStream in = connection.getInputStream();
                      OutputStream out = new FileOutputStream(file)) {
                     Policy.copy(in, out, expected);
                 }
-                return;
+                return status;
             } finally {
                 connection.disconnect();
             }

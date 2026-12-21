@@ -127,12 +127,25 @@ to install it in place. If prompted, allow Wobbegong Trial to request installs
 and confirm the update. You can turn the permission off again in Android
 settings. Reopen the app and unlock your existing vault.
 
-If a download is interrupted, validation fails or you cancel, keep the
-installed app. Check the connection and free space, then retry from
-**Version & updates**. If the app cannot open, Android can also install a newer
-APK over the same app with the same signer. Check the package and certificate
-against the publisher's independently verified values before the first install.
-**Never uninstall or clear app data to get around a signature conflict.**
+### If an update stops
+
+**Keep the installed app and its data.** Uninstalling or clearing app data
+can erase your vault.
+
+| What happened | What to do |
+| --- | --- |
+| Signed trial APK unavailable | Wait for the publisher to make a signed build available. |
+| Temporary download limit or interrupted download | Check your connection and try again later from **Version & updates**. |
+| Approval cancelled or timed out | Reopen **Version & updates** when you can finish the Android confirmation. |
+| Install settings unavailable or blocked by policy | Check the device’s installation policy with its administrator. Leave restrictions in place. |
+| Insufficient storage | Free space outside Wobbegong and try again. |
+| Incompatible build | Ask the publisher for a build that supports your device and Android version. |
+| Conflicting package, invalid APK or unfamiliar signer | Stop. Confirm the package name and signing certificate with the publisher through an independent trusted channel. |
+
+If the app cannot open and device policy permits, Android can install a
+newer APK over the same app with the same signer. Independently verify
+the publisher’s package name and certificate before a first or manual install.
+
 Wobbegong Trial (`org.wobbegong.android.trial`) installs alongside Wobbegong
 Test (`org.wobbegong.android.test`). Each keeps its own signer and private
 vault. Keep your existing Test app if you have data there. Installing the
