@@ -38,6 +38,7 @@ const DAEMON_LOCK_FILENAME: &str = "daemon.lock";
 const PROFILE_ROLE_FILENAME: &str = "profile-role";
 const ROUTER_IDENTITY_FILENAME: &str = "router-identity.pub";
 const ROUTER_STORE_FILENAME: &str = "router-blockstore.id";
+const ROUTER_MAILBOX_FILENAME: &str = "router-mailbox.id";
 #[cfg(windows)]
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const MEDIA_LIMIT_FILENAME: &str = "media-limit-mib";
@@ -1654,6 +1655,7 @@ pub(crate) fn bind_profile_identity(
                         "mailboxes",
                         ROUTER_IDENTITY_FILENAME,
                         ROUTER_STORE_FILENAME,
+                        ROUTER_MAILBOX_FILENAME,
                     ],
                 )?
             {
@@ -1681,6 +1683,21 @@ fn has_profile_files(dir: &Path, names: &[&str]) -> Result<bool> {
     Ok(false)
 }
 
+// An operator can provision an empty mailbox mount before first startup.
+// Any existing contents, even an unreadable queue, rule out a fresh store.
+fn has_router_queues_or_directory(dir: &Path) -> Result<bool> {
+    if has_profile_files(dir, &["relay-dht"])? {
+        return Ok(true);
+    }
+    let mailbox = dir.join("mailboxes");
+    match fs::symlink_metadata(&mailbox) {
+        Ok(meta) if meta.is_dir() => Ok(fs::read_dir(mailbox)?.next().transpose()?.is_some()),
+        Ok(_) => Err(DaemonError::InvalidRouterMailbox),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(DaemonError::InvalidRouterMailbox),
+    }
+}
+
 // Only the installed router uses the user's shared configuration folder.
 // Keep an independent copy there so an empty state mount cannot impersonate
 // a first launch. Explicit custom profiles never share this binding.
@@ -1700,27 +1717,31 @@ struct RouterBinding {
 }
 
 impl RouterBinding {
+    fn read_id(path: &Path) -> io::Result<Option<[u8; 32]>> {
+        let mut file = match open_private_local_file(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let mut bytes = [0; 32];
+        file.read_exact(&mut bytes)?;
+        if file.read(&mut [0])? != 0 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(Some(bytes))
+    }
+
     fn read(dir: &Path, managed: bool, filename: &str) -> io::Result<Self> {
         let mut expected = None;
         let mut missing = Vec::new();
         for folder in router_identity_dirs(dir) {
             let path = folder.join(filename);
-            match open_private_local_file(&path) {
-                Ok(mut file) => {
-                    let mut bytes = [0; 32];
-                    file.read_exact(&mut bytes)?;
-                    if file.read(&mut [0])? != 0
-                        || expected.replace(bytes).is_some_and(|other| other != bytes)
-                    {
-                        return Err(io::ErrorKind::InvalidData.into());
-                    }
+            if let Some(bytes) = Self::read_id(&path)? {
+                if expected.replace(bytes).is_some_and(|other| other != bytes) {
+                    return Err(io::ErrorKind::InvalidData.into());
                 }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    if folder == dir || managed {
-                        missing.push(path);
-                    }
-                }
-                Err(error) => return Err(error),
+            } else if folder == dir || managed {
+                missing.push(path);
             }
         }
         Ok(Self { expected, missing })
@@ -1731,12 +1752,52 @@ impl RouterBinding {
             let folder = path.parent().ok_or(DaemonError::Io)?;
             // Preserve existing directory permissions and never overwrite a
             // marker that appeared while the profile was being initialized.
-            fs::create_dir_all(folder)?;
+            let mut dirs = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                dirs.mode(0o700);
+            }
+            dirs.recursive(true).create(folder)?;
             stage_in_existing_dir(folder, bytes)?
                 .persist_noclobber(&path)
                 .map_err(|error| error.error)?;
+            #[cfg(target_os = "linux")]
+            File::open(folder)?.sync_all()?;
         }
         Ok(())
+    }
+
+    // Write the volume marker before its external witnesses. A retry can
+    // finish a partial enrollment only against the same database. Once a
+    // witness exists, a missing volume marker is never repaired implicitly.
+    fn mailbox(dir: &Path, managed: bool, store: Option<[u8; 32]>) -> io::Result<Self> {
+        let mut binding = Self::read(dir, managed, ROUTER_MAILBOX_FILENAME)?;
+        let mailbox = dir.join("mailboxes");
+        match fs::symlink_metadata(&mailbox) {
+            Ok(meta) if !meta.is_dir() => return Err(io::ErrorKind::InvalidData.into()),
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                // A working legacy relay already has a mailbox directory,
+                // even with no queued messages. Never recreate a lost one.
+                if binding.expected.is_some() || dir.join("relay-dht").try_exists()? {
+                    return Err(e);
+                }
+            }
+            Err(e) => return Err(e),
+        }
+        let marker = mailbox.join(ROUTER_MAILBOX_FILENAME);
+        let mounted = Self::read_id(&marker)?;
+        if binding.expected.is_some_and(|id| Some(id) != mounted)
+            || mounted.is_some_and(|id| store.is_some_and(|saved| id != saved))
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        if mounted.is_none() {
+            binding.missing.insert(0, marker);
+        }
+        binding.expected = mounted;
+        Ok(binding)
     }
 }
 
@@ -1749,7 +1810,12 @@ fn load_router_identity(dir: &Path, established: bool, managed: bool) -> Result<
             if established
                 || identity.expected.is_some()
                 || router_store_binding(dir, managed)?.expected.is_some()
-                || has_profile_files(dir, &["relay-dht", "mailboxes", "blocks"])?
+                || RouterBinding::read(dir, managed, ROUTER_MAILBOX_FILENAME)
+                    .map_err(|_| DaemonError::InvalidRouterMailbox)?
+                    .expected
+                    .is_some()
+                || has_profile_files(dir, &["blocks"])?
+                || has_router_queues_or_directory(dir)?
             {
                 return Err(DaemonError::InvalidHopKey);
             }
@@ -1773,7 +1839,7 @@ fn router_store_binding(dir: &Path, managed: bool) -> Result<RouterBinding> {
 
 /// Called under the directory lease, before opening a listener. A first
 /// startup may have written the key before failing to load network settings.
-/// Both the relay directory and mailboxes come after the first database open.
+/// An established directory or queued mail requires the original database.
 pub(crate) fn open_profile_blockstore(
     config: &DaemonConfig,
     router_key: &[u8; 32],
@@ -1788,14 +1854,16 @@ pub(crate) fn open_profile_blockstore(
         )?);
     }
     let binding = router_store_binding(dir, config.managed_router)?;
-    let allow_create =
-        binding.expected.is_none() && !has_profile_files(dir, &["relay-dht", "mailboxes"])?;
+    let mailbox = RouterBinding::mailbox(dir, config.managed_router, binding.expected)
+        .map_err(|_| DaemonError::InvalidRouterMailbox)?;
+    let expected = binding.expected.or(mailbox.expected);
+    let allow_create = expected.is_none() && !has_router_queues_or_directory(dir)?;
     let (store, id) = BlockStore::open_router(
         &blocks,
         config.media_quota_bytes,
         DEFAULT_MAX_CHUNK_BYTES,
         router_key,
-        binding.expected.as_ref(),
+        expected.as_ref(),
         allow_create,
     )
     .map_err(|_| DaemonError::InvalidRouterStore)?;
@@ -1803,6 +1871,9 @@ pub(crate) fn open_profile_blockstore(
     binding
         .save_missing(&id)
         .map_err(|_| DaemonError::InvalidRouterStore)?;
+    mailbox
+        .save_missing(&id)
+        .map_err(|_| DaemonError::InvalidRouterMailbox)?;
     Ok(store)
 }
 

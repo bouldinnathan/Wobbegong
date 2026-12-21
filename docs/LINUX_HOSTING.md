@@ -132,14 +132,16 @@ encrypted attachment retrieved by a fresh client with the uploader offline.
 2. Run `systemctl --user stop "$unit"` for the selected service. Check
    that `systemctl --user is-active "$unit"` prints `inactive`.
    Make an encrypted cold backup of the entire vault or router state
-   directory, including `hop.key`, `profile-role`, `blocks/` and any
-   `router-identity.pub` and `router-blockstore.id` files, plus the user's
+   directory, including `hop.key`, `profile-role`, `blocks/`, `mailboxes/`
+   and any `router-identity.pub`, `router-blockstore.id` and
+   `router-mailbox.id` files. Include separately mounted directories
+   and their contents. Back up the user's
    `${XDG_CONFIG_HOME:-$HOME/.config}/wobbegong/` settings and systemd
    overrides. Preserve ownership and permissions. Exclude IPC credentials such as
    `daemon-ipc.json`. Keep one writer per profile. Never start a live clone.
 3. Run the [update command for the guest OS](../README.md#updates).
    Arch and Manjaro upgrade the whole system. Confirm the original data
-   disk is mounted and the profile and `hop.key` are present before
+   disks are mounted and the profile and `hop.key` are present before
    starting. Keep your recorded fingerprint separate from both directories.
 4. Run `systemctl --user daemon-reload && systemctl --user start "$unit"`.
    Check `wbg updates`, unlock the headless vault and compare the recorded
@@ -216,3 +218,25 @@ These checks can identify a swapped disk. They cannot establish who owned
 an unmarked legacy database, detect an older copy of the same store or
 verify that all hosted data survived. A layout where both the profile
 and all configuration records are gone can still look like a new install.
+
+### When a router cannot verify its mailbox
+
+If startup reports **Cannot verify this router's mailbox**, keep the
+service stopped. Make sure the original disk is mounted at `mailboxes/`
+and the service user can read it. Use a real directory or mount point.
+Symbolic links are refused. If necessary, restore the complete stopped
+profile and matching configuration together. Do not create an empty
+directory or move marker files between disks to get past the check.
+After restoring, [check a queued DM](#check-hosted-data-after-restoring-a-router).
+
+Development builds after v0.1.4 record the router's media store ID in
+`mailboxes/router-mailbox.id` and beside `hop.key` in `router-mailbox.id`.
+The default managed service keeps another copy in its configuration
+directory. A missing or mismatched mailbox marker stops an enrolled
+router before it accepts traffic.
+
+Confirm the correct mailbox disk is present **before the first upgrade**.
+An older unmarked directory can be enrolled in place. The first check
+cannot establish that it belongs to this router. A matching ID cannot
+detect an old copy of the same volume or a missing individual message.
+Stop the service before changing mounts.

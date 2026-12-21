@@ -64,6 +64,12 @@ pub enum DaemonError {
     )]
     InvalidRouterStore,
 
+    /// A router's mailbox volume is missing or belongs to a different store.
+    #[error(
+        "Cannot verify this router's mailbox. Check the mount and permissions. Restore mailboxes/ and router-mailbox.id from the same router backup if needed."
+    )]
+    InvalidRouterMailbox,
+
     /// The profile is restricted and its policy is missing or unsafe.
     #[error(
         "Restore a valid mesh-access.json for this profile. Check its owner, permissions, version and public keys."
@@ -318,6 +324,7 @@ impl DaemonError {
             ) => (502, "Bad Gateway", "relay_verification_failed"),
             Self::InvalidHopKey => (422, "Unprocessable Content", "invalid_hop_key"),
             Self::InvalidRouterStore => (422, "Unprocessable Content", "invalid_router_store"),
+            Self::InvalidRouterMailbox => (422, "Unprocessable Content", "invalid_router_mailbox"),
             Self::InvalidMeshAccess => (422, "Unprocessable Content", "invalid_mesh_access"),
             Self::Overlay(OverlayError::MeshAccessDenied)
             | Self::RelaySetup(OverlayError::MeshAccessDenied) => {

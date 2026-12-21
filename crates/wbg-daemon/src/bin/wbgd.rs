@@ -471,6 +471,7 @@ async fn main() -> ExitCode {
                     err @ (DaemonError::InvalidMeshAccess
                     | DaemonError::ProfileRoleConflict
                     | DaemonError::InvalidRouterStore
+                    | DaemonError::InvalidRouterMailbox
                     | DaemonError::InvalidHopKey),
                 ) => {
                     eprintln!("wbgd error: {err}");

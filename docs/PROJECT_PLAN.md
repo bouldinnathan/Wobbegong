@@ -632,7 +632,13 @@ Upgrading an isolated v0.1.3 router with its media store unavailable
 stopped before creating a replacement. Restoring the store preserved the
 fingerprint and upload pause. The managed configuration record also caught
 a missing database when the local record was unavailable. The original
-drain setting survived restoration.
+drain setting survived restoration. The development
+[mailbox check](LINUX_HOSTING.md#when-a-router-cannot-verify-its-mailbox)
+rejected a missing, empty or switched mailbox volume. Restoring the
+original let the recipient collect a queued DM once with the sender
+locked. In a separate Linux mount namespace, the managed configuration
+alone caught an absent mount and an empty replacement. Restoring the
+original mount preserved the router fingerprint.
 NAS hardware and Home Assistant deployment and upgrade checks remain open.
 
 **Exit** — A router contributes before registration, survives updates, links

@@ -2617,6 +2617,7 @@ async fn two_router_dms_and_receipts_recover_once_after_outage_and_restart() {
     let tmp = TempDir::new().unwrap();
     let hub_dir = tmp.path().join("hub");
     let leaf_dir = tmp.path().join("leaf");
+    std::fs::create_dir_all(leaf_dir.join("mailboxes")).unwrap();
     let alice_dir = tmp.path().join("alice");
     let bob_dir = tmp.path().join("bob");
     let mut cfg = fast_daemon_config(&hub_dir, true);
@@ -2846,6 +2847,11 @@ async fn two_router_dms_and_receipts_recover_once_after_outage_and_restart() {
     .unwrap();
     assert_eq!(total(&again), again["since_start"]["forwarded"]);
     drop(leaf);
+    // Upgrade an unmarked mailbox directory in place, including when empty.
+    let mailbox = leaf_dir.join("mailboxes");
+    let marker = "router-mailbox.id";
+    std::fs::remove_file(leaf_dir.join(marker)).unwrap();
+    std::fs::remove_file(mailbox.join(marker)).unwrap();
     hub.shutdown().await;
     let hub = DaemonHandle::spawn(cfg).await.unwrap();
     assert_eq!(hub.peer_spec(), hub_pin);
@@ -2896,8 +2902,38 @@ async fn two_router_dms_and_receipts_recover_once_after_outage_and_restart() {
     // deliver the message. Bob must still send a separate recipient receipt.
     assert_eq!(a.post("/api/v1/account/lock", json!({})).await.0, 200);
     drop(leaf);
+    // The DM was acknowledged on this disk. Do not recreate an absent
+    // mount, enroll an empty replacement, or open the hub's mailbox.
+    let parked = tmp.path().join("parked-mailbox");
+    std::fs::rename(&mailbox, &parked).unwrap();
+    let reject = async || {
+        assert!(matches!(
+            DaemonHandle::spawn(fast_daemon_config(&leaf_dir, true)).await,
+            Err(DaemonError::InvalidRouterMailbox)
+        ));
+    };
+    reject().await;
+    assert!(!mailbox.exists());
+    std::fs::create_dir(&mailbox).unwrap();
+    reject().await;
+    assert!(std::fs::read_dir(&mailbox).unwrap().next().is_none());
+    let other = tmp.path().join("hub/mailboxes").join(marker);
+    std::fs::copy(&other, mailbox.join(marker)).unwrap();
+    reject().await;
+    assert_eq!(
+        std::fs::read(mailbox.join(marker)).unwrap(),
+        std::fs::read(other).unwrap()
+    );
+    std::fs::rename(&mailbox, tmp.path().join("wrong-mailbox")).unwrap();
+    std::fs::rename(&parked, &mailbox).unwrap();
+    // Interrupted enrollment after the volume record but before its witness.
+    std::fs::remove_file(leaf_dir.join(marker)).unwrap();
     let (_leaf, restored) = start_leaf_router(&leaf_dir, leaf_addr, &hub_pin).await;
     assert_eq!(restored, leaf_pin);
+    assert_eq!(
+        std::fs::read(leaf_dir.join(marker)).unwrap(),
+        std::fs::read(mailbox.join(marker)).unwrap()
+    );
     let leaf_api = IpcTestClient::from_data_dir(&leaf_dir);
     let (_, status) = leaf_api.get("/api/v1/status").await;
     assert!(status["router"]["mailbox_pending"].as_u64().unwrap() > 0);

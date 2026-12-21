@@ -2601,9 +2601,9 @@ async fn handle_directory_edits_space_history_and_persistent_relay_restart_canar
                 .ok()
                 .is_some_and(|entries| {
                     entries.filter_map(Result::ok).any(|e| {
-                        e.metadata()
-                            .map(|m| m.is_file() && m.len() > 0)
-                            .unwrap_or(false)
+                        e.file_name().to_str().is_some_and(|name| {
+                            name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit())
+                        }) && e.metadata().is_ok_and(|m| m.is_file() && m.len() > 0)
                     })
                 })
         },
