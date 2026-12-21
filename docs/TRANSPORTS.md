@@ -58,6 +58,11 @@ verified each other and established a messaging session. Restricted
 meshes, **Router only** and strict routing are excluded. This WBG0 handoff
 is separate from the native secure v1 file carrier.
 
+If an authenticated edit reached the receiving device before the original,
+development builds reject that original as an offline file. Reconnect through
+your approved routers so the recipient can receive the edited message and
+send a normal receipt.
+
 On both computers, open **Mesh**, choose **Offline** with strict mode off
 and select **Save for next launch**. Restart, unlock your usual vault and
 confirm Offline is active. The `--offline` launch flag alone is insufficient.

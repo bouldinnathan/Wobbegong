@@ -1167,6 +1167,119 @@ fn outbound_dm_rolls_back_before_retry_packet_can_be_stored() {
 }
 
 #[test]
+fn inbound_dm_edits_wait_for_the_right_original_and_respect_deletion() {
+    let dir = TempDir::new().unwrap();
+    let passphrase = b"early-edit-test";
+    let vault = VaultDb::open(dir.path(), passphrase).unwrap();
+    vault
+        .put_local_account(&sample_account("local", 1))
+        .unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        * 1000;
+    let contact = ContactRecord {
+        contact_id: "WBG0:peer".into(),
+        alias: "Peer".into(),
+        descriptor_cbor: vec![1],
+        safety_code: "12345".into(),
+        verified: true,
+        route_blob: vec![1],
+        dht_record_cap_opt: None,
+        updated_at_ms: now,
+    };
+    let session = DmSessionRecord {
+        contact_id: contact.contact_id.clone(),
+        ratchet_state_bytes: vec![1],
+        updated_at_ms: now,
+    };
+    let edit = |db: &VaultDb, id: &str, text: &str, timestamp| {
+        db.commit_inbound_dm_edit(&session, &contact, id, text, timestamp)
+            .unwrap()
+    };
+    let deliver = |db: &VaultDb, id: &str, time| {
+        let mut msg = sample_message(id, MessageScopeKind::Dm, &contact.contact_id, "original");
+        msg.sender_id.clone_from(&contact.contact_id);
+        msg.receipt_state = ReceiptState::DeliveredToRecipient;
+        let mut received = session.clone();
+        received.updated_at_ms = time;
+        db.commit_inbound_dm(&received, &contact, Some((&msg, Some(&[19; 32]))))
+            .unwrap();
+        db.get_message(id).unwrap().unwrap()
+    };
+    assert!(!edit(&vault, "late", "second", 2));
+    assert!(!edit(&vault, "late", "first", 1));
+    assert!(!edit(&vault, "late", "latest", 3));
+    assert!(vault.get_message("late").unwrap().is_none());
+    assert!(vault.dm_receipt_key("late").unwrap().is_none());
+    assert!(
+        vault
+            .has_pending_dm_edit(&contact.contact_id, "late", now)
+            .unwrap()
+    );
+    assert!(
+        !vault
+            .has_pending_dm_edit("WBG0:other", "late", now)
+            .unwrap()
+    );
+    assert!(
+        !vault
+            .has_pending_dm_edit(&contact.contact_id, "late", now + 7 * 86_400_000)
+            .unwrap()
+    );
+    drop(vault);
+    let vault = VaultDb::open_existing(dir.path(), passphrase).unwrap();
+    let stored = deliver(&vault, "late", now);
+    assert!(
+        !vault
+            .has_pending_dm_edit(&contact.contact_id, "late", now)
+            .unwrap()
+    );
+    assert_eq!(stored.body, "latest");
+    assert_eq!(stored.edited_at_ms, Some(3));
+    assert!(!edit(&vault, "late", "duplicate", 3));
+    assert!(edit(&vault, "late", "visible", 4));
+    let mut other = contact.clone();
+    other.contact_id = "WBG0:other".into();
+    let mut stranger = session.clone();
+    stranger.contact_id.clone_from(&other.contact_id);
+    for id in ["late", "another"] {
+        assert!(
+            !vault
+                .commit_inbound_dm_edit(&stranger, &other, id, "wrong sender", 9)
+                .unwrap()
+        );
+    }
+    assert_eq!(vault.get_message("late").unwrap().unwrap().body, "visible");
+    assert_eq!(deliver(&vault, "another", now).body, "original");
+    assert!(!edit(&vault, "deleted", "before deletion", 2));
+    vault
+        .apply_tombstone("deleted", &contact.contact_id, now, |_, _| None)
+        .unwrap();
+    assert!(!edit(&vault, "deleted", "after deletion", 3));
+    let deleted = deliver(&vault, "deleted", now);
+    assert!(deleted.deleted && deleted.body.is_empty());
+    for n in 0..17 {
+        assert!(!edit(&vault, &format!("bounded-{n}"), "queued", 2));
+    }
+    assert!(!edit(&vault, "bounded-0", "updated at capacity", 3));
+    assert_eq!(
+        deliver(&vault, "bounded-0", now).body,
+        "updated at capacity"
+    );
+    assert_eq!(deliver(&vault, "bounded-16", now).body, "original");
+    vault.set_dm_blocked(&contact.contact_id, true).unwrap();
+    vault.set_dm_blocked(&contact.contact_id, false).unwrap();
+    assert_eq!(deliver(&vault, "bounded-1", now).body, "original");
+    assert!(!edit(&vault, "expired", "too late", 5));
+    assert_eq!(
+        deliver(&vault, "expired", now + 7 * 86_400_000).body,
+        "original"
+    );
+}
+
+#[test]
 fn inbound_dm_does_not_consume_ratchet_if_message_storage_fails() {
     let vault = VaultDb::open_in_memory(b"inbound-dm-test").unwrap();
     let mut contact = ContactRecord {

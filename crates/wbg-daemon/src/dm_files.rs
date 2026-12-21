@@ -283,6 +283,15 @@ impl DaemonCore {
                 {
                     return Err(invalid());
                 }
+                // The session lock covers this check and storage. An early edit
+                // would make the imported message ineligible for a file receipt.
+                if rt.vault.has_pending_dm_edit(
+                    &request.contact_id,
+                    &msg_id,
+                    session.updated_at_ms,
+                )? {
+                    return Err(invalid());
+                }
                 let InboundDmOutcome::Chat { view, .. } =
                     Self::store_authenticated_dm_locked(rt, &contact, &session, decoded)?
                 else {

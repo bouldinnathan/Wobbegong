@@ -228,6 +228,19 @@ edits for deleted messages. The signed deletion notice can still travel.
 Packets already in transit or stored by a router may reach the recipient
 before the deletion does.
 
+An edit can arrive before its original DM. The receiving vault keeps the
+newest authenticated edit for that sender and message until the original
+arrives, for up to seven days from first receipt. It survives a restart
+and stays out of history, search and notifications while it waits. An edit
+alone does not send a delivery receipt. Deleting the message or blocking
+the sender clears the waiting edit.
+
+The vault holds edits for up to 16 missing messages per contact and 128
+in total. At capacity, it can still update an existing entry. If there's
+no room for another entry or the original arrives too late, you may see
+the original text. Expired entries are cleared on vault open or when the
+vault next processes an incoming DM.
+
 The author can delete their message. A Space owner can also remove someone
 else’s channel post. When the browser receives the deletion, it closes the
 message’s image preview and removes draft attachments that reference that

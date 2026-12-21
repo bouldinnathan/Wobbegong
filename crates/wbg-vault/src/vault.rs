@@ -50,6 +50,7 @@ const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 // above those counters and within the browser's exact integer range.
 const FIRST_DURABLE_CALL_SEQ: u64 = 1 << 48;
 const MAX_CALL_SEQ: u64 = (1 << 53) - 1;
+const PENDING_DM_EDIT_TTL_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 const CALL_SEQ_RESERVATION: u64 = 256;
 
 /// What the vault files look like before authenticating them with a passphrase.
@@ -205,6 +206,18 @@ CREATE TABLE IF NOT EXISTS muted_dm_alerts (
 CREATE TABLE IF NOT EXISTS blocked_dm_contacts (
     contact_id TEXT PRIMARY KEY NOT NULL REFERENCES contacts(contact_id) ON DELETE CASCADE
 );
+
+-- Authenticated edits can overtake offline originals. They are not messages
+-- and must stay out of history, search, notification and receipt queries.
+CREATE TABLE IF NOT EXISTS pending_dm_edits (
+    sender_id TEXT NOT NULL REFERENCES contacts(contact_id) ON DELETE CASCADE,
+    message_id TEXT NOT NULL,
+    body TEXT NOT NULL,
+    edited_at_ms INTEGER NOT NULL,
+    expires_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (sender_id, message_id)
+);
+DELETE FROM pending_dm_edits WHERE expires_at_ms <= unixepoch() * 1000;
 
 CREATE TABLE IF NOT EXISTS removed_dm_contacts (
     contact_id TEXT PRIMARY KEY NOT NULL REFERENCES blocked_dm_contacts(contact_id) ON DELETE RESTRICT
@@ -2115,6 +2128,10 @@ impl VaultDb {
                  ON CONFLICT(contact_id) DO NOTHING",
                 [contact_id],
             )?;
+            tx.execute(
+                "DELETE FROM pending_dm_edits WHERE sender_id = ?1",
+                [contact_id],
+            )?;
         } else {
             // Enforce the restore step even without SQLite foreign key checks.
             if Self::read_dm_removed(&tx, contact_id)? {
@@ -2708,25 +2725,128 @@ impl VaultDb {
         }
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let existing: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM contacts WHERE contact_id = ?1)",
-            [&contact.contact_id],
-            |row| row.get(0),
-        )?;
-        if !existing {
-            request_limits::admit(&tx, &contact.contact_id)?;
-        }
-        Self::write_contact(&tx, contact)?;
-        Self::write_dm_session(&tx, session)?;
+        Self::write_inbound_session(&tx, session, contact)?;
         if let Some((msg, receipt_key)) = chat {
             Self::require_new_message_id(&tx, &msg.message_id)?;
-            Self::write_message(&tx, msg)?;
+            if Self::write_message(&tx, msg)? {
+                // Only an authenticated DM from this sender can consume its edit.
+                let pending = tx
+                    .query_row(
+                        "DELETE FROM pending_dm_edits WHERE sender_id = ?1 AND message_id = ?2
+                     RETURNING body, edited_at_ms",
+                        params![contact.contact_id, msg.message_id],
+                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+                    )
+                    .optional()?;
+                if let Some((body, edited)) = pending {
+                    tx.execute(
+                        "UPDATE messages SET body = ?2, edited_at_ms = ?3
+                         WHERE message_id = ?1 AND deleted = 0
+                         AND (edited_at_ms IS NULL OR edited_at_ms < ?3)",
+                        params![msg.message_id, body, edited],
+                    )?;
+                }
+            }
             if let Some(receipt_key) = receipt_key {
                 Self::insert_dm_receipt_key(&tx, &msg.message_id, receipt_key)?;
             }
         }
         tx.commit()?;
         Ok(())
+    }
+
+    fn write_inbound_session(
+        tx: &rusqlite::Transaction<'_>,
+        session: &DmSessionRecord,
+        contact: &ContactRecord,
+    ) -> Result<()> {
+        let existing: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM contacts WHERE contact_id = ?1)",
+            [&contact.contact_id],
+            |row| row.get(0),
+        )?;
+        if !existing {
+            request_limits::admit(tx, &contact.contact_id)?;
+        }
+        Self::write_contact(tx, contact)?;
+        Self::write_dm_session(tx, session)?;
+        // Session update time is assigned by the receiving device.
+        tx.execute(
+            "DELETE FROM pending_dm_edits WHERE expires_at_ms <= ?1",
+            [u64_to_sql(session.updated_at_ms, "updated_at_ms")?],
+        )?;
+        Ok(())
+    }
+
+    /// Does this sender already have a live edit waiting for this DM?
+    /// Used while the receiving daemon holds its session lock for offline import.
+    ///
+    /// # Errors
+    /// Returns an error if the vault cannot read the pending edit state.
+    pub fn has_pending_dm_edit(&self, sender: &str, message_id: &str, now_ms: u64) -> Result<bool> {
+        Ok(self.lock_conn()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pending_dm_edits
+             WHERE sender_id = ?1 AND message_id = ?2 AND expires_at_ms > ?3)",
+            params![sender, message_id, u64_to_sql(now_ms, "now_ms")?],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Commit a verified incoming DM edit and its session together. Return true
+    /// only when a visible message changed. Keep at most 16 missing originals
+    /// per contact and 128 per vault. A newer edit keeps the original expiry.
+    ///
+    /// # Errors
+    /// Returns an error for mismatched records, invalid fields or a database failure.
+    pub fn commit_inbound_dm_edit(
+        &self,
+        session: &DmSessionRecord,
+        contact: &ContactRecord,
+        message_id: &str,
+        body: &str,
+        edited_at_ms: u64,
+    ) -> Result<bool> {
+        if session.contact_id != contact.contact_id
+            || !(1..=256).contains(&message_id.len())
+            || body.len() > 64 * 1024
+            || body.trim().is_empty()
+        {
+            return Err(VaultError::InvalidInput("invalid incoming DM edit".into()));
+        }
+        let edited = u64_to_sql(edited_at_ms, "edited_at_ms")?;
+        let expires = u64_to_sql(
+            session.updated_at_ms.saturating_add(PENDING_DM_EDIT_TTL_MS),
+            "expires_at_ms",
+        )?;
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::write_inbound_session(&tx, session, contact)?;
+        let sender = &contact.contact_id;
+        let changed = tx.execute(
+            "UPDATE messages SET body = ?3, edited_at_ms = ?4
+             WHERE message_id = ?2 AND sender_id = ?1 AND scope_kind = 'dm' AND scope_id = ?1
+             AND deleted = 0 AND (edited_at_ms IS NULL OR edited_at_ms < ?4)
+             AND NOT EXISTS (SELECT 1 FROM blocked_dm_contacts WHERE contact_id = ?1)",
+            params![sender, message_id, body, edited],
+        )?;
+        if changed == 0 {
+            tx.execute(
+                "INSERT INTO pending_dm_edits (sender_id, message_id, body, edited_at_ms, expires_at_ms)
+                 SELECT ?1, ?2, ?3, ?4, ?5
+                 WHERE NOT EXISTS (SELECT 1 FROM messages WHERE message_id = ?2)
+                   AND NOT EXISTS (SELECT 1 FROM tombstones WHERE message_id = ?2)
+                   AND NOT EXISTS (SELECT 1 FROM blocked_dm_contacts WHERE contact_id = ?1)
+                   AND (EXISTS (SELECT 1 FROM pending_dm_edits WHERE sender_id = ?1 AND message_id = ?2)
+                        OR ((SELECT count(*) FROM pending_dm_edits WHERE sender_id = ?1) < 16
+                            AND (SELECT count(*) FROM pending_dm_edits) < 128))
+                 ON CONFLICT(sender_id, message_id) DO UPDATE SET
+                    body = excluded.body, edited_at_ms = excluded.edited_at_ms
+                 WHERE pending_dm_edits.edited_at_ms < excluded.edited_at_ms",
+                params![sender, message_id, body, edited, expires],
+            )?;
+        }
+        tx.commit()?;
+        Ok(changed != 0)
     }
 
     fn insert_dm_receipt_key(
@@ -4414,6 +4534,10 @@ impl VaultDb {
             params![format!("dm:{message_id}"), message_id, deleted_by],
         )?;
         remove_tombstoned_dm_edits(&tx, Some(message_id))?;
+        tx.execute(
+            "DELETE FROM pending_dm_edits WHERE message_id = ?1",
+            [message_id],
+        )?;
 
         let stored = tx.query_row(
             "SELECT message_id, deleted_by, deleted_at_ms
