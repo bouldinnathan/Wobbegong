@@ -736,8 +736,11 @@ separate native v1 carrier still needs production integration and review.
   enforcing membership revocations. Message edits keep focus and selection
   during live updates. Chromium checked keyboard editing in a channel and
   thread, and touch targets at a 390-pixel viewport. Simulated composition
-  keys did not send, save or discard drafts. Physical input methods and
-  screen readers still need verification.
+  keys did not send, save or discard drafts. A Chromium fixture checked
+  selected pairing, account, trust, receipt and action controls across
+  four themes. Text reached 4.5:1 and focus rings exceeded 3:1. Reduced
+  motion disables transitions and hides the moving call level meter.
+  Physical input methods and screen readers still need verification.
 
 - [ ] EXT-10 Separate view-only sharing from remote assistance. Require explicit grants, visible controls, an immediate stop and separately enrolled unattended administration.
 - [ ] EXT-11 Review source licensing, contributor rights, branding, interoperability and independent distribution. Document maintainer delegation, succession and release-key recovery.
