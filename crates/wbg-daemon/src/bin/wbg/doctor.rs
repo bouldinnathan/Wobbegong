@@ -142,9 +142,7 @@ impl Report {
             .as_str()
             .is_some_and(|addr| !addr.is_empty())
         {
-            self.note(
-                "A home relay is connected. This alone cannot confirm the route to a contact.",
-            );
+            self.note("A router is connected. This alone cannot confirm the route to a contact.");
         } else if status["peer_count"].as_u64().is_some_and(|n| n > 0) {
             self.note("Peers are available without a primary relay. Check Mesh if you need router delivery.");
         } else if network["active_mode"] == "offline" || status["offline_launch"] == true {
@@ -155,31 +153,39 @@ impl Report {
             self.check("No peers are connected. Check the host, TCP port and approved fingerprint in Mesh.");
         }
         if network["single_relay"] == true {
-            self.note("Routing is limited. Review the forwarding path and your privacy mode in Network diagnostics.");
+            self.note("A second hop is unconfirmed. One local connection can work if your router can forward through another. See Network diagnostics.");
         }
-        if !diagnostics.is_object() {
-            self.note("Delivery status is unavailable.");
+        // Pending includes DMs already forwarded. Only the remainder is queued here.
+        let (pending, awaiting) = match (
+            diagnostics["pending_dms"].as_u64(),
+            diagnostics["waiting_for_receipt"].as_u64(),
+        ) {
+            (Some(pending), Some(awaiting)) if pending >= awaiting => (pending, awaiting),
+            _ => {
+                self.note(
+                    "Delivery status is unavailable. Open Pending messages on the sending device.",
+                );
+                return;
+            }
+        };
+        if awaiting > 0 {
+            self.note("Some DMs are waiting for a receipt. Ask whether the messages arrived before resending.");
+        }
+        if pending == awaiting {
             return;
         }
-        let pending = diagnostics["pending_dms"].as_u64().unwrap_or(0);
-        let awaiting = diagnostics["waiting_for_receipt"].as_u64();
-        if pending > 0 {
-            self.note("Some DMs are queued. Open Pending messages on the sending device.");
-        }
-        if awaiting.unwrap_or(0) > 0 {
-            self.note("Some DMs await a recipient receipt. The recipient may be offline.");
-        }
+        self.note("Some DMs are queued locally. Open Pending messages on the sending device.");
+        self.note("For two-router DMs, ask both operators to run 'wbg router doctor --dm'. Privately compare the upstream connection on one router with return forwarding approval on the other.");
         // A later attempt can supersede a hold or forwarding failure.
         let success = diagnostics["last_success_ms"].as_u64().unwrap_or(0);
         let failure = diagnostics["last_failure_ms"].as_u64().unwrap_or(0);
         if network["active_strict"] == true
-            && awaiting.is_some_and(|count| pending > count)
             && diagnostics["last_shared_router_hold_ms"]
                 .as_u64()
                 .is_some_and(|t| t > success.max(failure))
         {
             self.check("Strict routing held a DM. You shared the recipient's router and had no other eligible router. For two-router privacy, connect to a different trusted router with permission to forward to theirs.");
-        } else if (pending > 0 || awaiting.unwrap_or(0) > 0) && failure > success {
+        } else if failure > success {
             self.check(match diagnostics["last_failure"].as_str() {
                 Some("approval_required") => "Forwarding needs approval. The router operators should verify the other router's fingerprint.",
                 Some("update_local") => "The first router needs a compatible update. Ask its operator to check the running version.",
@@ -553,7 +559,9 @@ mod tests {
         assert!(!report.lines.join("\n").contains("upstream router"));
         report.routing(&status, &network);
         let text = report.lines.join("\n");
-        assert!(report.attention && text.contains("needs approval") && text.contains("No room"));
+        assert!(report.attention && text.contains("No room"));
+        assert!(text.contains("waiting for a receipt") && text.contains("before resending"));
+        assert!(!text.contains("queued locally") && !text.contains("needs approval"));
         assert!(!text.contains("PRIVATE") && !text.contains("192.0.2.33"));
         assert!(!text.contains("Mailbox recovery"));
         let mut restored = status.clone();
@@ -576,9 +584,15 @@ mod tests {
             report.routing(&status, network);
             report.lines.join("\n")
         };
-        assert!(!findings(&network).contains("Strict routing")); // Only waiting for a receipt.
+        let mut receipts_only = Report::default();
+        receipts_only.routing(&status, &network);
+        let text = receipts_only.lines.join("\n");
+        assert!(!receipts_only.attention && !text.contains("Strict routing"));
+        assert!(!text.contains("router doctor --dm"));
         network["diagnostics"]["pending_dms"] = json!(2);
         let text = findings(&network);
+        assert!(text.contains("queued locally") && text.contains("waiting for a receipt"));
+        assert!(text.contains("wbg router doctor --dm") && text.contains("both operators"));
         assert!(text.contains("different trusted router") && !text.contains("needs approval"));
         assert!(!text.contains("PRIVATE") && !text.contains("192.0.2.33"));
         network["active_strict"] = json!(false);
@@ -592,6 +606,12 @@ mod tests {
         network["diagnostics"]["last_failure_ms"] = json!(10);
         let text = findings(&network);
         assert!(text.contains("needs approval") && !text.contains("Strict routing"));
+        network["diagnostics"]["waiting_for_receipt"] = json!(0);
+        let text = findings(&network);
+        assert!(text.contains("queued locally") && !text.contains("waiting for a receipt"));
+        network["diagnostics"]["waiting_for_receipt"] = Value::Null;
+        let text = findings(&network);
+        assert!(text.contains("status is unavailable") && !text.contains("needs approval"));
 
         let mut health = json!({
             "upstream_state": "standalone", "incoming_ready": 0,

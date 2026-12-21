@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::{Arc, RwLock};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use wbg_crypto::AccountId;
 use wbg_overlay::{MeshAccess, OverlayNode};
 
@@ -19,7 +19,7 @@ pub(crate) const MAX_BYTES: u64 = 16 * 1024;
 const MAX_KEYS: usize = 256;
 type Key = [u8; 32];
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum Document {
     Legacy {
@@ -46,7 +46,7 @@ enum Document {
     },
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Member {
     account: String,
@@ -155,6 +155,11 @@ fn keys(values: Vec<String>) -> Result<Vec<Key>> {
 }
 
 fn load(dir: &Path, local: Key, relay: bool) -> Result<Policy> {
+    let bytes = read(&dir.join(FILE), MAX_BYTES)?;
+    parse_policy(bytes.as_deref(), local, relay)
+}
+
+fn parse_policy(bytes: Option<&[u8]>, local: Key, relay: bool) -> Result<Policy> {
     let mut policy = Policy {
         access: MeshAccess::default(),
         members: Members::default(),
@@ -163,10 +168,13 @@ fn load(dir: &Path, local: Key, relay: bool) -> Result<Policy> {
         mesh: None,
         bindings: BTreeMap::new(),
     };
-    let Some(bytes) = read(&dir.join(FILE), MAX_BYTES)? else {
+    let Some(bytes) = bytes else {
         return Ok(policy);
     };
-    let doc: Document = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(invalid());
+    }
+    let doc: Document = serde_json::from_slice(bytes).map_err(|_| invalid())?;
     let (mesh, routers, devices, block) = match doc {
         Document::Legacy {
             version: 1,
@@ -261,6 +269,53 @@ fn load(dir: &Path, local: Key, relay: bool) -> Result<Policy> {
     policy.members = Members(Some(Arc::new(roster)));
     Ok(policy)
 }
+
+/// Prepare matching managed membership files without touching a profile.
+/// Each member is an (account ID, public device key) pair. Only the first
+/// result, for clients, contains account identifiers.
+///
+/// # Errors
+/// Reject empty or invalid rosters and enforce both daemon document limits.
+pub fn prepare_mesh_files(
+    name: &str,
+    routers: &[String],
+    members: &[(String, String)],
+) -> Result<(Vec<u8>, Vec<u8>)> {
+    if routers.is_empty() || members.is_empty() || routers.len() + members.len() > MAX_KEYS {
+        return Err(invalid());
+    }
+    let client = Document::Client {
+        version: 2,
+        mesh: name.to_owned(),
+        routers: routers.to_vec(),
+        members: members
+            .iter()
+            .map(|(account, device)| Member {
+                account: account.clone(),
+                device: device.clone(),
+            })
+            .collect(),
+        block: Vec::new(),
+    };
+    let router = Document::Router {
+        version: 2,
+        mesh: name.to_owned(),
+        routers: routers.to_vec(),
+        devices: members.iter().map(|(_, device)| device.clone()).collect(),
+        block: Vec::new(),
+    };
+    let client = serde_json::to_vec(&client).map_err(|_| invalid())?;
+    let router = serde_json::to_vec(&router).map_err(|_| invalid())?;
+    parse_policy(Some(&client), key(members[0].1.clone())?, false)?;
+    parse_policy(Some(&router), key(routers[0].clone())?, true)?;
+    Ok((client, router))
+}
+
+#[cfg(target_os = "linux")]
+#[path = "mesh_setup.rs"]
+mod setup;
+#[cfg(target_os = "linux")]
+pub use setup::{block_mesh_key, install_managed_mesh};
 
 impl Policy {
     fn close(&mut self) {

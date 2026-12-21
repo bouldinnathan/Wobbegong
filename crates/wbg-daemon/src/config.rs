@@ -35,7 +35,7 @@ pub const DAEMON_IPC_FILENAME: &str = "daemon-ipc.json";
 const MAX_DAEMON_IPC_BYTES: usize = 4096;
 
 const DAEMON_LOCK_FILENAME: &str = "daemon.lock";
-const PROFILE_ROLE_FILENAME: &str = "profile-role";
+pub(crate) const PROFILE_ROLE_FILENAME: &str = "profile-role";
 const ROUTER_IDENTITY_FILENAME: &str = "router-identity.pub";
 const ROUTER_STORE_FILENAME: &str = "router-blockstore.id";
 const ROUTER_MAILBOX_FILENAME: &str = "router-mailbox.id";
@@ -2775,7 +2775,10 @@ fn stage_private_local_file(path: &Path, bytes: &[u8]) -> Result<tempfile::Named
     stage_in_existing_dir(parent, bytes)
 }
 
-fn stage_in_existing_dir(parent: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
+pub(crate) fn stage_in_existing_dir(
+    parent: &Path,
+    bytes: &[u8],
+) -> Result<tempfile::NamedTempFile> {
     let mut file = tempfile::Builder::new()
         .prefix(".wbg-write-")
         .tempfile_in(parent)?;

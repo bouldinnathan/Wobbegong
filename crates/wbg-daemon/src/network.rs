@@ -40,6 +40,8 @@ struct PathWatch {
 
 #[derive(Default)]
 struct Diagnostics {
+    // Match the authenticated first hop, including its key. Only the status
+    // and the live router's address are exposed in the client response.
     paths: HashMap<String, ForwardingStatus>,
     // Last failed automatic dial for each current pin. Never return the pins.
     directory_failures: HashMap<String, &'static str>,
@@ -380,10 +382,11 @@ impl DaemonCore {
         } else {
             history.stalled.remove(&pair);
         }
-        if history.paths.len() >= 32 && !history.paths.contains_key(&local.addr) {
+        let pin = local.to_peer_spec();
+        if history.paths.len() >= 32 && !history.paths.contains_key(&pin) {
             history.paths.clear();
         }
-        history.paths.insert(local.addr.clone(), status);
+        history.paths.insert(pin, status);
         if status == ForwardingStatus::Available {
             history.last_success = Some(super::unix_ms());
         } else {
@@ -766,13 +769,12 @@ impl DaemonCore {
             )
         };
         let history = self.network.diagnostics.lock().await;
+        let forwarding_for = |hop: &RouteHop| history.paths.get(&hop.to_peer_spec()).copied();
         let links: Vec<_> = relays
             .iter()
             .map(|hop| {
-                let forwarding = history
-                    .paths
-                    .get(&hop.addr)
-                    .map_or_else(|| json!("unknown"), |status| json!(status));
+                let forwarding =
+                    forwarding_for(hop).map_or_else(|| json!("unknown"), |status| json!(status));
                 json!({"address":hop.addr, "direction":"outgoing", "forwarding":forwarding})
             })
             .collect();
@@ -798,7 +800,7 @@ impl DaemonCore {
             "directory_status": directory.status,
             "directory_connections": directory_connections,
             "single_relay": (relays.len() == 1 &&
-                history.paths.get(&relays[0].addr) != Some(&ForwardingStatus::Available)) ||
+                forwarding_for(&relays[0]) != Some(ForwardingStatus::Available)) ||
                 self.network.degraded.load(Ordering::Relaxed),
         }))
     }
@@ -1215,6 +1217,28 @@ mod tests {
         );
         assert!(read_saved_relays(&dir).unwrap().is_empty());
         assert_eq!(core.client_routers().await.len(), 1);
+        // A previous key at this address cannot vouch for the current router.
+        let current = RouteHop::from_peer_spec(&east.peer_spec()).unwrap();
+        let mut previous = current.clone();
+        previous.hop_pk[0] ^= 1;
+        let onward = RouteHop::from_peer_spec(&west.peer_spec()).unwrap();
+        for (hop, expected, limited) in
+            [(&previous, "unknown", true), (&current, "available", false)]
+        {
+            core.record_forwarding(hop, &onward, ForwardingStatus::Available)
+                .await;
+            let status = core.network_status().await.unwrap();
+            let diagnostics = &status["diagnostics"];
+            assert_eq!(diagnostics["links"][0]["forwarding"], expected);
+            assert_eq!(status["single_relay"], limited);
+            for pin in [&previous, &current, &onward] {
+                assert!(
+                    !diagnostics
+                        .to_string()
+                        .contains(pin.to_peer_spec().split_once('#').unwrap().1)
+                );
+            }
+        }
         node.overlay().set_excluded_keys(vec![[5; 32]]).await;
         assert_eq!(
             core.probe_directory(true).await.unwrap(),

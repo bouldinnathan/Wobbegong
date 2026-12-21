@@ -385,6 +385,14 @@ available for ordinary collection.
 
 ### If messages only travel one way
 
+First run `wbg doctor` on the sending computer. In development builds it
+distinguishes **queued locally** from **waiting for a receipt**. If every
+pending DM has already left the local queue, an old forwarding failure
+no longer triggers a repair warning. Ask the recipient whether it arrived
+before resending. A missing receipt can be a return-path problem.
+After a router key changes, the new key needs its own forwarding result
+even if the address stays the same.
+
 On current development builds, run this on **both** router computers.
 
 ```sh

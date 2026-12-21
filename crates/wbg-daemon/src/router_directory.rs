@@ -356,7 +356,7 @@ pub fn rotate_router_directory(
 }
 
 #[cfg(target_os = "linux")]
-fn check_private_directory(profile: &Path) -> Result<(), &'static str> {
+pub(crate) fn check_private_directory(profile: &Path) -> Result<(), &'static str> {
     use std::os::unix::fs::MetadataExt as _;
 
     const PROFILE: &str = "Choose your existing private profile directory with mode 0700.";

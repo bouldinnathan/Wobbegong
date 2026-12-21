@@ -47,6 +47,10 @@ mod dm_files;
 mod doctor;
 #[path = "wbg/media_handoff.rs"]
 mod media_handoff;
+#[path = "wbg/mesh_enrollment.rs"]
+mod mesh_enrollment;
+#[path = "wbg/mesh_prepare.rs"]
+mod mesh_prepare;
 #[path = "wbg/node_links.rs"]
 mod node_links;
 #[cfg(target_os = "linux")]
@@ -2117,6 +2121,65 @@ fn confirm_terminal_action(action: &str, cancelled: &str) -> Result<(), String> 
         return Err(cancelled.into());
     }
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn block_mesh(data_dir: &Path, router: bool) -> Result<ExitCode, String> {
+    use std::io::BufRead as _;
+    if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+        return Err("Use a private interactive terminal to block a device.".into());
+    }
+    eprint!(
+        "Paste the public key to block (43 characters from mesh key or router key), or press Enter to cancel. "
+    );
+    io::stderr().flush().map_err(|_| "Cancelled.")?;
+    let mut input = String::new();
+    io::stdin()
+        .lock()
+        .take(48)
+        .read_line(&mut input)
+        .map_err(|_| "Cancelled.")?;
+    let Some(key) = input
+        .strip_suffix('\n')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Err("Cancelled. No changes made.".into());
+    };
+    wbg_daemon::block_mesh_key(data_dir, router, key, |review| {
+        eprintln!("{review}This changes only this profile. It cannot recall previous messages.");
+        confirm_terminal_action("block", "Cancelled.").is_ok()
+    })?;
+    println!(
+        "Block saved. Running profiles reload within about two seconds. Repeat on every remaining router and client."
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(target_os = "linux")]
+fn install_mesh(data_dir: &Path, router: bool, files: &[String]) -> Result<ExitCode, String> {
+    let [file] = files else {
+        return Err(
+            "Use wbg mesh install client.json or wbg router mesh install router.json.".into(),
+        );
+    };
+    if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+        return Err("Use a private interactive terminal to review this group.".into());
+    }
+    wbg_daemon::install_managed_mesh(data_dir, Path::new(file), router, |review| {
+        eprintln!("{review}");
+        eprintln!(
+            "This group will restrict connections and disable LAN discovery on this profile."
+        );
+        eprintln!(
+            "Verify the group, your entry (*) and all other keys independently. The file is unsigned."
+        );
+        confirm_terminal_action("install", "Cancelled.").is_ok()
+    })?;
+    println!(
+        "Installed private group rules. Start this profile to apply them. Other profiles need their own installation."
+    );
+    Ok(ExitCode::SUCCESS)
 }
 
 fn delete_received_dm(data_dir: &Path, args: &[String]) -> Result<ExitCode, String> {
@@ -4419,6 +4482,11 @@ fn usage_text() -> &'static str {
         "  nodes unlink ID            Ask the router to revoke this account's control\n",
         "  nodes forget ID            Remove the local entry only. The router may stay linked\n",
         "  mesh key                   Print this profile's public mesh key (unpadded base64url)\n",
+        "  mesh enrollment            Print this unlocked account ID and public device key for a private group\n",
+        "  mesh prepare NEW_DIR       Prepare separate private group files for clients and routers\n",
+        "  mesh install client.json   Review and install a first group on a stopped Linux client\n",
+        "  router mesh install router.json  Review and install a first group on a stopped Linux router\n",
+        "  mesh block | router mesh block  Block one public key on this managed Linux profile\n",
         "  router key                 Print the installed router's public mesh key\n",
         "  relay fingerprint          Show this router's address and public fingerprint\n",
         "  router fingerprint         Show the installed router's fingerprint\n",
@@ -4887,6 +4955,22 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
     } else if args.iter().any(|arg| is_vault_selector(arg)) {
         return Err(CHOOSE_ONE.into());
     }
+    if let [group, action, files @ ..] = args.as_slice()
+        && group == "mesh"
+        && action == "prepare"
+    {
+        if let [file] = files
+            && profile.is_none()
+            && explicit.is_none()
+            && !service_vault
+        {
+            return mesh_prepare::prepare(Path::new(file));
+        }
+        return Err(
+            "Use wbg mesh prepare NEW_DIR without a profile. This creates files for review only."
+                .into(),
+        );
+    }
     if args.first().is_some_and(|group| group == "router") {
         if profile.is_some() || service_vault {
             return Err("Use --data-dir for a custom router directory.".into());
@@ -4898,6 +4982,18 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
             );
         }
         match args.as_slice() {
+            #[cfg(target_os = "linux")]
+            [_, group, action] if group == "mesh" && action == "block" => {
+                return block_mesh(explicit.as_deref().ok_or("Missing router directory")?, true);
+            }
+            #[cfg(target_os = "linux")]
+            [_, group, action, files @ ..] if group == "mesh" && action == "install" => {
+                return install_mesh(
+                    explicit.as_deref().ok_or("Missing router directory")?,
+                    true,
+                    files,
+                );
+            }
             #[cfg(target_os = "linux")]
             [_, cmd, options @ ..] if cmd == "verify-mailbox" => {
                 return verify_router_mailbox(
@@ -5146,6 +5242,20 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
             .is_some_and(|arg| !matches!(arg.as_str(), "-h" | "--help" | "help"))
     {
         return Err(error.into());
+    }
+    if let [group, action, options @ ..] = args.as_slice()
+        && group == "mesh"
+    {
+        match action.as_str() {
+            "enrollment" if options.is_empty() => {
+                return mesh_enrollment::enrollment(&config.data_dir);
+            }
+            #[cfg(target_os = "linux")]
+            "block" if options.is_empty() => return block_mesh(&config.data_dir, false),
+            #[cfg(target_os = "linux")]
+            "install" => return install_mesh(&config.data_dir, false, options),
+            _ => {}
+        }
     }
     if matches!(args.as_slice(), [group, action] if group == "mesh" && action == "key") {
         let key = config

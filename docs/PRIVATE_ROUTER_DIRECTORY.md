@@ -377,6 +377,73 @@ direct messages. Use one account per device, a new data directory per
 group and separate personal profiles. Never share a profile, a router
 identity, a vault or a signing key between groups.
 
+### Set up a group without editing JSON
+
+Use a Linux development build on each computer. Start with separate
+profiles on a trusted LAN or VPN. Keep discovery off, leave the upstream
+blank and use loopback for initial setup. The group rules only apply
+after installation and restart. For a profile that must deny connections
+from its very first launch, use the manual closed setup above instead.
+
+1. On each chat computer, create and unlock a separate account for this
+   group. This example uses an existing profile named `work`. Run the
+   following in a private terminal. Give the single output line to the
+   administrator. It contains the account ID and public device key.
+
+   ```sh
+   wbg --profile work mesh enrollment
+   ```
+
+2. On each dedicated router, start it once and give the administrator
+   the public key from this command.
+
+   ```sh
+   wbg router key
+   ```
+
+3. As administrator, verify each value independently with its owner,
+   then prepare the files in a **new** folder. No profile is changed.
+
+   ```sh
+   wbg mesh prepare "$HOME/office-a"
+   ```
+
+   Enter a group name such as `office-a`. Paste one router key per line
+   and press Enter on an empty line. Paste one enrollment line per
+   person, then finish with another empty line. Check every entry before
+   typing `SAVE`. Press Enter at review to discard the draft.
+
+4. Send **only** `router.json` to each router operator. Give `client.json`
+   only to the group's chat users. It contains everyone's account IDs
+   and public device keys. Transfer privately, keep the files in the
+   receiving user's home folder and compare the entries independently.
+   The files are unsigned. Never share keys from private files.
+
+5. Stop the group profile on each computer. Closing one browser tab may
+   leave the app running. On a chat computer, run the following, check
+   that the starred entry matches your enrollment and type `install`.
+
+   ```sh
+   chmod 600 "$HOME/client.json" && wbg --profile work mesh install "$HOME/client.json"
+   ```
+
+   On a dedicated installed router, use the router service account.
+   Review its starred key before typing `install`. If installation fails
+   or you cancel, the service stays stopped.
+
+   ```sh
+   chmod 600 "$HOME/router.json" && systemctl --user stop wobbegong-router.service && wbg router mesh install "$HOME/router.json" && systemctl --user start wobbegong-router.service
+   ```
+
+6. Reopen the group accounts and connect to an approved router using its
+   verified invitation. Exchange contact invitations and check safety
+   codes. A single-router group needs single-router routing enabled.
+
+This installs the first managed group only. A profile with an existing
+policy or required marker keeps it. A client checks its public device key
+at installation. Check the account ID yourself before confirming. No
+account credentials are required to prepare or install the files.
+
 ### Enroll two people and a router
 
 1. Start fresh profiles on loopback with discovery off. Create and unlock
@@ -437,6 +504,24 @@ device or authorize a different network.
 
 ### Revoke access
 
+On Linux development builds, use the command for the current profile.
+Do this on **every remaining router first**, then each remaining client.
+Keep the group file private. Paste just the departing device's public
+key, review the entry and type `block`. Press Enter to cancel.
+
+| Where | Command |
+| --- | --- |
+| Dedicated router | `wbg router mesh block` |
+| Client with profile `work` | `wbg --profile work mesh block` |
+
+The command also accepts an enrolled router key. Removing the last router
+can leave messages queued. A running profile reloads the file in about
+two seconds. Check the other computers separately. No central service
+distributes the change. A blocked device still has its previous history.
+If the group has reached the file limit, ask the administrator to
+reissue the roster with enough room for revocations.
+
+For a manual update, use the same key on all computers.
 Add the departing device's public key to `block` on **every** router
 and client. Update routers first. Use atomic file replacement and allow
 two seconds for each running profile to reload. Check the router's

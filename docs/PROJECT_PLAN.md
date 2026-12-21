@@ -416,6 +416,9 @@ Both profiles rejected cross-group invitations, even after removal of
 the compatibility hint. A suggested outside router received no bootstrap
 requests. Losing the router kept a DM queued. Revoking a device closed
 its link and prevented delivery after restart while preserving history.
+Linux administrators can [prepare and review group files](PRIVATE_ROUTER_DIRECTORY.md#set-up-a-group-without-editing-json)
+without writing JSON. Clients export an enrollment line. Routers receive
+only device and router keys. Local blocking requires a confirmed public key.
 This is a development pilot with manually distributed membership files.
 The [public exposure review](ROUTER_LINKS.md#public-exposure-review)
 keeps the trusted-network restriction in place. It documents metadata,
