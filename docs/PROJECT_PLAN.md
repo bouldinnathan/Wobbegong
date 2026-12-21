@@ -33,7 +33,7 @@ requests when resolved. Keep device addresses, codes and keys out of this table.
 | MOB-01 MOB-03 MEDIA-13 | Owner | Provide an Android test VM or handset | Start a disposable Android or GrapheneOS guest with ADB access and a graphical session, or use the connected phone. This lets me exercise the file picker, notification permissions and update flow. A VM cannot establish physical power or radio behavior. |
 | MOB-01 | Owner | Select the Android trial signer | Identify the authorized signing environment and the previous signed APK if one exists. Keep the keystore and passwords there. A test device alone cannot authorize a signed release. |
 | DAY-01 MEDIA-06 | Owner | Two Linux desktops with real screens | Make two Linux test computers available for menu launch, vault reopening and screen capture permission loss. A graphical Ubuntu VM can separately help with Firefox Snap pairing. |
-| NET-07 BETA-03 | Owner | Independent router operators | Arrange willing operators for a private trial and an independent host for setup, backup and upgrade checks. Public recommendations still require the exposure review and load results. |
+| NET-07 STORE-13 BETA-03 | Owner | Independent router operators | Arrange willing operators for a private trial across separate storage and power supplies. Include an independent host for setup, backup and upgrade checks. Public recommendations still require the exposure review and load results. |
 | NODE-10 PROD-08 | Owner | Home Assistant and NAS test hosts | Provide a disposable x86-64 Home Assistant OS VM with Supervisor and a test NAS for installation and upgrade checks. State which of Home Assistant and Linux ARM64 should be qualified for release. |
 | PROD-01 PROD-05 | Owner | Independent review and incident owners | Identify the independent security reviewers and who will own signing, security reports and incident response before production. |
 | DAY-06 | Engineering | Browser account device recovery | Integrate device-bound enrollment with the regular client. A fresh browser can recover access on the original host, but the native Linux recovery tools use a separate profile. |
@@ -853,7 +853,7 @@ no credit. Keep payouts, markets and outside compute disabled.
   indexes. A separate measurement shows how much of the local media
   database is reusable. Actual remote allocation and sponsorship remain open.
 
-- [ ] STORE-13 Select independent replicas or erasure coding per conversation. [Per-DM goals and manual availability checks](MEDIA.md#encrypted-media-storage) show one reported copy out of three requested. Distinguish independent protection from reports by distinct keys.
+- [ ] STORE-13 [implemented] Select independent replicas or erasure coding per conversation. [Per-DM goals and manual availability checks](MEDIA.md#encrypted-media-storage) show one reported copy out of three requested. Distinguish independent protection from reports by distinct keys.
 
   Development builds let each DM [choose destinations for new attachments](MEDIA.md#choose-where-new-dm-files-go).
   With a one-copy limit, a preferred standby stored both test uploads
@@ -878,6 +878,10 @@ no credit. Keep payouts, markets and outside compute disabled.
   current upload permissions for both DM and older clients. Changing
   destinations to **This device only** revoked both before the next
   part. The labels cannot establish operator independence.
+  A DM can now [skip repeated hosts and storage groups](MEDIA.md#keep-new-copies-apart)
+  on automatic uploads. Checks report both complete copies and how many
+  meet the rule. Changing the policy retires the old comparison without a
+  new network request. Operator independence still needs verification.
 
 - [ ] STORE-14 Start repair on confirmed removal or critical loss. Handle temporary outages, grace, sponsorship and export before expiry without resurrecting erased data.
 

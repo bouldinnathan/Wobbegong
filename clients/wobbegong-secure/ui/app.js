@@ -4435,6 +4435,8 @@
     state.relayPlacements = {
       revision: snapshot.revision,
       placements: new Map(Object.entries(snapshot.placements)),
+      separate: Array.isArray(snapshot.separate_contacts) && snapshot.separate_contacts.every(id => typeof id === "string")
+        ? new Set(snapshot.separate_contacts) : null,
       groups: groups && typeof groups === "object" && !Array.isArray(groups)
         ? new Map(Object.entries(groups).filter(([key, id]) =>
           /^[A-Za-z0-9_-]{43}$/.test(key) && Number.isInteger(id) && id >= 1 && id <= 32))
@@ -4449,7 +4451,10 @@
     // selection and live router set can both change after a check.
     for (const note of document.querySelectorAll(".relay-placement-report")) {
       const report = relayPlacementReports.get(note);
-      if (report) renderPlacementReport(note, report.contactId, report.relays);
+      if (report) {
+        renderPlacementReport(note, report.contactId, report.relays);
+        report.refreshCoverage?.();
+      }
     }
     if (state.watchSession?.relayDetails) renderWatchCopyStatus(state.watchSession);
   }
@@ -4564,7 +4569,17 @@
     const feedback = el("dm-placement-feedback");
     panel.classList.toggle("hidden", !id);
     let draft = state.placementDraft;
-    if (draft?.id !== id) panel.open = false;
+    if (draft?.id !== id) {
+      panel.open = false;
+      el("dm-separation-status").textContent = "";
+    }
+    const separation = state.relayPlacements?.separate;
+    const toggle = el("dm-separation-toggle");
+    const enabled = Boolean(id && separation?.has(id));
+    el("dm-separation").classList.toggle("hidden", !id || !separation);
+    toggle.disabled = !id || !separation || Boolean(state.placementUpdate);
+    toggle.setAttribute("aria-pressed", String(enabled));
+    toggle.textContent = enabled ? "Separate copies · On" : "Separate copies · Off";
     if (!id) {
       state.placementDraft = null;
       choices.replaceChildren();
@@ -4630,6 +4645,40 @@
       const warning = makeEl("p", "muted-note", SHARED_RELAY_WARNING);
       warning.setAttribute("role", "status");
       choices.appendChild(warning);
+    }
+  }
+
+  async function toggleRelaySeparation() {
+    const scope = currentScope();
+    const placement = state.relayPlacements;
+    if (!state.unlocked || state.placementUpdate || !placement?.separate ||
+        scope?.kind !== "dm" || state.placementDraft?.id !== scope.id) return;
+    const request = { mode: "separate", contact_id: scope.id, enabled: !placement.separate.has(scope.id),
+      revision: placement.revision };
+    const feedback = el("dm-separation-status");
+    const current = () => state.placementUpdate === request && state.placementDraft?.id === scope.id;
+    state.placementUpdate = request;
+    feedback.textContent = "Saving…";
+    renderRelayPlacement();
+    try {
+      const result = await apiRequest("POST", "/api/v1/contacts/relay-placement", request);
+      if (state.placementUpdate !== request) return;
+      applyRelayPlacements(result);
+      if (current()) feedback.textContent = state.relayPlacements?.separate?.has(scope.id) === request.enabled
+        ? "Saved for new files. Existing copies stay where they are."
+        : "Settings changed elsewhere. Review the current choice.";
+    } catch (err) {
+      if (err.status === 409 && state.placementUpdate === request) {
+        await refreshContacts(false).catch(() => {});
+      }
+      if (current()) feedback.textContent = err.status === 409
+        ? "Settings changed elsewhere. Review the current choice and try again."
+        : "Could not save this choice. Check your connection and try again.";
+    } finally {
+      if (state.placementUpdate === request) {
+        state.placementUpdate = null;
+        renderRelayPlacement();
+      }
     }
   }
 
@@ -9476,9 +9525,13 @@
     checkRelays.classList.toggle("hidden", !showRelays);
     checkRelays.disabled = watch.checkingRelays;
     const relayNote = el("watch-relay-status");
-    relayNote.classList.toggle("hidden", !showRelays || !watch.relayStatus);
+    relayNote.classList.toggle("hidden", !showRelays || !(watch.relayReport || watch.relayStatus));
     const placement = watch.allowSync ? describePlacement(watch.contactId, watch.relayDetails) : "";
-    relayNote.textContent = showRelays ? [watch.relayStatus, describeCopyConnections(watch.relayDetails), describeStorageGroups(watch.relayDetails), placement]
+    const summary = watch.relayReport
+      ? "Last check " + watch.relayReport.checkedAt + " · " +
+        describeRelayCopies(watch.relayReport, watch.allowSync ? watch.contactId : null)
+      : watch.relayStatus;
+    relayNote.textContent = showRelays ? [summary, describeCopyConnections(watch.relayDetails), describeStorageGroups(watch.relayDetails), placement]
       .filter(Boolean).join(" ") : "";
     renderRelayProbeDetails(el("watch-relay-details"), showRelays ? watch.relayDetails : null);
     note.classList.toggle("hidden", !attachment);
@@ -9518,7 +9571,23 @@
 
   function relayCopyGoal(status, contactId) {
     return contactId && state.relayCopyGoals
-      ? state.relayCopyGoals.goals.get(contactId) : status.copy_goal;
+      ? state.relayCopyGoals.goals.get(contactId) : status.separated_copy_goal ?? status.copy_goal;
+  }
+
+  function relayProbeOptions(contactId) {
+    return contactId && state.relayPlacements?.separate?.has(contactId)
+      ? { include_details: true, include_separation: true } : { include_details: true };
+  }
+
+  function coveredRelayCopies(status, contactId) {
+    // Keep the raw report visible but never apply a stale coverage decision.
+    const rules = state.relayPlacements;
+    const separated = status.separated_complete;
+    const strict = contactId && rules?.separate?.has(contactId);
+    if (!strict && separated === undefined) return status.complete || 0;
+    if (!strict || status.placement_revision !== rules.revision ||
+        !Number.isSafeInteger(separated) || separated < 0 || separated > status.complete) return null;
+    return separated;
   }
 
   // A report describes existing copies. Saved placement only selects where
@@ -9590,11 +9659,11 @@
   }
 
   const relayPlacementReports = new WeakMap();
-  function renderPlacementReport(note, contactId, relays) {
+  function renderPlacementReport(note, contactId, relays, refreshCoverage = relayPlacementReports.get(note)?.refreshCoverage) {
     const text = [describeCopyConnections(relays), describeStorageGroups(relays), describePlacement(contactId, relays)].filter(Boolean).join(" ");
     if (note.textContent !== text) note.textContent = text;
     note.classList.toggle("hidden", !text);
-    if (Array.isArray(relays)) relayPlacementReports.set(note, { contactId, relays });
+    if (Array.isArray(relays)) relayPlacementReports.set(note, { contactId, relays, refreshCoverage });
     else relayPlacementReports.delete(note);
   }
 
@@ -9623,17 +9692,24 @@
   function describeRelayCopies(status, contactId = null) {
     const goal = relayCopyGoal(status, contactId);
     const complete = status.complete || 0;
+    const covered = coveredRelayCopies(status, contactId);
     const retention = complete > 0 ? relayRetentionAdvice(status, Boolean(contactId)) : "";
     const warning = complete > 1 && Array.isArray(status.relays) &&
       sharedRelayHost(status.relays.filter(relay => relay.status === "complete").map(relay => relay.relay_spec))
       ? " " + SHARED_RELAY_WARNING : "";
-    if (goal > 0) {
-      const totals = [complete + " of " + goal + " requested relay copies reported complete"];
+    if (covered === null) {
+      return complete + " reported complete. Check again to apply the current storage settings." + warning + retention;
+    }
+    const separate = status.separated_complete !== undefined;
+    if (goal > 0 || separate) {
+      const totals = [separate
+        ? covered + (goal ? " of " + goal + " requested" : "") + " meeting the separation rule · " + complete + " reported complete"
+        : complete + " of " + goal + " requested relay copies reported complete"];
       if (status.unchecked) totals.push(status.unchecked + " unchecked");
       if (status.partial) totals.push(status.partial + " incomplete");
       if (status.expired) totals.push(status.expired + " expired");
       if (status.missing) totals.push(status.missing + " missing");
-      const next = retention || " Use Relay copy to place another copy.";
+      const next = retention || (goal && covered < goal ? " Use Relay copy to place another copy." : "");
       return totals.join(" · ") + ". Independent storage is unverified." + warning + next;
     }
     if (complete > 1) {
@@ -9719,15 +9795,16 @@
     }
     watch.checkingRelays = true;
     watch.relayStatus = "Checking connected relays…";
+    watch.relayReport = null;
     watch.relayDetails = null;
     renderWatchCopyStatus(watch);
     const path = relayAttachmentPath(watch.messageId, watch.attachmentIndex);
     try {
-      const status = await apiRequest("POST", path + "/check-video-relays", { include_details: true });
+      const status = await apiRequest("POST", path + "/check-video-relays", relayProbeOptions(watch.contactId));
       if (watch === state.watchSession) {
         const report = rememberRelayProbeDetails(path, status, watch.attachment.blob_cid);
-        watch.relayStatus = "Last check " + report.checkedAt + " · " +
-          describeRelayCopies(status, watch.allowSync ? watch.contactId : null);
+        watch.relayReport = report;
+        watch.relayStatus = "";
         watch.relayDetails = status.relays;
       }
     } catch (_err) {
@@ -10640,7 +10717,10 @@
   }
 
   function relayCopyNotice(report) {
-    return relayCopyUnavailable(report) || [relayUploadPauseNotice(report), relayExpiryNotice(report)]
+    const skipped = report.separation_skipped;
+    const separation = skipped > 0 ? skipped + (skipped === 1 ? " router skipped" : " routers skipped") +
+      " to avoid repeating a host or storage group" : "";
+    return [relayCopyUnavailable(report) || relayUploadPauseNotice(report), separation, relayExpiryNotice(report)]
       .filter(Boolean).join(" · ");
   }
 
@@ -10655,11 +10735,14 @@
     const details = makeEl("details", "attachment-local-copy");
     details.appendChild(makeEl("summary", "btn btn-xs btn-secondary", "Estimate relay storage"));
     const planned = goal * bytes;
-    const extra = Math.max(0, goal - report.complete) * bytes;
+    const covered = coveredRelayCopies(report, contactId);
+    if (covered === null) return;
+    const extra = Math.max(0, goal - covered) * bytes;
     const copies = goal === 1 ? " copy" : " copies";
     details.appendChild(makeEl("p", "muted-note",
       formatByteSize(planned) + " for " + goal + copies + " including encryption. " +
-      formatByteSize(extra) + " beyond the complete copies reported."));
+      formatByteSize(extra) + (report.separated_complete === undefined
+        ? " beyond the complete copies reported." : " beyond the copies meeting the separation rule.")));
     const label = makeEl("label", "field-label", "Reserve percent");
     const reserve = makeEl("input", "field-input field-input-sm");
     reserve.type = "number";
@@ -10711,7 +10794,15 @@
     const renderCheck = (last) => {
       summary.classList.toggle("hidden", !last);
       summary.textContent = last ? "Last check " + last.checkedAt + " · " + describeRelayCopies(last, contactId) : "";
-      renderPlacementReport(placement, contactId, last?.relays);
+      let previous = last && coveredRelayCopies(last, contactId);
+      renderPlacementReport(placement, contactId, last?.relays, () => {
+        if (!last) return;
+        const covered = coveredRelayCopies(last, contactId);
+        if (covered === previous) return;
+        previous = covered;
+        summary.textContent = "Last check " + last.checkedAt + " · " + describeRelayCopies(last, contactId);
+        renderRelayStorageEstimate(estimate, last, contactId);
+      });
       renderRelayProbeDetails(list, last?.relays);
       renderRelayStorageEstimate(estimate, last, contactId);
     };
@@ -10734,7 +10825,7 @@
       button.disabled = true;
       button.textContent = checking;
       try {
-        const status = await apiRequest("POST", path, { include_details: true });
+        const status = await apiRequest("POST", path, relayProbeOptions(contactId));
         if (state.mediaSession === session) {
           renderCheck(rememberRelayProbeDetails(attachment, status, blobId));
           showToast(describeRelayCopies(status, contactId));
@@ -20674,6 +20765,7 @@
       renderRelayPlacement();
     });
     el("dm-placement-form").addEventListener("submit", saveRelayPlacement);
+    el("dm-separation-toggle").addEventListener("click", toggleRelaySeparation);
     el("router-group-key").addEventListener("change", () => renderRouterGroups(true));
     el("router-group-number").addEventListener("input", () => renderRouterGroups());
     el("router-group-form").addEventListener("submit", saveRouterGroup);

@@ -311,6 +311,7 @@ fn availability_hints_prioritize_rare_parts_and_distinct_current_holders() {
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn media_range_fails_over_without_expanding_consent() {
+    use crate::types::RelayPlacementRequest as Placement;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
     let root = tempfile::tempdir().unwrap();
@@ -494,7 +495,7 @@ async fn media_range_fails_over_without_expanding_consent() {
     // must still stop both kinds of upload before the next chunk.
     assert!(dm_upload.current(core).await && legacy_upload.current(core).await);
     core.set_relay_placement(crate::types::RelayPlacementRequest::Selected {
-        contact_id,
+        contact_id: contact_id.clone(),
         keys: Vec::new(),
     })
     .await
@@ -522,7 +523,7 @@ async fn media_range_fails_over_without_expanding_consent() {
     let bytes = chunks[0].ciphertext.len() as u64;
     let (same_host, same_group) = tokio::join!(
         core.probe_relay_availability(probe_hops.into(), handle, bytes),
-        core.probe_relay_availability(grouped.into(), handle, bytes),
+        core.probe_relay_availability(grouped.clone().into(), handle, bytes),
     );
     for reports in [same_host, same_group] {
         assert_eq!(reports.len(), 1);
@@ -533,6 +534,80 @@ async fn media_range_fails_over_without_expanding_consent() {
         requests.is_empty(),
         "availability checks must not fetch data"
     );
+
+    // Enable separation without an explicit selection. Even older unscoped
+    // clients must stay local. A stale edit cannot turn the rule off.
+    let original = core
+        .set_relay_placement(Placement::Default {
+            contact_id: contact_id.clone(),
+        })
+        .await
+        .unwrap();
+    let separate = |enabled| Placement::Separate {
+        contact_id: contact_id.clone(),
+        revision: original.revision,
+        enabled,
+    };
+    core.set_relay_placement(separate(true)).await.unwrap();
+    assert!(matches!(
+        core.set_relay_placement(separate(false)).await,
+        Err(DaemonError::Conflict(_))
+    ));
+    {
+        let guard = core.unlocked.lock().await;
+        let rt = guard.as_ref().unwrap();
+        assert_eq!(UploadPlacement::prepare(rt, None).unwrap().count(), Some(0));
+    }
+    // The second port on host 1 must be skipped despite a different label.
+    // The skipped port must not consume the spare's group or the attempt cap.
+    core.set_relay_placement(Placement::StorageGroup {
+        key: URL_SAFE_NO_PAD.encode(hops[1].hop_pk),
+        group: 2,
+    })
+    .await
+    .unwrap();
+    let chosen = [&hops[0], &hops[1], &grouped[0], &hops[2]];
+    let saved = core
+        .set_relay_placement(Placement::Selected {
+            contact_id: contact_id.clone(),
+            keys: chosen.map(|hop| URL_SAFE_NO_PAD.encode(hop.hop_pk)).into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(saved.separate_contacts, [contact_id.clone()]);
+    let strict = {
+        let guard = core.unlocked.lock().await;
+        let rt = guard.as_ref().unwrap();
+        assert_eq!(
+            rt.separated_complete(&contact_id, grouped.iter().rev())
+                .unwrap(),
+            Some((2, saved.revision))
+        );
+        UploadPlacement::prepare(rt, Some((MessageScopeKind::Dm, &contact_id))).unwrap()
+    };
+    let mut candidates = grouped.to_vec();
+    candidates.push(hops[1].clone());
+    assert_eq!(strict.select(&mut candidates, Some(2)), Some(2));
+    assert_eq!(candidates, [hops[0].clone(), hops[2].clone()]);
+    assert!(strict.current(core).await);
+    core.set_relay_placement(Placement::StorageGroup {
+        key: URL_SAFE_NO_PAD.encode(hops[2].hop_pk),
+        group: 1,
+    })
+    .await
+    .unwrap();
+    assert!(!strict.current(core).await);
+    {
+        let guard = core.unlocked.lock().await;
+        let vault = &guard.as_ref().unwrap().vault;
+        vault.set_dm_blocked(&contact_id, true).unwrap();
+        vault.set_dm_removed(&contact_id, true).unwrap();
+        assert!(vault.set_relay_separation(&contact_id, false).is_err());
+        assert!(vault.set_relay_placement(&contact_id, None).is_err());
+        vault.set_dm_removed(&contact_id, false).unwrap();
+        assert!(vault.relay_separation_enabled(&contact_id).unwrap());
+        assert_eq!(vault.relay_placements().unwrap(), saved.placements);
+    }
     daemon.shutdown().await;
     for server in servers {
         server.shutdown();

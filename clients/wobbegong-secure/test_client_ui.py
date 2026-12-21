@@ -75,6 +75,7 @@ class MockWbgdState:
         self.relay_copy_goals: dict[str, int] = {}
         self.relay_copy_revision = 0
         self.relay_placements: dict[str, list[str]] = {}
+        self.separate_contacts: set[str] = set()
         self.storage_groups: dict[str, int] = {}
         self.relay_placement_revision = 0
         self.active_invites: dict[str, dict[str, object]] = {}
@@ -116,6 +117,7 @@ class MockWbgdState:
         return {
             "revision": self.relay_placement_revision,
             "placements": self.relay_placements.copy(),
+            "separate_contacts": sorted(self.separate_contacts),
             "storage_groups": self.storage_groups.copy(),
         }
 
@@ -572,7 +574,15 @@ class MockWbgdHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if path == "/api/v1/contacts/relay-placement":
-            if body["mode"] == "storage_group":
+            if body["mode"] == "separate":
+                if body.get("revision") != st.relay_placement_revision:
+                    self._send_json(409, {"error": "changed"})
+                    return
+                if body["enabled"]:
+                    st.separate_contacts.add(body["contact_id"])
+                else:
+                    st.separate_contacts.discard(body["contact_id"])
+            elif body["mode"] == "storage_group":
                 key, group = body.get("key"), body.get("group")
                 if not (isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9_-]{43}", key)
                         and type(group) is int and 0 <= group <= 32):
@@ -8881,6 +8891,31 @@ if (!relayDestination.children.some((option) => option.value === chosenSpec)) {
       mediaUploads.length !== placementUploads || attachmentRelayChecks.length + videoRelayChecks.length !== placementChecks ||
       mediaDownloads.length !== downloadsBeforeGoal || relayGoalChanges.length !== 2) {
     throw new Error("Placement updates must not copy, download, probe, or change copy goals");
+  }
+  const separate = byId.get("dm-separation-toggle");
+  const reportText = () => collectText(attachmentCard("offline.webm"));
+  if (separate.disabled || separate.getAttribute("aria-pressed") !== "false") {
+    throw new Error("Existing DMs should keep their usual placement policy by default");
+  }
+  await separate.click();
+  const change = placementChanges.at(-1);
+  if (change.mode !== "separate" || change.contact_id !== bobAlertsContact || change.enabled !== true ||
+      separate.getAttribute("aria-pressed") !== "true" || placementMode.value !== "default" ||
+      !reportText().includes("Check again to apply the current storage settings") ||
+      attachmentRelayChecks.length + videoRelayChecks.length !== placementChecks) {
+    throw new Error("Enabling separation must invalidate the old tally without sending or probing");
+  }
+  nextRelayCheck = { complete: 2, separated_complete: 1, placement_revision: change.revision + 1,
+    relays: [chosenSpec, handoffDestinationSpec].map(relay_spec => ({ relay_spec, status: "complete" })) };
+  await findNodes(attachmentCard("offline.webm"), node => node.textContent === "Check relay copies")[0].click();
+  if (!attachmentRelayChecks.at(-1).body.include_separation ||
+      !reportText().includes("1 meeting the separation rule") || !reportText().includes("2 reported complete")) {
+    throw new Error("Keep the raw tally distinct from reported copies meeting the current rule");
+  }
+  await separate.click();
+  if (separate.getAttribute("aria-pressed") !== "false" || !reportText().includes("Check again to apply") ||
+      mediaUploads.length !== placementUploads || mediaDownloads.length !== downloadsBeforeGoal) {
+    throw new Error("Changing the rule must retire stale coverage without moving files");
   }
   await findNodes(restoreDetails, node => node.textContent === "Schedule repair…")[0].click();
   for (const id of ["relay-repair-destination", "relay-seed-destination"]) {

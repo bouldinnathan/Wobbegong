@@ -3483,13 +3483,9 @@ async fn dispatch_json_route(
                 .parse::<usize>()
                 .map_err(|_| DaemonError::InvalidInput("invalid attachment index".into()))?;
             let request: RelayProbeRequest = parse_json_body(body)?;
-            let status = if *action == "check-video-relays" {
-                core.check_video_relays(msg_id, index, request.include_details)
-                    .await?
-            } else {
-                core.check_attachment_relays(msg_id, index, request.include_details)
-                    .await?
-            };
+            let status = core
+                .check_attachment_relays(msg_id, index, request, *action == "check-video-relays")
+                .await?;
             to_val(status)
         }
         ("GET", ["api", "v1", "offline-saves"]) => core.list_offline_saves().await,

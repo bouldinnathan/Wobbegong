@@ -1,5 +1,5 @@
-//! Local storage preferences. Grouping changes the order of eligible
-//! routers and never adds a source or grants permission to store a copy.
+//! Local storage preferences. Groups rank eligible routers by default and
+//! can exclude duplicates for a DM. They never grant access to a router.
 use super::*;
 use crate::types::{RelayPlacementRequest, RelayPlacementsSnapshot};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -12,6 +12,45 @@ pub(super) fn advertised_host(hop: &RouteHop) -> String {
         .rsplit_once(':')
         .map_or(endpoint.as_str(), |(host, _)| host);
     host.trim_end_matches('.').to_owned()
+}
+
+// Both callers already deduplicate router keys. Use first fit and reserve
+// neither dimension for a rejected candidate. Unlabelled routers still
+// have to use a different advertised host, even on another port.
+fn separation_filter(groups: &BTreeMap<String, u8>) -> impl FnMut(&RouteHop) -> bool + '_ {
+    let mut hosts = BTreeSet::new();
+    let mut labels = BTreeSet::new();
+    move |hop| {
+        let group = groups.get(&URL_SAFE_NO_PAD.encode(hop.hop_pk));
+        if group.is_some_and(|g| labels.contains(g)) || !hosts.insert(advertised_host(hop)) {
+            return false;
+        }
+        if let Some(&group) = group {
+            labels.insert(group);
+        }
+        true
+    }
+}
+
+impl UnlockedRuntime {
+    // Report all complete copies, including older/manual destinations.
+    // Use the same order as the detailed report, never network reply order.
+    // First fit is a conservative count, not a maximum or proof of independence.
+    pub(crate) fn separated_complete<'a>(
+        &self,
+        contact_id: &str,
+        complete: impl Iterator<Item = &'a RouteHop>,
+    ) -> Result<Option<(usize, u64)>> {
+        if !self.vault.relay_separation_enabled(contact_id)? {
+            return Ok(None);
+        }
+        let groups = self.vault.relay_storage_groups()?;
+        let mut copies: Vec<_> = complete.collect();
+        copies.sort_by_cached_key(|hop| hop.to_peer_spec());
+        let mut admit = separation_filter(&groups);
+        copies.retain(|hop| admit(hop));
+        Ok(Some((copies.len(), self.relay_placements_revision)))
+    }
 }
 
 // Retain the input indices so an out-of-order reply always describes
@@ -83,8 +122,23 @@ impl DaemonCore {
         require_vault_session(&session)?;
         let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
         let mut storage_groups = rt.vault.relay_storage_groups()?;
+        let mut separate_contacts = rt.vault.relay_separate_contacts()?;
         let advisory = matches!(&request, RelayPlacementRequest::StorageGroup { .. });
         let placements = match request {
+            RelayPlacementRequest::Separate {
+                contact_id,
+                enabled,
+                revision,
+            } => {
+                if revision != rt.relay_placements_revision {
+                    return Err(DaemonError::Conflict(
+                        "Router choices changed. Review the current settings and try again.".into(),
+                    ));
+                }
+                let placements = rt.vault.relay_placements()?;
+                separate_contacts = rt.vault.set_relay_separation(&contact_id, enabled)?;
+                placements
+            }
             RelayPlacementRequest::StorageGroup { key, group } => {
                 // An existing label can be changed or removed while offline.
                 // A label never authorizes dialling, storage or a key change.
@@ -143,6 +197,7 @@ impl DaemonCore {
             revision: rt.relay_placements_revision,
             placements,
             storage_groups,
+            separate_contacts,
         };
         self.emit_event("relay_placements_updated", json!(&snapshot));
         Ok(snapshot)
@@ -152,6 +207,9 @@ impl DaemonCore {
 pub(super) struct UploadPlacement {
     vault: Weak<VaultDb>,
     policy_revision: u64,
+    // Relabelling or blocking and restoring a peer during network I/O
+    // must not revive a previously approved separated upload.
+    separate_at: Option<(u64, u64)>,
     audience: Option<(MessageScopeKind, String)>,
     selected: Option<Vec<String>>,
     storage_groups: BTreeMap<String, u8>,
@@ -162,9 +220,11 @@ impl UploadPlacement {
         rt: &UnlockedRuntime,
         scope: Option<(MessageScopeKind, &str)>,
     ) -> Result<Self> {
+        let mut separate = false;
         let selected = match scope {
             Some((MessageScopeKind::Dm, id)) => {
                 rt.authorized_dm_contact(id)?;
+                separate = rt.vault.relay_separation_enabled(id)?;
                 rt.vault.relay_placements()?.remove(id)
             }
             Some((MessageScopeKind::Channel, id)) => {
@@ -173,14 +233,19 @@ impl UploadPlacement {
             }
             // Older clients can stage without identifying the conversation.
             // Do not let that omission silently bypass a local-only choice.
-            None if !rt.vault.relay_placements()?.is_empty() => Some(Vec::new()),
+            None if !rt.vault.relay_placements()?.is_empty()
+                || !rt.vault.relay_separate_contacts()?.is_empty() =>
+            {
+                Some(Vec::new())
+            }
             None => None,
         };
         Ok(Self {
             vault: Arc::downgrade(&rt.vault),
             policy_revision: rt.upload_policy_revision,
+            separate_at: separate.then_some((rt.relay_placements_revision, rt.dm_blocks_revision)),
             audience: scope.map(|(kind, id)| (kind, id.to_owned())),
-            storage_groups: if selected.is_none() {
+            storage_groups: if selected.is_none() || separate {
                 rt.vault.relay_storage_groups()?
             } else {
                 BTreeMap::new()
@@ -199,15 +264,20 @@ impl UploadPlacement {
         self.selected.as_ref().map(|keys| keys.len() as u8)
     }
 
-    pub(super) fn select(&self, relays: &mut Vec<RouteHop>, limit: Option<u8>) {
+    pub(super) fn separate(&self) -> bool {
+        self.separate_at.is_some()
+    }
+
+    pub(super) fn select(&self, relays: &mut Vec<RouteHop>, limit: Option<u8>) -> Option<usize> {
         if let Some(keys) = &self.selected {
-            // A saved order is an explicit choice, even on a shared host.
+            // Filter within the saved order. Never substitute another router.
             let mut allowed: BTreeMap<_, _> = relays
                 .drain(..)
                 .map(|hop| (URL_SAFE_NO_PAD.encode(hop.hop_pk), hop))
                 .collect();
             relays.extend(keys.iter().filter_map(|key| allowed.remove(key)));
-        } else if let Some(n) = limit
+        } else if !self.separate()
+            && let Some(n) = limit
             && n > 1
             && usize::from(n) < relays.len()
         {
@@ -216,11 +286,19 @@ impl UploadPlacement {
                 .take(usize::from(n))
                 .map(|(_, hop)| hop)
                 .collect();
-            return;
+            return None;
         }
+        // Apply the cap after filtering, so a later eligible router in
+        // the same list can still use an available attempt.
+        let skipped = self.separate().then(|| {
+            let before = relays.len();
+            relays.retain(separation_filter(&self.storage_groups));
+            before - relays.len()
+        });
         if let Some(n) = limit {
             relays.truncate(usize::from(n));
         }
+        skipped
     }
 
     // Called between chunks. Do not retain an unlocked vault across network IO.
@@ -238,6 +316,9 @@ impl UploadPlacement {
             }
             Some((MessageScopeKind::Dm, id)) => {
                 self.policy_revision == rt.upload_policy_revision
+                    && self.separate_at.is_none_or(|revisions| {
+                        revisions == (rt.relay_placements_revision, rt.dm_blocks_revision)
+                    })
                     && rt.authorized_dm_contact(id).is_ok()
             }
             None => self.policy_revision == rt.upload_policy_revision,

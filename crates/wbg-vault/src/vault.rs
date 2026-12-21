@@ -260,6 +260,12 @@ CREATE TABLE IF NOT EXISTS relay_placements (
     )
 );
 
+-- Independent of the ordered destination list. Older placement edits must
+-- never clear separation, even when switching to automatic destinations.
+CREATE TABLE IF NOT EXISTS relay_separate_contacts (
+    contact_id TEXT PRIMARY KEY NOT NULL REFERENCES contacts(contact_id) ON DELETE CASCADE
+);
+
 -- Local hints about routers that may fail together. These grant no access.
 CREATE TABLE IF NOT EXISTS relay_storage_groups (
     router_key BLOB PRIMARY KEY NOT NULL CHECK (typeof(router_key) = 'blob' AND length(router_key) = 32),
@@ -2675,7 +2681,7 @@ impl VaultDb {
         Ok(raw)
     }
 
-    /// Returns this vault's advisory storage groups by router public key.
+    /// Returns this vault's storage groups by router public key.
     /// A group neither authorizes a router nor establishes independent storage.
     ///
     /// # Errors
@@ -2779,11 +2785,74 @@ impl VaultDb {
         Ok(placements)
     }
 
+    /// Contacts that require separate hosts and storage groups. Keep this
+    /// preference while a contact is hidden so restoring it cannot relax it.
+    ///
+    /// # Errors
+    /// Returns an error if the saved list cannot be read.
+    pub fn relay_separate_contacts(&self) -> Result<Vec<String>> {
+        let conn = self.lock_conn()?;
+        Self::read_relay_separate_contacts(&conn)
+    }
+
+    fn read_relay_separate_contacts(conn: &Connection) -> Result<Vec<String>> {
+        let mut stmt =
+            conn.prepare("SELECT contact_id FROM relay_separate_contacts ORDER BY contact_id")?;
+        let contacts = stmt.query_map([], |row| row.get(0))?;
+        Ok(contacts.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Check one DM's separation policy without loading the other contacts.
+    ///
+    /// # Errors
+    /// Returns an error if the saved policy cannot be read.
+    pub fn relay_separation_enabled(&self, contact_id: &str) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM relay_separate_contacts WHERE contact_id = ?1)",
+            [contact_id],
+            |row| row.get(0),
+        )?)
+    }
+
+    fn require_placement_contact(conn: &Connection, contact_id: &str) -> Result<()> {
+        if !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM contacts WHERE contact_id = ?1)
+             AND NOT EXISTS(SELECT 1 FROM removed_dm_contacts WHERE contact_id = ?1)",
+            [contact_id],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Err(VaultError::NotFound("contact".into()));
+        }
+        Ok(())
+    }
+
+    /// Change only the separation rule, preserving any ordered router list.
+    ///
+    /// # Errors
+    /// Rejects unknown or removed contacts and database failures.
+    pub fn set_relay_separation(&self, contact_id: &str, enabled: bool) -> Result<Vec<String>> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::require_placement_contact(&tx, contact_id)?;
+        tx.execute(
+            if enabled {
+                "INSERT INTO relay_separate_contacts(contact_id) VALUES (?1) ON CONFLICT DO NOTHING"
+            } else {
+                "DELETE FROM relay_separate_contacts WHERE contact_id = ?1"
+            },
+            [contact_id],
+        )?;
+        let saved = Self::read_relay_separate_contacts(&tx)?;
+        tx.commit()?;
+        Ok(saved)
+    }
+
     /// Restricts a DM's new uploads to the given keys in order. Pass `None`
     /// to restore defaults or `Some(&[])` to keep uploads local.
     ///
     /// # Errors
-    /// Rejects unknown contacts, more than 32 keys, duplicates, noncanonical
+    /// Rejects unknown or removed contacts, more than 32 keys, duplicates, noncanonical
     /// unpadded base64url keys, and database or integrity failures.
     pub fn set_relay_placement(
         &self,
@@ -2792,13 +2861,7 @@ impl VaultDb {
     ) -> Result<BTreeMap<String, Vec<String>>> {
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if !tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM contacts WHERE contact_id = ?1)",
-            [contact_id],
-            |row| row.get::<_, bool>(0),
-        )? {
-            return Err(VaultError::NotFound("contact".into()));
-        }
+        Self::require_placement_contact(&tx, contact_id)?;
         let mut placements = Self::read_relay_placements(&tx)?;
         if let Some(keys) = keys {
             if keys.len() > 32 {

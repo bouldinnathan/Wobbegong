@@ -3151,9 +3151,37 @@ fn execute_subcommand(
             }
 
             "contacts" => {
-                let sub = pop_positional(&mut rest, "list|verify")?;
+                let sub = pop_positional(&mut rest, "list|verify|separate-copies")?;
                 match sub.as_str() {
                     "list" => ("GET", "/api/v1/contacts".to_string(), None, None),
+                    "separate-copies" => {
+                        let [contact, choice] = rest.as_slice() else {
+                            return Err("Use wbg contacts separate-copies CONTACT_ID on|off".into());
+                        };
+                        let enabled = match choice.as_str() {
+                            "on" => true,
+                            "off" => false,
+                            _ => return Err("Choose on or off.".into()),
+                        };
+                        let (status, snapshot) =
+                            send_ipc_request(data_dir, "GET", "/api/v1/contacts", None)?;
+                        let policy = &snapshot["relay_placements"];
+                        if status != 200
+                            || !policy["separate_contacts"].is_array()
+                            || !policy["revision"].is_u64()
+                        {
+                            return Err("Unlock an updated Wobbegong client before changing copy separation.".into());
+                        }
+                        (
+                            "POST",
+                            "/api/v1/contacts/relay-placement".to_owned(),
+                            Some(json!({
+                                "mode": "separate", "contact_id": contact, "enabled": enabled,
+                                "revision": policy["revision"]
+                            })),
+                            None,
+                        )
+                    }
                     "verify" => {
                         let cid = match take_opt(&mut rest, "--contact-id")? {
                             Some(v) => v,
@@ -3170,7 +3198,12 @@ fn execute_subcommand(
                             None,
                         )
                     }
-                    _ => return Err("unknown contacts subcommand (expected list|verify)".into()),
+                    _ => {
+                        return Err(
+                            "unknown contacts subcommand (expected list|verify|separate-copies)"
+                                .into(),
+                        );
+                    }
                 }
             }
 
@@ -3871,11 +3904,7 @@ fn execute_subcommand(
                                         .into(),
                                 );
                             }
-                            if details {
-                                json!({ "include_details": true })
-                            } else {
-                                json!({})
-                            }
+                            json!({ "include_details": details, "include_separation": true })
                         } else if matches!(sub.as_str(), "keep-offline" | "remove-local") {
                             if !consent || !rest.is_empty() {
                                 return Err(format!(
@@ -4275,6 +4304,7 @@ fn usage_text() -> &'static str {
         "  peers prefer <HOST:PORT#KEY>  Make a connected standby primary for this run\n",
         "  invites <create|list|revoke INVITE_ID|accept>\n",
         "  contacts <list|verify>\n",
+        "  contacts separate-copies CONTACT_ID on|off  Skip repeated hosts and storage groups for new DM uploads\n",
         "  archives list             List saved Discord channels and archive storage usage\n",
         "  archives search           Read a JSON search object from stdin\n",
         "  archives open-message <GUILD_ID> <CHANNEL_ID> <MESSAGE_ID> [--observation-id ID] [--context N]\n",

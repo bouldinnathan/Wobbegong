@@ -8504,6 +8504,61 @@ async fn contact_relay_placement_preserves_order_and_never_falls_back() {
         assert_eq!(api.post(PLACEMENT, selected(keys)).await.0, 400);
     }
     assert_eq!(api.get(CONTACTS).await.1["relay_placements"], saved);
+    // A stale edit cannot override newer destinations. Enabling separation
+    // keeps the selected order, but skips the second router on this host.
+    let owner_dir = tmp.path().join("owner");
+    let destination = contact.clone();
+    let separated = tokio::task::spawn_blocking(move || {
+        run_wbg_cli(
+            env!("CARGO_BIN_EXE_wbg"),
+            &owner_dir,
+            &["contacts", "separate-copies", &destination, "on"],
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(separated["separate_contacts"], json!([contact]));
+    assert_eq!(separated["placements"], saved["placements"]);
+    let change = |revision: &Value| {
+        json!({"mode":"separate", "contact_id": contact,
+        "enabled": false, "revision": revision})
+    };
+    assert_eq!(api.post(PLACEMENT, change(&saved["revision"])).await.0, 409);
+    let (code, result) = api
+        .post(
+            "/api/v1/media/upload",
+            json!({
+                "contact_id": contact, "filename":"separate.bin",
+                "mime":"application/octet-stream","data_b64":"Qg=="
+            }),
+        )
+        .await;
+    assert_eq!(code, 200);
+    assert_eq!(result["separation_skipped"], 1);
+    assert_eq!(result["replicas_stored"], 1);
+    let (code, sent) = api
+        .post(
+            &format!("/api/v1/dms/{}/send", pct_seg(&contact)),
+            json!({"body":"Separated copy","attachments":[result["attachment"]]}),
+        )
+        .await;
+    assert_eq!(code, 200);
+    let msg = sent["message"]["message_id"].as_str().unwrap();
+    let check = format!(
+        "/api/v1/messages/{}/attachments/0/check-relays",
+        pct_seg(msg)
+    );
+    assert_eq!(api.post(&check, json!({})).await.0, 409);
+    let (code, probes) = api
+        .post(
+            &check,
+            json!({"include_separation":true, "include_details":true}),
+        )
+        .await;
+    assert_eq!(code, 200);
+    assert_eq!(probes["complete"], 1);
+    assert_eq!(probes["separated_complete"], 1);
+    assert_eq!(probes["placement_revision"], separated["revision"]);
     owner.shutdown().await;
 
     let mut config = fast_daemon_config(&tmp.path().join("owner"), false);
@@ -8520,6 +8575,7 @@ async fn contact_relay_placement_preserves_order_and_never_falls_back() {
     let restored = api.get(CONTACTS).await.1["relay_placements"].clone();
     assert_eq!(restored["placements"], saved["placements"]);
     assert_eq!(restored["storage_groups"], saved["storage_groups"]);
+    assert_eq!(restored["separate_contacts"], json!([contact]));
     // A saved DM selection alone cannot authorize a new group while offline.
     assert_eq!(api.get(STATUS).await.1["peer_count"], 0);
     assert_eq!(api.post(PLACEMENT, tag(&preferred, 8)).await.0, 200);
@@ -8545,7 +8601,7 @@ async fn contact_relay_placement_preserves_order_and_never_falls_back() {
     );
     assert_eq!(
         backup.get(STATUS).await.1["media_storage"]["used_bytes"],
-        34
+        51
     );
     let deny = json!({"peer_spec": spare.peer_spec()});
     assert_eq!(api.post("/api/v1/peers/deny-media", deny).await.0, 200);
@@ -8559,7 +8615,7 @@ async fn contact_relay_placement_preserves_order_and_never_falls_back() {
     assert_eq!(main.get(STATUS).await.1["media_storage"]["used_bytes"], 0);
     assert_eq!(
         backup.get(STATUS).await.1["media_storage"]["used_bytes"],
-        34
+        51
     );
     let reset = json!({"contact_id": contact, "mode": "default"});
     let (code, cleared) = api.post(PLACEMENT, reset).await;
@@ -8567,6 +8623,10 @@ async fn contact_relay_placement_preserves_order_and_never_falls_back() {
     assert_eq!(cleared["placements"], json!({}));
     assert_eq!(cleared["storage_groups"], untagged["storage_groups"]);
     assert_eq!(api.get(CONTACTS).await.1["relay_placements"], cleared);
+    assert_eq!(cleared["separate_contacts"], json!([contact]));
+    let (code, disabled) = api.post(PLACEMENT, change(&cleared["revision"])).await;
+    assert_eq!(code, 200);
+    assert_eq!(disabled["separate_contacts"], json!([]));
     upload(&api, None, None, 1).await;
     assert_eq!(main.get(STATUS).await.1["media_storage"]["used_bytes"], 17);
 }

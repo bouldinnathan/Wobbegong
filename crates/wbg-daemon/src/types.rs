@@ -606,9 +606,12 @@ pub struct RelayPlacementsSnapshot {
     /// Ordered public router keys by contact. Empty means local-only.
     pub placements: BTreeMap<String, Vec<String>>,
     /// Local, user-assigned groups of routers that can fail together.
-    /// These labels are advisory, never evidence of independent storage.
+    /// These labels never establish independent storage.
     #[serde(default)]
     pub storage_groups: BTreeMap<String, u8>,
+    /// DMs that reject shared hosts or repeated labels for new replicas.
+    #[serde(default)]
+    pub separate_contacts: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -624,6 +627,11 @@ pub(crate) enum RelayPlacementRequest {
     StorageGroup {
         key: String,
         group: u8,
+    },
+    Separate {
+        contact_id: String,
+        enabled: bool,
+        revision: u64,
     },
 }
 
@@ -1280,6 +1288,10 @@ pub struct MediaReplicationReport {
     /// Explicit destinations for this upload, before device limits. Zero keeps it local.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_router_count: Option<u8>,
+    /// Candidates skipped by this DM's host or group rule before the device cap.
+    /// Present only when separation was enabled, including when none were skipped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub separation_skipped: Option<usize>,
     /// Earliest stated expiry among the confirmed copies that supplied a deadline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub earliest_relay_expiry_ms: Option<u64>,

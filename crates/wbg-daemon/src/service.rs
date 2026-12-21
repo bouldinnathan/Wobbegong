@@ -187,8 +187,8 @@ pub(crate) struct UnlockedRuntime {
     dm_blocks_revision: u64,
     relay_copy_goals_revision: u64,
     relay_placements_revision: u64,
-    // Only a destination policy change revokes an in-flight placement.
-    // The UI revision also covers advisory storage group labels.
+    // Ordinary uploads track destination changes. DMs that require separate
+    // groups track the full placement revision including label changes.
     upload_policy_revision: u64,
     // Advisory only. Never query the vault for each chunk of a video.
     relay_read_groups: BTreeMap<String, u8>,
@@ -4518,6 +4518,7 @@ impl DaemonCore {
                 revision: rt.relay_placements_revision,
                 placements: rt.vault.relay_placements()?,
                 storage_groups: rt.vault.relay_storage_groups()?,
+                separate_contacts: rt.vault.relay_separate_contacts()?,
             },
         })
     }
@@ -7663,6 +7664,7 @@ impl DaemonCore {
             return Ok(MediaReplicationReport {
                 relay_copy_limit: relay_limit,
                 selected_router_count: placement.count(),
+                separation_skipped: placement.separate().then_some(0),
                 ..MediaReplicationReport::default()
             });
         }
@@ -7671,12 +7673,13 @@ impl DaemonCore {
             relays.sort_by_key(|hop| hop.addr != primary);
         }
         let mut relays = self.eligible_media_destinations(relays);
-        placement.select(&mut relays, relay_limit);
+        let separation_skipped = placement.select(&mut relays, relay_limit);
         let mut report = self
             .transfer_replica_chunks(handle, chunks, &relays, None, Some(placement))
             .await?;
         report.relay_copy_limit = relay_limit;
         report.selected_router_count = placement.count();
+        report.separation_skipped = separation_skipped;
         Ok(report)
     }
 

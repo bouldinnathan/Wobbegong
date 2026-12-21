@@ -499,6 +499,36 @@ The encrypted vault remembers the keys across restarts. Device limits,
 mobile restrictions and per-router upload blocks still apply. Changing
 the selection updates the comparison without contacting routers.
 
+#### Keep new copies apart
+
+In **Where new files go**, turn on **Separate copies** to skip a router
+when its host address or assigned [storage group](#group-routers-that-could-go-offline-together)
+has already been used for this upload. The button saves this rule
+immediately for the current DM. Save any changes to the router list
+separately. The rule starts off.
+
+For example, if your first two choices are on the same computer, the
+second is skipped. A third choice on another host in another group can
+get the next attempt. Without a third choice, you may end up with one
+copy. The app never adds an unselected destination to fill a gap.
+Unlabelled routers are compared by host address. Assign the same group
+to routers that could fail together, including separate addresses under
+one operator. Different addresses and labels cannot prove independence.
+
+**Check relay copies** shows how many complete copies meet this rule
+alongside the total reported complete. The check counts existing copies
+even on routers you no longer select for new uploads. It processes reports
+in address and key order and skips repeated hosts and groups. After a
+settings change, check again to update the comparison. Old copies and
+manual repairs stay where they are.
+
+From the terminal, use the contact ID from `wbg contacts list`. Replace
+`CONTACT_ID` below. Use `off` in place of `on` to remove the rule.
+
+```sh
+wbg contacts separate-copies CONTACT_ID on
+```
+
 Placement applies when you prepare a new attachment, including a new
 copy from a different DM or an imported file. Even **This device only**
 leaves earlier drafts, existing router copies and same-chat references
@@ -509,10 +539,18 @@ permissions. Other people may keep or share files they have received.
 
 Clients calling `POST /api/v1/media/upload` should include the destination
 `contact_id` for a DM or `channel_id` for a Space, never both. If any DM
-has an explicit placement, unscoped uploads from older clients stay local.
+has an explicit placement or requires separate copies, unscoped uploads
+from older clients stay local.
 An upload with `selected_router_count` reports how many keys were selected
 before applying connection and device limits. Check `replicas_stored` for
 the number of complete copies acknowledged.
+
+For a DM with separation enabled, pass `include_separation: true` on
+attachment and video relay checks. Otherwise the check returns a conflict
+to prevent older clients showing a goal as met from the raw count alone.
+Compare `separated_complete` with `separated_copy_goal` when present.
+Use the count only for the returned `placement_revision`. The `complete`
+field still counts all complete reports.
 
 ### Group routers that could go offline together
 
@@ -521,15 +559,18 @@ could go offline together**. Choose a connected router, enter a number
 from 1 to 32 and select **Save group**. Give routers the same number if
 they share an operator, storage device or power supply. Use 0 to clear a
 label. You can edit or clear a saved label even when that router is offline.
-Label changes affect future choices. They leave uploads already in
-progress on their original destinations. To stop sending new parts,
-change the upload permissions.
+Label changes affect future choices. For a DM with **Separate copies**
+on, changing a label can stop a transfer between parts to prevent a
+stale upload. Otherwise an upload keeps its original destinations.
+To stop sending new parts to a particular router, change its upload
+permissions.
 
 Suppose your home router and your NAS are in group 1 and a friend's router
 is in group 2. With your home router first and a limit of two, automatic
 uploads try the friend's router before the NAS. An ungrouped router is
 also eligible before a repeated group. If only group 1 is available,
-both home devices can still receive copies. An explicit DM selection
+both home devices can still receive copies unless **Separate copies**
+is on. An explicit DM selection
 always keeps the order you chose. To exclude a router, use the
 [upload controls](#stop-uploads-to-a-router).
 

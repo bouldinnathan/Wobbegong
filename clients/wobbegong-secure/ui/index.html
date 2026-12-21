@@ -748,6 +748,12 @@
             <button type="submit" id="dm-placement-save" class="btn btn-sm btn-secondary">Save upload settings</button>
             <p id="dm-placement-feedback" class="muted-note" role="status"></p>
           </form>
+          <div class="stack-form hidden" id="dm-separation">
+            <button type="button" class="btn btn-sm btn-secondary" id="dm-separation-toggle"
+              aria-pressed="false" aria-describedby="dm-separation-help">Separate copies</button>
+            <p id="dm-separation-help" class="muted-note">For new files, skip routers that repeat a host address or storage group. You may get fewer copies. Different addresses alone cannot prove independent storage.</p>
+            <p class="muted-note" role="status" id="dm-separation-status"></p>
+          </div>
         </details>
 
         <details class="inspector-card">

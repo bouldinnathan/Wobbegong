@@ -189,7 +189,22 @@ pub(crate) enum VideoSaveAction {
 #[derive(Deserialize)]
 pub(crate) struct RelayProbeRequest {
     #[serde(default)]
-    pub include_details: bool,
+    include_details: bool,
+    #[serde(default)]
+    include_separation: bool,
+}
+
+impl RelayProbeRequest {
+    // Older browsers also read copy goals from Contacts. Returning a raw
+    // count alone could incorrectly show that a separation goal was met.
+    fn require_separation_support(&self) -> Result<()> {
+        if !self.include_separation {
+            return Err(DaemonError::Conflict(
+                "This DM requires a copy check that compares hosts and storage groups. Refresh or update your client.".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Default, Serialize)]
@@ -204,6 +219,15 @@ pub(crate) struct MediaRelayStatus {
     /// Local monitoring preference. Never sent with the relay probe.
     #[serde(skip_serializing_if = "Option::is_none")]
     copy_goal: Option<u8>,
+    /// DM-only distinct host/group tally at this local placement revision.
+    /// Keep the raw complete count for compatibility, but never attach a
+    /// separation goal to that count in clients that only know copy_goal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    separated_complete: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    separated_copy_goal: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    placement_revision: Option<u64>,
     /// Encrypted size of one full copy, independent of the number reported.
     #[serde(skip_serializing_if = "Option::is_none")]
     ciphertext_bytes: Option<u64>,
@@ -296,6 +320,27 @@ fn attachment_at(message: &MessageRecord, index: usize) -> Result<AttachmentRef>
         .into_iter()
         .nth(index)
         .ok_or_else(|| DaemonError::NotFound("message attachment".into()))
+}
+
+// Check the exact DM grant before a probe and again after network I/O.
+// A removed contact or a due timer cannot authorize this lookup merely
+// because another conversation still has a copy of the same file.
+fn relay_probe_source(
+    rt: &UnlockedRuntime,
+    message_id: &str,
+    index: usize,
+) -> Result<(Option<String>, AttachmentRef)> {
+    if !message_id.starts_with("dm-") {
+        let message = attachment_message(rt, message_id)?;
+        if message.scope_kind == MessageScopeKind::Channel {
+            return Ok((None, attachment_at(&message, index)?));
+        }
+    }
+    let (contact, attachment) = dm_attachment(rt, message_id, index)?;
+    if rt.vault.dm_removed(&contact)? {
+        return Err(DaemonError::NotFound("DM attachment".into()));
+    }
+    Ok((Some(contact), attachment))
 }
 
 pub(crate) fn playable_video_type(attachment: &AttachmentRef) -> Result<&'static str> {
@@ -723,51 +768,35 @@ impl DaemonCore {
         })
     }
 
-    pub(crate) async fn check_video_relays(
-        &self,
-        message_id: &str,
-        index: usize,
-        include_details: bool,
-    ) -> Result<MediaRelayStatus> {
-        let video = self.prepare_video(message_id, index).await?;
-        let ciphertext_bytes =
-            video.cap.total_bytes + u64::from(video.cap.chunk_count) * TAG_BYTES as u64;
-        self.probe_attachment_relays(
-            message_id,
-            index,
-            &video.vault,
-            video.handle,
-            ciphertext_bytes,
-            include_details,
-        )
-        .await
-    }
-
     pub(crate) async fn check_attachment_relays(
         &self,
         message_id: &str,
         index: usize,
-        include_details: bool,
+        request: RelayProbeRequest,
+        video_only: bool,
     ) -> Result<MediaRelayStatus> {
         let (vault, handle, ciphertext_bytes) = {
             let guard = self.unlocked.lock().await;
             let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
-            let attachment = message_attachment(rt, message_id, index)?;
-            let ciphertext_bytes = validate_replica_extent(&attachment)?;
+            let (contact, attachment) = relay_probe_source(rt, message_id, index)?;
+            let ciphertext_bytes = if video_only {
+                playable_video_type(&attachment)?;
+                attachment.total_bytes + u64::from(attachment.chunk_count) * TAG_BYTES as u64
+            } else {
+                validate_replica_extent(&attachment)?
+            };
+            if let Some(id) = contact
+                && rt.vault.relay_separation_enabled(&id)?
+            {
+                request.require_separation_support()?;
+            }
             let cid = parse_wbg0_or_hex_32(&attachment.blob_cid)?;
             let key = Zeroizing::new(parse_wbg0_or_hex_32(&attachment.media_key)?);
             let handle = media_replica_handle(&cid, &MediaKey::from_bytes(*key));
             (Arc::downgrade(&rt.vault), handle, ciphertext_bytes)
         };
-        self.probe_attachment_relays(
-            message_id,
-            index,
-            &vault,
-            handle,
-            ciphertext_bytes,
-            include_details,
-        )
-        .await
+        self.probe_attachment_relays(message_id, index, &vault, handle, ciphertext_bytes, request)
+            .await
     }
 
     async fn probe_attachment_relays(
@@ -777,7 +806,7 @@ impl DaemonCore {
         vault: &Weak<VaultDb>,
         handle: [u8; 32],
         ciphertext_bytes: u64,
-        include_details: bool,
+        request: RelayProbeRequest,
     ) -> Result<MediaRelayStatus> {
         // Different addresses of one router cannot add extra copies.
         let mut seen = BTreeSet::new();
@@ -785,7 +814,7 @@ impl DaemonCore {
         relays.retain(|peer| seen.insert(peer.hop_pk));
         let mut status = MediaRelayStatus {
             unchecked: relays.len(),
-            relays: include_details.then(|| {
+            relays: request.include_details.then(|| {
                 relays
                     .iter()
                     .map(|hop| RelayProbeReport {
@@ -798,17 +827,15 @@ impl DaemonCore {
             }),
             ..Default::default()
         };
-        let keys: Vec<_> = relays.iter().map(|hop| hop.hop_pk).collect();
         let reports = self
-            .probe_relay_availability(relays, handle, ciphertext_bytes)
+            .probe_relay_availability(relays.clone(), handle, ciphertext_bytes)
             .await;
         let mut guard = self.unlocked.lock().await;
         let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
         if !vault.ptr_eq(&Arc::downgrade(&rt.vault)) {
             return Err(DaemonError::VaultLocked);
         }
-        let message = attachment_message(rt, message_id)?;
-        let current = attachment_at(&message, attachment_index)?;
+        let (contact, current) = relay_probe_source(rt, message_id, attachment_index)?;
         let cid = parse_wbg0_or_hex_32(&current.blob_cid)?;
         let key = Zeroizing::new(parse_wbg0_or_hex_32(&current.media_key)?);
         if media_replica_handle(&cid, &MediaKey::from_bytes(*key)) != handle
@@ -819,9 +846,22 @@ impl DaemonCore {
         {
             return Err(DaemonError::NotFound("attachment changed".into()));
         }
-        if message.scope_kind == MessageScopeKind::Dm {
-            status.copy_goal = rt.vault.relay_copy_goal(&message.scope_id)?;
-            status.ciphertext_bytes = include_details.then_some(ciphertext_bytes);
+        if let Some(id) = contact {
+            let goal = rt.vault.relay_copy_goal(&id)?;
+            let complete = reports
+                .iter()
+                .filter(|report| report.availability == ReplicaAvailability::Complete)
+                .map(|report| &relays[report.index]);
+            if let Some((count, revision)) = rt.separated_complete(&id, complete)? {
+                // A paired browser may have enabled the rule during the probe.
+                request.require_separation_support()?;
+                status.separated_complete = Some(count);
+                status.placement_revision = Some(revision);
+                status.separated_copy_goal = goal;
+            } else {
+                status.copy_goal = goal;
+            }
+            status.ciphertext_bytes = request.include_details.then_some(ciphertext_bytes);
         }
         let count =
             u32::try_from(ciphertext_bytes.div_ceil((MEDIA_CHUNK_BYTES + TAG_BYTES) as u64))
@@ -837,7 +877,7 @@ impl DaemonCore {
             // Only an existing user-requested probe can supply range hints.
             // They never enter the browser response or durable storage.
             rt.media_sources
-                .observe(handle, keys[index], count, availability, present);
+                .observe(handle, relays[index].hop_pk, count, availability, present);
             status.unchecked -= 1;
             let (count, label) = match availability {
                 ReplicaAvailability::Complete => (&mut status.complete, "complete"),
