@@ -27,14 +27,21 @@ fi
 if [ -f "$HOME/migration" ]; then
     failure=$(cat "$HOME/migration")
     case "${0##*/} $*" in
-        'dpkg-query -W -f=${db:Status-Status} ${Version} wobbegong')
+        'dpkg-query -W -f=${db:Status-Status} ${db:Status-Eflag} ${Version} wobbegong')
             if grep -q '^sudo apt-get install ' "$HOME/calls"; then
                 case "$failure" in
                     missing-record) exit 1 ;;
-                    wrong-version) echo 'installed 0.1.4-1'; exit 0 ;;
+                    wrong-version) echo 'installed ok 0.1.4-1'; exit 0 ;;
+                    incomplete) echo 'installed reinstreq 0.1.3-1'; exit 0 ;;
+                    interrupted) echo 'half-installed reinstreq 0.1.3-1'; exit 0 ;;
                 esac
             fi
-            if [ "$failure" = missing ]; then echo 'config-files 0.1.3-1'; else echo 'installed 0.1.3-1'; fi
+            case "$failure" in
+                missing) echo 'config-files ok 0.1.3-1' ;;
+                unpacked|half-configured) echo "$failure ok 0.1.3-1" ;;
+                reinstreq) echo 'installed reinstreq 0.1.3-1' ;;
+                *) echo 'installed ok 0.1.3-1' ;;
+            esac
             exit 0 ;;
         'pacman -Q wobbegong')
             [ "$failure" != missing ] || exit 1
@@ -66,12 +73,15 @@ if [ -f "$HOME/migration" ]; then
                 signature|new-key-failure) if [ "$1" = pacman ]; then exit 1; fi ;;
             esac ;;
         'sudo apt-get install -y wobbegong'|'sudo apt-get install -y --no-remove --reinstall '*)
-            [ "$failure" != signature ]; exit $? ;;
+            [ "$failure" != signature ] && [ "$failure" != interrupted ]; exit $? ;;
         'wbg --service-vault vault list --selected') echo '{"vault_status": "found"}'; exit 0 ;;
         'wbg --service-vault ui url') echo http://127.0.0.1:28421/; exit 0 ;;
     esac
 fi
 case "${0##*/} $*" in
+    'dpkg-query -W -f=${db:Status-Status} ${db:Status-Eflag} ${Version} wobbegong')
+        grep -q '^sudo .*install -y wobbegong$' "$HOME/calls" || exit 1
+        echo 'installed ok 0.1.3-1' ;;
     'systemctl --user is-enabled '*)
         if [ -f "$HOME/unit-state" ]; then cat "$HOME/unit-state"; exit 1; fi
         echo not-found; exit 1 ;;
@@ -319,6 +329,21 @@ class RouterInstallerTests(unittest.TestCase):
     def test_repair_only_reinstalls_an_existing_package_from_the_signed_feed(self):
         self.exercise_feed_migration(repair=True)
 
+    def test_interrupted_debian_install_stops_before_package_or_service_changes(self):
+        (self.home / "os-release").write_text("ID=debian\nVERSION_ID=13\n")
+        calls = self.home / "calls"
+        for state, options in (("unpacked", ("--repair",)),
+                               ("half-configured", ("--router", "--unattended")),
+                               ("reinstreq", ("--offline-update", "0.1.4-1", "."))):
+            with self.subTest(state=state):
+                (self.home / "migration").write_text(state)
+                calls.write_text("")
+                self.sandbox("/installer", *options, expected=1)
+                self.assertIn("dpkg --audit", self.output)
+                self.assertNotIn("requires an installed", self.output)
+                self.assertEqual([line.split()[0] for line in calls.read_text().splitlines()], ["dpkg-query"])
+                self.assertFalse(self.config.exists())
+
     def test_repair_refuses_role_and_update_flags_before_setup(self):
         (self.home / "os-release").write_text("ID=debian\nVERSION_ID=13\n")
         for options in (("--repair", "--router"), ("--desktop", "--repair"),
@@ -360,9 +385,9 @@ class RouterInstallerTests(unittest.TestCase):
             if repair:
                 role = "--repair"
                 incomplete = (("downgrade", "missing-wbgd") if arch else
-                              ("missing-record", "wrong-version", "missing-wbgd"))
+                              ("missing-record", "wrong-version", "missing-wbgd", "incomplete"))
                 faults = (("missing", "decline", "new-key-failure") if arch else
-                          ("missing", "older", "signature")) + incomplete + ("success",)
+                          ("missing", "older", "signature", "interrupted")) + incomplete + ("success",)
             for fault in faults:
                 with self.subTest(arch=arch, fault=fault):
                     (self.home / "migration").write_text(fault)
@@ -380,6 +405,8 @@ class RouterInstallerTests(unittest.TestCase):
                     calls = (self.home / "calls").read_text()
                     if fault in incomplete:
                         self.assertIn("before restarting", self.output)
+                    if fault in ("incomplete", "interrupted"):
+                        self.assertIn("dpkg --audit", self.output)
                     if fault == "missing-wbgd":
                         self.assertIn("/usr/bin/wbgd", self.output)
                     self.assertEqual(source.read_text(), original.replace("wobbegong-releases", "Wobbegong")

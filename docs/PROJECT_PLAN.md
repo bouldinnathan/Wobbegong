@@ -905,6 +905,9 @@ check. Immediate restarts use the same package checks. The CLI withholds
 restart instructions if it cannot confirm the installation. Development
 `wbg updates` shows APT refresh and installation results separately and
 suggests local recovery steps for a failed APT or pacman job.
+The development installer distinguishes an interrupted Debian or Ubuntu
+transaction from an absent package. It stops before setup or repair and
+points to `dpkg --audit`. It also rechecks failed installation attempts.
 Recovery after a vault migration or interrupted package transaction,
 wider withdrawal and user notification remain open under PROD-04.
 

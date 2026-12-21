@@ -693,6 +693,43 @@ elif [ "$manager" != pacman ] && [ "$system_upgrade" = yes ]; then
     die 'Use --accept-system-upgrade only on Arch or Manjaro.'
 fi
 
+# Read the package database even when the launcher is damaged. An empty
+# revision means there is no installed package. Incomplete dpkg transactions
+# must stop setup as well as repair, before launching or restarting anything.
+read_installed_version() {
+    package_revision=
+    case "$manager" in
+        apt)
+            record=$(dpkg-query -W -f='${db:Status-Status} ${db:Status-Eflag} ${Version}' wobbegong 2>/dev/null) || {
+                [ "$?" -eq 1 ] && return 0
+                die 'Could not read the dpkg package database. Check dpkg before restarting Wobbegong.'
+            }
+            case "$record" in
+                "installed ok "?*) package_revision=${record#installed ok } ;;
+                "config-files ok "*|"not-installed ok "*) return 0 ;;
+                *) die 'The Wobbegong package is incomplete or needs attention. Keep running services open. Wait for APT and dpkg to finish, then run dpkg --audit. Resolve package errors before restarting or retrying the installer.' ;;
+            esac ;;
+        pacman)
+            record=$(pacman -Q wobbegong 2>/dev/null) || return 0
+            case "$record" in "wobbegong "?*) package_revision=${record#wobbegong } ;; esac ;;
+    esac
+    case "$package_revision" in -*|*[[:space:]]*) die 'Could not confirm the installed package version. Check the package before restarting.' ;; esac
+}
+
+if [ "$manager" = apt ] || [ "$mode" = repair ]; then
+    read_installed_version
+    installed=$package_revision
+fi
+
+install_apt_wobbegong() {
+    # A failed transaction can leave the package partially configured.
+    run_privileged apt-get "$@" || {
+        apt_status=$?
+        read_installed_version
+        return "$apt_status"
+    }
+}
+
 stage_offline_file() {
     # Never give a privileged reader a path chosen by the sender. Mirror
     # only bounded regular files under fixed names in a local root-owned tree.
@@ -710,12 +747,7 @@ offline_update() {
     key=/etc/apt/keyrings/wobbegong.gpg
     [ -f "$key" ] && [ ! -L "$key" ] ||
         die 'The installed Wobbegong publisher key is missing. Repair the original installation online.'
-    record=$(dpkg-query -W -f='${db:Status-Status} ${Version}' wobbegong 2>/dev/null) ||
-        die 'Offline updates require an existing Wobbegong installation.'
-    case "$record" in
-        "installed "?*) installed=${record#installed } ;;
-        *) die 'Offline updates require an installed Wobbegong package.' ;;
-    esac
+    [ -n "$installed" ] || die 'Offline updates require an installed Wobbegong package.'
     dpkg --compare-versions "$version" gt "$installed" ||
         die 'Choose a newer approved version. Offline reinstall and downgrade are disabled.'
     run_privileged /usr/bin/true || die 'Administrator access is required for the offline update.'
@@ -740,9 +772,10 @@ offline_update() {
     available=$(apt-cache "$@" madison wobbegong) || die 'Could not read the offline package index.'
     candidate=$(printf '%s\n' "$available" | awk '$1 == "wobbegong" && $2 == "|" { print $3; exit }')
     [ "$candidate" = "$version" ] || die 'The signed index does not match the approved version.'
-    run_privileged apt-get "$@" --only-upgrade --no-remove --no-install-recommends \
+    install_apt_wobbegong "$@" --only-upgrade --no-remove --no-install-recommends \
         install "wobbegong=$version" || die 'Offline update failed. Check the version, package integrity and installed dependencies.'
-    [ "$(dpkg-query -W -f='${db:Status-Status} ${Version}' wobbegong)" = "installed $version" ] ||
+    read_installed_version
+    [ "$package_revision" = "$version" ] ||
         die 'APT did not install the requested version. Check the installed package before restarting.'
     echo 'Verified offline update installed. Run wbg updates to check which services need a restart.'
 }
@@ -759,24 +792,12 @@ for name in wobbegong wbg wbgd; do
         *) printf 'An earlier %s command may take precedence. Use /usr/bin/%s for this package.\n' "$name" "$name" ;;
     esac
 done
-installed_package_version() {
-    # Query the package database even if the launcher has been damaged.
-    case "$manager" in
-        apt)
-            record=$(dpkg-query -W -f='${db:Status-Status} ${Version}' wobbegong 2>/dev/null) || return 1
-            case "$record" in "installed "?*) found=${record#installed } ;; *) return 1 ;; esac ;;
-        pacman)
-            record=$(pacman -Q wobbegong 2>/dev/null) || return 1
-            case "$record" in "wobbegong "?*) found=${record#wobbegong } ;; *) return 1 ;; esac ;;
-    esac
-    case "$found" in -*|*[[:space:]]*) return 1 ;; esac
-    printf '%s\n' "$found"
-}
-
 verify_package_repair() {
     # The transaction has committed. Keep the signed feed available for a retry.
     advice='Keep running services open. Check the installed package before restarting.'
-    current=$(installed_package_version) || die "Could not confirm the installed version. $advice"
+    read_installed_version
+    current=$package_revision
+    [ -n "$current" ] || die "Could not confirm the installed version. $advice"
     case "$manager" in
         apt)
             [ "$current" = "$candidate" ] || die "APT did not install the requested version. $advice" ;;
@@ -791,7 +812,7 @@ verify_package_repair() {
 }
 
 if [ "$mode" = repair ]; then
-    installed=$(installed_package_version) || die 'Repair requires an installed public Wobbegong package.'
+    [ -n "$installed" ] || die 'Repair requires an installed public Wobbegong package.'
     printf '%s\n' 'Repair reinstalls the signed Wobbegong package or upgrades it to a newer version.' \
         'It keeps your vault, router settings and update choices. It does not request a Wobbegong restart.'
 elif [ "$mode" = desktop ]; then
@@ -1202,13 +1223,17 @@ if [ "$manager" = apt ]; then
         candidate=$(printf '%s\n' "$available" | awk '$1 == "wobbegong" && $2 == "|" { print $3; exit }')
         [ -n "$candidate" ] && dpkg --compare-versions "$candidate" ge "$installed" ||
             die 'The signed feed has no current or newer Wobbegong package. Repair cancelled.'
-        run_privileged apt-get install -y --no-remove --reinstall "$@" "wobbegong=$candidate"
+        install_apt_wobbegong install -y --no-remove --reinstall "$@" "wobbegong=$candidate"
     else
         run_privileged apt-get -o APT::Update::Error-Mode=any update ||
             die 'Could not refresh APT. Check connectivity and rerun setup.'
-        run_privileged apt-get install -y wobbegong
+        install_apt_wobbegong install -y wobbegong
     fi
     commit_feed
+    if [ "$mode" != repair ]; then
+        read_installed_version
+        [ -n "$package_revision" ] || die 'Could not confirm the installed package. Check APT before restarting Wobbegong.'
+    fi
     if [ "$automatic" = yes ]; then
         run_privileged apt-get install -y unattended-upgrades
         run_privileged tee /etc/apt/apt.conf.d/52wobbegong-updates >/dev/null <<'EOF'

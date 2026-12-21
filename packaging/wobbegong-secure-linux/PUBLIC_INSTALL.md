@@ -474,6 +474,14 @@ the publisher key system-wide, even if the transaction later fails. Press
 Enter to cancel before either change. On Ubuntu and Debian, repair selects
 Wobbegong from its own feed and refuses package removals.
 
+**Interrupted Ubuntu or Debian update** — If dpkg reports an incomplete
+Wobbegong package, setup, repair and offline updates stop. Leave running
+services open. Wait for any APT or dpkg job to finish, then inspect
+the local package database with `dpkg --audit`. Resolve the reported
+errors with your system administrator before retrying. Avoid deleting
+lock files or restarting services while packages are incomplete. If
+Wobbegong is absent, use the original install command for your role.
+
 Wait for **Package repair complete**. The installer checks that APT
 installed the selected version or that pacman kept or increased the
 installed version. It also checks that `/usr/bin/wobbegong`, `/usr/bin/wbg`
