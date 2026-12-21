@@ -3971,38 +3971,56 @@ impl VaultDb {
         Ok(out)
     }
 
-    /// Visit live references in one DM, newest saved messages first. The
-    /// callback borrows one attachment at a time and must not re-enter the
-    /// vault. Returns true if more references exist beyond the limit.
+    /// Visit live references in one DM or across all saved contacts, newest
+    /// saved messages first. Blocking preserves history, removal excludes it.
+    /// The callback borrows one attachment at a time and must not re-enter
+    /// the vault. Returns true if more references exist beyond the limit.
     ///
     /// # Errors
     /// Returns an error for an unknown or removed contact, malformed data,
     /// a database failure or a rejected reference.
     pub fn visit_dm_attachments(
         &self,
-        contact_id: &str,
+        contact_id: Option<&str>,
         limit: u32,
         mut visit: impl FnMut(&str) -> Result<()>,
     ) -> Result<bool> {
         let conn = self.lock_conn()?;
-        if Self::read_dm_removed(&conn, contact_id)?
-            || !conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM contacts WHERE contact_id = ?1)",
-                [contact_id],
-                |row| row.get::<_, bool>(0),
-            )?
-        {
-            return Err(VaultError::NotFound("DM contact".into()));
-        }
-        let mut stmt = conn.prepare(
+        let (scan, filter) = if let Some(id) = contact_id {
+            if Self::read_dm_removed(&conn, id)?
+                || !conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM contacts WHERE contact_id = ?1)",
+                    [id],
+                    |row| row.get::<_, bool>(0),
+                )?
+            {
+                return Err(VaultError::NotFound("DM contact".into()));
+            }
+            ("", "AND m.scope_id = ?2")
+        } else {
+            // Walk rowids directly. The scope index groups contacts together
+            // and would require sorting all of their references before LIMIT.
+            (
+                "NOT INDEXED",
+                "AND EXISTS (SELECT 1 FROM contacts c WHERE c.contact_id = m.scope_id)
+                 AND NOT EXISTS (SELECT 1 FROM removed_dm_contacts r WHERE r.contact_id = m.scope_id)",
+            )
+        };
+        let sql = format!(
             "SELECT a.value, a.type
-             FROM messages m CROSS JOIN json_each(m.attachments_json) a
-             WHERE m.scope_kind = 'dm' AND m.scope_id = ?1 AND m.deleted = 0
+             FROM messages m {scan} CROSS JOIN json_each(m.attachments_json) a
+             WHERE m.scope_kind = 'dm' AND m.deleted = 0 AND m.attachments_json NOT IN ('', '[]')
                AND m.sender_id IN (m.scope_id, (SELECT account_id FROM local_account WHERE singleton_id = 1))
-               AND m.attachments_json NOT IN ('', '[]')
-             ORDER BY m.rowid DESC, a.key ASC LIMIT ?2",
-        )?;
-        let mut rows = stmt.query(params![contact_id, i64::from(limit) + 1])?;
+               {filter}
+             ORDER BY m.rowid DESC, a.key ASC LIMIT ?1",
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let maximum = i64::from(limit) + 1;
+        let mut rows = if let Some(id) = contact_id {
+            stmt.query(params![maximum, id])?
+        } else {
+            stmt.query([maximum])?
+        };
         for _ in 0..limit {
             let Some(row) = rows.next()? else {
                 return Ok(false);

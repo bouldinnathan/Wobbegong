@@ -2006,6 +2006,10 @@ body.pairing {
   border-top: 1px solid var(--border-strong);
   padding-top: 6px;
 }
+#dm-storage-scope {
+  width: 100%;
+  margin-block: 4px 8px;
+}
 #dm-storage-result strong {
   display: block;
   color: var(--text-primary);

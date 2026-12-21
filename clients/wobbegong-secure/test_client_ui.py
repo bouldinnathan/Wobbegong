@@ -3680,7 +3680,8 @@ globalThis.window = {
       dmEstimateCalls.push({ path, method: init.method, body });
       const replicas = body.copies * 112;
       const reserve = Math.ceil(replicas * body.reserve_percent / 100);
-      const estimate = Response.json({ ...body, references: truncateDmEstimate ? 4096 : 4, unique_files: 2,
+      const references = path === "/api/v1/dms/storage-estimate" ? 7 : 4;
+      const estimate = Response.json({ ...body, references: truncateDmEstimate ? 4096 : references, unique_files: 2,
         plaintext_bytes: 80, encryption_bytes: 32, ciphertext_bytes: 112, replica_bytes: replicas,
         reserve_bytes: reserve, total_bytes: replicas + reserve, truncated: truncateDmEstimate });
       if (holdDmEstimate) return new Promise(resolve => { releaseDmEstimate = () => resolve(estimate); });
@@ -7531,8 +7532,12 @@ if (!collectText(attachmentCard("offline.webm")).includes("Earliest reported exp
 const checksBeforeGoal = attachmentRelayChecks.length + videoRelayChecks.length;
 const previewDmStorage = () => byId.get("dm-storage-estimate-form").dispatch("submit");
 const dmReserve = byId.get("dm-storage-reserve");
+const dmStorageScope = byId.get("dm-storage-scope");
 const dmEstimate = () => collectText(byId.get("dm-storage-result")).trim();
 const uploadsBeforeEstimate = mediaUploads.length;
+if (dmStorageScope.value !== "current" || !byId.get("dm-storage-all-help").classList.contains("hidden")) {
+  throw new Error("Storage estimates should start with only this DM selected");
+}
 goalInput.value = "0";
 await previewDmStorage();
 if (!dmEstimate().includes("1 to 32") || dmEstimateCalls.length) {
@@ -7564,6 +7569,34 @@ truncateDmEstimate = false;
 if (!dmEstimate().startsWith("Partial estimate") || !dmEstimate().includes("4,096") ||
     !dmEstimate().includes("336 B total") || dmEstimateCalls.at(-1).body.reserve_percent !== 0) {
   throw new Error("A capped estimate with no spare capacity must visibly warn about the excluded history");
+}
+dmStorageScope.value = "all";
+await dmStorageScope.dispatch("change");
+if (dmEstimate() || dmEstimateCalls.length !== 2 || byId.get("dm-storage-all-help").classList.contains("hidden") ||
+    byId.get("dm-storage-estimate").textContent !== "Estimate all DMs") {
+  throw new Error("Selecting all saved DMs must explain the scope and wait for a fresh request");
+}
+await previewDmStorage();
+if (!isDeepStrictEqual(dmEstimateCalls.at(-1), { path: "/api/v1/dms/storage-estimate",
+    method: "POST", body: { copies: 3, reserve_percent: 0 } }) ||
+    !["All saved DMs", "336 B total for 3 copies", "2 distinct files across 7 attachments"].every(s => dmEstimate().includes(s)) ||
+    relayGoalChanges.length || placementChanges.length || mediaUploads.length !== uploadsBeforeEstimate ||
+    mediaDownloads.length !== downloadsBeforeGoal || seedCalls.length || relayVerifyCalls.length ||
+    attachmentRelayChecks.length + videoRelayChecks.length !== checksBeforeGoal) {
+  throw new Error("Estimate all saved DMs with one count, no settings changes and no relay traffic");
+}
+holdDmEstimate = true;
+const delayedAggregate = previewDmStorage();
+await waitForUi(() => releaseDmEstimate, "Expected an outstanding all-DM estimate");
+holdDmEstimate = false;
+dmStorageScope.value = "current";
+await dmStorageScope.dispatch("change");
+await previewDmStorage();
+releaseDmEstimate();
+releaseDmEstimate = null;
+await delayedAggregate;
+if (!dmEstimate().includes("This DM") || !dmEstimate().includes("across 4 attachments") || dmEstimate().includes("All saved DMs")) {
+  throw new Error("A late all-DM estimate must not replace a newer single-DM estimate");
 }
 await goalForm.dispatch("submit");
 if (dmEstimate() || relayGoalChanges.length !== 1 || relayGoalChanges[0].contact_id !== bobAlertsContact ||
@@ -8445,6 +8478,8 @@ if (findSharedVideo.classList.contains("hidden") || !followSharedVideo.classList
 await emitSharedVideo(1008, "playback");
 goalInput.value = "2";
 await goalInput.dispatch("input");
+dmStorageScope.value = "all";
+await dmStorageScope.dispatch("change");
 holdDmEstimate = true;
 const previousDmEstimate = previewDmStorage();
 await waitForUi(() => releaseDmEstimate, "Expected a local storage request before switching DMs");
@@ -8452,7 +8487,9 @@ await contactButton("navigator").click();
 holdDmEstimate = false;
 releaseDmEstimate();
 await previousDmEstimate;
-if (dmEstimate() || dmReserve.value !== "10") throw new Error("A late storage estimate cannot follow a user across DMs");
+if (dmEstimate() || dmReserve.value !== "10" || dmStorageScope.value !== "current") {
+  throw new Error("A late estimate and all-DM scope cannot follow a user across DMs");
+}
 if (![findSharedVideo, followSharedVideo].every((button) => button.classList.contains("hidden")) ||
     watchActivityTimeouts.size) {
   throw new Error("Leaving the DM must clear its live video activity");

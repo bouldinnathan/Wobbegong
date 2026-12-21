@@ -3011,30 +3011,37 @@ fn execute_subcommand(
                         (method, "/api/v1/host/relay-uploads".into(), body, None)
                     }
                     "compact" => return media_compact_command(data_dir, &rest),
-                    "estimate-dm" => {
-                        const USAGE: &str = "Use wbg media estimate-dm CONTACT_ID --copies 1..32 [--reserve-percent 0..100].";
+                    "estimate-dm" | "estimate-dms" => {
+                        let usage = if sub == "estimate-dms" {
+                            "Use wbg media estimate-dms --copies 1..32 [--reserve-percent 0..100]."
+                        } else {
+                            "Use wbg media estimate-dm CONTACT_ID --copies 1..32 [--reserve-percent 0..100]."
+                        };
                         let copies = take_opt(&mut rest, "--copies")?
                             .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
                             .and_then(|s| s.parse::<u8>().ok())
                             .filter(|n| (1..=32).contains(n))
-                            .ok_or(USAGE)?;
+                            .ok_or(usage)?;
                         let reserve_percent = match take_opt(&mut rest, "--reserve-percent")? {
                             None => 10,
                             Some(s) if s.bytes().all(|b| b.is_ascii_digit()) => {
-                                s.parse::<u8>().ok().filter(|&n| n <= 100).ok_or(USAGE)?
+                                s.parse::<u8>().ok().filter(|&n| n <= 100).ok_or(usage)?
                             }
-                            _ => return Err(USAGE.into()),
+                            _ => return Err(usage.into()),
                         };
-                        let [contact] = rest.as_slice() else {
-                            return Err(USAGE.into());
+                        let path = match (sub.as_str(), rest.as_slice()) {
+                            ("estimate-dms", []) => "/api/v1/dms/storage-estimate".to_owned(),
+                            ("estimate-dm", [contact])
+                                if !contact.trim().is_empty() && !contact.starts_with('-') =>
+                            {
+                                let seg = percent_encode_segment(contact);
+                                format!("/api/v1/dms/{seg}/storage-estimate")
+                            }
+                            _ => return Err(usage.into()),
                         };
-                        if contact.trim().is_empty() || contact.starts_with('-') {
-                            return Err(USAGE.into());
-                        }
-                        let seg = percent_encode_segment(contact);
                         (
                             "POST",
-                            format!("/api/v1/dms/{seg}/storage-estimate"),
+                            path,
                             Some(json!({ "copies": copies, "reserve_percent": reserve_percent })),
                             None,
                         )
@@ -3649,8 +3656,10 @@ fn usage_text() -> &'static str {
         "    Review the sender and timestamps in a terminal. Type DELETE to confirm or press Enter to cancel.\n",
         "  media <upload|download>\n",
         "  media estimate-dm <CONTACT_ID> --copies 1..32 [--reserve-percent 0..100]\n",
-        "    Estimate encrypted attachment storage with a 10% reserve by default.\n",
-        "    Uses local records only. No uploads, reservations or setting changes.\n",
+        "  media estimate-dms --copies 1..32 [--reserve-percent 0..100]\n",
+        "    Plan encrypted attachment storage for one chat or all visible saved DMs.\n",
+        "    Apply one hypothetical copy count to all files with a 10% reserve by default.\n",
+        "    Local records only. No uploads, storage grants, reservations or setting changes.\n",
         "  media limit [MIB|default]  Read, save, or clear the host limit for next startup\n",
         "  media limit apply           Apply the saved media cap to the running daemon\n",
         "  media relay-limit [0-32|default]  Save the relay attempt limit for new attachments\n",

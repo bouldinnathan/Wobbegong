@@ -8521,6 +8521,90 @@ async fn send_video_reference(
     pct_seg(sent["message"]["message_id"].as_str().unwrap())
 }
 
+#[tokio::test]
+async fn saved_dm_estimate_counts_shared_payloads_once_and_respects_removal() {
+    const ESTIMATE: &str = "/api/v1/dms/storage-estimate";
+    let tmp = TempDir::new().unwrap();
+    let (owner, first, first_id) = media_dm_pair(tmp.path(), "dm-estimate-test").await;
+    let api = IpcTestClient::from_handle(&owner);
+    let second = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join("second"), false))
+        .await
+        .unwrap();
+    let other = IpcTestClient::from_handle(&second);
+    let account = json!({"alias": "Second", "passphrase": "dm-estimate-test"});
+    let (_, created) = other.post("/api/v1/account/create", account).await;
+    let second_id = created["account_id"].as_str().unwrap();
+    let (_, invite) = api.post("/api/v1/invites/create", json!({})).await;
+    let (_, accepted) = other
+        .post(
+            "/api/v1/invites/accept",
+            json!({"invite_code": invite["invite_code"]}),
+        )
+        .await;
+    let owner_id = accepted["contact_id"].as_str().unwrap();
+
+    // Model an independently received reference to an existing payload.
+    // The owner cannot forward its key directly into a different DM.
+    let (_, reused) = wbg_crypto::encrypt_media(&[8], "video/webm").unwrap();
+    let (_, fresh) = wbg_crypto::encrypt_media(&[8], "video/webm").unwrap();
+    send_video_reference(&api, &first_id, &reused).await;
+    send_video_reference(&other, owner_id, &reused).await;
+    send_video_reference(&other, owner_id, &fresh).await;
+    let history = format!("/api/v1/dms/{}/messages", pct_seg(second_id));
+    wait_until(Duration::from_secs(4), || async {
+        api.get(&history).await.1["messages"]
+            .as_array()
+            .is_some_and(|items| items.len() == 2)
+    })
+    .await;
+    let plan = json!({"copies": 3, "reserve_percent": 10});
+    let expected = json!({
+        "copies": 3, "reserve_percent": 10, "references": 3, "unique_files": 2,
+        "plaintext_bytes": 2, "encryption_bytes": 32, "ciphertext_bytes": 34,
+        "replica_bytes": 102, "reserve_bytes": 11, "total_bytes": 113, "truncated": false
+    });
+    let owner_dir = tmp.path().join("owner");
+    let result = tokio::task::spawn_blocking(move || {
+        run_wbg_cli(
+            env!("CARGO_BIN_EXE_wbg"),
+            &owner_dir,
+            &["media", "estimate-dms", "--copies", "3"],
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(result, expected);
+    assert_eq!(
+        api.post(
+            "/api/v1/contacts/dm-blocks",
+            json!({"contact_id": second_id, "blocked": true})
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(api.post(ESTIMATE, plan.clone()).await, (200, expected));
+    assert_eq!(
+        api.post(
+            "/api/v1/contacts/removal",
+            json!({"contact_id": second_id, "removed": true})
+        )
+        .await
+        .0,
+        200
+    );
+    let first_only = format!("/api/v1/dms/{}/storage-estimate", pct_seg(&first_id));
+    let remaining = api.post(&first_only, plan.clone()).await;
+    assert_eq!(remaining.1["references"], 1);
+    assert_eq!(remaining.1["total_bytes"], 57);
+    assert_eq!(api.post(ESTIMATE, plan.clone()).await, remaining);
+    assert_eq!(api.post("/api/v1/account/lock", json!({})).await.0, 200);
+    assert_eq!(api.post(ESTIMATE, plan).await.0, 403);
+    second.shutdown().await;
+    first.shutdown().await;
+    owner.shutdown().await;
+}
+
 async fn partial_repair_source(
     part: wbg_crypto::EncryptedChunk,
     reading: Arc<Notify>,

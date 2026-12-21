@@ -175,10 +175,11 @@ impl DaemonCore {
     }
 
     /// Plan from local attachment metadata only. Count the same encrypted
-    /// payload once even if it appears under several filenames or encodings.
+    /// payload once even when shared across DMs. One hypothetical placement
+    /// and copy count apply throughout, regardless of the saved upload goals.
     pub(crate) async fn estimate_dm_storage(
         self: &Arc<Self>,
-        contact_id: &str,
+        contact_id: Option<&str>,
         request: DmStorageEstimateRequest,
     ) -> Result<serde_json::Value> {
         let DmStorageEstimateRequest {
@@ -191,14 +192,14 @@ impl DaemonCore {
             ));
         }
         let core = Arc::clone(self);
-        let contact_id = contact_id.to_owned();
+        let contact_id = contact_id.map(str::to_owned);
         tokio::task::spawn_blocking(move || {
             let guard = core.unlocked.blocking_lock();
             let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
             let mut references = 0u32;
             let mut files = HashMap::new();
             let invalid = || VaultError::InvalidInput("inconsistent DM attachment metadata".into());
-            let truncated = rt.vault.visit_dm_attachments(&contact_id, ESTIMATE_REFERENCES, |raw| {
+            let truncated = rt.vault.visit_dm_attachments(contact_id.as_deref(), ESTIMATE_REFERENCES, |raw| {
                 let att: AttachmentRef = serde_json::from_str(raw).map_err(|_| invalid())?;
                 let handle = saved_media_handle(&att.blob_cid, &att.media_key).ok_or_else(invalid)?;
                 let extent = validate_replica_extent(&att).map_err(|_| invalid())?;

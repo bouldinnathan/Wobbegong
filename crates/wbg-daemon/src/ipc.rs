@@ -2785,8 +2785,11 @@ async fn dispatch_json_route(
         ("POST", ["api", "v1", "dms", "attachments"]) => {
             to_val(core.list_dm_media(None, parse_json_body(body)?).await?)
         }
+        ("POST", ["api", "v1", "dms", "storage-estimate"]) => {
+            core.estimate_dm_storage(None, parse_json_body(body)?).await
+        }
         ("POST", ["api", "v1", "dms", contact_id, "storage-estimate"]) => {
-            core.estimate_dm_storage(contact_id, parse_json_body(body)?)
+            core.estimate_dm_storage(Some(contact_id), parse_json_body(body)?)
                 .await
         }
         ("POST", ["api", "v1", "dms", contact_id, "attachments"]) => to_val(

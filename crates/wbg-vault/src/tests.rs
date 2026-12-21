@@ -860,8 +860,14 @@ fn dm_attachment_search_uses_current_contacts_and_excludes_other_messages() {
     ] {
         let mut message = sample_message(id, kind, scope, "fixture");
         message.sender_id = sender.to_owned();
-        message.attachments_json =
-            r#"[{"filename":"coral-photo.png","total_bytes":10}]"#.to_owned();
+        if id == "carol-file" {
+            // Saved later than Bob's file despite the sender's earlier timestamp.
+            message.created_at_ms -= 1000;
+        }
+        message.attachments_json = serde_json::json!([{
+            "filename": "coral-photo.png", "total_bytes": 10, "blob_cid": id
+        }])
+        .to_string();
         vault.put_message(&message).unwrap();
     }
     vault
@@ -885,8 +891,37 @@ fn dm_attachment_search_uses_current_contacts_and_excludes_other_messages() {
     };
     assert_eq!(search(None), ["carol-file", "bob-file"]);
     assert_eq!(search(Some(bob)), ["bob-file"]);
+
+    let estimate = |contact_id, limit| {
+        let mut files = Vec::new();
+        let truncated = vault.visit_dm_attachments(contact_id, limit, |raw| {
+            let file: serde_json::Value = serde_json::from_str(raw).unwrap();
+            files.push(file["blob_cid"].as_str().unwrap().to_owned());
+            Ok(())
+        })?;
+        Ok::<_, VaultError>((files, truncated))
+    };
+    // The original canary message in Bob's history also has an attachment.
+    let bob_files = estimate(Some(bob), 2).unwrap();
+    assert_eq!(bob_files.0, ["bob-file", "aa"]);
+    assert!(!bob_files.1);
+    vault.set_dm_blocked(carol, true).unwrap();
+    let (files, truncated) = estimate(None, 2).unwrap();
+    assert_eq!(files, ["carol-file", "bob-file"]);
+    assert!(truncated);
+    vault.set_dm_removed(carol, true).unwrap();
+    assert_eq!(estimate(None, 2).unwrap(), bob_files);
+    for excluded in [carol, "WBG0:unknown"] {
+        assert!(matches!(
+            estimate(Some(excluded), 2),
+            Err(VaultError::NotFound(_))
+        ));
+    }
+    vault.set_dm_removed(carol, false).unwrap();
+    vault.set_dm_blocked(carol, false).unwrap();
     vault.delete_contact(carol).unwrap();
     assert_eq!(search(None), ["bob-file"]);
+    assert_eq!(estimate(None, 2).unwrap(), bob_files);
 }
 
 #[test]

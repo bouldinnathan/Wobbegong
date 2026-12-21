@@ -1168,7 +1168,7 @@
     if (target) mergeMessageChange(target, change);
     if (deleted) {
       if ((data.scope_kind || target?.scope_kind) === "dm" &&
-          (data.scope_id || target?.scope_id) === state.activeContactId) clearDmStorageEstimate();
+          dmEstimateIncludes(data.scope_id || target?.scope_id)) clearDmStorageEstimate();
       clearDeletedReferences(new Map([[id, attachments]]));
       refreshPendingDms(id);
       if (data.scope_kind === "dm" || target?.scope_kind === "dm") void refreshDmUnreadCounts();
@@ -1239,7 +1239,7 @@
     }
     state.messagesByScope.set(key, list);
     const current = idx >= 0 ? list[idx] : msg;
-    if (msg.scope_kind === "dm" && msg.scope_id === state.activeContactId &&
+    if (msg.scope_kind === "dm" && dmEstimateIncludes(msg.scope_id) &&
         ((!historyRemovals && msg.attachments?.length) || (msg.deleted && previousAttachments.length))) {
       clearDmStorageEstimate();
     }
@@ -3291,7 +3291,7 @@
         if (relayRepairView || offlineDm || activeModal === el("modal-spaces") ||
             activeModal === el("modal-space-rules")) closeModals();
         setSpaceInvitations([]);
-        clearDmStorageEstimate();
+        resetDmStorageEstimate();
         clearDmSeedHints();
         dmSeedNotes.clear();
         clearOfflineSaveSubmissions();
@@ -3472,6 +3472,7 @@
     const restored = previous && [...previous.removedContacts.keys()].some(id => !removedContacts.has(id));
     const removed = [...removedContacts.keys()].some(id => !previous?.removedContacts.has(id));
     state.dmBlocks = { revision: snapshot.revision, blockedContacts: new Set(snapshot.blocked_contacts), removedContacts };
+    if ((removed || restored) && el("dm-storage-scope").value === "all") clearDmStorageEstimate();
     if (removed) hideRemovedContacts();
     refreshWarningContacts();
     if (removed || restored) renderRemovedContacts();
@@ -3686,8 +3687,8 @@
     el("dm-relay-copy-controls").classList.toggle("hidden", !id);
     const value = id ? String(state.relayCopyGoals.goals.get(id) || 0) : "";
     if (form.dataset.contactId !== id || form.dataset.savedCopies !== value) {
-      if (form.dataset.contactId !== id) el("dm-storage-reserve").value = "10";
-      clearDmStorageEstimate();
+      if (form.dataset.contactId !== id) resetDmStorageEstimate();
+      else clearDmStorageEstimate();
       form.dataset.contactId = id;
       form.dataset.savedCopies = value;
       input.value = value;
@@ -3697,14 +3698,29 @@
     el("dm-relay-copy-save").disabled = input.disabled;
     el("dm-storage-estimate").disabled = input.disabled || Boolean(dmEstimateRequest);
     el("dm-storage-reserve").disabled = input.disabled;
+    el("dm-storage-scope").disabled = input.disabled;
   }
 
   let dmEstimateRequest = null;
 
+  function dmEstimateIncludes(contactId) {
+    return contactId === state.activeContactId || (el("dm-storage-scope").value === "all" && !dmRemoved(contactId));
+  }
+
+  function resetDmStorageEstimate() {
+    el("dm-storage-scope").value = "current";
+    el("dm-storage-reserve").value = "10";
+    clearDmStorageEstimate();
+  }
+
   function clearDmStorageEstimate() {
     dmEstimateRequest = null;
     el("dm-storage-result").replaceChildren();
-    el("dm-storage-estimate").disabled = el("dm-relay-copy-goal").disabled;
+    const all = el("dm-storage-scope").value === "all";
+    el("dm-storage-all-help").classList.toggle("hidden", !all);
+    const button = el("dm-storage-estimate");
+    button.textContent = all ? "Estimate all DMs" : "Estimate this DM";
+    button.disabled = el("dm-relay-copy-goal").disabled;
   }
 
   async function estimateDmStorage(event) {
@@ -3712,6 +3728,9 @@
     const scope = currentScope();
     const goal = el("dm-relay-copy-goal");
     const reserve = el("dm-storage-reserve");
+    const selection = el("dm-storage-scope").value;
+    if (selection !== "current" && selection !== "all") return;
+    const all = selection === "all";
     if (dmEstimateRequest || !state.unlocked || !state.relayCopyGoals || state.relayGoalUpdate ||
         scope?.kind !== "dm" || scope.id !== el("dm-relay-copy-form").dataset.contactId) return;
     const result = el("dm-storage-result");
@@ -3727,12 +3746,13 @@
     const request = dmEstimateRequest = { copies, reserve_percent: percent };
     const session = state.mediaSession;
     const current = () => dmEstimateRequest === request && state.unlocked && state.mediaSession === session &&
-      state.navMode === "dm" && state.activeContactId === scope.id &&
+      state.navMode === "dm" && state.activeContactId === scope.id && el("dm-storage-scope").value === selection &&
       Number(goal.value) === copies && Number(reserve.value) === percent;
     el("dm-storage-estimate").disabled = true;
     status("Estimating from local attachments…");
     try {
-      const data = await apiRequest("POST", "/api/v1/dms/" + encodeURIComponent(scope.id) + "/storage-estimate", request);
+      const path = all ? "/api/v1/dms/storage-estimate" : "/api/v1/dms/" + encodeURIComponent(scope.id) + "/storage-estimate";
+      const data = await apiRequest("POST", path, request);
       if (!current()) return;
       const { references, unique_files: files, plaintext_bytes: plain, encryption_bytes: tags,
         ciphertext_bytes: encrypted, replica_bytes: replicas, reserve_bytes: extra, total_bytes: total } = data;
@@ -3745,7 +3765,8 @@
       result.replaceChildren();
       if (data.truncated) result.appendChild(makeEl("strong", "estimate-warning",
         "Partial estimate · Only the newest 4,096 attachment references are included."));
-      result.appendChild(makeEl("strong", "", formatByteSize(total) + " total for " + copies +
+      result.appendChild(makeEl("strong", "", (all ? "All saved DMs" : "This DM") + " · " +
+        formatByteSize(total) + " total for " + copies +
         (copies === 1 ? " copy" : " copies") + " with " + percent + "% reserve"));
       result.appendChild(makeEl("div", "", files + (files === 1 ? " distinct file" : " distinct files") +
         " across " + references + (references === 1 ? " attachment." : " attachments.")));
@@ -3754,7 +3775,7 @@
       result.appendChild(makeEl("div", "", formatByteSize(replicas) + " encrypted + " +
         formatByteSize(extra) + " reserve. Excludes database and disk overhead."));
     } catch (err) {
-      if (current()) status(err.status === 400 ? "Could not verify the attachment sizes in this DM." :
+      if (current()) status(err.status === 400 ? "Could not verify the selected attachment sizes." :
         "Estimate unavailable. Check that Wobbegong is up to date and try again.");
     } finally {
       if (dmEstimateRequest === request) {
@@ -4789,6 +4810,8 @@
         // The daemon has subscribed by now. Reload local snapshots before
         // applying queued messages, while reading vault lock notices immediately.
         const current = () => state.eventAbortController === controller && state.unlocked;
+        // An estimate made during reconnection can miss changes in other DMs.
+        if (current()) clearDmStorageEstimate();
         const pendingEvents = [];
         const scope = currentScope();
         const snapshots = [refreshContacts(), refreshDmUnreadCounts()];
@@ -4869,6 +4892,7 @@
         if (state.eventAbortController === controller) {
           state.eventAbortController = null;
           state.streamConnected = false;
+          clearDmStorageEstimate();
           renderInspectorMembersPane();
           clearStaleSavedDiscordView();
           clearSharedVideoActivity();
@@ -18897,6 +18921,7 @@
     el("offline-dm-copy").addEventListener("click", copyOfflineDm);
     el("dm-relay-copy-form").addEventListener("submit", saveRelayCopyGoal);
     el("dm-storage-estimate-form").addEventListener("submit", estimateDmStorage);
+    el("dm-storage-scope").addEventListener("change", clearDmStorageEstimate);
     el("dm-storage-reserve").addEventListener("input", clearDmStorageEstimate);
     el("dm-relay-copy-goal").addEventListener("input", clearDmStorageEstimate);
     el("dm-placement-mode").addEventListener("change", event => {

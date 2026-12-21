@@ -334,31 +334,45 @@ same file can use the same copy, so avoid adding their estimates together.
 No capacity or credit is granted. Detailed DM checks expose the encrypted
 size of one copy as `ciphertext_bytes` in the terminal.
 
-### Estimate storage for a DM
+### Estimate storage for one or all DMs
 
 In development builds, open a DM and choose **Inspector → Security**.
-Enter 1–32 under **Relay copy goal for this DM** and choose **Estimate this
-DM**. You can try different goals without saving. The reserve defaults to
-10% and accepts whole percentages from 0 to 100.
+Enter 1–32 under **Relay copy goal for this DM**. Choose **This DM** or
+**All saved DMs**, then select **Estimate this DM** or **Estimate all DMs**.
+The preview uses that copy count for every included file without changing
+any saved settings. The reserve defaults to 10% and accepts whole
+percentages from 0 to 100.
 
-To try three copies from the terminal, replace `CONTACT_ID` with the
-contact's ID. Add `--reserve-percent 20` to try a 20% reserve.
+To try three copies across all saved DMs from the terminal, run
 
 ```sh
-wbg media estimate-dm CONTACT_ID --copies 3
+wbg media estimate-dms --copies 3
 ```
 
-The estimate reads the attachment records saved for this DM. Reusing the
-same encrypted file counts once. Uploading the same original again with
-new encryption can count twice. For example, four references to two files
-totaling 131,097 bytes plus 64 bytes of encryption tags need 131,161 bytes
-per copy. Three copies plus a 10% reserve take 432,832 bytes, rounding the
-reserve up once.
+For just one conversation, replace `CONTACT_ID` with the contact's ID.
+Either command accepts the optional reserve percentage.
 
-Beyond 4,096 references, the result is marked partial and includes only
-the newest saved references. Deleted messages are excluded. This local
-snapshot does not check availability, contact routers, upload anything,
-allocate space or award credit. It excludes disk and database overhead.
+```sh
+wbg media estimate-dm CONTACT_ID --copies 3 --reserve-percent 20
+```
+
+Reusing a GIF in the same DM counts once. **Share to another DM** protects
+the new audience with fresh encryption, so it counts as a separate file.
+If the same encrypted payload already appears in multiple chats, the
+combined estimate counts it once.
+For example, four references to two files totaling 131,097 bytes plus 64
+bytes of encryption tags need 131,161 bytes per copy. Three copies plus a
+10% reserve take 432,832 bytes, rounding the reserve up once.
+
+The combined estimate assumes the same routers could hold the copies for
+both chats. Separate destinations can require more space. The estimate
+doesn't change who can read a file, check availability, contact routers,
+upload files, allocate space or award credit. It excludes disk and database
+overhead.
+
+Only the newest 4,096 saved attachment references in the chosen scope
+count. Larger results are marked partial. Deleted messages and removed
+contacts are excluded. Blocking a contact keeps the saved history in scope.
 
 ### Choose where new DM files go
 

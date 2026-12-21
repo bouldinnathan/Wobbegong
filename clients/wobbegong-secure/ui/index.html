@@ -658,6 +658,11 @@
             <p id="dm-relay-copy-feedback" class="muted-note" role="status"></p>
           </form>
           <form id="dm-storage-estimate-form" autocomplete="off" novalidate>
+            <label for="dm-storage-scope" class="field-label">Estimate storage for</label>
+            <select id="dm-storage-scope" class="field-input" aria-describedby="dm-storage-help">
+              <option value="current" selected>This DM</option>
+              <option value="all">All saved DMs</option>
+            </select>
             <label for="dm-storage-reserve" class="field-label">Reserve (%)</label>
             <div class="inline-row">
               <input id="dm-storage-reserve" class="field-input" type="number" inputmode="numeric"
@@ -665,7 +670,9 @@
               <button type="submit" id="dm-storage-estimate" class="btn btn-sm btn-secondary"
                       aria-describedby="dm-storage-help">Estimate this DM</button>
             </div>
-            <p id="dm-storage-help" class="muted-note">Preview the goal above without saving. Counts repeated encrypted files once. No router contact, uploads, reservations or credit.</p>
+            <p id="dm-storage-help" class="muted-note">Preview the copy count above without saving. Identical encrypted files count once.
+              <span id="dm-storage-all-help" class="hidden">Use one count across all saved DMs, including blocked contacts. Excludes deleted messages and removed contacts.</span>
+              No router contact, uploads, reservations or credit.</p>
             <div id="dm-storage-result" class="muted-note" role="status" aria-atomic="true"></div>
           </form>
         </div>
