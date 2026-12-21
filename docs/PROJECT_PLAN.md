@@ -907,7 +907,11 @@ and the invited Beta review remain separate checks.
   An isolated Linux trial with the default managed layout refused both
   an empty state disk and a complete profile from another router. Restoring
   an encrypted cold backup returned the original fingerprint on TCP 19410.
-  Repeat with an independent operator and verify retrieval of hosted data.
+  In a [hosted data check](LINUX_HOSTING.md#check-hosted-data-after-restoring-a-router)
+  at `2e9f2e2`, the restored router retained media limits and expiry,
+  delivered a queued DM once and served an authenticated three-part file
+  with the sender offline. A [short mixed workload](ROUTER_LINKS.md#resource-limits-and-remaining-risks)
+  also passed. Repeat with an independent operator and durable storage.
 
 - [ ] BETA-04 Record the exact build, environments, results, blockers and owner decision under B-02 before expanding invitations.
 

@@ -147,6 +147,24 @@ encrypted attachment retrieved by a fresh client with the uploader offline.
    offline attachment, or check `wbg router links` on the router. Stop
    on any identity mismatch and check the selected directory and disk.
 
+### Check hosted data after restoring a router
+
+For a private trial, use a non-sensitive file and two test accounts. Keep
+the sender's original. Before stopping the router, record its identity
+with `wbg router fingerprint`. Note the media quota, reserve, active copies
+and next expiry from `wbg router status`.
+Have the recipient disconnect and wait for **Stored remotely** on a new
+test DM. Stop the sender too. Back up the stopped router as described above.
+
+After restoring the router, compare the saved fingerprint, limits, copy
+count and expiry before allowing either client back online. Start only the
+recipient. Check that the queued message appears once. On the earlier
+attachment, [verify the full copy](MEDIA.md#verify-a-full-relay-copy) from
+the restored router. This development check reads every part from that
+router even when another copy exists. Bring the sender back online and
+check for **Delivered** or **Read**. A successful read checks one file
+at that moment. It cannot prove that every hosted file survived.
+
 ### When a router cannot verify its identity
 
 Development builds after v0.1.4 refuse to replace a missing `hop.key`

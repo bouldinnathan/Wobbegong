@@ -505,6 +505,22 @@ recommendation list by itself controls selection only.
 | [Directory](../crates/wbg-vault/src/relay_dht.rs) | 64 MiB and 16,384 rows total, 4 MiB and 1,024 rows per writer | A new writer key is a new identity. Database and filesystem overhead are extra. |
 | [Packaged service](../packaging/wobbegong-secure-linux/public-router.service.in) | 256 MiB memory and 25% of one CPU. [Media defaults](#change-router-limits) are 64 MiB and 24-hour retention for new replicas. | Separate [upload staging](../crates/wbg-daemon/src/replicas.rs) allows 32 uploads or 64 MiB. These limits do not cap total disk use. |
 
+A short Linux trial at `2e9f2e2` ran one managed router and two clients
+in an isolated network. All processes shared a transient systemd unit
+limited to 256 MiB and 25% of one CPU. The router allowed 256 KiB/s each
+for forwarding and hosted reads. After an encrypted cold restore, the
+recipient collected one pending DM and verified a three-part attachment
+with the sender offline. The original sender then received the receipt.
+
+In the next 24 seconds, the clients completed 24 full reads of that
+131,089-byte file and exchanged 12 DMs in alternating directions. Median
+time through delivery confirmation was 69 ms. The slowest was 109 ms.
+Median read time was about two seconds. The restored router peaked at
+19,564 KiB resident memory. Its state files totaled 266,407 logical bytes
+before and after the read interval. The trial used memory-backed storage,
+one machine and a small fixed workload. These measurements cannot predict
+disk growth or performance with independent users.
+
 Before admitting public operators, measure memory, disk growth, bandwidth
 sharing and recovery under sustained load. Confirm service limits on
 the actual host, agree who handles abuse reports and verify emergency
