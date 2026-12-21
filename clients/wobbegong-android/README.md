@@ -115,6 +115,17 @@ Only an allow or pause signal goes to the local engine. If the signal
 stops, permission expires within 15 seconds. The app provides no background
 router or storage service for other people.
 
+## If Wobbegong cannot start
+
+In development builds of **Wobbegong Test** and **Wobbegong Trial**, tap
+**Try again** on the error screen. This restarts the installed app’s local
+engine once. Unlock your existing vault when prompted. Retrying does not
+check for updates or download an APK.
+
+If the screen still cannot load, check that your system WebView is enabled.
+Keep Wobbegong installed and leave its app data intact to protect your vault.
+On the signed trial, **Version & updates** is also available from this screen.
+
 ## Update a signed trial
 
 The trial channel needs a published, signed APK before the first install.

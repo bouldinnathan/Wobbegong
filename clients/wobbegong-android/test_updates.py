@@ -139,6 +139,7 @@ import org.wobbegong.android.test.AppUpdates.Policy;
 import org.wobbegong.android.test.DocumentExport.Source;
 import org.wobbegong.android.test.MainActivity.TransferPolicy;
 import org.wobbegong.android.test.MainActivity.RestartRequest;
+import org.wobbegong.android.test.MainActivity.StartupRetry;
 public class Check {
     private static void documentExports() throws IOException {
         String base = "/android/video-export/";
@@ -256,6 +257,14 @@ public class Check {
         documentExports();
         wifiReplies();
         updateRecovery();
+        StartupRetry retry = new StartupRetry();
+        assert !retry.take(false, false, true, false);  // Paused.
+        assert !retry.take(true, true, true, false);    // Closing.
+        assert !retry.take(true, false, false, false);  // Old failure screen.
+        assert !retry.take(true, false, true, true);    // Another session or file picker.
+        assert retry.take(true, false, true, false);
+        assert !retry.take(true, false, true, false);   // Duplicate tap.
+        assert new StartupRetry().take(true, false, true, false);
         assert TransferPolicy.power(true, 60, false, 1);
         assert TransferPolicy.power(true, 100, false, 0);
         assert !TransferPolicy.power(false, 100, false, 0);

@@ -481,8 +481,11 @@ screen locks an open vault. The user chooses when to contact GitHub.
 The host browser and Java checks cover the entry points, navigation
 rules and [update recovery guidance](../clients/wobbegong-android/README.md#if-an-update-stops)
 for interrupted downloads, blocked installs, storage and package conflicts.
-The signed APK, Android startup recovery and in-place installation still
-need a device trial.
+Both Android builds offer [Try again](../clients/wobbegong-android/README.md#if-wobbegong-cannot-start)
+when startup fails. A retry starts a fresh locked session without
+downloading an update. Local Java checks rejected duplicate taps, a stale
+screen and attempts during another session. The signed APK, engine and
+WebView recovery and in-place installation still need a device trial.
 
 The Android trial labels its local default **Phone only** and hides
 remote host fields until the user enables Router only. The hosted phone

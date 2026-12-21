@@ -27,6 +27,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
@@ -82,16 +83,18 @@ public final class MainActivity extends Activity {
         startClient();
     }
 
+    private boolean clientBusy() {
+        return active != null || documentPicker.isOpen() || documentExport.isOpen();
+    }
+
     private void startClient() {
-        if (active != null || documentPicker.isOpen() || documentExport.isOpen()) {
-            return;
-        }
+        if (!resumed || isFinishing() || isDestroyed() || clientBusy()) return;
         showMessage("Starting Wobbegong…");
         Session session = new Session();
         active = session;
         nativeWorker.execute(session::run);
         startupTimeout = () -> failClient(session,
-            "Wobbegong took too long to start. Close and reopen the app.");
+            "Wobbegong took too long to start.");
         mainHandler.postDelayed(startupTimeout, 15_000);
     }
 
@@ -120,14 +123,18 @@ public final class MainActivity extends Activity {
         Session previous = active;
         active = null;
         wifiScan.cancel();
+        if (previous != null) {
+            previous.stop();
+        }
         if (webView != null) {
             WebView previousView = webView;
             webView = null;
             showMessage("Wobbegong is locked.");
-            previousView.destroy();
-        }
-        if (previous != null) {
-            previous.stop();
+            try {
+                previousView.destroy();
+            } catch (RuntimeException | LinkageError unavailable) {
+                // A failed WebView provider may also reject cleanup. The engine is stopping.
+            }
         }
     }
 
@@ -221,24 +228,49 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void showStartupFailure(String message) {
-        if (!updatesAvailable) {
-            showMessage(message);
-            return;
+    // Each native failure screen can request at most one new session.
+    static final class StartupRetry {
+        private boolean used;
+
+        boolean take(boolean resumed, boolean closing, boolean visible, boolean busy) {
+            if (used || !resumed || closing || !visible || busy) return false;
+            used = true;
+            return true;
         }
+    }
+
+    private void showStartupFailure(String message) {
+        ScrollView screen = new ScrollView(this);
+        screen.setFillViewport(true);
         LinearLayout pane = new LinearLayout(this);
         pane.setOrientation(LinearLayout.VERTICAL);
         pane.setGravity(Gravity.CENTER);
         TextView label = new TextView(this);
         label.setGravity(Gravity.CENTER);
         label.setPadding(24, 24, 24, 24);
-        label.setText(message);
+        label.setText(message + "\n\nTry again to restart Wobbegong. Unlock your vault when asked. "
+            + "Keep the app installed and do not clear its data.");
         pane.addView(label);
-        Button updates = new Button(this);
-        updates.setText("Version & updates");
-        updates.setOnClickListener(button -> openUpdates());
-        pane.addView(updates);
-        setContentView(pane);
+        StartupRetry request = new StartupRetry();
+        Button retry = new Button(this);
+        retry.setText("Try again");
+        retry.setOnClickListener(button -> {
+            if (!request.take(resumed, isFinishing() || isDestroyed(),
+                    button.isAttachedToWindow() && button.isShown(), clientBusy())) return;
+            button.setEnabled(false);
+            startClient();
+        });
+        pane.addView(retry);
+        if (updatesAvailable) {
+            Button updates = new Button(this);
+            updates.setText("Version & updates");
+            updates.setOnClickListener(button -> {
+                if (button.isShown() && active == null) openUpdates();
+            });
+            pane.addView(updates);
+        }
+        screen.addView(pane);
+        setContentView(screen);
     }
 
     private static boolean isEngineOrigin(Uri uri, int port) {
@@ -322,12 +354,19 @@ public final class MainActivity extends Activity {
     }
 
     private void openClient(Session session, String url, String token) {
-        if (active != session || session.stopped) {
-            return;
+        if (!resumed || active != session || session.stopped || isFinishing() || isDestroyed()) return;
+        try {
+            // Keep the reference for stopClient even if provider setup fails partway through.
+            webView = new WebView(this);
+            configureClient(webView, session, url, token);
+        } catch (RuntimeException | LinkageError unavailable) {
+            failClient(session, "Wobbegong could not open its screen. Check that Android WebView is enabled.");
         }
+    }
+
+    private void configureClient(WebView view, Session session, String url, String token) {
         final int port = Uri.parse(url).getPort();
         session.uiPort = port;
-        WebView view = new WebView(this);
         WebSettings settings = view.getSettings();
         settings.setUserAgentString(settings.getUserAgentString() + " WobbegongAndroidTest"
             + (updatesAvailable ? " WobbegongTrialUpdates" : ""));
@@ -351,7 +390,7 @@ public final class MainActivity extends Activity {
             private void pageFailed() {
                 // Leave the WebView callback before detaching and destroying it.
                 mainHandler.post(() -> failClient(session,
-                    "Wobbegong could not load its screen. Close and reopen the app."));
+                    "Wobbegong could not load its screen."));
             }
 
             @Override
@@ -418,7 +457,6 @@ public final class MainActivity extends Activity {
                     Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
             }
         });
-        webView = view;
         setContentView(view);
         view.loadUrl(url, Collections.singletonMap("X-Wbg-Ui-Bootstrap", token));
     }
@@ -623,8 +661,8 @@ public final class MainActivity extends Activity {
                 controlThread.quit();
                 runOnUiThread(() -> {
                     failClient(this, webView == null
-                        ? "Wobbegong could not start. Close and reopen the app."
-                        : "Wobbegong stopped. Close and reopen the app.");
+                        ? "Wobbegong could not start."
+                        : "Wobbegong stopped.");
                 });
             }
         }
