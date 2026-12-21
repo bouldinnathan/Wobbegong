@@ -103,7 +103,6 @@
   const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
   const pauseGif = new WeakMap();
   const MAX_SHARED_GIF_RESULTS = 48;
-  const RELAY_PINS_UNAVAILABLE = "Saved relay keys are unavailable. Restore a valid relays.json in this vault's directory to allow new connections.";
   const RELAY_KEY_MISMATCH = "Relay identity verification failed. Saved keys are unchanged. Check with the operator through a separate trusted channel. For a planned change, choose Review key replacement in Mesh.";
   let commonsMediaSearch = null;
   let composerMediaKind = "gif";
@@ -143,6 +142,9 @@
   const DISCORD_SNAPSHOT_FORMAT = "wobbegong.discord-channel";
   const androidWebView = /\bWobbegongAndroidTest\b/.test(window.navigator?.userAgent || "");
   const androidTrialUpdates = androidWebView && /\bWobbegongTrialUpdates\b/.test(window.navigator.userAgent);
+  const RELAY_PINS_UNAVAILABLE = androidWebView
+    ? "This phone can’t read its saved router keys. Keep your app data. Close and reopen Wobbegong before trying again."
+    : "Saved relay keys are unavailable. Restore a valid relays.json in this vault's directory to allow new connections.";
   let wifiScan = null;
   const MAX_DISCORD_MESSAGES = 20_000;
   const MAX_DISCORD_MESSAGE_VERSIONS = 16;
@@ -703,7 +705,7 @@
       } else if (detail === "router_only_hold") {
         message = "Router only paused this retry to protect your previous IP address.";
       } else if (detail === "relay_tunnel_required") {
-        message = "Router only requires a connected router. Open Mesh and routers, connect to a trusted router under Home relay, then try again.";
+        message = routerConnectionHelp();
       } else if (detail === "invite_route_incompatible") {
         message = "This code has no usable route for Router only. Ask the sender to connect to a Wobbegong router and create a new invite.";
       } else if (detail === "request_sender_blocked") {
@@ -16538,11 +16540,13 @@
       ["automatic", "saved_only"].includes(state.network?.active_mode);
   }
 
-  function needsFirstAndroidRouter() {
+  // An unreadable list must never be treated as a first-time setup or
+  // make a phone eligible for a Wi-Fi search.
+  function androidRouterChoice() {
     const relays = state.relayConnections;
-    return state.relayPreviewEnabled && !state.relayAddr && relays && !relays.saved_pins_unavailable &&
-      !relays.restore_targets?.length &&
-      !relays.entries?.some(entry => entry.saved || ["primary", "standby"].includes(entry.role));
+    if (!state.relayPreviewEnabled || state.relayAddr || !relays || relays.restore_targets?.length ||
+        relays.entries?.some(entry => ["primary", "standby"].includes(entry.role))) return "";
+    return relays.saved_pins_unavailable || relays.entries?.some(entry => entry.saved) ? "saved" : "first";
   }
 
   function androidRouterStep() {
@@ -16551,7 +16555,32 @@
         state.relayAddr || data.active_mode === "offline" || data.mode === "offline") return "";
     if (data.restart_required) return data.mode === "relay_only" ? "Continue router setup" : "";
     if (phoneOnlyNetwork()) return "Set up a router";
-    return data.active_mode === "relay_only" && needsFirstAndroidRouter() ? "Choose a router" : "";
+    if (data.active_mode !== "relay_only") return "";
+    const choice = androidRouterChoice();
+    return choice === "saved" ? "Review saved routers" : choice === "first" ? "Choose a router" : "";
+  }
+
+  function routerConnectionHelp() {
+    const step = androidRouterStep();
+    return "Router only requires a connected router. " + (step
+      ? "In Chats, tap " + step + "."
+      : "Open Mesh and routers and connect to a trusted router.");
+  }
+
+  function focusSavedAndroidRouter() {
+    const list = el("mesh-peers-list");
+    const note = el("mesh-relay-reconnect-note");
+    if (!state.relayConnections.saved_pins_unavailable) {
+      const reconnect = Array.from(list.querySelectorAll("button:enabled"))
+        .find(button => button.dataset.relayAction === "reconnect");
+      if (reconnect) return reconnect.focus();
+    }
+    // Respect a deliberate pause or block. Focus the explanation, not the
+    // button that would undo it.
+    const row = Array.from(list.children).find(item => item.dataset.savedRouter);
+    const target = state.relayConnections.saved_pins_unavailable ? note : row || list;
+    target.tabIndex = -1;
+    target.focus();
   }
 
   async function openAndroidRouterSetup() {
@@ -16570,6 +16599,8 @@
       renderNetwork();
       el("save-network").disabled = false;
       mode.focus();
+    } else if (androidRouterChoice() === "saved") {
+      focusSavedAndroidRouter();
     } else {
       el("server-domain-input").focus();
     }
@@ -16670,7 +16701,7 @@
   function wifiSearchAllowed() {
     const data = state.network;
     return androidWebView && state.unlocked && !document.hidden && activeModal === el("modal-mesh") &&
-      needsFirstAndroidRouter() && data?.android_wifi_scan_allowed === true &&
+      androidRouterChoice() === "first" && data?.android_wifi_scan_allowed === true &&
       data.active_mode === "relay_only" && data.mode === "relay_only" &&
       !data.restart_required && !networkChanged() && !state.networkSaving;
   }
@@ -16965,7 +16996,7 @@
     inviteNote.textContent = phoneOnlyNetwork()
       ? "Phone only is active. Before exchanging invites with another device, set up a router in Chats. Create a fresh code after connecting."
       : offline ? "Offline is active. For another device, connect to a trusted router before creating or accepting an invite. Create a fresh code after connecting."
-      : routerOnly && !state.relayAddr ? "Router only requires a connection. Open Mesh and routers and enter a trusted router under Home relay."
+      : routerOnly && !state.relayAddr ? routerConnectionHelp()
       : "";
     inviteNote.classList.toggle("hidden", !inviteNote.textContent);
     el("mesh-peer-option").classList.toggle("hidden", routerOnly);
@@ -17077,6 +17108,7 @@
         row.classList.add("relay-save-candidate");
         row.appendChild(relaySaveControls(entry.save_spec, key));
       } else if (state.unlocked && entry.saved && entry.saved_spec) {
+        row.dataset.savedRouter = "true";
         row.classList.add("relay-save-candidate");
         if (!stop && canShareRouter(relayConnections, entry)) {
           row.appendChild(routerInvitationButton(entry));
@@ -17227,6 +17259,7 @@
   function relayConnectionControl(address, action, peerSpec, { label, pending, failure, success }) {
     const button = makeEl("button", "btn btn-xs " + (action === "block" ? "btn-danger-outline" : "btn-secondary"), label);
     button.type = "button";
+    button.dataset.relayAction = action;
     button.setAttribute("aria-label", label + " at " + address);
     button.addEventListener("click", async () => {
       if (!state.unlocked || button.disabled || !button.isConnected) {

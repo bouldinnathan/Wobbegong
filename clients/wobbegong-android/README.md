@@ -43,7 +43,14 @@ to change modes or enter a router address. If **Restart now** is missing,
 return to the Android home screen and reopen Wobbegong after saving.
 
 Wobbegong stops the engine when you leave the app. Reopen and unlock to
-reconnect to the saved router. To stop mesh connections, select **Offline**,
+reconnect to the saved router. In development builds, if Router only has
+lost its connection, tap **Review saved routers** in Chats. Tap **Reconnect
+saved relay** to retry. If you disconnected or blocked the router, review
+the reason before choosing **Resume** or **Unblock**. Opening the list
+doesn't resume a connection or scan Wi-Fi. If the phone can't read its
+saved keys, keep the app data and reopen Wobbegong.
+
+To stop mesh connections, select **Offline**,
 save and restart. Saving alone leaves the active connection unchanged.
 The phone needs no inbound port forwarding. Physical
 GrapheneOS testing is still pending.
