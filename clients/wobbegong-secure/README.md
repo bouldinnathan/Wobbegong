@@ -67,6 +67,10 @@ admitted for human or production use.
     Vault** to pick a theme directly and choose **Accent color**. Iris,
     Teal and Sky blue have light and dark versions. Choose **Theme default**
     to restore the original colors.
+  - [Review Space invitations](../../docs/PRIVACY.md#before-joining-a-space)
+    in Chats. In development builds you can dismiss an invitation or
+    agree to the rules to open the Space. **Space rules** shows the
+    version and any recorded acceptance time.
   - Serverless Spaces, `#text` / `#media` / `voice` channels, encrypted Space
     `#channel` history snapshot sync for newly invited members, member revocation
     with `Epoch #N` SenderKey rotation, replies, side threads, emoji reactions,

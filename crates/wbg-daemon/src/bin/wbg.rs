@@ -182,7 +182,13 @@ fn send_ipc_to(
         || (matches!(path, UI_HANDOFF_PATH | UI_REVOKE_OTHERS_PATH) && status_code != 200)
         || (status_code != 200
             && path.starts_with("/api/v1/spaces/")
-            && (path.ends_with("/invite-review") || path.ends_with("/invite-reviewed")))
+            && (path.ends_with("/invite-review")
+                || path.ends_with("/invite-reviewed")
+                || path.ends_with("/rules")
+                || matches!(
+                    path,
+                    "/api/v1/spaces/join-review" | "/api/v1/spaces/join" | "/api/v1/spaces/dismiss"
+                )))
     {
         return Ok((status_code, Value::Null));
     }
@@ -1555,8 +1561,27 @@ fn request_limits_body(args: &[String]) -> Result<Option<Value>, String> {
     }
 }
 
-fn review_space_invite(data_dir: &Path, sid: &str, cid: &str) -> Result<ExitCode, String> {
+fn confirm_space_action(action: &str, cancelled: &str) -> Result<(), String> {
     use std::io::BufRead as _;
+    eprint!("Type '{action}' to confirm or press Enter to cancel. ");
+    io::stderr().flush().map_err(|_| cancelled)?;
+    let mut answer = String::new();
+    io::stdin()
+        .lock()
+        .take(16)
+        .read_line(&mut answer)
+        .map_err(|_| cancelled)?;
+    if answer
+        .strip_suffix("\r\n")
+        .or_else(|| answer.strip_suffix('\n'))
+        != Some(action)
+    {
+        return Err(cancelled.into());
+    }
+    Ok(())
+}
+
+fn review_space_invite(data_dir: &Path, sid: &str, cid: &str) -> Result<ExitCode, String> {
     const INVALID: &str = "Could not verify the Space and recipient. No invitation sent.";
     const UNKNOWN: &str = "Invitation unconfirmed. Check 'wbg spaces list' before retrying.";
     const CANCELLED: &str = "Cancelled. No invitation sent.";
@@ -1618,21 +1643,7 @@ fn review_space_invite(data_dir: &Path, sid: &str, cid: &str) -> Result<ExitCode
         );
         "add"
     };
-    eprint!("Type '{action}' to confirm or press Enter to cancel. ");
-    io::stderr().flush().map_err(|_| CANCELLED)?;
-    let mut answer = String::new();
-    io::stdin()
-        .lock()
-        .take(16)
-        .read_line(&mut answer)
-        .map_err(|_| CANCELLED)?;
-    if answer
-        .strip_suffix("\r\n")
-        .or_else(|| answer.strip_suffix('\n'))
-        != Some(action)
-    {
-        return Err(CANCELLED.into());
-    }
+    confirm_space_action(action, CANCELLED)?;
     let reply = post(
         "invite-reviewed",
         json!({"contact_id": cid, "review": review}),
@@ -1653,6 +1664,171 @@ fn review_space_invite(data_dir: &Path, sid: &str, cid: &str) -> Result<ExitCode
         return Err(UNKNOWN.into());
     }
     println!("{reply:#}");
+    Ok(ExitCode::SUCCESS)
+}
+
+// Keep Space responses valid JSON for scripts. JSON already escapes ASCII
+// controls, but names can also contain C1 controls or direction overrides.
+fn space_json(value: &Value) -> String {
+    let mut output = String::new();
+    for ch in format!("{value:#}").chars() {
+        match ch {
+            '\u{7f}'..='\u{9f}'
+            | '\u{61c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}' => {
+                let _ = write!(output, "\\u{:04x}", ch as u32);
+            }
+            _ => output.push(ch),
+        }
+    }
+    output
+}
+
+fn space_rules_text(rules: &Value, version: &Value) -> Option<String> {
+    let version = version.as_u64().filter(|&n| n > 0)?;
+    let rules = rules.as_array().filter(|rows| !rows.is_empty())?;
+    let mut text = format!("Space rules, version {version}");
+    for (index, rule) in rules.iter().enumerate() {
+        let rule = rule.as_str().filter(|s| !s.trim().is_empty())?;
+        let _ = write!(text, "\n{}. {rule:?}", index + 1);
+    }
+    Some(text)
+}
+
+fn space_offer_text(offer: &Value, pending: Option<&str>) -> Option<String> {
+    let review = &offer["review"];
+    let field = |key: &str| review[key].as_str().filter(|s| !s.trim().is_empty());
+    let sid = field("space_id")?;
+    if pending.is_some_and(|id| id != sid) {
+        return None;
+    }
+    let owner = field("owner_id")?;
+    let account = field("account_id")?;
+    field("package_id")?;
+    let epoch = review["epoch"].as_u64().filter(|&n| n > 0)?;
+    let name = offer["space_name"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())?;
+    let count = offer["member_count"].as_u64().filter(|&n| n > 0)?;
+    let rules = space_rules_text(&offer["rules"], &review["rules_version"])?;
+    Some(format!(
+        "Invited Space (check the owner ID) {name:?}\nSpace ID {sid:?} • epoch {epoch}\nOwner {owner:?}\nYour account {account:?}\nMembers {count}\n{rules}"
+    ))
+}
+
+fn show_space_rules(data_dir: &Path, args: &[String]) -> Result<ExitCode, String> {
+    let [sid] = args else {
+        return Err("Use wbg spaces rules SPACE_ID.".into());
+    };
+    if sid.trim().is_empty() || sid.starts_with('-') {
+        return Err("Choose a Space ID from 'wbg spaces list'.".into());
+    }
+    let path = format!("/api/v1/spaces/{}/rules", percent_encode_segment(sid));
+    let (status, response) = send_ipc_request(data_dir, "GET", &path, None)?;
+    if status != 200 {
+        return Err(
+            "Rules unavailable. Check your unlocked vault, Space ID and host version.".into(),
+        );
+    }
+    let rules = space_rules_text(&response["rules"], &response["rules_version"])
+        .ok_or("Could not read the complete Space rules.")?;
+    let acceptance = match response.get("accepted_at_ms") {
+        Some(Value::Null) => "No acceptance recorded for this account.".to_string(),
+        Some(value) if value.is_u64() => format!("Accepted at {value} (Unix milliseconds)."),
+        _ => return Err("Could not verify the acceptance record.".into()),
+    };
+    println!("Space {sid:?}\n{rules}\n{acceptance}");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn space_offer_command(
+    data_dir: &Path,
+    mut args: Vec<String>,
+    dismiss: bool,
+) -> Result<ExitCode, String> {
+    const USAGE: &str = "Use wbg spaces join [CODE | --pending SPACE_ID] [--review] or wbg spaces dismiss SPACE_ID.";
+    const INVALID: &str = "Could not review the complete Space invitation. Check your unlocked account and the invitation.";
+    const UNKNOWN: &str = "Space action unconfirmed. Check 'wbg spaces list' before retrying.";
+    let preview_only = !dismiss && take_flag(&mut args, "--review");
+    let pending = if dismiss {
+        Some(pop_positional(&mut args, "space_id")?)
+    } else {
+        take_opt(&mut args, "--pending")?
+    };
+    let mut request = json!({});
+    let interactive = io::stdin().is_terminal() && io::stderr().is_terminal();
+    if !preview_only && !interactive {
+        return Err("Joining or dismissing requires a terminal for input and stderr. Use 'wbg spaces join --review' to read the offer only.".into());
+    }
+    if let Some(sid) = pending.as_deref() {
+        if !args.is_empty() || sid.trim().is_empty() || sid.starts_with('-') {
+            return Err(USAGE.into());
+        }
+        request["pending_space_id"] = json!(sid);
+    } else {
+        let code = match take_opt(&mut args, "--code")? {
+            Some(code) if args.is_empty() => code,
+            None if args.len() == 1 => args.remove(0),
+            None if args.is_empty() && interactive => {
+                rpassword::prompt_password("Paste the Space invitation code (hidden) ")
+                    .map_err(|_| "Could not read the invitation in this terminal.")?
+            }
+            _ => return Err(USAGE.into()),
+        };
+        if !code.trim().starts_with("WBG0:") {
+            return Err(USAGE.into());
+        }
+        request["space_invite_code"] = Value::String(code);
+    }
+    let post = |action: &str, body: &Value, failure: &str| -> Result<Value, String> {
+        let path = format!("/api/v1/spaces/{action}");
+        let (status, reply) = send_ipc_request(data_dir, "POST", &path, Some(body))
+            .map_err(|_| failure.to_owned())?;
+        match status {
+            200 => Ok(reply),
+            403 if reply["error"] == "member_not_authorized" => Err("This account is not on the signed member list. Ask the owner to check your access.".into()),
+            409 if reply["error"] == "space_membership_unavailable" => Err("Could not read this Space’s membership record. Older Spaces from the same owner can conflict. Ask the owner to check the Space before trying again.".into()),
+            404 => Err("Space invitation unavailable. Check the pending list and update the host if necessary.".into()),
+            409 => Err("The invitation or rules changed. Check 'wbg spaces list' and review again.".into()),
+            _ => Err(failure.into()),
+        }
+    };
+    let offer = post("join-review", &request, INVALID)?;
+    let text = space_offer_text(&offer, pending.as_deref()).ok_or(INVALID)?;
+    if preview_only {
+        println!("{text}\nReview only. No changes made.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    eprintln!("{text}");
+    let review = &offer["review"];
+    let action = if dismiss {
+        eprintln!("Dismiss this pending invitation without joining.");
+        "dismiss"
+    } else {
+        eprintln!("Joining means you agree to all the rules above.");
+        "join"
+    };
+    confirm_space_action(action, "Cancelled. No changes made.")?;
+    request[if dismiss { "review" } else { "accept" }] = review.clone();
+    let reply = post(action, &request, UNKNOWN)?;
+    if dismiss {
+        if reply["dismissed"] != true {
+            return Err(UNKNOWN.into());
+        }
+        println!("{{\"dismissed\":true}}");
+    } else {
+        let joined: wbg_daemon::SpaceEnvelopeResponse =
+            serde_json::from_value(reply).map_err(|_| UNKNOWN)?;
+        if review["space_id"] != joined.space.space_id
+            || review["owner_id"] != joined.space.owner_id
+        {
+            return Err(UNKNOWN.into());
+        }
+        println!("{}", space_json(&json!(joined)));
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -2328,7 +2504,7 @@ fn execute_subcommand(
             "spaces" => {
                 let sub = pop_positional(
                     &mut rest,
-                    "create|list|channel|invite|join|revoke|lift-revocation",
+                    "create|list|channel|invite|join|dismiss|rules|revoke|lift-revocation",
                 )?;
                 match sub.as_str() {
                     "create" => {
@@ -2393,18 +2569,10 @@ fn execute_subcommand(
                             None,
                         )
                     }
-                    "join" => {
-                        let code = match take_opt(&mut rest, "--code")? {
-                            Some(v) => v,
-                            None => pop_positional(&mut rest, "space_invite_code")?,
-                        };
-                        (
-                            "POST",
-                            "/api/v1/spaces/join".to_string(),
-                            Some(json!({ "space_invite_code": code })),
-                            None,
-                        )
+                    "join" | "dismiss" => {
+                        return space_offer_command(data_dir, rest, sub == "dismiss");
                     }
+                    "rules" => return show_space_rules(data_dir, &rest),
                     "revoke" | "lift-revocation" => {
                         let epoch = if sub == "lift-revocation" {
                             let value = take_opt(&mut rest, "--epoch")?
@@ -2971,7 +3139,11 @@ fn execute_subcommand(
         }
     }
 
-    let formatted = serde_json::to_string_pretty(&resp_json).unwrap_or_else(|_| "{}".to_string());
+    let formatted = if path == "/api/v1/spaces" {
+        space_json(&resp_json)
+    } else {
+        serde_json::to_string_pretty(&resp_json).unwrap_or_else(|_| "{}".to_string())
+    };
     println!("{formatted}");
 
     let repair_confirmed =
@@ -3118,7 +3290,13 @@ fn usage_text() -> &'static str {
         "    On Linux, verify the contact first. Select Mesh > Offline with strict mode off and restart both clients.\n",
         "    Transfer the whole directory or one encrypted line. Import a code only through redirected input.\n",
         "    Exporting a queued text DM does not confirm delivery. Import the returned receipt to confirm it.\n",
-        "  spaces <create|list|channel|invite|join|revoke|lift-revocation>\n",
+        "  spaces <create|list|channel|invite|join|dismiss|rules|revoke|lift-revocation>\n",
+        "  spaces list             Show Spaces and pending invitations\n",
+        "  spaces join [CODE | --pending SPACE_ID] [--review]\n",
+        "    Omit CODE for a hidden paste kept out of shell history. --review only shows the offer.\n",
+        "    Read all rules, then type 'join' in the terminal to agree. Enter cancels.\n",
+        "  spaces dismiss <SPACE_ID>   Review and type 'dismiss' to remove a pending invitation\n",
+        "  spaces rules <SPACE_ID>     Show the rules and any recorded acceptance\n",
         "  spaces invite <SPACE_ID> <CONTACT_ID> [--review]\n",
         "    Terminal input prompts for review. With redirected input, invitations grant access immediately.\n",
         "    Use --review to require a terminal for input and stderr. Enter cancels.\n",
@@ -3608,6 +3786,29 @@ fn main() -> ExitCode {
             eprintln!("wbg error: {msg}");
             ExitCode::from(2)
         }
+    }
+}
+
+#[test]
+fn space_offer_requires_complete_rules_and_matching_pending_id() {
+    let mut offer = json!({
+        "space_name": "Club\u{1b}[2J\n\u{202e}", "member_count": 3,
+        "review": {"space_id":"abc","owner_id":"owner","account_id":"me",
+            "epoch":4,"rules_version":2,"package_id":"opaque"},
+        "rules":["First rule","Second rule\u{9b}"]
+    });
+    let shown = space_offer_text(&offer, Some("abc")).unwrap();
+    assert!(shown.contains("First rule") && shown.contains("Second rule"));
+    assert!(shown.contains("version 2") && !shown.contains("opaque"));
+    let output = space_json(&offer);
+    for text in [&shown, &output] {
+        assert!(!text.contains(['\u{1b}', '\u{9b}', '\u{202e}']));
+    }
+    assert_eq!(serde_json::from_str::<Value>(&output).unwrap(), offer);
+    assert!(space_offer_text(&offer, Some("other")).is_none());
+    for rules in [json!([]), json!(["OK", null]), json!([" "])] {
+        offer["rules"] = rules;
+        assert!(space_offer_text(&offer, None).is_none());
     }
 }
 

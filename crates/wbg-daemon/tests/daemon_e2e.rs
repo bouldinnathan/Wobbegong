@@ -141,6 +141,18 @@ impl IpcTestClient {
             .await
     }
 
+    async fn reviewed_space_join(&self, code: &Value) -> Value {
+        let mut request = json!({ "space_invite_code": code });
+        let (status, preview) = self
+            .post("/api/v1/spaces/join-review", request.clone())
+            .await;
+        assert_eq!(status, 200);
+        assert_eq!(preview["review"]["rules_version"], 1);
+        assert!(!preview["rules"].as_array().unwrap().is_empty());
+        request["accept"] = preview["review"].clone();
+        request
+    }
+
     async fn subscribe_ndjson(&self) -> mpsc::UnboundedReceiver<Value> {
         let mut stream = TcpStream::connect(self.addr)
             .await
@@ -12588,19 +12600,39 @@ async fn full_blind_relay_e2ee_protocol_and_revocation_flow() {
         )
         .await;
 
-    let (bj_code, _) = bob_api
-        .post(
-            "/api/v1/spaces/join",
-            json!({ "space_invite_code": bob_sp_inv["space_invite_code"] }),
-        )
+    let bob_join = bob_api
+        .reviewed_space_join(&bob_sp_inv["space_invite_code"])
         .await;
+    let eve_join = eve_api
+        .reviewed_space_join(&eve_sp_inv["space_invite_code"])
+        .await;
+    let rules = format!("/api/v1/spaces/{}/rules", pct_seg(&space_id));
+    let messages = format!("/api/v1/channels/{}/messages", pct_seg(&general_id));
+    assert_eq!(bob_api.get(&rules).await.0, 404);
+    assert_eq!(bob_api.get(&messages).await.0, 404);
+    for key in [
+        "account_id",
+        "owner_id",
+        "space_id",
+        "package_id",
+        "rules_version",
+    ] {
+        let mut altered = bob_join.clone();
+        altered["accept"][key] = if key == "rules_version" {
+            json!(2)
+        } else {
+            json!("changed")
+        };
+        assert_eq!(bob_api.post("/api/v1/spaces/join", altered).await.0, 409);
+    }
+    assert_eq!(bob_api.get(&messages).await.0, 404);
+    let (bj_code, _) = bob_api.post("/api/v1/spaces/join", bob_join).await;
     assert_eq!(bj_code, 200);
-    let (ej_code, _) = eve_api
-        .post(
-            "/api/v1/spaces/join",
-            json!({ "space_invite_code": eve_sp_inv["space_invite_code"] }),
-        )
-        .await;
+    let (_, accepted) = bob_api.get(&rules).await;
+    assert_eq!(accepted["rules_version"], 1);
+    assert!(accepted["accepted_at_ms"].is_u64());
+    assert_eq!(alice_api.get(&rules).await.1["accepted_at_ms"], Value::Null);
+    let (ej_code, _) = eve_api.post("/api/v1/spaces/join", eve_join.clone()).await;
     assert_eq!(ej_code, 200);
 
     // Alice sends root channel message; Bob sends threaded reply (`thread_root_id`).
@@ -13064,12 +13096,8 @@ async fn full_blind_relay_e2ee_protocol_and_revocation_flow() {
         )
         .await;
     assert_eq!(unlock_status, 200);
-    let (replay_status, replay_response) = eve_api
-        .post(
-            "/api/v1/spaces/join",
-            json!({ "space_invite_code": eve_sp_inv["space_invite_code"] }),
-        )
-        .await;
+    assert_eq!(eve_api.get(&rules).await.0, 403);
+    let (replay_status, replay_response) = eve_api.post("/api/v1/spaces/join", eve_join).await;
     assert_eq!(replay_status, 403);
     assert_eq!(replay_response["error"], "member_not_authorized");
     // Even a re-encoded capability must stay revoked after reopening the vault.
@@ -15340,7 +15368,9 @@ async fn space_history_sync_message_editing_and_ephemeral_typing() {
     let (join_bob_code, _) = bob_c
         .post(
             "/api/v1/spaces/join",
-            json!({ "space_invite_code": inv_bob["space_invite_code"] }),
+            bob_c
+                .reviewed_space_join(&inv_bob["space_invite_code"])
+                .await,
         )
         .await;
     assert_eq!(join_bob_code, 200);
@@ -15451,7 +15481,9 @@ async fn space_history_sync_message_editing_and_ephemeral_typing() {
     let (join_c_code, _) = charlie_c
         .post(
             "/api/v1/spaces/join",
-            json!({ "space_invite_code": inv_charlie["space_invite_code"] }),
+            charlie_c
+                .reviewed_space_join(&inv_charlie["space_invite_code"])
+                .await,
         )
         .await;
     assert_eq!(join_c_code, 200);

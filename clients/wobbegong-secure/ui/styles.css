@@ -2211,6 +2211,7 @@ body.pairing {
   margin-bottom: 10px;
 }
 
+#join-space-review,
 #space-invite-review {
   padding: 10px;
   border: 1px solid var(--border-strong);
@@ -2218,6 +2219,40 @@ body.pairing {
   background: var(--bg-input);
   font-size: 13px;
   overflow-wrap: anywhere;
+}
+#join-space-review .inline-row,
+.space-offer-row {
+  flex-wrap: wrap;
+}
+.space-offer-row > span {
+  flex: 1 1 12rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.space-offer-row code {
+  display: block;
+  color: var(--text-secondary);
+}
+.space-rules-list {
+  display: grid;
+  gap: 0.6em;
+  margin: 0;
+  padding-inline-start: 1.75em;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+#join-space-status:empty {
+  margin: 0;
+}
+#join-space-title:focus,
+#join-space-status:focus {
+  outline: 2px solid var(--text-info);
+  outline-offset: 2px;
+}
+#space-invitations-list button,
+#join-space-review button,
+#join-space-review .checkbox-row {
+  min-height: 40px;
 }
 #space-invite-details summary {
   cursor: pointer;

@@ -1127,7 +1127,7 @@ mod tests {
             .invite_space_member(
                 &space.space_id,
                 InviteSpaceMemberRequest {
-                    contact_id,
+                    contact_id: contact_id.clone(),
                     review: None,
                 },
             )
@@ -1153,6 +1153,48 @@ mod tests {
             .dht
             .get_subkey(cap.record_id, SPACE_METADATA_SUBKEY)
             .unwrap();
+        let withdrawn = owner
+            .core
+            .create_space(CreateSpaceRequest {
+                name: "Withdrawn".into(),
+            })
+            .await
+            .unwrap()
+            .space;
+        let old_code = owner
+            .core
+            .invite_space_member(
+                &withdrawn.space_id,
+                InviteSpaceMemberRequest {
+                    contact_id: contact_id.clone(),
+                    review: None,
+                },
+            )
+            .await
+            .unwrap();
+        let old_package: SpaceSyncPackage =
+            wbg_crypto::decode_wbg0_cbor_string(&old_code.space_invite_code).unwrap();
+        let removed_cap =
+            RecordCapability::decode_token(&old_package.dht_member_cap_token).unwrap();
+        assert_ne!(
+            cap.record_id, removed_cap.record_id,
+            "one owner's Spaces must sync independently"
+        );
+        owner
+            .core
+            .revoke_space_member(
+                &withdrawn.space_id,
+                crate::RevokeSpaceMemberRequest {
+                    member_id: contact_id,
+                },
+            )
+            .await
+            .unwrap();
+        let removal = owner
+            .core
+            .dht
+            .get_subkey(removed_cap.record_id, SPACE_METADATA_SUBKEY)
+            .unwrap();
         owner.shutdown().await;
 
         let guest = DaemonHandle::spawn(config).await.unwrap();
@@ -1162,14 +1204,89 @@ mod tests {
         })
         .await
         .unwrap();
-        let joined = core
-            .join_space(JoinSpaceRequest {
-                space_invite_code: invitation.space_invite_code.clone(),
-            })
+        // A direct delivery can be reviewed without opening a Space or
+        // learning its routes. A changed offer invalidates that review.
+        core.handle_space_invite_frame(&crate::service::encode_cbor_vec(&old_package).unwrap())
             .await
+            .unwrap();
+        let mut old = JoinSpaceRequest::default();
+        old.pending_space_id = Some(withdrawn.space_id.clone());
+        let before_removal = core.review_space_join(old.clone()).await.unwrap();
+        old.accept = Some(serde_json::from_value(before_removal["review"].clone()).unwrap());
+        core.publish_dht_subkey(removed_cap.owner_pk, &removed_cap.schema, &removal)
+            .await
+            .unwrap();
+        let mut events = core.subscribe_events();
+        assert!(matches!(
+            core.join_space(old).await,
+            Err(DaemonError::Crypto(
+                wbg_crypto::CryptoError::MemberNotAuthorized
+            ))
+        ));
+        assert!(core.list_spaces().await.unwrap().invitations.is_empty());
+        assert!(
+            std::iter::from_fn(|| events.try_recv().ok())
+                .all(|event| event.event != "space_updated")
+        );
+        let tombstone = core
+            .unlocked
+            .lock()
+            .await
+            .as_ref()
             .unwrap()
-            .space;
+            .vault
+            .get_space(&withdrawn.space_id)
+            .unwrap()
+            .unwrap();
+        assert!(tombstone.epoch_key_bytes.is_empty() && tombstone.dht_cap.is_empty());
+
+        let payload = crate::service::encode_cbor_vec(&package).unwrap();
+        core.handle_space_invite_frame(&payload).await.unwrap();
+        let mut request = JoinSpaceRequest::default();
+        request.pending_space_id = Some(space.space_id.clone());
+        let pending = core.list_spaces().await.unwrap();
+        assert!(pending.spaces.is_empty());
+        assert_eq!(pending.invitations.len(), 1);
+        let first = core.review_space_join(request.clone()).await.unwrap();
+        assert_eq!(first["space_name"], "Workshop");
+        assert!(core.join_space(request.clone()).await.is_err());
+        request.accept = Some(serde_json::from_value(first["review"].clone()).unwrap());
+        let mut changed = package.clone();
+        changed.name = "Another name".into();
+        core.handle_space_invite_frame(&crate::service::encode_cbor_vec(&changed).unwrap())
+            .await
+            .unwrap();
+        assert!(matches!(
+            core.join_space(request.clone()).await,
+            Err(DaemonError::Conflict(_))
+        ));
+        assert!(
+            core.dismiss_space_invitation(&space.space_id, request.accept.as_ref().unwrap())
+                .await
+                .is_err()
+        );
+        assert!(
+            core.unlocked
+                .lock()
+                .await
+                .as_ref()
+                .unwrap()
+                .vault
+                .get_space(&space.space_id)
+                .unwrap()
+                .is_none()
+        );
+        let latest = core.review_space_join(request.clone()).await.unwrap();
+        let review = serde_json::from_value(latest["review"].clone()).unwrap();
+        core.dismiss_space_invitation(&space.space_id, &review)
+            .await
+            .unwrap();
+        assert!(core.list_spaces().await.unwrap().invitations.is_empty());
+        core.handle_space_invite_frame(&payload).await.unwrap();
+        let joined = core.join_space(request).await.unwrap().space;
         assert!(joined.channels.is_empty());
+        assert!(core.list_spaces().await.unwrap().invitations.is_empty());
+        assert!(core.space_rules(&space.space_id).await.unwrap()["accepted_at_ms"].is_u64());
         let mut events = core.subscribe_events();
         core.publish_dht_subkey(cap.owner_pk, &cap.schema, &signed)
             .await

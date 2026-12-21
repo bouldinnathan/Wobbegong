@@ -1,12 +1,47 @@
 //! Recipient controls inside the encrypted vault. The rolling counters are
-//! shared by new DM contacts and unsolicited space admissions. Only the
-//! separate, user-maintained block list contains account identities.
+//! shared by new DM contacts and unsolicited Space offers. The counters
+//! never contain account identities or request contents.
 use super::{
     Connection, OptionalExtension, Result, SpaceRecord, TransactionBehavior, VaultDb, VaultError,
-    params,
+    params, sql_to_u64, u64_to_sql,
 };
 use rusqlite::Transaction;
 use wbg_crypto::AccountId;
+
+const MAX_SPACE_OFFERS: u32 = 128;
+const MAX_SPACE_OFFER_BYTES: usize = 8 * 1024 * 1024;
+
+fn prune_offers(conn: &Connection) -> Result<()> {
+    conn.execute(
+        "DELETE FROM pending_space_offers WHERE expires_at_s <= unixepoch()",
+        [],
+    )?;
+    Ok(())
+}
+
+// New admission only. After removal, lifting an exclusion and reissuing
+// membership need not rotate the key again. Only explicit pasted invitations
+// may rejoin at that same epoch, never a push or an older invitation.
+fn check_offer(tx: &Transaction<'_>, space: &SpaceRecord, pasted: bool) -> Result<i64> {
+    check_sender(tx, &space.owner_id)?;
+    let epoch = u64_to_sql(space.epoch, "epoch")?;
+    prune_offers(tx)?;
+    let stale: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM spaces WHERE space_id = ?1
+            AND (owner_id != ?2 OR epoch > ?3 OR (epoch = ?3 AND NOT ?4)
+                 OR length(epoch_key_bytes) > 0))
+         OR EXISTS (SELECT 1 FROM pending_space_offers WHERE space_id = ?1
+            AND (owner_id != ?2 OR epoch > ?3))",
+        params![space.space_id, space.owner_id, epoch, pasted],
+        |row| row.get(0),
+    )?;
+    if stale {
+        return Err(VaultError::InvalidInput(
+            "stale Space offer or owner mismatch".into(),
+        ));
+    }
+    Ok(epoch)
+}
 
 fn limits(conn: &Connection) -> Result<(u32, u32)> {
     Ok(conn
@@ -135,6 +170,10 @@ impl VaultDb {
                     "the request block list is full".into(),
                 ));
             }
+            tx.execute(
+                "DELETE FROM pending_space_offers WHERE owner_id = ?1",
+                [account_id],
+            )?;
         } else {
             tx.execute(
                 "DELETE FROM blocked_request_senders WHERE account_id = ?1",
@@ -145,44 +184,215 @@ impl VaultDb {
         Ok(())
     }
 
-    /// Admits a verified owner invitation, charging only a new membership.
-    /// Existing members can still receive signed key rotations and updates.
+    /// Stage a verified invitation without activating the Space or saving its opened key.
+    /// Changes to a pending offer keep the first receipt's seven-day deadline and charge.
     ///
     /// # Errors
-    /// Rejects blocked or over-limit admissions, owner changes, stale epochs
-    /// and database failures.
-    pub fn put_unsolicited_space(&self, space: &SpaceRecord) -> Result<()> {
+    /// Rejects blocked senders, stale offers, over-limit requests and database errors.
+    pub fn stage_space_offer(&self, space: &SpaceRecord, payload: &[u8]) -> Result<bool> {
+        if payload.is_empty()
+            || space.space_id.is_empty()
+            || space.space_id.len() > 256
+            || space.name.trim().is_empty()
+            || space.name.len() > 320
+            || space.owner_id.is_empty()
+            || space.owner_id.len() > 256
+        {
+            return Err(VaultError::InvalidInput("invalid Space offer".into()));
+        }
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let prior: Option<(String, i64, bool)> = tx.query_row(
-            "SELECT owner_id, epoch, length(epoch_key_bytes) > 0 FROM spaces WHERE space_id = ?1",
+        let epoch = check_offer(&tx, space, false)?;
+        let (count, bytes, replacing): (u32, u32, bool) = tx.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(length(payload)), 0),
+                    EXISTS (SELECT 1 FROM pending_space_offers WHERE space_id = ?1)
+             FROM pending_space_offers WHERE space_id != ?1",
             [&space.space_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        ).optional()?;
-        let active = if let Some((owner, epoch, active)) = prior {
-            let epoch = super::sql_to_u64(epoch, "epoch")?;
-            if owner != space.owner_id || space.epoch < epoch || (!active && space.epoch == epoch) {
-                return Err(VaultError::InvalidInput(
-                    "stale space invitation or owner mismatch".into(),
-                ));
-            }
-            active
-        } else {
-            false
-        };
-        if !active {
+        )?;
+        if count >= MAX_SPACE_OFFERS
+            || (bytes as usize).saturating_add(payload.len()) > MAX_SPACE_OFFER_BYTES
+        {
+            return Err(VaultError::RequestLimitReached);
+        }
+        if !replacing {
             admit(&tx, &space.owner_id)?;
         }
+        let changed = tx.execute(
+            "INSERT INTO pending_space_offers (space_id, name, owner_id, epoch, payload, expires_at_s)
+             VALUES (?1, ?2, ?3, ?4, ?5, unixepoch() + 604800)
+             ON CONFLICT(space_id) DO UPDATE SET
+                name = excluded.name, epoch = excluded.epoch, payload = excluded.payload
+             WHERE name != excluded.name OR epoch != excluded.epoch OR payload != excluded.payload",
+            params![space.space_id, space.name, space.owner_id, epoch, payload],
+        )?;
+        tx.commit()?;
+        Ok(changed != 0)
+    }
+
+    /// List unexpired (Space ID, display name, owner ID) offers, oldest first.
+    ///
+    /// # Errors
+    /// Returns an error if the encrypted inbox cannot be read.
+    pub fn pending_space_offers(&self) -> Result<Vec<(String, String, String)>> {
+        let conn = self.lock_conn()?;
+        prune_offers(&conn)?;
+        let mut query = conn.prepare(
+            "SELECT space_id, name, owner_id FROM pending_space_offers ORDER BY expires_at_s, space_id"
+        )?;
+        Ok(query
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Get the original, unopened invitation for local verification and review.
+    ///
+    /// # Errors
+    /// Returns an error if the encrypted inbox cannot be read.
+    pub fn pending_space_offer(&self, space_id: &str) -> Result<Option<Vec<u8>>> {
+        let conn = self.lock_conn()?;
+        prune_offers(&conn)?;
+        Ok(conn
+            .query_row(
+                "SELECT payload FROM pending_space_offers WHERE space_id = ?1",
+                [space_id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Remove only the exact offer the user reviewed.
+    ///
+    /// # Errors
+    /// Returns an error if the offer expired, changed or could not be removed.
+    pub fn dismiss_space_offer(&self, space_id: &str, expected: &[u8]) -> Result<()> {
+        if self.lock_conn()?.execute(
+            "DELETE FROM pending_space_offers WHERE space_id = ?1 AND payload = ?2
+                 AND expires_at_s > unixepoch()",
+            params![space_id, expected],
+        )? == 0
+        {
+            return Err(VaultError::InvalidInput(
+                "Space offer changed or expired".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Record signed removal of a pending member. Unknown Spaces, other
+    /// owners and active memberships cannot be modified through this path.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid epoch or a database failure.
+    pub fn revoke_space_offer(&self, space_id: &str, owner_id: &str, epoch: u64) -> Result<bool> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        prune_offers(&tx)?;
+        let changed = tx.execute(
+            "INSERT INTO spaces (space_id, name, owner_id, epoch, epoch_key_bytes,
+                                 dht_cap, member_ids_json, revoked_ids_json, created_at_ms)
+             SELECT ?1, '', ?2, ?3, X'', X'', '[]', '[]', 0
+             WHERE (EXISTS (SELECT 1 FROM pending_space_offers WHERE space_id = ?1)
+                 OR EXISTS (SELECT 1 FROM spaces WHERE space_id = ?1))
+               AND NOT EXISTS (SELECT 1 FROM pending_space_offers WHERE space_id = ?1
+                               AND (owner_id != ?2 OR epoch >= ?3))
+             ON CONFLICT(space_id) DO UPDATE SET epoch = excluded.epoch
+             WHERE spaces.owner_id = ?2 AND spaces.epoch < ?3 AND length(spaces.epoch_key_bytes) = 0",
+            params![space_id, owner_id, u64_to_sql(epoch, "epoch")?],
+        )?;
+        if changed != 0 {
+            tx.execute(
+                "DELETE FROM pending_space_offers WHERE space_id = ?1",
+                [space_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(changed != 0)
+    }
+
+    /// Accept a verified Space and record the local account's explicit agreement.
+    /// A pasted invite (`None`) is exempt from request counts, never from blocks.
+    ///
+    /// # Errors
+    /// Rejects stale reviews, invalid membership, a different account or database errors.
+    pub fn accept_space_offer(
+        &self,
+        space: &SpaceRecord,
+        account_id: &str,
+        rules_version: u32,
+        expected: Option<&[u8]>,
+    ) -> Result<()> {
+        if rules_version == 0
+            || space.epoch_key_bytes.len() != 32
+            || !space.member_ids()?.iter().any(|id| id == account_id)
+            || space.revoked_ids()?.iter().any(|id| id == account_id)
+        {
+            return Err(VaultError::InvalidInput(
+                "invalid Space membership or rules version".into(),
+            ));
+        }
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let epoch = check_offer(&tx, space, expected.is_none())?;
+        let removed = tx.execute(
+            "DELETE FROM pending_space_offers WHERE space_id = ?1 AND
+                (?2 IS NULL OR (payload = ?2 AND name = ?3 AND epoch = ?4 AND expires_at_s > unixepoch()))",
+            params![space.space_id, expected, space.name, epoch],
+        )?;
+        if expected.is_some() && removed != 1 {
+            return Err(VaultError::InvalidInput(
+                "Space offer changed or expired".into(),
+            ));
+        }
         Self::write_space(&tx, space)?;
+        let recorded = tx.execute(
+            "INSERT INTO accepted_space_rules (account_id, space_id, owner_id, rules_version, accepted_at_ms)
+             SELECT account_id, ?2, ?3, ?4, CAST(unixepoch('subsec') * 1000 AS INTEGER)
+             FROM local_account WHERE singleton_id = 1 AND account_id = ?1
+               AND NOT EXISTS (SELECT 1 FROM accepted_space_rules WHERE account_id = ?1
+                               AND space_id = ?2 AND owner_id = ?3 AND rules_version > ?4)
+             ON CONFLICT(account_id, space_id, owner_id, rules_version) DO UPDATE SET
+                accepted_at_ms = excluded.accepted_at_ms",
+            params![account_id, space.space_id, space.owner_id, rules_version],
+        )?;
+        if recorded != 1 {
+            return Err(VaultError::InvalidInput(
+                "local account or rules version changed".into(),
+            ));
+        }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Return the latest (accepted rules version, local acceptance time in milliseconds).
+    ///
+    /// # Errors
+    /// Returns an error if the encrypted agreement cannot be read.
+    pub fn accepted_space_rules(
+        &self,
+        space_id: &str,
+        account_id: &str,
+        owner_id: &str,
+    ) -> Result<Option<(u32, u64)>> {
+        let conn = self.lock_conn()?;
+        let row: Option<(u32, i64)> = conn
+            .query_row(
+                "SELECT rules_version, accepted_at_ms FROM accepted_space_rules
+             WHERE space_id = ?1 AND account_id = ?2 AND owner_id = ?3
+             ORDER BY rules_version DESC LIMIT 1",
+                params![space_id, account_id, owner_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        row.map(|(version, ms)| Ok((version, sql_to_u64(ms, "accepted_at_ms")?)))
+            .transpose()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ContactRecord, DmSessionRecord, PreKeyKind, PreKeyRecord};
+    use crate::{ContactRecord, DmSessionRecord, LocalAccountRecord, PreKeyKind, PreKeyRecord};
 
     fn sender(byte: u8) -> (ContactRecord, DmSessionRecord) {
         let contact_id = AccountId([byte; 32]).to_wbg0_string();
@@ -204,6 +414,20 @@ mod tests {
                 updated_at_ms: 1,
             },
         )
+    }
+
+    fn offer(owner: &str, member: &str) -> SpaceRecord {
+        SpaceRecord {
+            space_id: "space".into(),
+            name: "Study".into(),
+            owner_id: owner.to_owned(),
+            epoch: 1,
+            epoch_key_bytes: vec![1; 32],
+            dht_cap: vec![1],
+            member_ids_json: serde_json::to_string(&[owner, member]).unwrap(),
+            revoked_ids_json: "[]".into(),
+            created_at_ms: 0,
+        }
     }
 
     #[test]
@@ -239,26 +463,16 @@ mod tests {
             Err(VaultError::RequestSenderBlocked)
         ));
         assert!(!vault.has_accepted_contact_invite(&invite).unwrap());
-        let mut space = SpaceRecord {
-            space_id: "space".into(),
-            name: "Study".into(),
-            owner_id: b.contact_id.clone(),
-            epoch: 1,
-            epoch_key_bytes: vec![1; 32],
-            dht_cap: vec![1],
-            member_ids_json: "[]".into(),
-            revoked_ids_json: "[]".into(),
-            created_at_ms: 0,
-        };
+        let mut space = offer(&b.contact_id, &a.contact_id);
         assert!(matches!(
-            vault.put_unsolicited_space(&space),
+            vault.stage_space_offer(&space, b"offer"),
             Err(VaultError::RequestSenderBlocked)
         ));
         vault
             .set_request_sender_blocked(&b.contact_id, false)
             .unwrap();
         assert!(matches!(
-            vault.put_unsolicited_space(&space),
+            vault.stage_space_offer(&space, b"offer"),
             Err(VaultError::RequestLimitReached)
         ));
         assert!(vault.get_space(&space.space_id).unwrap().is_none());
@@ -275,7 +489,8 @@ mod tests {
                 .unwrap()
         };
         age(3600);
-        vault.put_unsolicited_space(&space).unwrap();
+        assert!(vault.stage_space_offer(&space, b"offer").unwrap());
+        assert!(!vault.stage_space_offer(&space, b"offer").unwrap());
         vault.set_request_limits(1000, 2).unwrap();
         assert!(matches!(
             vault.commit_inbound_dm(&second, &b, None),
@@ -292,7 +507,8 @@ mod tests {
             Err(VaultError::RequestLimitReached)
         ));
         space.epoch += 1;
-        vault.put_unsolicited_space(&space).unwrap();
+        assert!(vault.stage_space_offer(&space, b"updated").unwrap());
+        assert!(vault.get_space(&space.space_id).unwrap().is_none());
         vault
             .commit_accepted_contact_invite(&invite, 10, &b, &second)
             .unwrap();
@@ -319,5 +535,180 @@ mod tests {
             .set_request_sender_blocked(&d.contact_id, false)
             .unwrap();
         vault.commit_contact_invite_response(1, &d, &reply).unwrap();
+    }
+
+    #[test]
+    fn space_offers_require_current_consent_and_respect_revocation() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = VaultDb::create_new(dir.path(), b"offer fixture").unwrap();
+        let account = sender(1).0.contact_id.clone();
+        let owner = sender(2).0.contact_id.clone();
+        vault
+            .put_local_account(&LocalAccountRecord {
+                account_id: account.clone(),
+                alias: "Local".into(),
+                identity_seed_or_keys_blob: vec![1],
+                route_secret_blob: vec![2],
+                local_seq_floor: 1,
+                created_at_ms: 1,
+            })
+            .unwrap();
+        let mut space = offer(&owner, &account);
+        let id = "space";
+        space.epoch_key_bytes.clear();
+        space.dht_cap.clear();
+        assert!(vault.stage_space_offer(&space, b"one").unwrap());
+        vault
+            .lock_conn()
+            .unwrap()
+            .execute(
+                "UPDATE pending_space_offers SET expires_at_s = unixepoch() + 3600",
+                [],
+            )
+            .unwrap();
+        space.epoch = 2;
+        assert!(vault.stage_space_offer(&space, b"two").unwrap());
+        drop(vault);
+        let vault = VaultDb::open_existing(dir.path(), b"offer fixture").unwrap();
+        let remaining: i64 = vault
+            .lock_conn()
+            .unwrap()
+            .query_row(
+                "SELECT expires_at_s - unixepoch() FROM pending_space_offers",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!((1..=3600).contains(&remaining));
+        assert_eq!(
+            vault.pending_space_offers().unwrap(),
+            [(id.into(), "Study".into(), owner.clone())]
+        );
+        space.epoch_key_bytes = vec![1; 32];
+        space.dht_cap = vec![1];
+        assert!(vault.dismiss_space_offer(id, b"one").is_err());
+        assert!(
+            vault
+                .accept_space_offer(&space, &account, 1, Some(b"one"))
+                .is_err()
+        );
+        assert!(
+            vault
+                .accept_space_offer(&space, &owner, 1, Some(b"two"))
+                .is_err()
+        );
+        assert!(vault.list_spaces().unwrap().is_empty());
+        assert_eq!(vault.pending_space_offer(id).unwrap().unwrap(), b"two");
+        assert!(
+            vault
+                .accepted_space_rules(id, &account, &owner)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            vault
+                .accept_space_offer(&offer(&owner, &account), &account, 1, None)
+                .is_err()
+        );
+        assert!(!vault.revoke_space_offer("unknown", &owner, 3).unwrap());
+        assert!(vault.get_space("unknown").unwrap().is_none());
+        assert!(!vault.revoke_space_offer(id, &account, 3).unwrap());
+        assert!(!vault.revoke_space_offer(id, &owner, 2).unwrap());
+        assert!(vault.revoke_space_offer(id, &owner, 3).unwrap());
+        assert!(vault.pending_space_offer(id).unwrap().is_none());
+        assert!(
+            vault
+                .get_space(id)
+                .unwrap()
+                .unwrap()
+                .epoch_key_bytes
+                .is_empty()
+        );
+        assert!(vault.accept_space_offer(&space, &account, 1, None).is_err());
+        space.epoch = 3;
+        assert!(vault.stage_space_offer(&space, b"stale").is_err());
+        space.epoch = 4;
+        vault.stage_space_offer(&space, b"new").unwrap();
+        vault.set_request_sender_blocked(&owner, true).unwrap();
+        assert!(vault.pending_space_offers().unwrap().is_empty());
+        assert!(matches!(
+            vault.accept_space_offer(&space, &account, 1, None),
+            Err(VaultError::RequestSenderBlocked)
+        ));
+        vault.set_request_sender_blocked(&owner, false).unwrap();
+        vault.stage_space_offer(&space, b"new").unwrap();
+        vault
+            .accept_space_offer(&space, &account, 1, Some(b"new"))
+            .unwrap();
+        assert!(!vault.revoke_space_offer(id, &owner, 5).unwrap());
+        drop(vault);
+        let vault = VaultDb::open_existing(dir.path(), b"offer fixture").unwrap();
+        assert_eq!(vault.get_space(id).unwrap().as_ref(), Some(&space));
+        assert!(vault.pending_space_offers().unwrap().is_empty());
+        let (version, at) = vault
+            .accepted_space_rules(id, &account, &owner)
+            .unwrap()
+            .unwrap();
+        assert_eq!(version, 1);
+        assert!(at > 0);
+        assert!(
+            vault
+                .accepted_space_rules(id, &owner, &account)
+                .unwrap()
+                .is_none()
+        );
+        vault.set_request_limits(0, 0).unwrap();
+        vault.record_space_revocation(id, 5, |_, _| None).unwrap();
+        space.epoch = 5;
+        assert!(vault.stage_space_offer(&space, b"push").is_err());
+        vault.accept_space_offer(&space, &account, 2, None).unwrap();
+        assert_eq!(
+            vault
+                .accepted_space_rules(id, &account, &owner)
+                .unwrap()
+                .unwrap()
+                .0,
+            2
+        );
+    }
+
+    #[test]
+    fn pending_space_offers_expire_and_share_a_bounded_inbox() {
+        let vault = VaultDb::open_in_memory(b"offer limits").unwrap();
+        vault.set_request_limits(1000, 1000).unwrap();
+        let mut space = offer("owner", "member");
+        for i in 0..MAX_SPACE_OFFERS {
+            space.space_id = format!("space-{i}");
+            assert!(vault.stage_space_offer(&space, b"a").unwrap());
+        }
+        assert!(vault.stage_space_offer(&space, b"b").unwrap());
+        assert!(
+            vault
+                .stage_space_offer(&space, &vec![0; MAX_SPACE_OFFER_BYTES])
+                .is_err()
+        );
+        vault.dismiss_space_offer(&space.space_id, b"b").unwrap();
+        vault.stage_space_offer(&space, b"a").unwrap();
+        space.space_id = "new".into();
+        assert!(matches!(
+            vault.stage_space_offer(&space, b"a"),
+            Err(VaultError::RequestLimitReached)
+        ));
+        vault
+            .lock_conn()
+            .unwrap()
+            .execute(
+                "UPDATE pending_space_offers SET expires_at_s = unixepoch()",
+                [],
+            )
+            .unwrap();
+        space.space_id = "space-0".into();
+        assert!(
+            vault
+                .accept_space_offer(&space, "member", 1, Some(b"a"))
+                .is_err()
+        );
+        assert!(vault.pending_space_offers().unwrap().is_empty());
+        assert!(vault.stage_space_offer(&space, b"fresh").unwrap());
     }
 }

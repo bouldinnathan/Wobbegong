@@ -80,6 +80,15 @@ elsewhere.
 
 ## Communication, media, and integration limits
 
+- **Multiple Spaces with the same owner** — In v0.1.3 and the staged
+  v0.1.4 build, two Spaces from one owner can write membership updates
+  to the same network record. A device can then miss channel updates or
+  a removal. Avoid relying on separate Spaces from the same owner in
+  those builds. Development builds give each newly created Space a
+  separate record. Existing Spaces keep their original records. If the
+  client cannot read a conflicting record, it stops the new join. A
+  pending invitation is [reviewed locally](PRIVACY.md#before-joining-a-space).
+  An offline device cannot see a removal it has not yet received.
 - A router accepting or storing a message cannot confirm recipient delivery.
   Mail can be evicted at 512 frames per destination, 1,024 destinations or
   64 MiB overall. If a router adds no mail for a destination for 30 days,

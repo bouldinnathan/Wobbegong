@@ -73,6 +73,11 @@ in URLs, discovery records, or logs.
   - `SlotRoster { owner_slots: u16, member_writers: Vec<[u8; 32]> }`: subkeys
     `0..owner_slots` require `owner_pk`; subkey `owner_slots + i` requires
     `member_writers[i]`.
+    New Space manifests reserve eight owner slots and one unused slot
+    with a fresh public key. Its signing key is discarded. The distinct
+    roster gives each Space its own record ID even when the same account
+    owns several Spaces. No Space endpoint uses the reserved slot.
+    Older manifests retain their original record IDs.
   - `FirstClaimant { subkey_count: u16 }`: deterministic capability-derived
     namespace records (`derive_handle_lookup_capability("user@domain.tld")`,
     `HANDLE_DIRECTORY_SUBKEY = 0`) where the first verified `Ed25519` writer to
@@ -200,10 +205,14 @@ in URLs, discovery records, or logs.
   - `POST /api/v1/dms/{contact_id}/send` `{ body, reply_to_id, attachments, embed }` -> `{ message: MessageView }`
   - `POST /api/v1/dms/{contact_id}/read` `{ message_id }` -> `{ updated: true }`
   - `POST /api/v1/messages/{message_id}/retry` `{}` -> `{ retry_scheduled: bool }`. Makes an existing encrypted packet for an outgoing, unconfirmed DM eligible for the delivery worker. The daemon accepts up to one manual scheduling request per second.
-  - `GET  /api/v1/spaces` & `POST /api/v1/spaces` `{ name }` -> `{ space: SpaceView }` (replicates `SpaceEpochKey`-encrypted `SpaceHistorySnapshot` blobs via `SPACE_HISTORY_SUBKEY = 2` for late joiners)
+  - `GET /api/v1/spaces` -> `{ spaces: Vec<SpaceView>, invitations: [{ space_id, space_name, owner_id }] }`. An invitation grants no local channel or history access.
+  - `POST /api/v1/spaces` `{ name }` -> `{ space: SpaceView }` (replicates `SpaceEpochKey`-encrypted `SpaceHistorySnapshot` blobs via `SPACE_HISTORY_SUBKEY = 2` for late joiners)
   - `POST /api/v1/spaces/{space_id}/channels` `{ name }` -> `{ channel: ChannelView }`
   - `POST /api/v1/spaces/{space_id}/invite` `{ contact_id }` -> `{ space_invite_code, epoch: u64 }`
-  - `POST /api/v1/spaces/join` `{ space_invite_code }` -> `{ space: SpaceView }`
+  - `POST /api/v1/spaces/join-review` with either `{ space_invite_code }` or `{ pending_space_id }` -> `{ space_name, member_count, rules, review }`. The review binds `account_id`, `owner_id`, `space_id`, `epoch`, `rules_version` and `package_id`. The package digest covers the display details, which are outside the signed roster.
+  - `POST /api/v1/spaces/join` with the same input and `accept` containing the exact review after affirmative agreement -> `{ space: SpaceView }`. Older code-only requests fail. Activation and the local consent record share one vault transaction.
+  - `POST /api/v1/spaces/dismiss` `{ pending_space_id, review }` -> `{ dismissed: true }`. Removes only the matching local offer.
+  - `GET /api/v1/spaces/{space_id}/rules` -> `{ rules_version, rules, accepted_at_ms }` for an active member. A null timestamp means the vault has no recorded agreement for this version.
   - `POST /api/v1/spaces/{space_id}/revoke` `{ member_id }` -> `{ space_id, new_epoch: u64 }`
   - `GET  /api/v1/channels/{channel_id}/messages` -> `{ messages: Vec<MessageView> }`
   - `POST /api/v1/channels/{channel_id}/send` `{ body, thread_root_id, reply_to_id, attachments, embed }` -> `{ message: MessageView }`

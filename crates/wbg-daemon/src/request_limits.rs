@@ -38,7 +38,10 @@ impl DaemonCore {
             Some(RequestChange::Limits { hourly, daily }) => {
                 rt.vault.set_request_limits(hourly, daily)?
             }
-            Some(RequestChange::Block { block_account }) => sender(&block_account, true)?,
+            Some(RequestChange::Block { block_account }) => {
+                sender(&block_account, true)?;
+                self.emit_event("space_invitations_changed", json!({}));
+            }
             Some(RequestChange::Unblock { unblock_account }) => sender(&unblock_account, false)?,
             None => {}
         }

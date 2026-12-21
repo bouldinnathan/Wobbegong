@@ -32,6 +32,28 @@ Send a `POST` to the same path with both `hourly` and `daily`, or just
 `block_account` or `unblock_account`. Both methods return `hourly`, `daily`
 and `blocked_senders` for the unlocked account.
 
+## Review a Space before joining
+
+In development builds after v0.1.4, unlock the client and run
+`wbg spaces list`. Pending invitations appear under `invitations` and
+active memberships under `spaces`. Replace `SPACE_ID` with a pending
+invitation’s `space_id`.
+
+```sh
+wbg spaces join --pending SPACE_ID --review
+```
+
+Review alone leaves the invitation pending. To proceed, run
+`wbg spaces join --pending SPACE_ID`. For a code sent separately, run
+`wbg spaces join` and paste it at the hidden prompt. This keeps the code
+out of your shell history. Check the full owner ID, membership count and
+rules. Type `join` to agree or press Enter to cancel.
+
+Use `wbg spaces dismiss SPACE_ID` and type `dismiss` to remove the
+invitation locally. Only the owner can remove you from their roster.
+After joining, `wbg spaces rules SPACE_ID` shows the rules and any recorded
+acceptance time. [What the recipient controls](../../docs/PRIVACY.md#before-joining-a-space)
+
 ## Router forwarding limits
 
 In development builds, both `wbgd --relay` and managed routers limit

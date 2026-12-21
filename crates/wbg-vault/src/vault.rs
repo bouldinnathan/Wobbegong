@@ -291,6 +291,27 @@ CREATE TABLE IF NOT EXISTS spaces (
     created_at_ms INTEGER NOT NULL CHECK (created_at_ms >= 0)
 );
 
+-- An offer holds the original sealed invitation, never an opened Space key.
+-- Absence from spaces also keeps a first offer out of history and DHT sync.
+CREATE TABLE IF NOT EXISTS pending_space_offers (
+    space_id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    epoch INTEGER NOT NULL CHECK (epoch >= 0),
+    payload BLOB NOT NULL,
+    expires_at_s INTEGER NOT NULL
+);
+DELETE FROM pending_space_offers WHERE expires_at_s <= unixepoch();
+
+CREATE TABLE IF NOT EXISTS accepted_space_rules (
+    account_id TEXT NOT NULL,
+    space_id TEXT NOT NULL REFERENCES spaces(space_id),
+    owner_id TEXT NOT NULL,
+    rules_version INTEGER NOT NULL CHECK (rules_version > 0),
+    accepted_at_ms INTEGER NOT NULL CHECK (accepted_at_ms >= 0),
+    PRIMARY KEY (account_id, space_id, owner_id, rules_version)
+);
+
 CREATE TABLE IF NOT EXISTS channels (
     channel_id TEXT PRIMARY KEY,
     space_id TEXT NOT NULL,

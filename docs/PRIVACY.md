@@ -265,6 +265,42 @@ closes access, even if encrypted parts are cached on disk. This does not
 erase those parts, affect copies already exported, or reconstruct identifiers
 that older versions discarded before recording the deletion.
 
+## Before joining a Space
+
+In development builds after v0.1.4, open **Space invitations** in Chats.
+Choose **Review** next to a pending invitation. If someone gave you a
+code, open **Spaces & channels**, paste it and select **Review invitation**.
+Check the owner’s full account ID with someone you trust. An invitation’s
+display name can be misleading.
+
+Read the member count and all the rules. To join, tick **I agree to these
+Space rules** and select **Accept and join**. To clear a pending invitation
+locally, select **Dismiss invitation**. Dismissing leaves the owner’s member
+list intact. Ask the owner to remove you if you want to leave that list.
+Another invitation may arrive. Blocking requests from that owner clears
+their pending invitations and prevents new ones.
+
+**Before acceptance**, the owner has already sent an encrypted key and
+listed your account as a member. The development client verifies the
+signed roster and keeps the invitation unopened in the encrypted vault.
+It does not join channels, fetch history, adopt the invitation’s routes or
+open that key during review. Older clients can open the invitation directly.
+Each pending offer expires seven days after first receipt. The vault holds
+up to 128 offers totaling 8 MiB of invitation data. Dismissing or expiring
+an offer does not invalidate a separately copied code.
+
+**When you accept**, the client checks for a newer signed removal using
+the local cache and already connected routers. A signed invitation still
+works offline, so the device may learn about a removal later. Membership
+and the acceptance record are saved together. **Space rules** shows the
+current version and the local acceptance time. Owners and people who
+joined on older builds may have no recorded agreement. This first version
+has fixed rules. Owner-written policies and changes to terms are still
+under development.
+
+For a [terminal walkthrough](../crates/wbg-daemon/README.md#review-a-space-before-joining),
+run `wbg spaces list`. Keep invitation codes private.
+
 ## Review a Space invitation
 
 In the development browser after v0.1.4, open **Inspector → Members**.
@@ -299,6 +335,9 @@ the owner opens **Inspector → Members → Excluded from this Space**, checks
 the person and Space, then selects **Allow invitations again** and confirms.
 This leaves the person outside the Space. A separate invitation grants
 membership immediately and may expose earlier messages.
+If the recipient has already learned of the removal, send the new
+invitation code privately. When the key epoch is unchanged since
+removal, the recipient must paste and approve that new code.
 
 From the owner’s terminal, `wbg spaces list` shows the Space ID, current
 epoch and any `revoked_members`. Use

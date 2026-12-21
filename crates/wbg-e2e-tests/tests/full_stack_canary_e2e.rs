@@ -27,6 +27,18 @@ use wbg_vault::VaultDb;
 // Async Test Synchronization & Subprocess Helpers
 // -----------------------------------------------------------------------------
 
+async fn reviewed_space_join(api: &IpcTestClient, code: &Value) -> Value {
+    let mut request = json!({ "space_invite_code": code });
+    let (status, preview) = api
+        .post("/api/v1/spaces/join-review", &request)
+        .await
+        .unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(preview["review"]["rules_version"], 1);
+    request["accept"] = preview["review"].clone();
+    request
+}
+
 async fn wait_until<F, Fut>(timeout: Duration, label: &str, mut cond: F)
 where
     F: FnMut() -> Fut,
@@ -1211,14 +1223,14 @@ async fn four_node_encrypted_mesh_and_disk_leak_scan() {
     let (bj_status, _) = bob_api
         .post(
             "/api/v1/spaces/join",
-            &json!({ "space_invite_code": bob_sp_inv["space_invite_code"] }),
+            &reviewed_space_join(&bob_api, &bob_sp_inv["space_invite_code"]).await,
         )
         .await
         .unwrap();
     let (ej_status, _) = eve_api
         .post(
             "/api/v1/spaces/join",
-            &json!({ "space_invite_code": eve_sp_inv["space_invite_code"] }),
+            &reviewed_space_join(&eve_api, &eve_sp_inv["space_invite_code"]).await,
         )
         .await
         .unwrap();
@@ -2527,15 +2539,10 @@ async fn handle_directory_edits_space_history_and_persistent_relay_restart_canar
         .await
         .unwrap();
     assert_eq!(inv_carol_code, 200);
-    let carol_space_invite = inv_carol_resp["space_invite_code"]
-        .as_str()
-        .unwrap()
-        .to_string();
-
     let (join_code, _) = carol_api
         .post(
             "/api/v1/spaces/join",
-            &json!({ "space_invite_code": carol_space_invite }),
+            &reviewed_space_join(&carol_api, &inv_carol_resp["space_invite_code"]).await,
         )
         .await
         .unwrap();

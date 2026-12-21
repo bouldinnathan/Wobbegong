@@ -36,6 +36,10 @@ pub enum DaemonError {
     #[error("This attachment belongs to another conversation. Share a separately encrypted copy.")]
     AttachmentAudienceMismatch,
 
+    /// A published record could not confirm the invitation's Space.
+    #[error("Could not verify the current Space membership record.")]
+    SpaceMembershipUnavailable,
+
     /// A pinned relay did not confirm its expected identity.
     #[error("relay identity verification failed")]
     RelayKeyMismatch,
@@ -273,6 +277,7 @@ impl DaemonError {
             Self::RouterOnlyHold => (409, "Conflict", "router_only_hold"),
             Self::DmContactBlocked => (403, "Forbidden", "dm_contact_blocked"),
             Self::AttachmentAudienceMismatch => (403, "Forbidden", "attachment_audience_mismatch"),
+            Self::SpaceMembershipUnavailable => (409, "Conflict", "space_membership_unavailable"),
             Self::RelayKeyMismatch => (409, "Conflict", "relay_key_mismatch"),
             Self::RelaySetup(
                 OverlayError::TransportTimeout

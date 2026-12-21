@@ -400,8 +400,10 @@ if only preapproved identities should participate.
 In a development build, run `wbg requests` on the unlocked client to see
 your request limits and blocked senders. By default, the client accepts
 up to 10 unsolicited requests in a rolling hour and 50 in a rolling day.
-The limits cover first contacts and invitations to new spaces. They leave
-existing conversations, membership updates and personal invitations alone.
+The limits cover first contacts and pending invitations to new Spaces.
+They leave existing conversations, membership updates and invitation codes
+you paste alone. [Pending Space invitations](PRIVACY.md#before-joining-a-space)
+stay separate from active membership until you accept the rules.
 
 Use `wbg requests limits 0 0` to stop unsolicited requests or
 `wbg requests limits 10 50` to restore the defaults. A sender block also

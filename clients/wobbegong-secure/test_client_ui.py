@@ -834,7 +834,7 @@ class MockWbgdHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if path == "/api/v1/spaces/join":
-            space_id = st.next_id("joined-space")
+            space_id = body.get("accept", {}).get("space_id") or st.next_id("joined-space")
             space = {
                 "space_id": space_id,
                 "name": "Joined Mesh Guild",
@@ -845,7 +845,7 @@ class MockWbgdHandler(http.server.BaseHTTPRequestHandler):
                     {"channel_id": f"{space_id}-notes", "space_id": space_id, "name": "notes", "kind": "text"},
                 ],
             }
-            if body.get("space_invite_code") != "WBG0:another_space_invite":
+            if space_id != "joined-space-incomplete":
                 space["owner_id"] = "WBG0:host_01"
             st.spaces[space_id] = space
             self._send_json(200, {"space": space})
@@ -2626,6 +2626,12 @@ let nextRelayReport = null;
 const relayScheduleCalls = [];
 const seedCalls = [];
 const spaceMembershipCalls = [];
+const spaceEntryCalls = [];
+const entryRules = ["Keep posts private.", "Members see <all> channels."];
+const entryReview = space_id => ({ space_id, owner_id: "WBG0:host_01", account_id: "WBG0:local_acct_01",
+  epoch: 3, rules_version: 2, package_id: "fixture-package-" + space_id });
+let pendingSpaces = [];
+let releaseEntryReview = null;
 const seedId = "a".repeat(32);
 let seedJobs = null;
 let holdRelaySchedules = false;
@@ -3708,8 +3714,29 @@ globalThis.window = {
     if (path.startsWith("/api/v1/spaces/") && ["/invite", "/revoke", "/lift-revocation"].some(end => path.endsWith(end))) {
       spaceMembershipCalls.push({ path, body: JSON.parse(init.body) });
     }
+    if (["/api/v1/spaces/join-review", "/api/v1/spaces/join", "/api/v1/spaces/dismiss"].includes(path)) {
+      const body = JSON.parse(init.body);
+      spaceEntryCalls.push({ path, body });
+      if (path.endsWith("/join-review")) {
+        const response = Response.json({ space_name: "Joined Mesh Guild", member_count: 2, rules: entryRules,
+          review: entryReview(body.pending_space_id || "joined-space-code") });
+        if (body.space_invite_code === "WBG0:delayed") {
+          return new Promise(resolve => { releaseEntryReview = () => resolve(response); });
+        }
+        return response;
+      }
+      pendingSpaces = pendingSpaces.filter(offer => offer.space_id !== body.pending_space_id);
+      if (path.endsWith("/dismiss")) return Response.json({ dismissed: true });
+    }
+    if (path.startsWith("/api/v1/spaces/") && path.endsWith("/rules")) {
+      return Response.json({ rules_version: 2, rules: entryRules,
+        accepted_at_ms: path.includes("/joined-space-code/") ? 1730000000000 : null });
+    }
     const headers = Object.assign({}, init.headers || {}, { Cookie: cookieHeader });
     const response = await globalThis.fetch(baseUrl + path, Object.assign({}, init, { headers }));
+    if (path === "/api/v1/spaces" && init.method === "GET" && response.ok) {
+      return Response.json({ ...await response.json(), invitations: pendingSpaces });
+    }
     if (peerChannelMessage && path.startsWith("/api/v1/channels/") && path.endsWith("/messages") && response.ok) {
       const history = await response.json();
       history.messages.push({ message_id: peerChannelMessage, sender_id: "WBG0:other_member",
@@ -3729,7 +3756,11 @@ globalThis.window = {
       // signal long after the response headers have already arrived.
       const transport = new TransformStream({
         start(controller) {
-          fixtureEventStream = { abort: () => controller.error(new Error("Disconnected")) };
+          fixtureEventStream = {
+            abort: () => controller.error(new Error("Disconnected")),
+            invitationsChanged: () => controller.enqueue(new TextEncoder().encode(
+              JSON.stringify({ event: "space_invitations_changed", data: {} }) + "\n")),
+          };
         },
       });
       return new Response(response.body.pipeThrough(transport), { headers: response.headers });
@@ -9328,9 +9359,76 @@ if (!manualSpaceInvite.classList.contains("manual-code-copy") || !fullSpaceInvit
     manualSpaceInvite.selectionStart !== 0 || manualSpaceInvite.selectionEnd !== fullSpaceInvite.length) {
   throw new Error("Clipboard denial should select the full Space invite");
 }
-byId.get("join-space-code").value = "WBG0:space_inv_test";
+const checkSpaceRules = async accepted => {
+  await byId.get("btn-space-rules").click();
+  const status = byId.get("space-rules-status").textContent;
+  if (!status.includes("version 2") || !status.includes(accepted ? "Accepted on" : "No acceptance recorded") ||
+      !isDeepStrictEqual(byId.get("space-rules-list").children.map(n => n.textContent), entryRules)) {
+    throw new Error("Membership alone must never imply acceptance of displayed rules");
+  }
+  await byId.get("modal-backdrop").click();
+};
+await checkSpaceRules(false);
+pendingSpaces = ["dismiss-this", "joined-space-incomplete"].map(space_id => ({
+  space_id, space_name: "Joined Mesh Guild", owner_id: "WBG0:host_01",
+}));
+fixtureEventStream.invitationsChanged();
+await waitForUi(() => byId.get("space-invitation-count").textContent === "2",
+  "Incoming Space offers should be discoverable without joining");
+const pendingReview = () => byId.get("space-invitations-list").querySelectorAll("button")[0];
+const enterCode = byId.get("join-space-code");
+const reviewEntry = () => byId.get("join-space-form").dispatch("submit");
+const agreeRules = byId.get("join-space-agree");
+const acceptSpace = byId.get("join-space-accept");
+const agreeAndJoin = async () => {
+  agreeRules.checked = true;
+  await agreeRules.dispatch("change");
+  if (acceptSpace.disabled) throw new Error("A reviewed invitation should allow explicit acceptance");
+  await acceptSpace.click();
+};
+await byId.get("btn-space-invitations").click();
+await pendingReview().click();
+if (!isDeepStrictEqual(spaceEntryCalls, [{ path: "/api/v1/spaces/join-review", body: { pending_space_id: "dismiss-this" } }]) ||
+    spaceControlHidden("join-space-review") || spaceControlHidden("join-space-dismiss") ||
+    byId.get("join-space-name").textContent !== "Joined Mesh Guild" ||
+    byId.get("join-space-owner").textContent !== "WBG0:host_01" ||
+    !byId.get("join-space-summary").textContent.includes("2 members · Rules version 2") ||
+    !isDeepStrictEqual(byId.get("join-space-rules").children.map(n => n.textContent), entryRules) ||
+    !acceptSpace.disabled || agreeRules.checked) throw new Error("Review all rules and the owner before opting in");
+await acceptSpace.click();
+await byId.get("join-space-dismiss").click();
+if (spaceEntryCalls.length !== 2 || !isDeepStrictEqual(spaceEntryCalls.at(-1), {
+  path: "/api/v1/spaces/dismiss", body: { pending_space_id: "dismiss-this", review: entryReview("dismiss-this") },
+}) || byId.get("space-invitation-count").textContent !== "1" || !spaceControlHidden("join-space-review")) {
+  throw new Error("Dismiss must target only the reviewed pending package without accepting its rules");
+}
+enterCode.value = "WBG0:delayed";
+const delayedReview = reviewEntry();
+await waitForUi(() => !!releaseEntryReview, "Expected the pending code review");
+await byId.get("modal-backdrop").click();
+await byId.get("btn-open-space-modal").click();
+releaseEntryReview();
+await delayedReview;
+if (enterCode.value || !spaceControlHidden("join-space-review") || byId.get("join-space-rules").children.length) {
+  throw new Error("A closed dialog cannot restore an old review or code");
+}
+enterCode.value = "WBG0:space_inv_test";
+await reviewEntry();
+agreeRules.checked = true;
+await agreeRules.dispatch("change");
+enterCode.value = "WBG0:changed";
+await enterCode.dispatch("input");
+await acceptSpace.click();
+if (!spaceControlHidden("join-space-review") || agreeRules.checked || spaceEntryCalls.length !== 4) {
+  throw new Error("Editing an invitation must invalidate the review and its consent");
+}
+enterCode.value = "WBG0:space_inv_test";
+await reviewEntry();
 peerChannelMessage = "member-moderation-sample";
-await byId.get("join-space-form").dispatch("submit");
+await agreeAndJoin();
+if (!isDeepStrictEqual(spaceEntryCalls.at(-1), { path: "/api/v1/spaces/join",
+    body: { space_invite_code: "WBG0:space_inv_test", accept: entryReview("joined-space-code") } }) ||
+    enterCode.value || agreeRules.checked) throw new Error("Joining must bind the exact code and rules review");
 await new Promise((r) => setTimeout(r, 60));
 if (spaceInvite.textContent || manualSpaceInvite.value) {
   throw new Error("Changing Spaces must clear the invite display and manual copy field");
@@ -9338,6 +9436,7 @@ if (spaceInvite.textContent || manualSpaceInvite.value) {
 if (byId.get("space-header-title").textContent !== "Joined Mesh Guild") {
   throw new Error("Expected joined Space title 'Joined Mesh Guild', got: " + byId.get("space-header-title").textContent);
 }
+await checkSpaceRules(true);
 if (!messageCardById("member-moderation-sample") || messageAction(messageCardById("member-moderation-sample"), "Delete")) {
   throw new Error("Ordinary Space members cannot delete other members' posts");
 }
@@ -9442,8 +9541,12 @@ if (collectText(channelTimeline).includes("Previously saved fixture channel hist
   throw new Error("Removal must clear history, search results, and drafts while preserving other Spaces");
 }
 
-byId.get("join-space-code").value = "WBG0:another_space_invite";
-await byId.get("join-space-form").dispatch("submit");
+await byId.get("btn-open-space-modal").click();
+await pendingReview().click();
+await agreeAndJoin();
+if (!isDeepStrictEqual(spaceEntryCalls.at(-1), { path: "/api/v1/spaces/join", body: {
+    pending_space_id: "joined-space-incomplete", accept: entryReview("joined-space-incomplete"),
+} }) || !spaceControlHidden("space-invitation-count")) throw new Error("Joining a pending invitation must use its own review");
 if (!spaceRole.textContent.includes("role is unknown") || !spaceOwnerControls.every(spaceControlHidden)) {
   throw new Error("An incomplete Space snapshot must not infer ownership");
 }

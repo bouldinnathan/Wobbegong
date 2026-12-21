@@ -690,10 +690,21 @@ revocation across independent installations remain open.
   also blocks stale media reads and resends across restart. Separate DM
   references survive. Removed members stay excluded across an owner restart.
   The owner must separately allow invitations again and then issue a fresh
-  invitation. Lifting alone grants no access. Linked-device enforcement and
-  historical backfill policy still need work.
+  invitation. Lifting alone grants no access. Development builds check
+  available signed removals before local admission and use separate
+  network records for each new Space from one owner. [Older Spaces can
+  collide](LIMITATIONS.md#communication-media-and-integration-limits).
+  Linked-device enforcement and historical backfill policy still need work.
 
 - [ ] COM-05 Record affirmative agreement to versioned rules. Enforce export, retention, erasure, moderation, appeals and audit permissions.
+
+  In development builds, recipients [review fixed Space rules](PRIVACY.md#before-joining-a-space)
+  before activating a pushed or pasted invitation. The vault records the
+  accepted version with membership. An existing membership never implies
+  consent. The owner still grants the wrapped key before local review.
+  Owner-defined terms, changes to rules, earlier-post choices and the
+  remaining policy controls are open.
+
 - [x] COM-06 Preview selected Discord channels, omissions and duplicate counts. Resume interrupted imports and preserve observed versions and deletions.
 - [ ] COM-07 Verify a permitted ongoing source and each viewer’s eligibility. Pause on uncertainty and revoke stale access. Exclude Discord DMs and private groups.
 - [ ] COM-08 Select export, Markdown, wiki, gaming and Git tools from user feedback. Check recording consent, extension isolation, API, bot and federation permissions.

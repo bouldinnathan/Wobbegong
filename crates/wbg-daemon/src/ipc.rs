@@ -2789,6 +2789,22 @@ async fn dispatch_json_route(
             to_val(core.create_space(req).await?)
         }
         ("GET", ["api", "v1", "spaces"]) => to_val(core.list_spaces().await?),
+        ("POST", ["api", "v1", "spaces", "join-review"]) => {
+            core.review_space_join(parse_json_body(body)?).await
+        }
+        ("POST", ["api", "v1", "spaces", "dismiss"]) => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct DismissInvitation {
+                pending_space_id: String,
+                review: crate::types::SpaceJoinReview,
+            }
+            let req: DismissInvitation = parse_json_body(body)?;
+            core.dismiss_space_invitation(&req.pending_space_id, &req.review)
+                .await?;
+            Ok(serde_json::json!({ "dismissed": true }))
+        }
+        ("GET", ["api", "v1", "spaces", space_id, "rules"]) => core.space_rules(space_id).await,
         ("POST", ["api", "v1", "spaces", "join"]) => {
             let req: JoinSpaceRequest = parse_json_body(body)?;
             to_val(core.join_space(req).await?)

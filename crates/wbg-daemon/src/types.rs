@@ -877,6 +877,20 @@ pub struct SpaceEnvelopeResponse {
 pub struct SpacesListResponse {
     /// Known Spaces.
     pub spaces: Vec<SpaceView>,
+    /// Unaccepted invitations, separate from active memberships.
+    #[serde(default)]
+    pub invitations: Vec<PendingSpaceInvitation>,
+}
+
+/// A pending invitation summary, without keys, codes or routing information.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingSpaceInvitation {
+    /// Identifier covered by the owner's membership signature.
+    pub space_id: String,
+    /// Display name from the invitation. Use the owner ID to check identity.
+    pub space_name: String,
+    /// Account that signed the membership.
+    pub owner_id: String,
 }
 
 /// Request body for `POST /api/v1/spaces/{space_id}/channels`.
@@ -948,11 +962,37 @@ impl fmt::Debug for InviteSpaceMemberResponse {
     }
 }
 
-/// Request body for `POST /api/v1/spaces/join`.
-#[derive(Clone, Deserialize, Zeroize, ZeroizeOnDrop)]
+/// Exact local recipient, invitation and terms displayed before joining.
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize, Zeroize)]
+#[serde(deny_unknown_fields)]
+pub struct SpaceJoinReview {
+    /// Recipient in the unlocked vault.
+    pub account_id: String,
+    /// Space being joined.
+    pub space_id: String,
+    /// Account that signed the membership.
+    pub owner_id: String,
+    /// Key epoch offered to this recipient.
+    pub epoch: u64,
+    /// Version of the built-in Space rules.
+    pub rules_version: u32,
+    /// Digest of the complete invitation, including unsigned display details.
+    pub package_id: String,
+}
+
+/// Review or accept one pasted or pending Space invitation.
+#[derive(Clone, Default, Deserialize, Zeroize, ZeroizeOnDrop)]
+#[serde(deny_unknown_fields)]
 pub struct JoinSpaceRequest {
     /// `"WBG0:<b64url>"` Space invite package token.
+    #[serde(default)]
     pub space_invite_code: String,
+    /// Pending invitation in this vault, instead of a pasted code.
+    #[serde(default)]
+    pub pending_space_id: Option<String>,
+    /// Required to activate a membership. Omit when asking for review.
+    #[serde(default)]
+    pub accept: Option<SpaceJoinReview>,
 }
 
 impl fmt::Debug for JoinSpaceRequest {

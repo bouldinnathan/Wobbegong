@@ -70,8 +70,9 @@
 
       <div id="rail-spaces-list" class="rail-spaces-list" role="list" aria-label="Ungovernable Spaces"></div>
 
-      <button type="button" id="btn-open-space-modal" class="rail-item rail-item-action" title="Create or Join Ungovernable Space">
+      <button type="button" id="btn-open-space-modal" class="rail-item rail-item-action" title="Create or join a Space" aria-label="Create or join a Space">
         <span class="rail-glyph">+</span>
+        <span id="space-invitation-count" class="rail-unread-badge hidden" aria-hidden="true"></span>
       </button>
 
       <div class="rail-spacer"></div>
@@ -102,6 +103,7 @@
           <button type="button" id="btn-create-invite-open" class="btn btn-primary btn-xs">Create invite</button>
           <button type="button" id="btn-accept-invite-open" class="btn btn-secondary btn-xs">Accept invite</button>
           <button type="button" id="btn-open-pending-dms" class="btn btn-secondary btn-xs" disabled>Pending delivery</button>
+          <button type="button" id="btn-space-invitations" class="btn btn-secondary btn-xs hidden"></button>
         </div>
         <button type="button" id="nearby-router-shortcut" class="btn btn-secondary btn-xs hidden"></button>
         <div class="sidebar-section-label">CONTACTS</div>
@@ -119,6 +121,7 @@
         </div>
         <div class="sidebar-actions sidebar-actions-wrap">
           <button type="button" id="btn-open-create-channel" class="btn btn-primary btn-xs">+ Channel</button>
+          <button type="button" id="btn-space-rules" class="btn btn-secondary btn-xs">Space rules</button>
           <button type="button" id="btn-open-space-invite" class="btn btn-secondary btn-xs hidden">Invite</button>
           <button type="button" id="btn-open-space-revoke" class="btn btn-danger-outline btn-xs hidden">Revoke access</button>
         </div>
@@ -821,7 +824,7 @@
             <p id="request-limits-status" class="muted-note" role="status"></p>
             <fieldset id="request-limits-settings" class="stack-form hidden" disabled>
               <legend>Unsolicited requests</legend>
-              <p class="muted-note" id="request-limits-help">Each new direct contact or space someone adds you to counts once. Choose 0 to 1,000 for each rolling period. Setting either limit to 0 stops both. Existing chats and personal invitations are exempt.</p>
+              <p class="muted-note" id="request-limits-help">Each new direct contact or pending Space invitation counts once. Choose 0 to 1,000 for each rolling period. Setting either limit to 0 stops both. Existing chats and invitation codes you paste are exempt. Blocking a sender clears their pending invitations.</p>
               <form id="request-limits-form" autocomplete="off">
                 <label class="field-label">Per hour
                   <input type="number" id="request-hourly" class="field-input" min="0" max="1000" step="1" inputmode="numeric" required aria-describedby="request-limits-help">
@@ -1223,23 +1226,40 @@
     <!-- Modal 5: Create / Join Space & Create Channel -->
     <div id="modal-spaces" class="modal-card hidden" role="dialog" aria-modal="true" aria-labelledby="spaces-title" tabindex="-1">
       <div class="modal-header">
-        <h3 id="spaces-title">Ungovernable Spaces &amp; Channels</h3>
+        <h3 id="spaces-title">Spaces &amp; channels</h3>
         <button type="button" class="modal-close" data-close-modal aria-label="Close Spaces and Channels">×</button>
       </div>
       <div class="modal-body">
+        <section id="space-invitations" class="modal-section hidden" aria-labelledby="space-invitations-title">
+          <h4 id="space-invitations-title">Pending Space invitations</h4>
+          <div id="space-invitations-list" class="stack-form"></div>
+        </section>
+        <div class="modal-section">
+          <form id="join-space-form" class="stack-form" autocomplete="off">
+            <label class="field-label" for="join-space-code">Join with a Space invitation code</label>
+            <textarea id="join-space-code" class="field-textarea mono-sm" rows="2" placeholder="Paste your invitation code" required autocomplete="off" spellcheck="false" autocorrect="off" autocapitalize="off"></textarea>
+            <button type="submit" id="join-space-preview" class="btn btn-secondary btn-sm">Review invitation</button>
+          </form>
+          <p id="join-space-status" class="muted-note" role="status" tabindex="-1"></p>
+          <section id="join-space-review" class="stack-form hidden" aria-labelledby="join-space-title">
+            <h4 id="join-space-title" tabindex="-1">Review Space rules</h4>
+            <div>Space <strong id="join-space-name" dir="auto"></strong></div>
+            <div>Owner account <code id="join-space-owner" class="code-break" dir="ltr"></code></div>
+            <div id="join-space-summary" class="muted-note"></div>
+            <p class="muted-note">Check the owner’s full account ID with someone you trust. The Space name alone can be misleading.</p>
+            <ol id="join-space-rules" class="space-rules-list"></ol>
+            <label class="checkbox-row"><input type="checkbox" id="join-space-agree" autocomplete="off"> I agree to these Space rules.</label>
+            <div class="inline-row">
+              <button type="button" id="join-space-accept" class="btn btn-primary btn-sm" disabled>Accept and join</button>
+              <button type="button" id="join-space-dismiss" class="btn btn-secondary btn-sm hidden">Dismiss invitation</button>
+            </div>
+          </section>
+        </div>
         <div class="modal-section">
           <h4>Create Serverless Space</h4>
           <form id="create-space-form" class="stack-form" autocomplete="off">
             <input type="text" id="create-space-name" class="field-input" placeholder="Space name (e.g. Reef Research)" required>
             <button type="submit" class="btn btn-primary btn-sm">Create Space (Epoch #1)</button>
-          </form>
-        </div>
-
-        <div class="modal-section">
-          <h4>Join Space via Invite Code</h4>
-          <form id="join-space-form" class="stack-form" autocomplete="off">
-            <textarea id="join-space-code" class="field-textarea mono-sm" rows="2" placeholder="Paste space_invite_code..." required></textarea>
-            <button type="submit" class="btn btn-emerald btn-sm">Join Space</button>
           </form>
         </div>
 
@@ -1256,6 +1276,18 @@
             <button type="submit" class="btn btn-secondary btn-sm">Create Channel</button>
           </form>
         </div>
+      </div>
+    </div>
+
+    <div id="modal-space-rules" class="modal-card hidden" role="dialog" aria-modal="true" aria-labelledby="space-rules-title" tabindex="-1">
+      <div class="modal-header">
+        <h3 id="space-rules-title">Space rules</h3>
+        <button type="button" class="modal-close" data-close-modal aria-label="Close Space rules">×</button>
+      </div>
+      <div class="modal-body">
+        <strong id="space-rules-name" class="code-break" dir="auto"></strong>
+        <p id="space-rules-status" class="muted-note" role="status"></p>
+        <ol id="space-rules-list" class="space-rules-list"></ol>
       </div>
     </div>
 

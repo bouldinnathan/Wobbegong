@@ -43,12 +43,12 @@ use crate::types::{
     ChannelFrameBundle, ChannelView, ChannelWirePayload, CreateChannelRequest, CreateSpaceRequest,
     DeleteMessageResponse, DmWirePayload, EditMessageRequest, InviteSpaceMemberRequest,
     InviteSpaceMemberResponse, JoinCallResponse, JoinSpaceRequest, KnownPeerEndpoint,
-    LeaveCallResponse, MessageEnvelopeResponse, MessagesListResponse, ReactMessageRequest,
-    ReactMessageResponse, RevokeSpaceMemberRequest, RevokeSpaceMemberResponse, ScreenStopDispatch,
-    SendCallFrameRequest, SendCallFrameResponse, SendChannelMessageRequest, SpaceChannelSyncLog,
-    SpaceEnvelopeResponse, SpaceHistoryMessage, SpaceHistoryPointer, SpaceHistoryReaction,
-    SpaceHistorySnapshot, SpaceSyncPackage, SpaceView, SpacesListResponse, TypingRequest,
-    TypingResponse,
+    LeaveCallResponse, MessageEnvelopeResponse, MessagesListResponse, PendingSpaceInvitation,
+    ReactMessageRequest, ReactMessageResponse, RevokeSpaceMemberRequest, RevokeSpaceMemberResponse,
+    ScreenStopDispatch, SendCallFrameRequest, SendCallFrameResponse, SendChannelMessageRequest,
+    SpaceChannelSyncLog, SpaceEnvelopeResponse, SpaceHistoryMessage, SpaceHistoryPointer,
+    SpaceHistoryReaction, SpaceHistorySnapshot, SpaceJoinReview, SpaceSyncPackage, SpaceView,
+    SpacesListResponse, TypingRequest, TypingResponse,
 };
 
 const SPACE_OWNER_SLOTS: u16 = 8;
@@ -183,11 +183,22 @@ fn camera_frames_authenticate_separately_from_screen_and_track_latest_picture() 
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum SpaceSource {
-    PersonalInvite,
+enum SpaceSource<'a> {
+    PersonalInvite(&'a SpaceJoinReview, Option<&'a [u8]>),
     Incoming,
     Sync,
 }
+
+// This is a fixed local version. Never edit accepted terms in place or
+// treat pre-existing membership as acceptance of a later version.
+const SPACE_RULES_VERSION: u32 = 1;
+const SPACE_RULES_V1: &[&str] = &[
+    "The owner adds the recipient to the member list and sends an encrypted Space key before acceptance. Dismissing an invitation here leaves the owner’s list unchanged.",
+    "Joining opens every channel and thread and can download earlier messages and files. All members can post. New members may see your earlier posts and account ID.",
+    "The owner can add or remove members and remove posts. You can delete your own posts. There is no automatic expiry or guaranteed deletion deadline. People can keep copies outside the app.",
+    "Messages stay in members’ vaults. Files can have encrypted router copies. Joining does not volunteer your device to host data. There is no separate public archive or automatic archive on removal.",
+    "After removal, this app clears local channel history when it learns of the change. Offline devices may learn later. Saved downloads and screenshots can remain.",
+];
 
 impl DaemonCore {
     // -------------------------------------------------------------------------
@@ -219,8 +230,15 @@ impl DaemonCore {
                 &epoch_key,
                 std::slice::from_ref(&rt.descriptor),
             )?;
+            // A DHT address depends on owner and schema, not the record
+            // secret. Give each new Space a distinct roster without changing
+            // the wire format. The extra slot is unused and its signing key
+            // is discarded. All live slots remain exclusively owner-written.
+            let reserved = SigningKey::generate(&mut rand_core::OsRng)
+                .verifying_key()
+                .to_bytes();
             let manifest =
-                create_space_manifest(rt.descriptor.ed25519_pk, SPACE_OWNER_SLOTS, Vec::new())?;
+                create_space_manifest(rt.descriptor.ed25519_pk, SPACE_OWNER_SLOTS, vec![reserved])?;
             let dht_cap_token = manifest.owner_capability.encode_token()?;
             let member_ids = vec![rt.account_id_str.clone()];
             let revoked_ids: Vec<String> = Vec::new();
@@ -269,7 +287,20 @@ impl DaemonCore {
             .filter(|s| !s.epoch_key_bytes.is_empty())
             .map(|s| Self::build_space_view(rt, s))
             .collect::<Result<Vec<_>>>()?;
-        Ok(SpacesListResponse { spaces })
+        let invitations = rt
+            .vault
+            .pending_space_offers()?
+            .into_iter()
+            .map(|(space_id, space_name, owner_id)| PendingSpaceInvitation {
+                space_id,
+                space_name,
+                owner_id,
+            })
+            .collect();
+        Ok(SpacesListResponse {
+            spaces,
+            invitations,
+        })
     }
 
     /// Creates a new channel (`text`, `media`, or `voice`) inside `space_id`.
@@ -531,13 +562,149 @@ impl DaemonCore {
         })
     }
 
-    /// Joins a Space from an out-of-band `space_invite_code` (`"WBG0:<b64url>"`).
+    fn pending_invitation(rt: &UnlockedRuntime, id: &str) -> Result<Zeroizing<Vec<u8>>> {
+        rt.vault
+            .pending_space_offer(id)?
+            .map(Zeroizing::new)
+            .ok_or_else(|| {
+                DaemonError::NotFound("This invitation has expired or is no longer pending.".into())
+            })
+    }
+
+    async fn join_package(
+        &self,
+        req: &JoinSpaceRequest,
+    ) -> Result<(SpaceSyncPackage, Option<Zeroizing<Vec<u8>>>)> {
+        match (
+            req.pending_space_id.as_deref(),
+            req.space_invite_code.trim(),
+        ) {
+            (Some(id), "") if !id.is_empty() => {
+                let guard = self.unlocked.lock().await;
+                let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+                let bytes = Self::pending_invitation(rt, id)?;
+                let pkg: SpaceSyncPackage = decode_cbor_slice(&bytes)?;
+                if pkg.space_id != id {
+                    return Err(DaemonError::Conflict(
+                        "The pending invitation changed.".into(),
+                    ));
+                }
+                Ok((pkg, Some(bytes)))
+            }
+            (None, code) if !code.is_empty() => Ok((decode_wbg0_cbor_string(code)?, None)),
+            _ => Err(DaemonError::InvalidInput(
+                "Choose one pending invitation or paste one Space code.".into(),
+            )),
+        }
+    }
+
+    // Only the membership bundle is signed by the owner. Bind the local
+    // review to the whole package so swapping any displayed or routing
+    // detail after review also invalidates the user's choice.
+    fn join_review(
+        rt: &UnlockedRuntime,
+        pkg: &SpaceSyncPackage,
+        bundle: &SpaceEpochBundle,
+    ) -> Result<SpaceJoinReview> {
+        if pkg.owner_id == rt.account_id_str {
+            return Err(DaemonError::Forbidden(
+                "the owner cannot import their own Space invitation".into(),
+            ));
+        }
+        if !bundle
+            .entries
+            .iter()
+            .any(|entry| entry.recipient_id == rt.identity.account_id())
+            || pkg.revoked_ids.contains(&rt.account_id_str)
+        {
+            return Err(CryptoError::MemberNotAuthorized.into());
+        }
+        if let Some(prior) = rt.vault.get_space(&pkg.space_id)? {
+            if prior.owner_id != pkg.owner_id || prior.epoch > bundle.epoch {
+                return Err(CryptoError::MemberNotAuthorized.into());
+            }
+            if !prior.epoch_key_bytes.is_empty() {
+                return Err(DaemonError::Conflict(
+                    "This Space is already active. Open it from your Space list.".into(),
+                ));
+            }
+        }
+        if rt.vault.request_sender_blocked(&pkg.owner_id)? {
+            return Err(VaultError::RequestSenderBlocked.into());
+        }
+        let bytes = Zeroizing::new(encode_cbor_vec(pkg)?);
+        Ok(SpaceJoinReview {
+            account_id: rt.account_id_str.clone(),
+            space_id: pkg.space_id.clone(),
+            owner_id: pkg.owner_id.clone(),
+            epoch: bundle.epoch,
+            rules_version: SPACE_RULES_VERSION,
+            package_id: blake3::hash(&bytes).to_hex().to_string(),
+        })
+    }
+
+    pub(crate) async fn review_space_join(
+        &self,
+        req: JoinSpaceRequest,
+    ) -> Result<serde_json::Value> {
+        let (pkg, _) = self.join_package(&req).await?;
+        let bundle = Self::invitation_bundle(&pkg)?;
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        let review = Self::join_review(rt, &pkg, &bundle)?;
+        Ok(json!({
+            "space_name": sanitize_space_or_channel_name(&pkg.name, "space name")?,
+            "member_count": bundle.entries.len(), "review": review, "rules": SPACE_RULES_V1,
+        }))
+    }
+
+    pub(crate) async fn dismiss_space_invitation(
+        &self,
+        id: &str,
+        review: &SpaceJoinReview,
+    ) -> Result<()> {
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        let bytes = Self::pending_invitation(rt, id)?;
+        let pkg: SpaceSyncPackage = decode_cbor_slice(&bytes)?;
+        let bundle = Self::invitation_bundle(&pkg)?;
+        if pkg.space_id != id || Self::join_review(rt, &pkg, &bundle)? != *review {
+            return Err(DaemonError::Conflict(
+                "The invitation changed. Review it again.".into(),
+            ));
+        }
+        rt.vault.dismiss_space_offer(id, &bytes)?;
+        self.emit_event("space_invitations_changed", json!({}));
+        Ok(())
+    }
+
+    pub(crate) async fn space_rules(&self, id: &str) -> Result<serde_json::Value> {
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        let space = Self::active_space(rt, id)?;
+        let accepted = rt
+            .vault
+            .accepted_space_rules(id, &rt.account_id_str, &space.owner_id)?;
+        Ok(json!({
+            "rules_version": SPACE_RULES_VERSION, "rules": SPACE_RULES_V1,
+            "accepted_at_ms": accepted.filter(|(v,_)| *v == SPACE_RULES_VERSION).map(|(_,time)| time),
+        }))
+    }
+
+    /// Join only after the recipient accepts this exact offer and rules version.
     pub(crate) async fn join_space(&self, req: JoinSpaceRequest) -> Result<SpaceEnvelopeResponse> {
-        let mut pkg: SpaceSyncPackage = decode_wbg0_cbor_string(req.space_invite_code.trim())?;
-        let hints = std::mem::take(&mut pkg.relay_hints);
+        let (pkg, pending) = self.join_package(&req).await?;
+        let review = req.accept.as_ref().ok_or_else(|| {
+            DaemonError::InvalidInput("Review and accept the Space rules before joining.".into())
+        })?;
+        let hints = pkg.relay_hints.clone();
         let view = self
-            .ingest_space_sync_package(pkg, SpaceSource::PersonalInvite)
-            .await?;
+            .ingest_space_sync_package(
+                pkg,
+                SpaceSource::PersonalInvite(review, pending.as_deref().map(Vec::as_slice)),
+            )
+            .await?
+            .ok_or_else(|| DaemonError::Conflict("Review the invitation again.".into()))?;
         self.connect_relay_hints(&hints).await;
         let _ = self.sync_spaces_from_dht().await;
         let refreshed = {
@@ -551,6 +718,66 @@ impl DaemonCore {
             Self::build_space_view(rt, &space)?
         };
         Ok(SpaceEnvelopeResponse { space: refreshed })
+    }
+
+    // Pending invitations never poll the network. Only after deliberate
+    // acceptance, check the owner's latest available metadata using existing
+    // connections and the local cache, before unwrapping or installing keys.
+    async fn check_space_withdrawal(
+        &self,
+        pkg: &SpaceSyncPackage,
+        bundle: &SpaceEpochBundle,
+        review: &SpaceJoinReview,
+    ) -> Result<()> {
+        let recipient = {
+            let guard = self.unlocked.lock().await;
+            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            if Self::join_review(rt, pkg, bundle)? != *review {
+                return Err(DaemonError::Conflict(
+                    "The invitation, account or rules changed. Review the Space again.".into(),
+                ));
+            }
+            rt.account_id
+        };
+        let cap = RecordCapability::decode_token(&pkg.dht_member_cap_token)?;
+        let Some(entry) = self
+            .fetch_dht_subkey_from_peers(cap.record_id, SPACE_METADATA_SUBKEY)
+            .await?
+        else {
+            // A signed invitation also works offline. A disconnected device
+            // cannot learn of a removal that has never reached it.
+            return Ok(());
+        };
+        let plain = cap
+            .open_subkey(&entry)
+            .map_err(|_| DaemonError::SpaceMembershipUnavailable)?;
+        let current: SpaceSyncPackage =
+            decode_cbor_slice(&plain).map_err(|_| DaemonError::SpaceMembershipUnavailable)?;
+        let roster = Self::invitation_bundle(&current)
+            .map_err(|_| DaemonError::SpaceMembershipUnavailable)?;
+        if current.owner_id != pkg.owner_id || current.space_id != pkg.space_id {
+            return Err(DaemonError::SpaceMembershipUnavailable);
+        }
+        if roster.epoch > bundle.epoch
+            && !roster
+                .entries
+                .iter()
+                .any(|entry| entry.recipient_id == recipient)
+        {
+            let guard = self.unlocked.lock().await;
+            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            if rt.account_id != recipient {
+                return Err(DaemonError::VaultLocked);
+            }
+            if rt
+                .vault
+                .revoke_space_offer(&pkg.space_id, &pkg.owner_id, roster.epoch)?
+            {
+                self.emit_event("space_invitations_changed", json!({}));
+            }
+            return Err(CryptoError::MemberNotAuthorized.into());
+        }
+        Ok(())
     }
 
     /// Cryptographically revokes `member_id` from `space_id` by rotating to `epoch + 1`
@@ -727,12 +954,8 @@ impl DaemonCore {
         Ok(())
     }
 
-    #[allow(clippy::too_many_lines)]
-    async fn ingest_space_sync_package(
-        &self,
-        pkg: SpaceSyncPackage,
-        source: SpaceSource,
-    ) -> Result<SpaceView> {
+    fn invitation_bundle(pkg: &SpaceSyncPackage) -> Result<SpaceEpochBundle> {
+        // from_bytes verifies the signature without unwrapping the epoch key.
         let bundle = SpaceEpochBundle::from_bytes(&pkg.epoch_bundle_bytes)?;
         if bundle.space_id != pkg.space_id {
             return Err(DaemonError::InvalidInput(
@@ -752,22 +975,87 @@ impl DaemonCore {
                 "Space DHT capability owner_pk mismatch".to_string(),
             ));
         }
+        Ok(bundle)
+    }
+
+    fn offer_incoming_space(
+        &self,
+        rt: &UnlockedRuntime,
+        pkg: &SpaceSyncPackage,
+        bundle: &SpaceEpochBundle,
+    ) -> Result<()> {
+        let members: Vec<_> = bundle
+            .entries
+            .iter()
+            .map(|entry| entry.recipient_id.to_wbg0_string())
+            .collect();
+        if !members.contains(&rt.account_id_str) {
+            // A later signed roster can withdraw an invitation before the
+            // recipient has a Space record. Ignore unrelated rosters.
+            if rt
+                .vault
+                .revoke_space_offer(&pkg.space_id, &pkg.owner_id, bundle.epoch)?
+            {
+                self.emit_event("space_invitations_changed", json!({}));
+            }
+            return Err(CryptoError::MemberNotAuthorized.into());
+        }
+        if pkg.revoked_ids.contains(&rt.account_id_str) {
+            return Err(CryptoError::MemberNotAuthorized.into());
+        }
+        let summary = SpaceRecord {
+            space_id: pkg.space_id.clone(),
+            name: sanitize_space_or_channel_name(&pkg.name, "space name")?,
+            owner_id: pkg.owner_id.clone(),
+            epoch: bundle.epoch,
+            epoch_key_bytes: Vec::new(),
+            dht_cap: Vec::new(),
+            member_ids_json: serde_json::to_string(&members)?,
+            revoked_ids_json: "[]".into(),
+            created_at_ms: pkg.created_at_ms,
+        };
+        let bytes = Zeroizing::new(encode_cbor_vec(pkg)?);
+        if rt.vault.stage_space_offer(&summary, &bytes)? {
+            self.emit_event("space_invitations_changed", json!({}));
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn ingest_space_sync_package(
+        &self,
+        pkg: SpaceSyncPackage,
+        source: SpaceSource<'_>,
+    ) -> Result<Option<SpaceView>> {
+        let bundle = Self::invitation_bundle(&pkg)?;
+        let issuer_id = &pkg.owner_id;
+        let mut locks = self.subscribe_vault_locks();
+        if let SpaceSource::PersonalInvite(review, _) = source {
+            tokio::select! {
+                biased;
+                _ = locks.changed() => return Err(DaemonError::VaultLocked),
+                result = self.check_space_withdrawal(&pkg, &bundle, review) => result?,
+            }
+        }
 
         {
             let mut guard = self.unlocked.lock().await;
             let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
+            if locks.has_changed().unwrap_or(true) {
+                return Err(DaemonError::VaultLocked);
+            }
 
             let existing = rt.vault.get_space(&pkg.space_id)?;
             // Only this owner's local actions may change the owner roster.
             // A cached package can have the same epoch but predate a new
             // invitation or a lift. Its revoked_ids are outside the bundle.
-            if issuer_id == rt.account_id_str {
+            if issuer_id == &rt.account_id_str {
                 if source == SpaceSource::Sync
                     && let Some(local) = existing.as_ref()
-                    && local.owner_id == issuer_id
+                    && &local.owner_id == issuer_id
                 {
                     Self::ensure_active_space_member(local, &rt.account_id_str)?;
-                    return Self::build_space_view(rt, local);
+                    return Self::build_space_view(rt, local).map(Some);
                 }
                 return Err(DaemonError::Forbidden(
                     "the owner cannot import their own Space invitation".into(),
@@ -781,8 +1069,30 @@ impl DaemonCore {
                 }
                 if bundle.epoch < existing.epoch {
                     Self::ensure_active_space_member(existing, &rt.account_id_str)?;
-                    return Self::build_space_view(rt, existing);
+                    if matches!(source, SpaceSource::PersonalInvite(..)) {
+                        return Err(DaemonError::Conflict(
+                            "This invitation is out of date.".into(),
+                        ));
+                    }
+                    return Self::build_space_view(rt, existing).map(Some);
                 }
+            }
+
+            let already_joined = existing.as_ref().is_some_and(|space| {
+                !space.epoch_key_bytes.is_empty()
+                    && Self::ensure_active_space_member(space, &rt.account_id_str).is_ok()
+            });
+            match source {
+                SpaceSource::Incoming if !already_joined => {
+                    self.offer_incoming_space(rt, &pkg, &bundle)?;
+                    return Ok(None);
+                }
+                SpaceSource::Sync if !already_joined => {
+                    return Err(DaemonError::Forbidden(
+                        "membership is no longer active".into(),
+                    ));
+                }
+                _ => {}
             }
 
             // Opening verifies the owner's signature before reporting that we
@@ -832,7 +1142,7 @@ impl DaemonCore {
 
             let space_rec = SpaceRecord {
                 space_id: pkg.space_id.clone(),
-                name: pkg.name.clone(),
+                name: sanitize_space_or_channel_name(&pkg.name, "space name")?,
                 owner_id: pkg.owner_id.clone(),
                 epoch: epoch_key.epoch(),
                 epoch_key_bytes: epoch_key.as_bytes().to_vec(),
@@ -841,23 +1151,18 @@ impl DaemonCore {
                 revoked_ids_json: serde_json::to_string(&pkg.revoked_ids)?,
                 created_at_ms: pkg.created_at_ms,
             };
-            let already_joined = existing.as_ref().is_some_and(|space| {
-                Self::ensure_active_space_member(space, &rt.account_id_str).is_ok()
-            });
-            if source == SpaceSource::Sync && !already_joined {
-                return Err(DaemonError::Forbidden(
-                    "membership is no longer active".into(),
-                ));
-            }
             // A cached manifest can be returned on every tick. Compare only
             // after authenticating membership, including a possible revocation.
             let space_changed = existing.as_ref() != Some(&space_rec);
-            if source == SpaceSource::Incoming {
-                rt.vault.put_unsolicited_space(&space_rec)?;
+            if let SpaceSource::PersonalInvite(_, expected) = source {
+                rt.vault.accept_space_offer(
+                    &space_rec,
+                    &rt.account_id_str,
+                    SPACE_RULES_VERSION,
+                    expected,
+                )?;
+                self.emit_event("space_invitations_changed", json!({}));
             } else if space_changed {
-                if !already_joined && rt.vault.request_sender_blocked(&issuer_id)? {
-                    return Err(VaultError::RequestSenderBlocked.into());
-                }
                 rt.vault.put_space(&space_rec)?;
             }
 
@@ -903,7 +1208,7 @@ impl DaemonCore {
             if source != SpaceSource::Sync || space_changed || channels_changed || dirty_endpoints {
                 self.emit_event("space_updated", json!({ "space": view }));
             }
-            Ok(view)
+            Ok(Some(view))
         }
     }
 

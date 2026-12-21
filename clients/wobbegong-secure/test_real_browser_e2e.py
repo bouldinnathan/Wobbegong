@@ -1764,6 +1764,10 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                 expect(page_bob.locator("#modal-spaces")).to_be_visible()
                 page_bob.locator("#join-space-code").fill(space_invite_code)
                 page_bob.locator('#join-space-form button[type="submit"]').click()
+                expect(page_bob.locator("#join-space-review")).to_contain_text("Reef Research")
+                expect(page_bob.locator("#join-space-accept")).to_be_disabled()
+                page_bob.locator("#join-space-agree").check()
+                page_bob.locator("#join-space-accept").click()
                 expect(page_bob.locator("#space-header-title")).to_have_text(
                     "Reef Research", timeout=15000
                 )

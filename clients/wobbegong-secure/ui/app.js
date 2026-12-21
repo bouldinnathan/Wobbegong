@@ -459,6 +459,8 @@
     placementUpdate: null,
     dmAlertUpdate: null,
     spaces: [],
+    spaceInvitations: [],
+    spaceSnapshotRequest: 0,
     channelKindsCache: new Map(),
     spaceRemovalRevision: 0,
     channelRemovalRevisions: new Map(),
@@ -1933,6 +1935,7 @@
     "modal-dm-report",
     "modal-offline-dm",
     "modal-spaces",
+    "modal-space-rules",
     "modal-capability",
     "modal-search",
     "modal-pending-dms",
@@ -2043,6 +2046,7 @@
   }
 
   function openModal(modalId) {
+    clearSpaceDialogs();
     if (activeModal === el("modal-recovery")) clearRecoveryWarning();
     if (modalId !== "modal-mesh") clearWifiScan();
     if (!activeModal) modalOpener = document.activeElement;
@@ -2929,6 +2933,7 @@
   }
 
   function closeModals() {
+    clearSpaceDialogs();
     clearRecoveryWarning();
     clearWifiScan();
     const opener = modalOpener;
@@ -3071,6 +3076,8 @@
   }
 
   function purgeUnlockedClientState() {
+    clearSpaceDialogs();
+    setSpaceInvitations([]);
     clearRecoveryWarning();
     cancelVideoExport();
     showPhonePane("list");
@@ -3258,7 +3265,9 @@
     }
     if (status.account !== undefined) {
       if (state.account?.account_id !== status.account?.account_id) {
-        if (relayRepairView || offlineDm) closeModals();
+        if (relayRepairView || offlineDm || activeModal === el("modal-spaces") ||
+            activeModal === el("modal-space-rules")) closeModals();
+        setSpaceInvitations([]);
         clearDmSeedHints();
         dmSeedNotes.clear();
         clearOfflineSaveSubmissions();
@@ -3852,11 +3861,200 @@
     updateSecurityInspector();
   }
 
+  // Keep invitation codes and the daemon's review token in this dialog only.
+  let spaceReview = null;
+  let spaceRulesView = null;
+
+  function nonemptyText(value) {
+    return typeof value === "string" && value.trim().length > 0;
+  }
+
+  function setSpaceInvitations(offers) {
+    const pending = spaceReview?.offer;
+    if (pending && !spaceReview.saving && !offers.some(item => item.space_id === pending.space_id &&
+        item.owner_id === pending.owner_id && item.space_name === pending.space_name)) {
+      clearSpaceReview("This invitation changed or is no longer available. Review the current list.");
+    }
+    state.spaceInvitations = offers;
+    const count = offers.length;
+    const badge = el("space-invitation-count");
+    badge.textContent = count ? String(count) : "";
+    badge.classList.toggle("hidden", !count);
+    const button = el("btn-open-space-modal");
+    button.title = "Create or join a Space" + (count ? " · Pending invitations (" + count + ")" : "");
+    button.setAttribute("aria-label", button.title);
+    el("btn-space-invitations").textContent = count ? "Space invitations (" + count + ")" : "";
+    el("btn-space-invitations").classList.toggle("hidden", !count);
+    el("space-invitations").classList.toggle("hidden", !count);
+    const list = el("space-invitations-list");
+    list.replaceChildren();
+    for (const offer of offers) {
+      const row = makeEl("div", "inline-row space-offer-row");
+      const label = makeEl("span");
+      const name = makeEl("bdi", "", offer.space_name);
+      label.appendChild(name);
+      label.appendChild(makeEl("code", "", "Owner · " + shortId(offer.owner_id)));
+      const review = makeEl("button", "btn btn-secondary btn-sm", "Review");
+      review.type = "button";
+      review.setAttribute("aria-label", "Review invitation to " + offer.space_name + " from " + shortId(offer.owner_id));
+      review.addEventListener("click", () => {
+        if (list.contains(review)) return reviewSpaceJoin(offer);
+      });
+      row.appendChild(label);
+      row.appendChild(review);
+      list.appendChild(row);
+    }
+  }
+
+  function clearSpaceReview(message = "") {
+    spaceReview = null;
+    el("join-space-review").classList.add("hidden");
+    for (const id of ["join-space-name", "join-space-owner", "join-space-summary"]) el(id).textContent = "";
+    el("join-space-rules").replaceChildren();
+    el("join-space-agree").checked = false;
+    el("join-space-accept").disabled = true;
+    el("join-space-dismiss").classList.add("hidden");
+    el("join-space-code").readOnly = false;
+    el("join-space-preview").disabled = false;
+    el("join-space-status").textContent = message;
+  }
+
+  function clearSpaceDialogs() {
+    clearSpaceReview();
+    el("join-space-code").value = "";
+    spaceRulesView = null;
+    el("space-rules-name").textContent = "";
+    el("space-rules-status").textContent = "";
+    el("space-rules-list").replaceChildren();
+  }
+
+  function displaySpaceRules(list, version, rules) {
+    if (!Number.isSafeInteger(version) || version < 1 || !Array.isArray(rules) ||
+        !rules.length || !rules.every(nonemptyText)) return false;
+    list.replaceChildren(...rules.map(text => makeEl("li", "", text)));
+    return true;
+  }
+
+  function currentSpaceReview(view) {
+    return view && view === spaceReview && activeModal === el("modal-spaces") && state.unlocked &&
+      state.account?.account_id === view.account && state.mediaSession === view.session &&
+      el("join-space-code").value.trim() === (view.input.space_invite_code || "");
+  }
+
+  async function reviewSpaceJoin(offer) {
+    const account = state.account?.account_id;
+    if (!state.unlocked || !account || activeModal !== el("modal-spaces") || spaceReview?.saving) return;
+    const field = el("join-space-code");
+    if (offer) field.value = "";
+    clearSpaceReview();
+    if (!offer && !field.value.trim()) return;
+    const input = offer ? { pending_space_id: offer.space_id } : { space_invite_code: field.value.trim() };
+    const view = spaceReview = { input, offer, account, session: state.mediaSession };
+    el("join-space-status").textContent = "Checking invitation…";
+    el("join-space-preview").disabled = true;
+    try {
+      const { review, space_name: name, member_count: members, rules } =
+        await apiRequest("POST", "/api/v1/spaces/join-review", input);
+      if (!currentSpaceReview(view)) return;
+      if (review?.account_id !== account || !nonemptyText(review.owner_id) || !nonemptyText(review.space_id) ||
+          !nonemptyText(review.package_id) || !Number.isSafeInteger(review.epoch) || review.epoch < 1 ||
+          !nonemptyText(name) || !Number.isSafeInteger(members) || members < 1 ||
+          (offer && (review.space_id !== offer.space_id || review.owner_id !== offer.owner_id || name !== offer.space_name)) ||
+          !displaySpaceRules(el("join-space-rules"), review.rules_version, rules)) {
+        return clearSpaceReview("Could not verify this invitation and its rules. Request a fresh invitation.");
+      }
+      view.review = review;
+      el("join-space-status").textContent = "";
+      el("join-space-name").textContent = name;
+      el("join-space-owner").textContent = review.owner_id;
+      el("join-space-summary").textContent = members + (members === 1 ? " member" : " members") +
+        " · Rules version " + review.rules_version;
+      el("join-space-agree").disabled = false;
+      el("join-space-dismiss").disabled = false;
+      el("join-space-dismiss").classList.toggle("hidden", !offer);
+      el("join-space-review").classList.remove("hidden");
+      el("join-space-title").focus();
+    } catch (err) {
+      if (currentSpaceReview(view)) clearSpaceReview(spaceJoinError(err));
+    }
+  }
+
+  function spaceJoinError(err) {
+    if (err.code === "member_not_authorized") return "This account is not on the signed member list. Ask the owner to check your access.";
+    if (err.code === "space_membership_unavailable") return "Could not read this Space’s membership record. Older Spaces from the same owner can conflict. Ask the owner to check the Space before trying again.";
+    if (["request_sender_blocked", "request_limit_reached", "disk_full"].includes(err.code)) return err.message;
+    if (err.status === 409) return "The invitation has changed. Review again before joining.";
+    if (err.status === 404) return "This invitation is unavailable. Check that Wobbegong is up to date or ask for a new invitation.";
+    return "Could not confirm this invitation. Check the code and account, then review again.";
+  }
+
+  async function finishSpaceReview(dismiss) {
+    const view = spaceReview;
+    if (!currentSpaceReview(view) || !view.review || view.saving ||
+        (dismiss ? !view.offer : !el("join-space-agree").checked)) return;
+    view.saving = true;
+    el("join-space-code").readOnly = true;
+    for (const id of ["join-space-agree", "join-space-accept", "join-space-dismiss"]) el(id).disabled = true;
+    const status = el("join-space-status");
+    status.textContent = dismiss ? "Dismissing invitation…" : "Joining Space…";
+    try {
+      const result = await apiRequest("POST", "/api/v1/spaces/" + (dismiss ? "dismiss" : "join"),
+        dismiss ? { ...view.input, review: view.review } : { ...view.input, accept: view.review });
+      if (!state.unlocked || state.account?.account_id !== view.account || state.mediaSession !== view.session) return;
+      if (dismiss ? result.dismissed !== true : normalizeSpace(result.space || result)?.space_id !== view.review.space_id) {
+        throw new Error("unexpected_space_response");
+      }
+      await refreshSpaces().catch(() => {});
+      if (!currentSpaceReview(view)) return;
+      if (dismiss) {
+        clearSpaceReview("Invitation dismissed.");
+        status.focus();
+      } else {
+        closeModals();
+        if (state.spaces.some(space => space.space_id === view.review.space_id)) {
+          await selectSpace(view.review.space_id);
+        } else {
+          showToast("Joined. Reconnect to refresh your Spaces.", "info");
+        }
+      }
+    } catch (err) {
+      if (!currentSpaceReview(view)) return;
+      clearSpaceReview(spaceJoinError(err));
+      status.focus();
+      void refreshSpaces().catch(() => {});
+    }
+  }
+
+  async function openSpaceRules() {
+    const space = activeSearchSpace();
+    if (!state.unlocked || !space) return;
+    openModal("modal-space-rules");
+    const view = spaceRulesView = { id: space.space_id };
+    const current = () => state.unlocked && spaceRulesView === view && activeSearchSpace()?.space_id === view.id;
+    el("space-rules-name").textContent = space.name;
+    const status = el("space-rules-status");
+    status.textContent = "Loading rules…";
+    try {
+      const { rules_version: version, rules, accepted_at_ms: accepted } =
+        await apiRequest("GET", "/api/v1/spaces/" + encodeURIComponent(view.id) + "/rules");
+      if (!current()) return;
+      if (!displaySpaceRules(el("space-rules-list"), version, rules)) throw new Error("invalid_rules");
+      const recorded = Number.isSafeInteger(accepted) && accepted > 0 && Number.isFinite(new Date(accepted).getTime());
+      status.textContent = "Rules version " + version + (recorded
+        ? " · Accepted on " + new Date(accepted).toLocaleString() : " · No acceptance recorded for this version.");
+    } catch {
+      if (current()) status.textContent = "Rules unavailable. Check your Space access and try again.";
+    }
+  }
+
   async function refreshSpaces(signal) {
     const session = state.mediaSession;
+    const account = state.account?.account_id;
+    const request = ++state.spaceSnapshotRequest;
     const revision = state.spaceRemovalRevision;
     const res = await apiRequest("GET", "/api/v1/spaces", null, signal);
-    if (!state.unlocked || state.mediaSession !== session || state.spaceRemovalRevision !== revision) {
+    if (!state.unlocked || state.mediaSession !== session || state.spaceRemovalRevision !== revision ||
+        state.account?.account_id !== account || request !== state.spaceSnapshotRequest) {
       return;
     }
     let rawSpaces = [];
@@ -3873,6 +4071,9 @@
       }
     }
     state.spaces = spaces;
+    setSpaceInvitations(Array.isArray(res.invitations) ? res.invitations.filter(offer =>
+      nonemptyText(offer?.space_id) && nonemptyText(offer.space_name) && nonemptyText(offer.owner_id) &&
+      !visibleSpaceIds.has(offer.space_id)) : []);
     renderSpaceRail();
     renderSidebar();
     renderConversationHeader();
@@ -3881,6 +4082,9 @@
   }
 
   function evictRemovedSpace(spaceId, channelIds = []) {
+    if (spaceReview?.review?.space_id === spaceId || spaceReview?.input.pending_space_id === spaceId) {
+      clearSpaceReview("This invitation has changed. Ask the owner for a new invitation.");
+    }
     const space = state.spaces.find((item) => item.space_id === spaceId);
     const removedChannelIds = new Set([
       ...channelIds,
@@ -4561,6 +4765,9 @@
         renderConversationHeader();
         updateSecurityInspector();
       }
+    } else if (eventName === "space_invitations_changed" && state.unlocked) {
+      if (spaceReview && !spaceReview.saving) clearSpaceReview("Invitations changed. Review again before joining.");
+      void refreshSpaces().catch(() => showToast("Could not refresh Space invitations. Reconnect to try again.", "error"));
     } else if (eventName === "space_removed") {
       if (typeof data.space_id === "string") {
         const channelIds = Array.isArray(data.channel_ids) ? data.channel_ids : [];
@@ -4576,6 +4783,9 @@
     } else if (eventName === "space_updated") {
       const updatedSpace = normalizeSpace(data.space || data);
       if (updatedSpace) {
+        if (state.spaceInvitations.some(offer => offer.space_id === updatedSpace.space_id)) {
+          setSpaceInvitations(state.spaceInvitations.filter(offer => offer.space_id !== updatedSpace.space_id));
+        }
         const idx = state.spaces.findIndex((s) => s.space_id === updatedSpace.space_id);
         if (idx >= 0) {
           state.spaces[idx] = updatedSpace;
@@ -17928,6 +18138,8 @@
     });
 
     el("btn-open-space-modal").addEventListener("click", () => openModal("modal-spaces"));
+    el("btn-space-invitations").addEventListener("click", () => openModal("modal-spaces"));
+    el("btn-space-rules").addEventListener("click", openSpaceRules);
     el("btn-rail-invites").addEventListener("click", () => openContactInviteModal());
     el("btn-add-handle-open").addEventListener("click", () => openContactInviteModal("handle"));
     el("btn-create-invite-open").addEventListener("click", () => openContactInviteModal("create"));
@@ -18390,25 +18602,17 @@
       }
     });
 
-    el("join-space-form").addEventListener("submit", async (ev) => {
+    el("join-space-code").addEventListener("input", () => clearSpaceReview());
+    el("join-space-form").addEventListener("submit", ev => {
       ev.preventDefault();
-      const code = el("join-space-code").value.trim();
-      try {
-        const res = await apiRequest("POST", "/api/v1/spaces/join", {
-          space_invite_code: code,
-        });
-        const joined = normalizeSpace(res.space || res);
-        el("join-space-code").value = "";
-        closeModals();
-        await refreshSpaces();
-        if (joined) {
-          await selectSpace(joined.space_id);
-        }
-        showToast("Joined Space!", "success");
-      } catch (err) {
-        showToast("Join Space failed: " + err.message, "error");
-      }
+      return reviewSpaceJoin();
     });
+    el("join-space-agree").addEventListener("change", () => {
+      el("join-space-accept").disabled = !currentSpaceReview(spaceReview) || !spaceReview.review ||
+        spaceReview.saving || !el("join-space-agree").checked;
+    });
+    el("join-space-accept").addEventListener("click", () => finishSpaceReview(false));
+    el("join-space-dismiss").addEventListener("click", () => finishSpaceReview(true));
 
     el("create-channel-form").addEventListener("submit", async (ev) => {
       ev.preventDefault();

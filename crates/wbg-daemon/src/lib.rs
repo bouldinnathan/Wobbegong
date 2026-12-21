@@ -72,14 +72,14 @@ pub use types::{
     LockAccountResponse, MarkReadRequest, MarkReadResponse, MediaCacheFailure,
     MediaDownloadRequest, MediaDownloadResponse, MediaReplicationReport, MediaStorageStatus,
     MediaUploadRequest, MediaUploadResponse, MessageEnvelopeResponse, MessageView,
-    MessagesListResponse, PassphraseRequest, ReactMessageRequest, ReactMessageResponse,
-    RelayConnectionRole, RelayConnectionStatus, RelayConnectionsStatus, RelayCopyGoalRequest,
-    RelayCopyGoalsSnapshot, ResolveContactRequest, RevokeSpaceMemberRequest,
+    MessagesListResponse, PassphraseRequest, PendingSpaceInvitation, ReactMessageRequest,
+    ReactMessageResponse, RelayConnectionRole, RelayConnectionStatus, RelayConnectionsStatus,
+    RelayCopyGoalRequest, RelayCopyGoalsSnapshot, ResolveContactRequest, RevokeSpaceMemberRequest,
     RevokeSpaceMemberResponse, RouterStatus, SelectServerRequest, SendCallFrameRequest,
     SendCallFrameResponse, SendChannelMessageRequest, SendDmRequest, SpaceEnvelopeResponse,
-    SpaceView, SpacesListResponse, StatusResponse, TypingRequest, TypingResponse, UnfurlRequest,
-    UnfurlResponse, VaultStatus, VerifyContactRequest, VerifyContactResponse, WatchSyncRequest,
-    WatchSyncSignal, format_receipt_pascal,
+    SpaceJoinReview, SpaceView, SpacesListResponse, StatusResponse, TypingRequest, TypingResponse,
+    UnfurlRequest, UnfurlResponse, VaultStatus, VerifyContactRequest, VerifyContactResponse,
+    WatchSyncRequest, WatchSyncSignal, format_receipt_pascal,
 };
 
 use service::DaemonCore;
