@@ -10,6 +10,7 @@ Environment="WBG_HEADLESS_PROGRAM=/usr/bin/wobbegong"
 Environment=WBG_HEADLESS_UI_PORT=28421
 Environment="WBG_HEADLESS_OFFLINE_FLAG=@NETWORK_FLAG@"
 EnvironmentFile=-%E/wobbegong/headless.env
+@ACTIVATION_CHECK@
 ExecStart=/usr/bin/env -- ${WBG_HEADLESS_PROGRAM} $WBG_HEADLESS_OFFLINE_FLAG --no-open --ui-port ${WBG_HEADLESS_UI_PORT} --service-vault-file "%E/wobbegong/headless-vault.path"
 Restart=on-failure
 RestartSec=2s

@@ -74,6 +74,10 @@ def installed_files(payload, manifest, license_text, third_party_notices=None, *
     if headless.count(b"@NETWORK_FLAG@") != 1:
         raise ValueError("The native headless service needs one network flag parameter")
     headless = headless.replace(b"@NETWORK_FLAG@", profile.headless_flag.encode("ascii"))
+    if headless.count(b"@ACTIVATION_CHECK@\n") != 1:
+        raise ValueError("The native headless service needs one package check parameter")
+    check = b"ExecCondition=/usr/bin/wbg updates check-activation\n" if profile is PUBLIC else b""
+    headless = headless.replace(b"@ACTIVATION_CHECK@\n", check)
     desktop = (PACKAGE_DIR / profile.desktop_source).read_bytes()
     files = {
         **{f"usr/{name}": (contents, 0o755) for name, contents in payload.items()},

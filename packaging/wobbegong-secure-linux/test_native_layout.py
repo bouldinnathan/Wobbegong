@@ -90,8 +90,15 @@ class NativeLayoutTests(unittest.TestCase):
                       '--service-vault-file "%E/wobbegong/headless-vault.path"', unit)
         router = files["usr/lib/systemd/user/wobbegong-router.service"][0].decode()
         self.assertIn("EnvironmentFile=%E/wobbegong/router.env", router)
+        for service in (unit, router):
+            settings = ConfigParser(interpolation=None, strict=False)
+            settings.read_string(service)
+            self.assertEqual(settings["Service"]["ExecCondition"], "/usr/bin/wbg updates check-activation")
+            self.assertEqual(service.count("ExecCondition="), 1)
         # Preflight and both launchers must read the same saved router limits.
         local = (PACKAGE_DIR / "wobbegong-router.service").read_text()
+        self.assertNotIn("ExecCondition=", local)
+        self.assertNotIn("ExecCondition=", (PACKAGE_DIR / "wobbegong-headless.service").read_text())
         for unit, binary in ((router, "/usr/bin/wbgd"), (local, "%h/.local/wobbegong-router/bin/wbgd")):
             self.assertIn(f"ExecStart={binary} --managed-router --relay --allow-pinned-remote-relays "
                           "--data-dir %S/wobbegong-router --listen-addr ${WBG_ROUTER_LISTEN} "
@@ -114,7 +121,9 @@ class NativeLayoutTests(unittest.TestCase):
                 self.assertNotIn("usr/lib/systemd/user/wobbegong-router.service", files)
                 self.assertNotIn(f"usr/share/applications/{ROUTER_SETTINGS}", files)
                 self.assertNotIn("usr/bin/wobbegong-uninstall", files)
-                _, settings = headless(files)
+                unit, settings = headless(files)
+                self.assertNotIn("ExecCondition=", unit)
+                self.assertNotIn("@ACTIVATION_CHECK@", unit)
                 self.assertEqual(settings["WBG_HEADLESS_OFFLINE_FLAG"], "--offline")
                 self.assertEqual(files["usr/share/doc/wobbegong-secure-private/INSTALL.md"][0],
                                  (PACKAGE_DIR / doc).read_bytes())

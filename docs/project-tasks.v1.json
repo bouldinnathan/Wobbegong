@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-21T08:36:45Z",
+  "updated_at": "2026-12-21T08:39:10Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -85,7 +85,7 @@
       "milestone": "PRODUCTION",
       "title": "Complete independent security review and production hardening",
       "status": "in_progress",
-      "note": "Linux Router Settings and wbg updates check saved system withdrawals. An isolated panel trial blocked starting and restarting a withdrawn package, kept saved limits and allowed stopping, a corrected package and the private user archive. Boot activation and raw systemctl remain outside this check. No public notice is active."
+      "note": "Public Linux development units check the installed package and saved withdrawals before startup. In 16 isolated APT and pacman simulations, only healthy or corrected revisions launched. The installer detected skipped starts. No real boot test, live notice or feed change."
     },
     {
       "id": "P-02",

@@ -1211,8 +1211,13 @@ revision, withheld immediate and delayed restarts and requested exactly
 one restart for a newer revision. In Router Settings, a withdrawn package
 could still be stopped and new limits saved. Neither starting it nor
 restarting it after a save reached the service manager. A corrected
-package and the separate user archive could both start. Boot activation
-and direct service commands remain outside these checks.
+package and the separate user archive could both start. Development
+APT and pacman [user services check before startup](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-before-a-service-starts).
+In 16 isolated simulations using the rendered commands, router and
+headless launches were skipped for withdrawals and malformed records.
+Healthy and corrected revisions launched once. The installer refused
+to report a skipped service as ready. Real boot after a withdrawal,
+missed notices and independent incident response remain open.
 
 Development [APT setup](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#updates)
 requires a current or newer revision in the refreshed Wobbegong feed.

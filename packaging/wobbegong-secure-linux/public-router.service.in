@@ -7,6 +7,7 @@ TimeoutStartSec=30s
 EnvironmentFile=%E/wobbegong/router.env
 StateDirectory=wobbegong-router
 StateDirectoryMode=0700
+ExecCondition=/usr/bin/wbg updates check-activation
 ExecStart=/usr/bin/wbgd --managed-router --relay --allow-pinned-remote-relays --data-dir %S/wobbegong-router --listen-addr ${WBG_ROUTER_LISTEN} --bootstrap-relay ${WBG_ROUTER_BOOTSTRAP}
 Restart=on-failure
 RestartSec=5s

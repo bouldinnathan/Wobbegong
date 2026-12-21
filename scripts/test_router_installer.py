@@ -96,6 +96,8 @@ case "${0##*/} $*" in
     'systemctl --user is-enabled '*)
         if [ -f "$HOME/unit-state" ]; then cat "$HOME/unit-state"; exit 1; fi
         echo not-found; exit 1 ;;
+    'systemctl --user is-active --quiet '*)
+        if [ -f "$HOME/skipped" ]; then exit 3; fi ;;
     'ss -H -ltn '*)
         if [ -f "$HOME/busy" ]; then echo 'LISTEN 0 32 0.0.0.0:19410 0.0.0.0:*'; fi ;;
     'ip -o addr show up scope global') cat "$HOME/addresses" ;;
@@ -200,6 +202,20 @@ class RouterInstallerTests(unittest.TestCase):
         self.assertIn("WBG_ROUTER_LISTEN=\n", self.config.read_text())
         self.assertIn("--no-block wobbegong-router.service", calls)
         self.assertNotIn("Router listening", self.output)
+
+    def test_skipped_service_never_reports_a_ready_router_or_headless_client(self):
+        # ExecCondition can skip the start while enable --now succeeds.
+        (self.home / "skipped").touch()
+        calls = self.install("\n\n", expected=1)
+        self.assertIn("enable --now wobbegong-router.service", calls)
+        self.assertIn("Router is not running", self.output)
+        self.assertNotIn("Router listening", self.output)
+        self.assertNotIn("relay fingerprint", calls)
+        self.sandbox("/installer", "--headless", "--manual-updates", expected=1)
+        calls = (self.home / "calls").read_text()
+        self.assertIn("enable --now wobbegong-headless.service", calls)
+        self.assertIn("Headless service is not running", self.output)
+        self.assertNotIn("wbg ui url", calls)
 
     def test_retry_wildcard_and_unassigned_address_then_choose_another_interface(self):
         self.install("0.0.0.0\n192.168.1.1\n10.1.0.2:20000\n\n")

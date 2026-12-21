@@ -845,9 +845,9 @@ For APT and pacman installations, **on** and the restart offered after
 **limits** check the installed package and this login’s
 [saved system withdrawals](#check-a-system-package-notice). If the check
 fails, the menu makes no startup or restart request. You can still save
-limits or stop the router. This check makes no network request. It does
-not cover automatic startup at boot, direct `systemctl` commands or the
-separate user archive installed by `install-router.sh`.
+limits or stop the router. The packaged user service also checks
+[before startup](#check-before-a-service-starts). The separate user
+archive installed by `install-router.sh` has its own update path.
 
 The menu shows only the applicable choices. Pause and drain both survive
 restart. Use `refresh` to check queued work before stopping. Draining keeps
@@ -1035,6 +1035,37 @@ login may have no record. Direct package manager commands, system update
 timers and other logins do not read this login’s restriction. A failed
 refresh can leave a withdrawn version in the package listings. The
 notice cannot verify files already on disk.
+
+### Check before a service starts
+
+In development packages after v0.1.4, the router and headless user
+services run this local check before starting, including at boot and
+when you start them with `systemctl --user`. To check manually, run
+
+```sh
+/usr/bin/wbg updates check-activation
+```
+
+Success is silent. The command checks the installed APT or pacman
+revision, saved withdrawals and the three programs’ version labels.
+It does not contact GitHub, select a vault or start a service. A failed
+check skips startup. An already running process stays up until it stops
+or restarts. If an update is in progress, let it finish and check again.
+For a withdrawal, install a corrected signed package first.
+
+If you set `XDG_STATE_HOME`, use the same location in your terminal and
+the systemd user manager. A different location can hide an earlier
+withdrawal. This check depends on the packaged unit and the record
+already saved for that login. It cannot detect a missed notice or
+protect a program launched directly.
+
+After fixing the cause, start only the service you use. Check its status
+even if the start command succeeded. A skipped service can be inactive.
+
+| Service | Start and check |
+| --- | --- |
+| Router | `systemctl --user start wobbegong-router.service && systemctl --user is-active wobbegong-router.service` |
+| Headless | `systemctl --user start wobbegong-headless.service && systemctl --user is-active wobbegong-headless.service` |
 
 ### Offline APT update
 

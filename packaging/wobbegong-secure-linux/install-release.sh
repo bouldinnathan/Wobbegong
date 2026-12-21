@@ -1490,6 +1490,9 @@ case "$mode" in
         run_privileged loginctl enable-linger "$(id -un)"
         systemctl --user daemon-reload
         systemctl --user enable --now wobbegong-headless.service
+        # A failed ExecCondition can skip the start without failing enable.
+        systemctl --user is-active --quiet wobbegong-headless.service ||
+            die 'Headless service is not running. Check wbg updates and systemctl --user status wobbegong-headless.service before retrying.'
         /usr/bin/wbg $vault_flag ui url ||
             die 'Check systemctl --user status wobbegong-headless.service and the selected vault, then retry.'
         printf 'As this user, run /usr/bin/wbg %sui access-code for a one-use browser code.\n' "${vault_flag:+$vault_flag }"
@@ -1521,12 +1524,14 @@ case "$mode" in
         systemctl --user daemon-reload
         if [ "${automatic_address:-no}" = yes ] && [ -z "${listen:-}" ]; then
             systemctl --user enable --now --no-block wobbegong-router.service
-            printf '%s\n' 'Waiting for a private network. The router will retry automatically.' \
-                'Check progress with systemctl --user status wobbegong-router.service'
+            printf '%s\n' 'Router startup requested. No private network address was available during setup.' \
+                'Check wbg updates and systemctl --user status wobbegong-router.service before sharing an address.'
             exit 0
         fi
         systemctl --user enable --now wobbegong-router.service ||
             die 'Could not start the router. Check the address and port with systemctl --user status wobbegong-router.service'
+        systemctl --user is-active --quiet wobbegong-router.service ||
+            die 'Router is not running. Check wbg updates and systemctl --user status wobbegong-router.service before retrying.'
         printf '%s\n' 'Router listening. Share this address and fingerprint with people you trust:'
         /usr/bin/wbg --data-dir "$state" relay fingerprint
         if grep -qx 'WBG_ROUTER_BOOTSTRAP=none' "$config/router.env"; then

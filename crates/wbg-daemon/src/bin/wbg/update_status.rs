@@ -470,7 +470,15 @@ fn guarded_restart(role: &str, expected: Option<&str>) -> Result<(), &'static st
     Ok(())
 }
 
-pub(super) fn manage_restart(action: &str, args: &[String]) -> Result<(), &'static str> {
+pub(super) fn manage_updates(action: &str, args: &[String]) -> Result<(), &'static str> {
+    // ExecCondition runs in the user service itself. Do not query systemd,
+    // start another service or connect to the daemon here.
+    if action == "check-activation" {
+        if !args.is_empty() {
+            return Err("Usage: wbg updates check-activation");
+        }
+        return check_installed_package(None).map(drop);
+    }
     if action == "run-scheduled" {
         return scheduled_restart(args);
     }

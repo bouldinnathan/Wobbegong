@@ -2488,10 +2488,6 @@ fn execute_subcommand(
                 print!("{}", usage_text());
                 return Ok(ExitCode::SUCCESS);
             }
-            "-V" | "--version" | "version" => {
-                println!("wbg {}", wbg_daemon::build_version_label());
-                return Ok(ExitCode::SUCCESS);
-            }
             "status" => ("GET", "/api/v1/status".to_string(), None, None),
             "nodes" => return node_links::account(data_dir, &rest),
             "storage" if rest == ["usage"] => ("GET", "/api/v1/storage/usage".into(), None, None),
@@ -3822,6 +3818,7 @@ fn usage_text() -> &'static str {
         "    Use --transit for the profile's separate list of intermediary routers.\n",
         "  storage usage            Measure local profile disk use by category in bytes\n",
         "  updates                  Show Linux update settings, versions and restart instructions\n",
+        "  updates check-activation  Check the installed Linux package and saved withdrawals locally\n",
         "  updates restart router WHEN                 Restart now or after 1–1440 minutes\n",
         "  updates restart headless WHEN --lock-vault  Restart now or after 1–1440 minutes and lock the vault\n",
         "  updates cancel router|headless                 Cancel a pending service restart\n",
@@ -4156,9 +4153,8 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
     if let [group, action, rest @ ..] = args.as_slice()
         && group == "updates"
     {
-        // Parse before global vault options. A scheduled restart always
-        // addresses a user service, never the caller's selected vault.
-        update_status::manage_restart(action, rest)?;
+        // Service activation and restart guards must run before vault selection.
+        update_status::manage_updates(action, rest)?;
         return Ok(ExitCode::SUCCESS);
     }
     if let [group, action, host] = args.as_slice()
@@ -4388,6 +4384,14 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
         println!("{formatted}");
         return Ok(ExitCode::SUCCESS);
     }
+    // The package activation guard also runs this executable with --version.
+    if matches!(
+        args.first().map(String::as_str),
+        Some("-V" | "--version" | "version")
+    ) {
+        println!("wbg {}", wbg_daemon::build_version_label());
+        return Ok(ExitCode::SUCCESS);
+    }
     let config = DaemonConfig::with_discovered_vault(explicit, profile.as_deref());
     if let [cmd, options @ ..] = args.as_slice()
         && cmd == "doctor"
@@ -4407,12 +4411,9 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
         return Err("Update status is available on Linux.".into());
     }
     if let Some(error) = config.vault_selection_error()
-        && args.first().is_some_and(|arg| {
-            !matches!(
-                arg.as_str(),
-                "-h" | "--help" | "help" | "-V" | "--version" | "version"
-            )
-        })
+        && args
+            .first()
+            .is_some_and(|arg| !matches!(arg.as_str(), "-h" | "--help" | "help"))
     {
         return Err(error.into());
     }
