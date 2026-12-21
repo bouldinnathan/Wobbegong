@@ -1221,13 +1221,79 @@ write_source() {
     fi
 }
 
-matches_source() {
-    # Older installs under umask 077 can leave a root-only feed. Compare
+matches_file() {
+    # Older installs under umask 077 can leave root-only settings. Compare
     # against known public content without displaying an unfamiliar file.
-    if [ -r "$source_file" ]; then
-        cmp -s - "$source_file"
+    if [ -r "$1" ]; then
+        cmp -s - "$1"
     else
-        run_privileged cmp -s - "$source_file"
+        run_privileged cmp -s - "$1"
+    fi
+}
+
+apt_updates=/etc/apt/apt.conf.d/52wobbegong-updates
+apt_origin='Unattended-Upgrade::Origins-Pattern { "o=Wobbegong,l=Wobbegong,a=stable"; };'
+apt_refresh='APT::Periodic::Update-Package-Lists "1";'
+apt_upgrade='APT::Periodic::Unattended-Upgrade "1";'
+arch_service=/etc/systemd/system/wobbegong-arch-updates.service
+arch_timer=/etc/systemd/system/wobbegong-arch-updates.timer
+
+write_arch_service() {
+    cat <<'EOF'
+[Unit]
+Description=Apply scheduled pacman system updates
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/pacman -Syu --noconfirm
+EOF
+}
+
+write_arch_timer() {
+    cat <<'EOF'
+[Unit]
+Description=Apply pacman system updates at 04:00 local time
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+RandomizedDelaySec=30m
+
+[Install]
+WantedBy=timers.target
+EOF
+}
+
+review_policy() {
+    die "Review $1 before changing automatic updates. Setup will not change a linked or customized update policy. Press Enter at the update prompt or omit both update flags to keep it."
+}
+
+policy_present() {
+    [ ! -L "$1" ] || review_policy "$1"
+    [ -e "$1" ] || return 1
+    [ -f "$1" ] && [ "$(stat -c %h -- "$1")" = 1 ] || review_policy "$1"
+}
+
+check_update_policy() {
+    [ "$automatic" != keep ] || return 0
+    if [ "$manager" = apt ]; then
+        if policy_present "$apt_updates"; then
+            # Older installs also omitted either periodic setting when
+            # the system already supplied a schedule.
+            printf '%s\n' "$apt_origin" | matches_file "$apt_updates" ||
+                printf '%s\n' "$apt_origin" "$apt_refresh" | matches_file "$apt_updates" ||
+                printf '%s\n' "$apt_origin" "$apt_upgrade" | matches_file "$apt_updates" ||
+                printf '%s\n' "$apt_origin" "$apt_refresh" "$apt_upgrade" | matches_file "$apt_updates" ||
+                review_policy "$apt_updates"
+        fi
+    else
+        if policy_present "$arch_service"; then
+            write_arch_service | matches_file "$arch_service" || review_policy "$arch_service"
+        fi
+        if policy_present "$arch_timer"; then
+            write_arch_timer | matches_file "$arch_timer" || review_policy "$arch_timer"
+        fi
     fi
 }
 
@@ -1289,7 +1355,7 @@ if [ "$automatic" = ask ]; then
     current=off
     case "$manager" in
         apt)
-            if [ -f /etc/apt/apt.conf.d/52wobbegong-updates ]; then current=on; fi
+            if [ -f "$apt_updates" ]; then current=on; fi
             printf 'Enable Wobbegong unattended upgrades and shared APT timers? [y/n, Enter keeps %s] ' "$current" ;;
         pacman)
             if systemctl is-enabled --quiet wobbegong-arch-updates.timer 2>/dev/null; then current=on; fi
@@ -1303,6 +1369,7 @@ if [ "$automatic" = ask ]; then
         *) die 'Expected y, n or Enter. No changes made.' ;;
     esac
 fi
+check_update_policy
 if [ "$automatic" = yes ] && [ "$manager" = pacman ]; then
     printf '%s\n' 'Automatic updates run pacman -Syu for the entire host.'
 fi
@@ -1318,9 +1385,9 @@ previous_feed=https://raw.githubusercontent.com/bouldinnathan/wobbegong-releases
 if [ -e "$source_file" ]; then
     [ -f "$source_file" ] && [ ! -L "$source_file" ] ||
         die "Review $source_file before retrying."
-    write_source "$feed" | matches_source ||
-        write_source "$previous_feed" | matches_source ||
-        printf '%s\n' '# Wobbegong setup interrupted. Rerun its installer to enable.' | matches_source ||
+    write_source "$feed" | matches_file "$source_file" ||
+        write_source "$previous_feed" | matches_file "$source_file" ||
+        printf '%s\n' '# Wobbegong setup interrupted. Rerun its installer to enable.' | matches_file "$source_file" ||
         die "Review $source_file. Setup will not replace a customized repository file."
 fi
 remember_file "$source_file"
@@ -1373,21 +1440,19 @@ if [ "$manager" = apt ]; then
     commit_feed
     if [ "$automatic" = yes ]; then
         run_privileged apt-get install -y unattended-upgrades
-        run_privileged tee /etc/apt/apt.conf.d/52wobbegong-updates >/dev/null <<'EOF'
-Unattended-Upgrade::Origins-Pattern { "o=Wobbegong,l=Wobbegong,a=stable"; };
-EOF
-        run_privileged chmod 0644 /etc/apt/apt.conf.d/52wobbegong-updates
+        check_update_policy
+        printf '%s\n' "$apt_origin" | run_privileged tee "$apt_updates" >/dev/null
+        run_privileged chmod 0644 "$apt_updates"
         if ! apt-config dump | grep -Eq '^APT::Periodic::Update-Package-Lists "[1-9][0-9]*";'; then
-            printf '%s\n' 'APT::Periodic::Update-Package-Lists "1";' |
-                run_privileged tee -a /etc/apt/apt.conf.d/52wobbegong-updates >/dev/null
+            printf '%s\n' "$apt_refresh" | run_privileged tee -a "$apt_updates" >/dev/null
         fi
         if ! apt-config dump | grep -Eq '^APT::Periodic::Unattended-Upgrade "[1-9][0-9]*";'; then
-            printf '%s\n' 'APT::Periodic::Unattended-Upgrade "1";' |
-                run_privileged tee -a /etc/apt/apt.conf.d/52wobbegong-updates >/dev/null
+            printf '%s\n' "$apt_upgrade" | run_privileged tee -a "$apt_updates" >/dev/null
         fi
         run_privileged systemctl enable --now apt-daily.timer apt-daily-upgrade.timer
     elif [ "$automatic" = no ]; then
-        run_privileged rm -f /etc/apt/apt.conf.d/52wobbegong-updates
+        check_update_policy
+        run_privileged rm -f "$apt_updates"
     fi
 else
     if ! run_privileged pacman-key --list-keys "$publisher" >/dev/null 2>&1; then
@@ -1428,31 +1493,13 @@ else
     fi
     if [ "$mode" != repair ]; then verify_installed_revision; fi
     commit_feed
+    check_update_policy
     if [ "$automatic" = yes ]; then
-        run_privileged tee /etc/systemd/system/wobbegong-arch-updates.service >/dev/null <<'EOF'
-[Unit]
-Description=Apply scheduled pacman system updates
-Wants=network-online.target
-After=network-online.target
-
-[Service]
-Type=oneshot
-ExecStart=/usr/bin/pacman -Syu --noconfirm
-EOF
-        run_privileged tee /etc/systemd/system/wobbegong-arch-updates.timer >/dev/null <<'EOF'
-[Unit]
-Description=Apply pacman system updates at 04:00 local time
-
-[Timer]
-OnCalendar=*-*-* 04:00:00
-RandomizedDelaySec=30m
-
-[Install]
-WantedBy=timers.target
-EOF
+        write_arch_service | run_privileged tee "$arch_service" >/dev/null
+        write_arch_timer | run_privileged tee "$arch_timer" >/dev/null
         run_privileged systemctl daemon-reload
         run_privileged systemctl enable --now wobbegong-arch-updates.timer
-    elif [ "$automatic" = no ] && [ -f /etc/systemd/system/wobbegong-arch-updates.timer ]; then
+    elif [ "$automatic" = no ] && [ -f "$arch_timer" ]; then
         run_privileged systemctl disable --now wobbegong-arch-updates.timer
     fi
 fi

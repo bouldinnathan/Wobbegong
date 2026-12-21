@@ -61,6 +61,11 @@ the whole host with `--noconfirm`. It does not enable daily upgrades.
 On all supported systems, update preferences stay unchanged unless you
 add `--manual-updates` or `--auto-updates`.
 
+In development builds after v0.1.4, setup refuses to change a customized
+or linked Wobbegong update file. To keep your policy, omit both update
+flags or press Enter at the interactive update prompt. You can also run
+`--repair` without changing that policy.
+
 Setup refuses a masked service. It preserves an enabled service that you
 stopped, or a disabled one with saved router or headless configuration.
 Both units come with the package. Selecting a role without saved settings

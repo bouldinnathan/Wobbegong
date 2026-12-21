@@ -10,6 +10,18 @@ from pathlib import Path
 
 
 INSTALLER = Path(__file__).resolve().parents[1] / "packaging/wobbegong-secure-linux/install-release.sh"
+APT_ORIGIN = 'Unattended-Upgrade::Origins-Pattern { "o=Wobbegong,l=Wobbegong,a=stable"; };\n'
+ARCH_TIMER = """\
+[Unit]
+Description=Apply pacman system updates at 04:00 local time
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+RandomizedDelaySec=30m
+
+[Install]
+WantedBy=timers.target
+"""
 ADDRESSES = """\
 2: eth0    inet 10.1.0.2/24 brd 10.1.0.255 scope global eth0
 3: wlan0    inet6 fd00::22/64 scope global dynamic
@@ -132,7 +144,7 @@ class RouterInstallerTests(unittest.TestCase):
         for directory in ("/lib", "/lib64", "/usr/lib", "/usr/lib64"):
             if Path(directory).is_dir():
                 cls.base.extend(["--ro-bind", directory, directory])
-        for name in "sh id uname awk grep cat mkdir mktemp rm cmp cp install tee".split():
+        for name in "sh id uname awk grep cat mkdir mktemp rm cmp cp install tee stat".split():
             binary = shutil.which(name)
             if not binary:
                 raise unittest.SkipTest(f"Missing installer prerequisite: {name}")
@@ -316,12 +328,66 @@ class RouterInstallerTests(unittest.TestCase):
         self.assertEqual(selected.read_text(), "/home/tester/vault")
         self.assertEqual(vault.read_text(), "existing account")
         self.assertEqual(setting.read_text(), "saved preference")
+        self.unattended("--desktop", "--manual-updates", expected=1)
+        self.assertEqual(setting.read_text(), "saved preference")
+        setting.write_text(APT_ORIGIN)
         calls = self.unattended("--desktop", "--manual-updates")
         self.assertNotRegex(calls, r"(?m)^wobbegong ")
         self.assertFalse(setting.exists())
         calls = self.unattended("--desktop", "--auto-updates")
         self.assertIn("unattended-upgrades", calls)
         self.assertIn("Wobbegong", setting.read_text())
+
+    def test_update_policy_changes_only_recognize_single_installer_files(self):
+        (self.home / "migration").write_text("success")
+        root = self.home / "etc"
+        for directory in ("apt/sources.list.d", "apt/apt.conf.d", "pacman.d", "systemd/system"):
+            (root / directory).mkdir(parents=True)
+        (root / "pacman.conf").write_text("[options]\n")
+        apt = root / "apt/apt.conf.d/52wobbegong-updates"
+        timer = root / "systemd/system/wobbegong-arch-updates.timer"
+        for arch in (False, True):
+            options = ["--desktop"] + (["--accept-system-upgrade"] if arch else [])
+            self.unattended(*options, "--auto-updates", arch=arch)
+            policies = [timer, timer.with_suffix(".service")] if arch else [apt]
+            defaults = {path: path.read_text() for path in policies}
+            if arch:
+                self.assertEqual(defaults[timer], ARCH_TIMER)
+                self.assertIn("ExecStart=/usr/bin/pacman -Syu --noconfirm", defaults[policies[1]])
+            else:
+                for line in ('APT::Periodic::Update-Package-Lists "1";\n',
+                             'APT::Periodic::Unattended-Upgrade "1";\n'):
+                    apt.write_text(APT_ORIGIN + line)
+                    self.unattended(*options, "--auto-updates")
+                    self.assertEqual(apt.read_text(), defaults[apt])
+            self.unattended(*options, "--auto-updates", arch=arch)
+            self.assertEqual(defaults, {path: path.read_text() for path in policies})
+            for path, default in defaults.items():
+                with self.subTest(policy=path.name):
+                    path.write_text(default + "# site policy\n")
+                    for flag in ("--auto-updates", "--manual-updates"):
+                        self.unattended(*options, flag, arch=arch, expected=1)
+                        self.assertIn(path.name, self.output)
+                        self.assertEqual(path.read_text(), default + "# site policy\n")
+                    other = path.with_name("other")
+                    other.write_text(default)
+                    path.unlink()
+                    path.symlink_to(other.name)
+                    self.unattended(*options, "--auto-updates", arch=arch, expected=1)
+                    self.assertTrue(path.is_symlink())
+                    self.assertEqual(other.read_text(), default)
+                    other.unlink()
+                    self.unattended(*options, "--manual-updates", arch=arch, expected=1)
+                    path.unlink()
+                    path.write_text(default)
+                    other.hardlink_to(path)
+                    self.unattended(*options, "--auto-updates", arch=arch, expected=1)
+                    other.unlink()
+            calls = self.unattended(*options, "--manual-updates", arch=arch)
+            if arch:
+                self.assertIn("disable --now wobbegong-arch-updates.timer", calls)
+            else:
+                self.assertFalse(apt.exists())
 
     def test_unattended_refuses_a_busy_port_and_respects_stopped_roles(self):
         (self.home / "busy").touch()
@@ -454,8 +520,8 @@ class RouterInstallerTests(unittest.TestCase):
             self.home / ".local/state/wobbegong-router/node.key": "router identity",
             self.config.with_name("headless-vault.path"): "/home/tester/vault",
             self.home / "vault/vault.db": "existing account",
-            root / "apt/apt.conf.d/52wobbegong-updates": "saved preference",
-            root / "systemd/system/wobbegong-arch-updates.timer": "saved updates timer",
+            root / "apt/apt.conf.d/52wobbegong-updates": "saved preference" if repair else APT_ORIGIN,
+            root / "systemd/system/wobbegong-arch-updates.timer": "saved updates timer" if repair else ARCH_TIMER,
             root / "apt/sources.list.d/other.sources": "unrelated repository",
             root / "pacman.conf": "[options]\nInclude = /etc/pacman.d/other.conf\n",
             root / "pacman.d/other.conf": "[other]\n",
