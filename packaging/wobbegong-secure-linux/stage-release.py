@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage signed Linux feeds, renew a portable index or pause a portable channel."""
+"""Stage signed Linux feeds, renew a portable index or pause distribution."""
 
 import argparse
 from datetime import datetime, timezone
@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 import arch
@@ -132,9 +133,6 @@ def apt_feed(root, package, fingerprint):
     package_path = root / "pool/main/w/wobbegong" / package.name
     package_path.parent.mkdir(parents=True)
     shutil.copyfile(package, package_path)
-    suite = root / "dists/stable"
-    index = suite / "main/binary-amd64/Packages"
-    index.parent.mkdir(parents=True)
     fields = subprocess.check_output(["dpkg-deb", "--field", package], text=True).rstrip()
     with package.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -142,6 +140,13 @@ def apt_feed(root, package, fingerprint):
         f"\nFilename: {package_path.relative_to(root)}\nSize: {package.stat().st_size}\n"
         f"SHA256: {digest}\n\n"
     )
+    write_apt_index(root, fields, fingerprint)
+
+
+def write_apt_index(root, fields, fingerprint):
+    suite = root / "dists/stable"
+    index = suite / "main/binary-amd64/Packages"
+    index.parent.mkdir(parents=True)
     index.write_text(fields)
     compressed = index.with_suffix(".gz")
     compressed.write_bytes(gzip.compress(fields.encode(), mtime=0))
@@ -180,9 +185,32 @@ def arch_feed(root, package, fingerprint):
     return signature
 
 
+def pause_stable(feed, version, fingerprint, epoch):
+    """Withdraw all native offers and set the stable portable version floor."""
+    portable_pause(feed / "portable/stable", version, "stable", fingerprint, epoch)
+    write_apt_index(feed / "apt", "", fingerprint)
+    root = feed / "arch/x86_64"
+    root.mkdir(parents=True)
+    for name in ("wobbegong.db", "wobbegong.files"):
+        # Pacman needs valid signed archives, even when there are no entries.
+        # Publish regular copies of the aliases just as in arch_feed().
+        archive = root / (name + ".tar.gz")
+        with tarfile.open(archive, "w:gz"):
+            pass
+        signature = sign_file(archive, fingerprint)
+        shutil.copyfile(archive, root / name)
+        shutil.copyfile(signature, root / (name + ".sig"))
+
+
 def stage(args, stage_dir):
     installer = (PACKAGE_DIR / "install-release.sh").read_text()
+    if args.pause_stable_through is not None and args.portable_preview:
+        raise SystemExit("--pause-stable-through cannot be combined with --portable-preview")
     check_signer(installer, args.signing_key, args.portable_preview)
+    if args.pause_stable_through is not None:
+        pause_stable(stage_dir / "feed", args.pause_stable_through, args.signing_key,
+                     int(datetime.now(timezone.utc).timestamp()))
+        return
     if args.renew_portable_index:
         renew_index(args, stage_dir)
         return
@@ -314,19 +342,25 @@ def main():
                           help="Verify a signed package and stage only fresh metadata for its channel")
     metadata.add_argument("--pause-portable-through", metavar="VERSION-REVISION",
                           help="Stage only a signed 30-day channel pause through this revision")
+    metadata.add_argument("--pause-stable-through", metavar="VERSION-REVISION",
+                          help="Withdraw all APT and pacman offers and pause stable portable through this revision")
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args()
     if not re.fullmatch(r"[A-F0-9]{40}", args.signing_key):
         parser.error("--signing-key must be a full uppercase OpenPGP fingerprint")
     if args.output_dir.exists() or args.output_dir.is_symlink():
         parser.error("--output-dir must be new")
-    if args.renew_portable_index or args.pause_portable_through is not None:
+    stable_pause = args.pause_stable_through is not None
+    pause = args.pause_stable_through if stable_pause else args.pause_portable_through
+    if args.renew_portable_index or pause is not None:
+        option = "--pause-stable-through" if stable_pause else "--pause-portable-through"
+        if args.renew_portable_index:
+            option = "--renew-portable-index"
         if any(x is not None for x in (args.archive, args.sbom, args.license_file, args.commit,
                                        args.version, args.package_release, args.arch_build_root)):
-            option = "--renew-portable-index" if args.renew_portable_index else "--pause-portable-through"
             parser.error(f"{option} cannot be combined with build inputs")
-        if args.pause_portable_through is not None and not PORTABLE_VERSION.fullmatch(args.pause_portable_through):
-            parser.error("--pause-portable-through requires major.minor.patch-revision, e.g. 0.1.4-1")
+        if pause is not None and not PORTABLE_VERSION.fullmatch(pause):
+            parser.error(f"{option} requires major.minor.patch-revision, e.g. 0.1.4-1")
     else:
         check_build_args(parser, args)
     args.output_dir.parent.mkdir(parents=True, exist_ok=True)

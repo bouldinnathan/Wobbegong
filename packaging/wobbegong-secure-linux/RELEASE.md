@@ -225,7 +225,40 @@ Leave the package, its signature, the key and versioned installers in
 place. If a key changes, distribute the new fingerprint independently
 and update the trusted installer for a stable key change.
 
-### Pause a portable channel
+## Pause all stable Linux feeds
+
+If a stable build is unsafe and the publisher key is still trusted, stop
+release automation. Identify the highest affected package revision, such as
+`0.1.6-1`. Check the signing clock and stage the withdrawal in a new directory.
+
+```sh
+python3 -B packaging/wobbegong-secure-linux/stage-release.py \
+  --pause-stable-through "${wbg_last_affected:?Set the last affected version and revision}" \
+  --signing-key "${wbg_release_fingerprint:?Set the stable publisher fingerprint}" \
+  --output-dir "${wbg_pause_output:?Choose a new staging directory}"
+```
+
+This command only stages metadata. Verify the APT `InRelease`, both pacman
+databases and their aliases, and the stable portable notice against the
+approved key. With release approval, overlay the contents of `feed/` on the
+packages branch in one commit. Keep the existing keys, older APT by-hash
+objects, package files and unrelated channels. Check the published indexes
+with disposable clients that previously saw the affected revision.
+
+After a successful refresh, APT and pacman offer **no Wobbegong packages**
+from these feeds. They have no permanent block on older revisions. A failed
+refresh can leave a previous offer cached. Stable portable clients that
+accept the notice block revisions through the specified one. Renew that
+notice within 30 days if the pause continues.
+
+Notify users independently and handle direct downloads separately. A pause
+cannot stop a running program, recall downloaded files or reach an offline
+device. For a compromised signing key, arrange independent key replacement.
+To resume, qualify a higher revision against an existing profile, obtain
+release approval and publish fresh signed packages and indexes. Check both
+native package listings and portable recovery before updating the advisory.
+
+## Pause a portable channel
 
 Use this when a portable build is unsafe and the channel signing key is
 still trusted. Stop release automation first. Identify the highest affected
@@ -251,8 +284,8 @@ the pause continues.
 Publish an advisory separately. Name affected builds, whether to stop
 running them, how to protect the profile and when to expect an update.
 Users without a fresh index may never see a pause. A compromised signing
-key needs independent notification and a new trust anchor. Handle APT,
-pacman and other distribution paths separately.
+key needs independent notification and a new trust anchor. For a stable
+issue affecting APT or pacman too, [pause all stable Linux feeds](#pause-all-stable-linux-feeds).
 
 To resume, qualify a signed revision higher than the paused range. Check
 the startup failure path and reopen a disposable pre-update vault with the

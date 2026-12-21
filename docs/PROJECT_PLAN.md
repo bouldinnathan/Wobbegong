@@ -1066,6 +1066,13 @@ at `ed48026` reported the interruption without changing that state.
 Configuring just the affected package cleared the audit. The same router
 reopened with its original identity and configured limits.
 
+Development tooling can [pause all stable Linux feeds](../packaging/wobbegong-secure-linux/RELEASE.md#pause-all-stable-linux-feeds).
+Disposable Debian 13.8 APT and Manjaro pacman caches each went from a
+signed offer to an empty listing and then to a higher signed revision.
+Pacman also cleared its file listing. Both clients rejected bad signatures.
+APT retained its previous index on failure. The pause requires a successful
+refresh and leaves running and downloaded copies alone. No live feed changed.
+
 Development builds commit [vault migration and cleanup](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#if-the-vault-wont-open-after-an-update)
 together. A forced failure at the final cleanup statement left both the
 prior schema and queued data intact. In a separate Linux trial, a file
@@ -1074,7 +1081,7 @@ After the limit was lifted, the same account, contact and two messages
 reopened. The original peer received a third message once and the upgraded
 account reopened all three after another restart. This tests retrying a
 failed migration. Recovery after a faulty migration has already committed,
-wider withdrawal and user notification remain open under PROD-04.
+direct-download withdrawal and user notification remain open under PROD-04.
 
 ### Platform decisions
 

@@ -1,5 +1,7 @@
-"""Exercise signed portable updates in a network-isolated, disposable desktop."""
+"""Exercise signed Linux withdrawal metadata and isolated portable updates."""
 
+import gzip
+import hashlib
 import io
 import json
 import os
@@ -114,6 +116,75 @@ def signed_package(folder, version, key, license_text="fixture", *, broken=False
     package.write_bytes(subprocess.check_output(["zstd", "-qc"], input=plain.getvalue(), timeout=5))
     gpg("--local-user", key, "--detach-sign", "--output", str(package) + ".sig", package)
     return package
+
+
+class StableWithdrawal(unittest.TestCase):
+    def test_pause_stable_stages_only_signed_empty_feeds_and_portable_pause(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        keys = root / "keys"
+        keys.mkdir(0o700)
+        self.enterContext(patch.dict(os.environ, GNUPGHOME=str(keys)))
+        self.addCleanup(subprocess.run, ["gpgconf", "--kill", "gpg-agent"], capture_output=True, timeout=5)
+        stable = signer("stable")
+        (root / "install-release.sh").write_text(f"publisher='{stable}'\n")
+        with patch.object(sys, "path", [str(HERE), *sys.path]):
+            main = runpy.run_path(str(HERE / "stage-release.py"))["main"]
+        output = root / "pause"
+
+        def stage(*extra, key=stable, version="0.1.6-1"):
+            args = ["stage-release.py", "--pause-stable-through", version, "--signing-key", key,
+                    "--output-dir", str(output), *extra]
+            with patch.dict(main.__globals__, PACKAGE_DIR=root), patch.object(sys, "argv", args):
+                main()
+
+        for options in (["--portable-preview"], ["--archive", "archive"], ["--package-release", "2"],
+                        ["--renew-portable-index", "package"], ["--pause-portable-through", "0.1.6-1"]):
+            with self.subTest(options=options), patch.object(sys, "stderr", io.StringIO()), self.assertRaises(SystemExit):
+                stage(*options)
+            self.assertFalse(output.exists())
+        with self.assertRaisesRegex(SystemExit, "pin the package signing key"):
+            stage(key="A" * 40)
+        with patch.object(sys, "stderr", io.StringIO()), self.assertRaises(SystemExit):
+            stage(version="0.1.6-0")
+        self.assertFalse(output.exists())
+        stage()
+
+        def verify(*paths):
+            status = gpg("--no-auto-key-retrieve", "--status-fd", "1", "--verify", *paths)
+            self.assertIn(f"[GNUPG:] VALIDSIG {stable} ".encode(), status)
+
+        feed = output / "feed"
+        suite = feed / "apt/dists/stable"
+        verify(suite / "InRelease")
+        release = (suite / "Release").read_bytes()
+        self.assertEqual(gpg("--no-auto-key-retrieve", "--decrypt", suite / "InRelease"), release)
+        index = suite / "main/binary-amd64/Packages"
+        self.assertEqual(index.read_bytes(), b"")
+        self.assertEqual(gzip.decompress(index.with_suffix(".gz").read_bytes()), b"")
+        for path in (index, index.with_suffix(".gz")):
+            data = path.read_bytes()
+            digest = hashlib.sha256(data).hexdigest()
+            self.assertIn(f" {digest} {len(data)} {path.relative_to(suite)}\n".encode(), release)
+            self.assertEqual((path.parent / "by-hash/SHA256" / digest).read_bytes(), data)
+
+        arch = feed / "arch/x86_64"
+        for name in ("wobbegong.db", "wobbegong.files"):
+            with tarfile.open(arch / name, "r:gz") as archive:
+                self.assertEqual(archive.getnames(), [])
+            verify(arch / (name + ".sig"), arch / name)
+            for suffix in ("", ".sig"):
+                alias, original = arch / (name + suffix), arch / (name + ".tar.gz" + suffix)
+                self.assertFalse(alias.is_symlink() or original.is_symlink())
+                self.assertEqual(alias.read_bytes(), original.read_bytes())
+
+        index = feed / "portable/stable/index.json"
+        verify(index.with_suffix(".json.sig"), index)
+        notice = json.loads(index.read_text())
+        self.assertEqual(notice["schema"], "wobbegong-portable-pause-v1")
+        self.assertEqual((notice["channel"], notice["through"]), ("stable", "0.1.6-1"))
+        self.assertEqual(notice["expires_at"] - notice["issued_at"], 30 * 86400)
+        # Six APT files, eight pacman files and the two portable notice files.
+        self.assertEqual(sum(path.is_file() for path in output.rglob("*")), 16)
 
 
 @unittest.skipUnless(shutil.which("bwrap"), "requires Bubblewrap network isolation")
