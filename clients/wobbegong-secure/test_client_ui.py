@@ -4757,7 +4757,7 @@ networkFixture.diagnostics = {
   ],
   pending_dms: 1, waiting_for_receipt: 1, retry_attempts: 3,
   delivered_dms: 8, read_dms: 5,
-  last_success_ms: 1000, last_failure: "timeout", last_failure_ms: 2000,
+  last_success_ms: 1000, last_failure: "timeout", last_failure_ms: 2000, last_shared_router_hold_ms: 2500,
   message: "private-message", contact_id: "private-contact",
 };
 await byId.get("mesh-status-pill").click();
@@ -4777,6 +4777,30 @@ if (diagnostics.classList.contains("hidden") || !linkText.includes("first.test:1
     /waiting for a second|needs another/i.test(byId.get("mesh-status-label").textContent + byId.get("network-status").textContent)) {
   throw new Error("An approved onward path must work with one local connection and keep diagnostics free of secrets");
 }
+networkFixture.diagnostics.waiting_for_receipt = 0;
+networkFixture.active_strict = false;
+await diagnosticsRefresh.click();
+if (!diagnosticsAdvice.textContent.includes("timed out")) {
+  throw new Error("A saved strict preference must not show a hold while strict mode is inactive");
+}
+networkFixture.active_strict = true;
+await diagnosticsRefresh.click();
+const strictAdvice = diagnosticsAdvice.textContent;
+if (!["held a DM", "same router", "approve forwarding", "two distinct trusted routers", "One local connection",
+    "No settings changed"].every(part => strictAdvice.includes(part)) ||
+    byId.get("pending-dms-routing-advice").textContent !== strictAdvice ||
+    !byId.get("compose-connection-status").textContent.includes(strictAdvice) ||
+    /hidden-key|private-/.test(strictAdvice) || byId.get("btn-send-message").disabled ||
+    !byId.get("network-failure").textContent.includes("timed out")) {
+  throw new Error("A recent strict hold needs specific advice without changing sends, exposing contacts or rewriting failure history");
+}
+Object.assign(networkFixture.diagnostics, { last_failure: null, last_failure_ms: null, last_success_ms: null });
+await diagnosticsRefresh.click();
+if (diagnosticsAdvice.textContent !== strictAdvice) throw new Error("Explain a first strict hold even without other router history");
+networkFixture.diagnostics.last_shared_router_hold_ms = null;
+await diagnosticsRefresh.click();
+if (!diagnosticsAdvice.textContent.includes("still queued")) throw new Error("Do not infer a shared router from a queue alone");
+networkFixture.diagnostics.last_shared_router_hold_ms = 2500;
 for (const [problem, action] of [
   ["update_local", "your router’s operator"],
   ["update_remote", "other router’s operator"],
@@ -4788,7 +4812,8 @@ for (const [problem, action] of [
     waiting_for_receipt: 0, last_failure: problem, last_failure_ms: 3000,
   });
   await diagnosticsRefresh.click();
-  if (!diagnosticsAdvice.textContent.includes(action) || byId.get("network-queued").textContent !== "1" ||
+  if (!diagnosticsAdvice.textContent.includes(action) || diagnosticsAdvice.textContent === strictAdvice ||
+      byId.get("network-queued").textContent !== "1" ||
       !byId.get("pending-dms-routing-advice").textContent.includes(action) ||
       !byId.get("compose-connection-status").textContent.includes(action) || byId.get("btn-send-message").disabled) {
     throw new Error("Queued DMs need actionable network advice while sends remain available for " + problem);
@@ -4798,6 +4823,7 @@ await closeModalBtns[0].click();
 document.hidden = true;
 await document.dispatch("visibilitychange");
 networkFixture.diagnostics.last_success_ms = 4000;
+networkFixture.diagnostics.last_shared_router_hold_ms = 3500;
 delete networkFixture.diagnostics.delivered_dms;
 delete networkFixture.diagnostics.read_dms;
 document.hidden = false;

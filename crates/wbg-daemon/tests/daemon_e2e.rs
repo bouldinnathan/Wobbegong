@@ -2482,6 +2482,66 @@ async fn router_claim_requires_both_hosts_and_survives_restart_until_revoked() {
 
 #[cfg(not(feature = "experimental-remote"))]
 #[tokio::test]
+async fn strict_shared_router_diagnosis_requires_an_actual_pending_dm() {
+    let tmp = TempDir::new().unwrap();
+    let hub = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join("hub"), true))
+        .await
+        .unwrap();
+    let pin = hub.peer_spec();
+    let (alice, a) = strict_dm_client(&tmp.path().join("alice"), "Alice", &pin).await;
+    let (bob, b) = strict_dm_client(&tmp.path().join("bob"), "Bob", &pin).await;
+    let (_, invite) = a.post("/api/v1/invites/create", json!({})).await;
+    let (code, contact) = b
+        .post(
+            "/api/v1/invites/accept",
+            json!({"invite_code": invite["invite_code"]}),
+        )
+        .await;
+    assert_eq!(code, 200);
+    let diag = async || a.get("/api/v1/network").await.1["diagnostics"].clone();
+    wait_until(Duration::from_secs(4), || async {
+        a.get("/api/v1/contacts").await.1["contacts"]
+            .as_array()
+            .is_some_and(|list| !list.is_empty())
+    })
+    .await;
+    let contacts = a.get("/api/v1/contacts").await.1;
+    let bob_id = contacts["contacts"][0]["contact_id"].as_str().unwrap();
+    let alice_id = contact["contact_id"].as_str().unwrap();
+    for (api, id) in [(&a, bob_id), (&b, alice_id)] {
+        assert_eq!(
+            api.post(
+                "/api/v1/contacts/verify",
+                json!({"contact_id": id, "safety_code": contact["safety_code"]})
+            )
+            .await
+            .0,
+            200
+        );
+    }
+    // The invitation and its handshake alone must not trigger a DM warning.
+    assert_eq!(diag().await["last_shared_router_hold_ms"], Value::Null);
+    let path = format!("/api/v1/dms/{}", pct_seg(bob_id));
+    let held = send_trial_dm(&a, &path, "Hold without falling back").await;
+    assert_eq!(held["receipt_state"], "QueuedLocal");
+    let snapshot = diag().await;
+    assert!(snapshot["last_shared_router_hold_ms"].as_u64().is_some());
+    assert_eq!(snapshot["pending_dms"], 1);
+    assert_eq!(snapshot["waiting_for_receipt"], 0);
+    assert_eq!(snapshot["last_failure"], Value::Null);
+    assert_eq!(
+        b.get(&format!("/api/v1/dms/{}/messages", pct_seg(alice_id)))
+            .await
+            .1["messages"],
+        json!([])
+    );
+    alice.shutdown().await;
+    bob.shutdown().await;
+    hub.shutdown().await;
+}
+
+#[cfg(not(feature = "experimental-remote"))]
+#[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn two_router_dms_and_receipts_recover_once_after_outage_and_restart() {
     let tmp = TempDir::new().unwrap();
@@ -2590,6 +2650,9 @@ async fn two_router_dms_and_receipts_recover_once_after_outage_and_restart() {
     wait_for_trial_receipt(&a, &ab, &first, "ReadByRecipient").await;
     let reply = send_trial_dm(&b, &ba, "B to A").await;
     wait_for_trial_receipt(&b, &ba, &reply, delivered).await;
+    assert!(
+        a.get("/api/v1/network").await.1["diagnostics"]["last_shared_router_hold_ms"].is_null()
+    );
     assert_eq!(alice.overlay().relay_peers().await, [a_hop.clone()]);
     assert_eq!(bob.overlay().relay_peers().await, [b_hop.clone()]);
 
@@ -2629,7 +2692,8 @@ async fn two_router_dms_and_receipts_recover_once_after_outage_and_restart() {
             "links": [{"address": a_hop.addr, "direction": "outgoing", "forwarding": forwarding}],
             "pending_dms": pending, "waiting_for_receipt": 0, "retry_attempts": attempts,
             "delivered_dms": 3 - pending, "read_dms": 1,
-            "last_success_ms": success, "last_failure_ms": failure, "last_failure": "no_route"
+            "last_success_ms": success, "last_failure_ms": failure, "last_failure": "no_route",
+            "last_shared_router_hold_ms": null
         });
         assert!(
             report == &expected,

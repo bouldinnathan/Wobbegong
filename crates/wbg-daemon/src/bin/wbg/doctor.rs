@@ -128,20 +128,25 @@ impl Report {
             self.note("Delivery status is unavailable.");
             return;
         }
-        let queued = diagnostics["pending_dms"].as_u64().unwrap_or(0) > 0;
-        let awaiting = diagnostics["waiting_for_receipt"].as_u64().unwrap_or(0) > 0;
-        if queued {
+        let pending = diagnostics["pending_dms"].as_u64().unwrap_or(0);
+        let awaiting = diagnostics["waiting_for_receipt"].as_u64();
+        if pending > 0 {
             self.note("Some DMs are queued. Open Pending messages on the sending device.");
         }
-        if awaiting {
+        if awaiting.unwrap_or(0) > 0 {
             self.note("Some DMs await a recipient receipt. The recipient may be offline.");
         }
-        // A historical path failure may have been resolved on a later attempt.
-        if (queued || awaiting)
-            && diagnostics["last_failure_ms"]
+        // A later attempt can supersede a hold or forwarding failure.
+        let success = diagnostics["last_success_ms"].as_u64().unwrap_or(0);
+        let failure = diagnostics["last_failure_ms"].as_u64().unwrap_or(0);
+        if network["active_strict"] == true
+            && awaiting.is_some_and(|count| pending > count)
+            && diagnostics["last_shared_router_hold_ms"]
                 .as_u64()
-                .is_some_and(|t| t > diagnostics["last_success_ms"].as_u64().unwrap_or(0))
+                .is_some_and(|t| t > success.max(failure))
         {
+            self.check("Strict routing held a DM. You shared the recipient's router and had no other eligible router. For two-router privacy, connect to a different trusted router with permission to forward to theirs.");
+        } else if (pending > 0 || awaiting.unwrap_or(0) > 0) && failure > success {
             self.check(match diagnostics["last_failure"].as_str() {
                 Some("approval_required") => "Forwarding needs approval. The router operators should verify the other router's fingerprint.",
                 Some("update_local") => "The first router needs a compatible update. Ask its operator to check the running version.",
@@ -348,10 +353,29 @@ mod tests {
         let text = report.lines.join("\n");
         assert!(report.attention && text.contains("needs approval") && text.contains("No room"));
         assert!(!text.contains("PRIVATE") && !text.contains("192.0.2.33"));
+        network["active_strict"] = json!(true);
+        network["diagnostics"]["last_shared_router_hold_ms"] = json!(8);
+        let findings = |network: &Value| {
+            let mut report = Report::default();
+            report.routing(&status, network);
+            report.lines.join("\n")
+        };
+        assert!(!findings(&network).contains("Strict routing")); // Only waiting for a receipt.
+        network["diagnostics"]["pending_dms"] = json!(2);
+        let text = findings(&network);
+        assert!(text.contains("different trusted router") && !text.contains("needs approval"));
+        assert!(!text.contains("PRIVATE") && !text.contains("192.0.2.33"));
+        network["active_strict"] = json!(false);
+        assert!(!findings(&network).contains("Strict routing"));
+        network["active_strict"] = json!(true);
         network["diagnostics"]["last_success_ms"] = json!(9);
         let mut recovered = Report::default();
         recovered.routing(&status, &network);
         assert!(!recovered.attention);
+        network["diagnostics"]["last_success_ms"] = Value::Null;
+        network["diagnostics"]["last_failure_ms"] = json!(10);
+        let text = findings(&network);
+        assert!(text.contains("needs approval") && !text.contains("Strict routing"));
 
         let mut health = json!({
             "upstream_state": "standalone", "incoming_ready": 0,

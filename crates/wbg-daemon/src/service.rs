@@ -2810,6 +2810,14 @@ impl DaemonCore {
         }
         self.network.degraded.store(true, Ordering::Relaxed);
         if self.network.strict() {
+            if connected_entry
+                && distinct_safety_hops.is_empty()
+                && let Some((vault, _)) = recipient
+                && let AppMessage::DmRatchetFrame { msg_id, .. } = &message
+                && crate::dm_route::is_relay_tunnel_route(dest, self.config.allows_remote_overlay())
+            {
+                self.record_shared_router_hold(vault, msg_id).await;
+            }
             return Err(OverlayError::Transport("a second forwarding relay is required").into());
         }
         // A cached route may outlive its router's authorization. Do not dial

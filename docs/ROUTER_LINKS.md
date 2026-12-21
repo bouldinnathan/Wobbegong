@@ -381,7 +381,17 @@ messages retry automatically. A forwarding check only describes a path.
 | Update the incoming router | Bob updates and restarts his router, then verifies the saved upstream. |
 | Update the upstream router | Alice updates and restarts her router. Keep the existing pins. |
 | Return check timed out | Check the upstream service and its port, then run `wbg router links` again. |
+| Strict routing held a DM | Both ends had only the same eligible router for that send. Choose a different trusted router for one end and have the operators check the link and its return approval. |
 | No permitted route | Check both links, network mode and approvals. Leave strict mode enabled if you require two routers. |
+
+In development builds, **Pending messages**, **Network diagnostics** and
+`wbg doctor` can identify a send held by the two-router rule. One local
+connection is enough when the other person uses a different router and
+the two routers can forward to each other. Connecting twice to the same
+router cannot provide that separation. The diagnostic records when a
+hold occurred, without naming a contact. Other conversations may still
+have working routes. Waiting for a receipt alone
+doesn't trigger the warning. Locking the vault clears this history.
 
 Bob can use a hostname and a different port to reach Alice’s router while
 Alice uses its local address. Forwarding uses the live connection to the

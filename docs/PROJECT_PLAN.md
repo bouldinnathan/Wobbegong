@@ -309,6 +309,12 @@ the saved DM before the sender unlocked. A verified receipt then cleared
 the pending entry. This feature requires updated routers and a sender
 running a build newer than v0.1.3.
 
+Development builds also flag [DMs held by strict routing](ROUTER_LINKS.md#if-a-message-is-still-pending).
+A client records the time of an attempted send if it shared the recipient's
+router and had no eligible second router. Network diagnostics, Pending
+messages and `wbg doctor` distinguish that case from a missing receipt.
+One local connection alone never triggers this warning.
+
 ### Round 3 — Automatic mesh formation (target v0.2.0)
 
 The [private router guide](PRIVATE_ROUTER_DIRECTORY.md#run-a-router-with-a-private-list)

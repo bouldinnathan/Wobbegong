@@ -44,6 +44,7 @@ struct Diagnostics {
     stalled: HashSet<([u8; 32], [u8; 32])>,
     last_success: Option<u64>,
     failure: Option<(u64, ForwardingStatus)>,
+    last_shared_router_hold_ms: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -294,6 +295,25 @@ impl DaemonCore {
             history.last_success = Some(super::unix_ms());
         } else {
             history.failure = Some((super::unix_ms(), status));
+        }
+    }
+
+    // A single local connection may have a working path through another
+    // router. Record an actual refusal, never infer one from peer counts.
+    pub(super) async fn record_shared_router_hold(&self, vault: &wbg_vault::VaultDb, msg_id: &str) {
+        let guard = self.unlocked.lock().await;
+        if guard
+            .as_ref()
+            .is_some_and(|rt| std::ptr::eq(rt.vault.as_ref(), vault))
+            && vault
+                .has_outbox_entry(&format!("dm:{msg_id}"))
+                .unwrap_or(false)
+        {
+            self.network
+                .diagnostics
+                .lock()
+                .await
+                .last_shared_router_hold_ms = Some(super::unix_ms());
         }
     }
 
@@ -576,6 +596,7 @@ impl DaemonCore {
                 "links": links, "pending_dms": pending, "waiting_for_receipt": awaiting,
                 "delivered_dms": delivered, "read_dms": read,
                 "retry_attempts": retries, "last_success_ms": history.last_success,
+                "last_shared_router_hold_ms": history.last_shared_router_hold_ms,
                 "last_failure": history.failure.map(|(_, status)| status),
                 "last_failure_ms": history.failure.map(|(when, _)| when),
             },

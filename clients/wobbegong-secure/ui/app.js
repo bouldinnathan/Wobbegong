@@ -16672,8 +16672,17 @@
   ]);
 
   function currentRoutingIssue(report) {
-    if (!report || !(report.pending_dms > report.waiting_for_receipt) ||
-        !(report.last_failure_ms > (report.last_success_ms || 0))) return "";
+    if (!report || !(report.pending_dms > report.waiting_for_receipt)) return "";
+    const success = report.last_success_ms ?? 0;
+    const failure = report.last_failure_ms ?? 0;
+    const hold = report.last_shared_router_hold_ms;
+    // A single local router is normal. Only an actual withheld send establishes this issue.
+    if (state.network?.active_strict === true && Number.isSafeInteger(hold) && hold > success && hold > failure) {
+      return "Strict mode held a DM because its only route used the same router at both ends. " +
+        "Ask the operators to approve forwarding between two distinct trusted routers. " +
+        "One local connection can work if your router forwards through the other. No settings changed.";
+    }
+    if (!(failure > success)) return "";
     return ROUTING_FAILURES.get(report.last_failure)?.advice || "";
   }
 
