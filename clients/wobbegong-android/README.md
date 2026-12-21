@@ -153,7 +153,9 @@ restarts.
 - **Routers per new attachment** starts at one. Set zero for local storage
   only. Recipients may then be unable to open your files. Sending a file can
   use the first router on mobile data. Extra copies are attempted only while
-  optional transfers are allowed.
+  optional transfers are allowed. Development builds recheck this
+  permission before each extra part, including after a wait for the vault.
+  A part already sent can still reach the router.
 
 If a saved value is damaged, the app still lets you unlock your vault.
 It uses 1 MiB for a damaged storage limit and switches off automatic

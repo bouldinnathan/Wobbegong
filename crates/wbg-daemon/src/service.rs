@@ -7670,16 +7670,6 @@ impl DaemonCore {
             let mut verified_staging = false;
             let mut remaining: VecDeque<_> = (0..chunks.len()).collect();
             while let Some(index) = remaining.pop_front() {
-                // A user sending an attachment can reach the primary router.
-                // Extra destinations require a current allowance for each chunk.
-                if repair.is_none() && !self.may_send_copy(report.relays_attempted - 1) {
-                    break 'relay;
-                }
-                if let Some(policy) = placement
-                    && !policy.current(self).await
-                {
-                    break 'relay;
-                }
                 if let Some(access) = repair {
                     if !self.client_routers().await.contains(hop)
                         || !self.overlay.has_live_relay_tunnel(hop).await
@@ -7687,6 +7677,11 @@ impl DaemonCore {
                         return Err(DaemonError::RelayKeyMismatch);
                     }
                     self.check_replica_repair(access).await?;
+                } else if !self
+                    .may_upload_chunk(placement, report.relays_attempted - 1)
+                    .await
+                {
+                    break 'relay;
                 }
                 // A key can be denied while waiting for another chunk's
                 // acknowledgment or rechecking an explicit repair grant.

@@ -62,6 +62,21 @@ impl DaemonCore {
         })
     }
 
+    pub(super) async fn may_upload_chunk(
+        &self,
+        placement: Option<&super::UploadPlacement>,
+        copy_index: usize,
+    ) -> bool {
+        if let Some(policy) = placement
+            && !policy.current(self).await
+        {
+            return false;
+        }
+        // The vault lock can outlast the phone's allowance. Read both the
+        // live copy limit and the short-lived signal after that wait.
+        self.may_send_copy(copy_index)
+    }
+
     pub(crate) fn optional_media_ready(&self) -> bool {
         self.mobile_media.as_ref().is_none_or(MobileMedia::ready)
     }
@@ -118,6 +133,55 @@ impl DaemonCore {
         .await
         .map_err(|_| DaemonError::Io)?
     }
+}
+
+#[cfg(all(unix, test))]
+#[tokio::test]
+async fn mobile_pause_while_waiting_for_placement_stops_the_next_extra_chunk() {
+    use crate::{CreateAccountRequest, DaemonConfig, DaemonHandle};
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = DaemonConfig::new(dir.path());
+    config.mobile_media_controls = true;
+    let daemon = DaemonHandle::spawn(config).await.unwrap();
+    let core = &daemon.core;
+    core.create_account(CreateAccountRequest {
+        alias: "Phone".into(),
+        passphrase: "temporary transfer test".into(),
+        home_domain: None,
+    })
+    .await
+    .unwrap();
+    core.save_mobile_limit(MediaLimit::RelayCopyLimit(2))
+        .await
+        .unwrap();
+    core.update_mobile_conditions(true);
+    let placement = {
+        let guard = core.unlocked.lock().await;
+        super::UploadPlacement::prepare(guard.as_ref().unwrap(), None).unwrap()
+    };
+    assert!(core.may_send_copy(1));
+    {
+        let guard = core.unlocked.lock().await;
+        let waiting = core.may_upload_chunk(Some(&placement), 1);
+        tokio::pin!(waiting);
+        // Poll once under the held lock. No scheduler timing or real radio needed.
+        tokio::select! {
+            biased;
+            _ = &mut waiting => panic!("placement did not wait for the vault"),
+            () = std::future::ready(()) => {}
+        }
+        core.update_mobile_conditions(false);
+        drop(guard);
+        assert!(!waiting.await);
+    }
+    assert!(core.may_upload_chunk(Some(&placement), 0).await);
+    core.update_mobile_conditions(true);
+    assert!(core.may_upload_chunk(Some(&placement), 1).await);
+    core.save_mobile_limit(MediaLimit::RelayCopyLimit(0))
+        .await
+        .unwrap();
+    assert!(!core.may_upload_chunk(Some(&placement), 0).await);
+    daemon.shutdown().await;
 }
 
 #[cfg(all(unix, test))]

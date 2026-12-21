@@ -577,7 +577,10 @@ unmet condition in Android without sharing the reason with the engine
 or browser. A damaged phone limit leaves the vault accessible and files
 intact. The temporary storage limit is 1 MiB if that value is damaged.
 A damaged router limit turns off automatic copies until the owner saves
-a new limit. The host engine, phone-sized browser and Java policy checks
+a new limit. When the test engine paused optional transfers during a
+wait for the vault, it denied the next part for the second destination.
+The first remained eligible until the copy limit fell to zero.
+The host engine, phone-sized browser and Java policy checks
 cover the controls. Confirm the native dialog and actual power and network
 transitions on a physical phone before marking MOB-08 verified.
 
