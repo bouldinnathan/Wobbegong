@@ -762,8 +762,15 @@
             <button type="button" id="vault-build-copy" class="compact-code code-copy hidden"
                     aria-label="Copy source commit"></button>
           </p>
-          <p id="vault-updates-help" class="muted-note hidden">Opening this screen pauses Wobbegong and locks your vault if it’s open. It checks for updates only when you ask.</p>
-          <button type="button" id="vault-updates" class="btn btn-secondary btn-sm hidden" aria-describedby="vault-updates-help">Version &amp; updates</button>
+          <p id="vault-updates-help" class="muted-note hidden">You’ll be asked before leaving your vault. Wobbegong checks for updates only when you ask.</p>
+          <button type="button" id="vault-updates" class="btn btn-secondary btn-sm hidden" aria-describedby="vault-updates-help"
+                  aria-expanded="false" aria-controls="vault-updates-review">Version &amp; updates</button>
+          <div id="vault-updates-review" class="stack-form hidden" role="group" aria-label="Open Version and updates?">
+            <p id="vault-updates-warning">Continuing locks your vault, ends calls and clears unsent drafts. You’ll need your passphrase to return. If you’re unsure, check it here first.</p>
+            <button type="button" id="vault-updates-cancel" class="btn btn-secondary" aria-describedby="vault-updates-warning">Cancel</button>
+            <button type="button" id="vault-updates-check" class="btn btn-secondary">Check passphrase</button>
+            <button type="button" id="vault-updates-continue" class="btn btn-primary" aria-describedby="vault-updates-warning">Continue</button>
+          </div>
           <button type="button" id="btn-vault-disconnect-browser" class="btn btn-secondary btn-sm hidden">Disconnect this browser</button>
           <label id="verification-policy-label" class="checkbox-row hidden">
             <input type="checkbox" id="require-verified-contacts">

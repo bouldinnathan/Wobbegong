@@ -2408,6 +2408,7 @@
   }
 
   function clearVaultPanel() {
+    if (androidTrialUpdates) setUpdateReview(false);
     clearSettingsTransfer();
     el("settings-transfer").open = false;
     mediaStorageRequest?.abort();
@@ -16972,14 +16973,32 @@
       button.getClientRects().length && getComputedStyle(button).visibility === "visible";
   }
 
+  function setUpdateReview(open) {
+    el("vault-updates-review").classList.toggle("hidden", !open);
+    el("vault-updates").setAttribute("aria-expanded", String(open));
+    if (open) el("vault-updates-cancel").focus();
+  }
+
   function openAndroidUpdates(event) {
     const button = event.currentTarget;
     if (!androidTrialUpdates || !visibleAndroidTap(event)) return;
     if (button === el("gate-updates")) {
       if (state.unlocked || activeModal || !el("modal-backdrop").classList.contains("hidden") ||
           !el("vault-gate-panel").contains(button)) return;
-    } else if (activeModal !== el("modal-vault") || !activeModal.contains(button)) return;
-    // Android intercepts the original gesture and opens the local version screen.
+    } else {
+      if (!state.unlocked || activeModal !== el("modal-vault") || !activeModal.contains(button)) return;
+      const hidden = el("vault-updates-review").classList.contains("hidden");
+      if (button === el("vault-updates")) return setUpdateReview(hidden);
+      if (hidden) return;
+      setUpdateReview(false);
+      if (button === el("vault-updates-check")) {
+        const field = el("modal-unlock-passphrase");
+        return (field.disabled ? el("vault-updates") : field).focus();
+      }
+      el("vault-updates").focus();
+      if (button !== el("vault-updates-continue")) return;
+    }
+    // Keep the navigation synchronous with the final tap for Android's gesture check.
     window.location.assign("/android/version-updates");
   }
 
@@ -18941,6 +18960,9 @@
       for (const id of ["gate-updates", "vault-updates"]) {
         el(id + "-help").classList.remove("hidden");
         el(id).classList.remove("hidden");
+        el(id).addEventListener("click", openAndroidUpdates);
+      }
+      for (const id of ["vault-updates-cancel", "vault-updates-check", "vault-updates-continue"]) {
         el(id).addEventListener("click", openAndroidUpdates);
       }
     }

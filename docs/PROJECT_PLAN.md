@@ -494,8 +494,10 @@ desktop enrollment and background delivery remain open.
 - [ ] MOB-08 [implemented] Offer clear per-device usage limits. Default cellular and secondary battery-device help off. Pause on low battery, thermal pressure or metered links.
 
 Development builds of the signed trial offer [Version & updates](../clients/wobbegong-android/README.md#update-a-signed-trial)
-before unlock, in Account and Vault and on startup failure. Opening the
-screen locks an open vault. The user chooses when to contact GitHub.
+before unlock, in Account and Vault and on startup failure. With an
+unlocked vault, the app first offers to stay in chat or check the
+passphrase. Continuing locks the vault, ends calls and clears drafts.
+The user chooses when to contact GitHub.
 The host browser and Java checks cover the entry points, navigation
 rules and [update recovery guidance](../clients/wobbegong-android/README.md#if-an-update-stops)
 for interrupted downloads, blocked installs, storage and package conflicts.

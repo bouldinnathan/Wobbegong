@@ -192,9 +192,15 @@ On the signed trial, **Version & updates** is also available from this screen.
 The trial channel needs a published, signed APK before the first install.
 No Play Store or Google services are required. In **Wobbegong Trial**, choose
 **Version & updates** on the unlock screen or in **Account and Vault**.
-Opening it stops the chat engine and locks an open vault. You can also use the
-button on the startup error screen or long-press the launcher icon after
-the first launch if your launcher supports shortcuts.
+With an open vault, the app asks before leaving chat. **Cancel** keeps
+your session open. **Check passphrase** takes you to the check inside
+your vault. If you are unsure of the passphrase, check it first.
+**Continue** stops the chat engine, locks the vault, ends calls and
+clears unsent drafts.
+
+From the unlock screen, the version screen opens directly. You can also
+use the button on the startup error screen or long-press the launcher
+icon after the first launch if your launcher supports shortcuts.
 
 The screen shows the installed version and build number without going online.
 Tap **Check for updates** to download the universal APK from GitHub. This uses

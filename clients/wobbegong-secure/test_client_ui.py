@@ -4092,8 +4092,26 @@ if (process.argv.includes("--android-wifi")) {
   const status = { unlocked: false, vault_exists: false, relay_preview_enabled: true,
     account: null, relay_connections: { entries: [] } };
   const accountActions = [];
-  window.navigator = { userAgent: "WobbegongAndroidTest" };
+  window.navigator = { userAgent: "WobbegongAndroidTest WobbegongTrialUpdates" };
   window.location.assign = path => urls.push(path);
+  document.visibilityState = "visible";
+  globalThis.getComputedStyle = () => ({ visibility: "visible" });
+  const updateReview = byId.get("vault-updates-review");
+  byId.get("modal-vault").appendChild(updateReview);
+  for (const id of ["gate-updates", "vault-updates", "vault-updates-cancel", "vault-updates-check", "vault-updates-continue"]) {
+    const button = byId.get(id);
+    const parent = id === "gate-updates" ? byId.get("vault-gate-panel") :
+      id === "vault-updates" ? byId.get("modal-vault") : updateReview;
+    parent.appendChild(button);
+    button.getClientRects = () => [{}];
+    button.closest = () => {
+      for (let node = button; node; node = node.parentNode) {
+        if (node.classList.contains("hidden") || node.inert) return node;
+      }
+      return null;
+    };
+  }
+  const updateTap = (id, isTrusted = true) => byId.get(id).dispatch("click", { currentTarget: byId.get(id), isTrusted });
   let expire;
   const timer = window.setTimeout;
   window.setTimeout = (fn, ms) => {
@@ -4152,6 +4170,8 @@ if (process.argv.includes("--android-wifi")) {
   await byId.get("recovery-close").click();
   status.vault_exists = true;
   await byId.get("gate-recheck-vault").click();
+  await updateTap("gate-updates");
+  if (urls.splice(0).join() !== "/android/version-updates") throw new Error("Locked updates must open directly");
   const unlock = byId.get("gate-unlock-passphrase");
   unlock.value = "wrong";
   await byId.get("gate-unlock-form").dispatch("submit");
@@ -4172,6 +4192,19 @@ if (process.argv.includes("--android-wifi")) {
   const field = byId.get("modal-unlock-passphrase");
   if (document.activeElement !== field || field.value || hidden("vault-passphrase-form") ||
       accountActions.join() !== "unlock,unlock") throw new Error("The shortcut should only focus the open-vault check");
+  await updateTap("vault-updates");
+  if (hidden("vault-updates-review") || document.activeElement !== byId.get("vault-updates-cancel") || urls.length) {
+    throw new Error("Leaving an unlocked vault for updates must first focus Cancel");
+  }
+  await updateTap("vault-updates-cancel");
+  if (!hidden("vault-updates-review") || document.activeElement !== byId.get("vault-updates") || urls.length) {
+    throw new Error("Cancel must return to the open vault without launching updates");
+  }
+  await updateTap("vault-updates");
+  await updateTap("vault-updates-check");
+  if (!hidden("vault-updates-review") || document.activeElement !== field || urls.length) {
+    throw new Error("Check passphrase must stay in the open vault");
+  }
   for (const [guess, expected] of [["wrong", "still open"], ["fixture", "verified"]]) {
     field.value = guess;
     await byId.get("vault-passphrase-form").dispatch("submit");
@@ -4198,6 +4231,13 @@ if (process.argv.includes("--android-wifi")) {
   }
   if (urls.length || posts.length || accountActions.join() !== "unlock,unlock,check-passphrase,check-passphrase") {
     throw new Error("Phone recovery must not navigate away, lock, pair or send anything else");
+  }
+  await updateTap("vault-updates");
+  await updateTap("vault-updates-continue", false);
+  if (urls.length || hidden("vault-updates-review")) throw new Error("A simulated tap must not leave the vault");
+  await updateTap("vault-updates-continue");
+  if (urls.splice(0).join() !== "/android/version-updates" || !hidden("vault-updates-review")) {
+    throw new Error("Only a new tap on Continue may open updates from the unlocked vault");
   }
   await byId.get("modal-backdrop").click();
   await byId.get("mesh-status-pill").click();
