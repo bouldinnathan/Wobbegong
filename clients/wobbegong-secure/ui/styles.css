@@ -2569,6 +2569,14 @@ body.pairing {
   color: var(--text-secondary);
   line-height: 1.45;
 }
+#relay-repair-list .expiry-passed {
+  color: var(--text-warning);
+  font-weight: 600;
+}
+#relay-repair-list .offline-save-option {
+  margin-block: 8px 12px;
+}
+#relay-repair-list .btn,
 #relay-seeds .btn,
 #relay-seeds select {
   min-height: 40px;

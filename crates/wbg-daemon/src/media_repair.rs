@@ -672,6 +672,7 @@ impl DaemonCore {
                     job.id,
                     job.next_check_ms,
                     "destination_unavailable",
+                    job.expires_at_ms,
                 )?;
                 continue;
             }
@@ -680,7 +681,12 @@ impl DaemonCore {
             // at every tick. The normal window starts only with a slot.
             let Ok(permit) = self.attachment_transfer_slot.try_acquire() else {
                 if job.last_result != "transfer_busy" {
-                    rt.vault.record_relay_repair(job.id, now, "transfer_busy")?;
+                    rt.vault.record_relay_repair(
+                        job.id,
+                        now,
+                        "transfer_busy",
+                        job.expires_at_ms,
+                    )?;
                 }
                 return Ok(());
             };
@@ -689,7 +695,8 @@ impl DaemonCore {
             // window before starting network work as usual.
             let next = unix_ms().saturating_add(REPAIR_RECHECK_MS);
             if !self.config.mobile_media_controls {
-                rt.vault.record_relay_repair(job.id, next, "checking")?;
+                rt.vault
+                    .record_relay_repair(job.id, next, "checking", job.expires_at_ms)?;
             }
             drop(guard);
             return self
@@ -733,11 +740,26 @@ impl DaemonCore {
             } else if outcome == "destination_unavailable" {
                 // The exact tunnel disappeared between selection and the
                 // final preflight. No probe started, so restore its due time.
-                rt.vault
-                    .record_relay_repair(job.id, job.next_check_ms, outcome)?;
+                rt.vault.record_relay_repair(
+                    job.id,
+                    job.next_check_ms,
+                    outcome,
+                    job.expires_at_ms,
+                )?;
             } else {
-                rt.vault
-                    .record_relay_repair(job.id, next_repair_check(next, expiry), outcome)?;
+                // No report leaves the previous observation visible. Only a
+                // fresh deadline can influence the next check.
+                let last_expiry = if outcome == "destination_unchecked" {
+                    job.expires_at_ms
+                } else {
+                    expiry
+                };
+                rt.vault.record_relay_repair(
+                    job.id,
+                    next_repair_check(next, expiry),
+                    outcome,
+                    last_expiry,
+                )?;
             }
         }
         Ok(())

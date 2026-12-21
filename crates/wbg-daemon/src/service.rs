@@ -7296,7 +7296,7 @@ impl DaemonCore {
                         expires_at_ms,
                         verified_complete,
                     }) => {
-                        relay_expiry = expires_at_ms;
+                        relay_expiry = expires_at_ms.filter(valid_relay_expiry);
                         match verified_complete {
                             // A retry can fill the last hole before we resend every part.
                             Some(true) if verified_staging || chunks.len() == 1 => break,
@@ -7992,6 +7992,12 @@ fn parse_dm_operation_id(value: &str) -> Result<[u8; 16]> {
 // -----------------------------------------------------------------------------
 // Pure Utility & Codec Helpers
 // -----------------------------------------------------------------------------
+
+// Keep only positive dates representable by the browser. A malformed
+// deadline must not make a valid acknowledgement impossible to save.
+pub(crate) fn valid_relay_expiry(date: &u64) -> bool {
+    (1..=8_640_000_000_000_000).contains(date)
+}
 
 pub(crate) fn unix_ms() -> u64 {
     SystemTime::now()

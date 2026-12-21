@@ -403,6 +403,7 @@ CREATE TABLE IF NOT EXISTS relay_repairs (
     attachment_handle BLOB NOT NULL CHECK (length(attachment_handle) = 32),
     next_check_ms INTEGER NOT NULL CHECK (next_check_ms >= 0),
     last_result TEXT NOT NULL,
+    expires_at_ms INTEGER CHECK (expires_at_ms > 0),
     UNIQUE(message_id, attachment_index, relay_spec, attachment_handle)
 );
 
@@ -1224,7 +1225,7 @@ impl VaultDb {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
             "SELECT id, message_id, attachment_index, relay_spec, attachment_handle,
-                    next_check_ms, last_result
+                    next_check_ms, last_result, expires_at_ms
              FROM relay_repairs ORDER BY next_check_ms, id",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -1240,6 +1241,13 @@ impl VaultDb {
                 next_check_ms: u64::try_from(next_check_ms)
                     .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(5, next_check_ms))?,
                 last_result: row.get(6)?,
+                expires_at_ms: row
+                    .get::<_, Option<i64>>(7)?
+                    .map(|date| {
+                        u64::try_from(date)
+                            .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(7, date))
+                    })
+                    .transpose()?,
             })
         })?;
         rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
@@ -1264,12 +1272,21 @@ impl VaultDb {
     /// # Errors
     ///
     /// Returns a vault error if the write failed or the timestamp is out of range.
-    pub fn record_relay_repair(&self, id: i64, next_check_ms: u64, outcome: &str) -> Result<()> {
+    pub fn record_relay_repair(
+        &self,
+        id: i64,
+        next_check_ms: u64,
+        outcome: &str,
+        expires_at_ms: Option<u64>,
+    ) -> Result<()> {
         let next_check_ms = u64_to_sql(next_check_ms, "next_check_ms")?;
+        let expires_at_ms = expires_at_ms
+            .map(|value| u64_to_sql(value, "expires_at_ms"))
+            .transpose()?;
         let conn = self.lock_conn()?;
         conn.execute(
-            "UPDATE relay_repairs SET next_check_ms = ?2, last_result = ?3 WHERE id = ?1",
-            params![id, next_check_ms, outcome],
+            "UPDATE relay_repairs SET next_check_ms = ?2, last_result = ?3, expires_at_ms = ?4 WHERE id = ?1",
+            params![id, next_check_ms, outcome, expires_at_ms],
         )?;
         Ok(())
     }
@@ -5400,6 +5417,13 @@ fn initialize_connection(conn: &Connection) -> Result<()> {
     conn.pragma_update(None, "synchronous", "FULL")?;
     conn.execute_batch(SCHEMA_SQL)?;
     ensure_messages_edited_at_column(conn)?;
+    if !conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('relay_repairs') WHERE name = 'expires_at_ms')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )? {
+        conn.execute_batch("ALTER TABLE relay_repairs ADD COLUMN expires_at_ms INTEGER CHECK (expires_at_ms > 0);")?;
+    }
     remove_tombstoned_dm_edits(conn, None)?;
     Ok(())
 }

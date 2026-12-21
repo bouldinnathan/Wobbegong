@@ -547,6 +547,9 @@ pub struct RelayRepairJob {
     pub next_check_ms: u64,
     /// Last locally observed check or repair outcome.
     pub last_result: String,
+    /// Last reported deadline for a complete copy, in Unix milliseconds.
+    /// A deadline is neither a retention guarantee nor evidence of loss.
+    pub expires_at_ms: Option<u64>,
 }
 
 /// A short search result in a selected saved conversation.

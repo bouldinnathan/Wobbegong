@@ -853,6 +853,18 @@ Select one connected destination and choose **Schedule repair**. Open
 **Account and Vault → Manage relay repairs** to review all schedules, refresh
 their status, or cancel a repair.
 
+In development builds, each schedule shows the last expiry reported for
+that destination. A disconnected router can leave an older date on screen.
+A copy may disappear sooner or still be available after that date. An
+unknown date gives no assurance of continued storage.
+
+Choose **Queue offline save** to try to keep a copy on this device, then
+**View queue** to follow progress. This uses your local media allowance.
+Opening the list makes no download request. The date alone never starts a
+transfer. Saving leaves the scheduled destination and its permissions alone.
+In `wbg media relay-repairs`, `expires_at_ms` is a Unix timestamp in
+milliseconds or `null` when unknown.
+
 To schedule from a terminal, use the exact relay entry from
 `relay_connections.restore_targets` in `wbg status`.
 

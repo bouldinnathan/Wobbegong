@@ -7561,6 +7561,9 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
     assert_eq!(jobs["jobs"].as_array().unwrap().len(), 1);
     assert_eq!(jobs["jobs"][0]["id"], schedule_id);
     assert_eq!(jobs["jobs"][0]["relay_spec"], replacement_spec);
+    // This destination has no retention deadline. Never inherit the
+    // source router's date when a copy is repaired somewhere else.
+    assert_eq!(jobs["jobs"][0].get("expires_at_ms"), Some(&Value::Null));
     assert!(jobs["jobs"][0].get("attachment_handle").is_none());
     assert_eq!(
         replacement_api.get("/api/v1/status").await.1["media_storage"]["used_bytes"],
@@ -8736,6 +8739,10 @@ async fn scheduled_repair_combines_partial_sources_and_honors_in_flight_deletion
     })
     .await;
     assert_eq!(checked.try_recv().unwrap(), 1);
+    assert_eq!(
+        job_by_id(&api.get(JOBS).await.1, &second["id"]).get("expires_at_ms"),
+        Some(&Value::Null)
+    );
     assert!(checked.is_empty());
     assert_eq!(api.post("/api/v1/peers/allow-media", pin).await.0, 200);
     assert_eq!(
@@ -8756,10 +8763,9 @@ async fn scheduled_repair_combines_partial_sources_and_honors_in_flight_deletion
         job_by_id(&api.get(JOBS).await.1, &job["id"])["last_result"] == "confirmed"
     })
     .await;
-    assert_eq!(
-        job_by_id(&api.get(JOBS).await.1, &job["id"])["next_check_ms"],
-        expiry + 1_000
-    );
+    let repaired = job_by_id(&api.get(JOBS).await.1, &job["id"]);
+    assert_eq!(repaired["expires_at_ms"], expiry);
+    assert_eq!(repaired["next_check_ms"], expiry + 1_000);
     assert!(checked.is_empty(), "a successful check was repeated early");
     let mut offered: Vec<u8> = chunks
         .iter()
@@ -8780,6 +8786,15 @@ async fn scheduled_repair_combines_partial_sources_and_honors_in_flight_deletion
     }
     client.shutdown().await;
     peer.shutdown().await;
+    let reopened = VaultDb::open_existing(&tmp.path().join("owner"), b"relay-repair-test").unwrap();
+    let schedules = reopened.list_relay_repairs().unwrap();
+    let saved = schedules
+        .iter()
+        .find(|entry| entry.message_id == retained)
+        .unwrap();
+    assert_eq!(saved.expires_at_ms, Some(expiry));
+    assert!(reopened.cancel_relay_repair(saved.id).unwrap());
+    assert!(!reopened.has_relay_repair(saved.id).unwrap());
 }
 
 struct StalledVideoRelay {

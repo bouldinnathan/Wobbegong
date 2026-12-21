@@ -868,7 +868,7 @@ impl DaemonCore {
                 // Remote clock claims never trigger retrieval or renewal.
                 let expires_at_ms = expires_at_ms.filter(|date| {
                     availability == ReplicaAvailability::Complete
-                        && (1..=8_640_000_000_000_000).contains(date)
+                        && crate::service::valid_relay_expiry(date)
                 });
                 reports.push(RelayObservation {
                     index,

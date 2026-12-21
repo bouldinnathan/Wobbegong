@@ -9642,7 +9642,8 @@
     el("btn-schedule-relay-repair").disabled = view.busy || !relayUploadTargets().includes(destination.value);
     el("btn-refresh-relay-repairs").disabled = view.busy;
     for (const button of el("relay-repair-list").querySelectorAll("button")) {
-      button.disabled = view.busy;
+      // Offline saves have their own in-flight state.
+      if (button.classList.contains("cancel-relay-repair")) button.disabled = view.busy;
     }
   }
 
@@ -9820,7 +9821,21 @@
       row.appendChild(makeEl("p", "muted-note", waiting ? outcome +
         ". Repair stays due. In Mesh, reconnect the same address and key and allow media uploads. No other destination is used." :
         outcome + next));
-      const cancel = makeEl("button", "btn btn-secondary btn-sm", "Cancel repair");
+      const expiry = relayExpiryDate(job.expires_at_ms);
+      const past = expiry && expiry.getTime() <= Date.now();
+      const notice = !expiry ? "Expiry unknown. Copies can disappear." :
+        "Last reported expiry " + expiry.toLocaleString() + ". " + (past
+          ? "That date has passed. This copy may be gone." : "Copies can disappear sooner.");
+      row.appendChild(makeEl("p", past ? "muted-note expiry-passed" : "muted-note", notice));
+      const message = findMessageById(job.message_id);
+      // Older messages may be outside the loaded history. The daemon verifies
+      // access to the exact attachment again when the user requests a save.
+      if (!message?.deleted && nonemptyText(job.message_id) &&
+          Number.isSafeInteger(job.attachment_index) && job.attachment_index >= 0) {
+        const mime = message?.attachments?.[job.attachment_index]?.mime;
+        row.appendChild(renderOfflineSaveOption(job.message_id, job.attachment_index, name, mime?.startsWith("video/")));
+      }
+      const cancel = makeEl("button", "btn btn-secondary btn-sm cancel-relay-repair", "Cancel repair");
       cancel.type = "button";
       cancel.setAttribute("aria-label", "Cancel repair for " + name + " on " + relay);
       cancel.addEventListener("click", () => requestRelayRepairChange(view,
@@ -10175,13 +10190,13 @@
     queue.setAttribute("aria-description", note.textContent);
     queue.type = view.type = "button";
     view.addEventListener("click", () => {
-      if (!current()) return;
+      if (!current() || !option.isConnected) return;
       openModal("modal-vault");
       if (!offlineSaveView) void toggleOfflineSaves();
       el("btn-offline-saves").focus();
     });
     queue.addEventListener("click", async () => {
-      if (!current() || offlineSaveSubmissions.has(path)) return;
+      if (!current() || !option.isConnected || offlineSaveSubmissions.has(path)) return;
       const request = new AbortController();
       offlineSaveSubmissions.set(path, request);
       queue.disabled = true;

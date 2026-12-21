@@ -2636,6 +2636,9 @@ const seedId = "a".repeat(32);
 let seedJobs = null;
 let holdRelaySchedules = false;
 let releaseRelaySchedules = null;
+let repairExpiry;
+const repairSaveCalls = [];
+let repairQueueReads = 0;
 const videoCopyStatusCalls = [];
 let videoCopyStatus = { saved_chunks: 0, available_chunks: 1, total_chunks: 2 };
 const videoRetentionCalls = [];
@@ -3534,6 +3537,14 @@ globalThis.window = {
         releaseRelaySchedules = (jobs) => resolve(Response.json({ jobs }));
       });
     }
+    if (path.endsWith("/queue-offline")) {
+      repairSaveCalls.push({ path, method: init.method, body: JSON.parse(init.body) });
+      return Response.json({ id: 7 });
+    }
+    if (path === "/api/v1/offline-saves" && init.method === "GET") {
+      repairQueueReads++;
+      return Response.json({ jobs: [{ id: 7, filename: "session.webm", status: "complete", saved_bytes: 19, total_bytes: 19 }] });
+    }
     if (path.endsWith("/video-copy-status")) {
       videoCopyStatusCalls.push(path);
       return new Response(JSON.stringify(videoCopyStatus));
@@ -3749,6 +3760,10 @@ globalThis.window = {
     }
     const headers = Object.assign({}, init.headers || {}, { Cookie: cookieHeader });
     const response = await globalThis.fetch(baseUrl + path, Object.assign({}, init, { headers }));
+    if (path === "/api/v1/media/relay-repairs" && response.ok && repairExpiry !== undefined) {
+      const { jobs } = await response.json();
+      return Response.json({ jobs: jobs.map(job => ({ ...job, expires_at_ms: repairExpiry })) });
+    }
     if (path === "/api/v1/spaces" && init.method === "GET" && response.ok) {
       return Response.json({ ...await response.json(), invitations: pendingSpaces });
     }
@@ -7772,12 +7787,44 @@ if (relayScheduleCalls.length !== 1 ||
     relayScheduleCalls[0].body.relay_spec !== handoffDestinationSpec ||
     relayScheduleCalls[0].body.user_consented !== true ||
     !collectText(relaySchedules).includes("Reported complete") ||
+    !collectText(relaySchedules).includes("Expiry unknown") ||
     collectText(relaySchedules).includes(handoffDestinationSpec.split("#")[1]) || videoRequests().length !== 2) {
   throw new Error("Scheduling must preserve the exact selected relay and display a compact, honest report");
 }
 await document.dispatch("keydown", { key: "Escape" });
 await byId.get("vault-status-pill").click();
+repairExpiry = relayDeadline;
+const scheduleDownloads = mediaDownloads.length;
 await byId.get("btn-manage-relay-repairs").click();
+const repairAction = text => findNodes(relaySchedules, n => n.tagName === "BUTTON" && n.textContent === text)[0];
+const saveFromRepair = repairAction("Queue offline save");
+if (!saveFromRepair || saveFromRepair.disabled || !collectText(relaySchedules).includes("Last reported expiry " + statedDate) ||
+    !collectText(relaySchedules).includes("Copies can disappear sooner") || repairSaveCalls.length || repairQueueReads ||
+    mediaDownloads.length !== scheduleDownloads || relayScheduleCalls.length !== 1) {
+  throw new Error("A reported deadline must offer an optional offline save without starting a transfer");
+}
+await saveFromRepair.click();
+if (!isDeepStrictEqual(repairSaveCalls, [{ path: "/api/v1/messages/seed-read-msg-1/attachments/1/queue-offline",
+    method: "POST", body: { user_consented: true } }]) || repairQueueReads ||
+    repairAction("View queue").classList.contains("hidden")) {
+  throw new Error("Only the requested attachment can be queued, leaving the repair in place");
+}
+await repairAction("View queue").click();
+await waitForUi(() => collectText(byId.get("offline-save-jobs")).includes("session.webm"),
+  "A scheduled file should open in the general offline save queue");
+await saveFromRepair.click();
+if (!byId.get("modal-relay-repairs").classList.contains("hidden") || relaySchedules.children.length ||
+    byId.get("modal-vault").classList.contains("hidden") || byId.get("offline-save-queue").classList.contains("hidden") ||
+    document.activeElement !== byId.get("btn-offline-saves") || repairSaveCalls.length !== 1 || repairQueueReads !== 1) {
+  throw new Error("View queue must replace the repair dialog and retire its old controls");
+}
+repairExpiry = Date.now() - 86400000;
+await byId.get("btn-manage-relay-repairs").click();
+if (!collectText(relaySchedules).includes("Last reported expiry " + new Date(repairExpiry).toLocaleString()) ||
+    !collectText(relaySchedules).includes("That date has passed") || repairSaveCalls.length !== 1 ||
+    !byId.get("modal-vault").classList.contains("hidden") || !byId.get("offline-save-queue").classList.contains("hidden")) {
+  throw new Error("Past dates must not imply a guaranteed copy or leave the previous queue open");
+}
 const cancelSchedule = findNodes(relaySchedules, (node) => node.tagName === "BUTTON" &&
   node.textContent === "Cancel repair")[0];
 if (!scheduleForm.classList.contains("hidden") || !cancelSchedule) {
