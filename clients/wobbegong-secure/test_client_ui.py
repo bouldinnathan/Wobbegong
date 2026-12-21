@@ -7264,6 +7264,17 @@ const localRetry = byId.get("btn-saved-video-retry");
 const localRoute = localVideo.src;
 const downloadsBeforeRetry = mediaDownloads.length;
 for (const code of [2, 4]) {
+  const pausedAt = code === 2 ? 29.5 : 5.75;
+  localVideo.currentTime = pausedAt;
+  localVideo.playbackRate = 0.75;
+  localVideo.pause();
+  await localVideo.dispatch("seeked");
+  await localVideo.dispatch("pause");
+  // A failed source can empty the player before it reports the error.
+  localVideo.readyState = 0;
+  localVideo.currentTime = 0;
+  localVideo.playbackRate = 1;
+  await localVideo.dispatch("timeupdate");
   localVideo.src = "";
   localVideo.error = { code };
   await localVideo.dispatch("error");
@@ -7272,10 +7283,12 @@ for (const code of [2, 4]) {
   }
   await localRetry.click();
   localVideo.error = null;
+  localVideo.readyState = 4;
   await localVideo.dispatch("loadedmetadata");
-  if (savedVideoPlayer.children[0].src !== localRoute || mediaDownloads.length !== downloadsBeforeRetry ||
+  if (savedVideoPlayer.children[0].src !== localRoute || localVideo.currentTime !== pausedAt ||
+      !localVideo.paused || localVideo.playbackRate !== 0.75 || mediaDownloads.length !== downloadsBeforeRetry ||
       commonsRequests.length !== providerBeforeOfflineSearch) {
-    throw new Error("Retrying a saved video must stay local without a full download or provider request");
+    throw new Error("A saved retry must keep the paused position and speed without leaving this device");
   }
 }
 await byId.get("btn-close-saved-video").click();
@@ -8231,6 +8244,13 @@ if (videoRelayChecks.length || checkVideoRelays.classList.contains("hidden")) {
       sessionPlayer.paused || videoRequests().length || !retry.classList.contains("hidden")) {
     throw new Error("Stream retry must resume the same range, position and speed without a full download");
   }
+  sessionPlayer.currentTime = 22.75;
+  await sessionPlayer.dispatch("timeupdate");
+  sessionPlayer.readyState = 0;
+  sessionPlayer.currentTime = 0;
+  sessionPlayer.playbackRate = 1;
+  sessionPlayer.pause();
+  await sessionPlayer.dispatch("pause");
   sessionPlayer.error = { code: 3 };
   await sessionPlayer.dispatch("error");
   if (!/decode/i.test(streamNote.textContent) || !retry.classList.contains("hidden") || videoRequests().length) {
@@ -8239,16 +8259,19 @@ if (videoRelayChecks.length || checkVideoRelays.classList.contains("hidden")) {
   sessionPlayer.src = "";
   sessionPlayer.error = { code: 4 };
   await sessionPlayer.dispatch("error");
-  if (!/format|codec/i.test(streamNote.textContent) || retry.classList.contains("hidden") || sessionPlayer.src ||
+  if (!/format|codec/i.test(streamNote.textContent) || !streamNote.textContent.includes("0:22") ||
+      retry.classList.contains("hidden") || sessionPlayer.src ||
       full.classList.contains("hidden") || full.textContent !== "Fetch full file (3 B)" || videoRequests().length) {
     throw new Error("An ambiguous source error must offer a retry and a separate sized download without starting either");
   }
   await retry.click();
   sessionPlayer.error = null;
+  sessionPlayer.readyState = 4;
   await sessionPlayer.dispatch("loadedmetadata");
-  if (sessionPlayer.src !== route || !retry.classList.contains("hidden") ||
+  if (sessionPlayer.src !== route || sessionPlayer.currentTime !== 22.75 || sessionPlayer.paused ||
+      sessionPlayer.playbackRate !== 1.5 || !retry.classList.contains("hidden") ||
       !full.classList.contains("hidden") || videoRequests().length) {
-    throw new Error("Retry after a source error must reopen only the original range stream");
+    throw new Error("Retry after a source reset must resume the original range, time and speed");
   }
   sessionPlayer.pause();
   sessionPlayer.currentTime = 0;
@@ -9466,6 +9489,18 @@ await byId.get("btn-watch-share").click();
 const [refreshQuotaPlayback] = watchRefreshTimers.values();
 const syncBeforeSwitch = watchSyncCalls.length;
 const copyChecksBeforeSwitch = videoCopyStatusCalls.length;
+await watchPlayer.dispatch("timeupdate");
+watchPlayer.readyState = 0;
+watchPlayer.currentTime = 0;
+watchPlayer.playbackRate = 1;
+watchPlayer.pause();
+watchPlayer.error = { code: 2 };
+await watchPlayer.dispatch("error");
+await refreshQuotaPlayback();
+if (watchSyncCalls.length !== syncBeforeSwitch || !byId.get("watch-stream-status").textContent.includes("0:18")) {
+  throw new Error("A failed source must not rewind a follower before the host chooses recovery");
+}
+watchPlayer.error = null;
 offlineCacheFailure = "quota";
 await keepOffline.click();
 if (!watchPlayer.src.startsWith("blob:") || quotaNotice.classList.contains("hidden") ||
@@ -9481,6 +9516,7 @@ await refreshQuotaPlayback();
 if (watchSyncCalls.length !== syncBeforeSwitch) {
   throw new Error("Changing video sources must not send a false pause or rewind to followers");
 }
+watchPlayer.readyState = 4;
 await watchPlayer.dispatch("loadedmetadata");
 await refreshQuotaPlayback();
 if (watchPlayer.currentTime !== 18 || watchPlayer.playbackRate !== 2 || watchPlayer.paused ||

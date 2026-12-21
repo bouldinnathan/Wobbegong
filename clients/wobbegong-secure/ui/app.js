@@ -9757,6 +9757,10 @@
     session.stallTimer = null;
     session.canRetry = retry;
     const note = el(watch ? "watch-stream-status" : "saved-video-status");
+    if ((retry || offerFile) && session.failedSwitch?.position >= 1) {
+      const seconds = Math.floor(session.failedSwitch.position);
+      text += " Last position " + Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0") + ".";
+    }
     if (note.textContent !== text) note.textContent = text;
     el(watch ? "btn-watch-retry-stream" : "btn-saved-video-retry").classList.toggle("hidden", !retry);
     if (watch) {
@@ -9785,13 +9789,28 @@
   }
 
   function bindPlaybackRecovery(player, current) {
+    // Some browsers reset the clock, speed and paused state before raising
+    // an error. Keep only this open stream's last usable position in memory.
+    for (const event of ["timeupdate", "playing", "pause", "seeked", "ratechange", "ended"]) {
+      player.addEventListener(event, () => {
+        const session = current();
+        if (!session?.rangeUrl || session.fullSessionFile || session.fileSwitch || session.failedSwitch ||
+            player.error || player.readyState < 1 || !Number.isFinite(player.currentTime)) return;
+        session.lastPlayback = playbackPosition(player);
+      });
+    }
     for (const event of ["waiting", "stalled"]) {
       player.addEventListener(event, () => watchForStall(current()));
     }
     for (const event of ["playing", "canplay", "seeking", "pause", "ended"]) {
       player.addEventListener(event, () => {
         const session = current();
-        if (session && !player.error && !session.fileSwitch) playbackNotice(session);
+        if (!session || player.error || session.fileSwitch) return;
+        if (session.failedSwitch) {
+          if (event !== "playing") return;
+          session.failedSwitch = null;
+        }
+        playbackNotice(session);
       });
     }
     player.addEventListener("error", () => {
@@ -9800,8 +9819,8 @@
       const code = player.error?.code;
       if (code === 1) return;
       const canStream = Boolean(session.rangeUrl && !session.fullSessionFile);
-      if (session.fileSwitch) {
-        session.failedSwitch = session.fileSwitch;
+      if (canStream || session.fileSwitch) {
+        session.failedSwitch = session.fileSwitch || session.failedSwitch || session.lastPlayback || playbackPosition(player);
         session.fileSwitch = null;
       }
       if (code === 3) {
@@ -10413,7 +10432,8 @@
   async function applyWatchPlayback() {
     const watch = state.watchSession;
     const player = el("watch-video");
-    if (watch?.mode !== "follow" || watch.fileSwitch || !watch.pendingPlayback || player.readyState < 1) {
+    if (watch?.mode !== "follow" || watch.fileSwitch || watch.failedSwitch ||
+        !watch.pendingPlayback || player.readyState < 1) {
       return;
     }
     const { signal, sentAtMs } = watch.pendingPlayback;

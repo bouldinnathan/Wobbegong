@@ -659,7 +659,10 @@ keeps the same account through restarts, network changes and updates.
   optional transfers, the engine reduces video read-ahead to one part
   per range. A stalled read caused no simultaneous request to a second
   router. A missing part still fell back to another authorized source.
-  Desktop ranges retained parallel reads. Adaptive renditions, device
+  Desktop ranges retained parallel reads. Retry restores the last known
+  position, speed and paused state if the player resets during a failure.
+  A simulated browser reset left shared playback at the original position.
+  Saved previews stayed local. Adaptive renditions, device
   codec coverage and hardware decoding remain open.
 - [x] MEDIA-04 Synchronize play, pause, seek, late join and reconnect for uploads and authorized YouTube sessions.
 - [ ] MEDIA-05 Replace periodic capture frames with endpoint-encrypted, congestion-controlled audio and video. Verify native capture, consent and reconnect.

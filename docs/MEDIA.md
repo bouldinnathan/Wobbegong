@@ -263,6 +263,13 @@ If playback stops advancing for three seconds, **Retry stream** reopens
 the same attachment and restores the playback position, speed and playing
 or paused state. A brief interruption clears on its own. In the saved
 video picker, **Retry playback** on a local copy reads only this device.
+
+If a stream fails, look for the last known position in the error message.
+Even if the browser resets to zero, retrying or opening the full file
+when offered restores the previous position and speed. A paused video
+stays paused. Wobbegong remembers the position only while the player is
+open and does not send the reset to anyone following your playback.
+
 A decoding error can indicate an unsupported codec or a damaged file.
 Changing routers may not help. If the browser cannot tell a missing source
 from an unsupported format, you can retry the same stream. This can help
