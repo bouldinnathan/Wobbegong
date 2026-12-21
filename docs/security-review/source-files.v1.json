@@ -54,6 +54,7 @@
     "crates/wbg-daemon/Cargo.toml",
     "crates/wbg-daemon/README.md",
     "crates/wbg-daemon/build.rs",
+    "crates/wbg-daemon/src/backup_settings.rs",
     "crates/wbg-daemon/src/bin/wbg.rs",
     "crates/wbg-daemon/src/bin/wbg/archive_zip.rs",
     "crates/wbg-daemon/src/bin/wbg/discord_package.rs",

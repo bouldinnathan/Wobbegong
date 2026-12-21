@@ -921,8 +921,12 @@ and the [existing import formats](ROADMAP.md#discord-style-dataset-imports).
   The optional [comparison with a stopped original](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#compare-a-backup-with-the-original-vault)
   matched the two encrypted core files before a local DM deletion,
   caught the difference afterward and matched a fresh copy. A pending
-  journal on the original stopped the check. The comparison cannot
-  determine which copy is newer. Safe transfer, freshness when the
+  journal on the original stopped the check. The optional [client settings
+  comparison](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#compare-saved-client-settings)
+  detected a missing Offline preference, local-only upload setting and
+  router upload restriction separately. An extra transit list and a linked
+  preference also failed. The comparison cannot determine which copy is
+  newer or verify device identity. Safe transfer, freshness when the
   original is unavailable and replacement device enrollment remain open.
 
 - [x] EXT-04 Expose a versioned carrier API and manual encrypted import and export. Support fragments, one-way delivery, delayed acknowledgments and duplicate rejection.

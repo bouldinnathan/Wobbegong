@@ -44,6 +44,7 @@ const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const MEDIA_LIMIT_FILENAME: &str = "media-limit-mib";
 const ROUTER_LIMITS_FILENAME: &str = "router-limits.json";
 const MEDIA_RELAY_LIMIT_FILENAME: &str = "media-relay-limit";
+pub(crate) const NETWORK_PREFERENCES_FILENAME: &str = "network-preferences.json";
 const MAX_MEDIA_LIMIT_FILE_BYTES: u64 = 11;
 const INVALID_MEDIA_LIMIT: &str = "saved media limit is invalid or unreadable";
 const INVALID_MEDIA_RELAY_LIMIT: &str = "saved attachment relay limit is invalid or unreadable";
@@ -1926,6 +1927,27 @@ pub(crate) fn open_profile_blockstore(
     Ok(store)
 }
 
+#[cfg(target_os = "linux")]
+#[path = "backup_settings.rs"]
+mod backup_settings;
+
+// A link back to the original directory is not a separate backup.
+#[cfg(target_os = "linux")]
+fn backup_directory(path: &Path) -> Result<PathBuf> {
+    let invalid = || DaemonError::InvalidInput("invalid backup directory".into());
+    if path.as_os_str().is_empty() {
+        return Err(invalid());
+    }
+    let mut dir = PathBuf::new();
+    for component in std::path::absolute(path)?.components() {
+        dir.push(component);
+        if !fs::symlink_metadata(&dir)?.is_dir() {
+            return Err(invalid());
+        }
+    }
+    Ok(dir)
+}
+
 /// Checks a stopped Linux vault copy without creating a profile or selecting it.
 /// Only the encrypted database and account record are checked, not media or freshness.
 ///
@@ -1948,7 +1970,7 @@ pub fn verify_vault_copy_with_account(
     passphrase: &[u8],
     expected: Option<&wbg_crypto::AccountId>,
 ) -> Result<()> {
-    let dir = fs::canonicalize(dir)?;
+    let dir = backup_directory(dir)?;
     let _lease = lock_vault_copy(&dir)?;
     Ok(VaultDb::verify_offline_with_account(
         &dir, passphrase, expected,
@@ -1991,12 +2013,7 @@ pub fn verify_vault_copy_with_media(
     passphrase: &[u8],
     expected: Option<&wbg_crypto::AccountId>,
 ) -> Result<OfflineMediaReport> {
-    for parent in dir.ancestors().filter(|p| !p.as_os_str().is_empty()) {
-        if !fs::symlink_metadata(parent)?.is_dir() {
-            return Err(DaemonError::InvalidInput("invalid backup directory".into()));
-        }
-    }
-    let dir = fs::canonicalize(dir)?;
+    let dir = backup_directory(dir)?;
     let _lease = lock_vault_copy(&dir)?;
     crate::media_inventory::verify_offline_media(&dir, passphrase, expected)
 }
@@ -2026,21 +2043,40 @@ pub fn verify_vault_copy_against_original(
     expected: Option<&wbg_crypto::AccountId>,
     check_media: bool,
 ) -> Result<Option<OfflineMediaReport>> {
+    compare_stopped_vaults(backup, original, passphrase, expected, check_media, false)
+}
+
+/// Performs [`verify_vault_copy_against_original`] and compares the selected
+/// saved client settings under the same leases. This checks equality only.
+///
+/// # Errors
+/// Also rejects differing, unsafe or changing settings.
+#[cfg(target_os = "linux")]
+pub fn verify_vault_copy_with_client_settings(
+    backup: &Path,
+    original: &Path,
+    passphrase: &[u8],
+    expected: Option<&wbg_crypto::AccountId>,
+    check_media: bool,
+) -> Result<Option<OfflineMediaReport>> {
+    compare_stopped_vaults(backup, original, passphrase, expected, check_media, true)
+}
+
+#[cfg(target_os = "linux")]
+fn compare_stopped_vaults(
+    backup: &Path,
+    original: &Path,
+    passphrase: &[u8],
+    expected: Option<&wbg_crypto::AccountId>,
+    check_media: bool,
+    check_settings: bool,
+) -> Result<Option<OfflineMediaReport>> {
     use std::os::unix::fs::MetadataExt;
     use wbg_vault::{VAULT_DB_FILENAME, VAULT_SALT_FILENAME};
 
     let invalid = || DaemonError::InvalidInput("unsafe vault comparison".into());
     let checked_dir = |path: &Path| -> Result<PathBuf> {
-        if path.as_os_str().is_empty() {
-            return Err(invalid());
-        }
-        let mut dir = PathBuf::new();
-        for component in std::path::absolute(path)?.components() {
-            dir.push(component);
-            if !fs::symlink_metadata(&dir)?.is_dir() {
-                return Err(invalid());
-            }
-        }
+        let dir = backup_directory(path)?;
         let meta = fs::symlink_metadata(&dir)?;
         if meta.uid() != rustix::process::geteuid().as_raw() || meta.mode() & 0o022 != 0 {
             return Err(invalid());
@@ -2103,6 +2139,9 @@ pub fn verify_vault_copy_against_original(
             matches &= left[..n] == right[..n];
             remaining -= n as u64;
         }
+    }
+    if check_settings && matches {
+        backup_settings::compare(&backup, &original)?;
     }
     // A replacement, appended data or a non-cooperating writer must not
     // turn an earlier prefix match into a positive result.

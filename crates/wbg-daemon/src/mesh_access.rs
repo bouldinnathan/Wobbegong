@@ -13,9 +13,9 @@ use wbg_overlay::{MeshAccess, OverlayNode};
 use crate::config::open_local_setting_for_read;
 use crate::{DaemonError, Result};
 
-const FILE: &str = "mesh-access.json";
-const REQUIRED: &str = "mesh-access.required";
-const MAX_BYTES: u64 = 16 * 1024;
+pub(crate) const FILE: &str = "mesh-access.json";
+pub(crate) const REQUIRED: &str = "mesh-access.required";
+pub(crate) const MAX_BYTES: u64 = 16 * 1024;
 const MAX_KEYS: usize = 256;
 type Key = [u8; 32];
 

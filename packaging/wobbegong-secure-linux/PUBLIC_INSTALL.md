@@ -298,7 +298,8 @@ ownership and permissions. Exclude temporary IPC credentials such as
 `daemon-ipc.json`. Keep the original safe.
 
 Run this as the account owner. Enter the **backup folder** itself, such
-as `/media/secure/backup/wobbegong`. At the two hidden prompts, paste
+as `/media/secure/backup/wobbegong`. Choose a path without symbolic links.
+At the two hidden prompts, paste
 the original account ID, then enter the passphrase used when the backup
 was made. Neither belongs on the command line.
 
@@ -349,9 +350,34 @@ folders untouched and does not change which vault opens next.
   once the problem is resolved.
 
 To check the backup's saved DM files too, add `--local-dm-media`. This
-checks the files referenced by the backup separately. Other settings,
-keys and device enrollment remain outside the comparison. Never run both
+checks the files referenced by the backup separately. Never run both
 copies as independent clients.
+
+### Compare saved client settings
+
+If the original vault stayed offline or blocked a router, check the
+settings too. A copy can have all your messages and still be missing
+those preferences. Leave both clients stopped and run this command.
+
+```sh
+(
+  printf 'Original vault folder: ' && IFS= read -r original && [ -n "$original" ] &&
+  printf 'Backup folder: ' && IFS= read -r backup && [ -n "$backup" ] &&
+  wbg vault verify "$backup" --compare-current "$original" --client-settings --match-account
+)
+```
+
+The development CLI compares the presence and exact bytes of the client
+role, network mode, home server, saved and blocked routers, media upload
+restrictions, media limits, mesh access rules and both private router
+lists with their publisher keys. It prints no setting values. A difference
+can mean a missing file or a change as small as a space. Keep both folders
+and check the trusted original before making a new copy.
+
+Matching files do not prove the rules are valid or the router lists are
+current. The check skips the private network identity (`hop.key`), browser
+preferences, temporary credentials and device enrollment. It never copies
+settings or starts a second client.
 
 ### Check saved DM files in a backup
 

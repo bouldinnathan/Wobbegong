@@ -16,8 +16,8 @@ use wbg_overlay::RouteHop;
 
 use crate::config::open_local_setting_for_read;
 
-const KEY_FILE: &str = "router-directory.pub";
-const LIST_FILE: &str = "router-directory.json";
+pub(crate) const KEY_FILE: &str = "router-directory.pub";
+pub(crate) const LIST_FILE: &str = "router-directory.json";
 const DOMAIN: &[u8] = b"wbg.v1.router-directory\0";
 const MAX_LIFETIME_SECS: u64 = 24 * 60 * 60;
 const MAX_ROUTERS: usize = 8;

@@ -17,11 +17,13 @@ use wbg_overlay::{ForwardingStatus, PrivateRoute, RouteHop, SafetyRoute};
 use super::{
     DaemonCore, RelayRetries, during_vault_session, relay_pin_address, require_vault_session,
 };
-use crate::config::{open_local_setting_for_read, read_saved_relays, write_atomic_0600};
+use crate::config::{
+    NETWORK_PREFERENCES_FILENAME as SETTINGS, open_local_setting_for_read, read_saved_relays,
+    write_atomic_0600,
+};
 use crate::router_directory::{self, Directory};
 use crate::{DaemonConfig, DaemonError, Result, lan_discovery};
 
-const SETTINGS: &str = "network-preferences.json";
 const MAX_SETTINGS: u64 = 512;
 const SCAN_INTERVAL: Duration = Duration::from_secs(45);
 const MIN_SCAN_INTERVAL: Duration = Duration::from_secs(5);
