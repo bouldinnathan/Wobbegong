@@ -54,6 +54,13 @@ invitation locally. Only the owner can remove you from their roster.
 After joining, `wbg spaces rules SPACE_ID` shows the rules and any recorded
 acceptance time. [What the recipient controls](../../docs/PRIVACY.md#before-joining-a-space)
 
+Members can run `wbg spaces remove-local SPACE_ID` to
+[remove a Space from this vault](../../docs/PRIVACY.md#remove-a-space-from-this-vault).
+Check the name, ID, owner and channel count. Press Enter to cancel.
+Typing `REMOVE` deletes local channel history and keys. The command
+requires an interactive terminal. Contact the owner separately to leave
+their roster.
+
 ## Router forwarding limits
 
 In development builds, both `wbgd --relay` and managed routers limit

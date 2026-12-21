@@ -2830,6 +2830,21 @@ async fn dispatch_json_route(
             Ok(serde_json::json!({ "dismissed": true }))
         }
         ("GET", ["api", "v1", "spaces", space_id, "rules"]) => core.space_rules(space_id).await,
+        ("POST", ["api", "v1", "spaces", space_id, "remove-local"]) => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct RemoveLocalSpace {
+                confirm: bool,
+                review: serde_json::Value,
+            }
+            let req: RemoveLocalSpace = parse_json_body(body)?;
+            if !req.confirm {
+                return Err(DaemonError::InvalidInput(
+                    "Confirm removal from this vault first.".into(),
+                ));
+            }
+            core.remove_local_space(space_id, &req.review).await
+        }
         ("POST", ["api", "v1", "spaces", "join"]) => {
             let req: JoinSpaceRequest = parse_json_body(body)?;
             to_val(core.join_space(req).await?)

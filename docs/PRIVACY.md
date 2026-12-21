@@ -301,6 +301,30 @@ under development.
 For a [terminal walkthrough](../crates/wbg-daemon/README.md#review-a-space-before-joining),
 run `wbg spaces list`. Keep invitation codes private.
 
+## Remove a Space from this vault
+
+In development builds, members can open **Space rules**, review the Space
+name and channel count, tick the acknowledgment and choose **Remove from
+this vault**. From a terminal, run `wbg spaces remove-local SPACE_ID` and
+check the printed details. Press Enter to cancel or type `REMOVE` to confirm.
+Owners cannot use this action on their own Spaces.
+
+This deletes the vault's channel history, reactions, pending channel sends
+and Space keys. It also closes the Space's calls and clears its drafts in
+connected browsers. A separate DM or Space can still grant access to the
+same file. Encrypted blocks may remain in local storage. The vault keeps
+the Space ID, owner, membership epoch, a local removal counter, previous
+rules acceptance and opaque media identifiers so it can recognize old records.
+
+The owner receives no removal request. Your account stays on their roster
+until they remove you. Earlier posts, copies already sent and other people's
+history remain. A cached update or a repeat of the old invitation cannot
+automatically restore this Space. Old confirmations stop working, including
+after a restart. You can still deliberately review and
+accept a valid pasted invitation. Rejoining can restore history that other
+members made available. Ask the owner to [remove your account](#development-build-after-v014--space-removal)
+to end membership and rotate the keys.
+
 ## Review a Space invitation
 
 In the development browser after v0.1.4, open **Inspector → Members**.

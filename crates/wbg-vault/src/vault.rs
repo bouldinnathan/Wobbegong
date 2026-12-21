@@ -303,6 +303,13 @@ CREATE TABLE IF NOT EXISTS pending_space_offers (
 );
 DELETE FROM pending_space_offers WHERE expires_at_s <= unixepoch();
 
+-- A voluntary exit need not advance the owner's epoch. Remember the
+-- local change so old reviews cannot restore a membership after restart.
+CREATE TABLE IF NOT EXISTS space_access_revisions (
+    space_id TEXT PRIMARY KEY REFERENCES spaces(space_id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL CHECK (revision > 0)
+);
+
 CREATE TABLE IF NOT EXISTS accepted_space_rules (
     account_id TEXT NOT NULL,
     space_id TEXT NOT NULL REFERENCES spaces(space_id),
@@ -3056,6 +3063,21 @@ impl VaultDb {
         Ok(out)
     }
 
+    /// Local exits and removals observed for this Space, independent of the
+    /// owner's epoch. A new membership or never-joined Space starts at zero.
+    ///
+    /// # Errors
+    /// Returns an error if the revision cannot be read.
+    pub fn space_access_revision(&self, space_id: &str) -> Result<u64> {
+        let conn = self.lock_conn()?;
+        let revision = conn.query_row(
+            "SELECT COALESCE((SELECT revision FROM space_access_revisions WHERE space_id = ?1), 0)",
+            [space_id],
+            |row| row.get::<_, i64>(0),
+        )?;
+        sql_to_u64(revision, "space access revision")
+    }
+
     /// Removes channel history and keys, retaining the owner and epoch against
     /// replay and only opaque handles for the revoked media references.
     ///
@@ -3068,16 +3090,68 @@ impl VaultDb {
         epoch: u64,
         handle: impl Fn(&str, &str) -> Option<[u8; 32]>,
     ) -> Result<()> {
+        self.clear_space_access(space_id, epoch, None, handle, |_| false)
+    }
+
+    /// Remove local access and associated queued channel sends atomically.
+    /// A signed revocation must advance the epoch. For a voluntary exit,
+    /// pass the reviewed owner and current epoch. The owner cannot exit.
+    /// Callbacks borrow one record at a time and must not re-enter this vault.
+    ///
+    /// # Errors
+    /// Returns an error for stale local membership, a bad epoch or a database failure.
+    pub fn clear_space_access(
+        &self,
+        space_id: &str,
+        epoch: u64,
+        local_exit_owner: Option<&str>,
+        handle: impl Fn(&str, &str) -> Option<[u8; 32]>,
+        discard_packet: impl Fn(&[u8]) -> bool,
+    ) -> Result<()> {
         let epoch = u64_to_sql(epoch, "epoch")?;
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let updated = tx.execute(
             "UPDATE spaces SET name = '', epoch = ?2, epoch_key_bytes = X'',
                     dht_cap = X'', member_ids_json = '[]', revoked_ids_json = '[]'
-             WHERE space_id = ?1 AND epoch < ?2",
-            params![space_id, epoch],
+             WHERE space_id = ?1 AND (
+                (?3 IS NULL AND epoch < ?2) OR
+                (owner_id = ?3 AND epoch = ?2 AND length(epoch_key_bytes) > 0
+                 AND owner_id != (SELECT account_id FROM local_account WHERE singleton_id = 1)))",
+            params![space_id, epoch, local_exit_owner],
         )?;
+        if updated == 0 && local_exit_owner.is_some() {
+            return Err(VaultError::InvalidInput("Space membership changed".into()));
+        }
         if updated > 0 {
+            tx.execute(
+                "INSERT INTO space_access_revisions(space_id, revision) VALUES (?1, 1)
+                 ON CONFLICT(space_id) DO UPDATE SET revision = revision + 1",
+                [space_id],
+            )?;
+            tx.execute(
+                "DELETE FROM pending_space_offers WHERE space_id = ?1",
+                [space_id],
+            )?;
+            // The daemon knows the wire format. Never infer a channel from
+            // an outbox key or remove unrelated traffic to the same peer.
+            let mut outgoing = tx.prepare("SELECT entry_id, packet_bytes FROM outbox_journal")?;
+            let mut rows = outgoing.query([])?;
+            let mut discard = Vec::new();
+            while let Some(row) = rows.next()? {
+                if discard_packet(
+                    row.get_ref(1)?
+                        .as_blob()
+                        .map_err(|_| VaultError::InvalidInput("unreadable queued packet".into()))?,
+                ) {
+                    discard.push(row.get::<_, String>(0)?);
+                }
+            }
+            drop(rows);
+            drop(outgoing);
+            for entry_id in discard {
+                tx.execute("DELETE FROM outbox_journal WHERE entry_id = ?1", [entry_id])?;
+            }
             {
                 let mut saved = tx.prepare(
                     "SELECT attachments_json FROM messages

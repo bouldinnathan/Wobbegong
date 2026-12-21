@@ -1301,6 +1301,19 @@
         <strong id="space-rules-name" class="code-break" dir="auto"></strong>
         <p id="space-rules-status" class="muted-note" role="status"></p>
         <ol id="space-rules-list" class="space-rules-list"></ol>
+        <section id="space-local-removal" class="stack-form hidden" aria-labelledby="space-remove-title">
+          <h4 id="space-remove-title">Remove this Space locally</h4>
+          <strong id="space-remove-target" class="code-break" dir="auto"></strong>
+          <p id="space-remove-warning">You’ll lose the channel history, drafts and keys for this Space in this vault. You can’t undo this here. Earlier posts and other people’s copies remain.</p>
+          <p id="space-remove-scope">The owner won’t be notified. You’ll stay on their roster. Ask the owner separately to remove you from the Space.</p>
+          <label class="checkbox-row">
+            <input id="space-remove-understood" type="checkbox" autocomplete="off">
+            I understand I’ll lose the local history and keys.
+          </label>
+          <button id="space-remove-confirm" type="button" class="btn btn-danger" disabled
+                  aria-describedby="space-remove-target space-remove-warning space-remove-scope">Remove from this vault</button>
+        </section>
+        <p id="space-remove-status" class="muted-note" tabindex="-1" role="status"></p>
       </div>
     </div>
 

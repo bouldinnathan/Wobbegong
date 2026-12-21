@@ -978,6 +978,9 @@ pub struct SpaceJoinReview {
     pub rules_version: u32,
     /// Digest of the complete invitation, including unsigned display details.
     pub package_id: String,
+    /// Local membership removals seen at review time.
+    #[serde(default)]
+    pub access_revision: u64,
 }
 
 /// Review or accept one pasted or pending Space invitation.

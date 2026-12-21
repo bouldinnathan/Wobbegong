@@ -36,7 +36,8 @@ use zune_core::{bytestream::ZCursor, options::DecoderOptions};
 use crate::error::{DaemonError, Result};
 use crate::service::{
     DaemonCore, UnlockedRuntime, decode_cbor_slice, edit_signing_transcript, encode_cbor_vec,
-    media_replica_handle, random_hex_8, unix_ms, wrap_dm_ratchet_payload_for_contact,
+    media_replica_handle, random_hex_8, saved_media_handle, unix_ms,
+    wrap_dm_ratchet_payload_for_contact,
 };
 use crate::types::{
     ActiveCallView, ActiveCallsResponse, CallRoomRequest, ChannelEnvelopeResponse,
@@ -52,6 +53,29 @@ use crate::types::{
 };
 
 const SPACE_OWNER_SLOTS: u16 = 8;
+
+/// An in-flight channel action belongs to one local membership. Rejoining
+/// from the same invitation need not change the owner's key epoch.
+pub(crate) struct SpaceAccess {
+    id: String,
+    revision: u64,
+}
+
+impl SpaceAccess {
+    fn capture(vault: &VaultDb, id: &str) -> Result<Self> {
+        Ok(Self {
+            id: id.to_owned(),
+            revision: vault.space_access_revision(id)?,
+        })
+    }
+
+    pub(crate) fn current(&self, vault: &VaultDb) -> bool {
+        vault
+            .space_access_revision(&self.id)
+            .is_ok_and(|v| v == self.revision)
+    }
+}
+
 const SPACE_CHANNEL_SYNC_SUBKEY: u16 = 2;
 const SPACE_HISTORY_SNAPSHOT_MIME: &str = "application/x-wbg-space-history";
 const SPACE_HISTORY_BLOB_KEY_DOMAIN: &str = "wbg.v0.space-history-blob-aead-v1";
@@ -640,6 +664,7 @@ impl DaemonCore {
             epoch: bundle.epoch,
             rules_version: SPACE_RULES_VERSION,
             package_id: blake3::hash(&bytes).to_hex().to_string(),
+            access_revision: rt.vault.space_access_revision(&pkg.space_id)?,
         })
     }
 
@@ -682,13 +707,101 @@ impl DaemonCore {
         let guard = self.unlocked.lock().await;
         let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
         let space = Self::active_space(rt, id)?;
+        Self::rules_snapshot(rt, &space)
+    }
+
+    fn rules_snapshot(rt: &UnlockedRuntime, space: &SpaceRecord) -> Result<serde_json::Value> {
+        let id = &space.space_id;
         let accepted = rt
             .vault
-            .accepted_space_rules(id, &rt.account_id_str, &space.owner_id)?;
+            .accepted_space_rules(id, &rt.account_id_str, &space.owner_id)?
+            .filter(|(v, _)| *v == SPACE_RULES_VERSION)
+            .map(|(_, time)| time);
+        let removal = if space.owner_id == rt.account_id_str {
+            None
+        } else {
+            let channel_count = rt.vault.list_channels_for_space(id)?.len();
+            Some(json!({
+                "account_id": rt.account_id_str, "owner_id": space.owner_id,
+                "space_id": id, "space_name": space.name, "epoch": space.epoch,
+                "channel_count": channel_count, "accepted_at_ms": accepted,
+                "access_revision": rt.vault.space_access_revision(id)?,
+            }))
+        };
         Ok(json!({
             "rules_version": SPACE_RULES_VERSION, "rules": SPACE_RULES_V1,
-            "accepted_at_ms": accepted.filter(|(v,_)| *v == SPACE_RULES_VERSION).map(|(_,time)| time),
+            "accepted_at_ms": accepted, "local_removal": removal,
         }))
+    }
+
+    /// Forget one joined Space without publishing a roster or claiming the
+    /// owner has removed this account from any other copy of the Space.
+    pub(crate) async fn remove_local_space(
+        &self,
+        id: &str,
+        review: &serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        let mut guard = self.unlocked.lock().await;
+        let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
+        let space = Self::active_space(rt, id)?;
+        if space.owner_id == rt.account_id_str {
+            return Err(DaemonError::Forbidden(
+                "The owner cannot remove their own Space locally.".into(),
+            ));
+        }
+        if !review.is_object() || Self::rules_snapshot(rt, &space)?["local_removal"] != *review {
+            return Err(DaemonError::Conflict(
+                "This Space changed. Open Space rules and review it again.".into(),
+            ));
+        }
+        let channels = self.clear_space_access(rt, id, space.epoch, Some(&space.owner_id))?;
+        Ok(json!({"removed": true, "space_id": id, "channel_ids": channels}))
+    }
+
+    fn clear_space_access(
+        &self,
+        rt: &mut UnlockedRuntime,
+        id: &str,
+        epoch: u64,
+        local_exit_owner: Option<&str>,
+    ) -> Result<Vec<String>> {
+        let channels: Vec<_> = rt
+            .vault
+            .list_channels_for_space(id)?
+            .into_iter()
+            .map(|channel| channel.channel_id)
+            .collect();
+        let channel_set: BTreeSet<_> = channels.iter().map(String::as_str).collect();
+        rt.vault
+            .clear_space_access(id, epoch, local_exit_owner, saved_media_handle, |packet| {
+                let Ok(crate::types::OutboxJournalTask::RoutePush { message, .. }) =
+                    decode_cbor_slice(packet)
+                else {
+                    return false;
+                };
+                match message {
+                    AppMessage::ChannelSenderKeyFrame { space_id, .. } => space_id == id,
+                    AppMessage::ReactionFrame {
+                        scope_kind,
+                        scope_id,
+                        ..
+                    }
+                    | AppMessage::DeleteTombstoneFrame {
+                        scope_kind,
+                        scope_id,
+                        ..
+                    } => scope_kind == "channel" && channel_set.contains(scope_id.as_str()),
+                    _ => false,
+                }
+            })?;
+        self.reconcile_space_calls(rt, id, &channels, &[], epoch);
+        rt.last_synced_history_cid
+            .retain(|(space_id, _), _| space_id != id);
+        self.emit_event(
+            "space_removed",
+            json!({"space_id": id, "channel_ids": channels}),
+        );
+        Ok(channels)
     }
 
     /// Join only after the recipient accepts this exact offer and rules version.
@@ -1104,27 +1217,7 @@ impl DaemonCore {
                         .as_ref()
                         .is_some_and(|space| bundle.epoch > space.epoch) =>
                 {
-                    let channel_ids: Vec<_> = rt
-                        .vault
-                        .list_channels_for_space(&pkg.space_id)?
-                        .into_iter()
-                        .map(|channel| channel.channel_id)
-                        .collect();
-                    rt.vault.record_space_revocation(
-                        &pkg.space_id,
-                        bundle.epoch,
-                        crate::service::saved_media_handle,
-                    )?;
-                    self.reconcile_space_calls(rt, &pkg.space_id, &channel_ids, &[], bundle.epoch);
-                    rt.last_synced_history_cid
-                        .retain(|(space_id, _), _| space_id != &pkg.space_id);
-                    self.emit_event(
-                        "space_removed",
-                        json!({
-                            "space_id": pkg.space_id,
-                            "channel_ids": channel_ids,
-                        }),
-                    );
+                    self.clear_space_access(rt, &pkg.space_id, bundle.epoch, None)?;
                     return Err(DaemonError::Crypto(CryptoError::MemberNotAuthorized));
                 }
                 Err(err) => return Err(DaemonError::Crypto(err)),
@@ -1154,7 +1247,12 @@ impl DaemonCore {
             // A cached manifest can be returned on every tick. Compare only
             // after authenticating membership, including a possible revocation.
             let space_changed = existing.as_ref() != Some(&space_rec);
-            if let SpaceSource::PersonalInvite(_, expected) = source {
+            if let SpaceSource::PersonalInvite(review, expected) = source {
+                // An exit or another acceptance may have completed during
+                // the network check. Revalidate under the write guard.
+                if Self::join_review(rt, &pkg, &bundle)? != *review {
+                    return Err(DaemonError::Conflict("Review the Space again.".into()));
+                }
                 rt.vault.accept_space_offer(
                     &space_rec,
                     &rt.account_id_str,
@@ -1356,6 +1454,25 @@ impl DaemonCore {
         Ok(space)
     }
 
+    // Keep the vault locked through the final local event so a removal
+    // cannot be followed by a late success carrying the old message.
+    async fn current_space_action(
+        &self,
+        vault: &Arc<VaultDb>,
+        access: &SpaceAccess,
+    ) -> Result<tokio::sync::MutexGuard<'_, Option<UnlockedRuntime>>> {
+        let guard = self.unlocked.lock().await;
+        let rt = guard
+            .as_ref()
+            .filter(|rt| Arc::ptr_eq(&rt.vault, vault))
+            .ok_or(DaemonError::VaultLocked)?;
+        if !access.current(vault) {
+            return Err(DaemonError::Conflict("Space membership changed.".into()));
+        }
+        Self::active_space(rt, &access.id)?;
+        Ok(guard)
+    }
+
     /// Encrypts and broadcasts a channel message (or thread reply) using `SenderKeyState`.
     #[allow(clippy::too_many_lines)]
     pub(crate) async fn send_channel_message(
@@ -1369,7 +1486,7 @@ impl DaemonCore {
             ));
         }
 
-        let (view, space_id, epoch, msg_id, frame_bytes, push_targets, owner_slot2, vault_arc) = {
+        let (access, epoch, msg_id, frame_bytes, push_targets, owner_slot2, vault_arc) = {
             let mut guard = self.unlocked.lock().await;
             let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
 
@@ -1463,7 +1580,7 @@ impl DaemonCore {
             };
             rt.vault.put_message(&rec)?;
             rt.finish_attachment_drafts(&req.attachments);
-            let view = Self::build_message_view(&rt.vault, &rec)?;
+            let access = SpaceAccess::capture(&rt.vault, &space.space_id)?;
             let targets = Self::collect_member_routes(rt, &space, true)?;
 
             let owner_slot2 = if space.owner_id == rt.account_id_str {
@@ -1481,8 +1598,7 @@ impl DaemonCore {
             };
 
             (
-                view,
-                space.space_id.clone(),
+                access,
                 space.epoch,
                 msg_id,
                 frame_bytes,
@@ -1505,25 +1621,26 @@ impl DaemonCore {
 
         for (peer_id, route) in push_targets {
             let app_msg = AppMessage::ChannelSenderKeyFrame {
-                space_id: space_id.clone(),
+                space_id: access.id.clone(),
                 channel_id: channel_id.to_string(),
                 epoch,
                 msg_id: msg_id.clone(),
                 payload: frame_bytes.clone(),
             };
             any_carrier_sent |= self
-                .deliver_or_queue_route_push(
+                .deliver_scoped_push(
                     &vault_arc,
                     format!("ch:{msg_id}:{peer_id}"),
                     Some(peer_id),
                     &route,
                     app_msg,
+                    Some(&access),
                 )
                 .await;
         }
 
         if self
-            .publish_space_history_snapshot(&space_id)
+            .publish_space_history_snapshot(&access.id)
             .await
             .unwrap_or(0)
             > 0
@@ -1531,16 +1648,14 @@ impl DaemonCore {
             any_carrier_sent = true;
         }
 
-        let final_view = if any_carrier_sent {
+        let _guard = self.current_space_action(&vault_arc, &access).await?;
+        if any_carrier_sent {
             let _ = vault_arc.record_carrier_acceptance(&msg_id);
-            if let Ok(Some(updated)) = vault_arc.get_message(&msg_id) {
-                Self::build_message_view(&vault_arc, &updated).unwrap_or(view)
-            } else {
-                view
-            }
-        } else {
-            view
-        };
+        }
+        let saved = vault_arc
+            .get_message(&msg_id)?
+            .ok_or_else(|| DaemonError::NotFound("channel message".into()))?;
+        let final_view = Self::build_message_view(&vault_arc, &saved)?;
 
         self.emit_event(
             "channel_message",
@@ -1890,7 +2005,7 @@ impl DaemonCore {
             ));
         }
 
-        let (reactions, frame, targets, maybe_space_id, vault_arc) = {
+        let (reactions, frame, targets, access, vault_arc) = {
             let guard = self.unlocked.lock().await;
             let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
             let msg = rt
@@ -1898,8 +2013,9 @@ impl DaemonCore {
                 .get_message(message_id)?
                 .ok_or_else(|| DaemonError::NotFound(format!("message {message_id}")))?;
 
-            let maybe_space_id = if msg.scope_kind == MessageScopeKind::Channel {
-                rt.vault.get_channel(&msg.scope_id)?.map(|ch| ch.space_id)
+            let access = if msg.scope_kind == MessageScopeKind::Channel {
+                let space = Self::active_channel_space(rt, &msg.scope_id)?;
+                Some(SpaceAccess::capture(&rt.vault, &space.space_id)?)
             } else {
                 rt.ensure_dm_allowed(&msg.scope_id)?;
                 None
@@ -1936,23 +2052,27 @@ impl DaemonCore {
                 remove: req.remove,
                 sig,
             };
-            (map, frame, targets, maybe_space_id, Arc::clone(&rt.vault))
+            (map, frame, targets, access, Arc::clone(&rt.vault))
         };
 
         for (peer_id, route) in targets {
-            self.deliver_or_queue_route_push(
+            self.deliver_scoped_push(
                 &vault_arc,
                 format!("react:{message_id}:{peer_id}:{}", unix_ms()),
                 Some(peer_id),
                 &route,
                 frame.clone(),
+                access.as_ref(),
             )
             .await;
         }
 
-        if let Some(ref space_id) = maybe_space_id {
-            let _ = self.publish_space_history_snapshot(space_id).await;
-        }
+        let _guard = if let Some(access) = &access {
+            let _ = self.publish_space_history_snapshot(&access.id).await;
+            Some(self.current_space_action(&vault_arc, access).await?)
+        } else {
+            None
+        };
 
         self.emit_event(
             "reaction_update",
@@ -2053,7 +2173,7 @@ impl DaemonCore {
 
     /// Issues an `Ed25519`-signed deletion tombstone (permitted for message author or Space owner).
     pub(crate) async fn delete_message(&self, message_id: &str) -> Result<DeleteMessageResponse> {
-        let (frame, targets, maybe_space_id, vault_arc) = {
+        let (frame, targets, access, vault_arc) = {
             let mut guard = self.unlocked.lock().await;
             let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
             let msg = rt
@@ -2061,17 +2181,12 @@ impl DaemonCore {
                 .get_message(message_id)?
                 .ok_or_else(|| DaemonError::NotFound(format!("message {message_id}")))?;
 
-            let mut maybe_space_id = None;
+            let mut access = None;
             let is_author = msg.sender_id == rt.account_id_str;
             let is_space_owner = if msg.scope_kind == MessageScopeKind::Channel {
-                if let Some(ch) = rt.vault.get_channel(&msg.scope_id)?
-                    && let Some(sp) = rt.vault.get_space(&ch.space_id)?
-                {
-                    maybe_space_id = Some(sp.space_id.clone());
-                    sp.owner_id == rt.account_id_str
-                } else {
-                    false
-                }
+                let space = Self::active_channel_space(rt, &msg.scope_id)?;
+                access = Some(SpaceAccess::capture(&rt.vault, &space.space_id)?);
+                space.owner_id == rt.account_id_str
             } else {
                 false
             };
@@ -2106,23 +2221,27 @@ impl DaemonCore {
                 sender_id: sender_bytes,
                 sig,
             };
-            (frame, targets, maybe_space_id, Arc::clone(&rt.vault))
+            (frame, targets, access, Arc::clone(&rt.vault))
         };
 
         for (peer_id, route) in targets {
-            self.deliver_or_queue_route_push(
+            self.deliver_scoped_push(
                 &vault_arc,
                 format!("del:{message_id}:{peer_id}"),
                 Some(peer_id),
                 &route,
                 frame.clone(),
+                access.as_ref(),
             )
             .await;
         }
 
-        if let Some(ref space_id) = maybe_space_id {
-            let _ = self.publish_space_history_snapshot(space_id).await;
-        }
+        let _guard = if let Some(access) = &access {
+            let _ = self.publish_space_history_snapshot(&access.id).await;
+            Some(self.current_space_action(&vault_arc, access).await?)
+        } else {
+            None
+        };
 
         self.emit_event("message_deleted", json!({ "message_id": message_id }));
         Ok(DeleteMessageResponse {
@@ -2251,7 +2370,7 @@ impl DaemonCore {
                 vault: Arc<VaultDb>,
             },
             Channel {
-                space_id: String,
+                access: SpaceAccess,
                 channel_id: String,
                 epoch: u64,
                 frame_msg_id: String,
@@ -2454,7 +2573,7 @@ impl DaemonCore {
                     };
 
                     EditDispatch::Channel {
-                        space_id: space.space_id.clone(),
+                        access: SpaceAccess::capture(&rt.vault, &space.space_id)?,
                         channel_id: scope_id.clone(),
                         epoch: space.epoch,
                         frame_msg_id,
@@ -2469,7 +2588,7 @@ impl DaemonCore {
             (view, edited_at_ms, scope_id, dispatch)
         };
 
-        match dispatch {
+        let _guard = match dispatch {
             EditDispatch::Dm {
                 contact_id,
                 route,
@@ -2488,9 +2607,10 @@ impl DaemonCore {
                     frame,
                 )
                 .await;
+                None
             }
             EditDispatch::Channel {
-                space_id,
+                access,
                 channel_id,
                 epoch,
                 frame_msg_id,
@@ -2504,24 +2624,34 @@ impl DaemonCore {
                 }
                 for (peer_id, route) in targets {
                     let app_msg = AppMessage::ChannelSenderKeyFrame {
-                        space_id: space_id.clone(),
+                        space_id: access.id.clone(),
                         channel_id: channel_id.clone(),
                         epoch,
                         msg_id: frame_msg_id.clone(),
                         payload: frame_bytes.clone(),
                     };
-                    self.deliver_or_queue_route_push(
+                    self.deliver_scoped_push(
                         &vault,
                         format!("chedit:{frame_msg_id}:{peer_id}"),
                         Some(peer_id),
                         &route,
                         app_msg,
+                        Some(&access),
                     )
                     .await;
                 }
-                let _ = self.publish_space_history_snapshot(&space_id).await;
+                let _ = self.publish_space_history_snapshot(&access.id).await;
+                let guard = self.current_space_action(&vault, &access).await?;
+                if !vault.get_message(message_id)?.is_some_and(|saved| {
+                    !saved.deleted
+                        && saved.scope_id == scope_id
+                        && saved.edited_at_ms == Some(edited_at_ms)
+                }) {
+                    return Err(DaemonError::Conflict("The channel message changed.".into()));
+                }
+                Some(guard)
             }
-        }
+        };
 
         self.emit_event(
             "message_edited",
@@ -2692,7 +2822,7 @@ impl DaemonCore {
             .await?
             .map_or(0, |sub| sub.seq);
 
-        let (raw_ciphertexts, replica_handle, history_cap, entry) = {
+        let (raw_ciphertexts, replica_handle, history_cap, entry, epoch, cid) = {
             let mut guard = self.unlocked.lock().await;
             let Some(rt) = guard.as_mut() else {
                 return Ok(0);
@@ -2794,7 +2924,14 @@ impl DaemonCore {
             let entry =
                 history_cap.seal_subkey(SPACE_HISTORY_SUBKEY, seq, &writer_sk, &ptr_plain)?;
             let replica_handle = media_replica_handle(&cid_bytes, &media_cap.media_key);
-            (raw_ciphertexts, replica_handle, history_cap, entry)
+            (
+                raw_ciphertexts,
+                replica_handle,
+                history_cap,
+                entry,
+                space.epoch,
+                cid_bytes,
+            )
         };
 
         let report = self
@@ -2805,6 +2942,22 @@ impl DaemonCore {
             return Ok(0);
         }
 
+        // Storage may finish after a lock, a membership change or a newer
+        // snapshot. Never announce the old pointer after losing this grant.
+        {
+            let guard = self.unlocked.lock().await;
+            let Some(rt) = guard.as_ref() else {
+                return Ok(0);
+            };
+            if rt
+                .last_synced_history_cid
+                .get(&(space_id.to_owned(), epoch))
+                != Some(&cid)
+                || Self::active_space(rt, space_id)?.epoch != epoch
+            {
+                return Ok(0);
+            }
+        }
         self.publish_dht_subkey(history_cap.owner_pk, &history_cap.schema, &entry)
             .await
     }
@@ -3548,6 +3701,15 @@ impl DaemonCore {
             .as_ref()
             .filter(|rt| std::ptr::eq(rt.vault.as_ref(), vault))
             .ok_or(DaemonError::VaultLocked)?;
+        Self::space_push_allowed(rt, peer, message)
+    }
+
+    pub(crate) fn space_push_allowed(
+        rt: &UnlockedRuntime,
+        peer: &str,
+        message: &AppMessage,
+    ) -> Result<bool> {
+        let vault = &rt.vault;
         let space = match message {
             AppMessage::SpaceInviteFrame { payload } => {
                 let Ok(pkg) = decode_cbor_slice::<SpaceSyncPackage>(payload) else {

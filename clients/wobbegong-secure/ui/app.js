@@ -4001,6 +4001,7 @@
     clearSpaceReview();
     el("join-space-code").value = "";
     spaceRulesView = null;
+    clearSpaceRemoval();
     el("space-rules-name").textContent = "";
     el("space-rules-status").textContent = "";
     el("space-rules-list").replaceChildren();
@@ -4103,25 +4104,85 @@
     }
   }
 
+  function clearSpaceRemoval(message = "") {
+    if (spaceRulesView) spaceRulesView.review = null;
+    el("space-local-removal").classList.add("hidden");
+    el("space-remove-target").textContent = "";
+    el("space-remove-understood").checked = false;
+    el("space-remove-understood").disabled = false;
+    el("space-remove-confirm").disabled = true;
+    el("space-remove-status").textContent = message;
+  }
+
+  function currentSpaceRules(view) {
+    return view && view === spaceRulesView && activeModal === el("modal-space-rules") &&
+      state.unlocked && state.mediaSession === view.session && state.account?.account_id === view.account &&
+      activeSearchSpace()?.space_id === view.id;
+  }
+
+  function matchesSpaceRemoval(view) {
+    if (!currentSpaceRules(view) || !view.review) return false;
+    const space = activeSearchSpace();
+    const review = view.review;
+    return nonemptyText(space.owner_id) && space.owner_id !== view.account && space.members.includes(view.account) &&
+      review.account_id === view.account && review.owner_id === space.owner_id && review.space_id === view.id &&
+      review.space_name === space.name && Number.isSafeInteger(review.epoch) && review.epoch > 0 &&
+      review.epoch === space.epoch && review.channel_count === space.channels.length &&
+      review.accepted_at_ms === view.accepted;
+  }
+
+  async function removeLocalSpace() {
+    const view = spaceRulesView;
+    if (!matchesSpaceRemoval(view) || view.removing || !el("space-remove-understood").checked ||
+        el("space-remove-confirm").disabled) return;
+    view.removing = true;
+    const revision = state.spaceRemovalRevision;
+    el("space-remove-understood").disabled = true;
+    el("space-remove-confirm").disabled = true;
+    el("space-remove-status").textContent = "Removing from this vault…";
+    try {
+      const result = await apiRequest("POST", "/api/v1/spaces/" + encodeURIComponent(view.id) + "/remove-local",
+        { confirm: true, review: view.review });
+      if (!state.unlocked || state.mediaSession !== view.session || state.account?.account_id !== view.account) return;
+      if (result.removed !== true || result.space_id !== view.id || !Array.isArray(result.channel_ids) ||
+          !result.channel_ids.every(nonemptyText)) throw new Error("invalid_removal");
+      // Another browser or the event stream may have already removed this membership.
+      if (state.spaceRemovalRevision === revision) applySpaceRemoval(result);
+      else if (state.spaces.some(space => space.space_id === view.id)) await refreshSpaces();
+    } catch (err) {
+      if (!currentSpaceRules(view)) return;
+      clearSpaceRemoval(err.status === 409 ? "This Space changed. Reopen Space rules to review it again." :
+        "Removal was not confirmed. Check your Spaces before trying again.");
+      el("space-remove-status").focus();
+      void refreshSpaces().catch(() => {});
+    }
+  }
+
   async function openSpaceRules() {
     const space = activeSearchSpace();
     if (!state.unlocked || !space) return;
     openModal("modal-space-rules");
-    const view = spaceRulesView = { id: space.space_id };
-    const current = () => state.unlocked && spaceRulesView === view && activeSearchSpace()?.space_id === view.id;
+    const view = spaceRulesView = { id: space.space_id, account: state.account?.account_id, session: state.mediaSession };
     el("space-rules-name").textContent = space.name;
     const status = el("space-rules-status");
     status.textContent = "Loading rules…";
     try {
-      const { rules_version: version, rules, accepted_at_ms: accepted } =
+      const { rules_version: version, rules, accepted_at_ms: accepted, local_removal: review } =
         await apiRequest("GET", "/api/v1/spaces/" + encodeURIComponent(view.id) + "/rules");
-      if (!current()) return;
+      if (!currentSpaceRules(view)) return;
       if (!displaySpaceRules(el("space-rules-list"), version, rules)) throw new Error("invalid_rules");
       const recorded = Number.isSafeInteger(accepted) && accepted > 0 && Number.isFinite(new Date(accepted).getTime());
       status.textContent = "Rules version " + version + (recorded
         ? " · Accepted on " + new Date(accepted).toLocaleString() : " · No acceptance recorded for this version.");
+      if (!review || (!recorded && accepted !== null)) return;
+      view.accepted = accepted;
+      view.review = review;
+      if (!matchesSpaceRemoval(view)) return clearSpaceRemoval();
+      el("space-remove-target").textContent = review.space_name + " · " + review.channel_count +
+        (review.channel_count === 1 ? " channel" : " channels");
+      el("space-local-removal").classList.remove("hidden");
     } catch {
-      if (current()) status.textContent = "Rules unavailable. Check your Space access and try again.";
+      if (currentSpaceRules(view)) status.textContent = "Rules unavailable. Check your Space access and try again.";
     }
   }
 
@@ -4152,6 +4213,17 @@
     setSpaceInvitations(Array.isArray(res.invitations) ? res.invitations.filter(offer =>
       nonemptyText(offer?.space_id) && nonemptyText(offer.space_name) && nonemptyText(offer.owner_id) &&
       !visibleSpaceIds.has(offer.space_id)) : []);
+    renderSpaceRail();
+    renderSidebar();
+    renderConversationHeader();
+    renderInspectorMembersPane();
+    updateSecurityInspector();
+  }
+
+  function applySpaceRemoval(data) {
+    if (typeof data.space_id !== "string") return;
+    const channelIds = Array.isArray(data.channel_ids) ? data.channel_ids : [];
+    if (evictRemovedSpace(data.space_id, channelIds)) showToast("Space removed from this vault.", "info");
     renderSpaceRail();
     renderSidebar();
     renderConversationHeader();
@@ -4847,17 +4919,7 @@
       if (spaceReview && !spaceReview.saving) clearSpaceReview("Invitations changed. Review again before joining.");
       void refreshSpaces().catch(() => showToast("Could not refresh Space invitations. Reconnect to try again.", "error"));
     } else if (eventName === "space_removed") {
-      if (typeof data.space_id === "string") {
-        const channelIds = Array.isArray(data.channel_ids) ? data.channel_ids : [];
-        if (evictRemovedSpace(data.space_id, channelIds)) {
-          showToast("Your access to this Space ended.", "info");
-        }
-        renderSpaceRail();
-        renderSidebar();
-        renderConversationHeader();
-        renderInspectorMembersPane();
-        updateSecurityInspector();
-      }
+      applySpaceRemoval(data);
     } else if (eventName === "space_updated") {
       const updatedSpace = normalizeSpace(data.space || data);
       if (updatedSpace) {
@@ -15904,6 +15966,9 @@
   }
 
   function renderInspectorMembersPane() {
+    if (spaceRulesView?.review && !spaceRulesView.removing && !matchesSpaceRemoval(spaceRulesView)) {
+      clearSpaceRemoval("This Space changed. Reopen Space rules to review it again.");
+    }
     const summary = el("inspector-epoch-summary");
     const controls = el("inspector-space-controls");
     const space = state.unlocked && state.navMode === "space"
@@ -18241,6 +18306,11 @@
     el("btn-open-space-modal").addEventListener("click", () => openModal("modal-spaces"));
     el("btn-space-invitations").addEventListener("click", () => openModal("modal-spaces"));
     el("btn-space-rules").addEventListener("click", openSpaceRules);
+    el("space-remove-understood").addEventListener("change", () => {
+      el("space-remove-confirm").disabled = !matchesSpaceRemoval(spaceRulesView) ||
+        spaceRulesView.removing || !el("space-remove-understood").checked;
+    });
+    el("space-remove-confirm").addEventListener("click", removeLocalSpace);
     el("btn-rail-invites").addEventListener("click", () => openContactInviteModal());
     el("btn-add-handle-open").addEventListener("click", () => openContactInviteModal("handle"));
     el("btn-create-invite-open").addEventListener("click", () => openContactInviteModal("create"));

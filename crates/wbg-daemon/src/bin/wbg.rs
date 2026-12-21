@@ -185,6 +185,7 @@ fn send_ipc_to(
             && (path.ends_with("/invite-review")
                 || path.ends_with("/invite-reviewed")
                 || path.ends_with("/rules")
+                || path.ends_with("/remove-local")
                 || matches!(
                     path,
                     "/api/v1/spaces/join-review" | "/api/v1/spaces/join" | "/api/v1/spaces/dismiss"
@@ -1744,6 +1745,92 @@ fn show_space_rules(data_dir: &Path, args: &[String]) -> Result<ExitCode, String
     Ok(ExitCode::SUCCESS)
 }
 
+fn remove_local_space(data_dir: &Path, args: &[String]) -> Result<ExitCode, String> {
+    const USAGE: &str =
+        "Use wbg spaces remove-local SPACE_ID. Choose the ID from 'wbg spaces list'.";
+    const INVALID: &str = "Could not verify this membership. No local data removed.";
+    const UNKNOWN: &str = "Local removal unconfirmed. Check 'wbg spaces list' before retrying.";
+    let [sid] = args else {
+        return Err(USAGE.into());
+    };
+    if sid.trim().is_empty() || sid.starts_with('-') {
+        return Err(USAGE.into());
+    }
+    if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+        return Err("Local Space removal requires a terminal for both input and stderr.".into());
+    }
+    let base = format!("/api/v1/spaces/{}", percent_encode_segment(sid));
+    let (status, rules) =
+        send_ipc_request(data_dir, "GET", &format!("{base}/rules"), None).map_err(|_| INVALID)?;
+    if status != 200 {
+        return Err(
+            "Check the unlocked vault, Space ID and host version. No local data removed.".into(),
+        );
+    }
+    let review = &rules["local_removal"];
+    if review.is_null() {
+        return Err("Local removal is unavailable to Space owners. If you are a member, check the host version.".into());
+    }
+    let field = |key: &str| {
+        review[key]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or(INVALID)
+    };
+    let account = field("account_id")?;
+    let owner = field("owner_id")?;
+    let name = field("space_name")?;
+    let epoch = review["epoch"].as_u64().filter(|&n| n > 0).ok_or(INVALID)?;
+    let count = review["channel_count"].as_u64().ok_or(INVALID)?;
+    let accepted = review.get("accepted_at_ms").ok_or(INVALID)?;
+    if field("space_id")? != sid.as_str()
+        || account.trim() == owner.trim()
+        || !(accepted.is_null() || accepted.is_u64())
+    {
+        return Err(INVALID.into());
+    }
+
+    eprintln!(
+        "Remove Space {name:?} from this vault?\nSpace ID {sid:?} • epoch {epoch}\nYour account {account:?}\nOwner {owner:?}\nChannels {count}\n\
+         You will lose the channel history and keys in this vault. Earlier posts and other copies remain.\n\
+         The owner will not be notified. You will stay on the member list. Contact the owner separately to be removed."
+    );
+    confirm_space_action("REMOVE", "Cancelled. No local data removed.")?;
+    let body = json!({"confirm": true, "review": review});
+    let (status, reply) = send_ipc_request(
+        data_dir,
+        "POST",
+        &format!("{base}/remove-local"),
+        Some(&body),
+    )
+    .map_err(|_| UNKNOWN)?;
+    match status {
+        200 if reply["removed"] == true && reply["space_id"] == sid.as_str() => {}
+        409 => return Err("The Space changed. Check 'wbg spaces list' and review again.".into()),
+        403 | 404 => return Err(
+            "Local removal unavailable. Check your unlocked account, membership and host version."
+                .into(),
+        ),
+        _ => return Err(UNKNOWN.into()),
+    }
+    let channels = reply["channel_ids"].as_array().ok_or(UNKNOWN)?;
+    let mut ids = BTreeSet::new();
+    if channels.len() as u64 != count {
+        return Err(UNKNOWN.into());
+    }
+    for channel in channels {
+        let id = channel.as_str().ok_or(UNKNOWN)?;
+        if id.trim().is_empty() || !ids.insert(id) {
+            return Err(UNKNOWN.into());
+        }
+    }
+    println!(
+        "{}",
+        space_json(&json!({"removed": true, "space_id": sid, "channel_ids": channels}))
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
 fn space_offer_command(
     data_dir: &Path,
     mut args: Vec<String>,
@@ -2504,7 +2591,7 @@ fn execute_subcommand(
             "spaces" => {
                 let sub = pop_positional(
                     &mut rest,
-                    "create|list|channel|invite|join|dismiss|rules|revoke|lift-revocation",
+                    "create|list|channel|invite|join|dismiss|rules|remove-local|revoke|lift-revocation",
                 )?;
                 match sub.as_str() {
                     "create" => {
@@ -2573,6 +2660,7 @@ fn execute_subcommand(
                         return space_offer_command(data_dir, rest, sub == "dismiss");
                     }
                     "rules" => return show_space_rules(data_dir, &rest),
+                    "remove-local" => return remove_local_space(data_dir, &rest),
                     "revoke" | "lift-revocation" => {
                         let epoch = if sub == "lift-revocation" {
                             let value = take_opt(&mut rest, "--epoch")?
@@ -3321,13 +3409,16 @@ fn usage_text() -> &'static str {
         "    On Linux, verify the contact first. Select Mesh > Offline with strict mode off and restart both clients.\n",
         "    Transfer the whole directory or one encrypted line. Import a code only through redirected input.\n",
         "    Exporting a queued text DM does not confirm delivery. Import the returned receipt to confirm it.\n",
-        "  spaces <create|list|channel|invite|join|dismiss|rules|revoke|lift-revocation>\n",
+        "  spaces <create|list|channel|invite|join|dismiss|rules|remove-local|revoke|lift-revocation>\n",
         "  spaces list             Show Spaces and pending invitations\n",
         "  spaces join [CODE | --pending SPACE_ID] [--review]\n",
         "    Omit CODE for a hidden paste kept out of shell history. --review only shows the offer.\n",
         "    Read all rules, then type 'join' in the terminal to agree. Enter cancels.\n",
         "  spaces dismiss <SPACE_ID>   Review and type 'dismiss' to remove a pending invitation\n",
         "  spaces rules <SPACE_ID>     Show the rules and any recorded acceptance\n",
+        "  spaces remove-local <SPACE_ID>   Members can remove channel history and keys from this vault.\n",
+        "    Review in a terminal and type REMOVE. Earlier posts, other copies and membership remain.\n",
+        "    Contact the owner separately to be removed from the member list.\n",
         "  spaces invite <SPACE_ID> <CONTACT_ID> [--review]\n",
         "    Terminal input prompts for review. With redirected input, invitations grant access immediately.\n",
         "    Use --review to require a terminal for input and stderr. Enter cancels.\n",

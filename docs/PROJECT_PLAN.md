@@ -720,7 +720,11 @@ revocation across independent installations remain open.
   In development builds, recipients [review fixed Space rules](PRIVACY.md#before-joining-a-space)
   before activating a pushed or pasted invitation. The vault records the
   accepted version with membership. An existing membership never implies
-  consent. The owner still grants the wrapped key before local review.
+  consent. Members can [remove a Space locally](PRIVACY.md#remove-a-space-from-this-vault)
+  after confirmation. This clears local channel history, keys and queued
+  sends. A restart left the Space closed. Earlier approval could neither
+  restore it nor remove it after a fresh rejoin. The owner still controls
+  their roster and grants the wrapped key before local review.
   Owner-defined terms, changes to rules, earlier-post choices and the
   remaining policy controls are open.
 

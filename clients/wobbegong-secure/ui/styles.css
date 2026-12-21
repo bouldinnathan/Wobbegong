@@ -2259,9 +2259,22 @@ body.pairing {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
+#space-local-removal {
+  border-top: 1px solid var(--border-strong);
+  padding-top: 12px;
+}
+#space-local-removal :is(h4, p) {
+  margin: 0;
+}
+#space-local-removal :is(.checkbox-row, button) {
+  min-height: 40px;
+  white-space: normal;
+}
+#space-remove-status:empty,
 #join-space-status:empty {
   margin: 0;
 }
+#space-remove-status:focus,
 #join-space-title:focus,
 #join-space-status:focus {
   outline: 2px solid var(--text-info);

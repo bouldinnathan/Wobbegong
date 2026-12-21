@@ -851,6 +851,13 @@ class MockWbgdHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(200, {"space": space})
             return
 
+        if path == "/api/v1/spaces/joined-space-local/remove-local":
+            space = st.spaces.pop("joined-space-local")
+            removal = {"space_id": space["space_id"], "channel_ids": [c["channel_id"] for c in space["channels"]]}
+            st.publish_event("space_removed", removal)
+            self._send_json(200, {"removed": True, **removal})
+            return
+
         if path.startswith("/api/v1/spaces/") and path.endswith("/channels"):
             space_id = unquote(path[len("/api/v1/spaces/") : -len("/channels")])
             ch_id = st.next_id("chan")
@@ -2636,6 +2643,10 @@ const relayScheduleCalls = [];
 const seedCalls = [];
 const spaceMembershipCalls = [];
 const spaceEntryCalls = [];
+const spaceRemovalCalls = [];
+let releaseSpaceRemoval = null;
+const localSpaceReview = { account_id: "WBG0:local_acct_01", owner_id: "WBG0:host_01",
+  space_id: "joined-space-local", space_name: "Joined Mesh Guild", epoch: 3, channel_count: 2, accepted_at_ms: null };
 const entryRules = ["Keep posts private.", "Members see <all> channels."];
 const entryReview = space_id => ({ space_id, owner_id: "WBG0:host_01", account_id: "WBG0:local_acct_01",
   epoch: 3, rules_version: 2, package_id: "fixture-package-" + space_id });
@@ -3502,7 +3513,10 @@ globalThis.window = {
         return new Response('{"sent":true}');
       }
     }
-    if (path.endsWith("/remove-local")) {
+    if (path.startsWith("/api/v1/spaces/") && path.endsWith("/remove-local")) {
+      spaceRemovalCalls.push({ path, body: JSON.parse(init.body) });
+      if (spaceRemovalCalls.length === 1) return Response.json({ error: "conflict" }, { status: 409 });
+    } else if (path.endsWith("/remove-local")) {
       removeLocalCalls.push(path);
     }
     if (path.endsWith("/verify-relay-copy")) {
@@ -3754,7 +3768,8 @@ globalThis.window = {
       spaceEntryCalls.push({ path, body });
       if (path.endsWith("/join-review")) {
         const response = Response.json({ space_name: "Joined Mesh Guild", member_count: 2, rules: entryRules,
-          review: entryReview(body.pending_space_id || "joined-space-code") });
+          review: entryReview(body.pending_space_id ||
+            (body.space_invite_code === "WBG0:leave_fixture" ? "joined-space-local" : "joined-space-code")) });
         if (body.space_invite_code === "WBG0:delayed") {
           return new Promise(resolve => { releaseEntryReview = () => resolve(response); });
         }
@@ -3764,11 +3779,16 @@ globalThis.window = {
       if (path.endsWith("/dismiss")) return Response.json({ dismissed: true });
     }
     if (path.startsWith("/api/v1/spaces/") && path.endsWith("/rules")) {
-      return Response.json({ rules_version: 2, rules: entryRules,
-        accepted_at_ms: path.includes("/joined-space-code/") ? 1730000000000 : null });
+      const accepted_at_ms = path.includes("/joined-space-code/") ? 1730000000000 : null;
+      const space_id = path.split("/")[4];
+      return Response.json({ rules_version: 2, rules: entryRules, accepted_at_ms,
+        local_removal: space_id.startsWith("joined-space-") ? { ...localSpaceReview, space_id, accepted_at_ms } : null });
     }
     const headers = Object.assign({}, init.headers || {}, { Cookie: cookieHeader });
     const response = await globalThis.fetch(baseUrl + path, Object.assign({}, init, { headers }));
+    if (path === "/api/v1/spaces/joined-space-local/remove-local" && response.ok) {
+      return new Promise(resolve => { releaseSpaceRemoval = () => resolve(response); });
+    }
     if (path === "/api/v1/media/relay-repairs" && response.ok && repairExpiry !== undefined) {
       const { jobs } = await response.json();
       return Response.json({ jobs: jobs.map(job => ({ ...job, expires_at_ms: repairExpiry })) });
@@ -9500,6 +9520,8 @@ if (!manualSpaceInvite.classList.contains("manual-code-copy") || !fullSpaceInvit
     manualSpaceInvite.selectionStart !== 0 || manualSpaceInvite.selectionEnd !== fullSpaceInvite.length) {
   throw new Error("Clipboard denial should select the full Space invite");
 }
+const acknowledgeRemoval = byId.get("space-remove-understood");
+const removeSpace = byId.get("space-remove-confirm");
 const checkSpaceRules = async accepted => {
   await byId.get("btn-space-rules").click();
   const status = byId.get("space-rules-status").textContent;
@@ -9507,6 +9529,11 @@ const checkSpaceRules = async accepted => {
       !isDeepStrictEqual(byId.get("space-rules-list").children.map(n => n.textContent), entryRules)) {
     throw new Error("Membership alone must never imply acceptance of displayed rules");
   }
+  if (spaceControlHidden("space-local-removal") === accepted || !removeSpace.disabled || acknowledgeRemoval.checked) {
+    throw new Error("Only the member should see removal and it must start unconfirmed");
+  }
+  await removeSpace.click();
+  if (spaceRemovalCalls.length) throw new Error("Opening rules must never consent to removal");
   await byId.get("modal-backdrop").click();
 };
 await checkSpaceRules(false);
@@ -9738,6 +9765,49 @@ if (collectText(channelTimeline).includes("Edited while the stream was down") ||
     collectText(byId.get("search-results-list")).includes("Edited while the stream was down") ||
     !byId.get("modal-search").classList.contains("hidden") || !visibleSpace("Reef Lab")) {
   throw new Error("Reconnect must clear revoked history and search results while preserving other Spaces");
+}
+
+await byId.get("btn-open-space-modal").click();
+enterCode.value = "WBG0:leave_fixture";
+await reviewEntry();
+await agreeAndJoin();
+localSpaceReview.epoch++;
+await byId.get("btn-space-rules").click();
+if (!spaceControlHidden("space-local-removal")) throw new Error("A mismatched epoch cannot authorize removal");
+await byId.get("modal-backdrop").click();
+localSpaceReview.epoch--;
+const confirmSpaceLoss = async () => {
+  await byId.get("btn-space-rules").click();
+  if (spaceControlHidden("space-local-removal") || !removeSpace.disabled || acknowledgeRemoval.checked ||
+      !byId.get("space-remove-target").textContent.includes("Joined Mesh Guild · 2 channels")) {
+    throw new Error("A fresh removal review must identify the member Space even without recorded rule acceptance");
+  }
+  acknowledgeRemoval.checked = true;
+  await acknowledgeRemoval.dispatch("change");
+  if (removeSpace.disabled) throw new Error("A member must be able to confirm removal after reviewing the loss");
+};
+await confirmSpaceLoss();
+await byId.get("modal-backdrop").click();
+await removeSpace.click();
+if (spaceRemovalCalls.length || acknowledgeRemoval.checked) throw new Error("Closing rules must discard removal consent");
+await confirmSpaceLoss();
+await removeSpace.click();
+await removeSpace.click();
+if (spaceRemovalCalls.length !== 1 || !spaceControlHidden("space-local-removal") ||
+    !byId.get("space-remove-status").textContent.includes("Reopen") || !visibleSpace("Joined Mesh Guild")) {
+  throw new Error("A stale review must require reopening Space rules without removing the Space");
+}
+await byId.get("modal-backdrop").click();
+await confirmSpaceLoss();
+const removalReply = removeSpace.click();
+await waitForUi(() => releaseSpaceRemoval && !visibleSpace("Joined Mesh Guild"),
+  "The removal event must clear the active Space before the request returns");
+releaseSpaceRemoval();
+await removalReply;
+if (spaceRemovalCalls.length !== 2 || !spaceRemovalCalls.every(call => isDeepStrictEqual(call, {
+  path: "/api/v1/spaces/joined-space-local/remove-local", body: { confirm: true, review: localSpaceReview },
+})) || !spaceControlHidden("modal-space-rules") || acknowledgeRemoval.checked || !visibleSpace("Reef Lab")) {
+  throw new Error("Only the exact reviewed Space may be removed and a late response must preserve its neighbors");
 }
 
 await contactButton("navigator").click();

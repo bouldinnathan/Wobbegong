@@ -1195,9 +1195,17 @@ mod tests {
             .dht
             .get_subkey(removed_cap.record_id, SPACE_METADATA_SUBKEY)
             .unwrap();
+        assert!(owner.core.space_rules(&space.space_id).await.unwrap()["local_removal"].is_null());
+        assert!(matches!(
+            owner
+                .core
+                .remove_local_space(&space.space_id, &Value::Null)
+                .await,
+            Err(DaemonError::Forbidden(_))
+        ));
         owner.shutdown().await;
 
-        let guest = DaemonHandle::spawn(config).await.unwrap();
+        let guest = DaemonHandle::spawn(config.clone()).await.unwrap();
         let core = &guest.core;
         core.unlock_account(PassphraseRequest {
             passphrase: "local fixture only".into(),
@@ -1283,10 +1291,17 @@ mod tests {
             .unwrap();
         assert!(core.list_spaces().await.unwrap().invitations.is_empty());
         core.handle_space_invite_frame(&payload).await.unwrap();
+        let mut pasted = request.clone();
+        pasted.pending_space_id = None;
+        pasted
+            .space_invite_code
+            .clone_from(&invitation.space_invite_code);
         let joined = core.join_space(request).await.unwrap().space;
         assert!(joined.channels.is_empty());
         assert!(core.list_spaces().await.unwrap().invitations.is_empty());
-        assert!(core.space_rules(&space.space_id).await.unwrap()["accepted_at_ms"].is_u64());
+        let rules = core.space_rules(&space.space_id).await.unwrap();
+        assert!(rules["accepted_at_ms"].is_u64());
+        assert_eq!(rules["local_removal"]["channel_count"], 0);
         let mut events = core.subscribe_events();
         core.publish_dht_subkey(cap.owner_pk, &cap.schema, &signed)
             .await
@@ -1301,7 +1316,86 @@ mod tests {
         assert_eq!(updated["space_id"], joined.space_id);
         assert_eq!(updated["epoch"], joined.epoch);
         assert_eq!(updated["channels"], json!([channel]));
+        // A channel appeared since the first review, without rotating the epoch.
+        assert!(matches!(
+            core.remove_local_space(&space.space_id, &rules["local_removal"])
+                .await,
+            Err(DaemonError::Conflict(_))
+        ));
+        let review = core.space_rules(&space.space_id).await.unwrap();
+        assert_eq!(review["local_removal"]["channel_count"], 1);
+        let vault = core.unlocked.lock().await.as_ref().unwrap().vault.clone();
+        for (entry, id) in [
+            ("removed", &space.space_id),
+            ("unrelated", &withdrawn.space_id),
+        ] {
+            let task = crate::types::OutboxJournalTask::RoutePush {
+                route_bytes: vec![],
+                peer_id: Some(space.owner_id.clone()),
+                tunnel_only: false,
+                message: wbg_overlay::AppMessage::ChannelSenderKeyFrame {
+                    space_id: id.clone(),
+                    channel_id: channel.channel_id.clone(),
+                    epoch: space.epoch,
+                    msg_id: entry.into(),
+                    payload: vec![],
+                },
+            };
+            vault
+                .enqueue_outbox(&wbg_vault::OutboxEntry {
+                    entry_id: entry.into(),
+                    target_id: space.owner_id.clone(),
+                    packet_bytes: crate::service::encode_cbor_vec(&task).unwrap(),
+                    attempts: 1,
+                    next_retry_ms: i64::MAX as u64,
+                    created_at_ms: 1,
+                })
+                .unwrap();
+        }
+        let removed = core
+            .remove_local_space(&space.space_id, &review["local_removal"])
+            .await
+            .unwrap();
+        assert_eq!(removed["channel_ids"], json!([channel.channel_id]));
+        assert!(vault.get_channel(&channel.channel_id).unwrap().is_none());
+        assert!(!vault.has_outbox_entry("removed").unwrap());
+        assert!(vault.has_outbox_entry("unrelated").unwrap());
+        assert!(core.space_rules(&space.space_id).await.is_err());
+        drop(vault);
         guest.shutdown().await;
+        let reopened = DaemonHandle::spawn(config).await.unwrap();
+        reopened
+            .core
+            .unlock_account(PassphraseRequest {
+                passphrase: "local fixture only".into(),
+            })
+            .await
+            .unwrap();
+        let _ = reopened.core.handle_space_invite_frame(&payload).await;
+        let spaces = reopened.core.list_spaces().await.unwrap();
+        assert!(spaces.spaces.is_empty() && spaces.invitations.is_empty());
+        // A saved request from before removal cannot silently rejoin, even
+        // with an otherwise valid pasted invitation and unchanged epoch.
+        assert!(matches!(
+            reopened.core.join_space(pasted.clone()).await,
+            Err(DaemonError::Conflict(_))
+        ));
+        let fresh = reopened
+            .core
+            .review_space_join(pasted.clone())
+            .await
+            .unwrap();
+        assert_eq!(fresh["review"]["access_revision"], 1);
+        pasted.accept = Some(serde_json::from_value(fresh["review"].clone()).unwrap());
+        reopened.core.join_space(pasted).await.unwrap();
+        assert!(matches!(
+            reopened
+                .core
+                .remove_local_space(&space.space_id, &review["local_removal"])
+                .await,
+            Err(DaemonError::Conflict(_))
+        ));
+        reopened.shutdown().await;
     }
 
     #[tokio::test]

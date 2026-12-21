@@ -5957,6 +5957,22 @@ impl DaemonCore {
         route: &PrivateRoute,
         msg: AppMessage,
     ) -> bool {
+        self.deliver_scoped_push(vault, entry_id, peer_id, route, msg, None)
+            .await
+    }
+
+    pub(crate) async fn deliver_scoped_push(
+        &self,
+        vault: &VaultDb,
+        entry_id: String,
+        peer_id: Option<String>,
+        route: &PrivateRoute,
+        msg: AppMessage,
+        access: Option<&crate::spaces::SpaceAccess>,
+    ) -> bool {
+        if access.is_some_and(|grant| !grant.current(vault)) {
+            return false;
+        }
         let recipient = if Self::direct_push(&msg) || Self::space_push(&msg) {
             let Some(peer) = peer_id.as_deref() else {
                 return false;
@@ -5979,11 +5995,34 @@ impl DaemonCore {
             ) => return false,
             Err(_) => {}
         }
+        // The transport can fail after a local exit or signed revocation
+        // cleared this Space's queue. Serialize reauthorization and insertion
+        // with that cleanup so a late failure cannot put the item back.
+        let space_guard = if Self::space_push(&msg) {
+            let guard = self.unlocked.lock().await;
+            let Some(rt) = guard
+                .as_ref()
+                .filter(|rt| std::ptr::eq(rt.vault.as_ref(), vault))
+            else {
+                return false;
+            };
+            if access.is_some_and(|grant| !grant.current(vault))
+                || !peer_id
+                    .as_deref()
+                    .is_some_and(|peer| Self::space_push_allowed(rt, peer, &msg).unwrap_or(false))
+            {
+                return false;
+            }
+            Some(guard)
+        } else {
+            None
+        };
         let receipt = matches!(&msg, AppMessage::DmReceiptAck { .. });
         if let Ok(entry) = self.route_push_outbox_entry(entry_id, peer_id, route, msg, 1)
             && vault.enqueue_outbox(&entry).is_ok()
             && receipt
         {
+            drop(space_guard);
             self.watch_dm_path(&entry.target_id, route).await;
         }
         false
