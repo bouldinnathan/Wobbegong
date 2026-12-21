@@ -709,9 +709,11 @@ revocation across independent installations remain open.
   Development builds show the known Space audience on channels and thread
   replies, label members outside the contact list, and hide membership
   changes when disconnected or missing ownership information. Only the
-  owner can add or remove members. The browser asks the owner to
-  [review the recipient](PRIVACY.md#review-a-space-invitation) before granting
-  access. Interactive terminal invitations now show the full account ID
+  owner can add or remove members. The paired browser and Android trial
+  require a [current invitation review](PRIVACY.md#review-a-space-invitation).
+  The daemon rechecks both IDs, the displayed Space name, older record
+  warning, recipient details and full roster before granting access.
+  Interactive terminal invitations show the full account ID
   and require a typed decision. Use `--review` to prevent direct grants
   when input is redirected. The daemon rejects a changed roster even
   within the same epoch.

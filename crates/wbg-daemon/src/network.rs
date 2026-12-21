@@ -1679,6 +1679,7 @@ mod tests {
                     "legacy_record": false,
                     "review": {
                         "space_id": removed_space, "contact_id": member,
+                        "space_name": lifted.name, "legacy_record": false,
                         "owner_id": lifted.owner_id, "epoch": lifted.epoch, "members": lifted.members,
                         "alias": contact.alias, "verified": contact.verified,
                     }
@@ -1701,6 +1702,8 @@ mod tests {
             ("verified", json!(!contact.verified)),
             ("contact_id", json!(lifted.owner_id)),
             ("space_id", json!(queued[1].0)),
+            ("space_name", json!("Different Space")),
+            ("legacy_record", json!(true)),
         ] {
             let mut changed = snapshot["review"].clone();
             changed[field] = value;
@@ -1710,6 +1713,7 @@ mod tests {
                 Err(DaemonError::Conflict(_))
             ));
         }
+        assert_eq!(vault.get_space(removed_space).unwrap().unwrap(), before);
         let reviewed = from_review(snapshot["review"].clone());
         core.invite_space_member(removed_space, reviewed.clone())
             .await

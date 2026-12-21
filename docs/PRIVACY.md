@@ -386,7 +386,8 @@ to end membership and rotate the keys.
 
 ## Review a Space invitation
 
-In the development browser after v0.1.4, open **Inspector → Members**.
+In a development build after v0.1.4, open **Inspector → Members** in
+the browser or Android trial.
 Select a contact or paste a saved contact’s account ID. Choose **Review
 invite** to check the Space, verification status and recipient. Expand
 **Full account ID** if names look alike. Cancel leaves access unchanged.
@@ -395,8 +396,10 @@ invite** to check the Space, verification status and recipient. Expand
 The recipient may see earlier messages even if you never copy the invite
 code. **Reissue invite** resends access to an existing member. If someone
 else changes the roster during review, refresh and review again. The
-daemon also checks the contact’s name and verification status before
-accepting the reviewed invitation.
+daemon checks the Space ID, name, owner, key epoch, member list and older
+record warning along with the recipient’s ID, name and verification status
+before granting access. If the review is unavailable, update the host
+and reload the app. There is no direct grant route in the paired UI.
 
 In development builds after v0.1.4, `wbg spaces invite SPACE_ID CONTACT_ID`
 shows a review by default in an interactive terminal. Check the Space and
@@ -407,8 +410,12 @@ rules apply. Keep the returned code private and out of logs.
 Use `wbg spaces invite SPACE_ID CONTACT_ID --review` to require review.
 It stops without granting access if an interactive terminal is unavailable
 or the host lacks review support. **Without `--review`, piped or unattended
-commands can grant access immediately.** Older clients can also grant
-access directly.
+commands can grant access immediately.** The direct invitation API
+remains available to programs with the host's local control credentials.
+Restore a removed contact before inviting them again.
+
+The review catches outdated or mismatched requests. An authorized session
+can still request and submit a current review. Only pair browsers you trust.
 
 ## Development build after v0.1.4 — Space removal
 

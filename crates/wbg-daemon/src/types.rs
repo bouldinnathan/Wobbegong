@@ -931,6 +931,12 @@ pub struct SpaceInviteReview {
     /// Earlier browser snapshots did not include these two fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space_id: Option<String>,
+    /// Display name shown in the review. Legacy host callers can omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_name: Option<String>,
+    /// Whether the older shared-record warning applied during review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_record: Option<bool>,
     /// Recipient account in the host's review.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contact_id: Option<String>,

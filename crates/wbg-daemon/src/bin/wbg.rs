@@ -1708,6 +1708,7 @@ fn review_space_invite(data_dir: &Path, sid: &str, cid: &str) -> Result<ExitCode
     let preview = post("invite-review", json!({"contact_id": cid}), INVALID)?;
     let review = &preview["review"];
     let name = preview["space_name"].as_str().ok_or(INVALID)?;
+    let legacy = preview["legacy_record"].as_bool().ok_or(INVALID)?;
     let owner = review["owner_id"].as_str().ok_or(INVALID)?;
     let epoch = review["epoch"].as_u64().filter(|&n| n > 0).ok_or(INVALID)?;
     let alias = review["alias"].as_str().ok_or(INVALID)?;
@@ -1722,6 +1723,8 @@ fn review_space_invite(data_dir: &Path, sid: &str, cid: &str) -> Result<ExitCode
     if preview["space_id"] != sid
         || preview["contact_id"] != cid
         || review["space_id"] != sid
+        || review["space_name"] != name
+        || review["legacy_record"] != legacy
         || review["contact_id"] != cid
         || name.trim().is_empty()
         || !members.contains(owner)
@@ -1734,7 +1737,7 @@ fn review_space_invite(data_dir: &Path, sid: &str, cid: &str) -> Result<ExitCode
         "Space {name:?} ({sid:?})\nCurrent members: {}",
         members.len()
     );
-    if space_record_flag(&preview, "legacy_record").ok_or(INVALID)? {
+    if legacy {
         eprintln!("{LEGACY_SPACE_WARNING}");
     }
     let verification = if verified { "verified" } else { "unverified" };

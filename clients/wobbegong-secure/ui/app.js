@@ -2056,6 +2056,7 @@
 
   function openModal(modalId) {
     clearSpaceDialogs();
+    if (state.spaceInviteScope) clearSpaceInviteReview();
     if (state.spaceInviteScope?.revoke) clearSpaceRevokeReview();
     if (activeModal === el("modal-recovery")) clearRecoveryWarning();
     if (modalId !== "modal-mesh") clearWifiScan();
@@ -5055,7 +5056,7 @@
       const updated = normalizeContact(data.contact || data);
       if (updated) {
         upsertContact(updated);
-        if (state.spaceInviteScope?.revoke) renderInspectorMembersPane();
+        if (state.spaceInviteScope?.revoke || state.spaceInviteScope?.review) renderInspectorMembersPane();
         renderSidebar();
         renderConversationHeader();
         updateSecurityInspector();
@@ -16010,7 +16011,7 @@
   }
 
   function syncInspectorButton() {
-    if (!inspectorVisible() && state.spaceInviteScope?.review) clearSpaceInviteReview();
+    if (!inspectorVisible() && state.spaceInviteScope) clearSpaceInviteReview();
     if (!inspectorVisible() && state.spaceInviteScope?.revoke) clearSpaceRevokeReview();
     el("btn-toggle-inspector").setAttribute("aria-expanded", String(inspectorVisible()));
   }
@@ -16025,7 +16026,7 @@
   }
 
   function setInspectorTab(tabName) {
-    if (tabName !== "members" && state.spaceInviteScope?.review) clearSpaceInviteReview();
+    if (tabName !== "members" && state.spaceInviteScope) clearSpaceInviteReview();
     if (tabName !== "members" && state.spaceInviteScope?.revoke) clearSpaceRevokeReview();
     if (tabName !== "security" && state.dmBlockPrompt) cancelDmBlockPrompt();
     state.inspectorTab = tabName;
@@ -16295,7 +16296,8 @@
     select.value = eligible.some((contact) => contact.contact_id === selectedContact)
       ? selectedContact : "";
     if (selectedContact !== select.value) clearSpaceInviteCode();
-    if (state.spaceInviteScope?.review && !spaceInviteReviewCurrent(owner)) clearSpaceInviteReview();
+    const preview = state.spaceInviteScope?.review;
+    if (preview && !matchesSpaceInvite(owner, preview)) clearSpaceInviteReview();
   }
 
   function spaceInviteRecipient(contact) {
@@ -16306,32 +16308,31 @@
     return el("space-invite-contact-manual").value.trim() || el("space-invite-contact-select").value;
   }
 
-  function spaceInviteReview(owner) {
+  function matchesSpaceInvite(owner, preview) {
     const id = spaceInviteTarget();
     const contact = state.contacts.find(c => c.contact_id === id);
-    if (!owner || !contact || owner.revoked_members.includes(id)) return null;
-    return {
-      spaceName: owner.name,
-      legacyRecord: owner.legacy_record,
-      contact_id: id,
-      review: {
-        owner_id: owner.owner_id,
-        epoch: owner.epoch,
-        members: [...owner.members].sort(),
-        alias: contact.alias,
-        verified: contact.verified,
-      },
-    };
-  }
-
-  function spaceInviteReviewCurrent(owner) {
-    // A second owner session can add someone without changing the epoch.
-    const saved = state.spaceInviteScope?.review;
-    return saved && JSON.stringify(saved) === JSON.stringify(spaceInviteReview(owner));
+    const review = preview?.review;
+    // A second owner session can add someone without changing the epoch. Compare
+    // the full audience, preserving the host's original order for confirmation.
+    return owner && contact && !owner.revoked_members.includes(id) && review &&
+      preview.space_id === owner.space_id && review.space_id === owner.space_id &&
+      preview.space_name === owner.name && review.space_name === owner.name &&
+      preview.legacy_record === owner.legacy_record && review.legacy_record === owner.legacy_record &&
+      preview.contact_id === id && review.contact_id === id &&
+      review.owner_id === owner.owner_id && review.epoch === owner.epoch &&
+      review.alias === contact.alias && review.verified === contact.verified &&
+      Array.isArray(review.members) && review.members.every(nonemptyText) &&
+      JSON.stringify([...review.members].sort()) === JSON.stringify([...owner.members].sort());
   }
 
   function clearSpaceInviteReview() {
-    if (state.spaceInviteScope) state.spaceInviteScope.review = null;
+    const scope = state.spaceInviteScope;
+    if (scope) {
+      scope.review = null;
+      if (scope.checking) el("space-invite-submit").disabled = false;
+      scope.checking = null;
+    }
+    el("space-invite-submit").textContent = "Review invite";
     el("space-invite-review").classList.add("hidden");
     el("space-invite-details").open = false;
     el("space-invite-recipient").textContent = "";
@@ -16343,7 +16344,10 @@
 
   function clearSpaceInviteCode() {
     clearSpaceInviteReview();
-    if (state.spaceInviteScope) state.spaceInviteScope.code = "";
+    if (state.spaceInviteScope) {
+      state.spaceInviteScope.grant = null;
+      state.spaceInviteScope.code = "";
+    }
     clearManualCodeCopy(el("btn-copy-space-invite"));
     el("space-invite-code-out").textContent = "";
     el("space-invite-output-wrap").classList.add("hidden");
@@ -17979,14 +17983,14 @@
       JSON.stringify(review.members) === JSON.stringify([...space.members].sort());
   }
 
-  function spaceRevokeVisible() {
+  function spaceMemberControlsVisible() {
     return inspectorVisible() && !el("inspector-members-pane").classList.contains("hidden") && !activeModal;
   }
 
   async function reviewSpaceRevoke(memberId) {
     const scope = state.spaceInviteScope;
     const owner = scope && currentOwnedSpace(scope.spaceId);
-    if (!owner || scope.revoking || scope.epoch !== owner.epoch || !spaceRevokeVisible()) return;
+    if (!owner || scope.revoking || scope.epoch !== owner.epoch || !spaceMemberControlsVisible()) return;
     clearSpaceRevokeReview();
     if (memberId === owner.owner_id || !owner.members.includes(memberId)) {
       clearSpaceRevokeReview("Choose a current member other than yourself.");
@@ -17997,7 +18001,7 @@
     input.value = memberId;
     const request = scope.revoke = { memberId };
     const current = () => scope === state.spaceInviteScope && scope.revoke === request &&
-      input.value.trim() === memberId && spaceRevokeVisible();
+      input.value.trim() === memberId && spaceMemberControlsVisible();
     const status = el("space-revoke-status");
     status.textContent = "Checking this member…";
     el("space-revoke-submit").disabled = true;
@@ -18026,7 +18030,7 @@
 
   async function confirmSpaceRevoke() {
     const scope = state.spaceInviteScope;
-    if (!scope?.revoke?.review || scope.revoking || !spaceRevokeVisible()) return;
+    if (!scope?.revoke?.review || scope.revoking || !spaceMemberControlsVisible()) return;
     const { memberId, review } = scope.revoke;
     const spaceId = scope.spaceId;
     if (memberId !== el("space-revoke-member-input").value.trim() ||
@@ -19187,13 +19191,12 @@
       el("space-invite-contact-select").value = "";
       clearSpaceInviteCode();
     });
-    el("space-invite-form").addEventListener("submit", (ev) => {
+    el("space-invite-form").addEventListener("submit", async (ev) => {
       ev.preventDefault();
       const scope = state.spaceInviteScope;
       const owner = scope && currentOwnedSpace(scope.spaceId);
-      if (!owner || scope.epoch !== owner.epoch || el("space-invite-submit").disabled) {
-        return;
-      }
+      const submit = el("space-invite-submit");
+      if (!owner || scope.epoch !== owner.epoch || scope.review || submit.disabled || !spaceMemberControlsVisible()) return;
       const contactId = spaceInviteTarget();
       if (scope.revoke) clearSpaceRevokeReview();
       if (!contactId) {
@@ -19209,19 +19212,37 @@
         return;
       }
       if (!scope.lifting) el("space-lift-status").textContent = "";
-      const saved = spaceInviteReview(owner);
-      if (!saved) {
+      if (!state.contacts.some(c => c.contact_id === contactId)) {
         showToast("Choose a saved contact or paste their full account ID.", "error");
         return;
       }
+      const request = scope.checking = {};
+      const current = () => scope === state.spaceInviteScope && scope.checking === request;
+      submit.disabled = true;
+      submit.textContent = "Checking recipient…";
+      let saved;
+      try {
+        saved = await apiRequest("POST", "/api/v1/spaces/" + encodeURIComponent(scope.spaceId) +
+          "/invite-review", { contact_id: contactId });
+        if (!current() || !spaceMemberControlsVisible() || spaceInviteTarget() !== contactId) return;
+        if (!matchesSpaceInvite(currentOwnedSpace(scope.spaceId), saved)) {
+          showToast("Contact or Space changed. Review the invite again.", "error");
+          return;
+        }
+      } catch {
+        if (current()) showToast("Invite review unavailable. Check the roster and your app version before trying again.", "error");
+        return;
+      } finally {
+        if (current()) clearSpaceInviteReview();
+      }
       scope.review = saved;
       const existing = saved.review.members.includes(contactId);
-      el("space-invite-recipient").textContent = spaceInviteRecipient({ ...saved.review, contact_id: contactId });
-      el("space-invite-account").textContent = contactId;
-      el("space-invite-record-warning").textContent = spaceRecordWarning(saved.legacyRecord, true);
+      el("space-invite-recipient").textContent = spaceInviteRecipient(saved.review);
+      el("space-invite-account").textContent = saved.contact_id;
+      el("space-invite-record-warning").textContent = spaceRecordWarning(saved.legacy_record, true);
       el("space-invite-audience").textContent = existing
-        ? "This contact already belongs to “" + owner.name + "”. A new invite resends access to the Space, including earlier messages."
-        : "This contact will immediately join “" + owner.name + "” and may see earlier messages in all channels and threads.";
+        ? "This contact already belongs to “" + saved.space_name + "”. A new invite resends access to the Space, including earlier messages."
+        : "This contact will immediately join “" + saved.space_name + "” and may see earlier messages in all channels and threads.";
       el("space-invite-confirm").textContent = existing ? "Reissue invite" : "Add member";
       el("space-invite-submit").classList.add("hidden");
       el("space-invite-review").classList.remove("hidden");
@@ -19233,27 +19254,29 @@
     });
     el("space-invite-confirm").addEventListener("click", async () => {
       const scope = state.spaceInviteScope;
-      if (!scope?.review || el("space-invite-submit").disabled) return;
-      if (!spaceInviteReviewCurrent(currentOwnedSpace(scope.spaceId))) {
+      if (!scope?.review || el("space-invite-submit").disabled || !spaceMemberControlsVisible()) return;
+      if (!matchesSpaceInvite(currentOwnedSpace(scope.spaceId), scope.review)) {
         clearSpaceInviteReview();
         showToast("Contact or Space changed. Review the invite again.", "error");
         return;
       }
       const { contact_id: contactId, review } = scope.review;
       clearSpaceInviteReview();
+      scope.grant = review;
       setSpaceInviteBusy(true);
       try {
         const res = await apiRequest(
           "POST",
-          "/api/v1/spaces/" + encodeURIComponent(scope.spaceId) + "/invite",
+          "/api/v1/spaces/" + encodeURIComponent(scope.spaceId) + "/invite-reviewed",
           { contact_id: contactId, review }
         );
-        if (scope !== state.spaceInviteScope || spaceInviteTarget() !== contactId) {
-          return;
-        }
+        if (scope !== state.spaceInviteScope || scope.grant !== review || spaceInviteTarget() !== contactId ||
+            !spaceMemberControlsVisible() || !currentOwnedSpace(scope.spaceId)) return;
+        if (res.epoch !== review.epoch || typeof res.space_invite_code !== "string" ||
+            !/^WBG0:[A-Za-z0-9_-]+$/.test(res.space_invite_code)) throw new Error("unconfirmed");
         clearManualCodeCopy(el("btn-copy-space-invite"));
-        scope.code = String(res.space_invite_code || "");
-        el("space-invite-code-out").textContent = scope.code ? shortId(scope.code) : "";
+        scope.code = res.space_invite_code;
+        el("space-invite-code-out").textContent = shortId(scope.code);
         el("space-invite-output-wrap").classList.remove("hidden");
         showToast(review.members.includes(contactId) ? "Invite reissued." : "Member added. The invite code is ready.", "success");
       } catch (err) {
@@ -19263,10 +19286,13 @@
           return;
         }
         if (scope === state.spaceInviteScope) {
-          showToast("Invite not confirmed. Check membership before trying again. " + err.message, "error");
+          showToast("Invite not confirmed. Check membership before trying again.", "error");
         }
       } finally {
-        if (scope === state.spaceInviteScope) setSpaceInviteBusy(false);
+        if (scope === state.spaceInviteScope) {
+          scope.grant = null;
+          setSpaceInviteBusy(false);
+        }
       }
     });
 

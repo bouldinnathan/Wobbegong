@@ -12944,24 +12944,57 @@ async fn full_blind_relay_e2ee_protocol_and_revocation_flow() {
         .unwrap()
         .to_string();
 
-    // Alice invites Bob and Eve to Space (`epoch = 1`), and both join.
-    let (_, bob_sp_inv) = alice_api
-        .post(
-            &format!("/api/v1/spaces/{}/invite", pct_seg(&space_id)),
-            json!({ "contact_id": bob_id }),
+    // The paired UI must review the exact contact and Space before a grant.
+    let ui = alice
+        .spawn_ui_gateway("127.0.0.1:0".parse().unwrap())
+        .await
+        .unwrap();
+    let cookie = pair_ui_gateway(&alice, ui).await;
+    let post = async |path: &str, body: Value| {
+        let (code, _, bytes) =
+            ui_gateway_request(ui, "POST", path, Some(&cookie), Some(&body)).await;
+        (
+            code,
+            serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
         )
-        .await;
+    };
+    let invite = format!("/api/v1/spaces/{}/invite", pct_seg(&space_id));
+    let grant = format!("{invite}-reviewed");
+    let recipient = json!({"contact_id": bob_id});
+    assert_eq!(post(&invite, recipient.clone()).await.0, 404);
+    assert_eq!(post(&grant, recipient.clone()).await.0, 400);
+    let (code, details) = post(&format!("{invite}-review"), recipient).await;
+    assert_eq!(code, 200);
+    let reviewed = &details["review"];
+    assert_eq!(reviewed["space_name"], "Research Guild");
+    assert_eq!(reviewed["members"], json!([alice_id]));
+    assert_eq!(reviewed["contact_id"], bob_id);
+    let mut incomplete = reviewed.clone();
+    incomplete.as_object_mut().unwrap().remove("legacy_record");
+    assert_eq!(
+        post(&grant, json!({"contact_id": bob_id, "review": incomplete}))
+            .await
+            .0,
+        400
+    );
+    assert_eq!(
+        post(&grant, json!({"contact_id": eve_id, "review": reviewed}))
+            .await
+            .0,
+        409
+    );
+    let (code, bob_sp_inv) = post(&grant, json!({"contact_id": bob_id, "review": reviewed})).await;
+    assert_eq!(code, 200);
     let revoke = format!("/api/v1/spaces/{}/revoke", pct_seg(&space_id));
     let preview = format!("{revoke}-review");
     let commit = format!("{revoke}-reviewed");
     let (code, earlier) = alice_api.post(&preview, json!({"member_id": bob_id})).await;
     assert_eq!(code, 200);
-    let (_, eve_sp_inv) = alice_api
-        .post(
-            &format!("/api/v1/spaces/{}/invite", pct_seg(&space_id)),
-            json!({ "contact_id": eve_id }),
-        )
+    // Direct invitations remain available to capability-authenticated host scripts.
+    let (code, eve_sp_inv) = alice_api
+        .post(&invite, json!({ "contact_id": eve_id }))
         .await;
+    assert_eq!(code, 200);
 
     // Eve's invitation changes the audience without advancing the epoch.
     assert_eq!(earlier["epoch"], 1);
@@ -13352,19 +13385,6 @@ async fn full_blind_relay_e2ee_protocol_and_revocation_flow() {
 
     // 7. Cryptographic Member Revocation (`Epoch 1 -> Epoch 2`)!
     // Alice revokes Eve -> rotates SpaceEpochKey to Epoch 2 wrapped ONLY for `[Alice, Bob]`.
-    let ui = alice
-        .spawn_ui_gateway("127.0.0.1:0".parse().unwrap())
-        .await
-        .unwrap();
-    let cookie = pair_ui_gateway(&alice, ui).await;
-    let post = async |path: &str, body: Value| {
-        let (code, _, bytes) =
-            ui_gateway_request(ui, "POST", path, Some(&cookie), Some(&body)).await;
-        (
-            code,
-            serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
-        )
-    };
     let target = json!({"member_id": eve_id});
     assert_eq!(bob_api.post(&preview, target.clone()).await.0, 403);
     assert_eq!(post(&revoke, target.clone()).await.0, 404);

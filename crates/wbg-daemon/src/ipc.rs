@@ -2357,9 +2357,18 @@ async fn handle_ipc_connection(
             .await;
     }
 
-    // Keep the legacy direct operation on capability-authenticated host IPC
+    // Keep the legacy direct operations on capability-authenticated host IPC
     // only. Both paired browsers and private WebViews use the shared routes.
     let response = match (parsed.method.as_str(), path.as_slice()) {
+        ("POST", ["api", "v1", "spaces", space_id, "invite"]) => {
+            match parse_json_body::<InviteSpaceMemberRequest>(&body.bytes) {
+                Ok(req) => core
+                    .invite_space_member(space_id, req)
+                    .await
+                    .and_then(to_val),
+                Err(error) => Err(error),
+            }
+        }
         ("POST", ["api", "v1", "spaces", space_id, "revoke"]) => {
             match parse_json_body::<RevokeSpaceMemberRequest>(&body.bytes) {
                 Ok(req) => core
@@ -2899,23 +2908,14 @@ async fn dispatch_json_route(
             core.review_space_invitation(space_id, &req.contact_id)
                 .await
         }
-        (
-            "POST",
-            [
-                "api",
-                "v1",
-                "spaces",
-                space_id,
-                action @ ("invite" | "invite-reviewed"),
-            ],
-        ) => {
+        ("POST", ["api", "v1", "spaces", space_id, "invite-reviewed"]) => {
             let req: InviteSpaceMemberRequest = parse_json_body(body)?;
-            if *action == "invite-reviewed"
-                && !req
-                    .review
-                    .as_ref()
-                    .is_some_and(|review| review.space_id.is_some() && review.contact_id.is_some())
-            {
+            if !req.review.as_ref().is_some_and(|review| {
+                review.space_id.is_some()
+                    && review.space_name.is_some()
+                    && review.legacy_record.is_some()
+                    && review.contact_id.is_some()
+            }) {
                 return Err(DaemonError::InvalidInput(
                     "review this Space invitation first".into(),
                 ));

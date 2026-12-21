@@ -454,6 +454,8 @@ impl DaemonCore {
             .ok_or_else(|| DaemonError::NotFound("contact".into()))?;
         let review = crate::types::SpaceInviteReview {
             space_id: Some(space.space_id.clone()),
+            space_name: Some(space.name.clone()),
+            legacy_record: Some(legacy_space_record(&space)),
             contact_id: Some(contact.contact_id.clone()),
             owner_id: space.owner_id.clone(),
             epoch: space.epoch,
@@ -463,7 +465,7 @@ impl DaemonCore {
         };
         Ok(json!({
             "space_id": space.space_id, "space_name": space.name,
-            "legacy_record": legacy_space_record(&space),
+            "legacy_record": review.legacy_record,
             "contact_id": contact.contact_id, "review": review,
         }))
     }
@@ -503,6 +505,13 @@ impl DaemonCore {
                     .as_ref()
                     .is_some_and(|id| id != &space.space_id)
                     || review
+                        .space_name
+                        .as_ref()
+                        .is_some_and(|name| name != &space.name)
+                    || review
+                        .legacy_record
+                        .is_some_and(|legacy| legacy != legacy_space_record(&space))
+                    || review
                         .contact_id
                         .as_ref()
                         .is_some_and(|id| id != &contact_id)
@@ -518,6 +527,10 @@ impl DaemonCore {
                         "refresh the Space and review the recipient and members again".into(),
                     ));
                 }
+            } else if rt.vault.dm_removed(&contact_id)? {
+                return Err(DaemonError::Forbidden(
+                    "restore the contact before inviting them".into(),
+                ));
             }
             Self::check_space_exclusion(&space, &contact_id)?;
 
