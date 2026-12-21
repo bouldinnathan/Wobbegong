@@ -20,7 +20,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
-use wbg_daemon::config::{RouterLimits, default_router_directory};
+use wbg_daemon::config::{RouterLimits, RouterMailboxMode, default_router_directory};
 use wbg_daemon::{
     CAPABILITY_HEADER, DISCORD_ARCHIVE_MAX_MESSAGES, DISCORD_ARCHIVE_MAX_SOURCE_BYTES,
     DISCORD_ARCHIVE_MAX_SOURCE_PARTS, DISCORD_ARCHIVE_SNAPSHOT_FORMAT, DaemonConfig, DaemonError,
@@ -1400,6 +1400,98 @@ fn print_router_activity(result: &serde_json::Value) {
     }
 }
 
+const MAILBOX_HELP: &str = concat!(
+    "  off     Disable background mail. Normal queued delivery continues when a device reconnects.\n",
+    "  checks  Let an authenticated device ask whether mail is waiting.\n",
+    "  copies  Also let it fetch up to 120 KiB of its sealed mail without acknowledging delivery.\n",
+    "Each phone must opt in separately. Changes take effect when the router restarts."
+);
+
+fn mailbox_mode(choice: &str) -> Result<RouterMailboxMode, String> {
+    match choice {
+        "off" => Ok(RouterMailboxMode::Off),
+        "checks" => Ok(RouterMailboxMode::Checks),
+        "copies" => Ok(RouterMailboxMode::Copies),
+        _ => Err("Choose off, checks or copies.".into()),
+    }
+}
+
+#[derive(serde::Serialize)]
+struct RouterMailboxStatus {
+    saved: RouterMailboxMode,
+    configured: bool,
+    effective: Option<RouterMailboxMode>,
+    eligible: Option<bool>,
+}
+
+fn router_mailbox(
+    dir: &Path,
+    change: Option<RouterMailboxMode>,
+) -> Result<RouterMailboxStatus, String> {
+    let saved = if change == Some(RouterMailboxMode::Off) {
+        // Recovery must work even if a damaged preference prevents startup.
+        None
+    } else {
+        RouterMailboxMode::load(dir).map_err(
+            |_| "Cannot read the saved mailbox setting. Check permissions or save off to reset it.",
+        )?
+    };
+    let live = send_ipc_request(dir, "GET", "/api/v1/status", None)
+        .ok()
+        .filter(|(code, _)| *code == 200)
+        .and_then(|(_, status)| {
+            let router = status.get("router")?;
+            let mode = mailbox_mode(router["mailbox_background_mode"].as_str()?).ok()?;
+            Some((mode, router["mailbox_background_eligible"].as_bool()?))
+        });
+    if let Some(mode) = change {
+        if mode != RouterMailboxMode::Off && !matches!(live, Some((_, true))) {
+            return Err("Start an up-to-date managed router in this directory with private or loopback listening and advertised addresses before enabling background mail.".into());
+        }
+        mode.save(dir).map_err(|err| err.to_string())?;
+    }
+    let saved = change.or(saved);
+    Ok(RouterMailboxStatus {
+        saved: saved.unwrap_or_default(),
+        configured: saved.is_some(),
+        effective: live.map(|(mode, _)| mode),
+        eligible: live.map(|(_, eligible)| eligible),
+    })
+}
+
+fn router_mailbox_command(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
+    const USAGE: &str = "wbg [--data-dir DIR] router mailbox [off|checks|copies]";
+    let change = match args {
+        [] => None,
+        [flag] if flag == "--help" || flag == "-h" => {
+            println!("Usage: {USAGE}\n{MAILBOX_HELP}");
+            return Ok(ExitCode::SUCCESS);
+        }
+        [mode] => Some(mailbox_mode(mode)?),
+        _ => return Err(format!("Usage: {USAGE}")),
+    };
+    let status = router_mailbox(dir, change)?;
+    println!("{}", json!(status));
+    if status.effective.is_none() {
+        eprintln!("Running mode unavailable. The router may be stopped or need an update.");
+    }
+    if let Some(mode) = change {
+        if mode == RouterMailboxMode::Off {
+            eprintln!("Normal queued delivery continues when a device reconnects.");
+        } else {
+            eprintln!(
+                "Each phone must opt in separately. Background requests do not acknowledge delivery."
+            );
+        }
+        eprintln!("Saved. Restart the managed router using this directory to apply the setting.");
+        #[cfg(target_os = "linux")]
+        if default_router_directory().as_deref() == Some(dir) {
+            eprintln!("For an APT or pacman router, run wbg updates restart router now");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn router_limits_command(data_dir: &Path, args: &[String]) -> Result<ExitCode, String> {
     const USAGE: &str = "wbg router limits [--media-mib N] [--local-reserve-mib N] [--retention-hours N] [--forward-kib-s N] [--serve-kib-s N]\n       wbg router limits suggested\n       wbg router limits default";
     if args == ["--help"] || args == ["-h"] {
@@ -1727,7 +1819,7 @@ fn router_links_command(data_dir: &Path, args: &[String]) -> Result<ExitCode, St
         }
         _ => {
             return Err(
-                "Use wbg router key, invite, claim, unclaim, fingerprint, links, status, settings, limits, drain, storage usage, media relay-uploads, media withdraw, approve [FINGERPRINT] or revoke [FINGERPRINT].".into(),
+                "Use wbg router key, invite, claim, unclaim, fingerprint, links, status, settings, mailbox, limits, drain, storage usage, media relay-uploads, media withdraw, approve [FINGERPRINT] or revoke [FINGERPRINT].".into(),
             );
         }
     };
@@ -4151,6 +4243,7 @@ fn usage_text() -> &'static str {
         "  router traffic share       Let the linked account read new traffic totals for up to one hour\n",
         "  router traffic stop-sharing  End access to traffic totals immediately\n",
         "  router settings            Manage the installed Linux router and new media copies\n",
+        "  router mailbox [off|checks|copies]  Show or change background mail for opted-in phones\n",
         "  router limits [suggested|default]  Show configured limits, preview suggestions or save fixed defaults\n",
         "  router limits [--media-mib N] [--local-reserve-mib N] [--retention-hours N] [--forward-kib-s N] [--serve-kib-s N]\n",
         "    Save any subset for the next restart. Forwarding and serving each allow 128 to 1024 KiB/s.\n",
@@ -4626,6 +4719,12 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
             }
             [_, cmd, options @ ..] if cmd == "traffic" => {
                 return router_traffic_command(
+                    explicit.as_deref().ok_or("Missing router directory")?,
+                    options,
+                );
+            }
+            [_, cmd, options @ ..] if cmd == "mailbox" => {
+                return router_mailbox_command(
                     explicit.as_deref().ok_or("Missing router directory")?,
                     options,
                 );

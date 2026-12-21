@@ -55,6 +55,30 @@ wbg router links
 Check that the incoming link is connected and approved. Send a direct
 message in each direction to check delivery.
 
+## Background mail
+
+Under **Configuration → Background mail**, choose a mode, save and restart.
+Keep **off** on the first start and whenever **Private network** is disabled.
+
+| Mode | What the router allows |
+| --- | --- |
+| **off** (default) | Normal delivery of queued mail when devices reconnect. No background checks or copies. |
+| **checks** | An authenticated device can ask whether it has waiting mail. |
+| **copies** | The same check plus a download of up to 120 KiB of the device's sealed mail per request. The original stays queued for normal delivery. |
+
+For either opt-in mode, use the private connection above. Each supported
+Android phone must also opt in separately. The router cannot turn on
+notifications or downloads for a phone. Checking or copying mail does
+not mark messages as delivered or read.
+
+### Resolve a separate mailbox setting
+
+The app refuses to start if a restored profile also contains a Linux CLI
+mailbox preference. Keep the app stopped and back up its data. Move only
+`/data/wobbegong/wobbegong-router/router-mailbox-mode` to a protected
+location outside the profile. Keep every `router-mailbox.id` file and the
+mailboxes directory intact. Review **Background mail** before restarting.
+
 ## Storage and rates
 
 Save and restart to apply changes. The default media limit is **64 MiB**

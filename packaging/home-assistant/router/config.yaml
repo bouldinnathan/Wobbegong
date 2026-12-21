@@ -15,6 +15,7 @@ ports:
   "19410/tcp": null
 options:
   private_network: false
+  mailbox_background: "off"
   upstream: ""
   media_mib: 64
   local_reserve_mib: 0
@@ -23,6 +24,7 @@ options:
   serve_kib_s: 256
 schema:
   private_network: bool
+  mailbox_background: "list(off|checks|copies)"
   upstream: "str?"
   media_mib: int(1,4096)
   local_reserve_mib: int(0,4096)

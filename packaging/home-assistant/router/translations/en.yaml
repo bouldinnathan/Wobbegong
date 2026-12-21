@@ -2,6 +2,9 @@ configuration:
   private_network:
     name: Private network
     description: Leave off for the first start. Enable only on a trusted LAN or VPN. Other apps on the container network may then reach this router.
+  mailbox_background:
+    name: Background mail
+    description: Leave off for normal delivery. With Private network enabled, choose checks to let phones ask whether mail is waiting, or copies to also allow sealed downloads. Each phone must opt in separately. Save and restart to apply.
   upstream:
     name: Upstream router
     description: Leave blank for the first router. To link to another trusted Wobbegong router, enable Private network and enter its private IPv4:PORT#PUBLIC_KEY invitation.

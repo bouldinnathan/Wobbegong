@@ -143,7 +143,8 @@ this first trial.
    if needed and return here. Permission alone starts no checks.
 3. Choose **Enable checks** for notifications alone. To receive a small
    encrypted copy as well, choose **Review copies → Save sealed mail**.
-   The router must allow this separately with `--allow-mailbox-copies`.
+   Ask the router operator to [enable copies](../../docs/ROUTER_LINKS.md#let-a-phone-save-encrypted-mail)
+   and restart the router first.
 4. Leave the app in the background. Return to the same control and
    choose **Turn off** to stop early or before changing modes.
 

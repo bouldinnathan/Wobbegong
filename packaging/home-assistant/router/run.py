@@ -21,6 +21,7 @@ CLI = "/usr/local/bin/wbg"
 DAEMON = "/usr/local/bin/wbgd"
 USER = 19410
 NETWORKS = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
+MAILBOX_FLAGS = {"off": None, "checks": "--allow-mailbox-checks", "copies": "--allow-mailbox-copies"}
 LIMITS = {
     "media_mib": (1, 4096),
     "local_reserve_mib": (0, 4096),
@@ -44,10 +45,16 @@ def options():
     if len(raw) > 8192:
         raise ValueError
     settings = json.loads(raw)
-    if not isinstance(settings, dict) or set(settings) - LIMITS.keys() - {"private_network", "upstream"}:
+    allowed = {"private_network", "upstream", "mailbox_background"}
+    if not isinstance(settings, dict) or set(settings) - LIMITS.keys() - allowed:
         raise ValueError
     if type(settings.get("private_network")) is not bool:
         raise ValueError
+    mode = settings.setdefault("mailbox_background", "off")
+    if not isinstance(mode, str) or mode not in MAILBOX_FLAGS:
+        raise SystemExit("Choose off, checks or copies for Background mail.")
+    if mode != "off" and not settings["private_network"]:
+        raise SystemExit("Set Background mail to off while Private network is disabled.")
     for field, (low, high) in LIMITS.items():
         number = settings.get(field)
         if type(number) is not int or not low <= number <= high:
@@ -158,9 +165,20 @@ def main():
     address = container_address() if networked else "127.0.0.1"
     upstream = settings.get("upstream") if networked else None
     fresh = enter_profile(networked)
+    # A restored CLI preference could enable background access even when the
+    # app sends no flags. Preserve the file for the operator to resolve.
+    try:
+        (STATE / "router-mailbox-mode").lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        raise SystemExit("Separate mailbox setting found. Stop the app and follow the "
+                         "Background mail recovery steps in Documentation.")
     router = [DAEMON, "--managed-router", "--relay", "--allow-pinned-remote-relays",
               "--no-relay-discovery", "--bootstrap-relay", upstream or "none",
               "--data-dir", STATE, "--listen-addr", f"{address}:19410"]
+    if flag := MAILBOX_FLAGS[settings["mailbox_background"]]:
+        router.append(flag)
     limits = [CLI, "--data-dir", STATE, "router", "limits"]
     if fresh:
         # The CLI only edits a router after it has established its role.

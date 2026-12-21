@@ -294,12 +294,29 @@ and ask senders to check pending DMs before resending.
 
 ### Check for waiting mail without collecting it
 
-Development builds after v0.1.4 include an optional router feature for
-the Android notification trial. It is off by default. On a trusted private
-test network, an operator can add `--allow-mailbox-checks` to a managed
-`wbgd` router's existing startup arguments. Remove the flag and restart
-to disable it. It uses the existing router TCP port. No new port is
-needed. Do not forward this trial endpoint to the internet. Both the
+On development builds after v0.1.4, run `wbg router settings` on the
+installed Linux router and choose **mailbox**. Choose **checks** for a
+yes/no notification or **copies** to also let a phone save sealed mail.
+Choose **off** to stop both. Off is the default and leaves ordinary delivery
+working. Each phone must opt in separately. Restart when prompted to apply
+a change. This briefly pauses forwarding.
+
+For an APT or pacman router on a trusted private test network, these
+commands enable notifications and show the result.
+
+```sh
+wbg router mailbox checks
+wbg updates restart router now
+wbg router mailbox
+```
+
+Compare `saved` with `effective` to check whether a restart is pending.
+If `configured` is false, startup flags control the mode. An older or
+stopped daemon can report unknown status. A manual managed `wbgd` launch
+can use `--allow-mailbox-checks`. Remove any conflicting startup flag
+before restarting with a saved setting.
+
+No extra port is needed. Do not forward this trial endpoint to the internet. Both the
 listener and the observed source must be loopback, private IPv4 or IPv6
 unique local addresses. A forwarding device can hide the true source.
 
@@ -320,8 +337,9 @@ can schedule checks with separate consent. Physical verification is pending.
 
 ### Let a phone save encrypted mail
 
-For the Android development trial, a managed private router can use
-`--allow-mailbox-copies` in place of `--allow-mailbox-checks`. The stronger
+For the Android development trial, run `wbg router mailbox copies` on a
+running private managed router, then restart it as above. For a manual
+launch, use `--allow-mailbox-copies` in place of `--allow-mailbox-checks`. The stronger
 permission also supports notifications alone. It is off by default.
 Keep TCP 19410 restricted to trusted peers. Start with the same private
 listen address and approved upstream as before.

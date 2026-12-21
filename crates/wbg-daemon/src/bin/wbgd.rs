@@ -13,8 +13,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use wbg_daemon::{
-    DaemonConfig, DaemonError, DaemonHandle, parse_media_quota_mib, parse_media_relay_limit,
-    parse_strict_loopback_ipc_addr, parse_vault_profile,
+    DaemonConfig, DaemonError, DaemonHandle, config::RouterMailboxMode, parse_media_quota_mib,
+    parse_media_relay_limit, parse_strict_loopback_ipc_addr, parse_vault_profile,
 };
 use wbg_overlay::node::is_relay_advertise_addr;
 use wbg_overlay::onion::parse_peer_spec;
@@ -306,6 +306,20 @@ where
     cfg.managed_router = managed_router;
     cfg.allow_mailbox_checks = allow_mailbox_checks || allow_mailbox_copies;
     cfg.allow_mailbox_copies = allow_mailbox_copies;
+    if managed_router {
+        if allow_mailbox_checks && allow_mailbox_copies {
+            return Err("Choose one mailbox flag. --allow-mailbox-copies already includes checks.");
+        }
+        if let Some(saved) = RouterMailboxMode::load(&cfg.data_dir).map_err(|_| {
+            "Cannot load the router mailbox setting. Check permissions or run wbg router mailbox off."
+        })? {
+            if cfg.allow_mailbox_checks && cfg.mailbox_background_mode() != saved {
+                return Err("The startup mailbox flag conflicts with the saved setting. Remove the flag and restart to use the saved setting.");
+            }
+            cfg.allow_mailbox_checks = saved != RouterMailboxMode::Off;
+            cfg.allow_mailbox_copies = saved == RouterMailboxMode::Copies;
+        }
+    }
     cfg.private_router_directory = private_router_directory;
     cfg.notify_first_router = notify_first_router;
     cfg.advertise_on_lan = advertise_on_lan;
@@ -327,15 +341,14 @@ where
     if !offline {
         cfg.bootstrap_relays = bootstrap_relays;
     }
+    if cfg.allow_mailbox_checks && !cfg.mailbox_background_eligible() {
+        return Err(
+            "Background mail needs private or loopback listening and advertised addresses. Use wbg router mailbox off and remove any mailbox flags before switching to a public address.",
+        );
+    }
     cfg.validate().map_err(|err| match err {
         DaemonError::InvalidInput(_) if private_router_directory => {
             "--bootstrap-relay directory requires private IPv4 addresses and nonzero ports for --listen-addr and any --relay-advertise-addr"
-        }
-        DaemonError::InvalidInput(_) if allow_mailbox_copies => {
-            "--allow-mailbox-copies requires loopback or private addresses for the listener and advertised endpoint"
-        }
-        DaemonError::InvalidInput(_) if allow_mailbox_checks => {
-            "--allow-mailbox-checks requires loopback or private addresses for --listen-addr and any --relay-advertise-addr"
         }
         DaemonError::RemoteTransportDisabled if cfg.overlay_interface.is_some() => {
             "--overlay-interface requires Linux and an experimental-remote disposable-test build"
@@ -824,5 +837,24 @@ mod tests {
                 "{conflict}"
             );
         }
+        use wbg_daemon::config::{RouterMailboxMode as Mode, write_atomic_0600};
+        let root = dir.path();
+        assert!(Mode::Copies.save(root).is_err());
+        write_atomic_0600(&root.join("profile-role"), b"router\n").unwrap();
+        Mode::Checks.save(root).unwrap();
+        assert!(matches!(managed(&[standalone]), Ok(CliAction::Run(cfg))
+            if cfg.mailbox_background_eligible() && cfg.mailbox_background_mode() == Mode::Checks));
+        assert!(managed(&[standalone, copies]).is_err());
+        assert!(managed(&[standalone, "--relay-advertise-addr=198.51.100.5:19410"]).is_err());
+        Mode::Copies.save(root).unwrap();
+        assert!(matches!(managed(&[standalone]), Ok(CliAction::Run(cfg))
+            if cfg.allow_mailbox_copies && cfg.allow_mailbox_checks));
+        assert!(managed(&[standalone, checks]).is_err());
+        write_atomic_0600(&root.join("router-mailbox-mode"), b"checks\ncopies\n").unwrap();
+        assert!(managed(&[standalone]).is_err());
+        Mode::Off.save(root).unwrap();
+        assert!(managed(&[standalone, copies]).is_err());
+        assert!(matches!(managed(&[standalone]), Ok(CliAction::Run(cfg))
+            if !cfg.allow_mailbox_checks && !cfg.allow_mailbox_copies));
     }
 }

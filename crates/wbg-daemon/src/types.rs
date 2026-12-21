@@ -221,6 +221,12 @@ pub enum LanReplyStatus {
 /// Process-local diagnostics from an account-free router.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouterStatus {
+    /// Effective mode, absent when connected to an older router.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mailbox_background_mode: Option<crate::config::RouterMailboxMode>,
+    /// Whether the router can enable background access on its current endpoints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mailbox_background_eligible: Option<bool>,
     /// Absent on daemons predating nearby responder diagnostics.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lan_replies: Option<LanReplyStatus>,

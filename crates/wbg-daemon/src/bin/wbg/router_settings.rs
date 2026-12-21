@@ -269,6 +269,40 @@ fn change_limits(dir: &Path) -> Result<(), String> {
     }
     limits.save(dir).map_err(|err| err.to_string())?;
     println!("Saved. The new limits apply the next time the router starts.");
+    offer_restart("Limits")
+}
+
+fn change_mailbox(dir: &Path) -> Result<(), String> {
+    println!("\nBackground mail for phones");
+    match super::router_mailbox(dir, None) {
+        Ok(status) => {
+            println!(
+                "Saved {}{}    Running {}",
+                status.saved.label(),
+                if status.configured { "" } else { " (default)" },
+                status.effective.map_or("unknown", |mode| mode.label())
+            );
+            if status.eligible != Some(true) {
+                println!(
+                    "Only off is available until a managed router is running on private or loopback addresses."
+                );
+            }
+        }
+        Err(err) => println!("{err}"),
+    }
+    println!("{}", super::MAILBOX_HELP);
+    let choice = ask("Type off, checks or copies, or press Enter to cancel. ")?;
+    if choice.is_empty() || choice == "cancel" {
+        return Ok(());
+    }
+    let mode = super::mailbox_mode(&choice)?;
+    // Recheck the current daemon after the owner has made a choice.
+    super::router_mailbox(dir, Some(mode))?;
+    println!("Saved {} for the next router start.", mode.label());
+    offer_restart("Mailbox setting")
+}
+
+fn offer_restart(saved: &str) -> Result<(), String> {
     if inspect_service().is_some_and(|state| state.active)
         && matches!(
             ask("Restart the router now? Forwarding will pause briefly. [y/N] ")?.as_str(),
@@ -276,7 +310,7 @@ fn change_limits(dir: &Path) -> Result<(), String> {
         )
     {
         match activate(&["try-restart"]) {
-            Err(reason) => println!("Limits saved. No restart requested. {reason}"),
+            Err(reason) => println!("{saved} saved. No restart requested. {reason}"),
             Ok(true) if inspect_service().is_some_and(|state| state.active) => {
                 println!("Router restarted.");
             }
@@ -350,6 +384,7 @@ pub(super) fn run() -> Result<ExitCode, String> {
             println!("  off     Stop forwarding and disable automatic startup. Delivery may pause");
         }
         println!("  limits  Edit media quota, reserve, retention, forwarding and serving rates");
+        println!("  mailbox  Manage background checks and sealed mail copies for phones");
         match draining {
             Some(false) => {
                 println!(
@@ -384,6 +419,11 @@ pub(super) fn run() -> Result<ExitCode, String> {
             "limits" => {
                 if let Err(err) = change_limits(&dir) {
                     println!("Could not complete the limits change. {err}");
+                }
+            }
+            "mailbox" => {
+                if let Err(err) = change_mailbox(&dir) {
+                    println!("{err}");
                 }
             }
             action @ ("drain" | "cancel") if draining == Some(action == "cancel") => {

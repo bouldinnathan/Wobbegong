@@ -1267,6 +1267,8 @@ impl DaemonCore {
             relay_addr,
             relay_connections: Some(relay_connections),
             router: self.config.relay_enabled.then(|| RouterStatus {
+                mailbox_background_mode: Some(self.config.mailbox_background_mode()),
+                mailbox_background_eligible: Some(self.config.mailbox_background_eligible()),
                 forward_kib_s: Some(self.config.relay_forward_kib_s),
                 serve_kib_s: Some(self.config.relay_serve_kib_s),
                 draining,

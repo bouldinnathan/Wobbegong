@@ -561,7 +561,9 @@ network distinguished empty from waiting on a private router. Cancelling
 before connection stopped the exchange. Two checks left the queued DM intact. Unlocking collected it
 once and returned a receipt.
 
-With separate permission on the router and phone, the worker can now
+The [Linux router menu](ROUTER_LINKS.md#check-for-waiting-mail-without-collecting-it)
+offers **off**, **checks** and **copies**. It shows both saved and running
+permissions. With separate permission on the router and phone, the worker can
 save a batch of sealed mail for up to eight hours. It leaves the originals
 on the router. In a local trial, the recipient unlocked offline and read
 the DM after the router stopped. Reconnecting collected the original
@@ -776,7 +778,9 @@ The [local Home Assistant router](LINUX_HOSTING.md#stage-a-local-home-assistant-
 can now be staged from a trusted Linux amd64 build. In an isolated Linux
 network, its unprivileged daemon started on loopback and reopened on a
 private bridge with the same fingerprint, a 38 MiB quota and 13-hour
-retention. A missing state folder stopped networked startup. Supervisor
+retention. A missing state folder stopped networked startup. The app
+now offers the same three background mail modes on a private bridge.
+Background mail starts off. Supervisor
 installation, an actual app upgrade with stored data and NAS hardware
 remain open.
 

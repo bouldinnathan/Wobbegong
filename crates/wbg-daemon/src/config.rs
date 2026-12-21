@@ -43,6 +43,7 @@ const ROUTER_MAILBOX_FILENAME: &str = "router-mailbox.id";
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const MEDIA_LIMIT_FILENAME: &str = "media-limit-mib";
 const ROUTER_LIMITS_FILENAME: &str = "router-limits.json";
+const ROUTER_MAILBOX_MODE_FILENAME: &str = "router-mailbox-mode";
 const MEDIA_RELAY_LIMIT_FILENAME: &str = "media-relay-limit";
 pub(crate) const NETWORK_PREFERENCES_FILENAME: &str = "network-preferences.json";
 const MAX_MEDIA_LIMIT_FILE_BYTES: u64 = 11;
@@ -246,6 +247,89 @@ mod router_rates {
     }
 }
 
+fn require_router_profile(dir: &Path) -> Result<()> {
+    let mut role = String::new();
+    open_private_local_file(&dir.join(PROFILE_ROLE_FILENAME))
+        .map_err(|_| {
+            DaemonError::InvalidInput(
+                "Start the installed router once before changing its settings.".into(),
+            )
+        })?
+        .take(17)
+        .read_to_string(&mut role)?;
+    if role != "router\n" {
+        return Err(DaemonError::ProfileRoleConflict);
+    }
+    Ok(())
+}
+
+/// Permission granted by a managed router for background mobile mail.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RouterMailboxMode {
+    /// Ordinary foreground collection only.
+    #[default]
+    Off,
+    /// Permit an authenticated yes/no activity check.
+    Checks,
+    /// Also permit a bounded copy without acknowledging the queue.
+    Copies,
+}
+
+impl RouterMailboxMode {
+    /// Stable command line and local setting name.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Checks => "checks",
+            Self::Copies => "copies",
+        }
+    }
+
+    /// A missing preference permits the operator's explicit startup flags.
+    ///
+    /// # Errors
+    /// An unreadable or invalid policy must never restore a wider permission.
+    pub fn load(dir: &Path) -> Result<Option<Self>> {
+        let file = match open_private_local_file(&dir.join(ROUTER_MAILBOX_MODE_FILENAME)) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let mut data = String::new();
+        file.take(17).read_to_string(&mut data)?;
+        match data.as_str() {
+            "off\n" => Ok(Some(Self::Off)),
+            "checks\n" => Ok(Some(Self::Checks)),
+            "copies\n" => Ok(Some(Self::Copies)),
+            _ => Err(DaemonError::InvalidInput(
+                "Reset the saved mailbox setting with wbg router mailbox off.".into(),
+            )),
+        }
+    }
+
+    /// Save a preference for the next managed router start.
+    ///
+    /// # Errors
+    /// Refuse client profiles, links and unsafe files. An explicit off can
+    /// replace a damaged preference without interpreting its contents.
+    pub fn save(self, dir: &Path) -> Result<()> {
+        require_router_profile(dir)?;
+        let path = dir.join(ROUTER_MAILBOX_MODE_FILENAME);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if !is_regular_local_file(&metadata) => {
+                return Err(DaemonError::InvalidInput(
+                    "The saved mailbox setting must be a private regular file.".into(),
+                ));
+            }
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+        write_atomic_0600(&path, format!("{}\n", self.label()).as_bytes())
+    }
+}
+
 impl RouterLimits {
     /// Suggested managed-router limits for the current host. Linux checks
     /// local power and link information once per call without storing it.
@@ -327,18 +411,7 @@ impl RouterLimits {
     /// Rejects invalid limits, client vaults and unsafe or unwritable paths.
     pub fn save(&self, dir: &Path) -> Result<()> {
         self.validate()?;
-        let mut role = String::new();
-        open_local_setting_for_read(&dir.join(PROFILE_ROLE_FILENAME), 16)
-            .map_err(|_| {
-                DaemonError::InvalidInput(
-                    "Start the installed router once before changing limits.".into(),
-                )
-            })?
-            .take(17)
-            .read_to_string(&mut role)?;
-        if role != "router\n" {
-            return Err(DaemonError::ProfileRoleConflict);
-        }
+        require_router_profile(dir)?;
         write_atomic_0600(
             &dir.join(ROUTER_LIMITS_FILENAME),
             &serde_json::to_vec(self)?,
@@ -1057,6 +1130,28 @@ impl DaemonConfig {
         self.allow_pinned_remote_relays && is_pinned_remote_peer_spec(spec)
     }
 
+    /// Both the listening and any advertised address must remain private.
+    #[must_use]
+    pub fn mailbox_background_eligible(&self) -> bool {
+        let private = |addr: SocketAddr| wbg_overlay::node::mailbox_check_ip(addr.ip());
+        self.managed_router
+            && self.relay_enabled
+            && private(self.listen_addr)
+            && self.relay_advertise_addr.is_none_or(private)
+    }
+
+    /// Effective background access for this running router.
+    #[must_use]
+    pub fn mailbox_background_mode(&self) -> RouterMailboxMode {
+        if self.allow_mailbox_copies {
+            RouterMailboxMode::Copies
+        } else if self.allow_mailbox_checks {
+            RouterMailboxMode::Checks
+        } else {
+            RouterMailboxMode::Off
+        }
+    }
+
     /// Validates the IPC bind and the default build's loopback-only overlay.
     ///
     /// # Errors
@@ -1079,17 +1174,12 @@ impl DaemonConfig {
                 "managed routers require explicitly enabled pinned relay mode".into(),
             ));
         }
-        if self.allow_mailbox_checks || self.allow_mailbox_copies {
-            let private = |addr: SocketAddr| wbg_overlay::node::mailbox_check_ip(addr.ip());
-            if !self.managed_router
-                || !private(self.listen_addr)
-                || self.relay_advertise_addr.is_some_and(|addr| !private(addr))
-            {
-                return Err(DaemonError::InvalidInput(
-                    "mailbox checks require a managed router with private or loopback endpoints"
-                        .into(),
-                ));
-            }
+        if self.mailbox_background_mode() != RouterMailboxMode::Off
+            && !self.mailbox_background_eligible()
+        {
+            return Err(DaemonError::InvalidInput(
+                "mailbox checks require a managed router with private or loopback endpoints".into(),
+            ));
         }
         if self.private_router_directory {
             if !self.managed_router
