@@ -338,7 +338,10 @@ Expiry clears local text, reactions and attachment access even for unread
 messages. It cancels queued sends and updates, without sending a removal
 request. Browsers using this vault share the result. A deleted entry
 retains identifiers and delivery information to reject old content.
-Another message can still grant access to the same file.
+File transfers, reuse and scheduled repairs check the source deadline
+even between cleanup runs. Another message can still grant access to
+the same file. Continuing a repair through that separate message
+requires selecting it again.
 
 Messages are stored in the encrypted vault until cleanup. Timers cannot
 recall a packet already handed off or erase a peer's copy, a router's

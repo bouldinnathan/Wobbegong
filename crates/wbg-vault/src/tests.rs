@@ -874,7 +874,7 @@ fn space_revocation_preserves_only_independent_media_grants() {
         ("ee", "dm") => Some([6; 32]),
         _ => None,
     };
-    let allowed = |id| vault.media_handle_allowed(&[id; 32], normalize).unwrap();
+    let allowed = |id| vault.media_handle_allowed(&[id; 32], 0, normalize).unwrap();
     // Redaction removes the original key before a later Space removal can see it.
     let mut post = sample_message("post", MessageScopeKind::Channel, "chan-ops", "");
     post.attachments_json =
@@ -935,6 +935,42 @@ fn space_revocation_preserves_only_independent_media_grants() {
     vault.put_space(&other).unwrap();
     assert!(!allowed(2));
     assert!(allowed(3));
+}
+
+#[test]
+fn expired_dm_media_loses_access_before_cleanup_but_keeps_independent_grants() {
+    let vault = VaultDb::open_in_memory(b"timed-attachments").unwrap();
+    populate_canary_vault(&vault);
+    let contact = "WBG0:bob_id";
+    let normalize = |cid: &str, key: &str| match (cid, key) {
+        ("shared", "first") => Some([1; 32]),
+        ("private", "second") => Some([2; 32]),
+        _ => None,
+    };
+    let mut permanent = sample_message("permanent", MessageScopeKind::Dm, contact, "");
+    permanent.attachments_json = r#"[{"blob_cid":"shared","media_key":"first"}]"#.into();
+    vault.put_message(&permanent).unwrap();
+    vault.set_dm_retention(contact, 1, 0).unwrap().unwrap();
+    let mut timed = sample_message("timed", MessageScopeKind::Dm, contact, "");
+    timed.attachments_json = r#"[{"blob_cid":"shared","media_key":"first"},{"blob_cid":"private","media_key":"second"}]"#.into();
+    vault.put_message(&timed).unwrap();
+    let due = i64::MAX as u64;
+    let source = |id, at| vault.live_dm_attachment_source(id, at).unwrap().is_some();
+    let allowed = |id, at| {
+        vault
+            .media_handle_allowed(&[id; 32], at, normalize)
+            .unwrap()
+    };
+    assert!(source("timed", 0) && allowed(2, 0));
+    assert!(!source("timed", due) && source("permanent", due));
+    assert!(allowed(1, due) && !allowed(2, due) && allowed(3, due));
+    assert!(!vault.get_message("timed").unwrap().unwrap().deleted);
+    assert_eq!(vault.expire_local_dms(due, normalize).unwrap().len(), 1);
+    assert!(allowed(1, due) && !allowed(2, due));
+    vault
+        .apply_tombstone("permanent", &permanent.sender_id, due, normalize)
+        .unwrap();
+    assert!(!allowed(1, due));
 }
 
 #[test]

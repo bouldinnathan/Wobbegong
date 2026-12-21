@@ -3619,16 +3619,34 @@ impl VaultDb {
     pub fn media_handle_allowed(
         &self,
         handle: &[u8; 32],
+        now_ms: u64,
         normalize: impl Fn(&str, &str) -> Option<[u8; 32]>,
     ) -> Result<bool> {
         let conn = self.lock_conn()?;
+        let now = u64_to_sql(now_ms, "media access time")?;
         let revoked: bool = conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM revoked_space_media WHERE handle = ?1)",
             [handle.as_slice()],
             |row| row.get(0),
         )?;
         if !revoked {
-            return Ok(true);
+            // The cleanup worker may still be waiting for its next tick. Look
+            // only at overdue rows before taking the ordinary unmarked path.
+            let mut due = conn.prepare(
+                "SELECT m.attachments_json FROM dm_expirations e
+                 JOIN messages m ON m.message_id = e.message_id
+                 WHERE e.expires_at_ms <= ?1 AND m.attachments_json NOT IN ('', '[]')",
+            )?;
+            let mut rows = due.query([now])?;
+            loop {
+                let Some(row) = rows.next()? else {
+                    return Ok(true);
+                };
+                let raw = row.get_ref(0)?.as_str().unwrap_or_default();
+                if media_handles(raw, &normalize).any(|id| id == *handle) {
+                    break;
+                }
+            }
         }
         let mut saved = conn.prepare(
             "SELECT m.attachments_json, m.scope_kind, a.account_id, s.member_ids_json, s.revoked_ids_json
@@ -3636,11 +3654,13 @@ impl VaultDb {
              LEFT JOIN channels c ON m.scope_kind = 'channel' AND c.channel_id = m.scope_id
              LEFT JOIN spaces s ON s.space_id = c.space_id
              WHERE m.deleted = 0 AND m.attachments_json NOT IN ('', '[]')
+               AND NOT EXISTS (SELECT 1 FROM dm_expirations e
+                               WHERE e.message_id = m.message_id AND e.expires_at_ms <= ?1)
                AND ((m.scope_kind = 'dm' AND m.sender_id IN (m.scope_id, a.account_id)
                      AND EXISTS (SELECT 1 FROM contacts WHERE contact_id = m.scope_id))
                  OR (m.scope_kind = 'channel' AND s.space_id IS NOT NULL))",
         )?;
-        let mut rows = saved.query([])?;
+        let mut rows = saved.query([now])?;
         while let Some(row) = rows.next()? {
             let raw = row.get_ref(0)?.as_str().unwrap_or_default();
             if !media_handles(raw, &normalize).any(|id| id == *handle) {
@@ -4191,6 +4211,33 @@ impl VaultDb {
             )
             .optional()?;
         row.map(tuple_to_message).transpose()
+    }
+
+    /// Returns the DM contact and attachment list only for a live source.
+    /// An independent grant for the same bytes cannot authorize copying
+    /// from an expired message or continuing a job scheduled for that row.
+    ///
+    /// # Errors
+    /// Returns a vault error if the current grant cannot be checked.
+    pub fn live_dm_attachment_source(
+        &self,
+        message_id: &str,
+        now_ms: u64,
+    ) -> Result<Option<(String, String)>> {
+        let conn = self.lock_conn()?;
+        Ok(conn
+            .query_row(
+                "SELECT m.scope_id, m.attachments_json FROM messages m
+             JOIN contacts c ON c.contact_id = m.scope_id
+             JOIN local_account a ON a.singleton_id = 1
+             WHERE m.message_id = ?1 AND m.scope_kind = 'dm' AND m.deleted = 0
+               AND m.sender_id IN (m.scope_id, a.account_id)
+               AND NOT EXISTS (SELECT 1 FROM dm_expirations e
+                               WHERE e.message_id = m.message_id AND e.expires_at_ms <= ?2)",
+                params![message_id, u64_to_sql(now_ms, "attachment access time")?],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
     }
 
     /// Lists a bounded page of attachments from live messages. Pages proceed

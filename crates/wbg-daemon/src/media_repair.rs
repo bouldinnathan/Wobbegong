@@ -9,7 +9,7 @@ use wbg_crypto::{
     AttachmentCapability, BlobCid, MEDIA_CHUNK_BYTES, MediaKey, SUITE_TAG, decrypt_media_chunk,
 };
 use wbg_overlay::{ReplicaAvailability, RouteHop};
-use wbg_vault::{MessageScopeKind, RelayRepairJob, VaultDb};
+use wbg_vault::{RelayRepairJob, VaultDb};
 use zeroize::Zeroizing;
 
 use crate::error::{DaemonError, Result};
@@ -147,23 +147,16 @@ pub(crate) fn dm_attachment(
     message_id: &str,
     index: usize,
 ) -> Result<(String, AttachmentRef)> {
-    let message = rt
+    let (contact, raw) = rt
         .vault
-        .get_message(message_id)?
-        .filter(|message| !message.deleted && message.scope_kind == MessageScopeKind::Dm)
+        .live_dm_attachment_source(message_id, unix_ms())?
         .ok_or_else(|| DaemonError::NotFound("DM attachment".into()))?;
-    if (message.sender_id != rt.account_id_str && message.sender_id != message.scope_id)
-        || rt.vault.get_contact(&message.scope_id)?.is_none()
-    {
-        return Err(DaemonError::Forbidden("DM contact is unavailable".into()));
-    }
-    let attachments: Vec<AttachmentRef> =
-        serde_json::from_str(&message.attachments_json).unwrap_or_default();
+    let attachments: Vec<AttachmentRef> = serde_json::from_str(&raw).unwrap_or_default();
     let attachment = attachments
         .into_iter()
         .nth(index)
         .ok_or_else(|| DaemonError::NotFound("DM attachment".into()))?;
-    Ok((message.scope_id.clone(), attachment))
+    Ok((contact, attachment))
 }
 
 pub(crate) fn validate_replica_extent(attachment: &AttachmentRef) -> Result<u64> {

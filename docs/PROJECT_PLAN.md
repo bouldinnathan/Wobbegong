@@ -816,6 +816,10 @@ no credit. Keep payouts, markets and outside compute disabled.
   not schedule a duplicate repair to the same destination. Deleting the
   first DM stopped the transfer. Starting from the remaining reference
   then required fresh permission.
+  An elapsed [local DM timer](PRIVACY.md#local-dm-timers) now disqualifies
+  that source even before cleanup. A vault check denied access to a file
+  with only the expired grant, kept a separately granted file available
+  and closed access when that last message was deleted.
   Sponsorship, grace and coordinated handoff still need work.
 
 - [ ] STORE-15 Support separate quotas on disks, NAS and authorized cloud stores. Check actual retrieval, owner withdrawal and correlated failures, including a whole operator going offline.

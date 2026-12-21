@@ -212,7 +212,7 @@ impl UnlockedRuntime {
     pub(crate) fn check_media_grant(&self, handle: &[u8; 32]) -> Result<()> {
         if self
             .vault
-            .media_handle_allowed(handle, saved_media_handle)?
+            .media_handle_allowed(handle, unix_ms(), saved_media_handle)?
         {
             Ok(())
         } else {
