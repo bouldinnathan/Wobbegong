@@ -154,6 +154,7 @@ struct BrowserSessionSummary {
     id: String,
     paired_for_seconds: u64,
     live: bool,
+    vault_access: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -185,14 +186,24 @@ impl UiPairingState {
             .any(|session| session.id.eq_ignore_ascii_case(id) && session.live_in(generation))
     }
 
-    fn cancel_tickets(&mut self) -> usize {
+    fn pending_code_counts(&self) -> (usize, usize) {
         let now = Instant::now();
-        let manual = self.pending.take().is_some_and(|(_, expiry)| expiry > now);
+        let manual = self
+            .pending
+            .as_ref()
+            .is_some_and(|(_, expiry)| *expiry > now);
         let desktop = self
             .desktop
-            .take()
-            .is_some_and(|(_, expiry, _)| expiry > now);
-        usize::from(manual) + usize::from(desktop)
+            .as_ref()
+            .is_some_and(|(_, expiry, _)| *expiry > now);
+        (usize::from(manual), usize::from(desktop))
+    }
+
+    fn cancel_tickets(&mut self) -> usize {
+        let (manual, desktop) = self.pending_code_counts();
+        self.pending = None;
+        self.desktop = None;
+        manual + desktop
     }
 
     fn session_index(&self, candidate: &[u8]) -> Option<usize> {
@@ -479,18 +490,28 @@ a{{color:inherit}}form{{display:none}}
         })
     }
 
-    fn list_sessions(&self, generation: u64) -> Vec<BrowserSessionSummary> {
+    fn list_sessions(&self, generation: u64, vault_unlocked: bool) -> serde_json::Value {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let (manual, desktop) = state.pending_code_counts();
         let mut sessions: Vec<_> = state.sessions.iter().collect();
         sessions.sort_unstable_by_key(|session| session.paired_at);
-        sessions
+        let summaries: Vec<_> = sessions
             .into_iter()
             .map(|session| BrowserSessionSummary {
                 id: session.id.clone(),
                 paired_for_seconds: session.paired_at.elapsed().as_secs(),
                 live: session.live_in(generation),
+                // A browser with its cookie and origin proof can reconnect
+                // without a current event stream until this generation ends.
+                vault_access: vault_unlocked && session.vault_generation == generation,
             })
-            .collect()
+            .collect();
+        json!({
+            "sessions": summaries,
+            "vault_unlocked": vault_unlocked,
+            "manual_codes_pending": manual,
+            "desktop_codes_pending": desktop,
+        })
     }
 
     fn revoke_session(&self, id: &str) -> Result<bool> {
@@ -1957,14 +1978,14 @@ async fn handle_ipc_connection(
             return write_json_response(&mut stream, 200, "OK", &status).await;
         }
         if list_sessions {
-            let generation = *core.subscribe_vault_locks().borrow();
-            return write_json_response(
-                &mut stream,
-                200,
-                "OK",
-                &json!({ "sessions": ui.pairing.list_sessions(generation) }),
-            )
-            .await;
+            let report = {
+                // Read the generation and unlocked state under the same
+                // guard used by a lock transition, then release it before I/O.
+                let vault = core.unlocked.lock().await;
+                let generation = *core.subscribe_vault_locks().borrow();
+                ui.pairing.list_sessions(generation, vault.is_some())
+            };
+            return write_json_response(&mut stream, 200, "OK", &report).await;
         }
         if revoke_others {
             let request = parse_json_body::<RevokeOtherBrowsers>(&body.bytes);
@@ -4044,11 +4065,14 @@ mod tests {
         let pending = pairing.issue().unwrap();
         let revocations = pairing.revoked.subscribe();
         let (lifetime, _) = pairing.session_access(token.as_bytes()).unwrap();
-        let _exclusive = pairing.activation.write().await;
+        let exclusive = pairing.activation.write().await;
         assert!(matches!(
             pairing.revoke_others(&id, 8),
             Err(DaemonError::Conflict(_))
         ));
+        let report = pairing.list_sessions(7, true);
+        assert_eq!(report["manual_codes_pending"], 1);
+        assert_eq!(report["desktop_codes_pending"], 1);
         assert!(path.exists());
         assert_eq!(
             pairing.revoke_others(&id.to_ascii_uppercase(), 7).unwrap(),
@@ -4064,6 +4088,13 @@ mod tests {
         assert!(!revocations.has_changed().unwrap());
         assert!(!lifetime.has_changed().unwrap());
         assert!(pairing.has_token(token.as_bytes()));
+        let report = pairing.list_sessions(7, true);
+        assert_eq!(report["manual_codes_pending"], 0);
+        assert_eq!(report["desktop_codes_pending"], 0);
+        drop(exclusive);
+        let _expired = pairing.issue().unwrap();
+        pairing.state.lock().unwrap().pending.as_mut().unwrap().1 = Instant::now();
+        assert_eq!(pairing.list_sessions(7, true)["manual_codes_pending"], 0);
     }
 
     #[cfg(target_os = "linux")]

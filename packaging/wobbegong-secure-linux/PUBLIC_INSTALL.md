@@ -344,11 +344,20 @@ selected a service vault, add `--service-vault` after `wbg` in both commands.
 )
 ```
 
-In these development builds, `wbg ui sessions` shows `live` beside each ID
-and its pairing age. Look for `"live": true` on the new ID. That means the
-browser is receiving updates for the current vault session. It does not
-identify the person using it. A locked vault or closed tab can show
-`"live": false`. The browser can still reconnect until you revoke it.
+In development builds, `wbg ui sessions` shows each browser's ID, pairing
+age and access. Look for `"live": true` on the new ID before switching.
+That browser is receiving updates for the current vault session. This
+cannot identify the person using it.
+
+- `"live": false` can mean a closed tab or a lost connection. Check
+  `vault_access` before assuming access has ended. If it is true, the
+  browser can read the vault again with its existing credentials.
+- When `vault_unlocked` is false, every browser shows
+  `"vault_access": false`. Locking does not revoke a pairing. Revoke any
+  untrusted browser even if it shows no current access.
+- `manual_codes_pending` and `desktop_codes_pending` count unexpired,
+  unused pairing and desktop launch codes. After revoking all access,
+  check that both counts are zero and the session list is empty.
 
 If either ID is missing, both are the same or the new browser has no active
 connection to the unlocked vault, the host leaves the old session alone.

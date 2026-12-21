@@ -1113,21 +1113,24 @@ mod tests {
         let second_status = json_body(&second_status);
         let second_id = second_status["browser_session_id"].as_str().unwrap();
         assert_ne!(first_id, second_id);
-        let check_sessions = async |expected: &[(&str, bool)]| {
+        let check_sessions = async |unlocked: bool, expected: &[(&str, bool, bool)]| {
             let listing = raw_http(ipc, &list).await;
             assert!(listing.starts_with("HTTP/1.1 200 "));
             let listing = json_body(&listing);
+            assert_eq!(listing["vault_unlocked"], unlocked);
+            assert_eq!(listing.as_object().unwrap().len(), 4);
             let sessions = listing["sessions"].as_array().unwrap();
             assert_eq!(sessions.len(), expected.len());
-            for &(id, live) in expected {
+            for &(id, live, access) in expected {
                 let session = sessions.iter().find(|session| session["id"] == id).unwrap();
                 assert!(session["paired_for_seconds"].is_u64());
                 assert_eq!(session["live"], live);
-                assert_eq!(session.as_object().unwrap().len(), 3);
+                assert_eq!(session["vault_access"], access);
+                assert_eq!(session.as_object().unwrap().len(), 4);
             }
         };
-        let inactive = [(first_id.as_str(), false), (second_id, false)];
-        check_sessions(&inactive).await;
+        let inactive = [(first_id.as_str(), false, false), (second_id, false, false)];
+        check_sessions(false, &inactive).await;
         let create_body = r#"{"alias":"Browser fixture","passphrase":"headless-session-fixture"}"#;
         let created = raw_http(
             ipc,
@@ -1233,7 +1236,7 @@ mod tests {
         .await;
         assert!(reopened.starts_with("HTTP/1.1 200 "));
         check_pairing(true, false).await;
-        check_sessions(&inactive).await;
+        check_sessions(true, &inactive).await;
         let lock = |cookie| request("/api/v1/account/lock", cookie, "POST");
         for (paired_cookie, session_id) in [(cookie, first_id.as_str()), (second_cookie, second_id)]
         {
@@ -1280,6 +1283,8 @@ mod tests {
         let first_reopened =
             raw_http(ui, &browser_unlock(cookie, "headless-session-fixture")).await;
         assert!(first_reopened.starts_with("HTTP/1.1 200 "));
+        // Neither browser is streaming, but only the first can now read the vault.
+        check_sessions(true, &[(&first_id, false, true), (second_id, false, false)]).await;
         for invalid in [
             handoff("invalid", second_id),
             handoff(&first_id, "invalid"),
@@ -1328,7 +1333,15 @@ mod tests {
         let spare =
             json_body(&raw_http(ui, &request("/api/v1/status", &spare_cookie, "GET")).await);
         let spare_id = spare["browser_session_id"].as_str().unwrap();
-        check_sessions(&[(&first_id, true), (second_id, true), (spare_id, false)]).await;
+        check_sessions(
+            true,
+            &[
+                (&first_id, true, true),
+                (second_id, true, true),
+                (spare_id, false, true),
+            ],
+        )
+        .await;
         let retained_code = access_code(&raw_http(ipc, &mint).await);
         assert!(
             raw_http(ipc, &revoke_one("invalid"))
@@ -1354,7 +1367,7 @@ mod tests {
             json_body(&raw_http(ipc, &revoke_one(&first_id)).await)["revoked"],
             false
         );
-        check_sessions(&[(second_id, true)]).await;
+        check_sessions(true, &[(second_id, true, true)]).await;
         timeout(Duration::from_secs(2), events.read_to_end(&mut Vec::new()))
             .await
             .expect("handoff closes the first active event stream")
@@ -1447,7 +1460,7 @@ mod tests {
             json_body(&raw_http(ipc, &keep_second).await),
             serde_json::json!({"revoked":true,"kept":true,"sessions_revoked":0,"codes_cancelled":0})
         );
-        check_sessions(&[(second_id, true)]).await;
+        check_sessions(true, &[(second_id, true, true)]).await;
         assert!(
             raw_http(ui, &request("/api/v1/contacts", second_cookie, "GET"))
                 .await
@@ -1514,8 +1527,11 @@ mod tests {
                 .starts_with("HTTP/1.1 403 ")
         );
         assert_eq!(
-            json_body(&raw_http(ipc, &list).await)["sessions"],
-            serde_json::json!([])
+            json_body(&raw_http(ipc, &list).await),
+            serde_json::json!({
+                "sessions": [], "vault_unlocked": false,
+                "manual_codes_pending": 0, "desktop_codes_pending": 0
+            })
         );
         assert_eq!(
             json_body(&raw_http(ipc, &lockdown).await),
