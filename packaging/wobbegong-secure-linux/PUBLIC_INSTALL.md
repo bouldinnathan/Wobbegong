@@ -981,6 +981,13 @@ on the connected computer before making an offline transfer. If a mirror
 is behind, wait for the corrected package. Keep your profile and the
 saved restriction.
 
+Run `wbg updates` to check the installed system package against that
+saved restriction without connecting to GitHub. If the package is
+affected, the development CLI shows the installed revision and withholds
+restart instructions. Check the advisory and obtain a corrected signed
+package. If the record is busy or unreadable, wait for setup or the notice
+check to finish and check the private directory’s permissions.
+
 The installer does not check online for notices during setup. A fresh
 login may have no record. Direct package manager commands, system update
 timers and other logins do not read this login’s restriction. A failed
@@ -1032,8 +1039,12 @@ the command as the Linux user running the active systemd user service.
 Omit `--profile`, `--data-dir` and `--service-vault`.
 
 The CLI checks that the installed executables match the package version and
-records the exact package revision. At the deadline it checks both again
-before requesting a restart. **Older timers skip these checks.** After
+records the exact package revision. It also checks this login’s
+[saved system withdrawals](#check-a-system-package-notice). At the
+deadline it repeats these checks in the same state directory. A withdrawal
+recorded after scheduling can therefore prevent the restart. Cancellation
+is still available while a timer is pending.
+**Older timers can lack these checks.** After
 installing a build with these checks, cancel any old timer and schedule a
 new one using the commands below.
 

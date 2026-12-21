@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-21T07:32:11Z",
+  "updated_at": "2026-12-21T07:38:15Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -85,7 +85,7 @@
       "milestone": "PRODUCTION",
       "title": "Complete independent security review and production hardening",
       "status": "in_progress",
-      "note": "The development Linux installer enforces system withdrawals already seen by this login. Signed notice checks, APT and pacman fixtures and real pacman in an isolated Manjaro filesystem passed. Public feeds and timers unchanged. Automatic notification, independent review, license review and reproduction remain open."
+      "note": "The development installer and wbg updates respect saved Linux withdrawals. An isolated CLI trial blocked immediate and pending restarts after a withdrawal and accepted a corrected revision once. No public notice is active. System automatic updates still require fresh signed feeds. Independent review, notification, licensing and reproduction remain open."
     },
     {
       "id": "P-02",

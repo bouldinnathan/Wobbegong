@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde_json::Value;
@@ -12,6 +12,9 @@ use wbg_daemon::{
 };
 
 use super::{default_router_directory, send_ipc_request};
+
+#[path = "system_notice.rs"]
+mod system_notice;
 
 // Inspect the system scheduler, independent of the caller's APT_CONFIG or bus overrides.
 // Never echo command output, daemon errors, or paths from selected vaults.
@@ -253,16 +256,32 @@ fn report(name: &str, directory: Option<&Path>) {
 }
 
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
+const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
 const CHECK_PACKAGE: &str = "Restart withheld. Check or repair the installed Wobbegong package, then schedule a new restart.";
 const RESTART_HELP: &str = "Use wbg updates restart router WHEN, wbg updates restart headless WHEN --lock-vault, or wbg updates cancel router|headless. Use now or a delay in minutes for WHEN.";
 
+fn installer_state_home() -> Option<PathBuf> {
+    std::env::var_os("XDG_STATE_HOME")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
+        .filter(|path| path.is_absolute())
+}
+
 fn user_manager(program: &str, args: &[&str]) -> Option<String> {
     let uid = rustix::process::getuid().as_raw();
-    let output = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("LC_ALL", "C")
-        .env("XDG_RUNTIME_DIR", format!("/run/user/{uid}"))
+        .env("XDG_RUNTIME_DIR", format!("/run/user/{uid}"));
+    if program == SYSTEMD_RUN {
+        // The user manager may have started before the login selected a
+        // custom state directory. Copy only this setting, outside argv.
+        command.env("XDG_STATE_HOME", installer_state_home()?);
+    }
+    let output = command
         .stdin(Stdio::null())
         .args(["--user", "--no-ask-password", "--no-pager"])
         .args(args)
@@ -307,15 +326,19 @@ fn installed_binary_version(name: &str) -> Option<String> {
     )
 }
 
+fn recorded_revision(record: &str) -> Option<&str> {
+    let record = record.strip_suffix('\n').unwrap_or(record);
+    record
+        .strip_prefix("installed ok ")
+        .or_else(|| record.strip_prefix("wobbegong "))
+}
+
 fn checked_revision<'a>(
     record: &'a str,
     expected: Option<&str>,
     inspect: impl Fn(&str) -> Option<String>,
 ) -> Option<&'a str> {
-    let record = record.strip_suffix('\n').unwrap_or(record);
-    let revision = record
-        .strip_prefix("installed ok ")
-        .or_else(|| record.strip_prefix("wobbegong "))?;
+    let revision = recorded_revision(record)?;
     let release = revision.strip_prefix(BUILD_VERSION)?.strip_prefix('-')?;
     if !(1..=6).contains(&release.len())
         || release.starts_with('0')
@@ -333,6 +356,25 @@ fn checked_revision<'a>(
         }
     }
     Some(revision)
+}
+
+struct CheckedPackage {
+    revision: String,
+    // Hold the shared directory lock through the service request.
+    _notice_lock: Option<fs::File>,
+}
+
+fn check_package(record: &str, expected: Option<&str>) -> Result<CheckedPackage, &'static str> {
+    let state_home = installer_state_home().ok_or(system_notice::UNAVAILABLE)?;
+    // Check the recorded package before asking its executables to run.
+    let notice_lock =
+        system_notice::check(&state_home, recorded_revision(record).ok_or(CHECK_PACKAGE)?)?;
+    let revision =
+        checked_revision(record, expected, installed_binary_version).ok_or(CHECK_PACKAGE)?;
+    Ok(CheckedPackage {
+        revision: revision.to_owned(),
+        _notice_lock: notice_lock,
+    })
 }
 
 fn restart_failed(role: &str) -> bool {
@@ -411,10 +453,9 @@ fn scheduled_restart(args: &[String]) -> Result<(), &'static str> {
 }
 
 fn guarded_restart(role: &str, expected: Option<&str>) -> Result<(), &'static str> {
+    let _package = check_package(&installed_record().ok_or(CHECK_PACKAGE)?, expected)?;
     user_manager(SYSTEMCTL, &["daemon-reload"])
         .ok_or("Could not reload user service definitions.")?;
-    let record = installed_record().ok_or(CHECK_PACKAGE)?;
-    checked_revision(&record, expected, installed_binary_version).ok_or(CHECK_PACKAGE)?;
     user_manager(
         SYSTEMCTL,
         &["try-restart", &format!("wobbegong-{role}.service")],
@@ -462,9 +503,7 @@ pub(super) fn manage_restart(action: &str, args: &[String]) -> Result<(), &'stat
         }
         return Ok(());
     };
-    let record = installed_record().ok_or(CHECK_PACKAGE)?;
-    let revision =
-        checked_revision(&record, None, installed_binary_version).ok_or(CHECK_PACKAGE)?;
+    let package = check_package(&installed_record().ok_or(CHECK_PACKAGE)?, None)?;
     // Keep failed one-shot jobs visible until a new request replaces them.
     // Never reset the router or headless service's own failure state.
     if restart_failed(role) {
@@ -479,18 +518,19 @@ pub(super) fn manage_restart(action: &str, args: &[String]) -> Result<(), &'stat
         &delay,
         "--timer-property=AccuracySec=1s",
         "--timer-property=RemainAfterElapse=no",
+        "--setenv=XDG_STATE_HOME",
         "--property=Type=oneshot",
         "--property=TimeoutStartSec=120s",
         "/usr/bin/wbg",
         "updates",
         "run-scheduled",
         role,
-        revision,
+        &package.revision,
     ];
     if role == "headless" {
         options.push("--lock-vault");
     }
-    user_manager("/usr/bin/systemd-run", &options)
+    user_manager(SYSTEMD_RUN, &options)
         .ok_or("Could not schedule a restart. Check your systemd user session and wbg updates.")?;
     println!(
         "One {role} restart scheduled in {minutes} min. Cancel with wbg updates cancel {role}."
@@ -534,17 +574,26 @@ pub(super) fn show(config: &DaemonConfig) {
         }
     }
     report("Running router", default_router_directory().as_deref());
-    let record = installed_record();
-    let revision = record
-        .as_deref()
-        .and_then(|value| checked_revision(value, None, installed_binary_version));
-    let Some(revision) = revision else {
-        println!(
-            "Could not verify a matching APT or pacman installation. Keep working services running. Check the package or use the instructions for your installation type."
-        );
-        return;
+    let record = installed_record().unwrap_or_default();
+    let package = match check_package(&record, None) {
+        Ok(package) => package,
+        Err(CHECK_PACKAGE) => {
+            println!(
+                "Could not verify a matching APT or pacman installation. Keep working services running. Check the package or use the instructions for your installation type."
+            );
+            return;
+        }
+        Err(reason) => {
+            if reason == system_notice::WITHDRAWN
+                && let Some(revision) = recorded_revision(&record)
+            {
+                println!("{:<28}{revision}", "Installed package revision");
+            }
+            println!("{reason}");
+            return;
+        }
     };
-    println!("{:<28}{revision}", "Installed package revision");
+    println!("{:<28}{}", "Installed package revision", package.revision);
     if failed {
         println!("Check why the last restart failed before requesting another.");
         return;

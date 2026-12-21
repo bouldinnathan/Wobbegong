@@ -1155,6 +1155,11 @@ during setup, repair and offline transfers. An isolated Manjaro pacman
 transaction refused a withdrawn upgrade and a same-version repair while
 accepting a corrected revision. The check is manual and the public feed
 has no system notices. System update timers still depend on fresh feeds.
+The development CLI checks the same saved restriction before recommending,
+scheduling or requesting a restart. A disposable package and service fixture
+recorded a withdrawal after scheduling. The CLI warned about the installed
+revision, withheld immediate and delayed restarts and requested exactly
+one restart for a newer revision.
 
 Development [APT setup](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#updates)
 requires a current or newer revision in the refreshed Wobbegong feed.
