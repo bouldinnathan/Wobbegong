@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-21T00:23:11Z",
+  "updated_at": "2026-12-21T00:24:41Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -85,7 +85,7 @@
       "milestone": "PRODUCTION",
       "title": "Complete independent security review and production hardening",
       "status": "in_progress",
-      "note": "Dev scheduled restarts recheck APT or pacman revision and executable versions. Local fixture rejected damaged, unconfigured and changed builds. Ubuntu guest confirmed package status format. No actual service restart, migration recovery or independent review."
+      "note": "Dev immediate and scheduled restarts check installed APT or pacman packages. Local fixtures passed for missing executables, failed configuration, changed revisions and headless consent. Live restart during a package failure and vault migration recovery remain unverified."
     },
     {
       "id": "P-02",

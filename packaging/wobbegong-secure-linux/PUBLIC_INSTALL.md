@@ -739,7 +739,9 @@ the previous feed settings. Setup preserves your router identity and vault.
 
 Ubuntu and Debian use `sudo apt-get update && sudo apt-get install --only-upgrade wobbegong`.
 Arch and Manjaro use `sudo pacman -Syu`, which upgrades the entire system.
-Restart a running service after upgrading with
+In development builds after v0.1.4, use the [checked restart commands](#schedule-one-restart)
+after upgrading. On the published v0.1.3 package, confirm the upgrade
+succeeded before restarting a running service with
 `systemctl --user restart wobbegong-headless.service` or
 `systemctl --user restart wobbegong-router.service`. The headless vault
 starts locked. [Pair the browser again](#pair-a-headless-client) and
@@ -799,10 +801,14 @@ Pick a quiet time. A restart interrupts active transfers and router
 forwarding. For headless, `--lock-vault` confirms that the restart will
 lock the vault. You will need a fresh browser pairing and the passphrase.
 
-| Service | Restart in 15 minutes | Cancel a pending restart |
-| --- | --- | --- |
-| Router | `wbg updates restart router 15` | `wbg updates cancel router` |
-| Headless | `wbg updates restart headless 15 --lock-vault` | `wbg updates cancel headless` |
+| Service | Restart now | Restart in 15 minutes | Cancel a pending restart |
+| --- | --- | --- | --- |
+| Router | `wbg updates restart router now` | `wbg updates restart router 15` | `wbg updates cancel router` |
+| Headless | `wbg updates restart headless now --lock-vault` | `wbg updates restart headless 15 --lock-vault` | `wbg updates cancel headless` |
+
+Choose one action. An immediate restart checks the package first and
+leaves a stopped service stopped. Cancel a pending timer for that service
+before requesting an immediate restart.
 
 Choose a whole number of minutes from `1` to `1440`. Run `wbg updates` to
 see pending restarts. Each role can have one pending timer. The timer disappears

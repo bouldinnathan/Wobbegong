@@ -205,7 +205,7 @@ fn running_version(status: &Value) -> String {
         .zip(status["build_source_commit"].as_str())
         .is_some_and(|(installed, running)| installed != running);
     if version != BUILD_VERSION || source_differs {
-        format!("{version} (different build, restart after upgrading)")
+        format!("{version} (different from the installed CLI)")
     } else {
         version.to_string()
     }
@@ -224,7 +224,7 @@ fn report(name: &str, directory: Option<&Path>) {
 
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
 const CHECK_PACKAGE: &str = "Restart withheld. Check or repair the installed Wobbegong package, then schedule a new restart.";
-const RESTART_HELP: &str = "Use wbg updates restart router MINUTES, wbg updates restart headless MINUTES --lock-vault, or wbg updates cancel router|headless.";
+const RESTART_HELP: &str = "Use wbg updates restart router WHEN, wbg updates restart headless WHEN --lock-vault, or wbg updates cancel router|headless. Use now or a delay in minutes for WHEN.";
 
 fn user_manager(program: &str, args: &[&str]) -> Option<String> {
     let uid = rustix::process::getuid().as_raw();
@@ -332,10 +332,16 @@ fn restart_pending(role: &str) -> Option<bool> {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum RestartTime {
+    Now,
+    After(u16),
+}
+
 fn restart_request<'a>(
     action: &str,
     args: &'a [String],
-) -> Result<(&'a str, Option<u16>), &'static str> {
+) -> Result<(&'a str, Option<RestartTime>), &'static str> {
     match (action, args) {
         ("cancel", [role]) if matches!(role.as_str(), "headless" | "router") => Ok((role, None)),
         ("restart", [role, delay, flags @ ..]) => {
@@ -349,12 +355,15 @@ fn restart_request<'a>(
                 }
                 _ => return Err(RESTART_HELP),
             }
+            if delay == "now" {
+                return Ok((role, Some(RestartTime::Now)));
+            }
             let minutes = delay
                 .parse::<u16>()
                 .ok()
                 .filter(|n| (1..=1440).contains(n))
-                .ok_or("Choose a delay from 1 to 1440 whole minutes.")?;
-            Ok((role, Some(minutes)))
+                .ok_or("Choose now or a delay from 1 to 1440 whole minutes.")?;
+            Ok((role, Some(RestartTime::After(minutes))))
         }
         _ => Err(RESTART_HELP),
     }
@@ -368,10 +377,14 @@ fn scheduled_restart(args: &[String]) -> Result<(), &'static str> {
         [role, revision, lock] if role == "headless" && lock == "--lock-vault" => (role, revision),
         _ => return Err(RESTART_HELP),
     };
+    guarded_restart(role, Some(revision))
+}
+
+fn guarded_restart(role: &str, expected: Option<&str>) -> Result<(), &'static str> {
     user_manager(SYSTEMCTL, &["daemon-reload"])
         .ok_or("Could not reload user service definitions.")?;
     let record = installed_record().ok_or(CHECK_PACKAGE)?;
-    checked_revision(&record, Some(revision), installed_binary_version).ok_or(CHECK_PACKAGE)?;
+    checked_revision(&record, expected, installed_binary_version).ok_or(CHECK_PACKAGE)?;
     user_manager(
         SYSTEMCTL,
         &["try-restart", &format!("wobbegong-{role}.service")],
@@ -388,7 +401,7 @@ pub(super) fn manage_restart(action: &str, args: &[String]) -> Result<(), &'stat
     let pending = restart_pending(role)
         .ok_or("Cannot read restart status. Check your systemd user session.")?;
     let timer = format!("wobbegong-restart-{role}");
-    let Some(minutes) = delay else {
+    let Some(when) = delay else {
         if !pending {
             return Err(
                 "No restart timer is waiting. A restart already in progress cannot be cancelled.",
@@ -407,6 +420,18 @@ pub(super) fn manage_restart(action: &str, args: &[String]) -> Result<(), &'stat
     let service = format!("wobbegong-{role}.service");
     user_manager(SYSTEMCTL, &["is-active", "--quiet", &service])
         .ok_or("The selected user service must already be running.")?;
+    let RestartTime::After(minutes) = when else {
+        guarded_restart(role, None)?;
+        if restart_failed(role) {
+            let _ = user_manager(SYSTEMCTL, &["reset-failed", &format!("{timer}.service")]);
+        }
+        if role == "headless" {
+            println!("Restart requested. Pair the browser again and unlock the vault.");
+        } else {
+            println!("Restart requested. Check routing with wbg router doctor.");
+        }
+        return Ok(());
+    };
     let record = installed_record().ok_or(CHECK_PACKAGE)?;
     let revision =
         checked_revision(&record, None, installed_binary_version).ok_or(CHECK_PACKAGE)?;
@@ -479,17 +504,28 @@ pub(super) fn show(config: &DaemonConfig) {
         }
     }
     report("Running router", default_router_directory().as_deref());
+    let record = installed_record();
+    let revision = record
+        .as_deref()
+        .and_then(|value| checked_revision(value, None, installed_binary_version));
+    let Some(revision) = revision else {
+        println!(
+            "Could not verify a matching APT or pacman installation. Keep working services running. Check the package or use the instructions for your installation type."
+        );
+        return;
+    };
+    println!("{:<28}{revision}", "Installed package revision");
     if failed {
-        println!("Keep working services running until you have checked the installation.");
+        println!("Check why the last restart failed before requesting another.");
         return;
     }
     println!(
         "\nFinish calls and transfers before restarting. Restarting the client locks its vault.\n\
          Desktop — quit and reopen Wobbegong, then unlock.\n\
          Headless — unlock again in the paired browser after running\n\
-         systemctl --user daemon-reload && systemctl --user try-restart wobbegong-headless.service\n\
+         wbg updates restart headless now --lock-vault\n\
          Router — forwarding pauses during restart. Run when a brief outage is safe\n\
-         systemctl --user daemon-reload && systemctl --user try-restart wobbegong-router.service"
+         wbg updates restart router now"
     );
 }
 
@@ -512,9 +548,23 @@ mod tests {
             parse("restart", &["headless", "10", "--lock-vault"])
                 .unwrap()
                 .1,
-            Some(10)
+            Some(RestartTime::After(10))
         );
-        assert_eq!(parse("restart", &["router", "1440"]).unwrap().1, Some(1440));
+        assert_eq!(
+            parse("restart", &["router", "1440"]).unwrap().1,
+            Some(RestartTime::After(1440))
+        );
+        assert_eq!(
+            parse("restart", &["router", "now"]).unwrap().1,
+            Some(RestartTime::Now)
+        );
+        assert!(parse("restart", &["headless", "now"]).is_err());
+        assert_eq!(
+            parse("restart", &["headless", "now", "--lock-vault"])
+                .unwrap()
+                .1,
+            Some(RestartTime::Now)
+        );
         assert_eq!(parse("cancel", &["headless"]).unwrap().1, None);
         assert!(scheduled_restart(&["headless".into(), "1.0.0-1".into()]).is_err());
         assert!(scheduled_restart(&["other.service".into(), "1.0.0-1".into()]).is_err());

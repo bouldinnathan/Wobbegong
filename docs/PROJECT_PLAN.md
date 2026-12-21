@@ -819,7 +819,9 @@ withheld restart guidance when the installed version was wrong or a required
 executable was missing. Newly [scheduled restarts](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#schedule-one-restart)
 recheck the installed revision and executable versions before requesting
 a restart. Existing timers need cancellation and rescheduling to gain this
-check. Recovery after a vault migration or interrupted package transaction,
+check. Immediate restarts use the same package checks. The CLI withholds
+restart instructions if it cannot confirm the installation.
+Recovery after a vault migration or interrupted package transaction,
 wider withdrawal and user notification remain open under PROD-04.
 
 ### Platform decisions
