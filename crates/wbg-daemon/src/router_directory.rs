@@ -79,6 +79,7 @@ fn bounded_read(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
 struct VerifiedDirectory {
     pins: Vec<String>,
     remaining_seconds: u64,
+    accepted: Option<AcceptedIssue>,
 }
 
 // This is a local rollback check, never a source of trust. Verify the
@@ -86,7 +87,7 @@ struct VerifiedDirectory {
 // does not change identity or retain a second copy of private addresses.
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct AcceptedIssue {
+pub(crate) struct AcceptedIssue {
     publisher: [u8; 32],
     issued_at: u64,
     digest: [u8; 32],
@@ -141,12 +142,22 @@ fn read_verified(dir: &Path) -> Result<Option<VerifiedDirectory>, &'static str> 
         "Cannot read router-directory.json. Check ownership, permissions, file type and the 4096-byte limit."
     })?;
     let body = authenticate(&key, &list)?;
-    if let Some(accepted) = AcceptedIssue::read(dir)?
-        && accepted != AcceptedIssue::from_verified(&key, &body)?
+    let accepted = AcceptedIssue::read(dir)?;
+    if let Some(issue) = &accepted
+        && *issue != AcceptedIssue::from_verified(&key, &body)?
     {
         return Err(WRONG_ISSUE);
     }
-    validate(body, current_time()?).map(Some)
+    let mut verified = validate(body, current_time()?)?;
+    verified.accepted = accepted;
+    Ok(Some(verified))
+}
+
+// Active checks require an installed, rollback-checked primary issue. A
+// manually copied pair remains eligible for the existing offline check.
+pub(crate) fn recorded_list(dir: &Path) -> Option<(AcceptedIssue, Vec<String>)> {
+    let list = read_verified(dir).ok()??;
+    Some((list.accepted?, list.pins))
 }
 
 fn current_time() -> Result<u64, &'static str> {
@@ -298,6 +309,7 @@ fn validate(directory: DirectoryBody, now: u64) -> Result<VerifiedDirectory, &'s
     Ok(VerifiedDirectory {
         pins,
         remaining_seconds: directory.expires_at - now,
+        accepted: None,
     })
 }
 

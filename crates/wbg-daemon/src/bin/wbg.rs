@@ -66,6 +66,7 @@ const CHECK_PASSPHRASE_PATH: &str = "/api/v1/account/check-passphrase";
 const UI_LOCKDOWN_PATH: &str = "/api/v1/ui/lockdown";
 const UI_HANDOFF_PATH: &str = "/api/v1/ui/handoff";
 const UI_REVOKE_OTHERS_PATH: &str = "/api/v1/ui/revoke-others";
+const DIRECTORY_PROBE_PATH: &str = "/api/v1/host/directory-probe";
 
 fn percent_encode_segment(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() + 8);
@@ -150,6 +151,8 @@ fn send_ipc_to(
     // One base64-encoded 128 KiB envelope plus JSON and HTTP headers.
     let limit = if matches!(path, dm_files::EXPORT | dm_files::IMPORT) {
         192 * 1024
+    } else if path == DIRECTORY_PROBE_PATH {
+        4096
     } else if path.starts_with("/api/v1/spaces/") && path.ends_with("/export-mine") {
         // Up to six JSON bytes per text byte, plus timestamps and headers.
         50 * 1024 * 1024
@@ -161,6 +164,9 @@ fn send_ipc_to(
         .read_to_end(&mut raw_resp)
         .map_err(|_| "failed reading IPC response".to_string())?;
     if raw_resp.len() as u64 > limit {
+        if path == DIRECTORY_PROBE_PATH {
+            return Err("The router check returned an oversized response.".into());
+        }
         if path.ends_with("/export-mine") {
             return Err("The daemon returned an oversized Space export.".into());
         }
@@ -202,7 +208,8 @@ fn send_ipc_to(
         return Ok((status_code, refusal));
     }
     if (path == UI_LOCKDOWN_PATH && status_code == 404)
-        || (path == "/api/v1/host/router-health" && status_code != 200)
+        || (matches!(path, "/api/v1/host/router-health" | DIRECTORY_PROBE_PATH)
+            && status_code != 200)
         || (matches!(path, UI_HANDOFF_PATH | UI_REVOKE_OTHERS_PATH) && status_code != 200)
         || (status_code != 200
             && path.starts_with("/api/v1/messages/")
@@ -3971,9 +3978,11 @@ fn usage_text() -> &'static str {
         "  status\n",
         "  doctor                  Check the selected client locally without printing private identifiers\n",
         "  directory check <DIR>   Validate private router list files locally without contacting routers\n",
+        "  directory probe <PROFILE> --consent  Ask the running daemon to check its primary private list\n",
+        "                          Each contacted router sees your source IP. A matching key does not prove DM delivery or public availability.\n",
         "  directory install <PROFILE> <ISSUE_DIR>  Install a private list against a pinned key on Linux\n",
         "  directory rotate <PROFILE> <ISSUE_DIR> [--transit]  Replace the trusted publisher and list on Linux\n",
-        "    Stop the profile and back up both files first. Enter independently verified public keys at the prompts.\n",
+        "    Stop the profile and back up its key, list and acceptance record first. Enter independently verified public keys at the prompts.\n",
         "    Use --transit for the profile's separate list of intermediary routers.\n",
         "  storage usage            Measure local profile disk use by category in bytes\n",
         "  desktop [--choose-vault|--offline]  Check and open the installed Linux desktop app\n",
@@ -4210,7 +4219,7 @@ fn rotate_directory(profile: &Path, issue: &Path, transit: bool) -> Result<ExitC
         );
     }
     println!(
-        "Stop this profile and privately back up router-directory.pub and router-directory.json first."
+        "Stop this profile and privately back up router-directory.pub, router-directory.json and router-directory.accepted if present."
     );
     if transit {
         println!(
@@ -4235,6 +4244,65 @@ fn rotate_directory(profile: &Path, issue: &Path, transit: bool) -> Result<ExitC
     Ok(ExitCode::SUCCESS)
 }
 
+fn directory_probe_report(response: &Value) -> Result<(String, bool), &'static str> {
+    const INVALID: &str = "Invalid router check response. Update the CLI and daemon together.";
+    let fields = response
+        .as_object()
+        .filter(|o| o.len() == 1)
+        .ok_or(INVALID)?;
+    let results = fields
+        .get("results")
+        .and_then(Value::as_array)
+        .filter(|rows| (1..=8).contains(&rows.len()))
+        .ok_or(INVALID)?;
+    let mut text = String::new();
+    let mut verified = 0;
+    let mut failed = 0;
+    for (index, value) in results.iter().enumerate() {
+        let label = match value.as_str().ok_or(INVALID)? {
+            "verified" => {
+                verified += 1;
+                "Router key verified"
+            }
+            "excluded" => "Skipped by local policy",
+            "self" => "Skipped this router",
+            outcome => {
+                failed += 1;
+                match outcome {
+                    "timeout" => "Timed out",
+                    "refused" => "Connection refused",
+                    "unreachable" => "Unreachable",
+                    "key_mismatch" => "Router key mismatch",
+                    "unverified" => "Could not verify router",
+                    _ => return Err(INVALID),
+                }
+            }
+        };
+        let _ = writeln!(text, "Entry #{}  {label}", index + 1);
+    }
+    let skipped = results.len() - verified - failed;
+    let _ = writeln!(
+        text,
+        "{verified} verified, {failed} failed, {skipped} skipped"
+    );
+    Ok((text, verified > 0 && failed == 0))
+}
+
+fn probe_directory(profile: &Path) -> Result<ExitCode, String> {
+    eprintln!("Each listed router contacted by this check can see your source IP address.");
+    match send_ipc_request(profile, "POST", DIRECTORY_PROBE_PATH, Some(&json!({"consent": true})))? {
+        (200, result) => {
+            let (report, ok) = directory_probe_report(&result)?;
+            print!("{report}");
+            Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+        }
+        (403, _) => Err("Use an unlocked client in Automatic mode with no saved routers, or a router configured for this private list. Check the profile’s network policy.".into()),
+        (409, _) => Err("Check the current signed list with wbg directory check PROFILE. Use wbg directory install PROFILE ISSUE_DIR for a verified replacement.".into()),
+        (404 | 405, _) => Err("This daemon does not support router checks. Update it or use wbg directory check PROFILE for offline validation.".into()),
+        _ => Err("Router check unavailable. Check the running daemon and try again.".into()),
+    }
+}
+
 fn is_vault_selector(arg: &str) -> bool {
     matches!(
         arg.split('=').next(),
@@ -4244,7 +4312,18 @@ fn is_vault_selector(arg: &str) -> bool {
 
 fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
     if args.first().is_some_and(|command| command == "directory") {
-        const USAGE: &str = "Usage: wbg directory check DIR, wbg directory install PROFILE ISSUE_DIR (Linux), or wbg directory rotate PROFILE ISSUE_DIR [--transit] (Linux).";
+        const USAGE: &str = "Usage: wbg directory check DIR, wbg directory probe PROFILE --consent, wbg directory install PROFILE ISSUE_DIR (Linux), or wbg directory rotate PROFILE ISSUE_DIR [--transit] (Linux).";
+        if let [_, action, profile, consent] = args.as_slice()
+            && action == "probe"
+            && !profile.trim().is_empty()
+            && !profile.starts_with('-')
+            && consent == "--consent"
+        {
+            return probe_directory(Path::new(profile));
+        }
+        if args.iter().any(|arg| arg == "--consent") {
+            return Err(USAGE.into());
+        }
         #[cfg(target_os = "linux")]
         if let [_, action, profile, issue, flags @ ..] = args.as_slice()
             && action == "rotate"
@@ -4694,6 +4773,36 @@ fn main() -> ExitCode {
             eprintln!("wbg error: {msg}");
             ExitCode::from(2)
         }
+    }
+}
+
+#[test]
+fn directory_probe_reports_only_valid_positions_and_outcomes() {
+    let report = |results: Value| directory_probe_report(&json!({"results": results})).unwrap();
+    let (text, ok) = report(json!(["self", "verified", "excluded"]));
+    assert!(ok && text.contains("Entry #2  Router key verified"));
+    assert!(text.contains("1 verified, 0 failed, 2 skipped"));
+    assert!(!report(json!(["self", "excluded"])).1);
+    let (text, ok) = report(json!([
+        "verified",
+        "excluded",
+        "self",
+        "timeout",
+        "refused",
+        "unreachable",
+        "key_mismatch",
+        "unverified"
+    ]));
+    assert!(!ok && text.contains("1 verified, 5 failed, 2 skipped"));
+    for bad in [
+        json!([]),
+        json!({"results": []}),
+        json!({"results": vec!["verified"; 9]}),
+        json!({"results": ["verified", "untrusted"]}),
+        json!({"results": [true]}),
+        json!({"results": ["verified"], "address": "untrusted"}),
+    ] {
+        assert!(directory_probe_report(&bad).is_err());
     }
 }
 

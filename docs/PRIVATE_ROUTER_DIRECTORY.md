@@ -75,6 +75,35 @@ Renew before expiry. Reinstalling an identical current issue is safe.
 Even after expiry, the installer rejects an earlier `issued_at` or
 different content with the same timestamp.
 
+### Check whether listed routers answer
+
+Development builds after v0.1.4 can check the primary list installed
+with `wbg directory install`. Run this on a trusted network where you
+have permission to contact the listed routers. Each one you contact
+can see your source IP. Use the profile of a running private-list router
+or an unlocked client in **Automatic** mode with no saved or configured
+routers. The check respects local access rules.
+
+```sh
+wbg directory probe "$profile" --consent
+```
+
+This checks each eligible entry once, including backups that have never
+been selected. It checks up to two entries at a time with a four-second
+limit per entry. It skips this router and excluded keys. It never reads
+the transit list, saves a pin, changes the primary or binds a tunnel.
+The result lists positions in the signed document without printing
+addresses, operators or keys. The command exits unsuccessfully if an
+attempt fails or no router was verified.
+
+**Verified** means this machine reached the expected key at that
+moment. To confirm two-way forwarding, check [both routers](ROUTER_LINKS.md#if-messages-only-travel-one-way)
+and exchange a DM with receipts. A timeout can indicate a firewall or
+an unavailable network. For a refused connection, check the router
+service and port. For a key mismatch, stop and confirm the current key
+with the operator independently. A new or withdrawn issue during the
+check invalidates the report. Check the current list before trying again.
+
 ### Protect against restoring a withdrawn list
 
 After v0.1.4, the development installer records the accepted publisher,

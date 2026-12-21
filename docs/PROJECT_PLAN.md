@@ -456,7 +456,7 @@ a working DM route, replacing the list and excluding all destinations.
 The [local router check](ROUTER_LINKS.md#if-messages-only-travel-one-way)
 looks for live upstream tunnels and identifies incoming links waiting
 for approval. It does not contact peers or change permissions.
-Independent public operators and availability checks are still needed.
+Independent public operators and sustained availability checks are still needed.
 
   The Linux development CLI can [rotate a private list signer](PRIVATE_ROUTER_DIRECTORY.md#rotate-a-private-directory-signer)
   with the profile stopped. A signed replacement must be newer than the
@@ -473,7 +473,10 @@ Independent public operators and availability checks are still needed.
   A permanent save requires a matching live connection, a current
   recommendation and explicit confirmation. Saving can disconnect other
   recommendations and keeps the key after withdrawal.
-  Public operators, reachability checks and distribution remain open.
+  The development CLI also offers an [explicit private reachability check](PRIVATE_ROUTER_DIRECTORY.md#check-whether-listed-routers-answer).
+  It requires an installed issue, checks the permitted primary list by
+  position and keeps the offline validation command separate. Public
+  operators, independent availability checks and distribution remain open.
 
 - [x] NET-08 [released] Schedule retries per peer with jitter. Suspend discovery offline, cancel it on shutdown and resume when connectivity returns.
 - [x] NET-09 Respect IP disclosure preferences in direct connections and NAT traversal. [Evaluate authenticated UDP alongside TCP](TRANSPORTS.md#development-daemon-transport-decision-net-09). Preserve ordering on relay fallback and handoff.

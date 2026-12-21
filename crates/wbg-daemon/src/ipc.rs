@@ -2363,6 +2363,23 @@ async fn handle_ipc_connection(
             Err(err) => write_error_response(&mut stream, &err).await,
         };
     }
+    if parsed.method == "POST" && path.as_slice() == ["api", "v1", "host", "directory-probe"] {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct ProbeRequest {
+            consent: bool,
+        }
+        let request = parse_json_body::<ProbeRequest>(&body.bytes);
+        drop(body);
+        let result = match request {
+            Ok(request) => core.probe_directory(request.consent).await,
+            Err(err) => Err(err),
+        };
+        return match result {
+            Ok(value) => write_json_response(&mut stream, 200, "OK", &value).await,
+            Err(err) => write_error_response(&mut stream, &err).await,
+        };
+    }
     if parsed.method == "GET" && path.as_slice() == ["api", "v1", "host", "router-health"] {
         drop(body);
         return match core.router_health().await {

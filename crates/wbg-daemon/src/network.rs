@@ -85,6 +85,7 @@ pub(super) struct NetworkState {
     pub(super) degraded: AtomicBool,
     pub(super) wake: Notify,
     scan_requested: AtomicBool,
+    directory_probe: Mutex<()>,
     nearby: Mutex<Vec<String>>,
     diagnostics: Mutex<Diagnostics>,
     watches: broadcast::Sender<PathWatch>,
@@ -128,6 +129,7 @@ impl NetworkState {
             degraded: AtomicBool::new(false),
             wake: Notify::new(),
             scan_requested: AtomicBool::new(false),
+            directory_probe: Mutex::new(()),
             nearby: Mutex::new(Vec::new()),
             diagnostics: Mutex::new(Diagnostics::default()),
             watches: broadcast::channel(32).0,
@@ -507,14 +509,15 @@ impl DaemonCore {
 
     // A manual network takes priority, even when all of its routers are down.
     // Never add a recommendation to an existing private configuration.
+    fn directory_enabled(&self) -> bool {
+        self.config.private_router_directory
+            || (self.discovery_allowed()
+                && self.config.bootstrap_relays.is_empty()
+                && read_saved_relays(&self.config.data_dir).is_ok_and(|pins| pins.is_empty()))
+    }
+
     pub(super) fn recommendations(&self) -> Directory {
-        if self.config.private_router_directory {
-            return self.permitted_directory(&self.config.data_dir);
-        }
-        if self.discovery_allowed()
-            && self.config.bootstrap_relays.is_empty()
-            && read_saved_relays(&self.config.data_dir).is_ok_and(|pins| pins.is_empty())
-        {
+        if self.directory_enabled() {
             return self.permitted_directory(&self.config.data_dir);
         }
         Directory {
@@ -522,6 +525,98 @@ impl DaemonCore {
             pins: Vec::new(),
             remaining_seconds: None,
             excluded_positions: Vec::new(),
+        }
+    }
+
+    fn probe_list(&self) -> Result<(router_directory::AcceptedIssue, Vec<String>)> {
+        let dir = &self.config.data_dir;
+        if !self.directory_enabled()
+            || !self.config.allow_pinned_remote_relays
+            || self.config.overlay_interface.is_some()
+            || self.network.active.mode != Mode::Automatic
+            || (!self.config.private_router_directory
+                && !read_preferences(dir).is_ok_and(|prefs| prefs.mode == Mode::Automatic))
+        {
+            return Err(DaemonError::RemoteTransportDisabled);
+        }
+        router_directory::recorded_list(dir)
+            .filter(|(_, pins)| !pins.is_empty())
+            .ok_or_else(|| DaemonError::Conflict("no current installed router list".into()))
+    }
+
+    /// Host-only, one explicit request at a time. No caller-supplied endpoint,
+    /// alternate directory, tunnel, discovery, retry history or pin mutation.
+    pub(crate) async fn probe_directory(&self, consent: bool) -> Result<Value> {
+        if !consent {
+            return Err(DaemonError::ConsentRequired);
+        }
+        let _guard = self
+            .network
+            .directory_probe
+            .try_lock()
+            .map_err(|_| DaemonError::LocalRequestBusy)?;
+        let (issue, pins) = self.probe_list()?;
+        let work = async {
+            // Revalidate before each pair and discard mixed-issue results.
+            let still_current = || -> Result<()> {
+                if self.probe_list()?.0 != issue {
+                    return Err(DaemonError::Conflict(
+                        "router list changed during check".into(),
+                    ));
+                }
+                Ok(())
+            };
+            let mut results = Vec::with_capacity(pins.len());
+            for pair in pins.chunks(2) {
+                still_current()?;
+                if let [first, second] = pair {
+                    let (a, b) = tokio::join!(self.probe_pin(first), self.probe_pin(second));
+                    results.extend([a, b]);
+                } else {
+                    results.push(self.probe_pin(&pair[0]).await);
+                }
+            }
+            still_current()?;
+            Ok(json!({"results": results}))
+        };
+        if self.config.private_router_directory {
+            work.await
+        } else {
+            self.preview_in_vault(consent, work).await
+        }
+    }
+
+    async fn probe_pin(&self, pin: &str) -> &'static str {
+        let Ok(hop) = RouteHop::from_peer_spec(pin) else {
+            return "unverified";
+        };
+        if hop.hop_pk == self.overlay.hop_public_key() {
+            return "self";
+        }
+        if !self.config.peer_spec_allowed(pin) || !self.overlay.mesh_router_allowed(&hop.hop_pk) {
+            return "excluded";
+        }
+        // A directory router uses the signed list as its sole pin store.
+        // Clients also check their saved pins and bootstrap configuration.
+        let config = (!self.config.private_router_directory).then_some(&self.config);
+        let proof = crate::relay_trust::preview_with_access(
+            pin,
+            config,
+            Some(&self.overlay),
+            self.managed_mesh(),
+        );
+        match tokio::time::timeout(Duration::from_secs(4), proof).await {
+            Err(_) => "timeout",
+            Ok(Ok(reply)) if reply.peer_spec.as_deref() == Some(pin) => "verified",
+            Ok(Ok(_)) => "key_mismatch",
+            Ok(Err(error)) => match error.http_status().2 {
+                "relay_timeout" => "timeout",
+                "relay_connection_refused" => "refused",
+                "relay_unreachable" => "unreachable",
+                // The answering key itself may be blocked. That is a
+                // failed proof, not a policy skip before opening a socket.
+                _ => "unverified",
+            },
         }
     }
 
@@ -1017,6 +1112,65 @@ mod tests {
         for node in [a, b, east, west] {
             node.shutdown().await;
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn private_list_probe_checks_only_current_permitted_pins() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("client");
+        crate::config::ensure_private_dir(&dir).unwrap();
+        let east = router(&root.path().join("east")).await;
+        let west = router(&root.path().join("west")).await;
+        let wrong = RouteHop::new(west.listen_addr_string(), [5; 32]).to_peer_spec();
+        let withdrawal =
+            router_directory::install_withdrawable_test_directory(&dir, &[wrong, east.peer_spec()]);
+        let node = DaemonHandle::spawn(client(&dir)).await.unwrap();
+        let core = &node.core;
+        assert!(matches!(
+            core.probe_directory(false).await,
+            Err(DaemonError::ConsentRequired)
+        ));
+        assert!(matches!(
+            core.probe_directory(true).await,
+            Err(DaemonError::Conflict(_))
+        ));
+        router_directory::install_router_directory(&dir, &dir).unwrap();
+        assert!(matches!(
+            core.probe_directory(true).await,
+            Err(DaemonError::VaultLocked)
+        ));
+        create(&node, "Operator").await;
+        wait_for_relay(&node, &east.peer_spec()).await;
+        assert_eq!(
+            core.probe_directory(true).await.unwrap(),
+            json!({"results":["key_mismatch","verified"]})
+        );
+        assert!(read_saved_relays(&dir).unwrap().is_empty());
+        assert_eq!(core.client_routers().await.len(), 1);
+        node.overlay().set_excluded_keys(vec![[5; 32]]).await;
+        assert_eq!(
+            core.probe_directory(true).await.unwrap(),
+            json!({"results":["excluded","verified"]})
+        );
+        crate::config::write_atomic_0600(&dir.join("router-directory.json"), &withdrawal).unwrap();
+        assert!(matches!(
+            core.probe_directory(true).await,
+            Err(DaemonError::Conflict(_))
+        ));
+        core.save_network_preferences(Preferences {
+            mode: Mode::Offline,
+            strict: true,
+        })
+        .await
+        .unwrap();
+        assert!(matches!(
+            core.probe_directory(true).await,
+            Err(DaemonError::RemoteTransportDisabled)
+        ));
+        node.shutdown().await;
+        east.shutdown().await;
+        west.shutdown().await;
     }
 
     #[tokio::test]
