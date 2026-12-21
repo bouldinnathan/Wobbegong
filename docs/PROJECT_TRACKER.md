@@ -25,6 +25,7 @@ keeps the original 22 checks for Linux v0.1.2 as new daily tasks are added.
 | Action | Command |
 | --- | --- |
 | Read the complete plan and decision map | `./watch_coverage --plan` |
+| See outstanding help requests and engineering blockers | `./watch-coverage --blockers` |
 | List every task grouped by section | `./watch_coverage --list` |
 | Show the three routing rounds in priority order | `./watch_coverage --list ROUTING` |
 | Show only networking tasks | `./watch_coverage --list NET` |
@@ -52,6 +53,22 @@ counts each ID once. The revised plan retains all 84 post-v0.1.1 steps and
 adds checks for daily use, missing workflows and later decisions. This expansion
 makes the path to everyday use visible separately from optional work. It
 leaves the milestone board and its acceptance rules unchanged.
+
+## Record a blocker
+
+Add one row to [Active blockers](PROJECT_PLAN.md#active-blockers) as soon as
+a missing device, decision or dependency stops work. Use space-separated
+task IDs or the exact release version. Choose `Owner` for a request the
+owner can act on or `Engineering` for an internal dependency. Put the
+specific request first and explain exactly what it enables. Leave out
+addresses, credentials and pairing details.
+
+Use `--state blocked` only when the whole task must stop. A request on its
+own preserves the task state and percentage. The dashboard shows requests
+as space allows. Use `--blockers` for all details or `--list MOBILE` for
+the relevant steps. Remove a resolved request, and restore the previous task
+state if it was on hold. Verified IDs disappear from the request automatically.
+Remove release requests manually after a decision.
 
 ## Milestones and decisions
 

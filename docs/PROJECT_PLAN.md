@@ -21,6 +21,23 @@ and `./watch_coverage --plan` for this file. Mark a verified
 result with `./watch_coverage --check DAY-01`. See the
 [tracker guide](PROJECT_TRACKER.md) for implementation, publication and blockers.
 
+### Active blockers
+
+Run `./watch-coverage --blockers` to see each request and what it enables.
+Some affect a single check while the rest of the task can continue. Remove
+requests when resolved. Keep device addresses, codes and keys out of this table.
+
+| Task or release | Who | Blocker | What would unblock it |
+| --- | --- | --- | --- |
+| MOB-02 MOB-04 MOB-05 MOB-08 | Owner | Connect a real GrapheneOS phone | Connect the test phone by USB or wireless debugging and approve ADB on the phone. Tell me when it appears as an authorized device. Physical checks include reboot, Wi-Fi to cellular handoff, discovery, battery and thermal limits. |
+| MOB-01 MOB-03 MEDIA-13 | Owner | Provide an Android test VM or handset | Start a disposable Android or GrapheneOS guest with ADB access and a graphical session, or use the connected phone. This lets me exercise the file picker, notification permissions and update flow. A VM cannot establish physical power or radio behavior. |
+| v0.1.4-2 | Owner | Decide on the staged Linux release | Approve or defer publishing the signed 0.1.4-2 candidate to GitHub, APT and pacman. The candidate excludes later development changes. |
+| DAY-01 MEDIA-06 | Owner | Two Linux desktops with real screens | Make two Linux test computers available for menu launch, vault reopening and screen capture permission loss. A graphical Ubuntu VM can separately help with Firefox Snap pairing. |
+| NET-07 BETA-03 | Owner | Independent router operators | Arrange willing operators for a private trial and an independent host for setup, backup and upgrade checks. Public recommendations still require the exposure review and load results. |
+| NODE-10 PROD-08 | Owner | Home Assistant and NAS test hosts | Provide a disposable x86-64 Home Assistant OS VM with Supervisor and a test NAS for installation and upgrade checks. State which of Home Assistant and Linux ARM64 should be qualified for release. |
+| PROD-01 PROD-05 | Owner | Independent review and incident owners | Identify the independent security reviewers and who will own signing, security reports and incident response before production. |
+| DAY-06 | Engineering | Browser account device recovery | Integrate device-bound enrollment with the regular client. A fresh browser can recover access on the original host, but the native Linux recovery tools use a separate profile. |
+
 ### Linux v0.1.4 candidate
 
 **Awaiting owner approval.** Signed Linux packages `0.1.4-2` from

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import re
@@ -39,18 +39,37 @@ class Step:
 
 
 @dataclass
+class Blocker:
+    refs: list[str]
+    owner: bool
+    summary: str
+    action: str
+
+
+@dataclass
 class Plan:
     steps: dict[str, Step]
     sections: dict[str, list[Step]]
     views: dict[str, list[Step]]
     labels: dict[str, str]
+    blockers: list[Blocker] = field(default_factory=list)
 
 
 def parse(source: str) -> Plan:
     plan = Plan({}, {}, {}, {})
     definitions = []
     prefix = ""
+    requests = []
+    in_blockers = False
     for number, line in enumerate(source.splitlines(), 1):
+        if line.startswith("#"):
+            in_blockers = line == "### Active blockers"
+        if in_blockers and line.startswith("|") and not line.startswith(("| Task or release |", "| ---")):
+            cells = [cell.strip() for cell in line.strip("|").split("|")]
+            if len(cells) != 4 or not all(cells) or cells[1] not in ("Owner", "Engineering"):
+                raise ValueError(f"line {number}: expected task IDs, Owner or Engineering, blocker and next action")
+            requests.append((number, cells))
+            continue
         if line.startswith("## "):
             header = SECTION.fullmatch(line)
             if not header or header[1] in plan.sections:
@@ -94,6 +113,23 @@ def parse(source: str) -> Plan:
     required = {"DAILY", "RELEASE", "NETWORK", "MOBILE", "INFRA", "FULL", "READY"}
     if not required.issubset(plan.views) or len(plan.views["FULL"]) != len(plan.steps):
         raise ValueError("missing dashboard view or incomplete FULL view")
+    # A hardware check can be waiting while development on the same task continues.
+    for number, (targets, who, summary, action) in requests:
+        refs = []
+        for code in targets.split():
+            if re.fullmatch(r"v\d+\.\d+\.\d+(?:-\d+)?", code):
+                refs.append(code)
+            elif code not in plan.steps:
+                raise ValueError(f"line {number}: unknown blocker task {code}")
+            elif not plan.steps[code].done:
+                refs.append(code)
+        if refs:
+            plan.blockers.append(Blocker(refs, who == "Owner", summary, action))
+    covered = {code for item in plan.blockers for code in item.refs}
+    for step in plan.steps.values():
+        if step.state == "blocked" and step.code not in covered:
+            plan.blockers.append(Blocker([step.code], False, step.title,
+                                         "Record the reason and next action in the plan’s Active blockers table."))
     return plan
 
 
@@ -150,6 +186,21 @@ def meter(steps: list[Step], width: int) -> str:
     return f"{bar}{done:>3}/{total:<3} {done / total:6.1%}"
 
 
+def blocker_details(plan: Plan) -> str:
+    width = min(100, max(36, shutil.get_terminal_size().columns - 1))
+    lines = []
+    for owner, heading in ((True, "Needs your help"), (False, "Engineering blockers")):
+        items = [item for item in plan.blockers if item.owner == owner]
+        if not items:
+            continue
+        lines.append(heading)
+        for item in items:
+            lines.append(textwrap.fill(f"{item.summary}  ({', '.join(item.refs)})", width))
+            lines.append(textwrap.fill(item.action, width, initial_indent="  ", subsequent_indent="  "))
+        lines.append("")
+    return "\n".join(lines).rstrip() or "No active blockers."
+
+
 def display(plan: Plan, listing: str | None, live: bool) -> str:
     cols, rows = shutil.get_terminal_size((80, 24))
     width = min(100, max(36, cols - 1))
@@ -162,11 +213,17 @@ def display(plan: Plan, listing: str | None, live: bool) -> str:
         for key in ([listing] if listing else plan.sections):
             items = groups[key]
             lines.append(f"{key}  {plan.labels[key]}  {meter(items, 0)}")
-            lines.extend("  " + s.markdown(s.state)[2:] for s in items)
+            for step in items:
+                lines.append("  " + step.markdown(step.state)[2:])
+                for item in plan.blockers:
+                    if step.code in item.refs:
+                        lines.append(f"    {item.summary} — {item.action}")
             lines.append("")
         return "\n".join(lines)
 
-    lines = ["Wobbegong  |  Verified tasks by goal", ""]
+    lines = ["Wobbegong  |  Verified tasks by goal"]
+    if not live:
+        lines.append("")
     for key, items in plan.views.items():
         score = meter(items, bar)
         room = width - len(score) - 1
@@ -178,8 +235,16 @@ def display(plan: Plan, listing: str | None, live: bool) -> str:
               f"  |  Verified {sum(s.done for s in steps)}"
               f"  |  Released {sum(s.state == 'released' for s in steps)}"
               f"  |  Blocked {len(blocked)}"]
-    if blocked:
-        lines.append(textwrap.shorten("Blocked  " + ", ".join(blocked), width))
+    if plan.blockers:
+        requests = [item for item in plan.blockers if item.owner]
+        heading = f"Needs your help ({len(requests)})" if requests else "Engineering blockers"
+        lines.append(f"{heading}  |  ./watch-coverage --blockers")
+        # Preserve room for the queue in a small terminal. The full view never truncates.
+        available = max(1, rows - len(lines) - 8) if live else len(plan.blockers)
+        for item in (requests or plan.blockers)[:available]:
+            lines.append("  " + textwrap.shorten(f"{item.summary} ({', '.join(item.refs)})", width - 2, placeholder="..."))
+        if blocked:
+            lines.append(textwrap.shorten("On hold  " + ", ".join(blocked), width))
 
     def open_steps(key: str) -> list[Step]:
         return [s for s in plan.views[key] if not s.done and s.state != "blocked"]
@@ -202,6 +267,8 @@ def display(plan: Plan, listing: str | None, live: bool) -> str:
             heading = "Next for daily use and parallel work"
     if not queue:
         heading = "Remaining steps are blocked." if blocked else "All planned steps verified."
+    if live and len(lines) + 5 >= rows:
+        return "\n".join(lines + ["./watch-coverage --blockers  |  Ctrl+C to exit"])
     lines += ["", heading]
     for index, step in enumerate(queue[:3]):
         action = "Verify " if step.state == "implemented" else ""
@@ -223,6 +290,7 @@ def main() -> int:
         epilog="With no flags, watch in a terminal or print one snapshot when piped.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--once", action="store_true", help="print progress and next steps once")
+    mode.add_argument("--blockers", action="store_true", help="show requests for help and engineering blockers with next actions")
     mode.add_argument("--watch", action="store_true", help="watch for changes even when piped")
     mode.add_argument("--plan", action="store_true", help="print the full plan, exit criteria and references")
     mode.add_argument("--list", nargs="?", const="", metavar="VIEW_OR_SECTION", type=str.upper,
@@ -235,6 +303,9 @@ def main() -> int:
     args = parser.parse_args()
     if not 0.2 <= args.interval <= 60:
         parser.error("interval must be between 0.2 and 60 seconds")
+    if args.blockers:
+        print(blocker_details(parse(PLAN.read_text(encoding="utf-8"))))
+        return 0
     if args.plan:
         source = PLAN.read_text(encoding="utf-8")
         parse(source)

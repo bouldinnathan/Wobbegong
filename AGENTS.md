@@ -3,6 +3,8 @@
 For planned work, find the step in the [delivery checklist](docs/PROJECT_PLAN.md).
 As each result is verified, run `./watch_coverage --check ID` and commit the
 checkbox with the work. Use `--uncheck ID` if it regresses. Leave partial steps open.
+When blocked, [record the cause and next action](docs/PROJECT_TRACKER.md#record-a-blocker)
+in `./watch-coverage --blockers`. Remove the request when resolved.
 
 Run `python3 task.py` for milestones and owner decisions. The small editable board
 is `docs/project-tasks.v1.json`; update it with `task.py set` or a justified
