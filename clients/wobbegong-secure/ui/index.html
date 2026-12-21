@@ -190,7 +190,7 @@
             <p class="muted-note relay-setup-hint hidden">Leave blank to use your network settings after setup. A host uses TCP 19410 unless you specify a port.</p>
             <div id="gate-create-domain-actions" class="relay-setup-hint relay-options hidden"></div>
             <div id="gate-handle-preview" class="handle-preview-badge">Create a local account without a relay</div>
-            <p id="android-account-network" class="muted-note hidden">To chat with someone on another device, create your account first. Then open Chats → NET, choose Router only, save and restart.</p>
+            <p id="android-account-network" class="muted-note hidden">Start on this phone. To chat with someone on another device, tap Set up a router in Chats after creating your account.</p>
             <label class="field-label" for="gate-create-passphrase">New vault passphrase</label>
             <input type="password" id="gate-create-passphrase" class="field-input" placeholder="At least 8 characters" minlength="8" required aria-describedby="gate-recovery-note">
             <button type="submit" id="gate-create-button" class="btn btn-emerald btn-block" disabled>Create account</button>
@@ -1125,7 +1125,7 @@
         <div class="modal-section" id="mesh-home-connect">
           <h4>Home relay</h4>
           <p id="mesh-home-publication" class="muted-note hidden">Choosing a Home relay may publish your handle there unless you withdrew it. Connecting a backup does not change your Home relay.</p>
-          <p class="muted-note relay-setup-hint hidden">Enter a hostname or IP. The recommended router port is TCP 19410. For another port use host:port.</p>
+          <p class="muted-note relay-setup-hint hidden">Enter the name or IP of a computer running a Wobbegong router, such as 192.168.1.50. Ask its operator for the address and fingerprint. The default is TCP 19410. For another port, enter host:port.</p>
           <form id="server-domain-form" class="stack-form" autocomplete="off">
             <label class="field-label" for="server-domain-input">Relay host</label>
             <input type="text" id="server-domain-input" class="field-input" placeholder="relay.example.org" required>

@@ -488,8 +488,11 @@ screen and attempts during another session. The signed APK, engine and
 WebView recovery and in-place installation still need a device trial.
 
 The Android trial labels its local default **Phone only** and hides
-remote host fields until the user enables Router only. The hosted phone
-check covered signup, the saved choice and returning to Offline.
+remote host fields until the user enables Router only. In Chats, **Set up
+a router** opens a suggestion without saving, scanning or connecting.
+After saving, **Continue router setup** returns to the restart action.
+After restart and unlock, **Choose a router** opens the host field.
+The hosted phone check covered signup, the saved choice and returning to Offline.
 After saving network settings, the Android trial offers **Restart now**
 with a confirmation that calls end, unsent drafts clear and the vault
 locks. A Linux-hosted Android engine reopened locked with Router only

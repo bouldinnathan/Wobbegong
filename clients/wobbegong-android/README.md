@@ -16,23 +16,24 @@ build with **Router only** and a running [Linux router](../../packaging/wobbegon
 
 1. On the Linux router, run `wbg router fingerprint` as the service user.
    Keep the address and fingerprint handy. The router can see the phone’s IP.
-2. On the phone, unlock the vault or create a test account. The default
-   **Phone only** mode keeps connections on this device. Older builds
-   call it **Automatic** and may show a **Relay host** field at signup.
-   Leave that field blank. Open **Chats → NET**, choose **Router only**
-   and tap **Save for next launch**. Leave the two-router requirement
-   off for a single-router trial.
-3. On current development builds, tap **Restart now** and confirm.
-   Restarting ends calls, clears unsent drafts and locks the vault.
-   If you need to finish something first, cancel and restart later.
-   On an older build, return to the Android home screen and reopen
-   Wobbegong. Unlock your vault. Under
-   **Chats → NET → Home relay**, enter the Linux computer’s LAN or VPN address,
-   such as `192.168.1.50`. The default is TCP 19410. For a different port,
-   enter an address such as `192.168.1.50:20000`. Tap **Connect to relay**.
-4. Compare the fingerprint with the one shown on Linux. Tap **Trust and
+2. Unlock or create your test account. In **Chats**, tap **Set up a router**.
+   This suggests **Router only** without saving, searching or connecting.
+   The default **Phone only** mode stays active until you save and restart.
+   Leave the two-router requirement off for a single-router trial.
+3. Tap **Save for next launch**, then **Restart now** and confirm.
+   Restarting ends calls, clears unsent drafts and locks the vault. To
+   finish first, cancel and use **Continue router setup** in Chats later.
+4. Unlock and tap **Choose a router** in Chats. Under **Home relay**, enter
+   the Linux computer’s LAN or VPN address, such as `192.168.1.50`. The
+   default is TCP 19410. For a different port, enter an address such as
+   `192.168.1.50:20000`. Tap **Set Home relay and connect** to request its fingerprint.
+5. Compare the fingerprint with the one shown on Linux. Tap **Trust and
    connect** only if they match. Once connected, use **INV** to exchange a
    contact invitation with a second account using the same router.
+
+On older builds, leave **Relay host** blank at signup. Open **Chats → NET**
+to change modes or enter a router address. If **Restart now** is missing,
+return to the Android home screen and reopen Wobbegong after saving.
 
 Wobbegong stops the engine when you leave the app. Reopen and unlock to
 reconnect to the saved router. To stop mesh connections, select **Offline**,
@@ -43,7 +44,7 @@ GrapheneOS testing is still pending.
 ### Find your first router on Wi-Fi
 
 In the development build, select **Router only**, save, restart and unlock
-as above. If you have no configured router, open **Chats → NET → Search
+as above. If you have no configured router, open **Chats → Choose a router → Search
 this Wi-Fi once**. Check the interface and phone IP in the Android prompt.
 On a trusted network, choose **Search once** within 15 seconds. Select a
 result and compare its fingerprint with the Linux operator before connecting.

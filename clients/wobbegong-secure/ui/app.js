@@ -7771,7 +7771,7 @@
     const route = !state.unlocked ? "Vault locked" :
       !state.streamConnected ? "Refreshing connection status…" :
       state.network?.active_mode === "offline" ? "Offline · Mesh connections off" :
-      phoneOnlyNetwork() ? "Phone only · Choose Router only in NET to connect" :
+      phoneOnlyNetwork() ? "Phone only · Set up a router in Chats" :
       state.relayAddr ? "Blind Relay · " + (state.network?.active_strict ? "Strict routing" :
         state.network?.single_relay ? "Single-router path possible" : peers) +
         " · " + state.relayAddr.split("#")[0] :
@@ -11951,7 +11951,7 @@
     // A single local connection can carry an approved two-router route.
     // A network-wide failure is not proof of a problem with this contact.
     const issue = direct && state.relayAddr && currentRoutingIssue(state.network?.diagnostics);
-    const message = noPeers && phoneOnlyNetwork() ? "Messages stay on this phone. In Chats → NET, choose Router only, save and restart to connect."
+    const message = noPeers && phoneOnlyNetwork() ? "Messages stay on this phone. Open Chats to set up a router."
       : noPeers && state.network?.active_mode === "offline" ? "Mesh connections are off. Messages queue here while offline."
       : noPeers && state.network?.active_mode === "relay_only" ? "Router only is active. Connect to a trusted router in Mesh. Queued messages will retry when a route is available."
       : noPeers ? "No peers connected. Encrypted DMs queue here and retry when a route is available."
@@ -16499,6 +16499,43 @@
       ["automatic", "saved_only"].includes(state.network?.active_mode);
   }
 
+  function needsFirstAndroidRouter() {
+    const relays = state.relayConnections;
+    return state.relayPreviewEnabled && !state.relayAddr && relays && !relays.saved_pins_unavailable &&
+      !relays.restore_targets?.length &&
+      !relays.entries?.some(entry => entry.saved || ["primary", "standby"].includes(entry.role));
+  }
+
+  function androidRouterStep() {
+    const data = state.network;
+    if (!androidWebView || !state.unlocked || !data || data.settings_unavailable ||
+        state.relayAddr || data.active_mode === "offline" || data.mode === "offline") return "";
+    if (data.restart_required) return data.mode === "relay_only" ? "Continue router setup" : "";
+    if (phoneOnlyNetwork()) return "Set up a router";
+    return data.active_mode === "relay_only" && needsFirstAndroidRouter() ? "Choose a router" : "";
+  }
+
+  async function openAndroidRouterSetup() {
+    const session = state.mediaSession;
+    await openModal("modal-mesh");
+    if (session !== state.mediaSession || activeModal !== el("modal-mesh") ||
+        !androidRouterStep() || state.networkSaving || document.hidden) return;
+    const mode = el("network-mode");
+    if (networkChanged()) {
+      mode.focus();
+    } else if (androidRestartAllowed()) {
+      el("android-network-restart").focus();
+    } else if (phoneOnlyNetwork()) {
+      // Stage a suggestion only. The user still reviews and saves it.
+      mode.value = "relay_only";
+      renderNetwork();
+      el("save-network").disabled = false;
+      mode.focus();
+    } else {
+      el("server-domain-input").focus();
+    }
+  }
+
   function networkChanged() {
     return state.network && (state.network.settings_unavailable || el("network-mode").value !== state.network.mode ||
       el("network-strict").checked !== state.network.strict);
@@ -16594,11 +16631,9 @@
   function wifiSearchAllowed() {
     const data = state.network;
     return androidWebView && state.unlocked && !document.hidden && activeModal === el("modal-mesh") &&
-      state.relayPreviewEnabled && data?.android_wifi_scan_allowed === true &&
+      needsFirstAndroidRouter() && data?.android_wifi_scan_allowed === true &&
       data.active_mode === "relay_only" && data.mode === "relay_only" &&
-      !data.restart_required && !networkChanged() && !state.networkSaving && !state.relayAddr &&
-      !state.relayConnections?.saved_pins_unavailable && !state.relayConnections?.restore_targets?.length &&
-      !state.relayConnections?.entries?.some(entry => entry.saved || ["primary", "standby"].includes(entry.role));
+      !data.restart_required && !networkChanged() && !state.networkSaving;
   }
 
   function clearWifiScan(message = "") {
@@ -16896,9 +16931,10 @@
     el("mesh-peer-connect").classList.toggle("hidden", cannotConnect);
     const nearby = nearbyRouters();
     const shortcut = el("nearby-router-shortcut");
-    shortcut.classList.toggle("hidden", !nearby.length || Boolean(state.relayAddr));
-    shortcut.textContent = nearby.length === 1 ? "Review nearby router · " + nearby[0] :
-      nearby.length ? "Review " + nearby.length + " nearby routers" : "";
+    const step = androidRouterStep();
+    shortcut.classList.toggle("hidden", (!step && !nearby.length) || Boolean(state.relayAddr));
+    shortcut.textContent = step || (nearby.length === 1 ? "Review nearby router · " + nearby[0] :
+      nearby.length ? "Review " + nearby.length + " nearby routers" : "");
     const list = el("nearby-routers");
     if (list.dataset.addresses !== nearby.join(",")) {
       list.dataset.addresses = nearby.join(",");
@@ -16922,7 +16958,7 @@
       "Offline mode is active. Choose another mode and restart to connect.");
     else if (phoneOnlyNetwork()) notes.push(data.restart_required && data.mode === "relay_only"
       ? "Phone only is still active. Restart and unlock, then return here to choose a router."
-      : "Phone only is active. To chat with another device, choose Router only below, save and restart. Then return here to connect.");
+      : "Phone only is active. To connect, choose Router only and tap Save for next launch. After restarting, unlock and tap Choose a router in Chats.");
     else if (routerOnly) notes.push("Router only is active. Direct peer connections and automatic LAN discovery are off.");
     else if (data.active_mode === "saved_only") notes.push("Only routers you choose are allowed. Discovery is off.");
     else if (!data.discovery_enabled) notes.push("Discovery is off for this launch.");
@@ -16949,11 +16985,14 @@
     const reconnect = relayConnections?.reconnect_saved_after_unlock;
     const discovery = relayConnections?.discovery_enabled;
     const pinsUnavailable = relayConnections?.saved_pins_unavailable === true;
+    const localPhone = phoneOnlyNetwork();
+    const routerControls = !localPhone && state.network?.active_mode !== "offline";
     const note = el("mesh-relay-reconnect-note");
     note.classList.toggle("hidden", !pinsUnavailable && typeof reconnect !== "boolean");
     note.textContent = pinsUnavailable ? RELAY_PINS_UNAVAILABLE :
+      localPhone ? "Saved routers on other devices stay disconnected in Phone only mode." :
       "Saved relay reconnection after unlock is " + (reconnect ? "on." : "off.");
-    if (typeof discovery === "boolean") {
+    if (!localPhone && typeof discovery === "boolean") {
       note.textContent += " Additional relay discovery is " + (discovery ? "on." : "off.");
     }
     const labels = { primary: "Primary relay", standby: "Standby relay", unavailable: "Unavailable relay" };
@@ -16996,12 +17035,12 @@
         if (!stop && canShareRouter(relayConnections, entry)) {
           row.appendChild(routerInvitationButton(entry));
         }
-        if (!stop && entry.role === "unavailable" && state.network?.active_mode !== "offline") {
+        if (!stop && entry.role === "unavailable" && routerControls) {
           row.appendChild(relayConnectionControl(entry.address, "reconnect", entry.saved_spec, {
             label: "Reconnect saved relay", pending: "Reconnecting…", failure: "Could not reconnect to the saved relay.",
           }));
         }
-        if (!stop && !pinsUnavailable && state.network?.active_mode !== "offline") {
+        if (!stop && !pinsUnavailable && routerControls) {
           row.appendChild(relayConnectionControl(saved.split("#")[0], "replace", saved, {
             label: "Review key replacement", pending: "Checking key…", failure: "Could not verify the replacement key.",
             success: "Verified replacement key saved.",
@@ -18972,6 +19011,7 @@
       document.addEventListener("wbg-wifi-scan-result", finishWifiScan);
     }
     el("nearby-router-shortcut").addEventListener("click", event => {
+      if (androidRouterStep()) return openAndroidRouterSetup();
       const nearby = nearbyRouters();
       return nearby.length === 1 ? reviewNearbyRouter(nearby[0], event.currentTarget) : openModal("modal-mesh");
     });
