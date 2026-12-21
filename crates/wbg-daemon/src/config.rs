@@ -2103,10 +2103,10 @@ pub fn verify_vault_copy_with_media(
     crate::media_inventory::verify_offline_media(&dir, passphrase, expected)
 }
 
-#[cfg(target_os = "linux")]
-fn lock_vault_copy(dir: &Path) -> Result<File> {
-    // A complete cold copy has a daemon lock. Never create it or request
-    // write access to a backup, including on read-only media.
+#[cfg(any(target_os = "linux", feature = "android-app"))]
+pub(crate) fn lock_vault_copy(dir: &Path) -> Result<File> {
+    // Existing profiles and complete cold copies have a daemon lock. Never
+    // create it or request write access, including on read-only media.
     let file = open_local_file_for_read(&dir.join(DAEMON_LOCK_FILENAME))
         .map_err(|_| DaemonError::InvalidVaultLock)?;
     lock_profile_file(file)
@@ -2468,6 +2468,68 @@ pub fn load_saved_relays(data_dir: &Path) -> Vec<String> {
 
 pub(crate) fn read_saved_relays(data_dir: &Path) -> Result<Vec<String>> {
     read_pin_list(&data_dir.join(SAVED_RELAYS_FILENAME))
+}
+
+/// Inspect an already initialized app profile without daemon startup, role
+/// migration, mesh enrollment, fallback pins or identity generation.
+#[cfg(feature = "android-app")]
+pub(crate) fn mobile_mailbox_profile(dir: &Path) -> Result<(HopKeyPair, String)> {
+    let meta = fs::symlink_metadata(dir)?;
+    if !dir.is_absolute() || !meta.is_dir() {
+        return Err(DaemonError::InvalidVault);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.uid() != rustix::process::geteuid().as_raw() || meta.mode() & 0o077 != 0 {
+            return Err(DaemonError::InvalidVault);
+        }
+    }
+    if has_profile_files(
+        dir,
+        &[crate::mesh_access::FILE, crate::mesh_access::REQUIRED],
+    )? {
+        return Err(DaemonError::InvalidMeshAccess);
+    }
+    let mut role = String::new();
+    open_private_local_file(&dir.join(PROFILE_ROLE_FILENAME))?
+        .take(8)
+        .read_to_string(&mut role)?;
+    if role != "client\n"
+        || has_profile_files(
+            dir,
+            &[
+                ROUTER_IDENTITY_FILENAME,
+                ROUTER_STORE_FILENAME,
+                ROUTER_MAILBOX_FILENAME,
+            ],
+        )?
+    {
+        return Err(DaemonError::ProfileRoleConflict);
+    }
+    for name in [
+        DAEMON_LOCK_FILENAME,
+        wbg_vault::VAULT_DB_FILENAME,
+        wbg_vault::VAULT_SALT_FILENAME,
+    ] {
+        if !is_regular_local_file(&fs::symlink_metadata(dir.join(name))?) {
+            return Err(DaemonError::InvalidVault);
+        }
+    }
+    // File plausibility only, including refusal of snapshot.salt. Never
+    // unlock the vault or open a SQLite connection for a mailbox hint.
+    if VaultDb::inspect_files(dir) != VaultFiles::Found {
+        return Err(DaemonError::InvalidVault);
+    }
+    let device = read_hop_key(&dir.join(HOP_KEY_FILENAME))?.ok_or(DaemonError::InvalidHopKey)?;
+    // Use the exact saved entry. Do not deduplicate or infer a missing port.
+    let [spec]: [String; 1] = pin_file_entries(&dir.join(SAVED_RELAYS_FILENAME))?
+        .try_into()
+        .map_err(|_| DaemonError::SavedRelayPinsUnavailable)?;
+    if saved_relay_spec(&spec).is_none_or(|(normalized, _, _)| normalized != spec) {
+        return Err(DaemonError::SavedRelayPinsUnavailable);
+    }
+    Ok((device, spec))
 }
 
 // Return-path approvals must never become dial targets, including at startup.

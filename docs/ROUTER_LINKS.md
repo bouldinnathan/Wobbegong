@@ -295,7 +295,7 @@ and ask senders to check pending DMs before resending.
 ### Check for waiting mail without collecting it
 
 Development builds after v0.1.4 include an optional router feature for
-future mobile notifications. It is off by default. On a trusted private
+the Android notification trial. It is off by default. On a trusted private
 test network, an operator can add `--allow-mailbox-checks` to a managed
 `wbgd` router's existing startup arguments. Remove the flag and restart
 to disable it. It uses the existing router TCP port. No new port is
@@ -314,8 +314,9 @@ startup damage all mean **unavailable**.
 
 An envelope can be a receipt or a retry. A positive result cannot prove
 an unread message or durable storage. A negative result says nothing
-about other routers or mail still on a sender's device. The phone app
-does not schedule checks or display notifications yet.
+about other routers or mail still on a sender's device. The
+[Android development trial](../clients/wobbegong-android/README.md#try-mailbox-notifications)
+can schedule checks with separate consent. Physical verification is pending.
 
 ### If messages only travel one way
 

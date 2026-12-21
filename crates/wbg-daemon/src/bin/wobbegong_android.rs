@@ -21,9 +21,48 @@ async fn main() -> ExitCode {
 }
 
 async fn start() -> Result<(), ()> {
-    let path = std::env::args_os().nth(1).map(PathBuf::from).ok_or(())?;
-    if !path.is_absolute() {
+    let mut args = std::env::args_os().skip(1);
+    let path = args.next().map(PathBuf::from).ok_or(())?;
+    let mode = args.next();
+    if !path.is_absolute() || args.next().is_some() {
         return Err(());
+    }
+    // Short-lived workers use a separate entry point. They never create
+    // a profile, listen for IPC, start a WebView or collect queued mail.
+    if let Some(mode) = mode {
+        match mode.to_str() {
+            Some("--mailbox-target") => {
+                let id = wbg_daemon::mobile_mailbox_target(&path).map_err(|_| ())?;
+                println!("{id}");
+            }
+            Some("--mailbox-check") => {
+                let mut input = Zeroizing::new([0u8; 66]);
+                let mut pipe = io::stdin().take(66);
+                let mut used = 0;
+                while used < input.len() {
+                    let n = pipe.read(&mut input[used..]).map_err(|_| ())?;
+                    if n == 0 {
+                        break;
+                    }
+                    used += n;
+                }
+                if used != 65
+                    || input[64] != b'\n'
+                    || !input[..64]
+                        .iter()
+                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+                {
+                    return Err(());
+                }
+                let target = std::str::from_utf8(&input[..64]).map_err(|_| ())?;
+                let waiting = wbg_daemon::check_mobile_mailbox(&path, target)
+                    .await
+                    .map_err(|_| ())?;
+                println!("{}", if waiting { "waiting" } else { "empty" });
+            }
+            _ => return Err(()),
+        }
+        return Ok(());
     }
 
     let mut line = Zeroizing::new([0_u8; 65]);

@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-21T11:22:30Z",
+  "updated_at": "2026-12-21T11:32:58Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Linux 0.1.4-2 (ddaabf5) passed signed upgrades. Public feeds remain on v0.1.3 pending approval. Later clients handle overlapping LANs, private router checks and archive reply invalidation. Private routers can opt in to non-consuming activity checks. Phone notifications remain open."
+      "note": "Linux 0.1.4-2 (ddaabf5) passed signed upgrades. Public feeds remain on v0.1.3 pending approval. Development Android workers left mail intact across two checks and collected it once after unlock on Linux. GrapheneOS scheduling and alerts still need a phone."
     },
     {
       "id": "B-02",

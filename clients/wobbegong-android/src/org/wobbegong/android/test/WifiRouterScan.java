@@ -52,7 +52,7 @@ final class WifiRouterScan {
         return wifi && !cellular && !vpn && notVpn;
     }
 
-    private static boolean eligible(NetworkCapabilities caps) {
+    static boolean eligible(NetworkCapabilities caps) {
         return caps != null && eligible(caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
             caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
             caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN),

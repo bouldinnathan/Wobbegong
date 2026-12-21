@@ -112,6 +112,8 @@ mod membership;
 pub(crate) mod mobile_media;
 #[path = "network.rs"]
 mod network;
+#[cfg(feature = "android-app")]
+pub use network::{check_mobile_mailbox, mobile_mailbox_target};
 #[path = "node_links.rs"]
 pub(crate) mod node_links;
 #[path = "offline_saves.rs"]

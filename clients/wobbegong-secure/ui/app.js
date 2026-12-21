@@ -142,6 +142,7 @@
   const DISCORD_SNAPSHOT_FORMAT = "wobbegong.discord-channel";
   const androidWebView = /\bWobbegongAndroidTest\b/.test(window.navigator?.userAgent || "");
   const androidTrialUpdates = androidWebView && /\bWobbegongTrialUpdates\b/.test(window.navigator.userAgent);
+  const androidMailboxTrial = androidWebView && /\bWobbegongMailboxTrial\b/.test(window.navigator.userAgent);
   const RELAY_PINS_UNAVAILABLE = androidWebView
     ? "This phone can’t read its saved router keys. Keep your app data. Close and reopen Wobbegong before trying again."
     : "Saved relay keys are unavailable. Restore a valid relays.json in this vault's directory to allow new connections.";
@@ -19683,6 +19684,16 @@
       for (const id of ["vault-updates-cancel", "vault-updates-check", "vault-updates-continue"]) {
         el(id).addEventListener("click", openAndroidUpdates);
       }
+    }
+    if (androidMailboxTrial) {
+      const button = el("vault-mailbox-notifications");
+      el("vault-mailbox-notifications-help").classList.remove("hidden");
+      button.classList.remove("hidden");
+      button.addEventListener("click", event => {
+        if (!state.unlocked || activeModal !== el("modal-vault") || !activeModal.contains(button) ||
+            !visibleAndroidTap(event)) return;
+        window.location.assign("/android/mailbox-notifications");
+      });
     }
     el("recovery-warning").addEventListener("toggle", event => {
       if (event.currentTarget.open) refreshWarningContacts();

@@ -229,6 +229,24 @@ at that address share the setting. A different browser, port or device
 can have its own schedule. If storage is unavailable, the change lasts
 only in the open tab.
 
+## Android development trial — mailbox notifications
+
+Android notification permission alone starts no network checks. Choosing
+**Enable checks** schedules a temporary job. Android receives a comparison
+value derived from the device public key and the saved router pin, the
+current network handle and the schedule start time. The job expires
+after eight hours and does not persist across reboot. Changing networks
+can stop checks. A request already sent may finish during a transition.
+
+The router sees a device key, IP address and timing even with the vault
+locked. The worker holds the existing profile lock, verifies the saved
+router and asks only about that device's queue. It never starts the chat
+engine, decrypts the message database or acknowledges mail. The notification
+reveals possible activity to Android without including a sender, message
+or count. No push provider is involved. [Turn off checks](../clients/wobbegong-android/README.md#try-mailbox-notifications)
+from Account and Vault. Disabling Android notification permission also
+prevents new checks.
+
 ## Development build after v0.1.4 — local passphrase changes
 
 The Linux [passphrase command](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#change-a-vault-passphrase)

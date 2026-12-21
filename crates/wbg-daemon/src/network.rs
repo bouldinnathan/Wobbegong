@@ -80,6 +80,63 @@ fn read_preferences(dir: &Path) -> Result<Preferences> {
     Ok(serde_json::from_slice(&data)?)
 }
 
+#[cfg(feature = "android-app")]
+fn mobile_mailbox_inputs(dir: &Path) -> Result<(wbg_overlay::HopKeyPair, RouteHop, String)> {
+    if read_preferences(dir)?.mode != Mode::RelayOnly {
+        return Err(DaemonError::RemoteTransportDisabled);
+    }
+    let (device, spec) = crate::config::mobile_mailbox_profile(dir)?;
+    let router = RouteHop::from_peer_spec(&spec)?;
+    if !router
+        .addr
+        .parse::<std::net::SocketAddr>()
+        .is_ok_and(|addr| {
+            wbg_overlay::node::is_relay_advertise_addr(addr)
+                && wbg_overlay::node::mailbox_check_ip(addr.ip())
+        })
+        || router.hop_pk == [0; 32]
+        || router.hop_pk == device.public_key()
+        || super::router_controls::RouterControls::load(dir)?
+            .blocked
+            .contains_key(&router.hop_pk)
+    {
+        return Err(DaemonError::RemoteTransportDisabled);
+    }
+    let mut label = blake3::Hasher::new();
+    label.update(b"wbg-mobile-mailbox-target-v1\0");
+    label.update(&device.public_key());
+    label.update(spec.as_bytes());
+    Ok((device, router, label.finalize().to_hex().to_string()))
+}
+
+/// Returns a local comparison ID for the device and its sole eligible saved
+/// router. This snapshot may be taken while the app is running. It neither
+/// contacts the router nor grants approval to do so.
+///
+/// # Errors
+/// Refuses missing or ambiguous client profiles, mesh policies, any mode other
+/// than Router only, and blocked or non-private router destinations.
+#[cfg(feature = "android-app")]
+pub fn mobile_mailbox_target(dir: &Path) -> Result<String> {
+    mobile_mailbox_inputs(dir).map(|(_, _, label)| label)
+}
+
+/// Checks one previously approved private router for opaque queued envelopes.
+/// The profile stays exclusively leased until this one-shot check finishes.
+///
+/// # Errors
+/// Returns an error if the profile is active, the selection changed or the
+/// router cannot confirm its current mailbox state. Errors mean unknown.
+#[cfg(feature = "android-app")]
+pub async fn check_mobile_mailbox(dir: &Path, approved_target: &str) -> Result<bool> {
+    let _lease = crate::config::lock_vault_copy(dir)?;
+    let (device, router, target) = mobile_mailbox_inputs(dir)?;
+    if approved_target != target {
+        return Err(DaemonError::ConsentRequired);
+    }
+    Ok(wbg_overlay::node::check_mailbox_activity(&router, &device, false).await?)
+}
+
 pub(super) struct NetworkState {
     active: Preferences,
     pub(super) degraded: AtomicBool,
@@ -2073,7 +2130,45 @@ mod tests {
             })
             .await
             .unwrap();
+        #[cfg(feature = "android-app")]
+        let approved = {
+            let target = crate::mobile_mailbox_target(&alice_dir).unwrap();
+            assert!(
+                target.len() == 64
+                    && target
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            );
+            assert!(matches!(
+                crate::check_mobile_mailbox(&alice_dir, &target).await,
+                Err(DaemonError::DataDirInUse)
+            ));
+            target
+        };
         first.shutdown().await;
+
+        #[cfg(feature = "android-app")]
+        {
+            use crate::config::{save_connected_relay, save_router_blocks};
+            let before = relay.overlay().bootstrap_handshakes();
+            let other = RouteHop::new(relay.listen_addr_string(), [8; 32]).to_peer_spec();
+            save_connected_relay(&alice_dir, &other).unwrap();
+            assert!(matches!(
+                crate::check_mobile_mailbox(&alice_dir, &approved).await,
+                Err(DaemonError::ConsentRequired)
+            ));
+            save_connected_relay(&alice_dir, &pin).unwrap();
+            save_router_blocks(&alice_dir, std::slice::from_ref(&pin)).unwrap();
+            assert!(crate::mobile_mailbox_target(&alice_dir).is_err());
+            save_router_blocks(&alice_dir, &[]).unwrap();
+            let settings = alice_dir.join(SETTINGS);
+            let original = std::fs::read(&settings).unwrap();
+            write_atomic_0600(&settings, br#"{"mode":"offline","strict":false}"#).unwrap();
+            assert!(crate::mobile_mailbox_target(&alice_dir).is_err());
+            write_atomic_0600(&settings, &original).unwrap();
+            assert!(crate::mobile_mailbox_target(&alice_dir).unwrap() == approved);
+            assert_eq!(relay.overlay().bootstrap_handshakes(), before);
+        }
 
         let alice = DaemonHandle::spawn(cfg).await.unwrap();
         assert_eq!(

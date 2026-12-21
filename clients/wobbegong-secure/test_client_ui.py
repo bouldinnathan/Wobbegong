@@ -4154,6 +4154,7 @@ function startClient() {
   for (const fn of (docListeners.get("DOMContentLoaded") || [])) fn();
 }
 
+const mailboxId = "vault-mailbox-notifications";
 // The native confirmation and the relay trust dialog are separate decisions.
 // Run this WebView fixture with local replies only, independently of desktop.
 if (process.argv.includes("--android-wifi")) {
@@ -4165,16 +4166,16 @@ if (process.argv.includes("--android-wifi")) {
   const status = { unlocked: false, vault_exists: false, relay_preview_enabled: true,
     account: null, relay_connections: { entries: [] } };
   const accountActions = [];
-  window.navigator = { userAgent: "WobbegongAndroidTest WobbegongTrialUpdates" };
+  window.navigator = { userAgent: "WobbegongAndroidTest WobbegongTrialUpdates WobbegongMailboxTrial" };
   window.location.assign = path => urls.push(path);
   document.visibilityState = "visible";
   globalThis.getComputedStyle = () => ({ visibility: "visible" });
   const updateReview = byId.get("vault-updates-review");
   byId.get("modal-vault").appendChild(updateReview);
-  for (const id of ["gate-updates", "vault-updates", "vault-updates-cancel", "vault-updates-check", "vault-updates-continue"]) {
+  for (const id of ["gate-updates", "vault-updates", "vault-updates-cancel", "vault-updates-check", "vault-updates-continue", mailboxId]) {
     const button = byId.get(id);
     const parent = id === "gate-updates" ? byId.get("vault-gate-panel") :
-      id === "vault-updates" ? byId.get("modal-vault") : updateReview;
+      id === "vault-updates" || id === mailboxId ? byId.get("modal-vault") : updateReview;
     parent.appendChild(button);
     button.getClientRects = () => [{}];
     button.closest = () => {
@@ -4273,6 +4274,8 @@ if (process.argv.includes("--android-wifi")) {
   await byId.get("recovery-close").click();
   status.vault_exists = true;
   await byId.get("gate-recheck-vault").click();
+  await updateTap(mailboxId);
+  if (urls.length) throw new Error("A locked phone cannot open mailbox settings");
   await updateTap("gate-updates");
   if (urls.splice(0).join() !== "/android/version-updates") throw new Error("Locked updates must open directly");
   const unlock = byId.get("gate-unlock-passphrase");
@@ -4291,7 +4294,17 @@ if (process.argv.includes("--android-wifi")) {
     throw new Error("An older vault without a media preference scope must keep automatic saves disabled");
   }
   await byId.get("vault-status-pill").click();
+  await updateTap(mailboxId, false);
+  if (hidden(mailboxId) || hidden(mailboxId + "-help") || urls.length || posts.length) {
+    throw new Error("Opening Account and Vault or simulating a tap must not start mailbox checks");
+  }
+  await updateTap(mailboxId);
+  if (urls.splice(0).join() !== "/android/mailbox-notifications" || posts.length) {
+    throw new Error("A trusted mailbox tap should only open the native confirmation");
+  }
   await byId.get("vault-recover-access").click();
+  await updateTap(mailboxId);
+  if (urls.length) throw new Error("Mailbox settings cannot open behind another dialog");
   if (!guide.textContent.includes("Switching apps") || hidden("recovery-android-check") ||
       hidden("recovery-warning") || !hidden("recovery-browser")) throw new Error("Protect the phone's last open session");
   await byId.get("recovery-android-check").click();
@@ -4503,6 +4516,9 @@ if (process.argv.includes("--android-wifi")) {
 
 startClient();
 if (!byId.get("android-wifi-search").classList.contains("hidden")) throw new Error("Desktop must hide Wi-Fi search");
+if (![mailboxId, mailboxId + "-help"].every(id => byId.get(id).classList.contains("hidden"))) {
+  throw new Error("Desktop must hide native mailbox settings");
+}
 
 // 1. Verify live handle preview & create pseudonymous account with home_domain
 const vaultDiscovery = byId.get("gate-vault-discovery");

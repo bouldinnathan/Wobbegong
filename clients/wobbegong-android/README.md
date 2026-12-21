@@ -114,6 +114,35 @@ use the operator's address instead. The interface choice applies to the search.
 Subsequent TCP connections use Android's usual routing. No Bluetooth,
 location access, background scan or push service is required.
 
+## Try mailbox notifications
+
+This opt-in development trial needs Android 9 or newer and a
+[private router that allows checks](../../docs/ROUTER_LINKS.md#check-for-waiting-mail-without-collecting-it).
+Keep one saved router in **Router only** mode. Use its private numeric
+IP and pinned key. Restricted and managed groups are excluded from
+this first trial.
+
+1. Join a trusted, unmetered Wi-Fi network without a VPN.
+2. Unlock the app and open **Account and Vault → Mailbox notifications**.
+   If Android asks for notification permission, allow it, unlock again
+   if needed and return here. Permission alone starts no checks.
+3. Choose **Enable checks**. Leave the app in the background. Return
+   to the same control and choose **Turn off** to cancel early.
+
+Android schedules occasional checks, roughly every 30 minutes for up
+to eight hours. The schedule is temporary and does not survive a reboot.
+Checks require the same active Wi-Fi connection, a stopped chat engine
+and the same device and router keys. If you reconnect to Wi-Fi or
+change routers, turn checks off and enable them again. Battery limits,
+Android restrictions, a disabled router or an outage can delay or
+prevent an alert. This feature has not been verified on a physical phone.
+
+The router sees the device key, address and check times. A generic alert
+can mean a message, a receipt or a retry. The worker uses no Google push
+service. It never unlocks the account, fetches mail or marks it read.
+Open and unlock Wobbegong to collect messages. Calls still need the
+foreground app. A quiet phone cannot confirm that the queue is empty.
+
 ## Exchange a message offline
 
 Development builds can transfer a queued text DM or delivery receipt as

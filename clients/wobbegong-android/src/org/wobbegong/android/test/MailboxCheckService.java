@@ -1,0 +1,294 @@
+package org.wobbegong.android.test;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.job.JobInfo;
+import android.app.job.JobParameters;
+import android.app.job.JobScheduler;
+import android.app.job.JobService;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.view.WindowManager;
+import android.widget.Toast;
+import java.util.function.BooleanSupplier;
+
+/** An optional, time-limited check. Only the foreground engine can collect mail. */
+public final class MailboxCheckService extends JobService {
+    private static final String CHANNEL = "mailbox-activity";
+    private static final int ID = 19411;
+    private static final long PERIOD = 30 * 60_000L;
+    static final long LIFETIME = 8 * 60 * 60_000L;
+
+    // This service and the Activity share the app's default process. Main thread only.
+    private static volatile boolean foreground;
+    private static MailboxCheckService running;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private MailboxProcess process;
+    private JobParameters active;
+    private ConnectivityManager.NetworkCallback networkWatch;
+
+    static void foreground(Context context, boolean visible) {
+        foreground = visible;
+        if (!visible) return;
+        if (running != null) running.finish(null);
+        try { context.getSystemService(NotificationManager.class).cancel(ID); }
+        catch (RuntimeException unavailable) { /* Chat can still open. */ }
+    }
+
+    private static long wifi(Context context) {
+        ConnectivityManager cm = context.getSystemService(ConnectivityManager.class);
+        Network network = cm.getActiveNetwork();
+        if (network == null) return 0;
+        NetworkCapabilities caps = cm.getNetworkCapabilities(network);
+        return WifiRouterScan.eligible(caps)
+            && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            && !cm.isActiveNetworkMetered() ? network.getNetworkHandle() : 0;
+    }
+
+    static boolean current(long started, long now, long approved, long current) {
+        return started > 0 && now >= started && now - started < LIFETIME
+            && approved != 0 && current == approved;
+    }
+
+    private static boolean enabled(Context context) {
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        NotificationChannel channel = manager.getNotificationChannel(CHANNEL);
+        return manager.areNotificationsEnabled() && channel != null
+            && channel.getImportance() != NotificationManager.IMPORTANCE_NONE;
+    }
+
+    private static void disable(Context context) {
+        if (running != null) running.finish(null);
+        context.getSystemService(JobScheduler.class).cancel(ID);
+        context.getSystemService(NotificationManager.class).cancel(ID);
+    }
+
+    // No boot receiver, persistent job or account data in the scheduler.
+    private static boolean schedule(Activity activity, String target, long network) {
+        if (!foreground || !MailboxProcess.validTarget(target) || !enabled(activity)
+                || network == 0 || wifi(activity) != network) return false;
+        Bundle consent = new Bundle();
+        consent.putLong("start", SystemClock.elapsedRealtime());
+        consent.putLong("network", network);
+        consent.putString("target", target);
+        JobInfo job = new JobInfo.Builder(ID, new ComponentName(activity, MailboxCheckService.class))
+            .setTransientExtras(consent)
+            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
+            .setRequiresBatteryNotLow(true)
+            .setPeriodic(PERIOD)
+            .build();
+        return activity.getSystemService(JobScheduler.class).schedule(job) == JobScheduler.RESULT_SUCCESS;
+    }
+
+    // Android can relax job constraints. Recheck actual conditions independently.
+    private boolean allowed(JobParameters params) {
+        if (Build.VERSION.SDK_INT < 28 || foreground || !enabled(this)) return false;
+        Bundle consent = params.getTransientExtras();
+        long network = consent.getLong("network");
+        Network selected = params.getNetwork();
+        return selected != null && selected.getNetworkHandle() == network
+            && MailboxProcess.validTarget(consent.getString("target"))
+            && current(consent.getLong("start"), SystemClock.elapsedRealtime(), network, wifi(this));
+    }
+
+    @Override
+    public boolean onStartJob(JobParameters params) {
+        if (params.getJobId() != ID || running != null) return false;
+        try {
+            if (foreground) return false;
+            if (!allowed(params)) {
+                disable(this);
+                return false;
+            }
+            String target = params.getTransientExtras().getString("target");
+            MailboxProcess request = new MailboxProcess();
+            active = params;
+            process = request;
+            running = this;
+            networkWatch = new ConnectivityManager.NetworkCallback() {
+                private void recheck() {
+                    if (process != request) return;
+                    try {
+                        if (allowed(params)) return;
+                    } catch (RuntimeException unavailable) { /* stop */ }
+                    finish(null);
+                }
+                @Override public void onLost(Network network) { recheck(); }
+                @Override public void onAvailable(Network network) { recheck(); }
+                @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) { recheck(); }
+            };
+            getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(networkWatch, main);
+            new Thread(() -> {
+                String result = null;
+                try {
+                    if (allowed(params)) result = request.check(this, target);
+                } catch (RuntimeException unavailable) { /* Unknown, never empty. */ }
+                final String outcome = result;
+                main.post(() -> { if (process == request) finish(outcome); });
+            }, "wbg-mailbox-check").start();
+            return true;
+        } catch (RuntimeException unavailable) {
+            stop();
+            return false;
+        }
+    }
+
+    private void finish(String outcome) {
+        JobParameters params = active;
+        if (params == null) return;
+        stop();
+        try {
+            if (outcome == null || !allowed(params)) return;
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if ("empty".equals(outcome)) {
+                manager.cancel(ID);
+            } else if ("waiting".equals(outcome)) {
+                PendingIntent open = PendingIntent.getActivity(this, ID, new Intent(this, MainActivity.class),
+                    PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+                long left = LIFETIME - (SystemClock.elapsedRealtime()
+                    - params.getTransientExtras().getLong("start"));
+                if (left <= 0) return;
+                manager.notify(ID, new Notification.Builder(this, CHANNEL)
+                    .setSmallIcon(android.R.drawable.stat_notify_chat)
+                    .setContentTitle("Wobbegong")
+                    .setContentText("Activity may be waiting. Open Wobbegong to check.")
+                    .setVisibility(Notification.VISIBILITY_SECRET)
+                    .setTimeoutAfter(left)
+                    .setContentIntent(open).setAutoCancel(true).setOnlyAlertOnce(true).build());
+            }
+        } catch (RuntimeException unavailable) { /* Permission or network changed. */ }
+        finally { jobFinished(params, false); }
+    }
+
+    private void stop() {
+        if (running == this) running = null;
+        active = null;
+        if (process != null) process.cancel();
+        process = null;
+        if (networkWatch != null) {
+            try {
+                getSystemService(ConnectivityManager.class).unregisterNetworkCallback(networkWatch);
+            } catch (RuntimeException ignored) { /* Registration failed or already gone. */ }
+            networkWatch = null;
+        }
+    }
+
+    @Override public boolean onStopJob(JobParameters params) {
+        if (active == params || (active != null && active.getJobId() == params.getJobId())) stop();
+        return false;
+    }
+
+    @Override public void onDestroy() {
+        stop();
+        super.onDestroy();
+    }
+
+    static final class Settings {
+        private final Activity activity;
+        private AlertDialog dialog;
+        private MailboxProcess review;
+
+        Settings(Activity activity) { this.activity = activity; }
+
+        void dismiss() {
+            if (review != null) review.cancel();
+            review = null;
+            if (dialog != null) dialog.dismiss();
+            dialog = null;
+        }
+
+        private void notice(String message) {
+            Toast.makeText(activity, message, Toast.LENGTH_LONG).show();
+        }
+
+        private void show(String message, String action, Runnable choice) {
+            AlertDialog.Builder builder = new AlertDialog.Builder(activity)
+                .setTitle("Mailbox notifications").setMessage(message)
+                .setNegativeButton(choice == null ? "Close" : "Cancel", null);
+            if (choice != null) builder.setPositiveButton(action, (d, which) -> {
+                if (dialog != d || !foreground) return;
+                try { choice.run(); }
+                catch (RuntimeException unavailable) { notice("Could not change mailbox notifications."); }
+            });
+            dialog = builder.create();
+            dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            dialog.setOnDismissListener(d -> { if (dialog == d) dialog = null; });
+            dialog.show();
+        }
+
+        void open(BooleanSupplier currentPage) {
+            if (!currentPage.getAsBoolean() || dialog != null || review != null || Build.VERSION.SDK_INT < 28) return;
+            try {
+                JobInfo job = activity.getSystemService(JobScheduler.class).getPendingJob(ID);
+                if (job != null) {
+                    Bundle consent = job.getTransientExtras();
+                    if (enabled(activity) && current(consent.getLong("start"), SystemClock.elapsedRealtime(),
+                            consent.getLong("network"), wifi(activity))) {
+                        show("Checks are scheduled for this Wi-Fi session. They stop after eight hours at the latest. Android can delay or skip checks.",
+                            "Turn off", () -> { disable(activity); notice("Mailbox checks are off."); });
+                        return;
+                    }
+                    disable(activity);
+                }
+                if (Build.VERSION.SDK_INT >= 33 && activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+                    show("Android notification permission is needed. The permission prompt may lock your vault. Return here afterward to choose whether to start checks.",
+                        "Request permission", () -> activity.requestPermissions(
+                            new String[]{Manifest.permission.POST_NOTIFICATIONS}, ID));
+                    return;
+                }
+                NotificationManager manager = activity.getSystemService(NotificationManager.class);
+                manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Mailbox activity",
+                    NotificationManager.IMPORTANCE_LOW));
+                if (!enabled(activity)) {
+                    show("Allow mailbox notifications in Android settings first.", null, null);
+                    return;
+                }
+                long network = wifi(activity);
+                if (network == 0) {
+                    show("Connect to a trusted, unmetered Wi-Fi network without a VPN first.", null, null);
+                    return;
+                }
+                MailboxProcess request = new MailboxProcess();
+                review = request;
+                new Thread(() -> {
+                    String target = request.target(activity);
+                    activity.runOnUiThread(() -> {
+                        if (review != request) return;
+                        review = null;
+                        if (!currentPage.getAsBoolean()) return;
+                        if (!MailboxProcess.validTarget(target)) {
+                            show("Use Router only and save exactly one private router by IP. It needs to allow mailbox checks. Restricted and managed groups are unavailable for this trial.", null, null);
+                            return;
+                        }
+                        show("Check your saved router about every 30 minutes while the app is closed, for up to eight hours on this Wi-Fi? The router sees your IP address, device key and timing. No messages are collected. Alerts can be delayed or missed. Use only on a trusted network.",
+                            "Enable checks", () -> {
+                                if (!currentPage.getAsBoolean()) return;
+                                notice(schedule(activity, target, network)
+                                    ? "Mailbox checks scheduled. Return here to turn them off."
+                                    : "Checks are off. Recheck this Wi-Fi connection and notification permission.");
+                            });
+                    });
+                }, "wbg-mailbox-review").start();
+            } catch (RuntimeException unavailable) {
+                dismiss();
+                notice("Mailbox notifications are unavailable.");
+            }
+        }
+    }
+}

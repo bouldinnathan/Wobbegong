@@ -57,6 +57,7 @@ public final class MainActivity extends Activity {
     private final DocumentPicker documentPicker = new DocumentPicker(this, this::stopClient);
     private final DocumentExport documentExport = new DocumentExport(this, this::stopClient);
     private final WifiRouterScan wifiScan = new WifiRouterScan(this);
+    private final MailboxCheckService.Settings mailboxSettings = new MailboxCheckService.Settings(this);
     private static final Pattern WIFI_SCAN = Pattern.compile("/android/nearby-routers/([0-9a-f]{32})");
     private final ClientForeground foreground = new ClientForeground(
         Build.VERSION.SDK_INT, this::startClient, this::leaveForeground);
@@ -125,6 +126,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        MailboxCheckService.foreground(this, true);
         foreground.resume();
     }
 
@@ -159,6 +161,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onPause() {
         foreground.pause();
+        MailboxCheckService.foreground(this, false);
         super.onPause();
     }
 
@@ -169,6 +172,7 @@ public final class MainActivity extends Activity {
     }
 
     private void stopClient() {
+        mailboxSettings.dismiss();
         dismissTransferStatus();
         if (restartPrompt != null) {
             restartPrompt.dismiss();
@@ -339,6 +343,7 @@ public final class MainActivity extends Activity {
 
     enum NativeRequest {
         RESTART("/android/restart-network"),
+        MAILBOX("/android/mailbox-notifications"),
         TRANSFERS("/android/transfer-status");
 
         final String path;
@@ -471,6 +476,7 @@ public final class MainActivity extends Activity {
         session.uiPort = port;
         WebSettings settings = view.getSettings();
         settings.setUserAgentString(settings.getUserAgentString() + " WobbegongAndroidTest"
+            + (Build.VERSION.SDK_INT >= 28 ? " WobbegongMailboxTrial" : "")
             + (updatesAvailable ? " WobbegongTrialUpdates" : ""));
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -531,6 +537,8 @@ public final class MainActivity extends Activity {
                             uri.getEncodedPath(), uri.getEncodedQuery(), uri.getEncodedFragment())) {
                         if (action == NativeRequest.TRANSFERS) {
                             v.post(() -> showTransferStatus(v, session));
+                        } else if (action == NativeRequest.MAILBOX) {
+                            v.post(() -> mailboxSettings.open(() -> currentPage(v, session)));
                         } else if (action == NativeRequest.RESTART) {
                             v.post(() -> confirmNetworkRestart(v, session));
                         }
@@ -776,6 +784,7 @@ public final class MainActivity extends Activity {
         }
 
         void run() {
+            MailboxProcess.awaitProfile();
             if (stopped) return;
             File executable = new File(getApplicationInfo().nativeLibraryDir, "libwobbegong.so");
             File vault = new File(getNoBackupFilesDir(), "vault");

@@ -529,12 +529,15 @@ downloading an update. Local Java checks rejected duplicate taps, a stale
 screen and attempts during another session. The signed APK, engine and
 WebView recovery and in-place installation still need a device trial.
 
-The current trial is foreground only. Development routers can opt in
+Chat and calls run in the foreground. Development routers can opt in
 to a [non-consuming activity check](ROUTER_LINKS.md#check-for-waiting-mail-without-collecting-it).
 The overlay library can ask one pinned private router whether the
-device has waiting envelopes. It does not start the chat engine or
-collect mail. Phone consent, scheduling, notifications, authorized
-background calls and actual message delivery remain open.
+device has waiting envelopes. The [Android notification trial](../clients/wobbegong-android/README.md#try-mailbox-notifications)
+requires separate consent for a temporary schedule on the current Wi-Fi.
+Two Linux-hosted phone engines and a private router distinguished empty
+from waiting. Two checks left the queued DM intact. Unlocking collected it
+once and returned a receipt. Physical scheduling, notification delivery,
+background calls and actual background message collection remain open.
 
 On Android 10 and later, switching
 to another app in split-screen stops the session even when both apps

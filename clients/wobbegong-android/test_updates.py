@@ -98,6 +98,8 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(trial.get("package"), "org.wobbegong.android.trial")
         self.assertEqual(trial.find("application/activity").get(ns + "name"),
                          "org.wobbegong.android.test.MainActivity")
+        self.assertEqual(trial.find("application/service").get(ns + "name"),
+                         "org.wobbegong.android.test.MailboxCheckService")
         self.assertEqual(trial.get(ns + "versionCode"), "2")
         self.assertEqual(trial.get(ns + "versionName"), "0.1.3")
         self.assertEqual(debug.get(ns + "versionCode"), "1")
@@ -110,8 +112,11 @@ class TrialTests(unittest.TestCase):
     def test_android_update_policy(self):
         manifest = ET.parse(build.APP / "AndroidManifest.xml")
         permissions = {p.get(build.ANDROID + "name") for p in manifest.findall("uses-permission")}
-        self.assertEqual(permissions, {"android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE"})
-        self.assertIsNone(manifest.find("application/service"))
+        self.assertEqual(permissions, {"android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE",
+                                       "android.permission.POST_NOTIFICATIONS"})
+        service, = manifest.findall("application/service")
+        self.assertEqual(service.get(build.ANDROID + "exported"), "false")
+        self.assertEqual(service.get(build.ANDROID + "permission"), "android.permission.BIND_JOB_SERVICE")
         sdk = os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME")
         jar = os.environ.get("ANDROID_JAR")
         if not jar and not sdk:
@@ -401,8 +406,25 @@ public class Check {
             assert TransferSample.current(sample, 15099) == reason;
             assert TransferSample.current(sample, 15100) == TransferPolicy.UNKNOWN;
         }
+        String target = new String(new char[64]).replace('\0', 'a');
+        assert MailboxProcess.validTarget(target);
+        assert !MailboxProcess.validTarget(target.toUpperCase(java.util.Locale.ROOT));
+        assert !MailboxProcess.validTarget(target + "a");
+        assert target.equals(MailboxProcess.parseResult(true, (target + "\n").getBytes("UTF-8")));
+        for (String outcome : new String[] {"empty", "waiting"}) {
+            assert outcome.equals(MailboxProcess.parseResult(false, (outcome + "\n").getBytes("UTF-8")));
+        }
+        for (String bad : new String[] {"", "empty", "empty\nwaiting\n", "unknown\n", target + "\n"}) {
+            assert MailboxProcess.parseResult(false, bad.getBytes("UTF-8")) == null;
+        }
+        assert MailboxCheckService.current(10, 11, 23, 23);
+        assert !MailboxCheckService.current(10, 11, 23, 24);
+        assert !MailboxCheckService.current(10, 11, 0, 0);
+        assert !MailboxCheckService.current(10, 9, 23, 23);
+        assert !MailboxCheckService.current(10, 10 + MailboxCheckService.LIFETIME, 23, 23);
         for (NativeRequest request : NativeRequest.values()) {
-            String path = request == NativeRequest.RESTART ? "/android/restart-network" : "/android/transfer-status";
+            String path = request == NativeRequest.RESTART ? "/android/restart-network" :
+                request == NativeRequest.MAILBOX ? "/android/mailbox-notifications" : "/android/transfer-status";
             assert request.allowed(true, true, true, false, "GET", path, null, null);
             assert !request.allowed(false, true, true, false, "GET", path, null, null);
             assert !request.allowed(true, false, true, false, "GET", path, null, null);
