@@ -1205,6 +1205,13 @@ async fn serve_ui_gateway_request(
                 )
                 .await;
             }
+            ["media", "image", ..]
+                if !head_only
+                    && core.config.mobile_media_controls
+                    && matches!(state.access, UiAccess::PrivateHeader(_)) =>
+            {
+                return serve_android_image(stream, core, state, &parsed, &seg_refs).await;
+            }
             ["media", "video", message_id, index]
             | ["media", "video", message_id, index, "local"] => {
                 if !state.is_authorized_video_request(&parsed.headers) {
@@ -1844,6 +1851,125 @@ async fn write_ui_error_response(
 ) -> Result<()> {
     let (status_code, reason, err_tag) = err.http_status();
     write_ui_json_response(stream, status_code, reason, &json!({ "error": err_tag })).await
+}
+
+// Match the native document picker's path exactly. The gateway's general
+// path parser also accepts escaped characters and redundant separators.
+fn android_image_selection<'a>(
+    raw: &str,
+    path: &[&'a str],
+) -> Option<(&'a str, usize, &'static str, u64)> {
+    let ["media", "image", id, index, kind, size] = path else {
+        return None;
+    };
+    let (seq, suffix) = id
+        .strip_prefix("dm-")
+        .or_else(|| id.strip_prefix("chmsg-"))?
+        .split_once('-')?;
+    let index = index.parse::<usize>().ok()?;
+    let size = size.parse::<u64>().ok()?;
+    if !(1..=20).contains(&seq.len())
+        || !seq.bytes().all(|b| b.is_ascii_digit())
+        || suffix.len() != 8
+        || !suffix
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        || index > 9999
+        || !(1..=64 * 1024 * 1024).contains(&size)
+        || raw != format!("/media/image/{id}/{index}/{kind}/{size}")
+    {
+        return None;
+    }
+    let mime = match *kind {
+        "gif" => "image/gif",
+        "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "webp" => "image/webp",
+        _ => return None,
+    };
+    Some((*id, index, mime, size))
+}
+
+async fn serve_android_image(
+    stream: &mut TcpStream,
+    core: &DaemonCore,
+    state: &UiGatewayState,
+    request: &ParsedHttpRequest,
+    path: &[&str],
+) -> Result<()> {
+    let headers = &request.headers;
+    if browser_loopback_port(headers).is_none()
+        || !state.has_session_cookie(headers)
+        || find_header(headers, "x-wbg-ui-request") != Some("1")
+        || find_header(headers, "sec-fetch-site") != Some("same-origin")
+        || find_header(headers, "sec-fetch-dest") != Some("empty")
+    {
+        return write_ui_error_response(stream, &DaemonError::Unauthorized).await;
+    }
+    let Some((id, index, mime, size)) = android_image_selection(&request.raw_target, path) else {
+        return write_ui_error_response(stream, &DaemonError::NotFound("image".into())).await;
+    };
+    if !matches!(request.body_length, BodyLength::Fixed(0))
+        || !request.body_prefix.is_empty()
+        || find_header(headers, "range").is_some()
+        || !headers
+            .iter()
+            .filter(|(name, _)| name == "accept")
+            .map(|(_, value)| value.as_str())
+            .eq([mime])
+    {
+        return write_ui_error_response(
+            stream,
+            &DaemonError::InvalidInput("invalid image request".into()),
+        )
+        .await;
+    }
+    let Ok(_permit) = core.local_buffered_responses.active.try_acquire() else {
+        return write_ui_error_response(stream, &DaemonError::LocalRequestBusy).await;
+    };
+    let mut vault_locks = core.subscribe_vault_locks();
+    let (mut reader, mut writer) = stream.split();
+    let mut probe = [0_u8; 1];
+    // Verify the entire original before returning any bytes. This read
+    // makes no persistent cache, preview or thumbnail.
+    let verified = async {
+        let attachment = core.image_export_source(id, index).await?;
+        if attachment.mime != mime || attachment.total_bytes != size {
+            return Err(DaemonError::Conflict("image selection changed".into()));
+        }
+        let bytes = core
+            .read_attachment_bytes(&attachment, MediaReadSource::PreferLocal)
+            .await?;
+        if bytes.len() as u64 != size || core.image_export_source(id, index).await? != attachment {
+            return Err(DaemonError::Conflict("image selection changed".into()));
+        }
+        Ok((attachment, bytes))
+    };
+    tokio::select! {
+        biased;
+        _ = vault_locks.changed() => Ok(()),
+        _ = reader.read(&mut probe) => Ok(()),
+        result = async {
+            let (attachment, bytes) = match verified.await {
+                Ok(image) => image,
+                Err(err) => return write_ui_error_response(&mut writer, &err).await,
+            };
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {size}\r\n\
+                 Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\
+                 Content-Security-Policy: {STRICT_UI_CSP}\r\nCross-Origin-Resource-Policy: same-origin\r\n\
+                 Connection: close\r\n\r\n"
+            );
+            write_http_parts(&mut writer, STREAM_WRITE_TIMEOUT, &[head.as_bytes()]).await?;
+            for part in bytes.chunks(1024 * 1024) {
+                if core.image_export_source(id, index).await? != attachment {
+                    return Err(DaemonError::Conflict("image selection changed".into()));
+                }
+                write_http_parts(&mut writer, STREAM_WRITE_TIMEOUT, &[part]).await?;
+            }
+            Ok(())
+        } => result,
+    }
 }
 
 async fn serve_video(

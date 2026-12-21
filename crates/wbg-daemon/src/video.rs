@@ -326,6 +326,29 @@ pub(crate) fn playable_video_type(attachment: &AttachmentRef) -> Result<&'static
 }
 
 impl DaemonCore {
+    // The native picker names a message and a slot, never a filesystem path
+    // or a raw capability. A surviving grant elsewhere cannot replace it.
+    pub(crate) async fn image_export_source(
+        &self,
+        message_id: &str,
+        index: usize,
+    ) -> Result<AttachmentRef> {
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        if message_id.starts_with("dm-") {
+            let (contact, attachment) = dm_attachment(rt, message_id, index)?;
+            if rt.vault.dm_removed(&contact)? {
+                return Err(DaemonError::NotFound("image attachment".into()));
+            }
+            return Ok(attachment);
+        }
+        let message = attachment_message(rt, message_id)?;
+        if message.scope_kind != MessageScopeKind::Channel {
+            return Err(DaemonError::NotFound("image attachment".into()));
+        }
+        attachment_at(&message, index)
+    }
+
     pub(crate) async fn check_video_access(&self, video: &VideoPlayback) -> Result<()> {
         let guard = self.unlocked.lock().await;
         video.check_access(guard.as_ref().ok_or(DaemonError::VaultLocked)?)

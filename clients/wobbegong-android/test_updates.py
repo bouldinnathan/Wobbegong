@@ -154,6 +154,15 @@ import org.wobbegong.android.test.MainActivity.TransferSample;
 import org.wobbegong.android.test.MainActivity.NativeRequest;
 import org.wobbegong.android.test.MainActivity.StartupRetry;
 public class Check {
+    private static HttpURLConnection fakeRequest(Source source, OutputStream request) throws IOException {
+        return new HttpURLConnection(new URL("http://127.0.0.1" + source.endpoint)) {
+            public void connect() { throw new AssertionError("No network in this fixture"); }
+            public void disconnect() {}
+            public boolean usingProxy() { return false; }
+            public OutputStream getOutputStream() { return request; }
+        };
+    }
+
     private static void documentExports() throws IOException {
         String base = "/android/video-export/";
         String dm = base + "dm-12-123456ab/";
@@ -196,6 +205,43 @@ public class Check {
         } catch (IOException refused) {}
         assert out.size() == 0;
 
+        String image = "/android/image-export/dm-12-123456ab/";
+        for (String type : new String[] {"gif", "jpeg", "png", "webp"}) {
+            Source picture = Source.parse(image + "0/" + type + "/4");
+            assert picture.endpoint.equals("/media/image/dm-12-123456ab/0/" + type + "/4");
+            assert picture.filename.equals("image." + (type.equals("jpeg") ? "jpg" : type));
+            assert picture.accepts("image/" + type, 4);
+            assert !picture.accepts("image/" + type, 5) && !picture.accepts("image/svg+xml", 4);
+            assert picture.sameItem(Source.parse(picture.path));
+            assert !picture.sameItem(Source.parse(image + "1/" + type + "/4"));
+            out.reset();
+            picture.copy(new ByteArrayInputStream(bytes), out, 4, () -> false);
+            assert Arrays.equals(out.toByteArray(), bytes);
+        }
+        assert Source.parse("/android/image-export/chmsg-12-123456ab/9999/png/67108864") != null;
+        for (String bad : new String[] {"0/svg/4", "0/jpg/4", "0/mp4/4", "00/gif/1", "10000/gif/1",
+                                       "0/gif/0", "0/gif/04", "0/gif/67108865", "0/gif/4?other"}) {
+            assert Source.parse(image + bad) == null;
+        }
+        Source gif = Source.parse(image + "0/gif/4");
+        assert !gif.accepts("image/png", 4) && !gif.sameItem(Source.parse(image + "0/gif/3"));
+        HttpURLConnection get = fakeRequest(gif, out);
+        gif.prepareRequest(get, "fixture-cookie");
+        assert get.getRequestMethod().equals("GET") && !get.getDoOutput();
+        assert !get.getInstanceFollowRedirects() && !get.getUseCaches();
+        assert "fixture-cookie".equals(get.getRequestProperty("Cookie"));
+        assert "1".equals(get.getRequestProperty("X-Wbg-Ui-Request"));
+        assert "same-origin".equals(get.getRequestProperty("Sec-Fetch-Site"));
+        assert "empty".equals(get.getRequestProperty("Sec-Fetch-Dest"));
+        assert "image/gif".equals(get.getRequestProperty("Accept"));
+        out.reset();
+        ByteArrayInputStream original = new ByteArrayInputStream(bytes);
+        try {
+            gif.copy(original, out, 4, () -> original.available() == 0);
+            throw new AssertionError("Saved an image after cancellation");
+        } catch (IOException refused) {}
+        assert out.size() == 0;
+
         Source archive = Source.parse("/android/archive-export/12/34");
         assert archive.endpoint.equals("/api/v1/archives/discord/12/34");
         assert archive.accepts("application/json", 2);
@@ -224,12 +270,7 @@ public class Check {
         assert !archive.accepts("application/json", 32L * 1024 * 1024 + 1);
         assert !posts.accepts("text/html", 8) && !posts.accepts("application/json", -1);
         ByteArrayOutputStream request = new ByteArrayOutputStream();
-        HttpURLConnection local = new HttpURLConnection(new URL("http://127.0.0.1" + posts.endpoint)) {
-            public void connect() { throw new AssertionError("No network in this fixture"); }
-            public void disconnect() {}
-            public boolean usingProxy() { return false; }
-            public OutputStream getOutputStream() { return request; }
-        };
+        HttpURLConnection local = fakeRequest(posts, request);
         posts.prepareRequest(local, "fixture-cookie");
         assert !local.getInstanceFollowRedirects() && !local.getUseCaches();
         assert local.getRequestMethod().equals("POST") && local.getDoOutput();

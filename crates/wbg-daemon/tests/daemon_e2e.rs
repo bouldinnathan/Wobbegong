@@ -4616,9 +4616,9 @@ async fn saved_gif_is_previewed_locally_and_staged_for_another_dm() {
     let mut alice_config = fast_daemon_config(&tmp.path().join("alice"), false);
     alice_config.media_quota_bytes = 4_096;
     let alice = DaemonHandle::spawn(alice_config).await.unwrap();
-    let bob = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join("bob"), false))
-        .await
-        .unwrap();
+    let mut bob_config = fast_daemon_config(&tmp.path().join("bob"), false);
+    bob_config.mobile_media_controls = true;
+    let mut bob = DaemonHandle::spawn(bob_config).await.unwrap();
     let cara = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join("cara"), false))
         .await
         .unwrap();
@@ -5403,7 +5403,7 @@ async fn saved_gif_is_previewed_locally_and_staged_for_another_dm() {
 
     // Bob reuses Alice's GIF in its original DM using only the message
     // reference. The saved copy retains its provider attribution.
-    {
+    let reply_id = {
         let relay_api = IpcTestClient::from_handle(&relay);
         let used = |status: &Value| status["media_storage"]["used_bytes"].as_u64().unwrap();
         let relay_bytes = used(&relay_api.get("/api/v1/status").await.1);
@@ -5430,7 +5430,8 @@ async fn saved_gif_is_previewed_locally_and_staged_for_another_dm() {
             used(&after_image_preview)
         );
         assert_eq!(used(&relay_api.get("/api/v1/status").await.1), relay_bytes);
-    }
+        reply["message_id"].as_str().unwrap().to_owned()
+    };
 
     assert_dm_copy_quota(&alice_api, &relay, &source_path, &ids[2], ciphertext_bytes).await;
     relay.shutdown().await;
@@ -5607,9 +5608,81 @@ async fn saved_gif_is_previewed_locally_and_staged_for_another_dm() {
     );
     assert_eq!(relay_candidates["entries"][0]["stored_bytes"], 0);
     assert_eq!(relay_candidates["entries"][0]["from_current_dm"], false);
+    tokio::time::timeout(
+        Duration::from_secs(4),
+        assert_android_image_export(&mut bob, &bob_api, &reply_id, gif),
+    )
+    .await
+    .unwrap();
     alice.shutdown().await;
     bob.shutdown().await;
     cara.shutdown().await;
+}
+
+async fn assert_android_image_export(
+    bob: &mut DaemonHandle,
+    owner: &IpcTestClient,
+    id: &str,
+    gif: &str,
+) {
+    let bytes = STANDARD.decode(gif).unwrap();
+    let path = format!("/media/image/{id}/0/gif/{}", bytes.len());
+    let headers = "X-Wbg-Ui-Request: 1\r\nSec-Fetch-Site: same-origin\r\nSec-Fetch-Dest: empty\r\nAccept: image/gif\r\n";
+    let listen = "127.0.0.1:0".parse().unwrap();
+    let paired = bob.spawn_headless_ui_gateway(listen).await.unwrap();
+    let paired_cookie = pair_ui_gateway(bob, paired).await;
+    let paired_headers = format!("Cookie: {paired_cookie}\r\n{headers}");
+    assert_eq!(owner.get(&path).await.0, 404);
+    assert_eq!(
+        ui_gateway_with_headers(paired, "GET", &path, &paired_headers, None)
+            .await
+            .0,
+        404
+    );
+
+    let token = "2b".repeat(32);
+    let bootstrap = format!("X-Wbg-Ui-Bootstrap: {token}\r\n");
+    let phone = bob
+        .spawn_private_ui_gateway(listen, zeroize::Zeroizing::new(token))
+        .await
+        .unwrap();
+    let (status, response, _) = ui_gateway_with_headers(phone, "GET", "/", &bootstrap, None).await;
+    assert_eq!(status, 200);
+    let cookie = response
+        .lines()
+        .find_map(|line| line.strip_prefix("Set-Cookie: "))
+        .and_then(|value| value.split(';').next())
+        .unwrap();
+    let get = async |url: &str, fields: &str| {
+        ui_gateway_with_headers(phone, "GET", url, fields, None).await
+    };
+    assert_eq!(get(&path, headers).await.0, 401);
+    let auth = format!("Cookie: {cookie}\r\n{headers}");
+    assert_eq!(get(&path, &auth.replace("empty", "image")).await.0, 401);
+    assert_eq!(get(&path.replace("/0/", "/00/"), &auth).await.0, 404);
+    assert_eq!(get(&format!("{path}0"), &auth).await.0, 409);
+    assert_eq!(
+        get(
+            &path.replace("/gif/", "/png/"),
+            &auth.replace("image/gif", "image/png")
+        )
+        .await
+        .0,
+        409
+    );
+    let (status, response, original) = get(&path, &auth).await;
+    assert_eq!(status, 200);
+    assert!(response.contains("Content-Type: image/gif\r\n"));
+    assert!(original == bytes);
+    // Another message still carries this GIF. It cannot authorize this URL.
+    assert_eq!(
+        owner
+            .post(&format!("/api/v1/messages/{id}/delete"), json!({}))
+            .await
+            .0,
+        200
+    );
+    assert_eq!(get(&path, &auth).await.0, 404);
 }
 
 async fn assert_dm_copy_quota(

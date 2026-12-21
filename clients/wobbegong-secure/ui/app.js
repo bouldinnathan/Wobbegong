@@ -3389,29 +3389,42 @@
     const image = el("lightbox-img");
     image.removeAttribute("src");
     image.alt = "Decrypted full-size preview";
-    el("lightbox-download").removeAttribute("href");
-    el("lightbox-download").removeAttribute("download");
+    const download = el("lightbox-download");
+    download.removeAttribute("href");
+    download.removeAttribute("download");
+    download.onclick = null;
     if (state.call.screenLightbox) {
       state.call.screenLightbox = null;
       const zoom = el("lightbox-screen");
       zoom.getContext("2d")?.clearRect(0, 0, zoom.width, zoom.height);
       zoom.classList.add("hidden");
       image.classList.remove("hidden");
-      el("lightbox-download").classList.remove("hidden");
+      download.classList.remove("hidden");
       el("btn-close-lightbox").setAttribute("aria-label", "Close image");
     }
   }
 
-  function openImageLightbox(imgUrl, titleText, description, opener, messageId) {
+  function openImageLightbox(imgUrl, filename, description, opener, messageId, androidExport) {
     if (!imgUrl) {
       return;
     }
     clearImageLightbox();
-    el("lightbox-title").textContent = String(titleText || "Decrypted Media Preview");
+    el("lightbox-title").textContent = filename;
     el("lightbox-img").alt = description || "Decrypted full-size preview";
     el("lightbox-img").src = imgUrl;
-    el("lightbox-download").href = imgUrl;
-    el("lightbox-download").download = String(titleText || "decrypted-image.png");
+    const download = el("lightbox-download");
+    if (androidWebView) {
+      if (androidExport) {
+        const button = androidImageExportButton(androidExport, el("modal-lightbox"));
+        button.id = download.id;
+        download.replaceWith(button);
+      } else {
+        download.classList.add("hidden");
+      }
+    } else {
+      download.href = imgUrl;
+      download.download = filename;
+    }
     openModal("modal-lightbox");
     lightboxOpener = opener;
     lightboxMessageId = messageId;
@@ -9118,6 +9131,12 @@
     ["video/quicktime", "mov"], ["video/x-m4v", "m4v"],
     ["video/x-matroska", "mkv"], ["video/matroska", "mkv"],
   ]);
+  const IMAGE_SUFFIXES = new Map([
+    ["image/gif", "gif"], ["image/jpeg", "jpg"], ["image/png", "png"], ["image/webp", "webp"],
+  ]);
+  const IMAGE_EXPORT_NOTE = androidWebView
+    ? "Saves an unencrypted copy outside the vault. Choose a file, unlock again, then tap Download original on this image and confirm. May use mobile data."
+    : "Saves an unencrypted copy outside the vault.";
 
   function supportsVideoRanges(attachment) {
     return RANGE_VIDEO_SUFFIXES.has(attachment?.mime);
@@ -9137,44 +9156,63 @@
     }
   }
 
-  function videoExportName(att) {
-    const suffix = RANGE_VIDEO_SUFFIXES.get(att.mime);
+  function mediaExportName(att) {
+    const kind = /^image\//i.test(att.mime) ? "image" : "video";
+    const suffix = IMAGE_SUFFIXES.get(att.mime) || RANGE_VIDEO_SUFFIXES.get(att.mime);
     const name = String(att.filename || "");
     // Keep ordinary names. Never let a sender choose a path, a disguised
     // executable extension or a bidirectional override in the suggested name.
-    if (!suffix) return "video.bin";
+    if (!suffix) return kind + ".bin";
     if (!/^[\p{L}\p{M}\p{N} _()-]{1,80}\.[a-zA-Z0-9]+$/u.test(name) ||
-        /^(con|prn|aux|nul|com\d|lpt\d)\./i.test(name)) return "video." + suffix;
+        /^(con|prn|aux|nul|com\d|lpt\d)\./i.test(name)) return kind + "." + suffix;
     const ext = name.slice(name.lastIndexOf(".") + 1).toLowerCase();
-    return ext === suffix || (suffix === "ogv" && ext === "ogg") ? name : "video." + suffix;
+    return ext === suffix || (suffix === "ogv" && ext === "ogg") || (suffix === "jpg" && ext === "jpeg")
+      ? name : kind + "." + suffix;
   }
 
-  function androidVideoExportPath(att, messageId, index) {
-    if (!/^(dm|chmsg)-[0-9]{1,20}-[a-f0-9]{8}$/.test(messageId) ||
-        !Number.isInteger(index) || index < 0 || index > 9999 || !supportsVideoRanges(att) ||
+  function androidMediaExportPath(att, messageId, index) {
+    const kind = IMAGE_SUFFIXES.has(att?.mime) ? "image" : supportsVideoRanges(att) ? "video" : null;
+    if (!kind || typeof messageId !== "string" || !/^(dm|chmsg)-[0-9]{1,20}-[a-f0-9]{8}$/.test(messageId) ||
+        !Number.isInteger(index) || index < 0 || index > 9999 ||
         !Number.isInteger(att.total_bytes) || att.total_bytes < 1 || att.total_bytes > 64 * 1024 * 1024) return null;
-    return "/android/video-export/" + messageId + "/" + index + "/" + att.mime.slice(6) + "/" + att.total_bytes;
+    return "/android/" + kind + "-export/" + messageId + "/" + index + "/" + att.mime.slice(6) + "/" + att.total_bytes;
   }
 
-  function renderVideoExport(att, message, index, isCurrent) {
-    const androidPath = androidWebView && androidVideoExportPath(att, message.message_id, index);
-    if (androidWebView && !androidPath) return null;
-    const wrap = makeEl("div", "attachment-actions");
-    const exportKey = JSON.stringify([message.scope_kind, message.scope_id, message.message_id, index]);
-    const button = makeEl("button", "btn btn-xs btn-secondary", "Download original");
-    button.type = "button";
+  function mediaExportGuard(att, message, index, isCurrent, androidPath) {
     const session = state.mediaSession;
+    const account = state.account?.account_id;
     const key = attachmentKey(att);
-    const allowed = () => {
+    return () => {
       const scope = currentScope();
-      if (!state.unlocked || session !== state.mediaSession || !isCurrent() ||
+      if (!state.unlocked || session !== state.mediaSession || account !== state.account?.account_id || !isCurrent() ||
           scope?.kind !== message.scope_kind || scope.id !== message.scope_id ||
           (scope.kind === "dm" && dmRemoved(scope.id))) return false;
       const messages = state.messagesByScope.get(scopeKey(scope.kind, scope.id));
       return messages?.some(item => item.message_id === message.message_id && !item.deleted &&
         attachmentKey(item.attachments?.[index]) === key &&
-        (!androidWebView || androidVideoExportPath(item.attachments[index], item.message_id, index) === androidPath));
+        (!androidWebView || androidMediaExportPath(item.attachments?.[index], item.message_id, index) === androidPath));
     };
+  }
+
+  function androidImageExportButton(action, modal = null) {
+    const button = makeEl("button", "btn btn-xs btn-secondary", "Download original");
+    button.type = "button";
+    button.onclick = event => {
+      if (!visibleAndroidTap(event) || activeModal !== modal || !action.allowed()) return;
+      window.location.assign(action.path);
+    };
+    return button;
+  }
+
+  function renderVideoExport(att, message, index, isCurrent) {
+    const androidPath = androidWebView && androidMediaExportPath(att, message.message_id, index);
+    if (androidWebView && !androidPath) return null;
+    const wrap = makeEl("div", "attachment-actions");
+    const exportKey = JSON.stringify([message.scope_kind, message.scope_id, message.message_id, index]);
+    const button = makeEl("button", "btn btn-xs btn-secondary", "Download original");
+    button.type = "button";
+    const key = attachmentKey(att);
+    const allowed = mediaExportGuard(att, message, index, isCurrent, androidPath);
     function markPending() {
       button.classList.add("video-export-pending");
       button.textContent = "Cancel download";
@@ -9212,7 +9250,7 @@
         if (!original || !current()) return;
         const link = makeEl("a", "hidden");
         link.href = original.url;
-        link.download = videoExportName(att);
+        link.download = mediaExportName(att);
         document.body.appendChild(link);
         try { link.click(); } finally { link.remove(); }
       } finally {
@@ -11329,12 +11367,19 @@
           (state.channelRemovalRevisions.get(message.scope_id) !== revision || !hasSpaceChannel(message.scope_id))) return false;
       const row = findMessageById(message.message_id);
       return state.unlocked && row && !row.deleted && row.scope_id === message.scope_id &&
-        row.scope_kind === message.scope_kind && attachmentKey(row.attachments[attachmentIndex]) === key;
+        row.scope_kind === message.scope_kind && attachmentKey(row.attachments?.[attachmentIndex]) === key;
     };
     const decrypted = state.decryptedMediaCache.get(key);
     const filename = String(att.filename || (decrypted && decrypted.filename) || "encrypted-blob");
     const mime = String(att.mime || (decrypted && decrypted.mime) || "application/octet-stream");
     const totalBytes = att.total_bytes || (decrypted && decrypted.totalBytes) || 0;
+    const imageName = /^image\//i.test(mime) && mediaExportName({ mime, filename });
+    const imagePath = androidWebView && state.unlocked && state.account?.account_id &&
+      IMAGE_SUFFIXES.has(att.mime) && att.blob_cid && att.media_key &&
+      androidMediaExportPath(att, message.message_id, attachmentIndex);
+    const androidExport = imagePath && {
+      path: imagePath, allowed: mediaExportGuard(att, message, attachmentIndex, isCurrent, imagePath),
+    };
 
     const metaRow = makeEl("div", "attachment-meta-row");
     metaRow.appendChild(
@@ -11394,7 +11439,9 @@
         zoom.setAttribute("aria-label", "Open image " + filename);
         zoom.appendChild(img);
         zoom.addEventListener("click", () => {
-          if (isCurrent()) openImageLightbox(decrypted.url, filename, img.alt, zoom, message.message_id);
+          if (!zoom.isConnected || !isCurrent() || state.decryptedMediaCache.get(key) !== decrypted ||
+              (androidExport && !androidExport.allowed())) return;
+          openImageLightbox(decrypted.url, imageName, img.alt, zoom, message.message_id, androidExport);
         });
         if (mime === "image/gif") {
           card.appendChild(gifPreview(decrypted.url, {
@@ -11448,12 +11495,13 @@
         });
         card.appendChild(keep);
       }
-      if (!mime.startsWith("video/")) {
+      if (!mime.startsWith("video/") && !(imageName && androidWebView)) {
         const dlLink = makeEl("a", "btn btn-xs btn-secondary", "Save Decrypted File");
         dlLink.href = decrypted.url;
-        dlLink.download = filename;
+        dlLink.download = imageName || filename;
         dlLink.style.marginTop = "6px";
         card.appendChild(dlLink);
+        if (imageName) card.appendChild(makeEl("p", "muted-note", IMAGE_EXPORT_NOTE));
       }
       if (decrypted.availableOffline) {
         card.appendChild(renderLocalCopyRemoval(message.message_id, attachmentIndex, decrypted.blobCid));
@@ -11475,6 +11523,14 @@
     if (state.unlocked && message.message_id && mime.startsWith("video/")) {
       const download = renderVideoExport(att, message, attachmentIndex, isCurrent);
       if (download) card.appendChild(download);
+    }
+    if (androidExport) {
+      // The picker locks the vault. Let a returning user repeat the gesture
+      // without having to download the preview into the WebView again.
+      const actions = makeEl("div", "attachment-actions");
+      actions.appendChild(androidImageExportButton(androidExport));
+      actions.appendChild(makeEl("span", "muted-note", IMAGE_EXPORT_NOTE));
+      card.appendChild(actions);
     }
     if (state.unlocked && message.scope_kind === "dm" && message.message_id &&
         att.blob_cid && att.media_key && !decrypted?.availableOffline) {
@@ -19715,6 +19771,7 @@
 
   /* Event Bindings */
   function bindUiEvents() {
+    el("lightbox-download").insertAdjacentElement("afterend", makeEl("span", "muted-note", IMAGE_EXPORT_NOTE));
     const watchPlayer = el("watch-video");
     for (const event of ["play", "pause", "waiting", "playing", "seeking", "seeked", "ended", "ratechange"]) {
       watchPlayer.addEventListener(event, scheduleWatchPlayback);

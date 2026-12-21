@@ -31,17 +31,20 @@ final class DocumentExport {
     static final int REQUEST_CODE = 411;
     private static final String ARCHIVE = "/android/archive-export/";
     private static final String VIDEO = "/android/video-export/";
+    private static final String IMAGE = "/android/image-export/";
     private static final String POSTS = "/android/space-post-export/";
     private static final Pattern CHANNEL = Pattern.compile(ARCHIVE + "([1-9][0-9]{0,19}/[1-9][0-9]{0,19})");
     private static final Pattern SPACE_POSTS = Pattern.compile(POSTS + "(space-[0-9a-f]{8})/([0-9a-f]{64})");
-    private static final Pattern CLIP = Pattern.compile(VIDEO
-        + "((?:dm|chmsg)-[0-9]{1,20}-[0-9a-f]{8}/(?:0|[1-9][0-9]{0,3}))/"
+    private static final String ATTACHMENT = "((?:dm|chmsg)-[0-9]{1,20}-[0-9a-f]{8}/(?:0|[1-9][0-9]{0,3}))/";
+    private static final Pattern CLIP = Pattern.compile(VIDEO + ATTACHMENT
         + "(mp4|webm|ogg|quicktime|x-m4v|x-matroska|matroska)/([1-9][0-9]{0,7})");
+    private static final Pattern PICTURE = Pattern.compile(IMAGE + ATTACHMENT
+        + "(gif|jpeg|png|webp)/([1-9][0-9]{0,7})");
     private static final Pattern SESSION_TOKEN = Pattern.compile("[0-9a-f]{64}");
     private static final int MAX_ARCHIVE_BYTES = 32 * 1024 * 1024;
     // Up to 8 MiB of text after worst-case JSON escaping, plus row metadata.
     private static final int MAX_POST_BYTES = 52 * 1024 * 1024;
-    private static final int MAX_VIDEO_BYTES = 64 * 1024 * 1024;
+    private static final int MAX_MEDIA_BYTES = 64 * 1024 * 1024;
     private static final byte[] HEADER = "{\"format\":\"wobbegong.discord-channel\",\"version\":1,\"archive\":"
         .getBytes(StandardCharsets.US_ASCII);
     private static final byte[] FOOTER = "}\n".getBytes(StandardCharsets.US_ASCII);
@@ -63,7 +66,8 @@ final class DocumentExport {
     boolean intercept(WebView view, WebResourceRequest request, int port, BooleanSupplier isCurrent) {
         Uri uri = request.getUrl();
         String path = uri.getEncodedPath();
-        if (path == null || !(path.startsWith(ARCHIVE) || path.startsWith(VIDEO) || path.startsWith(POSTS))) {
+        if (path == null || !(path.startsWith(ARCHIVE) || path.startsWith(VIDEO)
+                || path.startsWith(IMAGE) || path.startsWith(POSTS))) {
             return false;
         }
         Source source = Source.parse(path);
@@ -99,8 +103,8 @@ final class DocumentExport {
         if (source.posts()) {
             notifyUser("Unlock Wobbegong, reopen the same Space’s rules and repeat the export.");
         } else {
-            notifyUser(source.video()
-                ? "Unlock Wobbegong and tap Download original again on the same video."
+            notifyUser(source.media()
+                ? "Unlock Wobbegong and tap Download original again on the same " + source.mediaName() + "."
                 : "Unlock Wobbegong, reopen the same saved channel, then choose export again.");
         }
     }
@@ -125,10 +129,11 @@ final class DocumentExport {
             title = "Save my posts to the selected file?";
             warning = "Your post text and dates will be readable outside your encrypted vault. Your file provider may sync this unencrypted file.";
             action = "Save my posts";
-        } else if (source.video()) {
-            title = "Save this video to the selected file?";
-            warning = "The full video may be fetched from routers. The saved file is unencrypted and your file provider may sync it.";
-            action = "Save video";
+        } else if (source.media()) {
+            title = "Save this " + source.mediaName() + " to the selected file?";
+            warning = "The full " + source.mediaName() + " may be fetched from routers. "
+                + "The saved file is unencrypted and your file provider may sync it.";
+            action = "Save " + source.mediaName();
         } else {
             title = "Save this channel to the selected file?";
             warning = "The file will contain readable messages and earlier versions outside your encrypted vault.";
@@ -219,9 +224,9 @@ final class DocumentExport {
         }
         WriteJob job = new WriteJob();
         writing = job;
-        if (target.source.video() || target.source.posts()) {
+        if (target.source.media() || target.source.posts()) {
             job.progress = new AlertDialog.Builder(activity)
-                .setTitle(target.source.posts() ? "Saving my posts…" : "Saving original video…")
+                .setTitle(target.source.posts() ? "Saving my posts…" : "Saving original " + target.source.mediaName() + "…")
                 .setMessage(target.source.posts() ? "Keep Wobbegong open until saving finishes."
                     : "Keep Wobbegong open until the download finishes.")
                 .setNegativeButton(target.source.posts() ? "Cancel export" : "Cancel download",
@@ -238,9 +243,9 @@ final class DocumentExport {
                     if (target.source.posts()) {
                         notifyUser(saved ? "Saved your posts."
                             : "Could not save your posts. Check the destination for a partial file.");
-                    } else if (target.source.video()) {
-                        notifyUser(saved ? "Saved original video."
-                            : "Video not saved. Check the destination for a partial file.");
+                    } else if (target.source.media()) {
+                        notifyUser(saved ? "Saved original " + target.source.mediaName() + "."
+                            : "Could not save the " + target.source.mediaName() + ". Check the destination for a partial file.");
                     } else {
                         notifyUser(saved ? "Saved channel JSON." : "Could not save channel JSON.");
                     }
@@ -322,15 +327,15 @@ final class DocumentExport {
         final String endpoint;
         final String mime;
         final String filename;
-        private final int videoBytes;
+        private final int mediaBytes;
         private final String selection;
 
-        private Source(String path, String endpoint, String mime, String filename, int videoBytes, String selection) {
+        private Source(String path, String endpoint, String mime, String filename, int mediaBytes, String selection) {
             this.path = path;
             this.endpoint = endpoint;
             this.mime = mime;
             this.filename = filename;
-            this.videoBytes = videoBytes;
+            this.mediaBytes = mediaBytes;
             this.selection = selection;
         }
 
@@ -346,15 +351,20 @@ final class DocumentExport {
                 return new Source(path, "/api/v1/archives/discord/" + key, "application/json",
                     "wobbegong-discord-" + key.replace('/', '-') + ".json", 0, null);
             }
-            Matcher video = CLIP.matcher(path);
-            if (!video.matches()) {
+            boolean image = path.startsWith(IMAGE);
+            Matcher media = (image ? PICTURE : CLIP).matcher(path);
+            if (!media.matches()) {
                 return null;
             }
-            int bytes = Integer.parseInt(video.group(3));
-            if (bytes > MAX_VIDEO_BYTES) {
+            int bytes = Integer.parseInt(media.group(3));
+            if (bytes > MAX_MEDIA_BYTES) {
                 return null;
             }
-            String type = video.group(2);
+            String type = media.group(2);
+            if (image) {
+                return new Source(path, "/media/image/" + path.substring(IMAGE.length()), "image/" + type,
+                    "image." + ("jpeg".equals(type) ? "jpg" : type), bytes, null);
+            }
             String extension;
             switch (type) {
                 case "ogg": extension = "ogv"; break;
@@ -364,7 +374,7 @@ final class DocumentExport {
                 case "matroska": extension = "mkv"; break;
                 default: extension = type;
             }
-            return new Source(path, "/media/video/" + video.group(1), "video/" + type,
+            return new Source(path, "/media/video/" + media.group(1), "video/" + type,
                 "video." + extension, bytes, null);
         }
 
@@ -377,22 +387,26 @@ final class DocumentExport {
             return selection != null;
         }
 
-        boolean video() {
-            return videoBytes > 0;
+        boolean media() {
+            return mediaBytes > 0;
+        }
+
+        String mediaName() {
+            return path.startsWith(IMAGE) ? "image" : "video";
         }
 
         void prepareRequest(HttpURLConnection connection, String cookie) throws IOException {
             connection.setInstanceFollowRedirects(false);
             connection.setUseCaches(false);
             connection.setConnectTimeout(3000);
-            connection.setReadTimeout(video() || posts() ? 30000 : 10000);
+            connection.setReadTimeout(media() || posts() ? 30000 : 10000);
             connection.setRequestProperty("Accept", mime);
             connection.setRequestProperty("Accept-Encoding", "identity");
             connection.setRequestProperty("X-Wbg-Ui-Request", "1");
             connection.setRequestProperty("Cookie", cookie);
-            if (video()) {
+            if (media()) {
                 connection.setRequestProperty("Sec-Fetch-Site", "same-origin");
-                connection.setRequestProperty("Sec-Fetch-Dest", "video");
+                connection.setRequestProperty("Sec-Fetch-Dest", path.startsWith(IMAGE) ? "empty" : "video");
             } else if (posts()) {
                 // The parser permits only a fixed-size lowercase hex selection here.
                 byte[] payload = ("{\"user_consented\":true,\"selection\":\"" + selection + "\"}")
@@ -410,11 +424,14 @@ final class DocumentExport {
         }
 
         boolean accepts(String contentType, long length) {
+            if (path.startsWith(IMAGE)) {
+                return mime.equals(contentType) && length == mediaBytes;
+            }
             if (contentType == null || !mime.equalsIgnoreCase(contentType.split(";", 2)[0].trim())) {
                 return false;
             }
-            if (video()) {
-                return length == videoBytes;
+            if (media()) {
+                return length == mediaBytes;
             }
             return length > 0 && length <= (posts() ? MAX_POST_BYTES : MAX_ARCHIVE_BYTES);
         }
@@ -425,7 +442,7 @@ final class DocumentExport {
             }
             byte[] buffer = new byte[16 * 1024];
             try {
-                if (!video() && !posts()) {
+                if (!media() && !posts()) {
                     output.write(HEADER);
                 }
                 while (length > 0) {
@@ -442,7 +459,7 @@ final class DocumentExport {
                 if (cancelled.getAsBoolean()) {
                     throw new IOException("Export cancelled");
                 }
-                if (!video() && !posts()) {
+                if (!media() && !posts()) {
                     output.write(FOOTER);
                 }
             } finally {

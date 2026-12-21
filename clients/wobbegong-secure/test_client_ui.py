@@ -2180,7 +2180,7 @@ class WobbegongSecureClientTests(unittest.TestCase):
             "data_b64": "AQID", "media_key": "00" * 32,
         }
         mock_state.media_blobs["WBG0:preview_gif"] = {
-            "filename": "preview.gif", "mime": "image/gif",
+            "filename": "../preview.gif.exe", "mime": "image/gif",
             "data_b64": "AQID", "media_key": "01" * 32,
         }
 
@@ -2223,7 +2223,7 @@ class WobbegongSecureClientTests(unittest.TestCase):
                     {
                         "blob_cid": "WBG0:preview_gif",
                         "media_key": "01" * 32,
-                        "filename": "preview.gif",
+                        "filename": "../preview.gif.exe",
                         "mime": "image/gif",
                         "total_bytes": 3,
                         "chunk_count": 1,
@@ -8131,22 +8131,28 @@ if (gifRequests().at(-1).cache_on_disk !== true ||
 const preferOffline = byId.get("cache-downloaded-media");
 preferOffline.checked = true;
 await preferOffline.dispatch("change");
-if (!gifButton("Open and keep offline", "preview.gif").className.includes("btn-primary")) {
+const misleadingGifName = "../preview.gif.exe";
+if (!gifButton("Open and keep offline", misleadingGifName).className.includes("btn-primary")) {
   throw new Error("The offline preference must highlight the offline action");
 }
-await gifButton("Open for this session", "preview.gif").click();
-const sessionGifTransfers = gifRequests("preview.gif").filter((request) => !request.local_only);
+await gifButton("Open for this session", misleadingGifName).click();
+const sessionGifTransfers = gifRequests(misleadingGifName).filter((request) => !request.local_only);
 if (sessionGifTransfers.length !== 1 || sessionGifTransfers[0].cache_on_disk !== false ||
-    !collectText(attachmentCard("preview.gif")).includes("Open for this session")) {
+    !collectText(attachmentCard(misleadingGifName)).includes("Open for this session")) {
   throw new Error("Choosing a session-only GIF must skip disk storage even when the offline action is highlighted");
 }
 const imageSaveLink = byId.get("lightbox-download");
-await findNodes(attachmentCard("preview.gif"), node => node.classList?.contains("attachment-zoom"))[0].click();
-if (imageSaveLink.classList.contains("hidden") || imageSaveLink.download !== "preview.gif" ||
-    !imageSaveLink.href?.startsWith("blob:") || imageSaveLink.href !== byId.get("lightbox-img").src) {
-  throw new Error("An ordinary image must still offer its decrypted file");
+for (const [original, safe] of [["unavailable.gif", "unavailable.gif"], [misleadingGifName, "image.gif"]]) {
+  const card = attachmentCard(original);
+  const cardLink = findNodes(card, node => node.tagName === "A" && node.download)[0];
+  await findNodes(card, node => node.classList?.contains("attachment-zoom"))[0].click();
+  if (imageSaveLink.classList.contains("hidden") || imageSaveLink.download !== safe ||
+      cardLink?.download !== safe || cardLink.href !== imageSaveLink.href ||
+      !imageSaveLink.href?.startsWith("blob:") || imageSaveLink.href !== byId.get("lightbox-img").src) {
+    throw new Error("Card and preview must suggest a safe name for the same original image");
+  }
+  await byId.get("btn-close-lightbox").click();
 }
-await byId.get("btn-close-lightbox").click();
 preferOffline.checked = false;
 await preferOffline.dispatch("change");
 if (videoRequests().length || videoCopyStatusCalls.length) {

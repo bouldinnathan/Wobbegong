@@ -31,6 +31,7 @@ requests when resolved. Keep device addresses, codes and keys out of this table.
 | --- | --- | --- | --- |
 | MOB-02 MOB-04 MOB-05 MOB-08 | Owner | Connect a real GrapheneOS phone | Connect the test phone by USB or wireless debugging and approve ADB on the phone. Tell me when it appears as an authorized device. Physical checks include reboot, Wi-Fi to cellular handoff, discovery, battery and thermal limits. |
 | MOB-01 MOB-03 MEDIA-13 | Owner | Provide an Android test VM or handset | Start a disposable Android or GrapheneOS guest with ADB access and a graphical session, or use the connected phone. This lets me exercise the file picker, notification permissions and update flow. A VM cannot establish physical power or radio behavior. |
+| MOB-01 | Owner | Select the Android trial signer | Identify the authorized signing environment and the previous signed APK if one exists. Keep the keystore and passwords there. A test device alone cannot authorize a signed release. |
 | v0.1.4-2 | Owner | Decide on the staged Linux release | Approve or defer publishing the signed 0.1.4-2 candidate to GitHub, APT and pacman. The candidate excludes later development changes. |
 | DAY-01 MEDIA-06 | Owner | Two Linux desktops with real screens | Make two Linux test computers available for menu launch, vault reopening and screen capture permission loss. A graphical Ubuntu VM can separately help with Firefox Snap pairing. |
 | NET-07 BETA-03 | Owner | Independent router operators | Arrange willing operators for a private trial and an independent host for setup, backup and upgrade checks. Public recommendations still require the exposure review and load results. |
@@ -679,6 +680,9 @@ keeps the same account through restarts, network changes and updates.
 - [x] MEDIA-11 Let users select a screen, application, audio and quality. Offer simultaneous shares, a visible stop button and privacy protection for presentations.
 - [x] MEDIA-12 Search authorized shared collections before contacting a provider. Strip known tracking from links without breaking signatures, offer the original and fetch previews only with permission.
 - [ ] MEDIA-13 Preserve originals by default for downloads and seeding. [Original downloads](MEDIA.md#download-an-original-video) cover desktop, paired browsers and the Android development build. Check the Android system picker on a phone. Allow separately authorized lower-quality streams, cellular limits and temporary extra replicas for popular items.
+  [Original image downloads](MEDIA.md#download-an-original-image) on Android
+  use the system picker. The private gateway returned the exact GIF,
+  rejected the wrong type or size and refused access after deletion.
   [Original video downloads](MEDIA.md#download-an-original-video) preserve
   the uploaded bytes in the desktop and paired browser. Android's export
   request and file type checks cover the extra containers. Verification

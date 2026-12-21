@@ -36,6 +36,25 @@ or timed access to attachments. Opening a file for the session controls this
 device’s cache. A read receipt or an expired relay copy cannot erase a file
 someone already saved.
 
+### Download an original image
+
+In a desktop or paired browser, open the image and choose **Save Decrypted
+File** on its card or **Save Decrypted Image** in the enlarged view. The
+download uses the original bytes. A name with a path or a misleading
+extension is replaced with a safe suggestion.
+
+In the Android development app, tap **Download original** on a GIF, JPEG,
+PNG or WebP attachment up to 64 MiB. Choose a destination in Android's
+picker. Unlock Wobbegong again, return to the same attachment and tap
+**Download original** again. Confirm **Save image** and stay in the app
+until saving finishes. You can do this without opening the preview.
+Animated GIFs keep their frames. The app may fetch the complete original
+from permitted routers and use mobile data.
+
+The exported file is **readable outside the vault**. A file provider may
+sync it. Cancelling or losing access during a write can leave an empty
+or partial file. Choose **Keep offline** for an encrypted app copy.
+
 ### Download an original video
 
 In the desktop or paired browser, choose **Download original** on an uploaded

@@ -460,13 +460,16 @@ Android 15 emulator. Returning from DocumentsUI reopened the same vault locked.
 After unlock, the app previewed a 52-message export, saved it after retention
 consent, and opened both pages of the saved archive search.
 
-To [save an original video](../../docs/MEDIA.md#download-an-original-video),
+To [save an original image](../../docs/MEDIA.md#download-an-original-image)
+or [video](../../docs/MEDIA.md#download-an-original-video),
 tap **Download original** and choose a file location. Unlock again, return
-to the same attachment and tap **Download original → Save video**. Keep the
+to the same attachment and tap **Download original** again. Confirm
+**Save image** or **Save video**. GIF, JPEG, PNG and WebP images up to
+64 MiB retain their original bytes, including GIF animation. Keep the
 app open. The file is unencrypted and the provider may sync it. Cancelling
 can leave an empty or partial file. Local JVM and Linux-hosted Android
 engine checks cover the stream and file handling. The system picker still
-needs a physical phone check for videos.
+needs a physical phone check for both images and videos.
 
 To [save your own Space posts](../../docs/PRIVACY.md#save-your-own-space-posts),
 open **Space rules**, acknowledge the warning and tap **Save my posts in
