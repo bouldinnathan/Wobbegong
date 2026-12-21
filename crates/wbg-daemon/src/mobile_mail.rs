@@ -43,6 +43,18 @@ fn mobile_copy_refuses_stale_future_and_switched_targets() {
     assert!(mailbox_copy_frames(b"frames").is_err());
 }
 
+/// Result of one approved background copy attempt. No sender information,
+/// message count or claim about the contents of a sealed batch is exposed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MobileMailboxResult {
+    /// The router reported no waiting envelopes.
+    Empty,
+    /// Mail is waiting, but no complete envelope fitted in this response.
+    Waiting,
+    /// A current batch is on disk, possibly saved by an earlier check.
+    Copied,
+}
+
 /// Copy sealed frames without unlocking the account, registering a tunnel,
 /// acknowledging deliveries or refreshing the router's retention clock.
 /// The caller must obtain separate permission for this mode.
@@ -54,7 +66,7 @@ pub async fn copy_mobile_mailbox<S, F>(
     dir: &Path,
     approved_target: &str,
     connect: impl FnOnce(std::net::SocketAddr) -> F,
-) -> Result<bool>
+) -> Result<MobileMailboxResult>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     F: std::future::Future<Output = std::io::Result<S>>,
@@ -84,8 +96,13 @@ where
             bytes.extend_from_slice(&frames);
             config::write_atomic_0600(&path, &bytes)?;
         }
+        return Ok(MobileMailboxResult::Copied);
     }
-    Ok(waiting)
+    Ok(if waiting {
+        MobileMailboxResult::Waiting
+    } else {
+        MobileMailboxResult::Empty
+    })
 }
 
 impl DaemonCore {

@@ -47,12 +47,13 @@ final class MailboxProcess {
         return value != null && value.length() == 64 && value.matches("[0-9a-f]{64}");
     }
 
-    static String parseResult(boolean targetMode, byte[] bytes) {
+    String parseResult(boolean targetMode, byte[] bytes) {
         if (bytes == null || bytes.length < 2 || bytes.length > 65
                 || bytes[bytes.length - 1] != '\n') return null;
         String value = new String(bytes, 0, bytes.length - 1, StandardCharsets.US_ASCII);
         if (targetMode) return validTarget(value) ? value : null;
-        return "waiting".equals(value) || "empty".equals(value) ? value : null;
+        return "waiting".equals(value) || "empty".equals(value)
+            || (saveSealed && "copied".equals(value)) ? value : null;
     }
 
     String target(Context context) {

@@ -32,6 +32,7 @@ import java.util.function.BooleanSupplier;
 public final class MailboxCheckService extends JobService {
     private static final String CHANNEL = "mailbox-activity";
     private static final String SAVE_SEALED = "save_sealed";
+    private static final String LAST_CHECK = "last_check";
     private static final int ID = 19411;
     private static final long PERIOD = 30 * 60_000L;
     static final long LIFETIME = 8 * 60 * 60_000L;
@@ -74,9 +75,36 @@ public final class MailboxCheckService extends JobService {
             && channel.getImportance() != NotificationManager.IMPORTANCE_NONE;
     }
 
+    // One fixed result for this schedule. Keep no target, timestamps or history.
+    private static void remember(Context context, String result) {
+        try {
+            context.getSharedPreferences(CHANNEL, MODE_PRIVATE).edit().putString(LAST_CHECK, result).apply();
+        } catch (RuntimeException unavailable) { /* Status is optional. */ }
+    }
+
+    static String summary(String result, boolean saveSealed) {
+        if (result == null) return "No check result yet.";
+        if ("empty".equals(result)) return "The last check found no waiting activity.";
+        if ("copied".equals(result) && saveSealed) {
+            return "A sealed copy was on this phone at the last check. Unlocking can open eligible mail offline. "
+                + "It may contain only receipts or retries.";
+        }
+        if ("waiting".equals(result)) {
+            return saveSealed
+                ? "The router reported activity. No copy was confirmed. The first item may be too large. Reconnect to collect mail."
+                : "The router reported activity. Connect to collect mail. This mode saves no copies.";
+        }
+        return "The last check was unavailable. Check your connection and router support.";
+    }
+
+    static boolean hasActivity(String result) {
+        return "waiting".equals(result) || "copied".equals(result);
+    }
+
     private static void disable(Context context) {
         if (running != null) running.finish(null);
         context.getSystemService(JobScheduler.class).cancel(ID);
+        remember(context, null);
         context.getSystemService(NotificationManager.class).cancel(ID);
     }
 
@@ -86,6 +114,7 @@ public final class MailboxCheckService extends JobService {
                 || network == 0 || wifi(activity) != network) return false;
         JobScheduler scheduler = activity.getSystemService(JobScheduler.class);
         if (scheduler.getPendingJob(ID) != null) return false;
+        remember(activity, null);
         Bundle consent = new Bundle();
         consent.putLong("start", SystemClock.elapsedRealtime());
         consent.putLong("network", network);
@@ -166,11 +195,15 @@ public final class MailboxCheckService extends JobService {
         if (params == null) return;
         stop();
         try {
-            if (outcome == null || approvedNetwork(params) == null) return;
+            if (approvedNetwork(params) == null) return;
+            // A failed worker says nothing about the router's queue. Cancellation
+            // on foreground entry or a network change fails the check above.
+            remember(this, outcome == null ? "unavailable" : outcome);
+            if (outcome == null) return;
             NotificationManager manager = getSystemService(NotificationManager.class);
             if ("empty".equals(outcome)) {
                 manager.cancel(ID);
-            } else if ("waiting".equals(outcome)) {
+            } else if (hasActivity(outcome)) {
                 PendingIntent open = PendingIntent.getActivity(this, ID, new Intent(this, MainActivity.class),
                     PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
                 long left = LIFETIME - (SystemClock.elapsedRealtime()
@@ -271,14 +304,22 @@ public final class MailboxCheckService extends JobService {
                     Bundle consent = job.getTransientExtras();
                     if (enabled(activity) && current(consent.getLong("start"), SystemClock.elapsedRealtime(),
                             consent.getLong("network"), wifi(activity))) {
-                        String mode = consent.getBoolean(SAVE_SEALED, false)
+                        boolean saveSealed = consent.getBoolean(SAVE_SEALED, false);
+                        String mode = saveSealed
                             ? "Sealed copies are on. Turning off stops checks. Already saved mail may still open at the next unlock."
                             : "Notifications only. To change this, turn off checks and start again.";
-                        show("Checks are scheduled on this Wi-Fi for up to eight hours. Android can delay or skip checks.\n\n" + mode,
+                        String last = null;
+                        try {
+                            last = activity.getSharedPreferences(CHANNEL, MODE_PRIVATE).getString(LAST_CHECK, null);
+                        } catch (RuntimeException unavailable) { /* Keep Turn off available. */ }
+                        show(mode + "\n\n" + summary(last, saveSealed) +
+                            "\n\nChecks are scheduled on this Wi-Fi for up to eight hours. Android can delay or skip checks.",
                             "Turn off", () -> { disable(activity); notice("Mailbox checks are off."); });
                         return;
                     }
                     disable(activity);
+                } else {
+                    remember(activity, null);
                 }
                 if (Build.VERSION.SDK_INT >= 33 && activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                         != PackageManager.PERMISSION_GRANTED) {

@@ -72,13 +72,29 @@ async fn start() -> Result<(), ()> {
                     return Err(());
                 }
                 let target = std::str::from_utf8(&input[..64]).map_err(|_| ())?;
-                let waiting = if action == "--mailbox-copy-pipe" {
+                use wbg_daemon::MobileMailboxResult;
+                let result = if action == "--mailbox-copy-pipe" {
                     wbg_daemon::copy_mobile_mailbox(&path, target, mailbox_pipe).await
                 } else {
-                    wbg_daemon::check_mobile_mailbox(&path, target, mailbox_pipe).await
+                    wbg_daemon::check_mobile_mailbox(&path, target, mailbox_pipe)
+                        .await
+                        .map(|waiting| {
+                            if waiting {
+                                MobileMailboxResult::Waiting
+                            } else {
+                                MobileMailboxResult::Empty
+                            }
+                        })
                 }
                 .map_err(|_| ())?;
-                println!("{}", if waiting { "waiting" } else { "empty" });
+                println!(
+                    "{}",
+                    match result {
+                        MobileMailboxResult::Empty => "empty",
+                        MobileMailboxResult::Waiting => "waiting",
+                        MobileMailboxResult::Copied => "copied",
+                    }
+                );
             }
             _ => return Err(()),
         }

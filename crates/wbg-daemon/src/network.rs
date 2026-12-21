@@ -2184,10 +2184,11 @@ mod tests {
         let before = relay.overlay().mailbox_counts().await;
         let collected = relay.overlay().router_traffic().mailbox_collected;
         assert!(before.0 > 0);
-        assert!(
+        assert_eq!(
             crate::copy_mobile_mailbox(&dir, &approved, TcpStream::connect)
                 .await
-                .unwrap()
+                .unwrap(),
+            crate::MobileMailboxResult::Copied
         );
         let sealed = std::fs::read(&pending).unwrap();
         assert!(

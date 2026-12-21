@@ -484,7 +484,7 @@ public class Check {
             assert socket.replies.available() == 16384 + 4; // Exactly two replies.
             byte[] result = new byte[8];
             child.readFully(result);
-            assert "waiting".equals(MailboxProcess.parseResult(false, result));
+            assert "waiting".equals(process.parseResult(false, result));
             assert Arrays.equals(Arrays.copyOfRange(input.toByteArray(), 65, input.size()), frames(firstReply, 131072));
         }
         byte[] mapped = new byte[16];
@@ -586,13 +586,30 @@ public class Check {
         assert MailboxProcess.validTarget(target);
         assert !MailboxProcess.validTarget(target.toUpperCase(java.util.Locale.ROOT));
         assert !MailboxProcess.validTarget(target + "a");
-        assert target.equals(MailboxProcess.parseResult(true, (target + "\n").getBytes("UTF-8")));
+        MailboxProcess notifyOnly = new MailboxProcess();
+        MailboxProcess saveMail = new MailboxProcess(true);
+        assert target.equals(notifyOnly.parseResult(true, (target + "\n").getBytes("UTF-8")));
         for (String outcome : new String[] {"empty", "waiting"}) {
-            assert outcome.equals(MailboxProcess.parseResult(false, (outcome + "\n").getBytes("UTF-8")));
+            byte[] wire = (outcome + "\n").getBytes(StandardCharsets.US_ASCII);
+            assert outcome.equals(notifyOnly.parseResult(false, wire));
+            assert outcome.equals(saveMail.parseResult(false, wire));
         }
-        for (String bad : new String[] {"", "empty", "empty\nwaiting\n", "unknown\n", target + "\n"}) {
-            assert MailboxProcess.parseResult(false, bad.getBytes("UTF-8")) == null;
+        byte[] copied = "copied\n".getBytes(StandardCharsets.US_ASCII);
+        assert "copied".equals(saveMail.parseResult(false, copied));
+        assert notifyOnly.parseResult(false, copied) == null && saveMail.parseResult(true, copied) == null;
+        for (String bad : new String[] {"", "empty", "empty\nwaiting\n", "copied\nextra\n", "unknown\n", target + "\n"}) {
+            assert notifyOnly.parseResult(false, bad.getBytes("UTF-8")) == null;
+            assert saveMail.parseResult(false, bad.getBytes("UTF-8")) == null;
         }
+        assert MailboxCheckService.hasActivity("copied") && MailboxCheckService.hasActivity("waiting");
+        assert !MailboxCheckService.hasActivity("empty") && !MailboxCheckService.hasActivity(null);
+        assert MailboxCheckService.summary("copied", true).contains("sealed copy");
+        assert MailboxCheckService.summary("copied", false).contains("unavailable");
+        assert MailboxCheckService.summary("waiting", true).contains("No copy was confirmed");
+        assert MailboxCheckService.summary("waiting", false).contains("saves no copies");
+        assert MailboxCheckService.summary("empty", true).contains("no waiting activity");
+        assert MailboxCheckService.summary("unavailable", true).contains("unavailable");
+        assert !MailboxCheckService.summary(target, true).contains(target);
         assert MailboxCheckService.current(10, 11, 23, 23);
         assert !MailboxCheckService.current(10, 11, 23, 24);
         assert !MailboxCheckService.current(10, 11, 0, 0);

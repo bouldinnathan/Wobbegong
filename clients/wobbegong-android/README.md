@@ -164,6 +164,21 @@ service. The worker never unlocks the account or acknowledges mail.
 Calls still need the foreground app. A quiet phone cannot confirm that
 the queue is empty.
 
+While checks are scheduled, unlock and reopen **Mailbox notifications**
+to see the latest result. Both positive results use the same generic alert.
+
+- **Sealed copy** means a batch was on this phone at the last check.
+  Unlocking may already have processed it, even offline.
+- **Activity** means the router reported waiting mail. Connect to collect it.
+  If you requested copies but none was confirmed, the first item may have
+  been too large.
+- **No waiting activity** describes the router at check time. **Unavailable**
+  means the check could not tell. Check Wi-Fi and router support.
+
+The app keeps one result privately, without names, times or counts. It
+clears that result when you turn off checks, start a new schedule or the
+app detects that the schedule has ended.
+
 ### Open saved mail without the router
 
 With **Save sealed mail**, a check can keep the first 32 queued envelopes,

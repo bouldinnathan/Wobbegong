@@ -114,7 +114,7 @@ mod mobile_mail;
 #[path = "mobile_media.rs"]
 pub(crate) mod mobile_media;
 #[cfg(feature = "android-app")]
-pub use mobile_mail::copy_mobile_mailbox;
+pub use mobile_mail::{MobileMailboxResult, copy_mobile_mailbox};
 #[path = "network.rs"]
 mod network;
 #[cfg(feature = "android-app")]

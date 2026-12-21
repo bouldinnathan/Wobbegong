@@ -570,7 +570,9 @@ The [Linux router menu](ROUTER_LINKS.md#check-for-waiting-mail-without-collectin
 offers **off**, **checks** and **copies**. It shows both saved and running
 permissions. With separate permission on the router and phone, the worker can
 save a batch of sealed mail for up to eight hours. It leaves the originals
-on the router. In a local trial, the recipient unlocked offline and read
+on the router. The last local check distinguishes a confirmed sealed batch
+from activity without a copy. Both use the same private alert.
+In a local trial, the recipient unlocked offline and read
 the DM after the router stopped. Reconnecting collected the original
 without adding a duplicate. Background calls, physical scheduling,
 notifications and Wi-Fi changes still need work on an Android device.
