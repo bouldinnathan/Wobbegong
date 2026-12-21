@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage signed Linux feeds, renew a portable index or pause distribution."""
+"""Stage signed Linux feeds, renew update notices or pause distribution."""
 
 import argparse
 from datetime import datetime, timezone
@@ -70,18 +70,21 @@ def portable_package(package):
     return match[1], size
 
 
-def _write_portable_index(folder, channel, fingerprint, epoch, fields):
+def _index_bytes(metadata):
+    return (json.dumps(metadata, sort_keys=True, separators=(",", ":")) + "\n").encode()
+
+
+def _write_index(folder, channel, fingerprint, epoch, fields):
     if channel not in ("stable", "preview"):
-        raise ValueError("Invalid portable channel")
+        raise ValueError("Invalid update channel")
     metadata = {
         **fields, "channel": channel, "architecture": "x86_64",
         "issued_at": epoch, "expires_at": epoch + 30 * 86400,
     }
     folder.mkdir(parents=True, exist_ok=True)
     index = folder / "index.json"
-    with index.open("x", encoding="utf-8") as output:
-        json.dump(metadata, output, sort_keys=True, separators=(",", ":"))
-        output.write("\n")
+    with index.open("xb") as output:
+        output.write(_index_bytes(metadata))
     sign_file(index, fingerprint)
 
 
@@ -90,7 +93,7 @@ def portable_index(folder, package, channel, fingerprint, epoch):
     version, size = portable_package(package)
     with package.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    _write_portable_index(folder, channel, fingerprint, epoch, {
+    _write_index(folder, channel, fingerprint, epoch, {
         "schema": "wobbegong-portable-v1", "version": version, "sha256": digest, "size": size,
     })
 
@@ -99,9 +102,76 @@ def portable_pause(folder, version, channel, fingerprint, epoch):
     """Sign a bounded pause through the specified revision without staging a package."""
     if not isinstance(version, str) or not PORTABLE_VERSION.fullmatch(version):
         raise ValueError("Expected a portable version with a positive revision, e.g. 0.1.4-1")
-    _write_portable_index(folder, channel, fingerprint, epoch, {
+    _write_index(folder, channel, fingerprint, epoch, {
         "schema": "wobbegong-portable-pause-v1", "through": version,
     })
+
+
+def verify_signature(path, signature, fingerprint):
+    result = subprocess.run([
+        "gpg", "--no-options", "--batch", "--no-auto-key-retrieve", "--status-fd", "1",
+        "--verify", "--", signature, path,
+    ], capture_output=True)
+    records = [line.split() for line in result.stdout.splitlines() if line.startswith(b"[GNUPG:] ")]
+    signers = [row[11] if len(row) == 12 else None for row in records if row[1] == b"VALIDSIG"]
+    if result.returncode or signers != [fingerprint.encode()] or any(
+        row[1] in {b"EXPKEYSIG", b"EXPSIG", b"REVKEYSIG", b"BADSIG", b"ERRSIG"} for row in records
+    ):
+        raise SystemExit("The signature must verify under this channel's primary key")
+
+
+def version_parts(version):
+    if not isinstance(version, str) or not PORTABLE_VERSION.fullmatch(version):
+        raise SystemExit("Invalid native package version or revision")
+    return tuple(map(int, re.split("[.-]", version)))
+
+
+def read_native_index(source, fingerprint, epoch):
+    """Authenticate a local snapshot. Expiry ends freshness, not withdrawal history."""
+    with tempfile.TemporaryDirectory() as directory:
+        index = Path(directory) / "index.json"
+        for suffix, maximum in (("", 2048), (".sig", 65536)):
+            path = source.with_name(source.name + suffix)
+            if path.is_symlink() or not path.is_file():
+                raise SystemExit("Expected a regular native index and its adjacent .sig file")
+            with path.open("rb") as stream:
+                data = stream.read(maximum + 1)
+            if not 0 < len(data) <= maximum:
+                raise SystemExit("Invalid native index or signature size")
+            (index.parent / (index.name + suffix)).write_bytes(data)
+        verify_signature(index, index.with_suffix(".json.sig"), fingerprint)
+        raw = index.read_bytes()
+    try:
+        notice = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError) as error:
+        raise SystemExit("Invalid native update notice") from error
+    # Only accept the canonical form emitted above, including unique keys.
+    if not isinstance(notice, dict) or raw != _index_bytes(notice):
+        raise SystemExit("Expected a canonical native update notice")
+    paused = notice.get("schema") == "wobbegong-native-pause-v1"
+    fields = {"schema", "architecture", "channel", "issued_at", "expires_at", "through"}
+    if not paused:
+        fields.add("version")
+    issued, expires = notice.get("issued_at"), notice.get("expires_at")
+    if (set(notice) != fields or (not paused and notice["schema"] != "wobbegong-native-v1")
+            or notice["channel"] != "stable" or notice["architecture"] != "x86_64"
+            or type(issued) is not int or type(expires) is not int
+            or not 0 <= issued <= epoch or not issued < expires <= issued + 31 * 86400):
+        raise SystemExit("Invalid native stable notice or signing clock")
+    floor = notice["through"]
+    if paused:
+        version_parts(floor)
+        return {"schema": notice["schema"], "through": floor}
+    if version_parts(notice["version"]) <= (version_parts(floor) if floor is not None else ()):
+        raise SystemExit("The native offer falls within the withdrawn range")
+    return {"schema": notice["schema"], "version": notice["version"], "through": floor}
+
+
+def native_offer(version, previous):
+    last = previous.get("version") or previous.get("through")
+    if version_parts(version) <= (version_parts(last) if last else ()):
+        raise SystemExit("Choose a higher native version and revision, or renew the existing notice")
+    return {"schema": "wobbegong-native-v1", "version": version, "through": previous.get("through")}
 
 
 def renew_index(args, stage_dir):
@@ -115,16 +185,7 @@ def renew_index(args, stage_dir):
         # Hash the exact same private snapshot that GnuPG verified.
         package = Path(directory) / source.name
         shutil.copyfile(source, package)
-        status = subprocess.check_output([
-            "gpg", "--no-options", "--batch", "--no-auto-key-retrieve", "--status-fd", "1",
-            "--verify", "--", signature, package,
-        ], text=True)
-        records = [line.split() for line in status.splitlines() if line.startswith("[GNUPG:] ")]
-        signers = [row[11] if len(row) == 12 else None for row in records if row[1] == "VALIDSIG"]
-        if signers != [args.signing_key] or any(
-            row[1] in {"EXPKEYSIG", "EXPSIG", "REVKEYSIG", "BADSIG", "ERRSIG"} for row in records
-        ):
-            raise SystemExit("The package signature must verify under this channel's primary key")
+        verify_signature(package, signature, args.signing_key)
         portable_index(stage_dir / "feed/portable" / channel, package, channel,
                        args.signing_key, int(datetime.now(timezone.utc).timestamp()))
 
@@ -185,9 +246,16 @@ def arch_feed(root, package, fingerprint):
     return signature
 
 
-def pause_stable(feed, version, fingerprint, epoch):
+def pause_stable(feed, version, fingerprint, epoch, previous=None):
     """Withdraw all native offers and set the stable portable version floor."""
+    if previous:
+        last = previous.get("version") or previous["through"]
+        if version_parts(version) < version_parts(last):
+            raise SystemExit("The pause must cover the previous native offer or withdrawal")
     portable_pause(feed / "portable/stable", version, "stable", fingerprint, epoch)
+    _write_index(feed / "native/stable", "stable", fingerprint, epoch, {
+        "schema": "wobbegong-native-pause-v1", "through": version,
+    })
     write_apt_index(feed / "apt", "", fingerprint)
     root = feed / "arch/x86_64"
     root.mkdir(parents=True)
@@ -204,12 +272,18 @@ def pause_stable(feed, version, fingerprint, epoch):
 
 def stage(args, stage_dir):
     installer = (PACKAGE_DIR / "install-release.sh").read_text()
-    if args.pause_stable_through is not None and args.portable_preview:
-        raise SystemExit("--pause-stable-through cannot be combined with --portable-preview")
+    if args.portable_preview and (args.pause_stable_through is not None or args.renew_native_index):
+        raise SystemExit("Native stable notices cannot be combined with --portable-preview")
     check_signer(installer, args.signing_key, args.portable_preview)
+    now = int(datetime.now(timezone.utc).timestamp())
+    if args.renew_native_index:
+        fields = read_native_index(args.renew_native_index, args.signing_key, now)
+        _write_index(stage_dir / "feed/native/stable", "stable", args.signing_key, now, fields)
+        return
+    previous = (read_native_index(args.previous_native_index, args.signing_key, now)
+                if args.previous_native_index else {})
     if args.pause_stable_through is not None:
-        pause_stable(stage_dir / "feed", args.pause_stable_through, args.signing_key,
-                     int(datetime.now(timezone.utc).timestamp()))
+        pause_stable(stage_dir / "feed", args.pause_stable_through, args.signing_key, now, previous)
         return
     if args.renew_portable_index:
         renew_index(args, stage_dir)
@@ -217,8 +291,11 @@ def stage(args, stage_dir):
     if args.pause_portable_through is not None:
         channel = "preview" if args.portable_preview else "stable"
         portable_pause(stage_dir / "feed/portable" / channel, args.pause_portable_through,
-                       channel, args.signing_key, int(datetime.now(timezone.utc).timestamp()))
+                       channel, args.signing_key, now)
         return
+    package_version = f"{args.version}-{args.package_release}"
+    if not args.portable_preview:
+        offer = native_offer(package_version, previous)
     build = read_build(args.archive, args.sbom, args.commit)
     for warning in build.notice_warnings:
         print(f"Review before publication: {warning}", file=sys.stderr)
@@ -237,7 +314,6 @@ def stage(args, stage_dir):
     feed = stage_dir / "feed"
     release = feed / "portable/preview" if args.portable_preview else stage_dir / "release"
     release.mkdir(parents=True)
-    package_version = f"{args.version}-{args.package_release}"
     deb = release / f"{PUBLIC.name}_{package_version}_amd64.deb"
     pac = release / f"{PUBLIC.name}-{package_version}-x86_64.pkg.tar.zst"
     with tempfile.TemporaryDirectory(dir=stage_dir) as directory:
@@ -269,6 +345,7 @@ def stage(args, stage_dir):
     signature = arch_feed(feed / "arch/x86_64", pac, args.signing_key)
     portable_index(feed / "portable/stable", feed / "arch/x86_64" / pac.name,
                    "stable", args.signing_key, published)
+    _write_index(feed / "native/stable", "stable", args.signing_key, published, offer)
     shutil.copyfile(signature, release / signature.name)
     gpg(args.signing_key, "--output", feed / "wobbegong.gpg", "--export", args.signing_key)
     shutil.copyfile(feed / "wobbegong.gpg", release / "wobbegong.gpg")
@@ -337,7 +414,14 @@ def main():
     parser.add_argument("--signing-key", required=True, help="Full OpenPGP release key fingerprint")
     parser.add_argument("--portable-preview", action="store_true",
                         help="Stage only the portable preview feed with a dedicated preview key")
+    history = parser.add_mutually_exclusive_group()
+    history.add_argument("--previous-native-index", type=Path, metavar="INDEX",
+                         help="Carry forward the latest authenticated native notice and withdrawal history")
+    history.add_argument("--initial-native-notice", action="store_true",
+                         help="Start native notices only if no previous native notice has been issued")
     metadata = parser.add_mutually_exclusive_group()
+    metadata.add_argument("--renew-native-index", type=Path, metavar="INDEX",
+                          help="Reissue only a verified native stable notice with fresh dates")
     metadata.add_argument("--renew-portable-index", type=Path, metavar="EXISTING_PACKAGE",
                           help="Verify a signed package and stage only fresh metadata for its channel")
     metadata.add_argument("--pause-portable-through", metavar="VERSION-REVISION",
@@ -352,10 +436,19 @@ def main():
         parser.error("--output-dir must be new")
     stable_pause = args.pause_stable_through is not None
     pause = args.pause_stable_through if stable_pause else args.pause_portable_through
-    if args.renew_portable_index or pause is not None:
+    native_change = not (args.portable_preview or args.renew_native_index or args.renew_portable_index
+                         or args.pause_portable_through is not None)
+    has_history = args.initial_native_notice or args.previous_native_index is not None
+    if native_change and not has_history:
+        parser.error("Specify --previous-native-index INDEX or, for first publication only, --initial-native-notice")
+    if not native_change and has_history:
+        parser.error("Supply native history only with a stable build or --pause-stable-through")
+    if args.renew_native_index or args.renew_portable_index or pause is not None:
         option = "--pause-stable-through" if stable_pause else "--pause-portable-through"
         if args.renew_portable_index:
             option = "--renew-portable-index"
+        if args.renew_native_index:
+            option = "--renew-native-index"
         if any(x is not None for x in (args.archive, args.sbom, args.license_file, args.commit,
                                        args.version, args.package_release, args.arch_build_root)):
             parser.error(f"{option} cannot be combined with build inputs")

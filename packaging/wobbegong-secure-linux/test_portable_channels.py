@@ -119,24 +119,32 @@ def signed_package(folder, version, key, license_text="fixture", *, broken=False
 
 
 class StableWithdrawal(unittest.TestCase):
-    def test_pause_stable_stages_only_signed_empty_feeds_and_portable_pause(self):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        keys = root / "keys"
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        keys = self.root / "keys"
         keys.mkdir(0o700)
         self.enterContext(patch.dict(os.environ, GNUPGHOME=str(keys)))
         self.addCleanup(subprocess.run, ["gpgconf", "--kill", "gpg-agent"], capture_output=True, timeout=5)
-        stable = signer("stable")
-        (root / "install-release.sh").write_text(f"publisher='{stable}'\n")
+        self.stable = signer("stable")
+        (self.root / "install-release.sh").write_text(f"publisher='{self.stable}'\n")
         with patch.object(sys, "path", [str(HERE), *sys.path]):
-            main = runpy.run_path(str(HERE / "stage-release.py"))["main"]
-        output = root / "pause"
+            self.tools = runpy.run_path(str(HERE / "stage-release.py"))
+
+    def stage(self, output, *options, key=None):
+        main = self.tools["main"]
+        args = ["stage-release.py", "--signing-key", key or self.stable, "--output-dir", str(output), *options]
+        with patch.dict(main.__globals__, PACKAGE_DIR=self.root), patch.object(sys, "argv", args):
+            main()
+
+    def test_pause_stable_stages_signed_empty_feeds_and_separate_notices(self):
+        stable = self.stable
+        output = self.root / "pause"
 
         def stage(*extra, key=stable, version="0.1.6-1"):
-            args = ["stage-release.py", "--pause-stable-through", version, "--signing-key", key,
-                    "--output-dir", str(output), *extra]
-            with patch.dict(main.__globals__, PACKAGE_DIR=root), patch.object(sys, "argv", args):
-                main()
+            self.stage(output, "--pause-stable-through", version, "--initial-native-notice", *extra, key=key)
 
+        with patch.object(sys, "stderr", io.StringIO()), self.assertRaises(SystemExit):
+            self.stage(output, "--pause-stable-through", "0.1.6-1")
         for options in (["--portable-preview"], ["--archive", "archive"], ["--package-release", "2"],
                         ["--renew-portable-index", "package"], ["--pause-portable-through", "0.1.6-1"]):
             with self.subTest(options=options), patch.object(sys, "stderr", io.StringIO()), self.assertRaises(SystemExit):
@@ -183,8 +191,52 @@ class StableWithdrawal(unittest.TestCase):
         self.assertEqual(notice["schema"], "wobbegong-portable-pause-v1")
         self.assertEqual((notice["channel"], notice["through"]), ("stable", "0.1.6-1"))
         self.assertEqual(notice["expires_at"] - notice["issued_at"], 30 * 86400)
-        # Six APT files, eight pacman files and the two portable notice files.
-        self.assertEqual(sum(path.is_file() for path in output.rglob("*")), 16)
+        native = feed / "native/stable/index.json"
+        verify(native.with_suffix(".json.sig"), native)
+        self.assertEqual(json.loads(native.read_text()), {**notice, "schema": "wobbegong-native-pause-v1"})
+        # Six APT files, eight pacman files and two notices with signatures.
+        self.assertEqual(sum(path.is_file() for path in output.rglob("*")), 18)
+
+    def test_native_notices_preserve_withdrawals_across_corrections_and_renewal(self):
+        now = int(time.time())
+        load = self.tools["read_native_index"]
+        offer = self.tools["native_offer"]
+        self.assertIsNone(offer("0.1.6-1", {})["through"])
+        self.stage(self.root / "pause", "--pause-stable-through", "0.1.6-9", "--initial-native-notice")
+        feed = self.root / "pause/feed"
+        previous = feed / "native/stable/index.json"
+        paused = load(previous, self.stable, int(time.time()))
+        with self.assertRaises(SystemExit):
+            offer("0.1.6-9", paused)
+        with self.assertRaises(SystemExit):
+            self.stage(self.root / "lower", "--pause-stable-through", "0.1.6-8",
+                       "--previous-native-index", str(previous))
+        corrected = offer("0.1.6-10", paused)
+        old = self.root / "old"
+        self.tools["_write_index"](old, "stable", self.stable, now - 32 * 86400, corrected)
+        prior = old / "index.json"
+        renewed = self.root / "renewed"
+        self.stage(renewed, "--renew-native-index", str(prior))
+        fresh = renewed / "feed/native/stable/index.json"
+        self.assertEqual(sum(path.is_file() for path in renewed.rglob("*")), 2)
+        self.assertGreaterEqual(json.loads(fresh.read_text())["issued_at"], now)
+        current = load(fresh, self.stable, int(time.time()))
+        self.assertEqual(current, {"schema": "wobbegong-native-v1", "version": "0.1.6-10", "through": "0.1.6-9"})
+        self.assertEqual(offer("0.1.7-1", current)["through"], "0.1.6-9")
+        with self.assertRaises(SystemExit):
+            offer("0.1.6-9", current)
+        preview = signer("preview")
+        self.stage(self.root / "preview", "--pause-portable-through", "0.1.7-2", "--portable-preview", key=preview)
+        self.assertFalse((self.root / "preview/feed/native").exists())
+        with self.assertRaises(SystemExit):
+            load(feed / "portable/stable/index.json", self.stable, int(time.time()))
+        with self.assertRaises(SystemExit):
+            load(prior, preview, int(time.time()))
+        with self.assertRaises(SystemExit):
+            self.stage(self.root / "wrong", "--renew-native-index", str(prior), "--portable-preview", key=preview)
+        prior.write_bytes(prior.read_bytes().replace(b"0.1.6-9", b"0.1.6-1"))
+        with self.assertRaises(SystemExit):
+            self.stage(self.root / "tampered", "--renew-native-index", str(prior))
 
 
 @unittest.skipUnless(shutil.which("bwrap"), "requires Bubblewrap network isolation")
@@ -223,8 +275,8 @@ class PortableChannels(unittest.TestCase):
             if Path(directory).is_dir():
                 command.extend(["--ro-bind", directory, directory])
 
-        def invoke(*args, expected=0):
-            result = subprocess.run([*command, "--", "sh", "/install", *args],
+        def invoke(*args, expected=0, mounts=()):
+            result = subprocess.run([*command, *mounts, "--", "sh", "/install", *args],
                                     input="", capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
             return result
@@ -273,6 +325,30 @@ class PortableChannels(unittest.TestCase):
 
         check(0, "matches the signed offer")
         check(0, "matches the signed offer", args=("--check-portable-preview", preview))
+        # A native correction must warn a login that never saw the pause.
+        # An older offer cannot erase that warning or affect portable installs.
+        (root / "os-release").write_text("ID=arch\n")
+        query = root / "pacman"
+        query.write_text('#!/bin/sh\n[ "$*" = "-Q wobbegong" ] && echo "wobbegong 0.1.4-1"\n')
+        query.chmod(0o755)
+        target = "/usr/bin/pacman" if Path("/usr/bin/pacman").exists() else "/sbin/pacman"
+        mounts = ["--ro-bind", root / "os-release", "/etc/os-release", "--ro-bind", query, target]
+        native = feed / "native/stable"
+        native.mkdir(parents=True)
+        for path in stable_dir.glob("index.json*"):
+            shutil.copyfile(path, native / path.name)
+        wrong = invoke("--check-system", expected=1, mounts=mounts)
+        self.assertIn("Invalid native channel", wrong.stderr)
+        fetched.unlink(missing_ok=True)
+        for number, previous in (("0.1.4-2", {"through": "0.1.4-1"}), ("0.1.4-1", {})):
+            for path in native.glob("index.json*"):
+                path.unlink()
+            fields = stage["native_offer"](number, previous)
+            stage["_write_index"](native, "stable", stable, now, fields)
+            result = invoke("--check-system", expected=3, mounts=mounts)
+            self.assertIn("installed version is affected (0.1.4-1)", result.stderr)
+        self.assertFalse(fetched.exists())
+        check(0, "matches the signed offer")
         check(1, "channel or publisher mismatch",
               args=("--check-portable-preview", preview, "/home/user/Wobbegong-portable"))
         install("--portable-preview", stable, reject="distinct publisher")

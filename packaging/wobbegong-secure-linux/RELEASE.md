@@ -35,8 +35,15 @@ python3 -B packaging/wobbegong-secure-linux/build.py --platform linux \
   --target-dir "$wbg_build_target" --output-dir "$wbg_release_archive_dir"
 ```
 
+For a stable release, set `wbg_native_index` to the latest published
+`native/stable/index.json` in a trusted local snapshot of the packages
+branch. Its signature must be beside it. [Check the history](#system-package-notices)
+first. For the very first notice only, replace the entire
+`--previous-native-index` line with `--initial-native-notice \`.
+
 ```sh
 python3 -B packaging/wobbegong-secure-linux/stage-release.py \
+  --previous-native-index "${wbg_native_index:?Select the latest signed system notice}" \
   --archive "$wbg_archive" --sbom "$wbg_archive.cdx.json" \
   --commit "$wbg_source_commit" --version "$wbg_version" \
   --arch-build-root "$wbg_arch_root" \
@@ -169,6 +176,37 @@ Investigate before publishing. Do not replace a mismatched inventory
 with the downloaded one. A match alone cannot prove who ran the build,
 which inputs they used, or that the software is safe.
 
+## System package notices
+
+Each stable release stages a separate signed notice in `feed/native/stable/`
+for the [manual system check](PUBLIC_INSTALL.md#check-a-system-package-notice).
+Publish `index.json` and `index.json.sig` alongside the matching APT and
+pacman indexes. Portable-only actions leave the system notice alone.
+
+Before staging a release, pause or renewal, confirm the latest approved
+packages commit and the last withdrawn revision independently. Older
+notices can still have valid signatures. Keep the latest notice even if
+it has expired. Staging verifies its original signature and carries
+forward the withdrawn range so a user who missed a pause gets the warning
+with the correction. The next offered revision must exceed both the last
+offer and the withdrawn range. A pause must cover the last offer.
+Only use `--initial-native-notice` if no system notice has ever been issued.
+If history is missing, recover it before signing.
+
+System notices expire after 30 days. To refresh the dates on the same
+approved offer or pause, check the signing clock and run the following.
+
+```sh
+python3 -B packaging/wobbegong-secure-linux/stage-release.py \
+  --renew-native-index "${wbg_native_index:?Select the latest signed system notice}" \
+  --signing-key "${wbg_release_fingerprint:?Set the stable publisher fingerprint}" \
+  --output-dir "${wbg_renewal_output:?Choose a new staging directory}"
+```
+
+Verify the signed result. With approval, update only those two files in
+one commit. Renew the portable notice separately. A system notice neither
+refreshes the package listings nor controls a package manager.
+
 ## Signed portable channels
 
 Standard staging also writes `feed/portable/stable/index.json` and its
@@ -229,17 +267,20 @@ and update the trusted installer for a stable key change.
 
 If a stable build is unsafe and the publisher key is still trusted, stop
 release automation. Identify the highest affected package revision, such as
-`0.1.6-1`. Check the signing clock and stage the withdrawal in a new directory.
+`0.1.6-1`. Check the signing clock and [select the latest system notice](#system-package-notices).
+For the first notice only, substitute `--initial-native-notice` as above.
+Stage the withdrawal in a new directory.
 
 ```sh
 python3 -B packaging/wobbegong-secure-linux/stage-release.py \
   --pause-stable-through "${wbg_last_affected:?Set the last affected version and revision}" \
+  --previous-native-index "${wbg_native_index:?Select the latest signed system notice}" \
   --signing-key "${wbg_release_fingerprint:?Set the stable publisher fingerprint}" \
   --output-dir "${wbg_pause_output:?Choose a new staging directory}"
 ```
 
 This command only stages metadata. Verify the APT `InRelease`, both pacman
-databases and their aliases, and the stable portable notice against the
+databases and their aliases, and both signed stable notices against the
 approved key. With release approval, overlay the contents of `feed/` on the
 packages branch in one commit. Keep the existing keys, older APT by-hash
 objects, package files and unrelated channels. Check the published indexes
@@ -248,8 +289,8 @@ with disposable clients that previously saw the affected revision.
 After a successful refresh, APT and pacman offer **no Wobbegong packages**
 from these feeds. They have no permanent block on older revisions. A failed
 refresh can leave a previous offer cached. Stable portable clients that
-accept the notice block revisions through the specified one. Renew that
-notice within 30 days if the pause continues.
+accept the notice block revisions through the specified one. Renew both
+notices within 30 days if the pause continues.
 
 Notify users independently and handle direct downloads separately. A pause
 cannot stop a running program, recall downloaded files or reach an offline

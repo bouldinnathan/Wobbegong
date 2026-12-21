@@ -20,35 +20,48 @@ package_version() {
         die 'Choose an exact package version such as 0.1.3-1.'
 }
 
-portable_fetch() {
-    command -v curl >/dev/null || die 'Install curl to download a portable release.'
+release_fetch() {
+    command -v curl >/dev/null || die 'Install curl to download signed release files.'
     curl --disable --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 240 \
         --max-filesize "$3" -fsSL "$1" -o "$work/$2" &&
         [ -s "$work/$2" ] && [ "$(wc -c <"$work/$2")" -le "$3" ] ||
-        die 'Portable download failed. Check the channel or approved package version and connection.'
+        die 'Release download failed. Check the connection and confirm the publisher offers this channel or revision.'
 }
 
-verify_portable_signature() {
+verify_release_signature() {
     gpg --no-options --homedir "$work/gnupg" --batch --no-auto-key-retrieve \
         --no-default-keyring --keyring "$work/publisher.gpg" --status-fd 1 \
         --verify "$work/$1.sig" "$work/$1" >"$work/signature" 2>"$work/diagnostic" &&
-        awk -v key="$portable_signer" '
+        awk -v key="$index_signer" '
             $1 == "[GNUPG:]" && $2 == "VALIDSIG" { count++; trusted = (NF == 12 && $12 == key) }
             $1 == "[GNUPG:]" && $2 ~ /^(EXPKEYSIG|EXPSIG|REVKEYSIG|BADSIG|ERRSIG)$/ { bad = 1 }
             END { exit !(count == 1 && trusted && !bad) }
-        ' "$work/signature" || die 'Portable package or channel failed publisher verification. Nothing was installed.'
+        ' "$work/signature" || die 'Release file failed publisher verification. Nothing was installed.'
 }
 
-portable_version() {
+lock_update_state() {
+    for tool in flock python3; do
+        command -v "$tool" >/dev/null || die "Install $tool first, then retry."
+    done
+    mkdir -p -m 0700 -- "$pause_dir"
+    [ -d "$pause_dir" ] && [ ! -L "$pause_dir" ] || die 'Use a private installer state directory without links.'
+    exec 9< "$pause_dir"
+    flock -n 9 || die 'Another installer or notice check is running. Wait for it to finish and try again.'
+}
+
+check_release_index() {
     # The caller authenticates channel indexes before either pass. An exact
     # or offline install also honors pauses already seen by this login.
-    python3 -I - "$work" "$channel" "$1" "$portable_signer" "$pause_dir" "${version-}" "${destination-}" "$release_prefix" <<'INDEX'
+    python3 -I - "$work" "$channel" "$1" "$index_signer" "$pause_dir" "${version-}" "${destination-}" "${release_prefix-}" <<'INDEX'
 import hashlib, json, os, re, secrets, stat, sys, time
 from pathlib import Path
 
 folder, channel, phase, publisher, directory, requested, destination, prefix = sys.argv[1:]
 folder = Path(folder)
-record = f"{channel or 'stable'}-x86_64-{publisher}.through"
+system = phase == "system"
+kind = "native" if system else "portable"
+scope = "native-stable" if system else (channel or "stable")
+record = f"{scope}-x86_64-{publisher}.through"
 
 
 def unique(pairs):
@@ -124,21 +137,31 @@ def installed_version():
 
 
 def report(offer=None):
-    installed = installed_version()
+    installed = requested if system else installed_version()
     newer = offer is not None and version(offer) > version(installed)
     affected = floor and version(installed) <= version(floor)
     if affected or offer is None:
-        print(f"Portable updates paused through {floor}.", file=sys.stderr)
+        if system:
+            print(f"The publisher withdrew system packages through {floor}.", file=sys.stderr)
+        else:
+            print(f"Portable updates paused through {floor}.", file=sys.stderr)
         if affected:
-            print(f"The installed version is affected ({installed}). Close the app, keep your data "
-                  "and check the publisher's security notice.", file=sys.stderr)
+            action = "Keep your data" if system else "Close the app, keep your data"
+            print(f"The installed version is affected ({installed}). {action} and check the "
+                  "publisher's security notice.", file=sys.stderr)
         else:
             print(f"Installed {installed} is above the paused range.", file=sys.stderr)
         if newer:
-            print(f"Newer signed offer {offer} is available. Run the matching installer to update.", file=sys.stderr)
+            next_step = ("Check that your package manager offers this revision before upgrading."
+                         if system else "Run the matching installer to update.")
+            print(f"Newer signed offer {offer}. {next_step}", file=sys.stderr)
+        elif system:
+            print("Wait for a newer signed revision. A cached package may still be listed.", file=sys.stderr)
         sys.exit(3)
     if newer:
-        print(f"Installed {installed}. Newer signed offer {offer} is available.")
+        print(f"Installed {installed}. Newer signed offer {offer}.")
+        if system:
+            print("Check that your package manager offers this revision before upgrading.")
         sys.exit(2)
     if offer == installed:
         print(f"Installed {installed} matches the signed offer.")
@@ -148,7 +171,7 @@ def report(offer=None):
 
 
 def stop(through):
-    if phase == "check":
+    if phase == "check" or system:
         report()
     sys.exit(f"Portable updates paused through {through}. Nothing was installed. "
              "Check the publisher's security notices before using an affected version. "
@@ -158,7 +181,7 @@ def stop(through):
 try:
     floor = previous_pause()
 except (ValueError, OSError):
-    sys.exit("Cannot read portable update restrictions. Check the private installer state directory.")
+    sys.exit(f"Cannot read {kind} update restrictions. Check the private installer state directory.")
 
 try:
     if phase == "exact":
@@ -168,32 +191,40 @@ try:
     index = json.loads((folder / "index.json").read_text(encoding="utf-8"), object_pairs_hook=unique)
     if not isinstance(index, dict):
         raise ValueError
-    paused = index.get("schema") == "wobbegong-portable-pause-v1"
+    paused = index.get("schema") == f"wobbegong-{kind}-pause-v1"
     fields = {"schema", "channel", "architecture", "issued_at", "expires_at"}
-    fields.update({"through"} if paused else {"version", "size", "sha256"})
-    if (set(index) != fields or (not paused and index["schema"] != "wobbegong-portable-v1")
+    if paused or system:
+        fields.add("through")
+    if not paused:
+        fields.update({"version"} if system else {"version", "size", "sha256"})
+    if (set(index) != fields or (not paused and index["schema"] != f"wobbegong-{kind}-v1")
             or index["channel"] != channel or index["architecture"] != "x86_64"
             or any(type(index[key]) is not int for key in ("issued_at", "expires_at"))):
         raise ValueError
     issued, expires = index["issued_at"], index["expires_at"]
     if not 0 <= issued <= time.time() < expires <= issued + 31 * 86400:
-        sys.exit("Portable channel expired or not yet valid. Check the clock and request a fresh signed index.")
+        sys.exit(f"{kind.title()} channel expired or not yet valid. Check the clock and request a fresh signed index.")
+    through = index.get("through")
+    if not paused:
+        offered = version(index["version"])
+        if system and through is not None and offered <= version(through):
+            raise ValueError
+        if not system and (not re.fullmatch("[0-9a-f]{64}", index["sha256"]) or type(index["size"]) is not int
+                           or not 0 < index["size"] <= 134217728):
+            raise ValueError
+    # A corrected system offer also warns logins that missed the pause.
+    # Never persist a restriction until the entire notice has been validated.
+    if (paused or through is not None) and version(through) > (version(floor) if floor else ()):
+        try:
+            remember_pause(through)
+        except OSError:
+            sys.exit(f"{kind.title()} updates paused. Could not save the restriction. Check free space and permissions.")
+        floor = through
     if paused:
-        through = index["through"]
-        if version(through) > (version(floor) if floor else ()):
-            try:
-                remember_pause(through)
-            except OSError:
-                sys.exit("Portable updates paused. Could not save the restriction. Check free space and permissions.")
-            floor = through
         stop(floor)
-    offered = version(index["version"])
-    if (not re.fullmatch("[0-9a-f]{64}", index["sha256"]) or type(index["size"]) is not int
-            or not 0 < index["size"] <= 134217728):
-        raise ValueError
     if floor and offered <= version(floor):
         stop(floor)
-    if phase == "check":
+    if phase == "check" or system:
         report(index["version"])
     if phase == "payload":
         data = folder / "payload"
@@ -205,32 +236,32 @@ try:
             sys.exit("The package does not match the signed portable channel.")
     print(index["version"])
 except (TypeError, ValueError, RecursionError, OSError):
-    sys.exit("Invalid portable channel index. Check the selected channel and its publisher.")
+    sys.exit(f"Invalid {kind} channel index. Check the selected channel and its publisher.")
 INDEX
 }
 
 download_portable() {
     if [ "$channel" = preview ]; then
         package_base=$feed/portable/preview
-        portable_fetch "$package_base/wobbegong.gpg" publisher.gpg 262144
+        release_fetch "$package_base/wobbegong.gpg" publisher.gpg 262144
     else
         package_base=$feed/arch/x86_64
-        portable_fetch "$feed/wobbegong.gpg" publisher.gpg 262144
+        release_fetch "$feed/wobbegong.gpg" publisher.gpg 262144
     fi
     if [ -n "$channel" ]; then
-        portable_fetch "$feed/portable/$channel/index.json" index.json 2048
-        portable_fetch "$feed/portable/$channel/index.json.sig" index.json.sig 65536
-        verify_portable_signature index.json
+        release_fetch "$feed/portable/$channel/index.json" index.json 2048
+        release_fetch "$feed/portable/$channel/index.json.sig" index.json.sig 65536
+        verify_release_signature index.json
         if [ "$check_only" = yes ]; then
-            portable_version check
+            check_release_index check
             return
         fi
-        version=$(portable_version metadata)
+        version=$(check_release_index metadata)
         package_version "$version"
         package="wobbegong-$version-x86_64.pkg.tar.zst"
     fi
-    portable_fetch "$package_base/$package.sig" payload.sig 65536
-    portable_fetch "$package_base/$package" payload 134217728
+    release_fetch "$package_base/$package.sig" payload.sig 65536
+    release_fetch "$package_base/$package" payload 134217728
 }
 stage_portable_transfer() {
     # Nothing on the transfer is executed. Copy through descriptors before
@@ -275,7 +306,7 @@ portable_install() {
     [ "$(id -u)" -ne 0 ] || die 'Run portable setup as your regular desktop user.'
     channel=
     check_only=no
-    portable_signer=$publisher
+    index_signer=$publisher
     release_prefix=release-
     case "$1" in
         --check-portable|--check-portable-preview) check_only=yes ;;
@@ -299,9 +330,9 @@ portable_install() {
             case "$2" in ''|*[!A-F0-9]*) die 'Use the full uppercase preview publisher fingerprint.' ;; esac
             [ "${#2}" -eq 40 ] && [ "$2" != "$publisher" ] ||
                 die 'Preview requires an independently verified, distinct publisher fingerprint.'
-            portable_signer=$2
+            index_signer=$2
             channel=preview
-            release_prefix=preview-$portable_signer-
+            release_prefix=preview-$index_signer-
             destination=${3-"$HOME/Wobbegong-preview"} ;;
     esac
     if [ -z "$channel" ]; then
@@ -317,14 +348,8 @@ portable_install() {
     # Keep the same lock from the pause check through the final switch.
     # Preparing a data-only transfer needs no new tools on a fresh host.
     if [ "$1" != --prepare-portable ] || [ -e "$pause_dir" ] || [ -L "$pause_dir" ]; then
-        for tool in flock python3; do
-            command -v "$tool" >/dev/null || die "Install $tool first, then retry portable setup."
-        done
-        mkdir -p -m 0700 -- "$pause_dir"
-        [ -d "$pause_dir" ] && [ ! -L "$pause_dir" ] || die 'Use a private installer state directory without links.'
-        exec 9< "$pause_dir"
-        flock -n 9 || die 'Another portable installer is running. Wait for it to finish and try again.'
-        if [ -z "$channel" ]; then portable_version exact; fi
+        lock_update_state
+        if [ -z "$channel" ]; then check_release_index exact; fi
     fi
     if [ "$1" = --prepare-portable ]; then
         mkdir -m 0700 -- "$3" || die 'Choose a new directory for this transfer.'
@@ -349,9 +374,9 @@ portable_install() {
     else
         download_portable
     fi
-    verify_portable_signature payload
+    verify_release_signature payload
     if [ -n "$channel" ]; then
-        portable_version payload >/dev/null
+        check_release_index payload >/dev/null
     fi
 
     python3 -I - "$work" "$version" "$destination" "$1" "$release_prefix" <<'PORTABLE'
@@ -636,6 +661,14 @@ for option do
             [ "$role_selected" = no ] || die 'Choose exactly one install role.'
             role_selected=yes
             mode=${option#--} ;;
+        --check-system)
+            [ "$#" -eq 1 ] || die 'Use --check-system by itself. It checks the signed system package notice.'
+            mode=check-system
+            PATH=/usr/sbin:/usr/bin:/sbin:/bin
+            LC_ALL=C
+            export PATH LC_ALL
+            unset DPKG_ROOT DPKG_ADMINDIR
+            umask 077 ;;
         --repair)
             [ "$#" -eq 1 ] || die 'Use --repair by itself. It keeps your role and update settings.'
             mode=repair
@@ -647,7 +680,7 @@ for option do
             case "$option" in --auto-updates) automatic=yes ;; *) automatic=no ;; esac ;;
         --unattended) unattended=yes ;;
         --accept-system-upgrade) system_upgrade=yes ;;
-        *) die 'Unknown option. Choose --desktop, --headless, --router, --portable VERSION or --repair.' ;;
+        *) die 'Unknown option. Choose --desktop, --headless, --router, --portable VERSION, --check-system or --repair.' ;;
     esac
 done
 
@@ -680,7 +713,7 @@ run_privileged() {
 
 [ "$(id -u)" -ne 0 ] || die 'Run the installer as your login user. It will request sudo for package setup.'
 [ "$(uname -m)" = x86_64 ] || die 'This release supports x86-64 Linux.'
-command -v sudo >/dev/null || die 'The installer requires sudo for package setup.'
+[ "$mode" = check-system ] || command -v sudo >/dev/null || die 'The installer requires sudo for package setup.'
 . /etc/os-release
 case "$ID:${VERSION_ID:-}" in
     ubuntu:24.04|ubuntu:26.04|debian:13) manager=apt ;;
@@ -715,6 +748,47 @@ read_installed_version() {
     esac
     case "$package_revision" in -*|*[[:space:]]*) die 'Could not confirm the installed package version. Check the package before restarting.' ;; esac
 }
+
+read_notice_revision() {
+    if [ "$manager" = pacman ]; then
+        database=/var/lib/pacman
+        if [ -f /etc/pacman.conf ]; then
+            database=$(pacman-conf DBPath) || die 'Cannot read the pacman database location.'
+            case "$database" in /*) ;; *) die 'Cannot determine the pacman database location.' ;; esac
+        fi
+        [ ! -e "$database/db.lck" ] && [ ! -L "$database/db.lck" ] ||
+            die 'The pacman database is locked. Wait for the package transaction to finish, then check again.'
+    fi
+    read_installed_version
+    [ -n "$package_revision" ] || die 'No installed Wobbegong system package could be confirmed.'
+    printf '%s\n' "$package_revision" | grep -Eq '^(0|[1-9][0-9]{0,5})(\.(0|[1-9][0-9]{0,5})){2}-[1-9][0-9]{0,5}$' ||
+        die 'Unrecognized system package revision. Check the source of this installation.'
+}
+
+# This mode compares the local revision only with a signed publisher notice.
+# It cannot refresh the package manager, install files or change a service.
+if [ "$mode" = check-system ]; then
+    read_notice_revision
+    version=$package_revision
+    index_signer=$publisher
+    channel=stable
+    command -v gpg >/dev/null || die 'Install gpg to check signed notices.'
+    pause_dir=${XDG_STATE_HOME:-$HOME/.local/state}/wobbegong-installer
+    case "$pause_dir" in /*) ;; *) die 'Use an absolute state directory for update notices.' ;; esac
+    lock_update_state
+    work=$(mktemp -d /tmp/wobbegong-notice.XXXXXXXX)
+    trap 'rm -r -- "$work"' EXIT
+    trap 'exit 1' HUP INT TERM
+    mkdir -m 0700 "$work/gnupg"
+    release_fetch "$feed/wobbegong.gpg" publisher.gpg 262144
+    release_fetch "$feed/native/stable/index.json" index.json 2048
+    release_fetch "$feed/native/stable/index.json.sig" index.json.sig 65536
+    verify_release_signature index.json
+    read_notice_revision
+    [ "$package_revision" = "$version" ] || die 'The installed revision changed. Check again after the upgrade.'
+    check_release_index system
+    exit 0
+fi
 
 if [ "$manager" = apt ] || [ "$mode" = repair ]; then
     read_installed_version

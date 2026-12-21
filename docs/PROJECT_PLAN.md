@@ -1078,6 +1078,14 @@ Pacman also cleared its file listing. Both clients rejected bad signatures.
 APT retained its previous index on failure. The pause requires a successful
 refresh and leaves running and downloaded copies alone. No live feed changed.
 
+The development [system notice check](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-a-system-package-notice)
+compares a signed notice with the exact installed package revision. In
+isolated APT and pacman simulations it rejected a portable-only notice,
+a different signer, tampering and expiry. A corrected offer warned a
+login that missed the pause. Replaying an older signed offer did not
+clear the warning. No package, privilege request or service change was
+needed. The check is manual and the public feed has no system notices.
+
 Development builds commit [vault migration and cleanup](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#if-the-vault-wont-open-after-an-update)
 together. A forced failure at the final cleanup statement left both the
 prior schema and queued data intact. In a separate Linux trial, a file
@@ -1086,7 +1094,8 @@ After the limit was lifted, the same account, contact and two messages
 reopened. The original peer received a third message once and the upgraded
 account reopened all three after another restart. This tests retrying a
 failed migration. Recovery after a faulty migration has already committed,
-direct-download withdrawal and user notification remain open under PROD-04.
+direct-download withdrawal and reaching users who miss a notice remain
+open under PROD-04.
 
 ### Platform decisions
 

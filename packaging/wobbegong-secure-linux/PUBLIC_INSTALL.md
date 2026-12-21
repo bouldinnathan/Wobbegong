@@ -887,6 +887,36 @@ succeeded before restarting a running service with
 starts locked. [Pair the browser again](#pair-a-headless-client) and
 enter your vault passphrase.
 
+### Check a system package notice
+
+**Development only.** The public v0.1.3 feed has no system notice. Once
+the publisher enables notices, run this command as your login user from a
+trusted checkout. It applies to APT and pacman installs, including routers.
+
+```sh
+sh packaging/wobbegong-secure-linux/install-release.sh --check-system
+```
+
+The check reads the installed package revision, then contacts GitHub for
+the publisher key, notice and signature. It requires curl, GnuPG, Python 3
+and flock. It does not request sudo, fetch a package, open a vault or
+change any service. `wbg updates` remains a local status check.
+
+| Exit code | What to do |
+| --- | --- |
+| 0 | The installed revision matches or exceeds the signed offer. Keep it. |
+| 1 | The result is unknown. Check the package database, connection, clock and publisher. |
+| 2 | A newer revision is signed. Confirm your package manager offers it before upgrading. |
+| 3 | Read the warning. If your revision is affected, keep the profile and follow the publisher’s security advisory, even if a correction is already listed. |
+
+The check remembers the highest withdrawn revision seen by this login
+under `$XDG_STATE_HOME/wobbegong-installer` (default
+`~/.local/state/wobbegong-installer`). The system and portable records
+are separate. A corrected notice can warn you even if you missed the
+pause. This is advisory. It cannot verify the files on disk, stop
+automatic updates or tell you what a mirror currently serves. After a
+failed refresh your package manager may still list a withdrawn version.
+
 ### Offline APT update
 
 The development installer after v0.1.4 can update an offline Ubuntu 24.04,
