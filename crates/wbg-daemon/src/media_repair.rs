@@ -84,6 +84,24 @@ pub(crate) struct RepairStandbyRequest {
     standby_revision: i64,
     enabled: bool,
     user_consented: bool,
+    #[serde(default)]
+    promote_now: bool,
+}
+
+impl RepairStandbyRequest {
+    fn matches(&self, job: &RelayRepairJob) -> bool {
+        job.id == self.id
+            && job.message_id == self.message_id
+            && job.attachment_index == self.attachment_index
+            && job.relay_spec == self.source_relay
+            && job.standby_revision.unwrap_or(0) == self.standby_revision
+    }
+}
+
+#[derive(Clone, Copy)]
+enum StandbyTrigger {
+    CompleteAndDraining,
+    UserWithLocalCopy,
 }
 
 #[derive(Deserialize)]
@@ -721,6 +739,14 @@ impl DaemonCore {
         if !req.user_consented {
             return Err(DaemonError::ConsentRequired);
         }
+        if req.promote_now {
+            if !req.enabled {
+                return Err(DaemonError::InvalidInput(
+                    "Choose either move or remove.".into(),
+                ));
+            }
+            return self.move_to_saved_standby(&req).await;
+        }
         // Bind to this unlocked vault before checking local tunnel state. A
         // disconnected pin must never prevent withdrawing existing authority.
         let vault = {
@@ -750,13 +776,7 @@ impl DaemonCore {
         let jobs = rt.vault.list_relay_repairs()?;
         let job = jobs
             .iter()
-            .find(|job| {
-                job.id == req.id
-                    && job.message_id == req.message_id
-                    && job.attachment_index == req.attachment_index
-                    && job.relay_spec == req.source_relay
-                    && job.standby_revision.unwrap_or(0) == req.standby_revision
-            })
+            .find(|job| req.matches(job))
             .ok_or_else(standby_changed)?;
         let standby = if let Some((source, target)) = &pins {
             if self.attachment_relay_limit() == Some(0) {
@@ -976,7 +996,16 @@ impl DaemonCore {
         let standby_result =
             if outcome == "reported_complete_draining" && job.standby_relay.is_some() {
                 Some(
-                    match self.try_repair_standby(job, &access, &cap, handle).await {
+                    match self
+                        .try_repair_standby(
+                            job,
+                            &access,
+                            &cap,
+                            handle,
+                            StandbyTrigger::CompleteAndDraining,
+                        )
+                        .await
+                    {
                         Ok("handoff_confirmed") => return Ok(()),
                         Ok(result) => result,
                         Err(DaemonError::RelayKeyMismatch) => "unavailable",
@@ -1036,6 +1065,58 @@ impl DaemonCore {
         Ok(())
     }
 
+    // A separate, explicit request can move an already granted schedule
+    // during an outage. Use this device or the exact standby, never other
+    // sources. It gives no additional authority to the background worker.
+    async fn move_to_saved_standby(&self, req: &RepairStandbyRequest) -> Result<()> {
+        let _permit = self
+            .attachment_transfer_slot
+            .try_acquire()
+            .map_err(|_| DaemonError::LocalRequestBusy)?;
+        let (job, vault, attachment) = {
+            let guard = self.unlocked.lock().await;
+            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            let job = rt
+                .vault
+                .list_relay_repairs()?
+                .into_iter()
+                .find(|job| {
+                    req.matches(job) && job.standby_relay.as_deref() == Some(&req.standby_relay)
+                })
+                .ok_or_else(standby_changed)?;
+            let (_, attachment) = dm_attachment(rt, &job.message_id, job.attachment_index)?;
+            (job, Arc::downgrade(&rt.vault), attachment)
+        };
+        let cap = repair_capability(&attachment)?;
+        let handle = media_replica_handle(cap.blob_cid.as_bytes(), &cap.media_key);
+        if job.attachment_handle != handle {
+            return Err(standby_changed());
+        }
+        let access = ReplicaRepairAccess {
+            vault,
+            message_id: &job.message_id,
+            index: job.attachment_index,
+            attachment,
+            job_id: Some(job.id),
+            seed_id: None,
+            standby: None,
+        };
+        match self
+            .try_repair_standby(
+                &job,
+                &access,
+                &cap,
+                handle,
+                StandbyTrigger::UserWithLocalCopy,
+            )
+            .await
+        {
+            Ok("handoff_confirmed") => Ok(()),
+            Ok(_) | Err(DaemonError::NotFound(_)) => Err(DaemonError::StandbyUnconfirmed),
+            Err(error) => Err(error),
+        }
+    }
+
     // The caller still holds the single attachment transfer slot. Keep the
     // original schedule until the exact standby returns the verified bytes.
     // A report or an upload acknowledgement alone cannot retire the source.
@@ -1045,13 +1126,19 @@ impl DaemonCore {
         original: &ReplicaRepairAccess<'_>,
         cap: &AttachmentCapability,
         handle: [u8; 32],
+        trigger: StandbyTrigger,
     ) -> Result<&'static str> {
         let pin = job.standby_relay.as_deref().ok_or_else(standby_changed)?;
         let live = self.client_routers().await;
-        let source = self
-            .live_repair_destination(&live, &job.relay_spec)
-            .await
-            .ok_or(DaemonError::RelayKeyMismatch)?;
+        let source = match trigger {
+            StandbyTrigger::CompleteAndDraining => self
+                .live_repair_destination(&live, &job.relay_spec)
+                .await
+                .ok_or(DaemonError::RelayKeyMismatch)?,
+            StandbyTrigger::UserWithLocalCopy => {
+                RouteHop::from_peer_spec(&job.relay_spec).map_err(|_| standby_changed())?
+            }
+        };
         let target = self
             .live_repair_destination(&live, pin)
             .await
@@ -1098,16 +1185,15 @@ impl DaemonCore {
             ReplicaAvailability::Missing
             | ReplicaAvailability::Partial
             | ReplicaAvailability::Expired => {
-                // This permission never searches other holders, reads a local
-                // original or repairs from another message's permissions.
+                // Neither action can search other holders. The background
+                // grant can read only the draining router. A manual move
+                // can upload only the fully authenticated local file.
+                let from = match trigger {
+                    StandbyTrigger::CompleteAndDraining => RepairSource::Relay(source),
+                    StandbyTrigger::UserWithLocalCopy => RepairSource::Local,
+                };
                 let (upload, _) = self
-                    .transfer_repair(
-                        RepairSource::Relay(source),
-                        std::slice::from_ref(&target),
-                        &access,
-                        cap,
-                        handle,
-                    )
+                    .transfer_repair(from, std::slice::from_ref(&target), &access, cap, handle)
                     .await?;
                 if upload.replicas_stored != 1 {
                     return Ok(if upload.relays_paused == Some(1) {

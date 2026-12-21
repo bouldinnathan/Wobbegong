@@ -190,6 +190,12 @@ pub enum DaemonError {
     )]
     RelayReadBusy,
 
+    /// No verified standby copy was available for the requested move.
+    #[error(
+        "Could not verify a copy on the standby. Check local availability, the standby connection and its upload limits."
+    )]
+    StandbyUnconfirmed,
+
     /// A local API read or write exceeded its deadline.
     #[error("request_timeout")]
     RequestTimeout,
@@ -365,6 +371,7 @@ impl DaemonError {
             Self::PayloadTooLarge => (413, "Payload Too Large", "payload_too_large"),
             Self::LocalRequestBusy => (503, "Service Unavailable", "local_request_busy"),
             Self::RelayReadBusy => (503, "Service Unavailable", "relay_read_busy"),
+            Self::StandbyUnconfirmed => (503, "Service Unavailable", "standby_unconfirmed"),
             Self::MediaStorageFull => (507, "Insufficient Storage", "media_storage_full"),
             Self::DiskFull => (507, "Insufficient Storage", "disk_full"),
             Self::MediaLimitInUse => (409, "Conflict", "media_limit_in_use"),

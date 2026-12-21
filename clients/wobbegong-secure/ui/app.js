@@ -11525,11 +11525,13 @@
     policy_changed: "Review upload permissions, copy limits and the routers allowed for this DM.",
   };
 
-  function standbyCandidates(job) {
+  function standbyCandidates(job, { allowOfflineSource = false } = {}) {
     const allowed = relayUploadTargets();
-    if (!allowed.includes(job.relay_spec)) return [];
+    if (!allowOfflineSource && !allowed.includes(job.relay_spec)) return [];
     const source = job.relay_spec.split("#")[1];
-    const contactId = findMessageById(job.message_id)?.scope_id;
+    const message = findMessageById(job.message_id);
+    if (!source || message?.deleted || (message && (message.scope_kind !== "dm" || dmBlocked(message.scope_id)))) return [];
+    const contactId = message?.scope_id;
     const selected = state.relayPlacements?.placements.get(contactId);
     return allowed.filter(spec => {
       const key = spec.split("#")[1];
@@ -11539,24 +11541,61 @@
   }
 
   function renderStandby(view, job, row, name) {
-    const change = (enabled, standby) => {
+    const change = (enabled, standby, promoteNow = false) => {
       if (!currentRelayRepairView(view) || view.busy || !el("relay-repair-list").contains(row)) return;
       return requestRelayRepairChange(view, "/api/v1/media/relay-repair-standby", {
         id: job.id, message_id: job.message_id, attachment_index: job.attachment_index,
         source_relay: job.relay_spec, standby_relay: standby,
         standby_revision: job.standby_revision ?? 0, enabled, user_consented: true,
-      }, enabled ? "Standby saved. No transfer requested now." : "Standby removed. The repair stays scheduled.",
-      "Could not change the standby. Refresh schedules and check the router settings.");
+        ...(promoteNow ? { promote_now: true } : {}),
+      }, promoteNow ? "Whole file verified. Future repairs moved to " + relayDisplayName(standby) + "." :
+        enabled ? "Standby saved. No transfer requested now." : "Standby removed. The repair stays scheduled.",
+      promoteNow ? "The move may have completed, but no confirmation arrived. Refresh schedules before trying again." :
+        "Could not change the standby. Refresh schedules and check the router settings.");
     };
     if (job.standby_relay) {
       const label = relayDisplayName(job.standby_relay);
       row.appendChild(makeEl("strong", "", "Standby · " + label));
       row.appendChild(makeEl("p", "muted-note", STANDBY_STATUS[job.standby_result] ?? "Status unavailable."));
+      const review = makeEl("details", "repair-standby");
+      review.appendChild(makeEl("summary", "", "Move to standby now…"));
+      review.appendChild(makeEl("p", "muted-note", "Move future repairs for “" + name + "” from " +
+        relayDisplayName(job.relay_spec) + " to " + label + ". Only the standby will be contacted. " +
+        "The old router can be offline. This move won’t delete any copy there."));
+      const unavailable = makeEl("p", "muted-note", "Reconnect this standby with its saved key and check media uploads, DM router choices and storage groups.");
+      review.appendChild(unavailable);
+      const approval = makeEl("label", "checkbox-row");
+      const consent = makeEl("input");
+      consent.type = "checkbox";
+      consent.checked = false;
+      approval.appendChild(consent);
+      approval.appendChild(makeEl("span", "", "I agree to upload a complete copy from this device if needed and read back the whole file from " +
+        label + " to verify it. This may use mobile data. The schedule moves only after verification."));
+      review.appendChild(approval);
+      const move = makeEl("button", "btn btn-secondary", "Move to standby now");
+      move.type = "button";
+      move.setAttribute("aria-label", "Move to standby now for " + name + " on " + label);
+      review.appendChild(move);
+      row.appendChild(review);
       const remove = makeEl("button", "btn btn-secondary", "Remove standby");
       remove.type = "button";
       remove.setAttribute("aria-label", "Remove standby " + label + " for " + name);
       remove.addEventListener("click", () => change(false, job.standby_relay));
-      view.standbyControls.push(() => { remove.disabled = view.busy; });
+      function refreshMove() {
+        const eligible = standbyCandidates(job, { allowOfflineSource: true }).includes(job.standby_relay);
+        unavailable.classList.toggle("hidden", eligible);
+        remove.disabled = view.busy;
+        consent.disabled = !eligible || view.busy || !review.open;
+        if (consent.disabled) consent.checked = false;
+        move.disabled = consent.disabled || !consent.checked;
+      }
+      review.addEventListener("toggle", refreshMove);
+      consent.addEventListener("change", refreshMove);
+      move.addEventListener("click", () => {
+        refreshMove();
+        if (!move.disabled) return change(true, job.standby_relay, true);
+      });
+      view.standbyControls.push(refreshMove);
       row.appendChild(remove);
       return;
     }
@@ -11694,11 +11733,17 @@
     }
     view.busy = true;
     renderRelayRepairControls(view);
+    if (request.promote_now) el("relay-repair-status").textContent = "Verifying the standby copy. Keep this window open.";
     try {
-      await apiRequest("POST", path, request, view.controller.signal);
+      const result = await apiRequest("POST", path, request, view.controller.signal);
+      if (request.promote_now && result.ok !== true) throw new Error("missing_confirmation");
     } catch (error) {
       if (currentRelayRepairView(view)) {
-        el("relay-repair-status").textContent = error.code === "relay_key_mismatch" ?
+        el("relay-repair-status").textContent = request.promote_now && error.status === 503 ?
+          "Could not verify the standby copy. The original schedule stays in place. If the standby lacks a complete copy, you need the whole file on this device. Check your connection and the standby’s storage limit and free space. Uploads may be paused or the router may be winding down." :
+          request.promote_now && error.status === 409 ?
+          "The schedule or router permissions changed. Refresh schedules and review the standby before trying again." :
+          error.code === "relay_key_mismatch" ?
           "The selected relay disconnected or its key changed. Choose a connected relay." :
           error.code === "relay_repair_already_scheduled" ?
           "Another message already has a repair schedule for this file on that router. Review it under Account and Vault → Manage relay repairs." :

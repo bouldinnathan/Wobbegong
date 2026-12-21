@@ -944,7 +944,10 @@ no credit. Keep payouts, markets and outside compute disabled.
   can take over a single scheduled file after the original router reports
   a complete copy and announces shutdown. The user selects one destination.
   A fresh read must verify the standby before the schedule moves. An
-  outage alone leaves the original schedule in place. Sudden losses,
+  outage alone leaves the original schedule in place. For sudden losses,
+  users can approve an immediate move if the standby or this device has
+  the complete file. Wobbegong reads the full file back from the standby
+  before changing the destination. Unattended recovery from sudden loss,
   sponsorship and coordinated grace periods still need work.
 
 - [ ] STORE-15 Support separate quotas on disks, NAS and authorized cloud stores. Check actual retrieval, owner withdrawal and correlated failures, including a whole operator going offline.

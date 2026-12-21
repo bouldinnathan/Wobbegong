@@ -13,7 +13,7 @@ use super::{
 };
 
 const MAX_HANDOFF_ATTACHMENTS: usize = 16;
-const STANDBY_USAGE: &str = "usage: wbg media standby-relay SCHEDULE_ID --from HOST:PORT#KEY --to HOST:PORT#KEY [--remove] --consent";
+const STANDBY_USAGE: &str = "usage: wbg media standby-relay SCHEDULE_ID --from HOST:PORT#KEY --to HOST:PORT#KEY [--remove|--move-now] --consent";
 const USAGE: &str = "usage: wbg media handoff-relay-copies MESSAGE_ID ATTACHMENT_INDEX [MESSAGE_ID ATTACHMENT_INDEX ...] --from HOST:PORT#KEY --to HOST:PORT#KEY --consent";
 
 /// Bind a grant to the current file and revision, even if a worker or
@@ -22,6 +22,10 @@ pub(super) fn standby(data_dir: &Path, mut args: Vec<String>) -> Result<ExitCode
     let source = take_opt(&mut args, "--from")?;
     let destination = take_opt(&mut args, "--to")?;
     let remove = take_flag(&mut args, "--remove");
+    let move_now = take_flag(&mut args, "--move-now");
+    if remove && move_now {
+        return Err(STANDBY_USAGE.into());
+    }
     let consent = take_flag(&mut args, "--consent");
     let (true, Some(source), Some(destination), [id]) =
         (consent, source, destination, args.as_slice())
@@ -43,24 +47,46 @@ pub(super) fn standby(data_dir: &Path, mut args: Vec<String>) -> Result<ExitCode
         .as_array()
         .and_then(|jobs| jobs.iter().find(|job| job["id"] == id))
         .ok_or("schedule unavailable. Check wbg media relay-repairs")?;
-    if job["relay_spec"] != source
-        || (remove && job["standby_relay"] != destination)
-        || (!remove && !job["standby_relay"].is_null())
-    {
-        return Err("check the current router and standby in wbg media relay-repairs. Remove an existing standby before choosing another".into());
+    // The saved source may be offline. Only the exact standby already
+    // approved for this revision can take over the current schedule.
+    let standby_matches = if remove || move_now {
+        job["standby_relay"] == destination
+    } else {
+        job["standby_relay"].is_null()
+    };
+    if job["relay_spec"] != source || !standby_matches {
+        return Err(if remove || move_now {
+            "Run wbg media relay-repairs and use the exact current router and approved standby for this schedule."
+        } else {
+            "Check the current router in wbg media relay-repairs. Remove the existing standby before choosing another."
+        }.into());
     }
-    let body = json!({
+    let mut body = json!({
         "id": id, "message_id": job["message_id"], "attachment_index": job["attachment_index"],
         "source_relay": source, "standby_relay": destination,
         "standby_revision": job["standby_revision"].as_u64().unwrap_or(0),
         "enabled": !remove, "user_consented": true,
     });
+    if move_now {
+        body["promote_now"] = json!(true);
+    }
     let (status, response) = send_ipc_to(
         &ipc,
         "POST",
         "/api/v1/media/relay-repair-standby",
         Some(&body),
     )?;
+    if move_now {
+        return match status {
+            200 if response["ok"] == true => {
+                println!("{}", json!({"ok": true}));
+                Ok(ExitCode::SUCCESS)
+            }
+            200 => Err("Move unconfirmed. Check the latest schedule with wbg media relay-repairs.".into()),
+            503 => Err("Move unconfirmed. Run wbg media relay-repairs to check the latest schedule. Check that you have a complete local copy and the standby is online, accepts uploads and has enough free space.".into()),
+            _ => Err(ipc_action_error("move to standby router", status, &response)),
+        };
+    }
     if status != 200 {
         return Err(ipc_action_error("change standby router", status, &response));
     }

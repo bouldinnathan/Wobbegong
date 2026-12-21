@@ -2772,6 +2772,7 @@ let nextRelayReport = null;
 let nextScheduleConflict = null;
 const relayScheduleCalls = [];
 const standbyCalls = [];
+let nextStandbyFailure;
 const seedCalls = [];
 const spaceMembershipCalls = [];
 const inviteReviewCalls = [];
@@ -3764,6 +3765,13 @@ globalThis.window = {
     if (path === "/api/v1/media/relay-repair-standby") {
       const change = JSON.parse(init.body);
       standbyCalls.push(change);
+      if (change.promote_now) {
+        if (nextStandbyFailure === "lost") throw new Error("interrupted local response");
+        if (nextStandbyFailure) return Response.json({ error: "failed" }, { status: nextStandbyFailure });
+        repairReport = { relay_spec: change.standby_relay, last_result: "handoff_confirmed",
+          standby_revision: change.standby_revision + 1 };
+        return Response.json({ ok: true });
+      }
       repairReport = { standby_relay: change.enabled ? change.standby_relay : undefined,
         standby_result: change.enabled ? "waiting" : undefined, standby_revision: change.standby_revision + 1 };
       return Response.json({ ok: true });
@@ -9297,6 +9305,45 @@ if (relayScheduleCalls.length !== 1 ||
       collectText(relaySchedules).includes("Remove standby")) {
     throw new Error("Removal must use the current grant exactly once and retire its control");
   }
+  const reviewMove = async () => {
+    await byId.get("btn-refresh-relay-repairs").click();
+    const panel = findNodes(relaySchedules, n => n.classList?.contains("repair-standby"))[0];
+    panel.open = true;
+    await panel.dispatch("toggle");
+    const consent = findNodes(panel, n => n.type === "checkbox")[0];
+    const move = findNodes(panel, n => n.textContent === "Move to standby now")[0];
+    if (consent.checked || !move.disabled) throw new Error("A saved standby cannot consent to an immediate move");
+    await move.click();
+    return { panel, consent, move };
+  };
+  repairReport = { standby_relay: unavailableRelaySpec, standby_revision: 3 };
+  if (!(await reviewMove()).consent.disabled || standbyCalls.length !== 2) {
+    throw new Error("An offline standby cannot receive an immediate repair");
+  }
+  repairReport = { relay_spec: unavailableRelaySpec, standby_relay: restoreRelaySpec,
+    last_result: "destination_unavailable", standby_revision: 4, standby_result: "waiting" };
+  const promote = { ...expected, source_relay: unavailableRelaySpec, standby_revision: 4, promote_now: true };
+  const transfers = mediaDownloads.length;
+  for (const [failure, note] of [[409, "Refresh schedules"], [503, "free space"],
+      ["lost", "may have completed"], [0, "Future repairs moved"]]) {
+    const before = standbyCalls.length;
+    const { panel, consent, move } = await reviewMove();
+    if (consent.disabled || !["unavailable.test", "relay.thedead.dog", "whole file"].every(s => collectText(panel).includes(s))) {
+      throw new Error("Review the original and standby even when only the standby is connected");
+    }
+    consent.checked = true;
+    await consent.dispatch("change");
+    if (move.disabled || standbyCalls.length !== before) throw new Error("Move only after a separate button press");
+    nextStandbyFailure = failure;
+    await move.click();
+    await move.click();
+    if (standbyCalls.length !== before + 1 || !isDeepStrictEqual(standbyCalls.at(-1), promote) ||
+        consent.checked || !byId.get("relay-repair-status").textContent.includes(note)) {
+      throw new Error("Use the exact reviewed grant once and distinguish an unconfirmed move from a verified handoff");
+    }
+  }
+  if (!collectText(relaySchedules).includes("Standby verified") || collectText(relaySchedules).includes("Remove standby") ||
+      mediaDownloads.length !== transfers) throw new Error("Refresh the schedule after verification without a browser download");
 }
 await document.dispatch("keydown", { key: "Escape" });
 await byId.get("vault-status-pill").click();

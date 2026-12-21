@@ -9886,6 +9886,20 @@ async fn scheduled_repair_moves_only_after_a_fresh_drain_report() {
     let waiting = wait_for_job(&api, "destination_unavailable").await;
     assert_eq!(waiting["relay_spec"], source.peer_spec());
     assert_eq!(waiting["standby_relay"], spare.peer_spec());
+    // A manual move must have fresh consent for this exact grant. The only
+    // copy is on the disconnected router, so even an approved move fails.
+    let mut manual = standby(true, true);
+    manual["promote_now"] = true.into();
+    assert_eq!(api.post(STANDBY, manual.clone()).await.0, 409);
+    manual["standby_revision"] = waiting["standby_revision"].clone();
+    manual["user_consented"] = false.into();
+    assert_eq!(api.post(STANDBY, manual.clone()).await.0, 403);
+    manual["user_consented"] = true.into();
+    assert_eq!(api.post(STANDBY, manual).await.0, 503);
+    assert_eq!(
+        api.get(JOBS).await.1["jobs"][0]["relay_spec"],
+        source.peer_spec()
+    );
     assert_eq!(
         spare_api.get("/api/v1/status").await.1["media_storage"]["used_bytes"],
         0
@@ -9914,10 +9928,64 @@ async fn scheduled_repair_moves_only_after_a_fresh_drain_report() {
         assert_eq!(code, 200);
         assert_eq!(report["verified_remote_bytes"], 17);
     }
+    // The new destination can also disappear without draining. With a
+    // local original and fresh approval, switch to the nominated third
+    // router without a live connection to either of the first two.
+    let third = router(tmp.path(), "third", 4).await;
+    pin(&api, &third).await;
+    let mut next = standby(true, true);
+    next["source_relay"] = spare.peer_spec().into();
+    next["standby_relay"] = third.peer_spec().into();
+    next["standby_revision"] = moved["standby_revision"].clone();
+    assert_eq!(api.post(STANDBY, next).await.0, 200);
+    assert_eq!(
+        api.post(
+            &format!("{file}/keep-offline"),
+            json!({"user_consented":true})
+        )
+        .await
+        .0,
+        200
+    );
+    let (from, to) = (spare.peer_spec(), third.peer_spec());
+    source.shutdown().await;
+    spare.shutdown().await;
+    tokio::task::spawn_blocking(move || {
+        assert_eq!(
+            run_wbg_cli(
+                env!("CARGO_BIN_EXE_wbg"),
+                &owner_dir,
+                &[
+                    "media",
+                    "standby-relay",
+                    &id.to_string(),
+                    "--from",
+                    &from,
+                    "--to",
+                    &to,
+                    "--move-now",
+                    "--consent",
+                ]
+            ),
+            json!({"ok":true})
+        );
+    })
+    .await
+    .unwrap();
+    let recovered = wait_for_job(&api, "handoff_confirmed").await;
+    assert_eq!(recovered["relay_spec"], third.peer_spec());
+    assert!(recovered["standby_relay"].is_null());
+    assert_eq!(recovered["id"], id);
+    assert_eq!(
+        IpcTestClient::from_handle(&third)
+            .get("/api/v1/status")
+            .await
+            .1["media_storage"]["used_bytes"],
+        17
+    );
     client.shutdown().await;
     peer.shutdown().await;
-    spare.shutdown().await;
-    source.shutdown().await;
+    third.shutdown().await;
 }
 
 #[tokio::test]

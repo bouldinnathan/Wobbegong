@@ -1152,8 +1152,8 @@ storage group, within any list of routers selected for this DM. Device
 upload limits still apply. You can **Remove standby** even while offline.
 Changing a standby requires removing the previous choice first.
 
-This permission applies to one schedule. Saving it sends no file. A fresh
-scheduled check must find a complete copy on the original router and hear
+This permission applies to one schedule. Saving it sends no file. For
+an automatic move, a fresh check must find a complete copy on the original router and hear
 that it is winding down. Losing a connection or passing an expiry date
 doesn't qualify. If the standby needs a copy, Wobbegong reads and verifies
 the file from the original router and uploads it to the standby. It then
@@ -1166,6 +1166,16 @@ The original copy keeps its own expiry. If the transfer fails, the original
 schedule stays in place. You can still save the file while it is available.
 Blocking the contact revokes the standby. Deleting the message cancels
 the schedule. Neither action can withdraw bytes a router already received.
+
+**If the original router goes offline unexpectedly**, you can move the
+schedule yourself. Under **Manage relay repairs**, find the previously
+approved standby, review the transfer and choose **Move to standby now**.
+The standby must still be connected and allowed. If it already has the
+file, Wobbegong reads it back for verification. Otherwise, you need a
+complete copy on this device for the upload and subsequent read-back.
+The move never searches other routers. A stale approval or missing file
+leaves the original schedule in place. If you lose the connection during
+the move, refresh the schedule to see whether it changed.
 
 Choose **Queue offline save** to try to keep a copy on this device, then
 **View queue** to follow progress. This uses your local media allowance.
@@ -1192,6 +1202,13 @@ wbg media standby-relay SCHEDULE_ID --from 'CURRENT_HOST:PORT#KEY' \
 ```
 
 To withdraw permission, repeat the same command with `--remove` added.
+For a one-time move to an **existing** standby, use the saved details
+from `wbg media relay-repairs`, even if the original router is offline.
+
+```sh
+wbg media standby-relay SCHEDULE_ID --from 'CURRENT_HOST:PORT#KEY' \
+  --to 'STANDBY_HOST:PORT#KEY' --move-now --consent
+```
 
 The vault stores up to 16 schedules and retains them across daemon restarts.
 After unlock, the daemon processes due schedules one at a time. It asks
@@ -1207,7 +1224,7 @@ In development builds after v0.1.4, `destination_unavailable` means the
 relay disconnected, its key changed or media uploads are off. The repair
 stays due while other schedules run. In **Mesh and routers**, reconnect
 the exact approved address and key and allow media uploads. A disconnected
-destination cannot trigger a standby handoff.
+destination cannot trigger an automatic standby handoff.
 
 `transfer_busy` means another transfer held the local slot. In either
 case, waiting sends no router request. While the device is awake, the
