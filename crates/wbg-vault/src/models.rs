@@ -550,6 +550,15 @@ pub struct RelayRepairJob {
     /// Last reported deadline for a complete copy, in Unix milliseconds.
     /// A deadline is neither a retention guarantee nor evidence of loss.
     pub expires_at_ms: Option<u64>,
+    /// Exact replacement pin for a confirmed withdrawal, if approved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub standby_relay: Option<String>,
+    /// Kept after withdrawal so a cancelled approval cannot be replayed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub standby_revision: Option<i64>,
+    /// Last result of trying that specific standby.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub standby_result: Option<String>,
 }
 
 /// A short search result in a selected saved conversation.

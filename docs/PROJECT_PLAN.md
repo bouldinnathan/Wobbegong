@@ -910,7 +910,12 @@ no credit. Keep payouts, markets and outside compute disabled.
   that source even before cleanup. A vault check denied access to a file
   with only the expired grant, kept a separately granted file available
   and closed access when that last message was deleted.
-  Sponsorship, grace and coordinated handoff still need work.
+  A [standby router](MEDIA.md#maintain-a-relay-copy-in-the-background)
+  can take over a single scheduled file after the original router reports
+  a complete copy and announces shutdown. The user selects one destination.
+  A fresh read must verify the standby before the schedule moves. An
+  outage alone leaves the original schedule in place. Sudden losses,
+  sponsorship and coordinated grace periods still need work.
 
 - [ ] STORE-15 Support separate quotas on disks, NAS and authorized cloud stores. Check actual retrieval, owner withdrawal and correlated failures, including a whole operator going offline.
 

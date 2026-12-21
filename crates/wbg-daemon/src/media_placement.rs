@@ -33,6 +33,39 @@ fn separation_filter(groups: &BTreeMap<String, u8>) -> impl FnMut(&RouteHop) -> 
 }
 
 impl UnlockedRuntime {
+    // A replacement grant is more restrictive than ordinary repair. Never
+    // promote a second port or a router labelled as sharing the same storage.
+    pub(crate) fn authorize_repair_standby(
+        &self,
+        contact: &str,
+        source: &RouteHop,
+        target: &RouteHop,
+    ) -> Result<u64> {
+        self.authorized_dm_contact(contact)?;
+        let groups = self.vault.relay_storage_groups()?;
+        let mut distinct = separation_filter(&groups);
+        if source.hop_pk == target.hop_pk || !distinct(source) || !distinct(target) {
+            return Err(DaemonError::InvalidInput(
+                "Choose a standby on a different host and in a different storage group.".into(),
+            ));
+        }
+        if self
+            .vault
+            .relay_placements()?
+            .get(contact)
+            .is_some_and(|keys| !keys.contains(&URL_SAFE_NO_PAD.encode(target.hop_pk)))
+        {
+            return Err(DaemonError::Forbidden(
+                "Choose a standby permitted by this DM's storage settings.".into(),
+            ));
+        }
+        Ok(self.relay_placements_revision)
+    }
+
+    pub(crate) fn standby_policy_current(&self, revision: u64) -> bool {
+        self.relay_placements_revision == revision
+    }
+
     // Report all complete copies, including older/manual destinations.
     // Use the same order as the detailed report, never network reply order.
     // First fit is a conservative count, not a maximum or proof of independence.

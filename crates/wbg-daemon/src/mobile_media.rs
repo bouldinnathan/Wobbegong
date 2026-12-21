@@ -49,7 +49,7 @@ pub(crate) enum MediaLimit {
 }
 
 impl DaemonCore {
-    pub(super) fn attachment_relay_limit(&self) -> Option<u8> {
+    pub(crate) fn attachment_relay_limit(&self) -> Option<u8> {
         self.mobile_media
             .as_ref()
             .map(|m| m.relay_limit.load(Ordering::Acquire))

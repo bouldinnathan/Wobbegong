@@ -13,7 +13,60 @@ use super::{
 };
 
 const MAX_HANDOFF_ATTACHMENTS: usize = 16;
+const STANDBY_USAGE: &str = "usage: wbg media standby-relay SCHEDULE_ID --from HOST:PORT#KEY --to HOST:PORT#KEY [--remove] --consent";
 const USAGE: &str = "usage: wbg media handoff-relay-copies MESSAGE_ID ATTACHMENT_INDEX [MESSAGE_ID ATTACHMENT_INDEX ...] --from HOST:PORT#KEY --to HOST:PORT#KEY --consent";
+
+/// Bind a grant to the current file and revision, even if a worker or
+/// another client changes the schedule while the operator is reviewing it.
+pub(super) fn standby(data_dir: &Path, mut args: Vec<String>) -> Result<ExitCode, String> {
+    let source = take_opt(&mut args, "--from")?;
+    let destination = take_opt(&mut args, "--to")?;
+    let remove = take_flag(&mut args, "--remove");
+    let consent = take_flag(&mut args, "--consent");
+    let (true, Some(source), Some(destination), [id]) =
+        (consent, source, destination, args.as_slice())
+    else {
+        return Err(STANDBY_USAGE.into());
+    };
+    let id = id
+        .parse::<i64>()
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or(STANDBY_USAGE)?;
+    let ipc = read_daemon_ipc_file(data_dir)
+        .map_err(|_| "failed to read valid daemon-ipc.json in data directory")?;
+    let (status, response) = send_ipc_to(&ipc, "GET", "/api/v1/media/relay-repairs", None)?;
+    if status != 200 {
+        return Err(ipc_action_error("list relay repairs", status, &response));
+    }
+    let job = response["jobs"]
+        .as_array()
+        .and_then(|jobs| jobs.iter().find(|job| job["id"] == id))
+        .ok_or("schedule unavailable. Check wbg media relay-repairs")?;
+    if job["relay_spec"] != source
+        || (remove && job["standby_relay"] != destination)
+        || (!remove && !job["standby_relay"].is_null())
+    {
+        return Err("check the current router and standby in wbg media relay-repairs. Remove an existing standby before choosing another".into());
+    }
+    let body = json!({
+        "id": id, "message_id": job["message_id"], "attachment_index": job["attachment_index"],
+        "source_relay": source, "standby_relay": destination,
+        "standby_revision": job["standby_revision"].as_u64().unwrap_or(0),
+        "enabled": !remove, "user_consented": true,
+    });
+    let (status, response) = send_ipc_to(
+        &ipc,
+        "POST",
+        "/api/v1/media/relay-repair-standby",
+        Some(&body),
+    )?;
+    if status != 200 {
+        return Err(ipc_action_error("change standby router", status, &response));
+    }
+    println!("{response}");
+    Ok(ExitCode::SUCCESS)
+}
 
 #[derive(Serialize)]
 struct Selection<'a> {

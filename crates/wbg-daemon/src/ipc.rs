@@ -3789,6 +3789,10 @@ async fn dispatch_json_route(
         ("GET", ["api", "v1", "media", "relay-repairs"]) => {
             Ok(json!({ "jobs": core.list_relay_repairs().await? }))
         }
+        ("POST", ["api", "v1", "media", "relay-repair-standby"]) => {
+            core.set_repair_standby(parse_json_body(body)?).await?;
+            Ok(json!({ "ok": true }))
+        }
         ("POST", ["api", "v1", "media", "cancel-relay-repair"]) => {
             #[derive(serde::Deserialize)]
             #[serde(deny_unknown_fields)]

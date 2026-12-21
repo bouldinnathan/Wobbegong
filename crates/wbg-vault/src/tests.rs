@@ -269,6 +269,21 @@ fn sqlcipher_raw_disk_file_contains_zero_plaintext_canaries() {
     {
         let vault = VaultDb::open(dir.path(), passphrase).expect("open on-disk vault");
         populate_canary_vault(&vault);
+        vault
+            .schedule_relay_repair("msg-canary-1", 0, "old-router", &[7; 32], 123)
+            .unwrap()
+            .unwrap();
+        let job = vault.list_relay_repairs().unwrap().remove(0);
+        assert!(
+            vault
+                .set_repair_standby(&job, Some("spare-router"))
+                .unwrap()
+        );
+        assert!(
+            !vault
+                .set_repair_standby(&job, Some("changed-router"))
+                .unwrap()
+        );
         scope = vault.media_preference_scope().unwrap();
         let other = VaultDb::open_in_memory(passphrase).unwrap();
         populate_canary_vault(&other);
@@ -309,6 +324,40 @@ fn sqlcipher_raw_disk_file_contains_zero_plaintext_canaries() {
 
     let reopened = VaultDb::open_existing(dir.path(), passphrase).expect("reopen vault");
     assert_eq!(reopened.media_preference_scope().unwrap(), scope);
+    let schedule = || reopened.list_relay_repairs().unwrap().remove(0);
+    let old = schedule();
+    assert_eq!(old.standby_relay.as_deref(), Some("spare-router"));
+    assert_eq!(old.next_check_ms, 123);
+    assert!(reopened.set_repair_standby(&old, None).unwrap());
+    assert!(
+        reopened
+            .set_repair_standby(&schedule(), Some("spare-router"))
+            .unwrap()
+    );
+    assert!(!reopened.has_repair_standby(&old).unwrap());
+    assert!(!reopened.promote_repair_standby(&old, 500, None).unwrap());
+    let current = schedule();
+    assert!(
+        reopened
+            .promote_repair_standby(&current, 501, Some(999))
+            .unwrap()
+    );
+    let promoted = schedule();
+    assert_eq!(promoted.id, old.id);
+    assert_eq!(promoted.relay_spec, "spare-router");
+    assert_eq!(promoted.expires_at_ms, Some(999));
+    assert!(promoted.standby_relay.is_none());
+    assert!(!reopened.has_repair_standby(&current).unwrap());
+    assert!(
+        reopened
+            .set_repair_standby(&promoted, Some("old-router"))
+            .unwrap()
+    );
+    let armed = schedule();
+    reopened.set_dm_blocked("WBG0:bob_id", true).unwrap();
+    reopened.set_dm_blocked("WBG0:bob_id", false).unwrap();
+    assert!(!reopened.has_repair_standby(&armed).unwrap());
+    assert!(schedule().standby_relay.is_none());
     reopened
         .remember_verified_dm_route("WBG0:bob_id", 14, b"old route")
         .unwrap();

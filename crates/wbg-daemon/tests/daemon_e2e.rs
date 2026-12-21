@@ -8399,9 +8399,20 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
 }
 
 async fn media_dm_pair(root: &Path, passphrase: &str) -> (DaemonHandle, DaemonHandle, String) {
-    let client = DaemonHandle::spawn(fast_daemon_config(&root.join("owner"), false))
-        .await
-        .unwrap();
+    media_dm_pair_with_config(
+        root,
+        passphrase,
+        fast_daemon_config(&root.join("owner"), false),
+    )
+    .await
+}
+
+async fn media_dm_pair_with_config(
+    root: &Path,
+    passphrase: &str,
+    config: DaemonConfig,
+) -> (DaemonHandle, DaemonHandle, String) {
+    let client = DaemonHandle::spawn(config).await.unwrap();
     let peer = DaemonHandle::spawn(fast_daemon_config(&root.join("peer"), false))
         .await
         .unwrap();
@@ -9486,6 +9497,164 @@ async fn partial_repair_source(
         }))
         .await;
     relay
+}
+
+#[tokio::test]
+async fn scheduled_repair_moves_only_after_a_fresh_drain_report() {
+    const JOBS: &str = "/api/v1/media/relay-repairs";
+    const STANDBY: &str = "/api/v1/media/relay-repair-standby";
+    const PASSWORD: &str = "standby-fixture";
+    const WAIT: Duration = Duration::from_secs(4);
+
+    async fn pin(api: &IpcTestClient, router: &DaemonHandle) {
+        let request = json!({"addr": router.peer_spec(), "relay": true});
+        assert_eq!(api.post("/api/v1/peers/connect", request).await.0, 200);
+    }
+    async fn router(root: &Path, name: &str, host: u8) -> DaemonHandle {
+        let mut cfg = fast_daemon_config(&root.join(name), true);
+        cfg.listen_addr = ([127, 0, 0, host], 0).into();
+        cfg.allow_pinned_remote_relays = true;
+        cfg.automatic_relay_discovery = false;
+        DaemonHandle::spawn(cfg).await.unwrap()
+    }
+    async fn wait_for_job(api: &IpcTestClient, result: &str) -> Value {
+        wait_until(WAIT, || async {
+            api.get(JOBS).await.1["jobs"][0]["last_result"] == result
+        })
+        .await;
+        let jobs = api.get(JOBS).await.1;
+        assert_eq!(jobs["jobs"].as_array().unwrap().len(), 1);
+        jobs["jobs"][0].clone()
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let owner_dir = tmp.path().join("owner");
+    let mut cfg = fast_daemon_config(&owner_dir, false);
+    cfg.allow_pinned_remote_relays = true;
+    cfg.automatic_relay_discovery = false;
+    let (client, peer, contact) =
+        media_dm_pair_with_config(tmp.path(), PASSWORD, cfg.clone()).await;
+    let api = IpcTestClient::from_handle(&client);
+    let source = router(tmp.path(), "source", 2).await;
+    let spare = router(tmp.path(), "spare", 3).await;
+    let spare_api = IpcTestClient::from_handle(&spare);
+    pin(&api, &source).await;
+    let (code, upload) = api
+        .post(
+            "/api/v1/media/upload",
+            json!({
+                "contact_id": contact, "filename":"one.bin", "mime":"application/octet-stream",
+                "data_b64":"QQ=="
+            }),
+        )
+        .await;
+    assert_eq!(code, 200);
+    assert_eq!(upload["replicas_stored"], 1);
+    let (code, sent) = api
+        .post(
+            &format!("/api/v1/dms/{}/send", pct_seg(&contact)),
+            json!({"body":"Keep one copy", "attachments":[upload["attachment"]]}),
+        )
+        .await;
+    assert_eq!(code, 200);
+    let message = sent["message"]["message_id"].as_str().unwrap();
+    let file = format!("/api/v1/messages/{}/attachments/0", pct_seg(message));
+    // Only the source can supply the file. A successful handoff must read it.
+    assert_eq!(
+        api.post(&format!("{file}/remove-local"), json!({})).await,
+        (200, json!({"removed_chunks":1}))
+    );
+    pin(&api, &spare).await;
+    let schedule = format!("{file}/schedule-relay-repair");
+    let request = json!({"relay_spec": source.peer_spec(), "user_consented":true});
+    let (code, scheduled) = api.post(&schedule, request.clone()).await;
+    assert_eq!(code, 200);
+    let id = scheduled["id"].as_i64().unwrap();
+    let job = wait_for_job(&api, "reported_complete").await;
+    let standby = |enabled, consent| {
+        json!({
+            "id":id, "message_id":message, "attachment_index":0,
+            "source_relay":source.peer_spec(), "standby_relay":spare.peer_spec(),
+            "standby_revision":job["standby_revision"].as_u64().unwrap_or(0),
+            "enabled":enabled, "user_consented":consent
+        })
+    };
+    assert_eq!(api.post(STANDBY, standby(true, false)).await.0, 403);
+    let cli_dir = owner_dir.clone();
+    let (from, to) = (source.peer_spec(), spare.peer_spec());
+    tokio::task::spawn_blocking(move || {
+        assert_eq!(
+            run_wbg_cli(
+                env!("CARGO_BIN_EXE_wbg"),
+                &cli_dir,
+                &[
+                    "media",
+                    "standby-relay",
+                    &id.to_string(),
+                    "--from",
+                    &from,
+                    "--to",
+                    &to,
+                    "--consent",
+                ],
+            ),
+            json!({"ok":true})
+        );
+    })
+    .await
+    .unwrap();
+    assert_eq!(api.post(STANDBY, standby(false, true)).await.0, 409);
+    client.shutdown().await;
+
+    // Bring the next check forward only in this stopped disposable vault.
+    VaultDb::open_existing(&owner_dir, PASSWORD.as_bytes())
+        .unwrap()
+        .record_relay_repair(id, 0, "scheduled", None)
+        .unwrap();
+    let client = DaemonHandle::spawn(cfg).await.unwrap();
+    let api = IpcTestClient::from_handle(&client);
+    pin(&api, &spare).await;
+    assert_eq!(
+        api.post("/api/v1/account/unlock", json!({"passphrase":PASSWORD}))
+            .await
+            .0,
+        200
+    );
+    let waiting = wait_for_job(&api, "destination_unavailable").await;
+    assert_eq!(waiting["relay_spec"], source.peer_spec());
+    assert_eq!(waiting["standby_relay"], spare.peer_spec());
+    assert_eq!(
+        spare_api.get("/api/v1/status").await.1["media_storage"]["used_bytes"],
+        0
+    );
+
+    // An outage is not withdrawal. Reconnect after the source starts draining
+    // and wake the due worker with an idempotent request for the same schedule.
+    let host = IpcTestClient::from_handle(&source);
+    assert_eq!(
+        host.post("/api/v1/host/router-drain", json!({"draining":true}))
+            .await
+            .0,
+        200
+    );
+    pin(&api, &source).await;
+    assert_eq!(api.post(&schedule, request).await, (200, scheduled));
+    let moved = wait_for_job(&api, "handoff_confirmed").await;
+    assert_eq!(moved["id"], id);
+    assert_eq!(moved["message_id"], message);
+    assert_eq!(moved["attachment_index"], 0);
+    assert_eq!(moved["relay_spec"], spare.peer_spec());
+    assert!(moved["standby_relay"].is_null());
+    for router in [&source, &spare] {
+        let read = json!({"source_relay":router.peer_spec(), "user_consented":true});
+        let (code, report) = api.post(&format!("{file}/verify-relay-copy"), read).await;
+        assert_eq!(code, 200);
+        assert_eq!(report["verified_remote_bytes"], 17);
+    }
+    client.shutdown().await;
+    peer.shutdown().await;
+    spare.shutdown().await;
+    source.shutdown().await;
 }
 
 #[tokio::test]

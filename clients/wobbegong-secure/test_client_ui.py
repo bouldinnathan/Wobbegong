@@ -2771,6 +2771,7 @@ let finishRelayVerify = null;
 let nextRelayReport = null;
 let nextScheduleConflict = null;
 const relayScheduleCalls = [];
+const standbyCalls = [];
 const seedCalls = [];
 const spaceMembershipCalls = [];
 const inviteReviewCalls = [];
@@ -3757,6 +3758,13 @@ globalThis.window = {
         relay_spec: body.relay_spec, expires_at_ms: Date.now() + body.minutes * 60000,
         attempts: 0, last_result: "scheduled" }];
       return Response.json({ id: seedId });
+    }
+    if (path === "/api/v1/media/relay-repair-standby") {
+      const change = JSON.parse(init.body);
+      standbyCalls.push(change);
+      repairReport = { standby_relay: change.enabled ? change.standby_relay : undefined,
+        standby_result: change.enabled ? "waiting" : undefined, standby_revision: change.standby_revision + 1 };
+      return Response.json({ ok: true });
     }
     if (path === "/api/v1/media/relay-repairs" && holdRelaySchedules) {
       holdRelaySchedules = false;
@@ -9160,6 +9168,43 @@ if (relayScheduleCalls.length !== 1 ||
     !collectText(relaySchedules).includes("Expiry unknown") ||
     collectText(relaySchedules).includes(handoffDestinationSpec.split("#")[1]) || videoRequests().length !== 2) {
   throw new Error("Scheduling must preserve the exact selected relay and display a compact, honest report");
+}
+{
+  const choose = findNodes(relaySchedules, n => n.tagName === "SELECT")[0];
+  const grant = findNodes(relaySchedules, n => n.type === "checkbox")[0];
+  const allow = findNodes(relaySchedules, n => n.textContent === "Allow handoff")[0];
+  if (!choose || choose.value || choose.children.length !== 2 ||
+      choose.children[1].value !== restoreRelaySpec || !allow.disabled || !grant.disabled || standbyCalls.length) {
+    throw new Error("The standby must start empty and exclude the current router");
+  }
+  choose.value = restoreRelaySpec;
+  await choose.dispatch("change");
+  grant.checked = true;
+  await grant.dispatch("change");
+  if (allow.disabled || standbyCalls.length) throw new Error("Consent alone must not submit a standby");
+  choose.value = "";
+  await choose.dispatch("change");
+  choose.value = restoreRelaySpec;
+  await choose.dispatch("change");
+  if (grant.checked || !allow.disabled) throw new Error("A changed destination cannot inherit consent");
+  grant.checked = true;
+  await grant.dispatch("change");
+  await allow.click();
+  const remove = findNodes(relaySchedules, n => n.textContent === "Remove standby")[0];
+  const expected = { id: standbyCalls[0]?.id, message_id: "seed-read-msg-1", attachment_index: 1,
+    source_relay: handoffDestinationSpec, standby_relay: restoreRelaySpec,
+    standby_revision: 0, enabled: true, user_consented: true };
+  if (!Number.isInteger(expected.id) || !isDeepStrictEqual(standbyCalls, [expected]) || !remove ||
+      !collectText(relaySchedules).includes("Standby · relay.thedead.dog") ||
+      collectText(relaySchedules).includes(restoreRelaySpec.split("#")[1])) {
+    throw new Error("A standby must name only the approved file and router, with a compact status");
+  }
+  await remove.click();
+  await remove.click();
+  if (!isDeepStrictEqual(standbyCalls, [expected, { ...expected, enabled: false, standby_revision: 1 }]) ||
+      collectText(relaySchedules).includes("Remove standby")) {
+    throw new Error("Removal must use the current grant exactly once and retire its control");
+  }
 }
 await document.dispatch("keydown", { key: "Escape" });
 await byId.get("vault-status-pill").click();

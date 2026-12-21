@@ -4492,6 +4492,7 @@
         : null,
     };
     renderRelayPlacement();
+    if (relayRepairView) renderRelayRepairControls(relayRepairView);
     refreshRelayReportNotes();
   }
 
@@ -10944,6 +10945,7 @@
     checking: "Checking",
     reported_complete: "Reported complete",
     confirmed: "Upload confirmed",
+    handoff_confirmed: "Standby verified · Now maintaining this copy",
     destination_unavailable: "Relay disconnected, key changed or media uploads disabled",
     destination_unchecked: "Could not check relay",
     destination_paused: "Relay uploads paused",
@@ -11002,6 +11004,7 @@
     destination.disabled = view.busy;
     el("btn-schedule-relay-repair").disabled = view.busy || !relayUploadTargets().includes(destination.value);
     el("btn-refresh-relay-repairs").disabled = view.busy;
+    for (const refresh of view.standbyControls || []) refresh();
     for (const button of el("relay-repair-list").querySelectorAll("button")) {
       // Offline saves have their own in-flight state.
       if (button.classList.contains("cancel-relay-repair")) button.disabled = view.busy;
@@ -11167,8 +11170,106 @@
       { relay_spec: el("relay-seed-destination").value, minutes, user_consented: true });
   }
 
+  const STANDBY_STATUS = {
+    waiting: "Waiting for the current router to report a complete copy and announce shutdown.",
+    unavailable: "Reconnect the standby with its original key and allow media uploads.",
+    unchecked: "The standby could not be checked.",
+    draining: "The standby is winding down too. Remove it to choose another.",
+    source_unavailable: "The original file could not be verified.",
+    paused: "The standby has paused uploads.",
+    full: "The standby is out of storage.",
+    unconfirmed: "The handoff could not be confirmed. The current schedule remains in place.",
+    policy_changed: "Review upload permissions, copy limits and the routers allowed for this DM.",
+  };
+
+  function standbyCandidates(job) {
+    const allowed = relayUploadTargets();
+    if (!allowed.includes(job.relay_spec)) return [];
+    const source = job.relay_spec.split("#")[1];
+    const contactId = findMessageById(job.message_id)?.scope_id;
+    const selected = state.relayPlacements?.placements.get(contactId);
+    return allowed.filter(spec => {
+      const key = spec.split("#")[1];
+      return key && key !== source && (!Array.isArray(selected) || selected.includes(key)) &&
+        !sharedRelayHost([job.relay_spec, spec]) && !sharedStorageGroup([source, key]);
+    });
+  }
+
+  function renderStandby(view, job, row, name) {
+    const change = (enabled, standby) => {
+      if (!currentRelayRepairView(view) || view.busy || !el("relay-repair-list").contains(row)) return;
+      return requestRelayRepairChange(view, "/api/v1/media/relay-repair-standby", {
+        id: job.id, message_id: job.message_id, attachment_index: job.attachment_index,
+        source_relay: job.relay_spec, standby_relay: standby,
+        standby_revision: job.standby_revision ?? 0, enabled, user_consented: true,
+      }, enabled ? "Standby saved. No transfer requested now." : "Standby removed. The repair stays scheduled.",
+      "Could not change the standby. Refresh schedules and check the router settings.");
+    };
+    if (job.standby_relay) {
+      const label = relayDisplayName(job.standby_relay);
+      row.appendChild(makeEl("strong", "", "Standby · " + label));
+      row.appendChild(makeEl("p", "muted-note", STANDBY_STATUS[job.standby_result] ?? "Status unavailable."));
+      const remove = makeEl("button", "btn btn-secondary", "Remove standby");
+      remove.type = "button";
+      remove.setAttribute("aria-label", "Remove standby " + label + " for " + name);
+      remove.addEventListener("click", () => change(false, job.standby_relay));
+      view.standbyControls.push(() => { remove.disabled = view.busy; });
+      row.appendChild(remove);
+      return;
+    }
+    const details = makeEl("details", "repair-standby");
+    details.appendChild(makeEl("summary", "", "Choose a standby router"));
+    details.appendChild(makeEl("p", "muted-note", "The current router must confirm a complete copy and announce its shutdown at a scheduled check. A disconnect or expiry alone won’t trigger a move."));
+    const select = makeEl("select");
+    select.setAttribute("aria-label", "Standby router for " + name);
+    details.appendChild(select);
+    const label = makeEl("label", "checkbox-row");
+    const consent = makeEl("input");
+    consent.type = "checkbox";
+    label.appendChild(consent);
+    label.appendChild(makeEl("span", "", "Allow Wobbegong to read and verify the whole file, copy it to this router if needed and move future repairs there. The original copy stays on its router until removed or expired."));
+    details.appendChild(label);
+    const save = makeEl("button", "btn btn-secondary", "Allow handoff");
+    save.type = "button";
+    details.appendChild(save);
+    let choices = null;
+    let approved = "";
+    function refresh() {
+      const targets = standbyCandidates(job);
+      if (!choices || targets.length !== choices.length || targets.some((spec, i) => spec !== choices[i])) {
+        choices = targets;
+        const prompt = makeEl("option", "", targets.length ? "Choose one connected router" : "No separate router available");
+        prompt.value = "";
+        select.replaceChildren(prompt);
+        for (const spec of targets) {
+          const option = makeEl("option", "", relayDisplayName(spec));
+          option.value = spec;
+          select.appendChild(option);
+        }
+        select.value = "";
+        approved = "";
+      }
+      select.disabled = view.busy || !targets.length;
+      consent.disabled = select.disabled || !targets.includes(select.value);
+      if (consent.disabled || select.value !== approved) {
+        approved = "";
+        consent.checked = false;
+      }
+      save.disabled = !approved || !consent.checked;
+    }
+    select.addEventListener("change", () => { approved = ""; refresh(); });
+    consent.addEventListener("change", () => { approved = consent.checked ? select.value : ""; refresh(); });
+    save.addEventListener("click", () => {
+      refresh();
+      if (!save.disabled) return change(true, approved);
+    });
+    view.standbyControls.push(refresh);
+    row.appendChild(details);
+  }
+
   function renderRelayRepairs(view, jobs) {
     const list = el("relay-repair-list");
+    view.standbyControls = [];
     list.replaceChildren();
     for (const job of jobs) {
       const name = relayJobFilename(job);
@@ -11202,6 +11303,8 @@
         }
         const mime = message?.attachments?.[job.attachment_index]?.mime;
         row.appendChild(renderOfflineSaveOption(job.message_id, job.attachment_index, name, mime?.startsWith("video/")));
+        if (Number.isSafeInteger(job.id) && nonemptyText(job.relay_spec) &&
+            (!message || message.scope_kind === "dm")) renderStandby(view, job, row, name);
       }
       const cancel = makeEl("button", "btn btn-secondary btn-sm cancel-relay-repair", "Cancel repair");
       cancel.type = "button";
@@ -11258,6 +11361,8 @@
           "Another message already has a repair schedule for this file on that router. Review it under Account and Vault → Manage relay repairs." :
           error.status === 403 ? "This repair is not allowed. " + MEDIA_UPLOAD_GUIDANCE :
           error.status === 404 ? "That attachment or schedule is unavailable. Refresh to check." :
+          error.status === 409 && path.endsWith("/relay-repair-standby") ?
+            "The repair or router permissions changed. Refresh schedules and review your selection." :
             error.status === 409 && path.endsWith("/schedule-relay-repair") ?
               "The vault already has 16 repair schedules." : failure;
       }
@@ -18320,9 +18425,9 @@
     renderRelayPlacement();
     if (relayRepairView?.target) {
       renderRelayRepairTargets();
-      renderRelayRepairControls(relayRepairView);
       refreshSeedTargets(relayRepairView);
     }
+    if (relayRepairView) renderRelayRepairControls(relayRepairView);
     refreshRelayCopyPickers();
     refreshRelayReportNotes();
     renderNetwork();

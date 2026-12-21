@@ -74,6 +74,19 @@ pub(crate) struct ScheduleRelayRepairRequest {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct RepairStandbyRequest {
+    id: i64,
+    message_id: String,
+    attachment_index: usize,
+    source_relay: String,
+    standby_relay: String,
+    standby_revision: i64,
+    enabled: bool,
+    user_consented: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct VerifyRelayCopyRequest {
     user_consented: bool,
     source_relay: String,
@@ -140,6 +153,34 @@ pub(crate) struct ReplicaRepairAccess<'a> {
     attachment: AttachmentRef,
     job_id: Option<i64>,
     seed_id: Option<&'a str>,
+    standby: Option<StandbyAccess<'a>>,
+}
+
+struct StandbyAccess<'a> {
+    job: &'a RelayRepairJob,
+    source: RouteHop,
+    target: RouteHop,
+    placement_revision: u64,
+}
+
+fn same_router(spec: &str, hop: &RouteHop) -> bool {
+    RouteHop::from_peer_spec(spec).is_ok_and(|other| other.hop_pk == hop.hop_pk)
+}
+
+fn standby_reserved(jobs: &[RelayRepairJob], job: &RelayRepairJob, target: &RouteHop) -> bool {
+    jobs.iter().any(|other| {
+        other.id != job.id
+            && other.attachment_handle == job.attachment_handle
+            && (same_router(&other.relay_spec, target)
+                || other
+                    .standby_relay
+                    .as_deref()
+                    .is_some_and(|pin| same_router(pin, target)))
+    })
+}
+
+fn standby_changed() -> DaemonError {
+    DaemonError::Conflict("Repair schedule changed. Refresh and review it again.".into())
 }
 
 pub(crate) fn dm_attachment(
@@ -204,24 +245,43 @@ impl DaemonCore {
         &self,
         access: &ReplicaRepairAccess<'_>,
     ) -> Result<()> {
+        if let Some(grant) = &access.standby
+            && !self.overlay.has_live_relay_tunnel(&grant.target).await
+        {
+            return Err(DaemonError::RelayKeyMismatch);
+        }
         let guard = self.unlocked.lock().await;
         let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
-        Self::validate_repair_access(rt, access)
+        self.validate_repair_access(rt, access)
     }
 
     fn validate_repair_access(
+        &self,
         rt: &UnlockedRuntime,
         access: &ReplicaRepairAccess<'_>,
     ) -> Result<()> {
         if !access.vault.ptr_eq(&Arc::downgrade(&rt.vault)) {
             return Err(DaemonError::VaultLocked);
         }
-        if let Some(id) = access.job_id
+        let (peer, attachment) = dm_attachment(rt, access.message_id, access.index)?;
+        if let Some(grant) = &access.standby {
+            if !rt.vault.has_repair_standby(grant.job)?
+                || !rt.standby_policy_current(grant.placement_revision)
+                || self.attachment_relay_limit() == Some(0)
+                || !self.overlay.mesh_router_allowed(&grant.source.hop_pk)
+                || !self.overlay.mesh_router_allowed(&grant.target.hop_pk)
+                || !self.optional_media_ready()
+            {
+                return Err(standby_changed());
+            }
+            rt.authorized_dm_contact(&peer)?;
+            self.require_media_destination(&grant.source)?;
+            self.require_media_destination(&grant.target)?;
+        } else if let Some(id) = access.job_id
             && !rt.vault.has_relay_repair(id)?
         {
             return Err(DaemonError::Conflict("relay repair was cancelled".into()));
         }
-        let (peer, attachment) = dm_attachment(rt, access.message_id, access.index)?;
         if let Some(id) = access.seed_id {
             rt.media_seeds
                 .require(id, access.message_id, access.index, &peer, &attachment)?;
@@ -259,7 +319,7 @@ impl DaemonCore {
             .await;
         let mut guard = self.unlocked.lock().await;
         let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
-        Self::validate_repair_access(rt, access)?;
+        self.validate_repair_access(rt, access)?;
         let mut sources = Vec::new();
         for report in reports {
             let peer = &live[report.index];
@@ -304,6 +364,7 @@ impl DaemonCore {
             attachment: dm_attachment(rt, message_id, index)?.1,
             job_id: None,
             seed_id: None,
+            standby: None,
         })
     }
 
@@ -544,6 +605,15 @@ impl DaemonCore {
         // Consent stays with the original DM reference. Preserve exact retries
         // even if an older vault holds multiple schedules for this copy.
         let jobs = rt.vault.list_relay_repairs()?;
+        if jobs.iter().any(|job| {
+            job.attachment_handle == handle
+                && job
+                    .standby_relay
+                    .as_deref()
+                    .is_some_and(|pin| same_router(pin, &destination))
+        }) {
+            return Err(DaemonError::RelayRepairAlreadyScheduled);
+        }
         let same_copy =
             |job: &RelayRepairJob| job.attachment_handle == handle && job.relay_spec == spec;
         if jobs.iter().any(same_copy)
@@ -561,6 +631,82 @@ impl DaemonCore {
             })?;
         self.relay_repair_notify.notify_one();
         Ok(id)
+    }
+
+    pub(crate) async fn set_repair_standby(&self, req: RepairStandbyRequest) -> Result<()> {
+        if !req.user_consented {
+            return Err(DaemonError::ConsentRequired);
+        }
+        // Bind to this unlocked vault before checking local tunnel state. A
+        // disconnected pin must never prevent withdrawing existing authority.
+        let vault = {
+            let guard = self.unlocked.lock().await;
+            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            Arc::downgrade(&rt.vault)
+        };
+        let pins = if req.enabled {
+            let live = self.client_routers().await;
+            let source = connected_relay(&live, &req.source_relay)?;
+            let target = connected_relay(&live, &req.standby_relay)?;
+            if target.to_peer_spec() != req.standby_relay
+                || !self.overlay.has_live_relay_tunnel(&source).await
+                || !self.overlay.has_live_relay_tunnel(&target).await
+            {
+                return Err(DaemonError::RelayKeyMismatch);
+            }
+            Some((source, target))
+        } else {
+            None
+        };
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        if !vault.ptr_eq(&Arc::downgrade(&rt.vault)) {
+            return Err(DaemonError::VaultLocked);
+        }
+        let jobs = rt.vault.list_relay_repairs()?;
+        let job = jobs
+            .iter()
+            .find(|job| {
+                job.id == req.id
+                    && job.message_id == req.message_id
+                    && job.attachment_index == req.attachment_index
+                    && job.relay_spec == req.source_relay
+                    && job.standby_revision.unwrap_or(0) == req.standby_revision
+            })
+            .ok_or_else(standby_changed)?;
+        let standby = if let Some((source, target)) = &pins {
+            if self.attachment_relay_limit() == Some(0) {
+                return Err(DaemonError::Forbidden(
+                    "Automatic relay uploads are disabled.".into(),
+                ));
+            }
+            if job.standby_relay.is_some() {
+                return Err(standby_changed());
+            }
+            let (peer, attachment) = dm_attachment(rt, &job.message_id, job.attachment_index)?;
+            let cap = repair_capability(&attachment)?;
+            if job.attachment_handle
+                != media_replica_handle(cap.blob_cid.as_bytes(), &cap.media_key)
+            {
+                return Err(standby_changed());
+            }
+            self.require_media_destination(source)?;
+            self.require_media_destination(target)?;
+            rt.authorize_repair_standby(&peer, source, target)?;
+            if standby_reserved(&jobs, job, target) {
+                return Err(DaemonError::RelayRepairAlreadyScheduled);
+            }
+            Some(req.standby_relay.as_str())
+        } else {
+            if job.standby_relay.as_deref() != Some(req.standby_relay.as_str()) {
+                return Err(standby_changed());
+            }
+            None
+        };
+        if !rt.vault.set_repair_standby(job, standby)? {
+            return Err(standby_changed());
+        }
+        Ok(())
     }
 
     pub(crate) async fn list_relay_repairs(&self) -> Result<Vec<RelayRepairJob>> {
@@ -730,15 +876,40 @@ impl DaemonCore {
             attachment,
             job_id: Some(job.id),
             seed_id: None,
+            standby: None,
         };
         let cap = repair_capability(&access.attachment)?;
         let handle = media_replica_handle(cap.blob_cid.as_bytes(), &cap.media_key);
         let (outcome, expiry) = if job.attachment_handle != handle {
             ("attachment_changed", None)
         } else {
-            self.check_scheduled_destination(&job.relay_spec, &access, &cap, handle, false, permit)
+            self.check_scheduled_destination(&job.relay_spec, &access, &cap, handle, false, &permit)
                 .await
         };
+        // Only this fresh, authenticated response from the exact source can
+        // exercise the separate standby grant. Never use a stored warning,
+        // timeout, guessed expiry or the loss of a tunnel as the trigger.
+        let standby_result =
+            if outcome == "reported_complete_draining" && job.standby_relay.is_some() {
+                Some(
+                    match self.try_repair_standby(job, &access, &cap, handle).await {
+                        Ok("handoff_confirmed") => return Ok(()),
+                        Ok(result) => result,
+                        Err(DaemonError::RelayKeyMismatch) => "unavailable",
+                        Err(DaemonError::NotFound(_) | DaemonError::RelayReadBusy) => {
+                            "source_unavailable"
+                        }
+                        Err(
+                            DaemonError::Forbidden(_)
+                            | DaemonError::Conflict(_)
+                            | DaemonError::DmContactBlocked,
+                        ) => "policy_changed",
+                        Err(_) => "unconfirmed",
+                    },
+                )
+            } else {
+                None
+            };
         let guard = self.unlocked.lock().await;
         if let Some(rt) = guard.as_ref()
             && access.vault.ptr_eq(&Arc::downgrade(&rt.vault))
@@ -756,6 +927,13 @@ impl DaemonCore {
                     job.expires_at_ms,
                 )?;
             } else {
+                let next = if let Some(result) = standby_result {
+                    rt.vault.record_repair_standby(job, result)?;
+                    // A long transfer must not cause an immediate second probe.
+                    unix_ms().saturating_add(REPAIR_RECHECK_MS)
+                } else {
+                    next
+                };
                 // No report leaves the previous observation visible. Only a
                 // fresh deadline can influence the next check.
                 let last_expiry = if outcome == "destination_unchecked" {
@@ -774,6 +952,110 @@ impl DaemonCore {
         Ok(())
     }
 
+    // The caller still holds the single attachment transfer slot. Keep the
+    // original schedule until the exact standby returns the verified bytes.
+    // A report or an upload acknowledgement alone cannot retire the source.
+    async fn try_repair_standby(
+        &self,
+        job: &RelayRepairJob,
+        original: &ReplicaRepairAccess<'_>,
+        cap: &AttachmentCapability,
+        handle: [u8; 32],
+    ) -> Result<&'static str> {
+        let pin = job.standby_relay.as_deref().ok_or_else(standby_changed)?;
+        let live = self.client_routers().await;
+        let source = self
+            .live_repair_destination(&live, &job.relay_spec)
+            .await
+            .ok_or(DaemonError::RelayKeyMismatch)?;
+        let target = self
+            .live_repair_destination(&live, pin)
+            .await
+            .ok_or(DaemonError::RelayKeyMismatch)?;
+        let placement_revision = {
+            let guard = self.unlocked.lock().await;
+            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            self.validate_repair_access(rt, original)?;
+            if standby_reserved(&rt.vault.list_relay_repairs()?, job, &target) {
+                return Err(standby_changed());
+            }
+            let (peer, _) = dm_attachment(rt, &job.message_id, job.attachment_index)?;
+            rt.authorize_repair_standby(&peer, &source, &target)
+                .map_err(|_| standby_changed())?
+        };
+        let access = ReplicaRepairAccess {
+            vault: original.vault.clone(),
+            message_id: &job.message_id,
+            index: job.attachment_index,
+            attachment: original.attachment.clone(),
+            job_id: Some(job.id),
+            seed_id: None,
+            standby: Some(StandbyAccess {
+                job,
+                source: source.clone(),
+                target: target.clone(),
+                placement_revision,
+            }),
+        };
+        self.check_replica_repair(&access).await?;
+        let extent = validate_replica_extent(&access.attachment)?;
+        let reports = self
+            .probe_relay_availability(vec![target.clone()], handle, extent)
+            .await;
+        self.check_replica_repair(&access).await?;
+        let Some(report) = reports.first() else {
+            return Ok("unchecked");
+        };
+        if report.draining {
+            return Ok("draining");
+        }
+        let expiry = match report.availability {
+            ReplicaAvailability::Complete => report.expires_at_ms,
+            ReplicaAvailability::Missing
+            | ReplicaAvailability::Partial
+            | ReplicaAvailability::Expired => {
+                // This permission never searches other holders, reads a local
+                // original or repairs from another message's permissions.
+                let (upload, _) = self
+                    .transfer_repair(
+                        RepairSource::Relay(source),
+                        std::slice::from_ref(&target),
+                        &access,
+                        cap,
+                        handle,
+                    )
+                    .await?;
+                if upload.replicas_stored != 1 {
+                    return Ok(if upload.relays_paused == Some(1) {
+                        "paused"
+                    } else if upload.relays_without_space == 1 {
+                        "full"
+                    } else {
+                        "unconfirmed"
+                    });
+                }
+                upload.earliest_relay_expiry_ms
+            }
+        };
+        self.check_replica_repair(&access).await?;
+        match self
+            .read_verified_copy(RepairSource::Relay(target), &access, cap, handle, None)
+            .await
+        {
+            Ok(_) => {}
+            Err(DaemonError::NotFound(_) | DaemonError::RelayReadBusy) => return Ok("unconfirmed"),
+            Err(error) => return Err(error),
+        }
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        self.validate_repair_access(rt, &access)?;
+        let next = next_repair_check(unix_ms().saturating_add(REPAIR_RECHECK_MS), expiry);
+        if !rt.vault.promote_repair_standby(job, next, expiry)? {
+            return Err(standby_changed());
+        }
+        Ok("handoff_confirmed")
+    }
+
     pub(crate) async fn seed_from_device(
         &self,
         seed: &crate::media_seeds::SeedJob,
@@ -789,6 +1071,7 @@ impl DaemonCore {
             attachment,
             job_id: None,
             seed_id: Some(&seed.id),
+            standby: None,
         };
         let Ok(permit) = self.attachment_transfer_slot.try_acquire() else {
             return Ok("transfer_busy");
@@ -800,7 +1083,7 @@ impl DaemonCore {
                 &cap,
                 handle,
                 seed.attempts == 1,
-                permit,
+                &permit,
             )
             .await
             .0)
@@ -813,7 +1096,7 @@ impl DaemonCore {
         cap: &AttachmentCapability,
         handle: [u8; 32],
         initial_seed: bool,
-        _permit: tokio::sync::SemaphorePermit<'_>,
+        _permit: &tokio::sync::SemaphorePermit<'_>,
     ) -> (&'static str, Option<u64>) {
         let relays = self.client_routers().await;
         let destination = if access.job_id.is_some() {

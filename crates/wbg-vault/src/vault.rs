@@ -478,6 +478,25 @@ CREATE TABLE IF NOT EXISTS relay_repairs (
     UNIQUE(message_id, attachment_index, relay_spec, attachment_handle)
 );
 
+-- A disabled row keeps the revision only, so removing and restoring the
+-- same pin never reauthorizes an earlier browser request or pending send.
+CREATE TABLE IF NOT EXISTS relay_repair_standbys (
+    job_id INTEGER PRIMARY KEY REFERENCES relay_repairs(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    relay_spec TEXT,
+    last_result TEXT,
+    CHECK ((relay_spec IS NULL) = (last_result IS NULL))
+);
+CREATE TRIGGER IF NOT EXISTS revoke_blocked_dm_standbys
+AFTER INSERT ON blocked_dm_contacts
+BEGIN
+    UPDATE relay_repair_standbys SET revision = revision + 1, relay_spec = NULL, last_result = NULL
+    WHERE relay_spec IS NOT NULL AND job_id IN (
+        SELECT r.id FROM relay_repairs r JOIN messages m ON m.message_id = r.message_id
+        WHERE m.scope_kind = 'dm' AND m.scope_id = NEW.contact_id
+    );
+END;
+
 CREATE TRIGGER IF NOT EXISTS delete_tombstoned_relay_repairs
 AFTER UPDATE OF deleted ON messages WHEN NEW.deleted = 1
 BEGIN
@@ -1482,9 +1501,11 @@ impl VaultDb {
     pub fn list_relay_repairs(&self) -> Result<Vec<RelayRepairJob>> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
-            "SELECT id, message_id, attachment_index, relay_spec, attachment_handle,
-                    next_check_ms, last_result, expires_at_ms
-             FROM relay_repairs ORDER BY next_check_ms, id",
+            "SELECT r.id, r.message_id, r.attachment_index, r.relay_spec, r.attachment_handle,
+                    r.next_check_ms, r.last_result, r.expires_at_ms,
+                    s.relay_spec, s.revision, s.last_result
+             FROM relay_repairs r LEFT JOIN relay_repair_standbys s ON s.job_id = r.id
+             ORDER BY r.next_check_ms, r.id",
         )?;
         let rows = stmt.query_map([], |row| {
             let attachment_index: i64 = row.get(2)?;
@@ -1506,9 +1527,121 @@ impl VaultDb {
                             .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(7, date))
                     })
                     .transpose()?,
+                standby_relay: row.get(8)?,
+                standby_revision: row.get(9)?,
+                standby_result: row.get(10)?,
             })
         })?;
         rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
+    }
+
+    fn repair_grant_matches(conn: &Connection, job: &RelayRepairJob) -> Result<bool> {
+        let index = i64::try_from(job.attachment_index)
+            .map_err(|_| VaultError::InvalidInput("attachment index out of range".into()))?;
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM relay_repairs r
+             LEFT JOIN relay_repair_standbys s ON s.job_id = r.id
+             WHERE r.id = ?1 AND r.message_id = ?2 AND r.attachment_index = ?3
+               AND r.relay_spec = ?4 AND r.attachment_handle = ?5
+               AND s.revision IS ?6 AND s.relay_spec IS ?7)",
+            params![
+                job.id,
+                job.message_id,
+                index,
+                job.relay_spec,
+                job.attachment_handle,
+                job.standby_revision,
+                job.standby_relay
+            ],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Check the exact file, source and standby approval between transfers.
+    ///
+    /// # Errors
+    /// Returns an error if the database cannot be read.
+    pub fn has_repair_standby(&self, job: &RelayRepairJob) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        Ok(job.standby_relay.is_some() && Self::repair_grant_matches(&conn, job)?)
+    }
+
+    /// Arm an empty slot or clear its current grant. Returns false on a
+    /// stale or conflicting change. No change to the ordinary probe time.
+    ///
+    /// # Errors
+    /// Returns an error on a database failure.
+    pub fn set_repair_standby(&self, job: &RelayRepairJob, standby: Option<&str>) -> Result<bool> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if job.standby_relay.is_some() == standby.is_some()
+            || standby.is_some_and(|pin| pin.is_empty() || pin == job.relay_spec)
+            || !Self::repair_grant_matches(&tx, job)?
+        {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT INTO relay_repair_standbys(job_id, revision, relay_spec, last_result)
+             VALUES (?1, 1, ?2, ?3) ON CONFLICT(job_id) DO UPDATE SET revision = revision + 1,
+                    relay_spec = excluded.relay_spec, last_result = excluded.last_result",
+            params![job.id, standby, standby.map(|_| "waiting")],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Record an unsuccessful attempt only if this exact approval is still active.
+    ///
+    /// # Errors
+    /// Returns an error on a database failure.
+    pub fn record_repair_standby(&self, job: &RelayRepairJob, outcome: &str) -> Result<()> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE relay_repair_standbys SET last_result = ?4
+             WHERE job_id = ?1 AND revision = ?2 AND relay_spec = ?3",
+            params![job.id, job.standby_revision, job.standby_relay, outcome],
+        )?;
+        Ok(())
+    }
+
+    /// After verified handoff, retarget the existing schedule and consume its
+    /// standby authority in one transaction. A stale grant changes nothing.
+    ///
+    /// # Errors
+    /// Returns an error on invalid timestamps or a database failure.
+    pub fn promote_repair_standby(
+        &self,
+        job: &RelayRepairJob,
+        next_check_ms: u64,
+        expires_at_ms: Option<u64>,
+    ) -> Result<bool> {
+        let Some(standby) = job.standby_relay.as_deref() else {
+            return Ok(false);
+        };
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !Self::repair_grant_matches(&tx, job)? {
+            return Ok(false);
+        }
+        tx.execute(
+            "UPDATE relay_repairs SET relay_spec = ?2, last_result = 'handoff_confirmed',
+                    next_check_ms = ?3, expires_at_ms = ?4 WHERE id = ?1",
+            params![
+                job.id,
+                standby,
+                u64_to_sql(next_check_ms, "next_check_ms")?,
+                expires_at_ms
+                    .map(|ms| u64_to_sql(ms, "expires_at_ms"))
+                    .transpose()?
+            ],
+        )?;
+        tx.execute(
+            "UPDATE relay_repair_standbys SET revision = revision + 1, relay_spec = NULL,
+                    last_result = NULL WHERE job_id = ?1",
+            [job.id],
+        )?;
+        tx.commit()?;
+        Ok(true)
     }
 
     /// Checks whether this specific consent still exists.

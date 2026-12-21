@@ -3851,6 +3851,7 @@ fn execute_subcommand(
                         )
                     }
                     "handoff-relay-copies" => return media_handoff::run(data_dir, rest),
+                    "standby-relay" => return media_handoff::standby(data_dir, rest),
                     "relay-repairs" => {
                         if !rest.is_empty() {
                             return Err("usage: wbg media relay-repairs".into());
@@ -4396,6 +4397,7 @@ fn usage_text() -> &'static str {
         "    Add --details to see bytes recovered locally and from relays, elapsed time and acknowledged copies.\n",
         "  media schedule-relay-repair <MESSAGE_ID> <ATTACHMENT_INDEX> --to HOST:PORT#KEY --consent\n",
         "  media relay-repairs\n",
+        "  media standby-relay <SCHEDULE_ID> --from HOST:PORT#KEY --to HOST:PORT#KEY [--remove] --consent\n",
         "  media cancel-relay-repair <SCHEDULE_ID>\n",
         "  media handoff-relay-copies <MESSAGE_ID> <ATTACHMENT_INDEX> [...] --from HOST:PORT#KEY --to HOST:PORT#KEY --consent\n",
         "  media share-to-dm <MESSAGE_ID> <ATTACHMENT_INDEX> <CONTACT_ID> --consent [--operation-id SEND_ID]\n",

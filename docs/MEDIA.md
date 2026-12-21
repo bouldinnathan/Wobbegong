@@ -1072,9 +1072,31 @@ unknown date gives no assurance of continued storage.
 **Reported complete · Router winding down** means the router reported
 all parts but its operator is preparing to stop. The CLI shows
 `reported_complete_draining`. The schedule keeps its normal timing.
-It will not move your file to another router automatically. Save a copy
-now or use the attachment’s **Relay copy** menu to schedule a repair on
-another router you trust.
+By default, save a copy now or use the attachment’s **Relay copy** menu
+to schedule a repair on another router you trust.
+
+**Optional standby in development builds.** Open **Manage relay repairs**
+and expand **Choose a standby router** on the file. Choose one connected
+router, read the permission, check the box and select **Allow handoff**.
+Both routers must allow media uploads. Choose a different host, key and
+storage group, within any list of routers selected for this DM. Device
+upload limits still apply. You can **Remove standby** even while offline.
+Changing a standby requires removing the previous choice first.
+
+This permission applies to one schedule. Saving it sends no file. A fresh
+scheduled check must find a complete copy on the original router and hear
+that it is winding down. Losing a connection or passing an expiry date
+doesn't qualify. If the standby needs a copy, Wobbegong reads and verifies
+the file from the original router and uploads it to the standby. It then
+reads the whole file back from the standby, even if that router already
+reported a copy. Allow enough bandwidth for those transfers.
+
+Only a verified read from the standby switches the existing schedule to
+that router and clears the permission. The CLI shows `handoff_confirmed`.
+The original copy keeps its own expiry. If the transfer fails, the original
+schedule stays in place. You can still save the file while it is available.
+Blocking the contact revokes the standby. Deleting the message cancels
+the schedule. Neither action can withdraw bytes a router already received.
 
 Choose **Queue offline save** to try to keep a copy on this device, then
 **View queue** to follow progress. This uses your local media allowance.
@@ -1092,6 +1114,16 @@ wbg media schedule-relay-repair MESSAGE_ID ATTACHMENT_INDEX \
 wbg media relay-repairs
 ```
 
+For a standby, use the ID and current `relay_spec` from that list. Replace
+both example addresses with the full entries from your own routers.
+
+```sh
+wbg media standby-relay SCHEDULE_ID --from 'CURRENT_HOST:PORT#KEY' \
+  --to 'STANDBY_HOST:PORT#KEY' --consent
+```
+
+To withdraw permission, repeat the same command with `--remove` added.
+
 The vault stores up to 16 schedules and retains them across daemon restarts.
 After unlock, the daemon processes due schedules one at a time. It asks
 each destination about a given attachment at most once every ten minutes.
@@ -1105,8 +1137,8 @@ the destination acknowledged the complete upload during a repair.
 In development builds after v0.1.4, `destination_unavailable` means the
 relay disconnected, its key changed or media uploads are off. The repair
 stays due while other schedules run. In **Mesh and routers**, reconnect
-the exact approved address and key and allow media uploads. Wobbegong
-never substitutes another destination.
+the exact approved address and key and allow media uploads. A disconnected
+destination cannot trigger a standby handoff.
 
 `transfer_busy` means another transfer held the local slot. In either
 case, waiting sends no router request. While the device is awake, the
