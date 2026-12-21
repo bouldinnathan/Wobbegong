@@ -3614,12 +3614,25 @@ impl DaemonCore {
         record_id: OpaqueRecordId,
         subkey: u16,
     ) -> Result<Option<SignedSubkey>> {
+        Ok(self.poll_dht_subkey(record_id, subkey).await?.0)
+    }
+
+    /// The best verified value and whether every connected router answered.
+    /// Only the latter distinguishes an observed empty slot from a failed read.
+    pub(crate) async fn poll_dht_subkey(
+        &self,
+        record_id: OpaqueRecordId,
+        subkey: u16,
+    ) -> Result<(Option<SignedSubkey>, bool)> {
         self.expire_relay_directory()?;
-        for hop in self.client_routers().await {
-            if let Ok(AppReply::DhtGetResult {
-                signed_subkey_cbor: Some(cbor),
+        let peers = self.client_routers().await;
+        let mut complete = !peers.is_empty();
+        for hop in peers {
+            let Ok(AppReply::DhtGetResult {
+                record_id: returned_id,
+                subkey: returned_slot,
+                signed_subkey_cbor,
                 descriptor_cbor,
-                ..
             }) = self
                 .overlay
                 .call_direct(
@@ -3630,38 +3643,54 @@ impl DaemonCore {
                     },
                 )
                 .await
-                && let Ok(entry) = SignedSubkey::from_cbor_bytes(&cbor)
-                && entry.record_id == record_id
-                && entry.subkey == subkey
+            else {
+                complete = false;
+                continue;
+            };
+            if returned_id != record_id.to_bytes() || returned_slot != subkey {
+                complete = false;
+                continue;
+            }
+            let Some(cbor) = signed_subkey_cbor else {
+                continue;
+            };
+            let Ok(entry) = SignedSubkey::from_cbor_bytes(&cbor) else {
+                complete = false;
+                continue;
+            };
+            if entry.record_id != record_id || entry.subkey != subkey {
+                complete = false;
+                continue;
+            }
+            if let Some(known) = self.dht.get_subkey(record_id, subkey)
+                && known.seq >= entry.seq
             {
-                if self
-                    .dht
-                    .get_subkey(record_id, subkey)
-                    .is_some_and(|e| e.seq >= entry.seq)
-                {
+                // Two writers can race at the same sequence. Do not build a
+                // history successor over a fork we have not resolved.
+                complete &= known.seq > entry.seq || known == entry;
+                continue;
+            }
+            if !self.dht.has_record(record_id)
+                && let Some(desc_bytes) = descriptor_cbor
+                && let Ok((owner_pk, schema)) =
+                    decode_cbor_slice::<([u8; 32], DhtSchema)>(&desc_bytes)
+                && let Err(error) = self.store_dht_record(record_id, owner_pk, schema)
+            {
+                if matches!(error, DaemonError::Dht(_)) {
+                    complete = false;
                     continue;
                 }
-                if !self.dht.has_record(record_id)
-                    && let Some(desc_bytes) = descriptor_cbor
-                    && let Ok((owner_pk, schema)) =
-                        decode_cbor_slice::<([u8; 32], DhtSchema)>(&desc_bytes)
-                    && let Err(error) = self.store_dht_record(record_id, owner_pk, schema)
-                {
-                    if matches!(error, DaemonError::Dht(_)) {
-                        continue;
-                    }
+                return Err(error);
+            }
+            // A malformed answer must not displace a valid local value.
+            if let Err(error) = self.store_dht_subkey(entry) {
+                if !matches!(error, DaemonError::Dht(_)) {
                     return Err(error);
                 }
-                // A malformed peer answer must not displace a valid local
-                // value or be returned as the best result. Propagate I/O errors.
-                if let Err(error) = self.store_dht_subkey(entry)
-                    && !matches!(error, DaemonError::Dht(_))
-                {
-                    return Err(error);
-                }
+                complete = false;
             }
         }
-        Ok(self.dht.get_subkey(record_id, subkey))
+        Ok((self.dht.get_subkey(record_id, subkey), complete))
     }
 
     // -------------------------------------------------------------------------

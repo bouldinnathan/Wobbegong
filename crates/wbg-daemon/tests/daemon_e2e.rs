@@ -16746,7 +16746,7 @@ async fn space_history_sync_message_editing_and_ephemeral_typing() {
     let (_, second_msg_resp) = bob_c
         .post(
             &format!("/api/v1/channels/{}/send", pct_seg(&general_id)),
-            json!({ "body": "Temporary message deleted before Charlie joins" }),
+            json!({ "body": "Temporary message deleted before Charlie joins", "attachments": [attachment] }),
         )
         .await;
     let ch_msg_2 = second_msg_resp["message"]["message_id"]
@@ -16788,7 +16788,23 @@ async fn space_history_sync_message_editing_and_ephemeral_typing() {
     assert_eq!(ch_typ_ev["data"]["scope_id"], general_id);
     assert_eq!(ch_typ_ev["data"]["sender_id"], bob_id);
 
-    // 4. Now invite late-joiner Charlie and verify full `#general` history sync on join!
+    // 4. Leave the signed deletion pointer on the router, but withdraw the
+    // snapshot bytes. Charlie must neither replay old frames nor replace the
+    // unseen deletion with an incomplete snapshot when sending a new post.
+    let host = IpcTestClient::from_handle(&relay);
+    let drain = "/api/v1/host/router-drain";
+    assert_eq!(host.post(drain, json!({"draining":true})).await.0, 200);
+    let (status, removed) = host
+        .post(
+            "/api/v1/host/router-withdraw",
+            json!({"user_consented":true}),
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert!(removed["replicas_removed"].as_u64().unwrap() > 0);
+    assert_eq!(removed["remaining_copies"], 0);
+    assert_eq!(host.post(drain, json!({"draining":false})).await.0, 200);
+
     let (_, inv_charlie) = alice_c
         .post(
             &format!("/api/v1/spaces/{}/invite", pct_seg(&space_id)),
@@ -16805,15 +16821,34 @@ async fn space_history_sync_message_editing_and_ephemeral_typing() {
         .await;
     assert_eq!(join_c_code, 200);
 
-    let (c_list_code, c_list) = charlie_c
-        .get(&format!(
-            "/api/v1/channels/{}/messages",
-            pct_seg(&general_id)
-        ))
+    let history = format!("/api/v1/channels/{}/messages", pct_seg(&general_id));
+    assert_eq!(charlie_c.get(&history).await.1["messages"], json!([]));
+    let (code, own) = charlie_c
+        .post(
+            &format!("/api/v1/channels/{}/send", pct_seg(&general_id)),
+            json!({"body":"New post during the outage"}),
+        )
         .await;
+    assert_eq!(code, 200);
+    assert_eq!(host.get(drain).await.1["hosted_media_copies"], 0);
+    let pending = charlie_c.get(&history).await.1;
+    assert_eq!(pending["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(pending["messages"][0]["body"], "New post during the outage");
+
+    // Alice still has the merged snapshot. A new authorized action restores
+    // history, including the independent grant on the surviving post.
+    let (status, _) = alice_c
+        .post(
+            &format!("/api/v1/messages/{}/react", pct_seg(&ch_msg_1)),
+            json!({"emoji":"✅","remove":false}),
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(host.get(drain).await.1["hosted_media_copies"], 1);
+    let (c_list_code, c_list) = charlie_c.get(&history).await;
     assert_eq!(c_list_code, 200);
     let c_msgs = c_list["messages"].as_array().unwrap();
-    assert_eq!(c_msgs.len(), 2);
+    assert_eq!(c_msgs.len(), 3);
 
     let synced_1 = c_msgs
         .iter()
@@ -16833,6 +16868,7 @@ async fn space_history_sync_message_editing_and_ephemeral_typing() {
         .expect("Charlie must sync tombstoned ch_msg_2");
     assert_eq!(synced_2["deleted"], true);
     assert_eq!(synced_2["body"], "");
+    assert_eq!(synced_2["attachments"], json!([]));
     assert!(synced_2["edited_at_ms"].is_null());
 
     // Only Alice's local text survives this export. No reaction, earlier
@@ -16846,11 +16882,18 @@ async fn space_history_sync_message_editing_and_ephemeral_typing() {
         alice_c.post(&mine, consent.clone()).await,
         (200, expected.clone())
     );
-    for api in [&bob_c, &charlie_c] {
-        let (code, export) = api.post(&mine, consent.clone()).await;
-        assert_eq!(code, 200);
-        assert_eq!(export["posts"], json!([]));
-    }
+    let (code, export) = bob_c.post(&mine, consent.clone()).await;
+    assert_eq!(code, 200);
+    assert_eq!(export["posts"], json!([]));
+    let (code, export) = charlie_c.post(&mine, consent.clone()).await;
+    assert_eq!(code, 200);
+    assert_eq!(
+        export["posts"],
+        json!([{
+            "created_at_ms": own["message"]["created_at_ms"], "edited_at_ms": null,
+            "text": "New post during the outage"
+        }])
+    );
     let output = tmp.path().join("posts.json");
     let data = alice_dir.clone();
     let sid = space_id.clone();

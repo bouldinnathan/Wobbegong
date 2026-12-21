@@ -462,6 +462,21 @@ updates cannot silently switch it to a different record. A newer signed
 membership list that removes you still takes effect when received.
 This cannot recover updates that never reached the device.
 
+### When Space history is missing
+
+An updated development client checks the latest known history before
+replaying older posts or publishing a replacement snapshot. If a router
+cannot supply the snapshot, some earlier posts can stay hidden. You can
+still write locally. Keep the original device and reconnect to the
+trusted routers. A member with the complete history can publish it again
+on the next update.
+
+The client applies known deletions even when another router is unavailable.
+Publishing waits for consistent replies from the routers it can query.
+A disconnected network can still hide a newer deletion, and two members
+can update history at the same time. These checks cannot recall exports,
+screenshots or independent copies.
+
 ## Save your own Space posts
 
 In development builds, open **Space rules**, acknowledge the plaintext

@@ -953,6 +953,10 @@ no credit. Keep payouts, markets and outside compute disabled.
   After a missed removal, reconnecting cleared an inactive DM's cached
   search excerpt. An inventory reply delayed past deletion could no
   longer restore the filename or its actions.
+  Development clients defer [Space history replay](PRIVACY.md#when-space-history-is-missing)
+  and replacement snapshots if they cannot merge an earlier deletion.
+  They recheck the previous record after upload. A partition may still
+  conceal a newer change.
   Shared retention policies, edit and retraction windows and full restore
   checks remain open.
 

@@ -23,7 +23,7 @@ use wbg_crypto::{
 };
 use wbg_dht::{
     DhtSchema, RecordCapability, SPACE_EPOCH_BUNDLE_SUBKEY, SPACE_HISTORY_SUBKEY,
-    SPACE_METADATA_SUBKEY, create_space_manifest,
+    SPACE_METADATA_SUBKEY, SignedSubkey, create_space_manifest,
 };
 use wbg_overlay::{AppMessage, PrivateRoute};
 use wbg_vault::{
@@ -82,6 +82,13 @@ pub(crate) struct SpaceHistoryRead {
     vault: Weak<VaultDb>,
     access: SpaceAccess,
     epoch: u64,
+}
+
+/// A successor can build on a fully merged pointer or on a confirmed empty
+/// slot. An unreadable snapshot never produces a base for publication.
+struct SpaceHistoryBase {
+    read: SpaceHistoryRead,
+    pointer: Option<SignedSubkey>,
 }
 
 impl SpaceHistoryRead {
@@ -1589,9 +1596,18 @@ impl DaemonCore {
                 continue;
             }
 
-            if let Some(slot2) = self
+            let frames = self
                 .fetch_dht_subkey_from_peers(cap.record_id, SPACE_CHANNEL_SYNC_SUBKEY)
-                .await?
+                .await?;
+            // The owner's short frame log can still contain an original post
+            // after deletion. Apply snapshot tombstones before replaying it.
+            if !matches!(
+                self.sync_space_history_for_space(&space_id).await,
+                Ok(Some(_))
+            ) {
+                continue;
+            }
+            if let Some(slot2) = frames
                 && let Ok(plain) = cap.open_subkey(&slot2)
                 && let Ok(sync_log) = decode_cbor_slice::<SpaceChannelSyncLog>(&plain)
             {
@@ -1607,8 +1623,6 @@ impl DaemonCore {
                         .await;
                 }
             }
-
-            let _ = self.sync_space_history_for_space(&space_id).await;
         }
         Ok(())
     }
@@ -3127,42 +3141,34 @@ impl DaemonCore {
         if relays.is_empty() {
             return Ok(0);
         }
-        // Merge any newer remote snapshot first so multi-member updates compose cleanly.
-        let _ = self.sync_space_history_for_space(space_id).await;
-
-        let initial_cap = {
-            let guard = self.unlocked.lock().await;
-            let Some(rt) = guard.as_ref() else {
-                return Ok(0);
-            };
-            let Some(space) = rt.vault.get_space(space_id)? else {
-                return Ok(0);
-            };
-            if Self::ensure_active_space_member(&space, &rt.account_id_str).is_err() {
-                return Ok(0);
-            }
-            let epoch_key = reconstruct_space_epoch_key(&space)?;
-            let (_, cap) = derive_space_history_capability(space_id, space.epoch, &epoch_key)?;
-            cap
+        // Never advance the sequence past a snapshot whose deletions we
+        // couldn't apply. A later authorized action can retry the local state.
+        let Some(base) = self.sync_space_history_for_space(space_id).await? else {
+            return Ok(0);
         };
-
-        let prev_seq = self
-            .fetch_dht_subkey_from_peers(initial_cap.record_id, SPACE_HISTORY_SUBKEY)
-            .await?
-            .map_or(0, |sub| sub.seq);
+        let prev_seq = base.pointer.as_ref().map_or(0, |sub| sub.seq);
 
         let (raw_ciphertexts, replica_handle, history_cap, entry, epoch, cid) = {
             let mut guard = self.unlocked.lock().await;
             let Some(rt) = guard.as_mut() else {
                 return Ok(0);
             };
+            if !base.read.current(rt)? {
+                return Ok(0);
+            }
             let Some(space) = rt.vault.get_space(space_id)? else {
                 return Ok(0);
             };
-            Self::ensure_active_space_member(&space, &rt.account_id_str)?;
             let epoch_key = reconstruct_space_epoch_key(&space)?;
             let (writer_sk, history_cap) =
                 derive_space_history_capability(space_id, space.epoch, &epoch_key)?;
+            if self
+                .dht
+                .get_subkey(history_cap.record_id, SPACE_HISTORY_SUBKEY)
+                != base.pointer
+            {
+                return Ok(0);
+            }
 
             let channels = rt.vault.list_channels_for_space(space_id)?;
             let mut history_messages = Vec::new();
@@ -3271,18 +3277,28 @@ impl DaemonCore {
             return Ok(0);
         }
 
-        // Storage may finish after a lock, a membership change or a newer
-        // snapshot. Never announce the old pointer after losing this grant.
+        // Another member may have published a deletion during the upload.
+        // Recheck the exact predecessor, not just the numerical sequence.
+        let (latest, complete) = self
+            .poll_dht_subkey(history_cap.record_id, SPACE_HISTORY_SUBKEY)
+            .await?;
+        if !complete || latest != base.pointer {
+            return Ok(0);
+        }
         {
             let guard = self.unlocked.lock().await;
             let Some(rt) = guard.as_ref() else {
                 return Ok(0);
             };
-            if rt
-                .last_synced_history_cid
-                .get(&(space_id.to_owned(), epoch))
-                != Some(&cid)
-                || Self::active_space(rt, space_id)?.epoch != epoch
+            if !base.read.current(rt)?
+                || self
+                    .dht
+                    .get_subkey(history_cap.record_id, SPACE_HISTORY_SUBKEY)
+                    != base.pointer
+                || rt
+                    .last_synced_history_cid
+                    .get(&(space_id.to_owned(), epoch))
+                    != Some(&cid)
             {
                 return Ok(0);
             }
@@ -3294,17 +3310,20 @@ impl DaemonCore {
     /// Fetches, decrypts, and merges the encrypted Space channel history snapshot from
     /// `SPACE_HISTORY_SUBKEY` + `BlockStore` for late joiners and offline catch-up.
     #[allow(clippy::too_many_lines)]
-    pub(crate) async fn sync_space_history_for_space(&self, space_id: &str) -> Result<()> {
+    async fn sync_space_history_for_space(
+        &self,
+        space_id: &str,
+    ) -> Result<Option<SpaceHistoryBase>> {
         let (read, epoch_key, history_cap, last_cid) = {
             let guard = self.unlocked.lock().await;
             let Some(rt) = guard.as_ref() else {
-                return Ok(());
+                return Ok(None);
             };
             let Some(space) = rt.vault.get_space(space_id)? else {
-                return Ok(());
+                return Ok(None);
             };
             if Self::ensure_active_space_member(&space, &rt.account_id_str).is_err() {
-                return Ok(());
+                return Ok(None);
             }
             let epoch_key = reconstruct_space_epoch_key(&space)?;
             let (_, cap) = derive_space_history_capability(space_id, space.epoch, &epoch_key)?;
@@ -3321,23 +3340,23 @@ impl DaemonCore {
         };
         let epoch = read.epoch;
 
-        let Some(subkey) = self
-            .fetch_dht_subkey_from_peers(history_cap.record_id, SPACE_HISTORY_SUBKEY)
-            .await?
-        else {
-            return Ok(());
+        let (pointer, complete) = self
+            .poll_dht_subkey(history_cap.record_id, SPACE_HISTORY_SUBKEY)
+            .await?;
+        let Some(subkey) = pointer.as_ref() else {
+            return Ok(complete.then_some(SpaceHistoryBase { read, pointer }));
         };
-        let ptr_plain = Zeroizing::new(history_cap.open_subkey(&subkey)?);
+        let ptr_plain = Zeroizing::new(history_cap.open_subkey(subkey)?);
         let ptr: SpaceHistoryPointer = decode_cbor_slice(&ptr_plain)?;
         if ptr.space_id != space_id
             || ptr.epoch != epoch
             || ptr.chunk_count == 0
             || ptr.chunk_count > 4096
         {
-            return Ok(());
+            return Ok(None);
         }
         if last_cid == Some(ptr.blob_cid) {
-            return Ok(());
+            return Ok(complete.then_some(SpaceHistoryBase { read, pointer }));
         }
 
         let media_key = MediaKey::from_bytes(ptr.media_key);
@@ -3352,17 +3371,17 @@ impl DaemonCore {
             {
                 let guard = self.unlocked.lock().await;
                 let Some(rt) = guard.as_ref() else {
-                    return Ok(());
+                    return Ok(None);
                 };
                 if !read.current(rt)? {
-                    return Ok(());
+                    return Ok(None);
                 }
             }
             let Some(chunk_bytes) = self
                 .fetch_media_replica_chunk(&peers, replica_handle, chunk_index)
                 .await?
             else {
-                return Ok(());
+                return Ok(None);
             };
             raw_chunks.push(chunk_bytes);
         }
@@ -3380,17 +3399,23 @@ impl DaemonCore {
         let sealed_snapshot = Zeroizing::new(decrypt_media(&encrypted_chunks, &att_cap)?);
         let snapshot = open_space_history_snapshot(&epoch_key, space_id, epoch, &sealed_snapshot)?;
         if snapshot.space_id != space_id || snapshot.epoch != epoch {
-            return Ok(());
+            return Ok(None);
         }
 
         // Serialize the cache, merge and final notification with space_removed.
         let mut guard = self.unlocked.lock().await;
+        let mut fully_merged = complete;
         let (new_messages, new_edits, new_reactions, new_deletes) = {
             let Some(rt) = guard.as_mut() else {
-                return Ok(());
+                return Ok(None);
             };
-            if !read.current(rt)? {
-                return Ok(());
+            if !read.current(rt)?
+                || self
+                    .dht
+                    .get_subkey(history_cap.record_id, SPACE_HISTORY_SUBKEY)
+                    != pointer
+            {
+                return Ok(None);
             }
             let _ = self
                 .blockstore
@@ -3409,7 +3434,13 @@ impl DaemonCore {
             let mut new_deletes = Vec::new();
 
             for hm in snapshot.messages {
+                // Apply known deletions even if another peer was unavailable.
+                // Live backfill and frame replay wait for a successful poll.
+                if !complete && !hm.deleted {
+                    continue;
+                }
                 if !valid_channels.contains(&hm.channel_id) {
+                    fully_merged = false;
                     continue;
                 }
                 match rt.vault.get_message(&hm.message_id)? {
@@ -3468,6 +3499,7 @@ impl DaemonCore {
                             || existing.scope_id != hm.channel_id
                             || existing.sender_id != hm.sender_id
                         {
+                            fully_merged = false;
                             continue;
                         }
                         if hm.deleted && !existing.deleted {
@@ -3532,8 +3564,10 @@ impl DaemonCore {
                 }
             }
 
-            rt.last_synced_history_cid
-                .insert((space_id.to_string(), epoch), ptr.blob_cid);
+            if fully_merged {
+                rt.last_synced_history_cid
+                    .insert((space_id.to_string(), epoch), ptr.blob_cid);
+            }
             (new_messages, new_edits, new_reactions, new_deletes)
         };
 
@@ -3570,7 +3604,7 @@ impl DaemonCore {
             self.emit_event("message_deleted", json!({ "message_id": message_id }));
         }
         drop(guard);
-        Ok(())
+        Ok(fully_merged.then_some(SpaceHistoryBase { read, pointer }))
     }
 
     // -------------------------------------------------------------------------
