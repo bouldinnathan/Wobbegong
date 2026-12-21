@@ -177,6 +177,23 @@ def _source_blob(commit, path):
         raise ValueError(f"Cannot read {path} from the local source commit") from error
 
 
+def check_public_layout(commit: str, package_dir: Path) -> None:
+    # Native launch commands come from both the templates and the generator.
+    # A newer checkout can require CLI commands absent from an older archive.
+    _check(re.fullmatch("[0-9a-f]{40}", commit), "Expected a full source commit")
+    for name in ("native_layout.py", "public.desktop.in", "public-router-settings.desktop.in",
+                 "native-headless.service.in", "public-router.service.in"):
+        path = package_dir / name
+        message = (f"Cannot match {name} to the Linux build commit. "
+                   "Use a matching packaging checkout or rebuild the archive.")
+        try:
+            expected = _source_blob(commit, f"packaging/wobbegong-secure-linux/{name}")
+            matches = not path.is_symlink() and read_bounded(path, len(expected), name) == expected
+        except (OSError, ValueError) as error:
+            raise ValueError(message) from error
+        _check(matches, message)
+
+
 def _check_linux_abis(files, properties, imports, declared_glibc):
     floors = []
     for name in sorted(PROGRAMS):

@@ -15,7 +15,7 @@ from build import archive_entry, write_archive
 from package_manifest import LINUX_ARCHIVE_FILES
 from package_sbom import CRATES_IO, LinuxAbi, render_third_party_notices, write_sbom
 from packaged_ui import UI_FILES
-from release_inventory import PROGRAMS, SCOPE, TARGET, read_build
+from release_inventory import PROGRAMS, SCOPE, TARGET, check_public_layout, read_build
 
 
 COMMIT = "ab" * 20
@@ -128,6 +128,36 @@ class ReleaseInventoryTests(unittest.TestCase):
         self.assertEqual(build.notices, self.files["THIRD_PARTY_NOTICES.txt"])
         self.assertEqual(build.scope, SCOPE)
         self.assertFalse(any("fixture" in warning for warning in build.notice_warnings))
+
+    def test_public_launchers_must_match_the_archive_commit(self):
+        inputs = {
+            "native_layout.py": b"flag = '--offline'",
+            "public.desktop.in": b"Exec=/usr/bin/wobbegong",
+            "public-router-settings.desktop.in": b"Exec=/usr/bin/wbg router settings",
+            "native-headless.service.in": b"ExecStart=/usr/bin/wobbegong @NETWORK_FLAG@",
+            "public-router.service.in": b"ExecStart=/usr/bin/wbgd --managed-router",
+        }
+
+        def source(commit, path):
+            self.assertEqual(commit, COMMIT)
+            return inputs[path.removeprefix("packaging/wobbegong-secure-linux/")]
+
+        for name, data in inputs.items():
+            (self.root / name).write_bytes(data)
+        with patch("release_inventory._source_blob", side_effect=source):
+            check_public_layout(COMMIT, self.root)
+            for name, data in inputs.items():
+                with self.subTest(name=name):
+                    path = self.root / name
+                    path.write_bytes(b"X" + data[1:])
+                    with self.assertRaisesRegex(ValueError, "matching packaging checkout"):
+                        check_public_layout(COMMIT, self.root)
+                    path.write_bytes(data)
+            menu = self.root / "public.desktop.in"
+            menu.rename(self.root / "menu")
+            menu.symlink_to("menu")
+            with self.assertRaisesRegex(ValueError, "public.desktop.in"):
+                check_public_layout(COMMIT, self.root)
 
     def test_only_the_packaging_revision_can_differ_from_the_daemon_build(self):
         self.read("0.1.4-2")

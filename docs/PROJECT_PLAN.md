@@ -1269,8 +1269,10 @@ check the inventory before signing and bind the final assets to a specific
 source commit and package revision. Stable and preview staging reject
 a release version that differs from the local daemon in the source
 lockfile and build inventory. A packaging-only revision can still advance.
-Staging checks the inventory and the
-launcher's ten embedded UI assets against that commit. It also compares each
+Staging checks the inventory, ten embedded UI assets, Linux menu entries,
+service templates and layout generator against that commit. This prevents
+an older binary from shipping with launch commands it cannot run.
+Staging also compares each
 program's Linux loader, dependencies, symbol versions and relocation flags
 with its inventory. All three programs in `ddaabf5` matched, with a combined
 glibc requirement of 2.39. Using a disposable key and the earlier

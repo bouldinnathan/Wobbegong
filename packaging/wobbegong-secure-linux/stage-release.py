@@ -19,7 +19,7 @@ import arch
 import debian
 from build import git, write_archive
 from native_layout import PACKAGE_DIR, PUBLIC, installed_files
-from release_inventory import PACKAGE_VERSION as PORTABLE_VERSION, read_build
+from release_inventory import PACKAGE_VERSION as PORTABLE_VERSION, check_public_layout, read_build
 from release_record import verify_record, write_record
 
 
@@ -326,6 +326,7 @@ def stage(args, stage_dir):
     package_version = f"{args.version}-{args.package_release}"
     if not args.portable_preview:
         offer = native_offer(package_version, previous)
+    check_public_layout(args.commit, PACKAGE_DIR)
     build = read_build(args.archive, args.sbom, args.commit, package_version)
     for warning in build.notice_warnings:
         print(f"Review before publication: {warning}", file=sys.stderr)
