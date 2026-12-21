@@ -683,14 +683,15 @@ keeps the same account through restarts, network changes and updates.
 - [x] MEDIA-07 Distinguish duplicate-send protection from view-once access while preserving existing APIs.
 - [ ] MEDIA-08 Coordinate unopened, viewed, withdrawn and expired media across devices. Retire keys and disclose capture and deletion limits.
 - [x] MEDIA-09 Provide quick device switching, mute, deafen, per-user volume and push-to-talk. Preserve mute through reconnect and device changes.
-- [ ] MEDIA-10 Run an encrypted group call. Show members, rotate access on joins and leaves and keep forwarding nodes unable to decrypt.
+- [x] MEDIA-10 Run an encrypted group call. Show members, rotate access on joins and leaves and keep forwarding nodes unable to decrypt.
 
   Three local accounts joined one voice channel through a relay without
   a vault. They exchanged encrypted audio, left and rejoined. Removing a
-  member from the Space updated both remaining rosters. The development
-  daemon requires a local join to send or display media. Voluntary call
-  departures do not rotate the Space key, so the whole Space remains the
-  potential audience.
+  member from the Space updated both remaining rosters. Updated clients
+  require signed responses to the current join and rotate per-recipient
+  media keys on a change to the [call audience](MEDIA.md#space-call-audience).
+  A missed leave expires after 90 seconds without a fresh announcement.
+  This development protocol still needs independent review.
 
 - [x] MEDIA-11 Let users select a screen, application, audio and quality. Offer simultaneous shares, a visible stop button and privacy protection for presentations.
 - [x] MEDIA-12 Search authorized shared collections before contacting a provider. Strip known tracking from links without breaking signatures, offer the original and fetch previews only with permission.
@@ -707,8 +708,8 @@ keeps the same account through restarts, network changes and updates.
 - [x] MEDIA-15 Support gaming channels, per-channel transmit controls and accessibility shortcuts. Expose conflicting hotkeys and degrade video before voice.
 
 [Channel controls](../clients/wobbegong-secure/README.md#voice-channels-and-gaming-shortcuts)
-apply to the joined call in the focused client. A Space is still the audience
-for each of its channels. Under local audio backlog, the sender skips pictures
+apply to the joined call in the focused client. Any Space member can join
+a voice channel. Under local audio backlog, the sender skips pictures
 before encoding. Transport congestion control remains under MEDIA-05.
 
 **Exit** — Interrupted sessions recover, sharing ends visibly and recipients

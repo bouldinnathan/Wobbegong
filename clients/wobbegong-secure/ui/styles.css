@@ -1120,6 +1120,24 @@ body.pairing {
   font-weight: 600;
 }
 
+#call-audience-details {
+  max-width: 56ch;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+#call-audience-details summary {
+  color: var(--text-primary);
+  font-weight: 600;
+  padding-block: 4px;
+  cursor: pointer;
+}
+
+#call-audience-details p {
+  margin: 0 0 6px;
+}
+
 #call-voice-priority,
 #call-transmit-controls {
   font-size: 12px;

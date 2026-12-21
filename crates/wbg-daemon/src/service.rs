@@ -206,6 +206,7 @@ pub(crate) struct UnlockedRuntime {
     /// Ephemeral fallback call keys for standalone/custom local rooms.
     pub(crate) local_room_keys: HashMap<String, SpaceEpochKey>,
     pub(crate) direct_calls: HashMap<String, crate::spaces::DirectCall>,
+    pub(crate) group_calls: HashMap<String, crate::spaces::group_calls::GroupCall>,
     /// Last synced Space history snapshot `BlobCid` per `(space_id, epoch)`.
     pub(crate) last_synced_history_cid: HashMap<(String, u64), [u8; 32]>,
     pub(crate) media_chunks: MediaChunkCache,
@@ -331,6 +332,7 @@ impl Drop for UnlockedRuntime {
         self.call_rx_seq.clear();
         self.local_room_keys.clear();
         self.direct_calls.clear();
+        self.group_calls.clear();
         self.last_synced_history_cid.clear();
     }
 }
@@ -928,6 +930,7 @@ impl DaemonCore {
     }
 
     async fn run_metadata_tick(&self) {
+        self.refresh_group_calls().await;
         if self.config.relay_enabled {
             self.overlay.mailbox_counts().await;
             self.checkpoint_router_traffic(false);
@@ -1901,6 +1904,7 @@ impl DaemonCore {
             call_rx_seq: HashMap::new(),
             local_room_keys: HashMap::new(),
             direct_calls: HashMap::new(),
+            group_calls: HashMap::new(),
             last_synced_history_cid: HashMap::new(),
             media_chunks: MediaChunkCache::default(),
             media_sources: media_fetch::SourceHealth::default(),
@@ -2186,6 +2190,7 @@ impl DaemonCore {
             call_rx_seq: HashMap::new(),
             local_room_keys: HashMap::new(),
             direct_calls: HashMap::new(),
+            group_calls: HashMap::new(),
             last_synced_history_cid: HashMap::new(),
             media_chunks: MediaChunkCache::default(),
             media_sources: media_fetch::SourceHealth::default(),

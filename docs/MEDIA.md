@@ -1451,6 +1451,28 @@ An SFU forwards protected encoded layers and normally does not transcode. A
 transcoding/recording endpoint is a conspicuous authorized decrypting
 participant with its own keys, retention, output recipients, and call rekey.
 
+## Space call audience
+
+In the development client, open **Voice / Screen** and check the destination
+and participant names. **Audio & screen** counts other people in your local
+call list. Any current Space member can join without approval, including
+someone outside your contacts. Use a separate Space for a smaller group.
+Everyone needs an updated app for Space calls.
+
+Each sender waits for a signed response to its current join before
+sharing new audio and screen frames with that member. The app uses
+separate keys for each recipient and replaces outgoing keys when that
+audience changes. A signed leave removes the participant on receipt.
+If the leave never arrives, the sender stops sharing with that device
+after 90 seconds without a fresh announcement. The app announces
+participation every 25 seconds. Keep the devices' clocks synchronized.
+Rejoining requires a new response. Recipients can keep earlier recordings.
+
+**Last known** means the mesh is offline, the browser lost live updates or
+it could not confirm the list. Reconnect and choose **Sync** to read the local roster
+again. A name on that list does not confirm delivery or playback. This
+change leaves direct calls and unmatched local room names unchanged.
+
 ## Audio behavior
 
 The client must implement input/output device selection and quick switching,

@@ -109,11 +109,12 @@ elsewhere.
   or keep a live server synchronized.
 - Direct calls are disabled in public packages pending independent review.
   In development, [voice channel controls](../clients/wobbegong-secure/README.md#voice-channels-and-gaming-shortcuts)
-  apply to your device. The participant list shows who has joined. It
-  cannot guarantee who can decrypt audio and screen frames. All Space
-  members have access to the Space key, including those outside the call.
-  Leaving stops local playback and sending. Removing a Space member
-  changes the Space key and clears them from the remaining rosters.
+  apply to your device. Older builds share the Space key with every member.
+  On updated development clients, [Space call media](MEDIA.md#space-call-audience)
+  needs a fresh join confirmation. Anyone in the Space can join, and
+  devices may see different rosters while a change is in transit. A lost
+  leave notice can delay exclusion for up to 90 seconds after the last
+  announcement. Earlier copies remain available to their recipients.
   Simulated screen sharing cleared on stop, mute and peer departure.
   Physical permission loss and stale frames across devices remain unchecked.
 - Messaging uses TCP. [Experimental QUIC](TRANSPORTS.md#development-daemon-transport-decision-net-09)

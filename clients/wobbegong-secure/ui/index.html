@@ -257,6 +257,12 @@
                   Encrypted Call Room: <code id="call-room-id">lobby</code>
                 </div>
                 <div id="call-destination"></div>
+                <details id="call-audience-details" class="hidden">
+                  <summary><span id="call-audience" role="status"></span></summary>
+                  <p>Updated apps share new audio and screen frames only with people listed as joined on the sender’s device.
+                    A delayed leave can keep someone on the list. Sync refreshes your local list. It cannot confirm who received
+                    a frame or recall a recording. Everyone needs an updated app for Space calls.</p>
+                </details>
                 <div id="call-voice-priority" class="hidden">Voice first · reducing video while audio catches up</div>
                 <div id="call-telemetry" class="call-telemetry">
                   Idle · XChaCha20-Poly1305 E2EE Frames · TX 0 audio / 0 screen · RX 0 audio / 0 screen

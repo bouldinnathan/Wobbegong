@@ -2322,6 +2322,8 @@ class WobbegongSecureClientTests(unittest.TestCase):
                     orig_publish("peer_status", {"peer_count": 1})
                     orig_publish("peer_status", {"peer_count": 0, "peers": []})
                 fixture = base64.b64decode(str(data.get("data_b64", "")))
+                if fixture in (b"call-roster-peer-joined", b"participant-left"):
+                    orig_publish("peer_status", {"peer_count": 1})
                 if fixture.startswith(b"participant-audio "):
                     _, sender, packet = fixture.decode().split(" ", 2)
                     orig_publish("call_frame", {
@@ -2901,6 +2903,7 @@ Object.defineProperty(globalThis, "navigator", {
 });
 let deferImageDecoding = false;
 let testCallRoom = null;
+let callSpaceFixture = null;
 let holdCallRoster = false;
 let releaseCallRoster = null;
 let fixtureEventStream = null;
@@ -3954,10 +3957,12 @@ globalThis.window = {
         });
       }
     }
-    if (path === "/api/v1/spaces" && init.method === "GET" && holdNextSpacesSnapshot) {
+    if (path === "/api/v1/spaces" && init.method === "GET" && (holdNextSpacesSnapshot || callSpaceFixture)) {
+      const spaces = callSpaceFixture ? [callSpaceFixture] : [];
+      if (!holdNextSpacesSnapshot) return Response.json({ spaces });
       holdNextSpacesSnapshot = false;
       return new Promise((resolve) => {
-        releaseSpacesSnapshot = () => resolve(Response.json({ spaces: [] }));
+        releaseSpacesSnapshot = () => resolve(Response.json({ spaces }));
       });
     }
     if (nextVaultFailure && ["/api/v1/account/unlock", "/api/v1/account/check-passphrase"].includes(path)) {
@@ -9647,6 +9652,9 @@ await byId.get("btn-toggle-call-deck").click();
 byId.get("call-custom-room-input").value = "channel-chan-audio-fixture";
 await byId.get("btn-call-join").click();
 if (testCallRoom !== "chan-audio-fixture") throw new Error("A channel call must join the canonical room");
+callSpaceFixture = { space_id: "space-call-fixture", name: "Voice test",
+  channels: [{ channel_id: testCallRoom, name: "Audio", kind: "voice" }] };
+const callAudienceSummary = byId.get("call-audience");
 const callPeople = byId.get("call-participants");
 const rosterHeading = byId.get("call-participant-heading");
 holdCallRoster = true;
@@ -10108,6 +10116,11 @@ if (firstSpeaker.gain.gain.value !== 0.35 || secondSpeaker.gain.gain.value !== 1
 }
 await muteParticipant.click();
 await queueScreenEvent("participant-left", () => participantSelect.children.length === 1);
+if (byId.get("call-audience-details").classList.contains("hidden") ||
+    !byId.get("call-destination").textContent.includes("can join without approval") ||
+    !callAudienceSummary.textContent.includes("1 other listed")) {
+  throw new Error("A Space call must distinguish the remaining participant from everyone who may join");
+}
 const beforeMuted = scheduledAudioSources.length;
 await observeScreenEvent(`participant-audio ${speakerOne} ${rawPkt.toString("base64")}`, speakerOne);
 await observeScreenEvent("speaker-late", speakerOne);
@@ -10476,6 +10489,9 @@ holdNextSpacesSnapshot = true;
 micStream.abort();
 await waitForUi(() => releaseSpacesSnapshot && liveBeforeGap.readyState === "ended",
   "The microphone must stop before the reconnect snapshot finishes", 2500);
+if (!callAudienceSummary.textContent.includes("Last known")) {
+  throw new Error("A disconnected Space call must not claim its audience is current");
+}
 if (!audioToggle.disabled || !talkButton.disabled) throw new Error("Capture must wait for reconnect");
 await audioToggle.click();
 micDevice.value = "input-desk";
@@ -10484,6 +10500,9 @@ releaseSpacesSnapshot();
 releaseSpacesSnapshot = null;
 await waitForUi(() => !audioToggle.disabled && fixtureEventStream !== micStream,
   "Explicit unmute must be available after the call reconnects", 2500);
+if (callAudienceSummary.textContent.includes("Last known") || !callAudienceSummary.textContent.includes("No one else listed")) {
+  throw new Error("Only the refreshed audience should remain after the event gap");
+}
 if (selectedInputs.length !== inputCount || audioToggle.textContent !== "Unmute microphone" ||
     speakerGain.gain.value !== 0 || byId.get("btn-call-deafen-toggle").getAttribute("aria-pressed") !== "true") {
   throw new Error("A device change and reconnect must keep capture off and speakers deafened");
@@ -10513,7 +10532,6 @@ if (participantVolume.value !== "100" || muteParticipant.getAttribute("aria-pres
   throw new Error("Participant audio preferences must reset for a newly joined call");
 }
 
-const previousCustomRoom = byId.get("call-custom-room-input").value;
 await byId.get("btn-call-leave").click();
 await contactButton("cara").click();
 byId.get("call-custom-room-input").value = "";
@@ -10533,6 +10551,9 @@ navigator.mediaDevices = {
 };
 await byId.get("btn-call-join").click();
 const startCamera = byId.get("btn-call-camera-toggle");
+if (!byId.get("call-audience-details").classList.contains("hidden") || callAudienceSummary.textContent) {
+  throw new Error("A direct call must not display the previous Space audience");
+}
 const cameraSelect = byId.get("call-camera-input");
 const cameraControl = byId.get("call-camera-device");
 if (!startCamera.disabled || cameraRequests.length || !cameraControl.classList.contains("hidden")) {
@@ -10628,10 +10649,12 @@ if (cameraSelect.value || cameraSelect.children.length !== 1) {
   throw new Error("Leaving a call must clear the selected camera and its choices");
 }
 delete navigator.mediaDevices;
-byId.get("call-custom-room-input").value = previousCustomRoom;
+// The later vault-lock check needs a local room that survives removal of the test Space.
+byId.get("call-custom-room-input").value = "fixture-local-room";
 await byId.get("btn-call-join").click();
 
 // 5. Create Space, create channel, and join Space (regression guard for normalizeSpace)
+callSpaceFixture = null;
 const sameNameContacts = [];
 for (const handle of ["casey_101001", "casey_101002"]) {
   const result = await alertsFixturePost("/api/v1/contacts/resolve", { address: handle + "@example.org", alias: "Casey" });

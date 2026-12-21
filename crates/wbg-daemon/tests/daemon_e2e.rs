@@ -14373,6 +14373,8 @@ async fn full_blind_relay_e2ee_protocol_and_revocation_flow() {
             .0,
         200
     );
+    // A new vault session must confirm the audience before sharing media.
+    wait_for_roster(&[&resumed_api, &bob_api], &voice_id, &members[..2]).await;
     let refreshed_audio = STANDARD.encode(b"audio-frame-after-restart");
     let refreshed_screen = STANDARD.encode(b"screen-keyframe-after-restart");
     let mut last_seq = bob_ep2_screen["data"]["seq"].as_u64().unwrap();
@@ -14478,9 +14480,11 @@ async fn full_blind_relay_e2ee_protocol_and_revocation_flow() {
         )
         .await;
     assert_eq!(status, 200);
+    // This freshly unlocked sender has no confirmed audience while offline.
+    // Space membership alone must never make Bob a media recipient.
     assert_eq!(
         report["screen_stop"],
-        json!({"recipient_count": 1, "submitted_routes": 0})
+        json!({"recipient_count": 0, "submitted_routes": 0})
     );
     assert_eq!(
         offline_api.get(&copy_status_path).await,

@@ -144,11 +144,15 @@ normal sign-in and recovery method.
 ## Voice channels and gaming shortcuts
 
 Create a **Voice** channel in your Space, select it and choose **Join Call**.
-Check the destination before sharing. **Everyone in the Space may receive
-your voice and screen**, even people outside the call. Separate channels
-organize conversations within the same audience. An unmatched custom room
-name stays local. For a private group, use a separate Space with only those
-members.
+Check **Audio & screen** and the names in the call before sharing.
+Updated apps send new audio and screen frames only to the people listed
+as joined on the sender’s device. **Any Space member can join without
+approval.** For a private group, use a separate Space with only those members.
+An unmatched custom room name stays local.
+
+If you see **Last known**, wait for reconnection and choose **Sync**.
+A delayed leave can keep someone on the list. Earlier copies cannot be
+recalled. Everyone needs an updated app for [Space calls](../../docs/MEDIA.md#space-call-audience).
 
 Open **Channel controls** to choose how you transmit.
 

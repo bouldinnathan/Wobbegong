@@ -84,6 +84,7 @@
     "crates/wbg-daemon/src/dm_files.rs",
     "crates/wbg-daemon/src/dm_route.rs",
     "crates/wbg-daemon/src/error.rs",
+    "crates/wbg-daemon/src/group_calls.rs",
     "crates/wbg-daemon/src/handle_lookup.rs",
     "crates/wbg-daemon/src/handle_publication.rs",
     "crates/wbg-daemon/src/ipc.rs",

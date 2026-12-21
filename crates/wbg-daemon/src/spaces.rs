@@ -116,6 +116,8 @@ const MAX_SYNC_LOG_CBOR_BYTES: usize = 24 * 1024;
 const REACTION_SIG_DOMAIN: &[u8] = b"wbg.v0.reaction-sig\0";
 const TOMBSTONE_SIG_DOMAIN: &[u8] = b"wbg.v0.tombstone-sig\0";
 const CALL_CTRL_JOIN: &str = "join";
+#[path = "group_calls.rs"]
+pub(crate) mod group_calls;
 const CALL_CTRL_LEAVE: &str = "leave";
 const CALL_CAMERA: &str = "camera";
 const PICTURE_FRAME_DISPATCH_TIMEOUT: Duration = Duration::from_secs(2);
@@ -126,6 +128,7 @@ const MAX_CAMERA_HEIGHT: usize = 240;
 
 /// Resolved cryptographic context for an encrypted voice/screen call room.
 struct ResolvedCallRoom {
+    space: bool,
     epoch_key: SpaceEpochKey,
     recipient_ids: Vec<String>,
 }
@@ -3600,6 +3603,16 @@ impl DaemonCore {
         epoch: u64,
     ) {
         let belongs = |room: &str| room_belongs_to_space(room, space_id, channels);
+        rt.group_calls.retain(|room, call| {
+            if !belongs(room) {
+                return true;
+            }
+            if !members.contains(&rt.account_id_str) {
+                return false;
+            }
+            call.reconcile(epoch, members);
+            true
+        });
         if !members.contains(&rt.account_id_str) {
             rt.joined_calls.retain(|room| !belongs(room));
         }
@@ -3636,26 +3649,7 @@ impl DaemonCore {
             let mut guard = self.unlocked.lock().await;
             let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
             let resolved = Self::resolve_call_room_outbound(rt, &room_id)?;
-
-            let outbound_room_wire =
-                outbound_wire_room_id(&room_id, &rt.account_id_str, &resolved.recipient_ids);
-            let seq =
-                next_room_tx_seq(rt, &outbound_room_wire, !resolved.recipient_ids.is_empty())?;
-            let enc = encrypt_call_frame(
-                &resolved.epoch_key,
-                &outbound_room_wire,
-                &rt.account_id,
-                seq,
-                b"join",
-            )?;
-            let wire_msg = AppMessage::VoiceCallFrame {
-                room_id: outbound_room_wire,
-                epoch: resolved.epoch_key.epoch(),
-                sender_id: rt.account_id.to_bytes(),
-                kind: CALL_CTRL_JOIN.to_string(),
-                seq,
-                encrypted_frame: enc,
-            };
+            let wire_msg = group_calls::change(rt, &room_id, &resolved, true)?;
             let roster = rt.active_calls.entry(room_id.clone()).or_default();
             roster.insert(rt.account_id_str.clone());
             let participants: Vec<String> = roster.iter().cloned().collect();
@@ -3668,8 +3662,10 @@ impl DaemonCore {
             (participants, wire_msg, routes)
         };
 
-        for route in routes {
-            let _ = self.send_route_message(&route, wire_msg.clone()).await;
+        if let Some(wire_msg) = wire_msg {
+            for route in routes {
+                let _ = self.send_route_message(&route, wire_msg.clone()).await;
+            }
         }
         Ok(JoinCallResponse {
             room_id,
@@ -3692,6 +3688,16 @@ impl DaemonCore {
             let mut guard = self.unlocked.lock().await;
             let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
             rt.joined_calls.remove(&room_id);
+            let maybe_send = Self::resolve_call_room_outbound(rt, &room_id)
+                .ok()
+                .and_then(|resolved| {
+                    let msg = group_calls::change(rt, &room_id, &resolved, false).ok()??;
+                    Some((msg, Self::routes_for_peer_ids(rt, &resolved.recipient_ids)))
+                });
+            // Local withdrawal always succeeds, including a failed announcement.
+            if let Some(call) = rt.group_calls.get_mut(&room_id) {
+                call.local_join(None);
+            }
             let participants = if let Some(roster) = rt.active_calls.get_mut(&room_id) {
                 roster.remove(&rt.account_id_str);
                 let rem: Vec<String> = roster.iter().cloned().collect();
@@ -3701,35 +3707,6 @@ impl DaemonCore {
                 rem
             } else {
                 Vec::new()
-            };
-
-            let maybe_send = if let Ok(resolved) = Self::resolve_call_room_outbound(rt, &room_id) {
-                let outbound_room_wire =
-                    outbound_wire_room_id(&room_id, &rt.account_id_str, &resolved.recipient_ids);
-                if let Ok(seq) =
-                    next_room_tx_seq(rt, &outbound_room_wire, !resolved.recipient_ids.is_empty())
-                    && let Ok(enc) = encrypt_call_frame(
-                        &resolved.epoch_key,
-                        &outbound_room_wire,
-                        &rt.account_id,
-                        seq,
-                        b"leave",
-                    )
-                {
-                    let msg = AppMessage::VoiceCallFrame {
-                        room_id: outbound_room_wire,
-                        epoch: resolved.epoch_key.epoch(),
-                        sender_id: rt.account_id.to_bytes(),
-                        kind: CALL_CTRL_LEAVE.to_string(),
-                        seq,
-                        encrypted_frame: enc,
-                    };
-                    Some((msg, Self::routes_for_peer_ids(rt, &resolved.recipient_ids)))
-                } else {
-                    None
-                }
-            } else {
-                None
             };
             self.emit_event(
                 "call_state",
@@ -3779,7 +3756,7 @@ impl DaemonCore {
         if camera {
             validate_camera_frame(&raw_frame)?;
         }
-        let (wire_msg, routes, recipient_count, dm_vault) = {
+        let (routes, recipient_count, dm_vault) = {
             let mut guard = self.unlocked.lock().await;
             let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
             if !rt.joined_calls.contains(&room_id) {
@@ -3796,38 +3773,41 @@ impl DaemonCore {
                 outbound_wire_room_id(&room_id, &rt.account_id_str, &resolved.recipient_ids);
             let seq =
                 next_room_tx_seq(rt, &outbound_room_wire, !resolved.recipient_ids.is_empty())?;
-            let encrypted_frame = encrypt_call_frame(
-                &resolved.epoch_key,
-                &picture_frame_context(&outbound_room_wire, &kind),
-                &rt.account_id,
-                seq,
-                &raw_frame,
-            )?;
-
-            let msg = AppMessage::VoiceCallFrame {
-                room_id: outbound_room_wire,
-                epoch: resolved.epoch_key.epoch(),
-                sender_id: rt.account_id.to_bytes(),
-                kind,
-                seq,
-                encrypted_frame,
-            };
-            rt.active_calls
-                .entry(room_id.clone())
-                .or_default()
-                .insert(rt.account_id_str.clone());
-            let routes = Self::routes_for_peer_ids(rt, &resolved.recipient_ids);
-            let dm_vault = direct_peer(&room_id).map(|_| Arc::clone(&rt.vault));
-            (msg, routes, resolved.recipient_ids.len(), dm_vault)
+            if resolved.space {
+                self.expire_group_call(rt, &room_id);
+                let (sends, count) =
+                    group_calls::prepare(rt, &room_id, &resolved, &kind, seq, &raw_frame)?;
+                (sends, count, None)
+            } else {
+                let encrypted_frame = encrypt_call_frame(
+                    &resolved.epoch_key,
+                    &picture_frame_context(&outbound_room_wire, &kind),
+                    &rt.account_id,
+                    seq,
+                    &raw_frame,
+                )?;
+                let msg = AppMessage::VoiceCallFrame {
+                    room_id: outbound_room_wire,
+                    epoch: resolved.epoch_key.epoch(),
+                    sender_id: rt.account_id.to_bytes(),
+                    kind,
+                    seq,
+                    encrypted_frame,
+                };
+                let sends = Self::routes_for_peer_ids(rt, &resolved.recipient_ids)
+                    .into_iter()
+                    .map(|route| (route, msg.clone()))
+                    .collect();
+                let dm_vault = direct_peer(&room_id).map(|_| Arc::clone(&rt.vault));
+                (sends, resolved.recipient_ids.len(), dm_vault)
+            }
         };
 
         let dm = dm_vault.as_deref().zip(direct_peer(&room_id));
         let picture_stop = if screen || camera {
-            let frame = &wire_msg;
             let mut sends = stream::iter(routes)
-                .map(move |route| async move {
-                    self.send_route_message_report_for(&route, frame.clone(), dm)
-                        .await
+                .map(move |(route, frame)| async move {
+                    self.send_route_message_report_for(&route, frame, dm).await
                 })
                 .buffer_unordered(MAX_CONCURRENT_PICTURE_FRAME_ROUTES);
             let mut submitted_routes = 0;
@@ -3842,10 +3822,8 @@ impl DaemonCore {
                 submitted_routes,
             })
         } else {
-            for route in routes {
-                let _ = self
-                    .send_route_message_report_for(&route, wire_msg.clone(), dm)
-                    .await;
+            for (route, frame) in routes {
+                let _ = self.send_route_message_report_for(&route, frame, dm).await;
             }
             None
         };
@@ -3871,6 +3849,18 @@ impl DaemonCore {
         encrypted_frame: &[u8],
     ) -> Result<()> {
         let sender_account = AccountId(sender_id_bytes);
+        if !wire_room_id.starts_with("dmpair:") {
+            return self
+                .receive_group_frame(
+                    wire_room_id,
+                    epoch,
+                    &sender_account,
+                    kind,
+                    seq,
+                    encrypted_frame,
+                )
+                .await;
+        }
         let sender_id_str = sender_account.to_wbg0_string();
 
         let (local_room_id, decrypted_b64, maybe_roster) = {
@@ -3882,34 +3872,27 @@ impl DaemonCore {
                 return Ok(());
             }
 
-            let (epoch_key, local_room_id) = if wire_room_id.starts_with("dmpair:") {
-                if !matches!(kind, "audio" | "screen" | CALL_CAMERA) {
-                    return Ok(());
-                }
-                let room_id = format!("dm-{sender_id_str}");
-                let resolved = resolve_direct_media(rt, &room_id, kind == CALL_CAMERA, true)?;
-                if epoch != resolved.epoch_key.epoch()
-                    || wire_room_id
-                        != outbound_wire_room_id(
-                            &room_id,
-                            &rt.account_id_str,
-                            &resolved.recipient_ids,
-                        )
-                {
-                    return Ok(());
-                }
-                (resolved.epoch_key, room_id)
-            } else if kind == CALL_CAMERA {
+            if !matches!(kind, "audio" | "screen" | CALL_CAMERA) {
                 return Ok(());
-            } else {
-                Self::resolve_call_room_inbound(rt, wire_room_id, epoch, &sender_id_str)?
-            };
+            }
+            let local_room_id = format!("dm-{sender_id_str}");
+            let resolved = resolve_direct_media(rt, &local_room_id, kind == CALL_CAMERA, true)?;
+            if epoch != resolved.epoch_key.epoch()
+                || wire_room_id
+                    != outbound_wire_room_id(
+                        &local_room_id,
+                        &rt.account_id_str,
+                        &resolved.recipient_ids,
+                    )
+            {
+                return Ok(());
+            }
+            let epoch_key = resolved.epoch_key;
 
-            // Keep the replay window for interleaved tracks. A newer picture or stop
-            // supersedes older screen frames, and a join/leave supersedes older frames.
+            // Keep the replay window for interleaved direct-call tracks.
+            // A newer picture or stop supersedes older screen frames.
             let local_room_id = call_room_id(&local_room_id)?;
-            let media = matches!(kind, "audio" | "screen" | CALL_CAMERA);
-            if media && !rt.joined_calls.contains(&local_room_id) {
+            if !rt.joined_calls.contains(&local_room_id) {
                 return Ok(());
             }
             let rx_key = (wire_room_id.to_string(), sender_id_bytes, epoch);
@@ -3923,9 +3906,6 @@ impl DaemonCore {
                 return Ok(());
             };
 
-            if media && next.last_control != 0 && !next.joined {
-                return Ok(());
-            }
             let plaintext = Zeroizing::new(decrypt_call_frame(
                 &epoch_key,
                 &picture_frame_context(wire_room_id, kind),
@@ -3933,36 +3913,13 @@ impl DaemonCore {
                 seq,
                 encrypted_frame,
             )?);
-            if matches!(kind, CALL_CTRL_JOIN | CALL_CTRL_LEAVE)
-                && plaintext.as_slice() != kind.as_bytes()
-            {
-                return Ok(());
-            }
+
             if kind == CALL_CAMERA {
                 validate_camera_frame(&plaintext)?;
             }
             rt.call_rx_seq.insert(rx_key, next);
 
             match kind {
-                CALL_CTRL_JOIN => {
-                    let roster = rt.active_calls.entry(local_room_id.clone()).or_default();
-                    roster.insert(sender_id_str.clone());
-                    let list: Vec<String> = roster.iter().cloned().collect();
-                    (local_room_id, None, Some(list))
-                }
-                CALL_CTRL_LEAVE => {
-                    let list = if let Some(roster) = rt.active_calls.get_mut(&local_room_id) {
-                        roster.remove(&sender_id_str);
-                        let rem: Vec<String> = roster.iter().cloned().collect();
-                        if roster.is_empty() {
-                            rt.active_calls.remove(&local_room_id);
-                        }
-                        rem
-                    } else {
-                        Vec::new()
-                    };
-                    (local_room_id, None, Some(list))
-                }
                 "audio" | "screen" => {
                     let roster = rt.active_calls.entry(local_room_id.clone()).or_default();
                     let updated = roster
@@ -4356,6 +4313,7 @@ impl DaemonCore {
             let epoch_key = reconstruct_space_epoch_key(&sp)?;
             let recipient_ids = active_other_members(&sp, &rt.account_id_str)?;
             return Ok(ResolvedCallRoom {
+                space: true,
                 epoch_key,
                 recipient_ids,
             });
@@ -4366,6 +4324,7 @@ impl DaemonCore {
             let epoch_key = reconstruct_space_epoch_key(&sp)?;
             let recipient_ids = active_other_members(&sp, &rt.account_id_str)?;
             return Ok(ResolvedCallRoom {
+                space: true,
                 epoch_key,
                 recipient_ids,
             });
@@ -4385,6 +4344,7 @@ impl DaemonCore {
             generated
         };
         Ok(ResolvedCallRoom {
+            space: false,
             epoch_key: key,
             recipient_ids: Vec::new(),
         })
@@ -4588,6 +4548,7 @@ fn resolve_direct_media(
     let tx = call.outgoing.as_ref().ok_or_else(forbidden)?;
     let rx = call.incoming.as_ref().ok_or_else(forbidden)?;
     Ok(ResolvedCallRoom {
+        space: false,
         epoch_key: if incoming { rx } else { tx }.clone(),
         recipient_ids: vec![contact_id.to_owned()],
     })
