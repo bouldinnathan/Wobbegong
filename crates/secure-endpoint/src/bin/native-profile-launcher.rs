@@ -356,7 +356,7 @@ fn run(
         let index = usize::from(slot.ordinal() - 1);
         let (profile, _) = profiles[index].take().ok_or(())?;
         let role = roles[index].ok_or(())?;
-        return desktop::run(profile, role, Some(&desktop)).map_err(|message| {
+        return desktop::run(profile, role, &desktop).map_err(|message| {
             eprintln!("{message}");
         });
     }

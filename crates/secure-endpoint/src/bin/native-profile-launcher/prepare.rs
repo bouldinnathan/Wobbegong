@@ -84,7 +84,7 @@ fn document(arguments: &Arguments, handle: &[u8; 32]) -> Result<Zeroizing<Vec<u8
     Ok(bytes)
 }
 
-pub(super) fn run(arguments: &Arguments) -> Result<()> {
+pub(super) fn run(arguments: &Arguments) -> Result<config::Configuration> {
     credentials()?;
     let directory = Directory::open(arguments.output.parent().ok_or(())?)?;
     let database = Directory::open(arguments.database.parent().ok_or(())?)?;
@@ -121,7 +121,10 @@ pub(super) fn run(arguments: &Arguments) -> Result<()> {
             return Err(());
         }
         Ok(())
-    })
+    })?;
+    // A caller opening recovery immediately must use the exact document we
+    // published. Do not reopen the path and select an unreviewed profile.
+    config::parse(&bytes)
 }
 
 #[cfg(test)]

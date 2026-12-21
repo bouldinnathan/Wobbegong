@@ -9,16 +9,47 @@ development files, and `pkg-config`, install the recovery command, profile
 launcher, and GTK renderer on each machine. Run this as the desktop user.
 
 ```sh
-python3 -B scripts/install_linux.py --native-recovery-tools &&
+python3 -B scripts/install_linux.py --native-recovery-tools --recovery-menu &&
   export PATH="${WBG_NATIVE_RECOVERY_PREFIX:-$HOME/.local/wobbegong-native-recovery}/bin:$PATH"
 ```
 
 Repeat the command from an updated checkout to reinstall. To remove the tools,
 run `python3 -B scripts/install_linux.py --native-recovery-tools --uninstall`.
 The full native profile installer includes the recovery tools. After upgrading
-to it, use `--native-profile-tools` for reinstall or removal.
+to it, use `--native-profile-tools` for reinstall or removal. Either install
+accepts `--recovery-menu`. Omit that flag to skip adding a shortcut.
+Uninstall removes the matching shortcut and leaves your profile in place.
 Keep the native profile and its keyring on the trusted device so it can approve
 recovery later.
+
+## Start from the applications menu
+
+Open **Wobbegong Native Profile Recovery** in your trusted Wayland session.
+The same prompts are available from a private terminal.
+
+```sh
+wobbegong-device-recovery desktop-select
+```
+
+1. Lock or close the regular profile window. On the trusted device, enter
+   the full path to the native `profile.conf`. Choose the slot for your
+   account. When only one slot is available, press Enter to select it.
+2. On a fresh replacement, type `new`. Paste the **independently authorized**
+   SHA-256 for the installed native renderer. Stop if you do not have it.
+   The menu finds the installed renderer and the current Wayland socket.
+   It prepares `~/.wobbegong-recovery/profile.conf` without replacing an
+   existing profile. To reopen this profile later, type `resume`.
+   For a replacement prepared elsewhere, enter its full configuration path.
+3. On each device, type `yes` only if you trust the current desktop to
+   display private account details. Pressing Enter at this prompt cancels.
+   [Create the offer and review the transfer](#recover-an-account-in-the-desktop-window).
+   The trusted device must still approve the replacement.
+
+This source installation supports device-bound native Linux accounts.
+It cannot import a browser vault, unlock a lost account with a pairing code
+or restore history from a device you no longer control.
+
+## Configure profiles manually
 
 Use the native desktop launcher's private profile configuration with file
 permissions `0600`. The trusted device needs an `open-existing` slot for its
@@ -29,7 +60,8 @@ For a new trusted device, see [first-device setup](NATIVE_PROFILE_LAUNCHER.md#cr
 
 ## Prepare a fresh replacement profile
 
-If the replacement has no configuration yet, use the installed launcher.
+Skip this manual step if you used `new` in the menu. To choose a separate
+directory for another replacement, use the installed launcher.
 Have the installed renderer's independently authorized SHA-256 and the
 absolute path of your Wayland socket ready. The launcher checks the authorized
 digest and the selected desktop trust before writing the configuration. Review
@@ -63,9 +95,16 @@ Install or update the recovery tools with the source installer above. Use the
 trusted device's native profile and the freshly prepared replacement profile.
 On a trusted device using the authenticated native client, unlock the selected
 profile and choose **Open account recovery**. The regular profile closes
-before recovery opens. To start recovery directly from a terminal, first
-lock or close the regular profile window. Run this in the trusted Wayland
-session.
+before recovery opens. If you already opened the recovery window from
+the menu, continue at step 1. For the explicit terminal command below,
+first lock or close the regular profile window.
+
+All entry points check that `WAYLAND_DISPLAY` names the socket saved in the
+profile before opening the window. A relative name such as `wayland-0`
+uses `XDG_RUNTIME_DIR`. A missing or different display, a socket symlink
+or an inherited `WAYLAND_SOCKET` descriptor stops recovery. Open a terminal
+in the configured desktop session and try again. You still need to trust
+that desktop and its compositor.
 
 ```sh
 printf '%s' 'Absolute profile configuration path: '

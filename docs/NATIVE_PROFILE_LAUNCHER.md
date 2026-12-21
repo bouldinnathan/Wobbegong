@@ -194,8 +194,12 @@ GTK 4.14+, PAM development files, and the normal source build prerequisites.
 Install the creation, unlock, and recovery programs from the trusted checkout.
 
 ```sh
-python3 -B scripts/install_linux.py --native-profile-tools
+python3 -B scripts/install_linux.py --native-profile-tools --recovery-menu
 ```
+
+The optional `--recovery-menu` flag adds
+[Wobbegong Native Profile Recovery](NATIVE_DEVICE_RECOVERY.md#start-from-the-applications-menu)
+to your applications. It can prepare a replacement after first-device setup.
 
 The installer upgrades a recovery-only installation in the same program
 directory. Stop the launcher before updating. Repeat the command from an

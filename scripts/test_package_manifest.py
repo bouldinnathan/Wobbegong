@@ -924,10 +924,12 @@ class PackageSignatureTests(unittest.TestCase):
                    "wobbegong-native-attempt-service")
         with tempfile.TemporaryDirectory(prefix="wbg-native-profile-tools-") as directory:
             root = Path(directory)
-            prefix = root / "installed programs"
+            prefix = root / 'installed "$profile" %f \\ programs'
             vault = root / "vault.db"
             vault.write_bytes(b"existing vault")
-            env = {**os.environ, "WBG_NATIVE_RECOVERY_PREFIX": str(prefix)}
+            env = {**os.environ, "HOME": str(root), "WBG_NATIVE_RECOVERY_PREFIX": str(prefix),
+                   "XDG_DATA_HOME": str(root / "data"), "CARGO_TARGET_DIR": str(root)}
+            menu = root / "data/applications/org.wobbegong.NativeProfileRecovery.desktop"
 
             def installer(label, names):
                 stage = root / label
@@ -944,9 +946,25 @@ class PackageSignatureTests(unittest.TestCase):
             def run(command, *args):
                 return subprocess.run([*command, *args], env=env, capture_output=True, text=True, timeout=5)
 
+            def source_install(label, *args):
+                flag = f"--native-{label}-tools"
+                binaries = {name: root / label / "bin" / name
+                            for name in install_linux.NATIVE_PROGRAMS_BY_OPTION[flag]}
+                with patch.dict(os.environ, env), patch.object(sys, "argv", ["install_linux.py", flag, *args]), \
+                        patch.object(install_linux, "build_programs", return_value=binaries):
+                    return install_linux.main()
+
             recovery_install = installer("recovery", recovery)
             profile_install = installer("profile", profile)
             self.assertEqual(run(recovery_install).returncode, 0)
+            self.assertFalse(menu.exists())
+            self.assertEqual(source_install("recovery", "--recovery-menu"), 0)
+            original = menu.read_text()
+            self.assertIn("Terminal=true\n", original)
+            self.assertEqual([line for line in original.splitlines() if line.startswith("Exec=")], [
+                rf'Exec="{root}/installed \\"\\$profile\\" %%f \\\\ programs/bin/wobbegong-device-recovery" desktop-select',
+            ])
+            self.assertNotIn("--trust", original)
             renderer = prefix / "bin" / "wobbegong-encrypted-profile-client"
             self.assertIn(b"# recovery", renderer.read_bytes())
             unrelated = prefix / "bin" / "unrelated"
@@ -956,13 +974,24 @@ class PackageSignatureTests(unittest.TestCase):
             self.assertIn(b"# recovery", renderer.read_bytes())
             unrelated.unlink()
 
-            updated = run(profile_install)
-            self.assertEqual(updated.returncode, 0, updated.stderr)
+            self.assertEqual(source_install("profile", "--recovery-menu"), 0)
+            self.assertEqual(menu.read_text(), original)
             self.assertEqual({path.name for path in (prefix / "bin").iterdir()}, set(profile))
             self.assertIn(b"# profile", renderer.read_bytes())
             self.assertNotEqual(run(recovery_install).returncode, 0)
             self.assertIn(b"# profile", renderer.read_bytes())
-            self.assertEqual(run(profile_install, "--uninstall").returncode, 0)
+            self.assertEqual(source_install("profile", "--uninstall"), 0)
+            self.assertFalse(menu.exists())
+            menu.write_text("custom shortcut")
+            with self.assertRaisesRegex(ValueError, "existing recovery menu"):
+                source_install("recovery", "--recovery-menu")
+            self.assertEqual(source_install("recovery", "--uninstall"), 0)
+            self.assertEqual(menu.read_text(), "custom shortcut")
+            menu.unlink()
+            menu.symlink_to(vault)
+            with self.assertRaises(OSError):
+                source_install("recovery", "--recovery-menu")
+            self.assertTrue(menu.is_symlink())
             self.assertFalse(prefix.exists())
             self.assertEqual(vault.read_bytes(), b"existing vault")
 

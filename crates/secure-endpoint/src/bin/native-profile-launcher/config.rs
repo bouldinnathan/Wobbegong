@@ -3,10 +3,12 @@ use std::{ffi::OsString, path::PathBuf};
 
 #[path = "../../integration_evidence/native_profile_configuration/format.rs"]
 pub(super) mod format;
+#[cfg(test)]
+pub(super) use format::ConfiguredRole;
 #[cfg(feature = "native-linux-core-unlock-composition-evidence")]
-pub(super) use format::{Configuration, read_document};
+pub(super) use format::read_document;
 pub(super) use format::{
-    MAX_CONFIG, absolute_path, hex32, open_regular, parse, read_configuration,
+    Configuration, MAX_CONFIG, absolute_path, hex32, open_regular, parse, read_configuration,
 };
 
 type Result<T> = std::result::Result<T, ()>;

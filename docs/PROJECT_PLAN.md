@@ -110,8 +110,11 @@ Four checks remain open in the release view.
   helps protect a user's last working session. An unlock with a valid
   passphrase and a mismatched chat identity left the test vault locked.
   [Replacing a lost browser](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#replace-a-lost-browser-on-the-original-host)
-  still requires the original files and passphrase. Enrolling a replacement device remains open
-  because native recovery tools use a different profile.
+  still requires the original files and passphrase. The opt-in
+  [native recovery menu](NATIVE_DEVICE_RECOVERY.md#start-from-the-applications-menu)
+  can prepare or reopen a replacement on the configured Wayland desktop.
+  It works with device-bound Linux profiles. Replacement enrollment for
+  the regular browser account remains open.
 - **REL-04** — Direct calls stay disabled in the public packages until
   independent review of the new session handling.
 - **MEDIA-06** — Chromium and Firefox cleared channel screen sharing on

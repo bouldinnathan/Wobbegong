@@ -148,13 +148,7 @@ impl Arguments {
         if config_flag != "--config" || slot_flag != "--slot" {
             return Err(USAGE);
         }
-        let slot = match slot.as_str() {
-            "1" => 0,
-            "2" => 1,
-            "3" => 2,
-            "4" => 3,
-            _ => return Err("Select native profile slot 1, 2, 3, or 4."),
-        };
+        let slot = slot_index(slot)?;
         let operation = match (command.as_str(), rest) {
             #[cfg(feature = "native-device-recovery-desktop")]
             ("desktop", [trust]) if trust == "--trust-configured-wayland-desktop" => {
@@ -314,6 +308,16 @@ impl Arguments {
     }
 }
 
+fn slot_index(value: &str) -> Result<usize> {
+    match value {
+        "1" => Ok(0),
+        "2" => Ok(1),
+        "3" => Ok(2),
+        "4" => Ok(3),
+        _ => Err("Select native profile slot 1, 2, 3, or 4."),
+    }
+}
+
 pub(super) fn run() -> ExitCode {
     let Ok(values) = std::env::args_os()
         .skip(1)
@@ -326,9 +330,28 @@ pub(super) fn run() -> ExitCode {
     if values.as_slice() == ["--help"] {
         print!("{USAGE}");
         #[cfg(feature = "native-device-recovery-desktop")]
-        println!("Desktop recovery    desktop --trust-configured-wayland-desktop");
+        println!(
+            "Desktop recovery    desktop --trust-configured-wayland-desktop\nInteractive menu    wobbegong-device-recovery desktop-select"
+        );
         #[cfg(feature = "native-device-recovery-quic-evidence")]
         print!("{}", quic::USAGE);
+        return ExitCode::SUCCESS;
+    }
+    #[cfg(feature = "native-device-recovery-desktop")]
+    if values.as_slice() == ["desktop-select"] {
+        use std::io::IsTerminal;
+        if !std::io::stdin().is_terminal()
+            || !std::io::stdout().is_terminal()
+            || !std::io::stderr().is_terminal()
+        {
+            eprintln!("Open native recovery in a private terminal on your Wayland desktop.");
+            return ExitCode::FAILURE;
+        }
+        if let Err(message) = check_local_user().and_then(|_| desktop_select()) {
+            eprintln!("{message}");
+            let _ = prompt_line("Press Enter to close.");
+            return ExitCode::FAILURE;
+        }
         return ExitCode::SUCCESS;
     }
     let result = (|| {
@@ -336,8 +359,7 @@ pub(super) fn run() -> ExitCode {
         check_local_user()?;
         #[cfg(feature = "native-device-recovery-desktop")]
         if matches!(arguments.operation, Operation::Desktop) {
-            let (profile, role) = load_profile(&arguments.config, arguments.slot)?;
-            return super::desktop::run(profile, role, None);
+            return run_desktop(&read_config(&arguments.config)?, arguments.slot);
         }
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -354,12 +376,15 @@ pub(super) fn run() -> ExitCode {
     }
 }
 
-fn load_profile(
-    path: &std::path::Path,
+fn read_config(path: &std::path::Path) -> Result<format::Configuration> {
+    format::read_configuration(path)
+        .map_err(|_| "Could not open the private native profile configuration. Check the path, owner and file permissions (0600).")
+}
+
+fn profile_at(
+    configuration: &format::Configuration,
     slot: usize,
-) -> Result<(NativeRepositoryConfig, ConfiguredRole)> {
-    let configuration = format::read_configuration(path)
-        .map_err(|_| "Could not open the private native profile configuration.")?;
+) -> Result<(&NativeRepositoryConfig, ConfiguredRole)> {
     let (profile, intent) = configuration.profiles[slot]
         .as_ref()
         .ok_or("This profile slot is unused.")?;
@@ -367,11 +392,180 @@ fn load_profile(
         return Err("Use an open-existing source slot or an open-recovered replacement slot.");
     }
     let role = configuration.roles[slot].ok_or("This slot has no configured role.")?;
-    Ok((profile.clone(), role))
+    Ok((profile, role))
+}
+
+#[cfg(feature = "native-device-recovery-desktop")]
+fn run_desktop(configuration: &format::Configuration, slot: usize) -> Result<()> {
+    let (profile, role) = profile_at(configuration, slot)?;
+    let desktop =
+        wobbegong_secure_client_session::TrustedDesktopWaylandV1::new(&configuration.desktop)
+            .map_err(|_| "Invalid configured Wayland display.")?;
+    super::desktop::run(profile.clone(), role, &desktop)
+}
+
+#[cfg(feature = "native-device-recovery-desktop")]
+fn choose_slot(available: &[usize], answer: &str) -> Result<usize> {
+    if let ([only], "") = (available, answer) {
+        return Ok(*only);
+    }
+    let slot = slot_index(answer)?;
+    if !available.contains(&slot) {
+        return Err("Choose a slot shown in the recovery menu.");
+    }
+    Ok(slot)
+}
+
+#[cfg(feature = "native-device-recovery-desktop")]
+fn confirm_desktop(answer: &str) -> bool {
+    answer.eq_ignore_ascii_case("yes")
+}
+
+#[cfg(all(test, feature = "native-device-recovery-desktop"))]
+#[test]
+fn recovery_menu_requires_explicit_trust_and_an_eligible_slot() {
+    assert_eq!(choose_slot(&[2], ""), Ok(2));
+    assert_eq!(choose_slot(&[0, 3], "4"), Ok(3));
+    assert!(choose_slot(&[0, 3], "").is_err());
+    assert!(choose_slot(&[0, 3], "2").is_err());
+    assert!(choose_slot(&[0], "1\nyes").is_err());
+    assert!(!confirm_desktop(""));
+    assert!(!confirm_desktop("no"));
+    assert!(confirm_desktop("yes"));
+}
+
+#[cfg(feature = "native-device-recovery-desktop")]
+fn trust_desktop() -> Result<bool> {
+    println!("Recovery can show private account details on this desktop.");
+    let answer = prompt_line(
+        "Do you trust this Wayland desktop for this session? Type yes to continue [no].",
+    )?;
+    Ok(confirm_desktop(&answer))
+}
+
+#[cfg(all(
+    feature = "native-device-recovery-desktop",
+    feature = "native-linux-client-launcher-evidence"
+))]
+fn replacement_home() -> Result<PathBuf> {
+    let home = std::env::var("HOME").map_err(|_| "Open recovery from your home account.")?;
+    let home = format::absolute_path(&home).map_err(|_| "Check your home directory.")?;
+    Ok(home.join(".wobbegong-recovery"))
+}
+
+#[cfg(all(
+    feature = "native-device-recovery-desktop",
+    feature = "native-linux-client-launcher-evidence"
+))]
+fn prepare_replacement() -> Result<()> {
+    use super::prepare;
+    use std::{fs, os::unix::fs::DirBuilderExt};
+
+    let directory = replacement_home()?;
+    let output = directory.join("profile.conf");
+    if output
+        .try_exists()
+        .map_err(|_| "Cannot inspect the replacement profile.")?
+    {
+        return Err("A replacement already exists. Choose resume to open it.");
+    }
+    let client = std::env::current_exe()
+        .map_err(|_| "Cannot locate the installed recovery tools.")?
+        .with_file_name("wobbegong-encrypted-profile-client");
+    let display = super::desktop::current_display()?;
+    println!(
+        "Create a replacement in ~/.wobbegong-recovery using this Wayland session. You will still need approval from a trusted device."
+    );
+    let digest = prompt_line(
+        "Paste the independently authorized SHA-256 for the installed native renderer. Press Enter to cancel.",
+    )?;
+    if digest.is_empty() {
+        return Ok(());
+    }
+    let arguments = prepare::arguments([
+        "--prepare-recovery-profile".into(),
+        output.into_os_string(),
+        "--client".into(),
+        client.into_os_string(),
+        "--wayland".into(),
+        display.into_os_string(),
+        "--database".into(),
+        directory.join("vault.db").into_os_string(),
+        "--authorize-client-sha256".into(),
+        digest.into(),
+        "--trust-configured-wayland-desktop".into(),
+    ])
+    .map_err(|_| "Check the 64 lowercase hexadecimal digits and the native installation paths.")?;
+    if !trust_desktop()? {
+        return Ok(());
+    }
+    match fs::DirBuilder::new().mode(0o700).create(&directory) {
+        Ok(()) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+        Err(_) => return Err("Could not create the private replacement directory."),
+    }
+    let configuration = prepare::run(&arguments).map_err(|_| "Could not prepare the replacement. Check the authorized renderer, directory permissions and existing files. Keep any existing profile.")?;
+    run_desktop(&configuration, 0)
+}
+
+#[cfg(feature = "native-device-recovery-desktop")]
+fn desktop_select() -> Result<()> {
+    println!(
+        "Wobbegong Native Profile Recovery\nUse a device-bound Linux profile. Browser pairing codes and WBG0 vaults cannot be used here.\nLock or close the regular profile window first."
+    );
+    #[cfg(feature = "native-linux-client-launcher-evidence")]
+    println!(
+        "On the replacement computer, type new to prepare a profile or resume to reopen one created by this menu."
+    );
+    let path = prompt_line(
+        "Enter the full path to your native profile.conf file. Press Enter to cancel.",
+    )?;
+    if path.is_empty() {
+        return Ok(());
+    }
+    let path = match path.as_str() {
+        #[cfg(feature = "native-linux-client-launcher-evidence")]
+        "new" => return prepare_replacement(),
+        #[cfg(feature = "native-linux-client-launcher-evidence")]
+        "resume" => replacement_home()?.join("profile.conf"),
+        other => format::absolute_path(other)
+            .map_err(|_| "Use the full configuration path starting with /.")?,
+    };
+    // Keep the reviewed configuration in memory, even if the file changes while prompting.
+    let configuration = read_config(&path)?;
+    let mut available = Vec::new();
+    for slot in 0..configuration.profiles.len() {
+        if let Ok((_, role)) = profile_at(&configuration, slot) {
+            let label = match role {
+                ConfiguredRole::FirstDevice => "Trusted first device",
+                ConfiguredRole::RecoveredDevice => "Replacement device",
+            };
+            println!("  {}. {label}", slot + 1);
+            available.push(slot);
+        }
+    }
+    let question = match available.as_slice() {
+        [] => {
+            return Err(
+                "Set up an open-existing or open-recovered profile before starting recovery.",
+            );
+        }
+        [_] => "Press Enter to use this slot or type its number.",
+        _ => "Type the number of the slot you want to use.",
+    };
+    let slot = choose_slot(&available, &prompt_line(question)?)?;
+    if trust_desktop()? {
+        run_desktop(&configuration, slot)
+    } else {
+        Ok(())
+    }
 }
 
 async fn execute(arguments: Arguments) -> Result<()> {
-    let (profile, role) = load_profile(&arguments.config, arguments.slot)?;
+    let configuration = read_config(&arguments.config)?;
+    let (profile, role) = profile_at(&configuration, arguments.slot)?;
+    let profile = profile.clone();
+    drop(configuration);
     match (role, arguments.operation) {
         (role, Operation::SourceReview(history)) => source(profile, role, None, history).await,
         (role, Operation::Approve(id, history)) => source(profile, role, Some(id), history).await,

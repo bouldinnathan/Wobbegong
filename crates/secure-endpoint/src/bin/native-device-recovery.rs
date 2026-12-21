@@ -6,6 +6,22 @@
 #[path = "../integration_evidence/native_profile_configuration/format.rs"]
 mod format;
 
+// The source installer includes the native launcher. Share its no-clobber
+// replacement preparation without making it available in the CLI-only build.
+#[cfg(all(
+    target_os = "linux",
+    feature = "native-device-recovery-desktop",
+    feature = "native-linux-client-launcher-evidence"
+))]
+use format as config;
+#[cfg(all(
+    target_os = "linux",
+    feature = "native-device-recovery-desktop",
+    feature = "native-linux-client-launcher-evidence"
+))]
+#[path = "native-profile-launcher/prepare.rs"]
+mod prepare;
+
 #[cfg(all(target_os = "linux", feature = "native-device-recovery-desktop"))]
 #[path = "native-device-recovery/desktop.rs"]
 mod desktop;

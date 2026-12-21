@@ -160,12 +160,14 @@ fn replacement_preparation_leaves_a_fresh_recovered_slot() {
     let mut arguments = tree.args();
     arguments.slot_kind = SlotKind::Replacement;
     let _serial = REGISTRY.lock().unwrap();
-    run(&arguments).unwrap();
+    let prepared = run(&arguments).unwrap();
     let original = files::read(&arguments.output).unwrap();
     let parsed = config::parse(&original).unwrap();
+    assert_eq!(prepared.roles, parsed.roles);
+    assert_eq!(prepared.desktop, parsed.desktop);
     assert_eq!(
-        config::native_roles(&parsed)[0],
-        Some(wobbegong_secure_endpoint::integration_evidence::NativeProfileRoleV1::RecoveredDevice)
+        parsed.roles[0],
+        Some(config::ConfiguredRole::RecoveredDevice)
     );
     assert_eq!(
         parsed.profiles[0].as_ref().unwrap().1,

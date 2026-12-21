@@ -12,7 +12,7 @@ use std::{
     fs::{self, OpenOptions},
     future::Future,
     io::{Read, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     rc::Rc,
     sync::mpsc::{self, TryRecvError},
@@ -92,25 +92,53 @@ impl CopyId {
     }
 }
 
+fn display_path(
+    display: Option<&Path>,
+    runtime: Option<&Path>,
+    inherited_socket: bool,
+) -> Result<PathBuf> {
+    let error = "Open recovery from the configured Wayland session.";
+    let display = display
+        .filter(|path| !path.as_os_str().is_empty())
+        .ok_or(error)?;
+    let selected = if display.is_absolute() {
+        display.to_owned()
+    } else {
+        runtime
+            .filter(|dir| dir.is_absolute())
+            .ok_or(error)?
+            .join(display)
+    };
+    // libwayland prefers an inherited descriptor to a named display.
+    if inherited_socket
+        || !fs::symlink_metadata(&selected).is_ok_and(|meta| meta.file_type().is_socket())
+    {
+        return Err(error);
+    }
+    Ok(selected)
+}
+
+pub(super) fn current_display() -> Result<PathBuf> {
+    display_path(
+        env::var_os("WAYLAND_DISPLAY").as_deref().map(Path::new),
+        env::var_os("XDG_RUNTIME_DIR").as_deref().map(Path::new),
+        env::var_os("WAYLAND_SOCKET").is_some(),
+    )
+}
+
+fn check_display(trusted: &TrustedDesktopWaylandV1, selected: &Path) -> Result<()> {
+    if selected.as_os_str() != std::ffi::OsStr::new(trusted.socket_path()) {
+        return Err("Open recovery from the configured Wayland session.");
+    }
+    Ok(())
+}
+
 pub(super) fn run(
     profile: NativeRepositoryConfig,
     role: ConfiguredRole,
-    trusted: Option<&TrustedDesktopWaylandV1>,
+    trusted: &TrustedDesktopWaylandV1,
 ) -> Result<()> {
-    if let Some(trusted) = trusted {
-        let error = "Open recovery from the configured Wayland session.";
-        let display = env::var_os("WAYLAND_DISPLAY")
-            .map(PathBuf::from)
-            .ok_or(error)?;
-        let display = if display.is_absolute() {
-            display
-        } else {
-            PathBuf::from(env::var_os("XDG_RUNTIME_DIR").ok_or(error)?).join(display)
-        };
-        if display != Path::new(trusted.socket_path()) || env::var_os("WAYLAND_SOCKET").is_some() {
-            return Err(error);
-        }
-    }
+    check_display(trusted, &current_display()?)?;
     gdk::set_allowed_backends("wayland");
     gtk::init().map_err(|_| "Open desktop recovery from the trusted Wayland session.")?;
     let display = gdk::Display::default().ok_or("The Wayland display is unavailable.")?;
@@ -621,4 +649,42 @@ fn write_new<T>(path: &Path, produce: impl FnOnce() -> Result<(T, Vec<u8>)>) -> 
         let _ = fs::remove_file(path);
     }
     result
+}
+
+#[test]
+fn recovery_requires_the_configured_wayland_socket_before_gtk() {
+    use std::os::unix::{fs::DirBuilderExt, net::UnixListener};
+    let dir = PathBuf::from(format!("/tmp/wbg-recovery-display-{}", std::process::id()));
+    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let socket = dir.join("wayland-0");
+    let other = dir.join("wayland-1");
+    let trusted = TrustedDesktopWaylandV1::new(socket.to_str().unwrap()).unwrap();
+    let listener = UnixListener::bind(&socket).unwrap();
+    let other_listener = UnixListener::bind(&other).unwrap();
+    let check_display =
+        |trusted: &TrustedDesktopWaylandV1,
+         display: Option<&Path>,
+         runtime: Option<&Path>,
+         inherited| { check_display(trusted, &display_path(display, runtime, inherited)?) };
+    let relative = Some(Path::new("wayland-0"));
+    assert!(check_display(&trusted, Some(&socket), None, false).is_ok());
+    assert!(check_display(&trusted, relative, Some(&dir), false).is_ok());
+    assert!(check_display(&trusted, relative, None, false).is_err());
+    assert!(check_display(&trusted, Some(&socket), None, true).is_err());
+    for display in [
+        None,
+        Some(Path::new("")),
+        Some(other.as_path()),
+        Some(Path::new("./wayland-0")),
+    ] {
+        assert!(check_display(&trusted, display, Some(&dir), false).is_err());
+    }
+    drop((listener, other_listener));
+    fs::remove_file(&socket).unwrap();
+    assert!(check_display(&trusted, Some(&socket), None, false).is_err());
+    std::os::unix::fs::symlink(&other, &socket).unwrap();
+    assert!(check_display(&trusted, Some(&socket), None, false).is_err());
+    fs::remove_file(&socket).unwrap();
+    fs::remove_file(&other).unwrap();
+    fs::remove_dir(dir).unwrap();
 }

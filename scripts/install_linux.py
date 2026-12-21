@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -131,6 +132,66 @@ def build_programs(target_dir, program_names, private_recovery_quic):
     return programs
 
 
+def recovery_menu(action):
+    """Manage only the exact shortcut for this native source installation."""
+    home = Path(os.environ.get("HOME") or Path.home())
+    prefix = Path(os.environ.get("WBG_NATIVE_RECOVERY_PREFIX") or home / ".local/wobbegong-native-recovery")
+    data = Path(os.environ.get("XDG_DATA_HOME") or home / ".local/share")
+    if not data.is_absolute():
+        data = home / ".local/share"
+    folder = data / "applications"
+    program = prefix / "bin/wobbegong-device-recovery"
+    if (not program.is_absolute() or not folder.is_absolute() or folder.is_relative_to(prefix)
+            or ".." in program.parts or ".." in folder.parts
+            or "=" in str(program) or not str(program).isprintable()):
+        raise ValueError("Choose absolute native program and application directories suitable for a desktop shortcut.")
+
+    # Desktop entries unescape string values first, then tokenize Exec.
+    # Quote one executable argument without a shell and escape literal field codes.
+    executable = str(program).replace("\\", "\\\\")
+    command = re.sub(r'(["$`])', r'\\\1', executable).replace("\\", "\\\\").replace("%", "%%")
+    entry = (
+        "[Desktop Entry]\nType=Application\nName=Wobbegong Native Profile Recovery\n"
+        "Comment=Recover a device-bound Linux profile. Browser accounts use a separate vault.\n"
+        f'TryExec={executable}\nExec="{command}" desktop-select\n'
+        "Terminal=true\nCategories=Utility;\n"
+    ).encode("utf-8")
+    target = folder / "org.wobbegong.NativeProfileRecovery.desktop"
+    if action == "install":
+        for path in (prefix, program.parent, program):
+            meta = path.lstat()
+            expected = stat.S_ISREG if path == program else stat.S_ISDIR
+            if not expected(meta.st_mode) or meta.st_uid != os.geteuid() or meta.st_mode & 0o022:
+                raise ValueError("The installed native recovery program path is unsafe.")
+        folder.mkdir(parents=True, exist_ok=True)
+    if folder.is_symlink():
+        raise ValueError("The application menu directory is a link.")
+    try:
+        meta = folder.stat()
+    except FileNotFoundError:
+        return
+    if meta.st_uid != os.geteuid() or meta.st_mode & 0o022:
+        raise ValueError("The application menu directory must be private to this user.")
+    try:
+        fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY)
+    except FileNotFoundError:
+        if action == "install":
+            # Publish a complete entry only if the name is still free.
+            with tempfile.NamedTemporaryFile(dir=folder) as output:
+                output.write(entry)
+                output.flush()
+                os.link(output.name, target)
+        return
+    with os.fdopen(fd, "rb") as current:
+        meta = os.fstat(current.fileno())
+        if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid() or meta.st_nlink != 1
+                or meta.st_mode & 0o022 or current.read(len(entry) + 1) != entry
+                or not os.path.samestat(meta, target.lstat())):
+            raise ValueError("An existing recovery menu entry differs. Keep it or move it before installing.")
+        if action == "remove":
+            target.unlink()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
@@ -155,6 +216,8 @@ def main():
         "--private-recovery-quic", action="store_true",
         help="build the manually paired private QUIC commands into the native recovery tools",
     )
+    parser.add_argument("--recovery-menu", action="store_true",
+                        help="add a user menu shortcut for native profile recovery with either native tools install")
     parser.add_argument("--data-dir", type=Path, help="existing absolute vault path for the service")
     args = parser.parse_args()
     if sys.platform != "linux":
@@ -165,11 +228,22 @@ def main():
         parser.error(f"{args.native_tools} manages tools for device-bound profiles outside the headless service")
     if args.private_recovery_quic and (args.native_tools is None or args.uninstall):
         parser.error("--private-recovery-quic requires installing the native profile or recovery tools")
+    if args.recovery_menu and not args.native_tools:
+        parser.error("--recovery-menu requires --native-profile-tools or --native-recovery-tools")
 
     options = [args.native_tools] if args.native_tools else []
     if args.uninstall or args.uninstall_service:
         mode = "--uninstall" if args.uninstall else "--uninstall-service"
-        return subprocess.run(["/bin/sh", PACKAGE / "install.sh", *options, mode], check=False).returncode
+        result = subprocess.run(["/bin/sh", PACKAGE / "install.sh", *options, mode], check=False).returncode
+        if args.native_tools and not result:
+            try:
+                recovery_menu("remove")
+            except (OSError, ValueError):
+                print("Left an unrecognized or inaccessible recovery menu entry unchanged.", file=sys.stderr)
+        return result
+
+    if args.recovery_menu:
+        recovery_menu("check")
 
     if args.desktop:
         options.append("--desktop")
@@ -202,7 +276,14 @@ def main():
         if args.router:
             for name in ("install-router.sh", "wobbegong-router.service"):
                 shutil.copyfile(PACKAGE / name, stage / name)
-        return subprocess.run(["/bin/sh", stage / "install.sh", *options], check=False).returncode
+        result = subprocess.run(["/bin/sh", stage / "install.sh", *options], check=False).returncode
+        if args.recovery_menu and not result:
+            try:
+                recovery_menu("install")
+            except (OSError, ValueError) as error:
+                raise ValueError("Native tools installed, but the recovery shortcut was not added.") from error
+            print("Open Wobbegong Native Profile Recovery from your applications menu.")
+        return result
 
 
 if __name__ == "__main__":
