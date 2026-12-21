@@ -429,6 +429,13 @@ desktop enrollment and background delivery remain open.
 - [ ] MOB-06 Qualify broader Android hardware and document installation, update, recovery and support limits.
 - [ ] MOB-08 [implemented] Offer clear per-device usage limits. Default cellular and secondary battery-device help off. Pause on low battery, thermal pressure or metered links.
 
+Development builds of the signed trial offer [Version & updates](../clients/wobbegong-android/README.md#update-a-signed-trial)
+before unlock, in Account and Vault and on startup failure. Opening the
+screen locks an open vault. The user chooses when to contact GitHub.
+The host browser and Java checks cover the entry points and navigation
+rules. The signed APK, Android startup recovery and in-place installation
+still need a device trial.
+
 The Android trial offers a [single Wi-Fi search](../clients/wobbegong-android/README.md#find-your-first-router-on-wi-fi)
 for the first router. The phone asks before broadcasting on its default
 Wi-Fi interface. Replies only suggest an address for fingerprint review.

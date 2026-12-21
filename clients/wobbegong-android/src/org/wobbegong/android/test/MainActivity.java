@@ -15,14 +15,19 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.view.Gravity;
 import android.view.WindowManager;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import java.io.BufferedReader;
@@ -51,6 +56,7 @@ public final class MainActivity extends Activity {
     private final WifiRouterScan wifiScan = new WifiRouterScan(this);
     private static final Pattern WIFI_SCAN = Pattern.compile("/android/nearby-routers/([0-9a-f]{32})");
     private boolean resumed;
+    private boolean updatesAvailable;
     private Session active;
     private WebView webView;
     private Runnable startupTimeout;
@@ -60,7 +66,8 @@ public final class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        AppUpdates.registerShortcut(this);
+        updatesAvailable = AppUpdates.available(this);
+        if (updatesAvailable) AppUpdates.registerShortcut(this);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             unregisterSystemBack = registerSystemBack();
         }
@@ -81,13 +88,15 @@ public final class MainActivity extends Activity {
         Session session = new Session();
         active = session;
         nativeWorker.execute(session::run);
-        startupTimeout = () -> {
-            if (active == session && webView == null) {
-                session.stop();
-                showMessage("Wobbegong took too long to start. Close and reopen the app.");
-            }
-        };
+        startupTimeout = () -> failClient(session,
+            "Wobbegong took too long to start. Close and reopen the app.");
         mainHandler.postDelayed(startupTimeout, 15_000);
+    }
+
+    private void failClient(Session session, String message) {
+        if (active != session || session.stopped) return;
+        stopClient();
+        showStartupFailure(message);
     }
 
     @Override
@@ -195,6 +204,37 @@ public final class MainActivity extends Activity {
         setContentView(label);
     }
 
+    private void openUpdates() {
+        if (!resumed || !updatesAvailable || isFinishing() || isDestroyed()) return;
+        try {
+            // Android pauses this activity and locks the vault before
+            // the user can request a download on the native screen.
+            startActivity(new Intent(this, AppUpdates.class));
+        } catch (RuntimeException unavailable) {
+            Toast.makeText(this, "The update screen is unavailable.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void showStartupFailure(String message) {
+        if (!updatesAvailable) {
+            showMessage(message);
+            return;
+        }
+        LinearLayout pane = new LinearLayout(this);
+        pane.setOrientation(LinearLayout.VERTICAL);
+        pane.setGravity(Gravity.CENTER);
+        TextView label = new TextView(this);
+        label.setGravity(Gravity.CENTER);
+        label.setPadding(24, 24, 24, 24);
+        label.setText(message);
+        pane.addView(label);
+        Button updates = new Button(this);
+        updates.setText("Version & updates");
+        updates.setOnClickListener(button -> openUpdates());
+        pane.addView(updates);
+        setContentView(pane);
+    }
+
     private static boolean isEngineOrigin(Uri uri, int port) {
         return "http".equals(uri.getScheme()) && LOOPBACK.equals(uri.getHost())
             && uri.getPort() == port && uri.getUserInfo() == null;
@@ -246,12 +286,12 @@ public final class MainActivity extends Activity {
         if (active != session || session.stopped) {
             return;
         }
-        cancelStartupTimeout();
         final int port = Uri.parse(url).getPort();
         session.uiPort = port;
         WebView view = new WebView(this);
         WebSettings settings = view.getSettings();
-        settings.setUserAgentString(settings.getUserAgentString() + " WobbegongAndroidTest");
+        settings.setUserAgentString(settings.getUserAgentString() + " WobbegongAndroidTest"
+            + (updatesAvailable ? " WobbegongTrialUpdates" : ""));
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(false);
@@ -269,10 +309,55 @@ public final class MainActivity extends Activity {
             }
         });
         view.setWebViewClient(new WebViewClient() {
+            private void pageFailed() {
+                // Leave the WebView callback before detaching and destroying it.
+                mainHandler.post(() -> failClient(session,
+                    "Wobbegong could not load its screen. Close and reopen the app."));
+            }
+
+            @Override
+            public void onReceivedError(WebView v, WebResourceRequest request, WebResourceError error) {
+                if (request.isForMainFrame()) pageFailed();
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView v, WebResourceRequest request, WebResourceResponse response) {
+                if (request.isForMainFrame()) pageFailed();
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail detail) {
+                pageFailed();
+                return true;
+            }
+
+            @Override
+            public void onPageFinished(WebView v, String loaded) {
+                if (startupTimeout == null || !url.equals(loaded) || !currentPage(v, session)) return;
+                // A successful HTML response alone does not mean the vault controls work.
+                v.evaluateJavascript("document.documentElement.dataset.wbgReady === 'true'", ready -> {
+                    if (startupTimeout == null || !currentPage(v, session)) return;
+                    if ("true".equals(ready)) cancelStartupTimeout();
+                    else pageFailed();
+                });
+            }
+
             @Override
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) {
-                return !isEngineOrigin(request.getUrl(), port)
-                    || interceptWifiScan(v, session, request)
+                Uri uri = request.getUrl();
+                if (!isEngineOrigin(uri, port)) return true;
+                if ("/android/version-updates".equals(uri.getEncodedPath())) {
+                    if (!request.isRedirect() && AppUpdates.Policy.canOpen(updatesAvailable,
+                            currentPage(v, session), request.isForMainFrame(), request.hasGesture(),
+                            request.getMethod(), uri.getEncodedPath(), uri.getEncodedQuery(),
+                            uri.getEncodedFragment())) {
+                        v.post(() -> {
+                            if (currentPage(v, session)) openUpdates();
+                        });
+                    }
+                    return true;
+                }
+                return interceptWifiScan(v, session, request)
                     || documentExport.intercept(v, request, port, () ->
                         resumed && webView == v && active == session && !session.stopped);
             }
@@ -490,19 +575,9 @@ public final class MainActivity extends Activity {
                 if (monitor != null) monitor.close();
                 controlThread.quit();
                 runOnUiThread(() -> {
-                    if (active == this && !stopped) {
-                        cancelStartupTimeout();
-                        stop();
-                        wifiScan.cancel();
-                        if (webView != null) {
-                            WebView previousView = webView;
-                            webView = null;
-                            showMessage("Wobbegong stopped. Close and reopen the app.");
-                            previousView.destroy();
-                        } else {
-                            showMessage("Wobbegong could not start. Close and reopen the app.");
-                        }
-                    }
+                    failClient(this, webView == null
+                        ? "Wobbegong could not start. Close and reopen the app."
+                        : "Wobbegong stopped. Close and reopen the app.");
                 });
             }
         }

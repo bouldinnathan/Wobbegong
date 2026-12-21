@@ -140,6 +140,7 @@
   const MAX_DISCORD_SNAPSHOT_FILE_BYTES = 64 * 1024 * 1024;
   const DISCORD_SNAPSHOT_FORMAT = "wobbegong.discord-channel";
   const androidWebView = /\bWobbegongAndroidTest\b/.test(window.navigator?.userAgent || "");
+  const androidTrialUpdates = androidWebView && /\bWobbegongTrialUpdates\b/.test(window.navigator.userAgent);
   let wifiScan = null;
   const MAX_DISCORD_MESSAGES = 20_000;
   const MAX_DISCORD_MESSAGE_VERSIONS = 16;
@@ -15737,6 +15738,19 @@
     }
   }
 
+  function openAndroidUpdates(event) {
+    const button = event.currentTarget;
+    if (!androidTrialUpdates || !event.isTrusted || document.visibilityState !== "visible" ||
+        !document.hasFocus() || !button.isConnected || button.disabled || button.closest(".hidden, [inert]") ||
+        !button.getClientRects().length || getComputedStyle(button).visibility !== "visible") return;
+    if (button === el("gate-updates")) {
+      if (state.unlocked || activeModal || !el("modal-backdrop").classList.contains("hidden") ||
+          !el("vault-gate-panel").contains(button)) return;
+    } else if (activeModal !== el("modal-vault") || !activeModal.contains(button)) return;
+    // Android intercepts the original gesture and opens the local version screen.
+    window.location.assign("/android/version-updates");
+  }
+
   function wifiSearchAllowed() {
     const data = state.network;
     return androidWebView && state.unlocked && !document.hidden && activeModal === el("modal-mesh") &&
@@ -17466,6 +17480,13 @@
     el("btn-footer-vault").addEventListener("click", () => openModal("modal-vault"));
     el("gate-recover-access").addEventListener("click", openRecoveryGuide);
     el("vault-recover-access").addEventListener("click", openRecoveryGuide);
+    if (androidTrialUpdates) {
+      for (const id of ["gate-updates", "vault-updates"]) {
+        el(id + "-help").classList.remove("hidden");
+        el(id).classList.remove("hidden");
+        el(id).addEventListener("click", openAndroidUpdates);
+      }
+    }
     el("recovery-warning").addEventListener("toggle", event => {
       if (event.currentTarget.open) refreshWarningContacts();
       else clearRecoveryWarning();
@@ -18701,6 +18722,8 @@
     updateGateHandlePreview();
     bindUiEvents();
     renderAll();
+    // Android can finish loading the main frame even if the UI handlers failed to bind.
+    if (androidWebView) document.documentElement.dataset.wbgReady = "true";
     refreshDaemonStatus();
   });
 })();

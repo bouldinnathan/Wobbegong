@@ -194,6 +194,8 @@
 
           <p id="gate-recovery-note" class="muted-note">Keep the original vault and save your passphrase privately. There is no passphrase reset. A paired browser or a new account cannot restore a lost vault.</p>
           <button type="button" id="gate-recover-access" class="btn btn-secondary btn-sm">Recover access</button>
+          <p id="gate-updates-help" class="muted-note hidden">Opening this screen pauses Wobbegong. It checks for updates only when you ask.</p>
+          <button type="button" id="gate-updates" class="btn btn-secondary btn-sm hidden" aria-describedby="gate-updates-help">Version &amp; updates</button>
           <p id="gate-browser-session" class="muted-note hidden"></p>
           <button type="button" id="btn-gate-disconnect-browser" class="btn btn-secondary btn-sm hidden">Disconnect this browser</button>
         </div>
@@ -722,6 +724,8 @@
             <button type="button" id="vault-build-copy" class="compact-code code-copy hidden"
                     aria-label="Copy source commit"></button>
           </p>
+          <p id="vault-updates-help" class="muted-note hidden">Opening this screen pauses Wobbegong and locks your vault if it’s open. It checks for updates only when you ask.</p>
+          <button type="button" id="vault-updates" class="btn btn-secondary btn-sm hidden" aria-describedby="vault-updates-help">Version &amp; updates</button>
           <button type="button" id="btn-vault-disconnect-browser" class="btn btn-secondary btn-sm hidden">Disconnect this browser</button>
           <label id="verification-policy-label" class="checkbox-row hidden">
             <input type="checkbox" id="require-verified-contacts">

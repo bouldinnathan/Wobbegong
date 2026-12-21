@@ -50,11 +50,19 @@ public final class AppUpdates extends Activity {
     private boolean visible;
     private boolean awaitingPermission;
 
+    static boolean available(Activity activity) {
+        if (!"org.wobbegong.android.trial".equals(activity.getPackageName())) return false;
+        try {
+            ComponentName target = new ComponentName(activity, AppUpdates.class);
+            return activity.getPackageManager().getActivityInfo(target, 0).enabled;
+        } catch (PackageManager.NameNotFoundException | RuntimeException unavailable) {
+            return false;
+        }
+    }
+
     static void registerShortcut(Activity activity) {
         try {
-            // The debug manifest deliberately omits this activity and the install permission.
             ComponentName target = new ComponentName(activity, AppUpdates.class);
-            activity.getPackageManager().getActivityInfo(target, 0);
             ShortcutManager manager = activity.getSystemService(ShortcutManager.class);
             if (manager == null || manager.isRateLimitingActive()) return;
             for (ShortcutInfo item : manager.getDynamicShortcuts()) {
@@ -66,7 +74,7 @@ public final class AppUpdates extends Activity {
                 .setIntent(new Intent(Intent.ACTION_VIEW).setComponent(target))
                 .build();
             manager.addDynamicShortcuts(Collections.singletonList(shortcut));
-        } catch (PackageManager.NameNotFoundException | RuntimeException unavailable) {
+        } catch (RuntimeException unavailable) {
             // A disabled launcher shortcut must not prevent access to the vault.
         }
     }
@@ -221,7 +229,7 @@ public final class AppUpdates extends Activity {
         try {
             for (PackageInstaller.SessionInfo prior : installer.getMySessions()) {
                 if (getPackageName().equals(prior.getAppPackageName())) {
-                    installer.abandonSession(prior.getSessionId());
+                    abandon(installer, prior.getSessionId());
                 }
             }
             PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
@@ -313,6 +321,13 @@ public final class AppUpdates extends Activity {
     }
 
     static final class Policy {
+        static boolean canOpen(boolean trial, boolean currentPage, boolean mainFrame,
+                               boolean gesture, String method, String encodedPath,
+                               String query, String fragment) {
+            return trial && currentPage && mainFrame && gesture && "GET".equals(method)
+                && "/android/version-updates".equals(encodedPath) && query == null && fragment == null;
+        }
+
         static boolean newer(long installed, long candidate) {
             return candidate > installed && candidate <= 2_100_000_000L;
         }

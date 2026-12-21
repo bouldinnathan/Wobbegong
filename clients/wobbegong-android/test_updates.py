@@ -235,6 +235,19 @@ public class Check {
         assert !TransferPolicy.network(true, true, false, false, false);
         assert !TransferPolicy.network(true, true, true, true, false);
         assert !TransferPolicy.network(true, true, true, false, true);
+        String updates = "/android/version-updates";
+        assert Policy.canOpen(true, true, true, true, "GET", updates, null, null);
+        assert !Policy.canOpen(false, true, true, true, "GET", updates, null, null);
+        assert !Policy.canOpen(true, false, true, true, "GET", updates, null, null);
+        assert !Policy.canOpen(true, true, false, true, "GET", updates, null, null);
+        assert !Policy.canOpen(true, true, true, false, "GET", updates, null, null);
+        assert !Policy.canOpen(true, true, true, true, "POST", updates, null, null);
+        assert !Policy.canOpen(true, true, true, true, "GET", updates + "/other", null, null);
+        assert !Policy.canOpen(true, true, true, true, "GET", "/android/%76ersion-updates", null, null);
+        for (String suffix : new String[] {"", "extra"}) {
+            assert !Policy.canOpen(true, true, true, true, "GET", updates, suffix, null);
+            assert !Policy.canOpen(true, true, true, true, "GET", updates, null, suffix);
+        }
         byte[] cert = {1, 2};
         assert Policy.matches("app", cert, "app", cert.clone());
         assert !Policy.matches("app", cert, "wrong", cert);

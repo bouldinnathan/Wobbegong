@@ -110,9 +110,13 @@ router or storage service for other people.
 ## Update a signed trial
 
 The trial channel needs a published, signed APK before the first install.
-No Play Store or Google services are required. For an installed **Wobbegong
-Trial**, open it once, then long-press its launcher icon and choose
-**Version & updates**. The screen shows the installed version and build number.
+No Play Store or Google services are required. In **Wobbegong Trial**, choose
+**Version & updates** on the unlock screen or in **Account and Vault**.
+Opening it pauses Wobbegong and locks an open vault. You can also use the
+button on the startup error screen or long-press the launcher icon after
+the first launch if your launcher supports shortcuts.
+
+The screen shows the installed version and build number without going online.
 Tap **Check for updates** to download the universal APK from GitHub. This uses
 network data and exposes your IP address to GitHub. The app makes no update
 request until you tap the button.
@@ -124,8 +128,8 @@ and confirm the update. You can turn the permission off again in Android
 settings. Reopen the app and unlock your existing vault.
 
 If a download is interrupted, validation fails or you cancel, keep the
-installed app. Check the connection and free space, then retry from the
-shortcut. If the shortcut is unavailable, Android can also install a newer
+installed app. Check the connection and free space, then retry from
+**Version & updates**. If the app cannot open, Android can also install a newer
 APK over the same app with the same signer. Check the package and certificate
 against the publisher's independently verified values before the first install.
 **Never uninstall or clear app data to get around a signature conflict.**
