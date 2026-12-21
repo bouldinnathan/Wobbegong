@@ -4,6 +4,16 @@ use super::*;
 use crate::types::{RelayPlacementRequest, RelayPlacementsSnapshot};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
+// Compare advertised hosts locally. Different addresses do not establish
+// independent storage, and we never resolve names to make this choice.
+pub(super) fn advertised_host(hop: &RouteHop) -> String {
+    let endpoint = relay_pin_address(&hop.addr);
+    let host = endpoint
+        .rsplit_once(':')
+        .map_or(endpoint.as_str(), |(host, _)| host);
+    host.trim_end_matches('.').to_owned()
+}
+
 impl DaemonCore {
     pub(crate) async fn set_relay_placement(
         &self,
@@ -107,16 +117,11 @@ impl UploadPlacement {
             relays.extend(keys.iter().filter_map(|key| allowed.remove(key)));
         } else if limit.is_some_and(|n| n > 1 && usize::from(n) < relays.len()) {
             // Keep the eligible primary first. Prefer another advertised host
-            // before a second port on the same one. Never resolve names or
-            // infer that two addresses prove independent storage.
+            // before a second port on the same one.
             let mut hosts = BTreeSet::new();
-            let (mut first, others): (Vec<_>, Vec<_>) = relays.drain(..).partition(|hop| {
-                let endpoint = relay_pin_address(&hop.addr);
-                let host = endpoint
-                    .rsplit_once(':')
-                    .map_or(endpoint.as_str(), |(host, _)| host);
-                hosts.insert(host.trim_end_matches('.').to_owned())
-            });
+            let (mut first, others): (Vec<_>, Vec<_>) = relays
+                .drain(..)
+                .partition(|hop| hosts.insert(advertised_host(hop)));
             first.extend(others);
             *relays = first;
         }

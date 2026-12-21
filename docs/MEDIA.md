@@ -223,6 +223,10 @@ order. Overlapping requests share verified parts. If a router stalls for
 650 ms, a second eligible router can receive the same request. The first
 authenticated copy wins. A busy source or a timeout can be retried.
 Source preferences expire after 30 seconds and disappear on lock.
+When permitted sources have the same recent performance, development
+builds try another host before a second port on the first one. Both
+ports remain available if the other sources fail. This choice uses
+advertised addresses and makes no extra DNS requests.
 
 Closing the stream, including when a seek cancels the previous range,
 stops outstanding reads for that stream. The app checks access again
@@ -312,7 +316,11 @@ Development builds warn when two complete copies use the same host
 address, even on different ports. Losing that host or its network can
 make both copies unreachable. Check with the operators before relying on
 them for recovery. Different addresses can also share a disk or a network.
-The timestamp is the last check. Check again after a repair or network
+The timestamp and count describe the last check. Development builds
+show a separate warning if any router that reported a complete copy
+disconnects. Reconnecting with the same key at a new address clears
+that router’s warning. This sends no file request. A reconnected router
+could have lost the file, so check again after a repair or network
 change. Use **Relay copy** to choose another destination.
 
 In development builds, the browser also compares the last detailed DM

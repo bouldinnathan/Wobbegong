@@ -693,6 +693,15 @@ no credit. Keep payouts, markets and outside compute disabled.
   Sponsorship, grace and coordinated handoff still need work.
 
 - [ ] STORE-15 Support separate quotas on disks, NAS and authorized cloud stores. Check actual retrieval, owner withdrawal and correlated failures, including a whole operator going offline.
+
+  A local trial stopped the sender and two of three routers together to
+  simulate one operator going offline. A recipient with an empty media
+  store saved the file from the remaining router and reopened all three
+  parts after restart with no network. [Copy reports](MEDIA.md#encrypted-media-storage)
+  warn when previously checked routers disconnect. Tied reads try
+  different hosts before a second port. Independent operators, withdrawal
+  and separate disk, NAS and cloud quotas still need verification.
+
 - [ ] STORE-16 Enforce conversation retention, edit and retraction windows across managed quotes, indexes and restores. Keep independent grants separate from revocable references.
 
   Development builds [refresh draft quotes and clear obsolete search results](PRIVACY.md#edited-and-deleted-messages).

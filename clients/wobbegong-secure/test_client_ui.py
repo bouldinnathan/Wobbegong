@@ -2980,7 +2980,7 @@ globalThis.window = {
         if (path.endsWith("/deny-media")) mediaRouterFixture.media_denied_specs.push(body.peer_spec);
         else mediaRouterFixture.media_denied_specs = mediaRouterFixture.media_denied_specs.filter(spec => spec !== body.peer_spec);
       }
-      return Response.json({ unlocked: true, relay_addr: mediaRouterFixture.restore_targets[0]?.split("#")[0],
+      return Response.json({ unlocked: true, relay_addr: mediaRouterFixture.restore_targets?.[0]?.split("#")[0],
         relay_connections: mediaRouterFixture });
     }
     if (path === "/api/v1/account/public-handle") {
@@ -7907,6 +7907,24 @@ if (!relayDestination.children.some((option) => option.value === chosenSpec)) {
   if (placement.classList.contains("hidden") || placementMode.value !== "default" || placementReport()) {
     throw new Error("A DM without a saved router selection must use device defaults");
   }
+  // The daemon omits restore_targets when the last router disconnects.
+  const connectedRouters = mediaRouterFixture;
+  mediaRouterFixture = { entries: [] };
+  await openMesh();
+  await closeModalBtns[0].click();
+  if (!placementReport().includes("None of the routers")) {
+    throw new Error("Warn when all previously reported copies lose their router connections");
+  }
+  mediaRouterFixture = { entries: [primary], restore_targets: [alias] };
+  await openMesh();
+  await closeModalBtns[0].click();
+  if (placementReport() || attachmentRelayChecks.length + videoRelayChecks.length !== placementChecks ||
+      mediaDownloads.length !== downloadsBeforeGoal) {
+    throw new Error("Recognize the reconnected key at a new address without a probe or download");
+  }
+  mediaRouterFixture = connectedRouters;
+  await openMesh();
+  await closeModalBtns[0].click();
   placement.open = true;
   await selectPlacement("selected");
   await placementForm.dispatch("submit");

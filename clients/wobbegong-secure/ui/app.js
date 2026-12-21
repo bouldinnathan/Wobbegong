@@ -3872,8 +3872,12 @@
         !snapshot.placements || typeof snapshot.placements !== "object") return;
     state.relayPlacements = { revision: snapshot.revision, placements: new Map(Object.entries(snapshot.placements)) };
     renderRelayPlacement();
+    refreshRelayReportNotes();
+  }
+
+  function refreshRelayReportNotes() {
     // Leave open copy pickers, storage estimates and playback intact. The
-    // selected destinations can change in another browser after a check.
+    // selection and live router set can both change after a check.
     for (const note of document.querySelectorAll(".relay-placement-report")) {
       const report = relayPlacementReports.get(note);
       if (report) renderPlacementReport(note, report.contactId, report.relays);
@@ -4808,6 +4812,7 @@
     }
     state.streamConnected = false;
     clearSharedVideoActivity();
+    refreshRelayReportNotes();
     renderTopRibbon();
   }
 
@@ -4884,6 +4889,7 @@
           if (current()) {
             state.streamConnected = true;
             state.eventBackoffMs = 500;
+            refreshRelayReportNotes();
             renderInspectorMembersPane();
             renderTopRibbon();
             renderCallDeck();
@@ -4942,6 +4948,7 @@
         if (state.eventAbortController === controller) {
           state.eventAbortController = null;
           state.streamConnected = false;
+          refreshRelayReportNotes();
           clearDmStorageEstimate();
           renderInspectorMembersPane();
           clearStaleSavedDiscordView();
@@ -8635,7 +8642,8 @@
     const relayNote = el("watch-relay-status");
     relayNote.classList.toggle("hidden", !showRelays || !watch.relayStatus);
     const placement = watch.allowSync ? describePlacement(watch.contactId, watch.relayDetails) : "";
-    relayNote.textContent = showRelays ? [watch.relayStatus, placement].filter(Boolean).join(" ") : "";
+    relayNote.textContent = showRelays ? [watch.relayStatus, describeCopyConnections(watch.relayDetails), placement]
+      .filter(Boolean).join(" ") : "";
     renderRelayProbeDetails(el("watch-relay-details"), showRelays ? watch.relayDetails : null);
     note.classList.toggle("hidden", !attachment);
     const saveOffline = el("btn-watch-save-offline");
@@ -8704,11 +8712,33 @@
     return notes.join(" ");
   }
 
+  // A previous report survives disconnection. Count a router once, even
+  // across aliases. A connection alone never confirms the file is readable.
+  function describeCopyConnections(relays) {
+    // The daemon omits an empty list. An older daemon reporting live roles
+    // without the corresponding keys cannot support the comparison.
+    const entries = state.relayConnections?.entries;
+    const noRouters = Array.isArray(entries) && !entries.some(entry => ["primary", "standby"].includes(entry.role));
+    const targets = state.relayConnections?.restore_targets ?? (noRouters ? [] : null);
+    if (!state.unlocked || !state.streamConnected || !Array.isArray(relays) || !Array.isArray(targets)) return "";
+    const keyOf = spec => typeof spec === "string" && spec.match(/#([A-Za-z0-9_-]{43})$/)?.[1];
+    const complete = new Set(relays.filter(row => row.status === "complete")
+      .map(row => keyOf(row.relay_spec)).filter(Boolean));
+    if (!complete.size) return "";
+    const live = new Set(targets.map(keyOf));
+    const connected = [...complete].filter(key => live.has(key)).length;
+    if (connected === complete.size) return "";
+    return connected ? "Only " + connected + " of " + complete.size +
+      " routers that reported a complete copy remain connected. Check copies again before relying on them." :
+      "None of the routers that reported a complete copy are connected. Reconnect in Mesh or check for other copies.";
+  }
+
   const relayPlacementReports = new WeakMap();
   function renderPlacementReport(note, contactId, relays) {
-    note.textContent = describePlacement(contactId, relays);
-    note.classList.toggle("hidden", !note.textContent);
-    if (contactId && Array.isArray(relays)) relayPlacementReports.set(note, { contactId, relays });
+    const text = [describeCopyConnections(relays), describePlacement(contactId, relays)].filter(Boolean).join(" ");
+    if (note.textContent !== text) note.textContent = text;
+    note.classList.toggle("hidden", !text);
+    if (Array.isArray(relays)) relayPlacementReports.set(note, { contactId, relays });
     else relayPlacementReports.delete(note);
   }
 
@@ -8833,9 +8863,10 @@
     try {
       const status = await apiRequest("POST", path + "/check-video-relays", { include_details: true });
       if (watch === state.watchSession) {
-        watch.relayStatus = describeRelayCopies(status, watch.allowSync ? watch.contactId : null);
+        const report = rememberRelayProbeDetails(path, status, watch.attachment.blob_cid);
+        watch.relayStatus = "Last check " + report.checkedAt + " · " +
+          describeRelayCopies(status, watch.allowSync ? watch.contactId : null);
         watch.relayDetails = status.relays;
-        rememberRelayProbeDetails(path, status, watch.attachment.blob_cid);
       }
     } catch (_err) {
       watch.relayStatus = "Could not check relay copies.";
@@ -9790,6 +9821,7 @@
     const summary = makeEl("p", "muted-note");
     summary.setAttribute("role", "status");
     const placement = makeEl("p", "muted-note relay-placement-report");
+    placement.setAttribute("aria-live", "polite");
     const list = makeEl("ul", "relay-copy-details muted-note");
     list.setAttribute("aria-label", "Last relay check");
     const estimate = makeEl("div");
@@ -16987,6 +17019,7 @@
       refreshSeedTargets(relayRepairView);
     }
     refreshRelayCopyPickers();
+    refreshRelayReportNotes();
     renderNetwork();
     const ul = el("mesh-peers-list");
     ul.replaceChildren();

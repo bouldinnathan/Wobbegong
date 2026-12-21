@@ -130,10 +130,13 @@ impl SourceHealth {
             .retain(|_, (time, _)| time.elapsed() < OBSERVATION_TTL);
         self.expire_hints();
         // Distribute adjacent parts across equally ranked sources.
-        if !relays.is_empty() {
-            relays.rotate_left(index as usize % relays.len());
+        if relays.len() < 2 {
+            return;
         }
-        relays.sort_by_key(|hop| {
+        relays.rotate_left(index as usize % relays.len());
+        let mut seen = BTreeSet::new();
+        let mut ranked = Vec::with_capacity(relays.len());
+        for &hop in relays.iter() {
             let source = (handle, hop.hop_pk);
             let verified = self.recent.get(&source).map(|(_, ok)| *ok);
             let holder = self
@@ -142,13 +145,21 @@ impl SourceHealth {
                 .and_then(|(_, hint)| hint.has_chunk(count, index));
             // A failed read demotes even a self-reported holder. A reported
             // absence never disqualifies a permitted source as a fallback.
-            (
+            let rank = (
                 holder == Some(false),
                 verified == Some(false),
                 holder.is_none(),
                 verified != Some(true),
-            )
-        });
+            );
+            // Keep both read slots off the same stalled host when an equally
+            // ranked alternative exists. Keep all other ports as fallbacks.
+            let repeat = !seen.insert((rank, media_placement::advertised_host(hop)));
+            ranked.push((rank, repeat, hop));
+        }
+        ranked.sort_by_key(|&(rank, repeat, _)| (rank, repeat));
+        for (slot, (_, _, hop)) in relays.iter_mut().zip(ranked) {
+            *slot = hop;
+        }
     }
 }
 
@@ -279,9 +290,12 @@ fn availability_hints_prioritize_rare_parts_and_distinct_current_holders() {
 #[tokio::test]
 async fn media_range_fails_over_without_expanding_consent() {
     let root = tempfile::tempdir().unwrap();
-    let daemon = crate::DaemonHandle::spawn(DaemonConfig::new(root.path()))
-        .await
-        .unwrap();
+    let mut config = DaemonConfig::new(root.path());
+    // The default transport permits only 127.0.0.1. Use a second numeric
+    // loopback address for the other host, with no automatic discovery.
+    config.allow_pinned_remote_relays = true;
+    config.automatic_relay_discovery = false;
+    let daemon = crate::DaemonHandle::spawn(config).await.unwrap();
     let core = &daemon.core;
     core.create_account(CreateAccountRequest {
         alias: "Playback fixture".into(),
@@ -295,8 +309,15 @@ async fn media_range_fails_over_without_expanding_consent() {
     let mut servers = Vec::new();
     let mut hops = Vec::new();
     let (reads, mut requests) = tokio::sync::mpsc::unbounded_channel();
-    for number in 0..3 {
-        let server = OverlayNode::bind_loopback(true).await.unwrap();
+    for number in 0..4 {
+        let host = if number < 2 { 1 } else { 2 };
+        let server = OverlayNode::bind(OverlayConfig {
+            listen_addr: ([127, 0, 0, host], 0).into(),
+            relay_enabled: true,
+            ..OverlayConfig::default()
+        })
+        .await
+        .unwrap();
         let data = chunks[0].ciphertext.clone();
         let reads = reads.clone();
         server
@@ -307,8 +328,8 @@ async fn media_range_fails_over_without_expanding_consent() {
                     if let AppCall::ReplicaGetChunk { chunk_index, .. } = call {
                         let _ = reads.send(number);
                         match number {
-                            0 => tokio::time::sleep(ATTEMPT_TIMEOUT).await,
-                            1 => data[0] ^= 1,
+                            0 | 1 => tokio::time::sleep(ATTEMPT_TIMEOUT).await,
+                            3 => data[0] ^= 1,
                             _ => {}
                         }
                         return AppReply::ReplicaGetChunkResult {
@@ -332,25 +353,33 @@ async fn media_range_fails_over_without_expanding_consent() {
     tokio::time::timeout(Duration::from_secs(3), async {
         let allowed = || async { Ok(()) };
         let (_, part) = core
-            .fetch_authenticated_media_chunk(&hops, handle, 0, &cap, allowed)
+            .fetch_authenticated_media_chunk(&hops[..3], handle, 0, &cap, allowed)
             .await
             .unwrap();
         assert_eq!(part.as_slice(), b"verified video part");
-        for source in [0, 1, 2] {
-            assert_eq!(requests.try_recv(), Ok(source));
-        }
+        assert_eq!(requests.try_recv(), Ok(0));
+        assert_eq!(requests.try_recv(), Ok(2));
         core.fetch_authenticated_media_chunk(&hops, handle, 0, &cap, allowed)
             .await
             .unwrap();
         assert_eq!(requests.try_recv(), Ok(2));
-        for sources in [&hops[1..2], &hops[..0]] {
+        // Without prior observations, a corrupt response must still fall
+        // through to a permitted second port on the same host.
+        core.unlocked.lock().await.as_mut().unwrap().media_sources = SourceHealth::default();
+        let same_host = [hops[3].clone(), hops[2].clone()];
+        core.fetch_authenticated_media_chunk(&same_host, handle, 0, &cap, allowed)
+            .await
+            .unwrap();
+        assert_eq!(requests.try_recv(), Ok(3));
+        assert_eq!(requests.try_recv(), Ok(2));
+        for sources in [&hops[3..], &hops[..0]] {
             assert!(matches!(
                 core.fetch_authenticated_media_chunk(sources, handle, 0, &cap, allowed)
                     .await,
                 Err(DaemonError::NotFound(_))
             ));
         }
-        assert_eq!(requests.try_recv(), Ok(1));
+        assert_eq!(requests.try_recv(), Ok(3));
         assert!(requests.is_empty());
     })
     .await
