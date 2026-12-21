@@ -30,6 +30,15 @@ elsewhere.
 
 ## Product and platform limits
 
+- **DM edits during an outage** — Public Linux v0.1.3 and the staged
+  v0.1.4 build `5ead7d1a7922` can still send a queued edit after its
+  original was deleted. If an edit arrives first, the recipient can
+  see only the original text when it arrives later. On these builds,
+  wait for recipient delivery before editing and send important corrections
+  as a new message. Deletion cannot recall content already sent. The
+  [development fixes](PRIVACY.md#edited-and-deleted-messages) are in
+  `5c5d094` and `54f7cb7`.
+
 - [Headless clients](../README.md#headless-client) use the same locked
   vault model. Keep the browser on loopback. Use an SSH tunnel for remote
   pairing. Never expose the browser port.

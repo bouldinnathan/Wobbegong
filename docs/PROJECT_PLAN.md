@@ -33,6 +33,12 @@ marked **Stored remotely** and locked its vault. After the mailbox router
 restarted, the recipient reopened the vault and received that DM once.
 Unlocking the sender cleared the pending entry with a recipient receipt.
 
+**Release hold recommended.** The trial covered original messages.
+Source review found [two DM edit problems](LIMITATIONS.md#product-and-platform-limits)
+in this candidate and public v0.1.3. Include the queued deletion and
+out-of-order edit fixes before publishing a replacement. The earlier
+package checks apply to `5ead7d1a7922` only.
+
 ### Linux v0.1.3 release check
 
 The signed packages built from `0d8c678fa27c` passed the NET-28 trial on
