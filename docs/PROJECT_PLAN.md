@@ -670,7 +670,7 @@ expiry. A fresh client recovered it with the sender offline. A transient
 service enforced CPU and memory limits. Development builds also
 [check router identity on startup](LINUX_HOSTING.md#when-a-router-cannot-verify-its-identity)
 and [match the media database](LINUX_HOSTING.md#when-a-router-cannot-open-its-media-store)
-to the saved router. The checks cover startup and offline compaction.
+to the saved router at startup and during offline compaction.
 Upgrading an isolated v0.1.3 router with its media store unavailable
 stopped before creating a replacement. Restoring the store preserved the
 fingerprint and upload pause. The managed configuration record also caught
@@ -689,6 +689,11 @@ router withheld storage confirmation until restart on the original disk.
 During a live swap, `wbg router doctor` reported memory-only queuing.
 The recipient collected the DM once from memory with the sender locked.
 The warning cleared on restart and the router kept its identity.
+If a [running Linux router loses its media disk](LINUX_HOSTING.md#if-the-media-disk-changes-while-running),
+media reads and confirmations stop. A replacement mount stayed empty,
+`wbg router doctor` warned until restart and the original disk reopened
+with the same router identity. Replacing the database alone also stopped
+media access. Two-router DM delivery and receipts still worked.
 NAS hardware and Home Assistant deployment and upgrade checks remain open.
 
 **Exit** — A router contributes before registration, survives updates, links

@@ -1206,6 +1206,7 @@ impl DaemonCore {
                 }),
                 mailbox_pending,
                 mailbox_directory_detached,
+                media_store_detached: self.blockstore.router_store_detached(),
                 mailbox_evicted_since_start,
                 mailbox_expired_since_start,
                 mailbox_incomplete_queues_at_startup: self
@@ -1226,7 +1227,7 @@ impl DaemonCore {
     }
 
     fn media_storage_status(&self) -> Option<MediaStorageStatus> {
-        let space = HostSpace::measure(&self.config);
+        let space = HostSpace::measure(&self.config, &self.blockstore);
         // Observe reservations and committed bytes under the same lock order as staging.
         let mut staging = self
             .config
@@ -7975,8 +7976,8 @@ fn handle_overlay_rpc_call(call: AppCall, core: &DaemonCore) -> AppReply {
             accept_expiring,
             part_hashes,
         } => {
-            let result = if relay_capable {
-                let space = HostSpace::measure(&core.config);
+            let result = if relay_capable && !blockstore.router_store_detached() {
+                let space = HostSpace::measure(&core.config, blockstore);
                 core.replica_staging
                     .lock()
                     .map_err(|_| StageRefusal::Rejected)
@@ -8000,6 +8001,9 @@ fn handle_overlay_rpc_call(call: AppCall, core: &DaemonCore) -> AppReply {
                 Err(StageRefusal::Rejected)
             };
             let (expires_at_ms, verified_complete, refusal, uploads_paused) = match result {
+                Ok(_) if blockstore.router_store_detached() => {
+                    (None, None, Some(ReplicaStageRefusal::Rejected), false)
+                }
                 Ok(outcome) => {
                     // Admission and disk locks have been released. A retry of
                     // an already stored part is a successful response only.
@@ -8033,7 +8037,8 @@ fn handle_overlay_rpc_call(call: AppCall, core: &DaemonCore) -> AppReply {
         } => {
             let data = relay_capable
                 .then(|| replica_chunk(blockstore, &handle, chunk_index, unix_ms()))
-                .flatten();
+                .flatten()
+                .filter(|_| !blockstore.router_store_detached());
             if let Some(chunk) = &data {
                 core.record_replica_read(chunk.len() as u64);
             }
@@ -8045,6 +8050,7 @@ fn handle_overlay_rpc_call(call: AppCall, core: &DaemonCore) -> AppReply {
         } => relay_capable
             .then(|| replica_probe(blockstore, &handle, ciphertext_bytes, unix_ms()))
             .flatten()
+            .filter(|_| !blockstore.router_store_detached())
             .map_or_else(
                 || AppReply::Error {
                     message: "replica status unavailable".into(),

@@ -219,6 +219,27 @@ an unmarked legacy database, detect an older copy of the same store or
 verify that all hosted data survived. A layout where both the profile
 and all configuration records are gone can still look like a new install.
 
+### If the media disk changes while running
+
+On a development Linux router, **Media disk unavailable or changed** in
+`wbg router doctor` means the router lost access to its original
+`blocks/` directory or `blocks.db` file. It stops reading, storing and
+confirming media copies. Database-backed controls such as drain can
+also be unavailable. Message forwarding and mailbox delivery run
+separately. The warning stays on until restart.
+
+1. Check `wbg router doctor` for a separate mailbox warning. If queued
+   mail is in memory only, let recipients reconnect before stopping.
+2. Stop the router. Restore the original mount, directory and database.
+   Keep the database and its journal on the same disk.
+3. Restart the router. Run `wbg router doctor` and
+   `wbg router settings` again, then [check hosted data](#check-hosted-data-after-restoring-a-router).
+
+The router checks the directory and file before database operations.
+It measures available space on the original directory's filesystem.
+Always stop the service before moving storage. These checks cannot
+protect a write already in progress or detect damage inside the file.
+
 ### When a router cannot verify its mailbox
 
 If startup reports **Cannot verify this router's mailbox**, keep the

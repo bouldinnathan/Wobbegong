@@ -241,6 +241,9 @@ pub struct RouterStatus {
     /// frames may still reach a recipient from memory until shutdown.
     #[serde(default)]
     pub mailbox_directory_detached: bool,
+    /// The running Linux router lost the original media directory or database.
+    #[serde(default)]
+    pub media_store_detached: bool,
     /// Envelopes evicted under capacity pressure.
     #[serde(default)]
     pub mailbox_evicted_since_start: u64,

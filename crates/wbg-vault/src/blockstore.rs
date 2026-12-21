@@ -355,12 +355,69 @@ pub struct BlockStoreCompaction {
     pub database_bytes_after: u64,
 }
 
+// SQLite keeps the database open, but its journal and the host's free
+// space checks depend on the mount. A replacement with the same saved
+// store ID is still a different live database. Only a restart can rebind.
+#[cfg(target_os = "linux")]
+struct RouterVolume {
+    dir: fs::File,
+    dir_id: (u64, u64),
+    db_id: (u64, u64),
+    detached: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(target_os = "linux")]
+impl RouterVolume {
+    fn identity(meta: &fs::Metadata) -> (u64, u64) {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino())
+    }
+
+    fn capture(path: &Path, db: &fs::Metadata) -> Result<Self> {
+        use rustix::fs::{Mode, OFlags, open};
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let dir = fs::File::from(open(path, flags, Mode::empty()).map_err(std::io::Error::from)?);
+        let volume = Self {
+            dir_id: Self::identity(&dir.metadata()?),
+            db_id: Self::identity(db),
+            dir,
+            detached: false.into(),
+        };
+        if volume.detached(path) {
+            return Err(VaultError::InvalidInput(
+                "router media store changed while opening".into(),
+            ));
+        }
+        Ok(volume)
+    }
+
+    fn detached(&self, path: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        if self.detached.load(Ordering::Acquire) {
+            return true;
+        }
+        // Compare metadata without opening and closing another database
+        // descriptor. Closing it could release SQLite's process locks.
+        if !fs::symlink_metadata(path)
+            .is_ok_and(|meta| meta.is_dir() && Self::identity(&meta) == self.dir_id)
+            || !fs::symlink_metadata(path.join(BLOCKS_DB_FILENAME)).is_ok_and(|meta| {
+                meta.is_file() && meta.nlink() == 1 && Self::identity(&meta) == self.db_id
+            })
+        {
+            self.detached.store(true, Ordering::Release);
+        }
+        self.detached.load(Ordering::Acquire)
+    }
+}
+
 /// Isolated quota-bounded ciphertext `BlockStore` (`<block-dir>/blocks.db`).
 ///
 /// Holds opaque encrypted chunks keyed by `(blob_cid: [u8; 32], chunk_index: u32)`
 /// while strictly enforcing `max_total_bytes` and `max_chunk_bytes` ceilings.
 pub struct BlockStore {
     conn: Mutex<Connection>,
+    #[cfg(target_os = "linux")]
+    router_volume: Option<RouterVolume>,
     reserved_bytes: Arc<AtomicU64>,
     block_dir: Option<PathBuf>,
     max_total_bytes: AtomicU64,
@@ -425,8 +482,10 @@ impl BlockStore {
                 "max_chunk_bytes must be greater than zero".into(),
             ));
         }
-        let (mut conn, database, _) =
+        let (mut conn, database, _metadata) =
             checked_blockstore(block_dir, allow_create && expected.is_none())?;
+        #[cfg(target_os = "linux")]
+        let volume = RouterVolume::capture(block_dir, &_metadata)?;
         configure_blockstore_conn(&conn)?;
         let tx = conn.transaction()?;
         let binding = router_store_id(&tx, router_key, expected)?;
@@ -451,10 +510,13 @@ impl BlockStore {
         };
         tx.execute_batch(BLOCKSTORE_SCHEMA_SQL)?;
         tx.commit()?;
-        Ok((
-            Self::from_disk(conn, block_dir, max_total_bytes, max_chunk_bytes),
-            id,
-        ))
+        let store = Self::from_disk(conn, block_dir, max_total_bytes, max_chunk_bytes);
+        #[cfg(target_os = "linux")]
+        let store = Self {
+            router_volume: Some(volume),
+            ..store
+        };
+        Ok((store, id))
     }
 
     fn from_disk(
@@ -467,6 +529,8 @@ impl BlockStore {
             conn: Mutex::new(conn),
             reserved_bytes: Arc::default(),
             block_dir: Some(block_dir.to_path_buf()),
+            #[cfg(target_os = "linux")]
+            router_volume: None,
             max_total_bytes: AtomicU64::new(max_total_bytes),
             max_chunk_bytes,
         }
@@ -493,8 +557,8 @@ impl BlockStore {
     /// Returns an error if the store is missing, unsuitable for compaction, or SQLite
     /// cannot rebuild it.
     pub fn compact_existing(block_dir: &Path) -> Result<BlockStoreCompaction> {
-        let (conn, database, database_bytes_before) = checked_blockstore(block_dir, false)?;
-        Self::compact(conn, &database, database_bytes_before)
+        let (conn, database, metadata) = checked_blockstore(block_dir, false)?;
+        Self::compact(conn, &database, metadata.len())
     }
 
     /// Compacts only the already enrolled router store under the profile lease.
@@ -506,9 +570,9 @@ impl BlockStore {
         router_key: &[u8; 32],
         expected: &[u8; 32],
     ) -> Result<BlockStoreCompaction> {
-        let (conn, database, database_bytes_before) = checked_blockstore(block_dir, false)?;
+        let (conn, database, metadata) = checked_blockstore(block_dir, false)?;
         let _ = router_store_id(&conn, router_key, Some(expected))?;
-        Self::compact(conn, &database, database_bytes_before)
+        Self::compact(conn, &database, metadata.len())
     }
 
     fn compact(
@@ -543,6 +607,8 @@ impl BlockStore {
             conn: Mutex::new(conn),
             reserved_bytes: Arc::default(),
             block_dir: None,
+            #[cfg(target_os = "linux")]
+            router_volume: None,
             max_total_bytes: AtomicU64::new(max_total_bytes),
             max_chunk_bytes,
         })
@@ -2008,8 +2074,43 @@ impl BlockStore {
             .map_err(|_| VaultError::CorruptVault("negative block count".to_string()))
     }
 
+    /// True once this Linux router has lost its original media directory or database.
+    #[must_use]
+    pub fn router_store_detached(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Some(volume) = &self.router_volume {
+            return self
+                .block_dir
+                .as_deref()
+                .is_none_or(|path| volume.detached(path));
+        }
+        false
+    }
+
+    /// Free bytes for the running Linux router, measured on its original volume.
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn router_available_disk_bytes(&self) -> Option<u64> {
+        if self.router_store_detached() {
+            return None;
+        }
+        let stat = rustix::fs::fstatvfs(&self.router_volume.as_ref()?.dir).ok()?;
+        let size = if stat.f_frsize == 0 {
+            stat.f_bsize
+        } else {
+            stat.f_frsize
+        };
+        (size != 0).then(|| stat.f_bavail.saturating_mul(size))
+    }
+
     fn lock_conn(&self) -> Result<MutexGuard<'_, Connection>> {
-        self.conn.lock().map_err(|_| VaultError::LockPoisoned)
+        let conn = self.conn.lock().map_err(|_| VaultError::LockPoisoned)?;
+        if self.router_store_detached() {
+            return Err(VaultError::InvalidInput(
+                "router media store unavailable or changed".into(),
+            ));
+        }
+        Ok(conn)
     }
 }
 
@@ -2172,7 +2273,10 @@ fn delete_block_rows(conn: &Connection, key: &[u8]) -> Result<usize> {
 /// Open a single connection without initializing or changing an existing store.
 /// Publish a fresh schema atomically. A failed first boot can retry without
 /// leaving an empty file indistinguishable from a damaged database.
-fn checked_blockstore(block_dir: &Path, allow_create: bool) -> Result<(Connection, PathBuf, u64)> {
+fn checked_blockstore(
+    block_dir: &Path,
+    allow_create: bool,
+) -> Result<(Connection, PathBuf, fs::Metadata)> {
     if allow_create {
         let mut dirs = fs::DirBuilder::new();
         #[cfg(unix)]
@@ -2235,7 +2339,7 @@ fn checked_blockstore(block_dir: &Path, allow_create: bool) -> Result<(Connectio
         "SELECT blob_cid, chunk_index, byte_len, ciphertext FROM encrypted_blocks LIMIT 0",
     )
     .map_err(|_| VaultError::InvalidInput("the file is not a Wobbegong blockstore".into()))?;
-    Ok((conn, database, metadata.len()))
+    Ok((conn, database, metadata))
 }
 
 /// Only the complete absence of the binding table on a first enrollment is

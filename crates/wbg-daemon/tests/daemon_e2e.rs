@@ -3118,6 +3118,27 @@ async fn two_router_dms_and_receipts_recover_once_after_outage_and_restart() {
             .count(),
         1
     );
+    #[cfg(target_os = "linux")]
+    {
+        // A substitute volume must not lend the original DB its free
+        // space. Only media goes offline. The approved path still works.
+        let blocks = tmp.path().join("hub/blocks");
+        let parked = tmp.path().join("hub-media");
+        std::fs::rename(&blocks, &parked).unwrap();
+        std::fs::create_dir(&blocks).unwrap();
+        let state = hub_api.get("/api/v1/status").await.1;
+        assert_eq!(state["router"]["media_store_detached"], true);
+        assert_eq!(state["router"]["mailbox_directory_detached"], false);
+        assert!(state["media_storage"].is_null());
+        let during = send_trial_dm(&a, &ab, "media disk offline").await;
+        wait_for_trial_receipt(&a, &ab, &during, delivered).await;
+        std::fs::remove_dir(&blocks).unwrap();
+        std::fs::rename(&parked, &blocks).unwrap();
+        assert_eq!(
+            hub_api.get("/api/v1/status").await.1["router"]["media_store_detached"],
+            true
+        );
+    }
     drop(vault);
     alice.shutdown().await;
     bob.shutdown().await;
@@ -6242,6 +6263,40 @@ async fn owner_can_pause_new_relay_uploads_without_interrupting_existing_copies(
             .unwrap(),
         accepted(None)
     );
+    #[cfg(target_os = "linux")]
+    {
+        use std::fs;
+        let db = relay_dir.join("blocks/blocks.db");
+        let parked = relay_dir.join("original.db");
+        let read = || AppCall::ReplicaGetChunk {
+            handle: [2; 32],
+            chunk_index: 0,
+        };
+        let call = async |request| sender.overlay().call_direct(&hop, request).await.unwrap();
+        assert_eq!(
+            call(read()).await,
+            AppReply::ReplicaGetChunkResult {
+                chunk_index: 0,
+                data: Some(vec![7; 17])
+            }
+        );
+        fs::rename(&db, &parked).unwrap();
+        fs::write(&db, b"replacement").unwrap();
+        // Even an identical retry must not confirm detached storage.
+        assert_eq!(call(new_replica()).await, rejected(false));
+        assert_eq!(
+            call(read()).await,
+            AppReply::ReplicaGetChunkResult {
+                chunk_index: 0,
+                data: None
+            }
+        );
+        assert_eq!(cli(&["status"])["router"]["media_store_detached"], true);
+        assert_eq!(fs::read(&db).unwrap(), b"replacement");
+        fs::remove_file(&db).unwrap();
+        fs::rename(&parked, &db).unwrap();
+        assert_eq!(call(new_replica()).await, rejected(false));
+    }
     relay.shutdown().await;
     assert!(
         !BlockStore::open_default(&relay_dir.join("blocks"))

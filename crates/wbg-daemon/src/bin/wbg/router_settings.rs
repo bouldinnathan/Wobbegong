@@ -67,6 +67,12 @@ fn display_router(dir: &Path, drain: Option<&RouterDrainStatus>) -> Option<bool>
     if suffix.len() != 8 || !suffix.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
+    if router["media_store_detached"] == true {
+        println!(
+            "Media disk unavailable or changed. Stop the router and restore the original directory and database before restarting. Saved controls may be unavailable."
+        );
+        return None;
+    }
     let media = &status["media_storage"];
     let paused = drain
         .map(|state| state.draining || state.uploads_paused)

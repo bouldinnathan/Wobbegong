@@ -227,6 +227,10 @@ impl Report {
                 "Some mailbox items expired since startup. Check whether recipients can reconnect.",
             );
         }
+        if router["media_store_detached"] == true {
+            self.check("Media disk unavailable or changed. Media storage is offline. Stop the router and restore the original directory and database before restarting.");
+            return;
+        }
         let media = &status["media_storage"];
         if media["relay_uploads_paused"] == true {
             self.note("New media uploads are paused. Review wbg router settings.");
@@ -425,6 +429,7 @@ mod tests {
         assert!(!text.contains("PRIVATE") && !text.contains("192.0.2.33"));
         assert!(!text.contains("Mailbox recovery"));
         let mut restored = status.clone();
+        restored["router"]["media_store_detached"] = json!(true);
         restored["router"]["mailbox_directory_detached"] = json!(true);
         restored["router"]["mailbox_incomplete_queues_at_startup"] = json!(1);
         restored["router"]["mailbox_pending"] = json!(0);
@@ -434,6 +439,7 @@ mod tests {
         let text = incomplete.lines.join("\n");
         assert!(incomplete.attention && text.contains("Mailbox recovery was incomplete"));
         assert!(text.contains("memory only") && text.contains("original mailbox disk"));
+        assert!(text.contains("Media disk unavailable") && !text.contains("room for new"));
         assert!(!text.contains("PRIVATE") && !text.contains("192.0.2.33"));
         network["active_strict"] = json!(true);
         network["diagnostics"]["last_shared_router_hold_ms"] = json!(8);

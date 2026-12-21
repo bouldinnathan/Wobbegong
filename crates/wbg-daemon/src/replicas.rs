@@ -26,27 +26,21 @@ pub(crate) enum HostSpace {
 }
 
 impl HostSpace {
-    pub(crate) fn measure(config: &crate::DaemonConfig) -> Self {
+    pub(crate) fn measure(config: &crate::DaemonConfig, store: &BlockStore) -> Self {
         if !config.managed_router {
             return Self::Unmanaged;
         }
         #[cfg(target_os = "linux")]
         {
-            let Ok(stat) = rustix::fs::statvfs(config.data_dir.join("blocks")) else {
-                return Self::Unknown;
-            };
-            let size = if stat.f_frsize == 0 {
-                stat.f_bsize
-            } else {
-                stat.f_frsize
-            };
-            if size == 0 {
-                return Self::Unknown;
-            }
-            Self::Available(stat.f_bavail.saturating_mul(size))
+            store
+                .router_available_disk_bytes()
+                .map_or(Self::Unknown, Self::Available)
         }
         #[cfg(not(target_os = "linux"))]
-        Self::Unmanaged
+        {
+            let _ = store;
+            Self::Unmanaged
+        }
     }
 
     pub(crate) fn capacity(self, pending: u64) -> u64 {
