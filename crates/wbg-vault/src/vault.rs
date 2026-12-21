@@ -3617,7 +3617,8 @@ impl VaultDb {
                         AND EXISTS (SELECT 1 FROM contacts c WHERE c.contact_id = m.scope_id)))
                     AND (?4 IS NULL OR json_extract(a.value, '$.mime') = ?4)
                     AND (NOT ?12 OR json_extract(a.value, '$.mime') IN
-                        ('video/webm', 'video/mp4', 'video/ogg'))
+                        ('video/webm', 'video/mp4', 'video/ogg', 'video/quicktime',
+                         'video/x-m4v', 'video/matroska', 'video/x-matroska'))
                     AND (NOT ?13 OR json_extract(a.value, '$.mime') IN
                         ('image/png', 'image/jpeg', 'image/webp'))
                     AND (?7 IS NULL OR

@@ -489,8 +489,11 @@ keeps the same account through restarts, network changes and updates.
 - [x] MEDIA-02 Separate session playback from offline retention. Queue saves with per-item progress and cancellation. Recover partial saves.
 - [ ] MEDIA-03 Improve adaptive playback, source switching, formats and hardware decoding. Development builds [warn before full video transfers](MEDIA.md#video-transfer-and-playback). Keep YouTube in its consented official player with provider ads and availability.
   Uploaded videos support [range retries](MEDIA.md#resume-an-offline-save)
-  and failover between approved sources. Adaptive renditions, broader
-  format compatibility and hardware decoding remain open.
+  and failover between approved sources. In development builds, directly
+  uploaded MOV, M4V and MKV files also support authenticated byte ranges.
+  Chromium loaded a VP8 MKV through the Linux-hosted Android engine and
+  the original download matched byte for byte. Adaptive renditions,
+  device codec coverage and hardware decoding remain open.
 - [x] MEDIA-04 Synchronize play, pause, seek, late join and reconnect for uploads and authorized YouTube sessions.
 - [ ] MEDIA-05 Replace periodic capture frames with endpoint-encrypted, congestion-controlled audio and video. Verify native capture, consent and reconnect.
 - [ ] MEDIA-06 [implemented] Clear screen sharing on both ends after stop, permission loss or disconnect. Check stale frames across browsers and devices.
@@ -510,8 +513,10 @@ keeps the same account through restarts, network changes and updates.
 - [x] MEDIA-12 Search authorized shared collections before contacting a provider. Strip known tracking from links without breaking signatures, offer the original and fetch previews only with permission.
 - [ ] MEDIA-13 Preserve originals by default for downloads and seeding. [Original downloads](MEDIA.md#download-an-original-video) cover desktop, paired browsers and the Android development build. Check the Android system picker on a phone. Allow separately authorized lower-quality streams, cellular limits and temporary extra replicas for popular items.
   [Original video downloads](MEDIA.md#download-an-original-video) preserve
-  the uploaded bytes in the desktop and paired browser. Native export,
-  alternative renditions and temporary demand-based copies remain open.
+  the uploaded bytes in the desktop and paired browser. Android's export
+  request and file type checks cover the extra containers. Verification
+  with the system picker, alternative renditions and temporary demand-based
+  copies remain open.
 - [ ] MEDIA-14 Add temporary guest meetings, host controls, listen-only broadcasts and device handoff. Distinguish public streams and gate recording and transcripts on consent.
 - [x] MEDIA-15 Support gaming channels, per-channel transmit controls and accessibility shortcuts. Expose conflicting hotkeys and degrade video before voice.
 

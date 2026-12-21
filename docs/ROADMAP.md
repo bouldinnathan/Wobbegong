@@ -501,8 +501,9 @@ request to Commons. Availability depends on whether a copy still exists.
 ### Embedded video and replay
 
 Uploaded video attachments open on request. Viewers can open a file for the
-session or keep a verified encrypted copy for offline replay. WebM, MP4 and
-Ogg session playback uses browser byte ranges and authenticates each encrypted
+session or keep a verified encrypted copy for offline replay. Development
+builds support byte ranges for WebM, MP4, Ogg, MOV, M4V and MKV originals.
+The player requests parts as needed. The daemon authenticates each encrypted
 chunk before sending it to the player. The daemon keeps up to 8 MiB of recently
 fetched ciphertext in memory for seeks and reuse until the vault locks.
 **Keep offline** reuses those bytes and verifies the complete attachment before
@@ -559,7 +560,7 @@ Recipients can play or keep the video through Wobbegong while an encrypted
 copy is available.
 [Commons reuse guidance](https://commons.wikimedia.org/wiki/Commons:Reuse)
 
-The DM composer's **Video** picker finds saved WebM, MP4, and Ogg videos by
+The DM composer's **Video** picker finds [supported videos](MEDIA.md#video-transfer-and-playback) by
 filename across DMs. **Available offline only** limits results to copies on
 this device. Add an uploaded or Commons video directly to the draft. Reuse
 the original reference within the same DM. After confirming permission,

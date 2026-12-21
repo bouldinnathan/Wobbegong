@@ -52,7 +52,7 @@ Downloading does not turn on offline saving. An existing **Save as you watch**
 choice can still finish when all parts arrive.
 
 In the **Android development build**, tap **Download original** on an uploaded
-MP4, WebM or Ogg video up to 64 MiB. Choose a destination in the Android file
+MP4, WebM, Ogg, MOV, M4V or MKV video up to 64 MiB. Choose a destination in the Android file
 picker. Wobbegong locks while you are away. Unlock it, return to that same
 video, tap **Download original** again and confirm **Save video**. Keep the
 app open until it finishes. The app verifies video parts as it writes the
@@ -202,12 +202,20 @@ this device. Relay copies keep their own retention policy.
 In development builds, Wobbegong asks the browser locally whether it
 recognizes the attachment's video type. A warning leaves you free to try
 playback. A recognized container can still use an unsupported codec.
-Formats outside WebM, MP4 and Ogg require the whole file. The buttons
+MP4, WebM and Ogg support playback in parts. Development builds also
+support MOV (`video/quicktime`), M4V (`video/x-m4v`) and MKV
+(`video/matroska` or `video/x-matroska`) for uploaded originals.
+Wobbegong uses the declared media type. Renaming a file cannot enable
+streaming. Playback depends on the browser and device. Wobbegong does
+not convert the original or select a lower bitrate. The browser may
+still request the entire file during playback.
+
+Other video types require the whole file before playback. The buttons
 show the file size when known. **Open full video for this session** keeps
 the copy temporary. **Open full video and keep offline** also requests
 an encrypted copy on this device. Reading the message starts neither action.
 
-The WebM, MP4, and Ogg player checks this device for a saved copy and any
+The streaming player checks this device for a saved copy and any
 parts cached during the current session. The check sends no request to a
 relay or provider. Playback can fetch missing parts from connected relays.
 The player reads up to three requested parts at once and returns them in
@@ -257,7 +265,7 @@ If the range player fails, **Fetch full file** also completes an active
 using the full file while you free space and retry the staged save.
 
 In **Account and Vault**, enable **Automatically save DM videos as I watch**
-to start saving when you play a WebM, MP4, or Ogg attachment from a DM or
+to start saving when you stream a supported attachment from a DM or
 from the video picker. The preference starts off and is saved in this browser.
 Already saved videos play from their existing copy. If another video has an
 active save, playback continues for the session and the first save keeps its
@@ -1102,7 +1110,7 @@ saved revision and carries its attribution into the draft.
 If a relay copy is unavailable, retry or choose **Check current Commons
 revision** to contact Commons separately.
 
-In a DM, choose **Video** to find saved WebM, MP4, and Ogg video attachments by
+In a DM, choose **Video** to find [streamable videos](#video-transfer-and-playback) by
 filename across your DMs, including older messages. **Available offline only**
 shows files with a complete set of chunks on this device and hides provider
 search. Wobbegong authenticates the bytes when it opens or copies a video.

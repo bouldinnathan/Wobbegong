@@ -300,6 +300,10 @@ pub(crate) fn playable_video_type(attachment: &AttachmentRef) -> Result<&'static
         "video/webm" => "video/webm",
         "video/mp4" => "video/mp4",
         "video/ogg" => "video/ogg",
+        "video/quicktime" => "video/quicktime",
+        "video/x-m4v" => "video/x-m4v",
+        "video/matroska" => "video/matroska",
+        "video/x-matroska" => "video/x-matroska",
         _ => {
             return Err(DaemonError::InvalidInput(
                 "unsupported video container".into(),

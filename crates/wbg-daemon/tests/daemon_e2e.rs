@@ -4375,12 +4375,19 @@ async fn saved_gif_is_previewed_locally_and_staged_for_another_dm() {
     let mut mislabeled = attributed(&uploaded_video, 83, "Wrong_copy.webm", &webm);
     mislabeled["commons_source"]["revision"] = json!("0".repeat(40));
     let mut attachments = vec![saved_gif.clone(), saved_video.clone(), mislabeled];
-    for (extension, mime) in [
+    let video_formats = [
         ("webm", "video/webm"),
         ("mp4", "video/mp4"),
         ("ogv", "video/ogg"),
-        ("bin", "application/octet-stream"),
-    ] {
+        ("mov", "video/quicktime"),
+        ("m4v", "video/x-m4v"),
+        ("mkv", "video/matroska"),
+        ("legacy.mkv", "video/x-matroska"),
+    ];
+    for (extension, mime) in video_formats
+        .into_iter()
+        .chain([("bin", "application/octet-stream")])
+    {
         let (code, uploaded) = alice_api
             .post(
                 "/api/v1/media/upload",
@@ -4460,9 +4467,23 @@ async fn saved_gif_is_previewed_locally_and_staged_for_another_dm() {
         .await;
     assert_eq!(code, 200);
     let uploaded_videos = uploaded_videos["entries"].as_array().unwrap();
-    assert_eq!(uploaded_videos.len(), 3);
-    for (entry, extension) in uploaded_videos.iter().zip(["webm", "mp4", "ogv"]) {
+    assert_eq!(uploaded_videos.len(), video_formats.len());
+    for (entry, (extension, mime)) in uploaded_videos.iter().zip(video_formats) {
         assert_eq!(entry["filename"], format!("Uploaded lantern.{extension}"));
+        let path = format!(
+            "/media/video/{}/{}/local",
+            pct_seg(message_id),
+            entry["attachment_index"]
+        );
+        let (headers, body) = alice_api.video_range(&path, "bytes=6-14").await;
+        assert!(headers.starts_with("HTTP/1.1 206 "));
+        assert!(
+            headers
+                .to_ascii_lowercase()
+                .lines()
+                .any(|header| header == format!("content-type: {mime}"))
+        );
+        assert_eq!(body, b"inventory");
         assert_eq!(entry["message_id"], message_id);
         assert_eq!(entry["contact_id"], ids[1]);
         assert_eq!(entry["uploaded_video"], true);

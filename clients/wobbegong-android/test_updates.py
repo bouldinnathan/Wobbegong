@@ -153,6 +153,15 @@ public class Check {
         assert channel.accepts("video/webm", 67108864);
         Source ogg = Source.parse(dm + "1/ogg/1");
         assert ogg.accepts("video/ogg", 1) && ogg.filename.equals("video.ogv");
+        for (String[] format : new String[][] {
+                {"quicktime", "mov"}, {"x-m4v", "m4v"}, {"x-matroska", "mkv"}, {"matroska", "mkv"}}) {
+            Source clip = Source.parse(dm + "0/" + format[0] + "/4");
+            assert clip.endpoint.equals(video.endpoint) && clip.filename.equals("video." + format[1]);
+            assert clip.accepts("video/" + format[0], 4) && !clip.accepts("video/" + format[0], 3);
+            assert !clip.accepts("video/mp4", 4);
+            assert Source.parse(dm + "0/" + format[1] + "/4") == null;
+        }
+        assert !Source.parse(dm + "0/x-matroska/4").accepts("video/matroska", 4);
         for (String bad : new String[] {"../0/mp4/4", "01/mp4/4", "10000/mp4/4", "0/avi/4",
                                        "0/mp4/0", "0/mp4/04", "0/mp4/67108865"}) {
             assert Source.parse(dm + bad) == null;

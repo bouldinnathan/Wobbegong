@@ -8115,8 +8115,16 @@
     return controls;
   }
 
+  // Match the gateway's exact declared types. Extensions are for safe export
+  // names only. The Android picker receives the original MIME subtype.
+  const RANGE_VIDEO_SUFFIXES = new Map([
+    ["video/webm", "webm"], ["video/mp4", "mp4"], ["video/ogg", "ogv"],
+    ["video/quicktime", "mov"], ["video/x-m4v", "m4v"],
+    ["video/x-matroska", "mkv"], ["video/matroska", "mkv"],
+  ]);
+
   function supportsVideoRanges(attachment) {
-    return ["video/webm", "video/mp4", "video/ogg"].includes(attachment?.mime);
+    return RANGE_VIDEO_SUFFIXES.has(attachment?.mime);
   }
 
   function videoRangeUrl(messageId, attachmentIndex) {
@@ -8134,7 +8142,7 @@
   }
 
   function videoExportName(att) {
-    const suffix = { "video/mp4": "mp4", "video/webm": "webm", "video/ogg": "ogv" }[att.mime];
+    const suffix = RANGE_VIDEO_SUFFIXES.get(att.mime);
     const name = String(att.filename || "");
     // Keep ordinary names. Never let a sender choose a path, a disguised
     // executable extension or a bidirectional override in the suggested name.

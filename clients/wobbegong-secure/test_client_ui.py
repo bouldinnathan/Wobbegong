@@ -2126,7 +2126,12 @@ class WobbegongSecureClientTests(unittest.TestCase):
                         "total_bytes": 3,
                         "chunk_count": 1,
                     },
-                    video_ref("full-only.mov", "video/quicktime"),
+                    # A familiar extension must never opt an unknown MIME type into streaming.
+                    video_ref("full-only.mp4", "video/x-msvideo"),
+                    video_ref("camera.MOV", "video/quicktime"),
+                    video_ref("episode.m4v", "video/x-m4v"),
+                    video_ref("film.mkv", "video/x-matroska"),
+                    video_ref("archive.exe", "video/matroska"),
                 ],
                 "embed": None,
                 "receipt_state": "read_by_recipient",
@@ -2350,7 +2355,7 @@ class FakeElement {
   }
   getAttribute(k) { return this.attributes[k] || null; }
   removeAttribute(k) { delete this.attributes[k]; if (k === "src") { this.src = ""; } }
-  canPlayType(mime) { return mime === "video/quicktime" ? "" : "maybe"; }
+  canPlayType(mime) { return ["video/quicktime", "video/x-msvideo"].includes(mime) ? "" : "maybe"; }
   play() {
     this.paused = false;
     if (this.srcObject?.frameSize) {
@@ -2420,7 +2425,10 @@ class FakeElement {
     }
     return [];
   }
-  click() { return this.dispatch("click"); }
+  click() {
+    if (this.tagName === "A" && this.download) savedDownloadNames.push(this.download);
+    return this.dispatch("click");
+  }
   getContext() {
     return {
       fillStyle: "", strokeStyle: "", lineWidth: 1, font: "",
@@ -2585,6 +2593,7 @@ const sharedCommonsGif = {
 let sharedCommonsGifOnDisk = true;
 const sharedCommonsTransfers = [];
 const mediaDownloads = [];
+const savedDownloadNames = [];
 const storageInventoryCalls = [];
 const storageCleanupCalls = [];
 let offlineCacheFailure = "quota";
@@ -7149,8 +7158,8 @@ if (videoRequests().length || videoCopyStatusCalls.length) {
   throw new Error("Browsing the DM must not open attached video or check its local copy");
 }
 {
-  const card = attachmentCard("full-only.mov");
-  const requests = () => mediaDownloads.filter(({ attachment }) => attachment.mime === "video/quicktime");
+  const card = attachmentCard("full-only.mp4");
+  const requests = () => mediaDownloads.filter(({ attachment }) => attachment.mime === "video/x-msvideo");
   const button = label => findNodes(card, node => node.tagName === "BUTTON" && node.textContent === label)[0];
   const open = button("Open full video for this session (3 B)");
   if (!/may not play/i.test(collectText(card)) || !open || !button("Open full video and keep offline (3 B)") ||
@@ -7159,7 +7168,7 @@ if (videoRequests().length || videoCopyStatusCalls.length) {
   }
   await open.click();
   if (requests().length !== 1 || requests()[0].cache_on_disk !== false ||
-      !collectText(attachmentCard("full-only.mov")).includes("Open for this session")) {
+      !collectText(attachmentCard("full-only.mp4")).includes("Open for this session")) {
     throw new Error("Opening a full video for this session should fetch it once without saving it");
   }
 }
@@ -7320,6 +7329,32 @@ if (!videoCopyNote.textContent.includes("Available offline on this device") ||
 }
 await globalThis.document.dispatch("keydown", { key: "Escape" });
 videoCopyStatus = { saved_chunks: 0, available_chunks: 1, total_chunks: 2 };
+for (const [index, name, mime, safeName] of [
+  [6, "camera.MOV", "video/quicktime", "camera.MOV"],
+  [7, "episode.m4v", "video/x-m4v", "episode.m4v"],
+  [8, "film.mkv", "video/x-matroska", "film.mkv"],
+  [9, "archive.exe", "video/matroska", "video.mkv"],
+]) {
+  const card = attachmentCard(name);
+  const action = label => findNodes(card, n => n.tagName === "BUTTON" && n.textContent === label)[0];
+  const requests = () => mediaDownloads.filter(({ attachment }) => attachment.filename === name);
+  const before = [videoRetentionCalls.length, videoRelayChecks.length, savedDownloadNames.length];
+  if (!action("Open video for this session") || requests().length || /fetches the whole video/i.test(collectText(card)) ||
+      (mime === "video/quicktime" && !/may not play/i.test(collectText(card)))) {
+    throw new Error("Declared range formats need a playback choice and the browser's compatibility warning");
+  }
+  await action("Open video for this session").click();
+  if (sessionPlayer.src !== "/media/video/seed-read-msg-1/" + index || requests().length ||
+      !isDeepStrictEqual(before, [videoRetentionCalls.length, videoRelayChecks.length, savedDownloadNames.length])) {
+    throw new Error("Range playback must not download a full video, request retention or probe relays");
+  }
+  await document.dispatch("keydown", { key: "Escape" });
+  await action("Download original").click();
+  if (requests().length !== 1 || requests()[0].cache_on_disk !== false || requests()[0].attachment.mime !== mime ||
+      savedDownloadNames.length !== before[2] + 1 || savedDownloadNames.at(-1) !== safeName) {
+    throw new Error("Explicit export must preserve " + mime + " and suggest a safe filename");
+  }
+}
 const saveFromAttachment = findNodes(attachmentCard("session.webm"), (node) =>
   node.tagName === "BUTTON" && node.textContent === "Save as you watch")[0];
 await saveFromAttachment.click();

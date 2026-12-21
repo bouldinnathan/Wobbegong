@@ -33,7 +33,8 @@ final class DocumentExport {
     private static final String VIDEO = "/android/video-export/";
     private static final Pattern CHANNEL = Pattern.compile(ARCHIVE + "([1-9][0-9]{0,19}/[1-9][0-9]{0,19})");
     private static final Pattern CLIP = Pattern.compile(VIDEO
-        + "((?:dm|chmsg)-[0-9]{1,20}-[0-9a-f]{8}/(?:0|[1-9][0-9]{0,3}))/(mp4|webm|ogg)/([1-9][0-9]{0,7})");
+        + "((?:dm|chmsg)-[0-9]{1,20}-[0-9a-f]{8}/(?:0|[1-9][0-9]{0,3}))/"
+        + "(mp4|webm|ogg|quicktime|x-m4v|x-matroska|matroska)/([1-9][0-9]{0,7})");
     private static final Pattern SESSION_TOKEN = Pattern.compile("[0-9a-f]{64}");
     private static final int MAX_ARCHIVE_BYTES = 32 * 1024 * 1024;
     private static final int MAX_VIDEO_BYTES = 64 * 1024 * 1024;
@@ -331,8 +332,17 @@ final class DocumentExport {
                 return null;
             }
             String type = video.group(2);
+            String extension;
+            switch (type) {
+                case "ogg": extension = "ogv"; break;
+                case "quicktime": extension = "mov"; break;
+                case "x-m4v": extension = "m4v"; break;
+                case "x-matroska":
+                case "matroska": extension = "mkv"; break;
+                default: extension = type;
+            }
             return new Source(path, "/media/video/" + video.group(1), "video/" + type,
-                "video." + (type.equals("ogg") ? "ogv" : type), bytes);
+                "video." + extension, bytes);
         }
 
         boolean video() {
