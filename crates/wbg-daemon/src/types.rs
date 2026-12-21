@@ -215,6 +215,11 @@ pub struct RouterStatus {
     /// Envelopes dropped after 30 days without an enqueue for the target.
     #[serde(default)]
     pub mailbox_expired_since_start: u64,
+    /// Queue files with unparsed bytes at startup due to a truncated or invalid
+    /// frame or the scan limit. This counts files independently of expiry or
+    /// eviction and cannot establish whether any messages were lost.
+    #[serde(default)]
+    pub mailbox_incomplete_queues_at_startup: usize,
 }
 
 /// The selected vault's policy for outgoing private communications.

@@ -157,8 +157,15 @@ Have the recipient disconnect and wait for **Stored remotely** on a new
 test DM. Stop the sender too. Back up the stopped router as described above.
 
 After restoring the router, compare the saved fingerprint, limits, copy
-count and expiry before allowing either client back online. Start only the
-recipient. Check that the queued message appears once. On the earlier
+count and expiry before allowing either client back online. On development
+builds, run `wbg router doctor` before restarting again. If it reports
+**Mailbox recovery was incomplete at startup**, keep the original backup
+untouched. A queue contained data the router could not load. It keeps
+usable entries up to the first unreadable frame, subject to the usual
+expiry and capacity limits. A later restart can show a clean queue after
+compaction. It cannot establish whether all the original entries survived.
+
+Start only the recipient. Check that the queued message appears once. On the earlier
 attachment, [verify the full copy](MEDIA.md#verify-a-full-relay-copy) from
 the restored router. This development check reads every part from that
 router even when another copy exists. Bring the sender back online and

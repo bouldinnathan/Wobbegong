@@ -39,6 +39,7 @@ pub(crate) struct TunnelMailboxStore {
     last_sweep: Option<SystemTime>,
     evictions: u64,
     expirations: u64,
+    pub(crate) incomplete_queues_at_startup: usize,
 }
 
 impl TunnelMailboxStore {
@@ -57,6 +58,7 @@ impl TunnelMailboxStore {
             last_sweep: None,
             evictions: 0,
             expirations: 0,
+            incomplete_queues_at_startup: 0,
         };
 
         if let Some(dir) = store.mailbox_dir.clone() {
@@ -376,7 +378,13 @@ impl TunnelMailboxStore {
                 .modified()
                 .unwrap_or_else(|_| SystemTime::now())
                 .min(SystemTime::now());
-            candidates.push((modified, name_str.to_string(), hop_pk, entry.path()));
+            candidates.push((
+                modified,
+                name_str.to_string(),
+                hop_pk,
+                entry.path(),
+                meta.len(),
+            ));
         }
 
         candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
@@ -384,10 +392,15 @@ impl TunnelMailboxStore {
         let mut loaded_hops: Vec<[u8; 32]> = Vec::with_capacity(candidates.len());
         let mut dummy_compacted = Vec::new();
 
-        for (modified, _, hop_pk, path) in candidates {
+        for (modified, _, hop_pk, path, file_bytes) in candidates {
             loaded_hops.push(hop_pk);
-            let frames = read_validated_envelopes(&path)
+            let (frames, validated_bytes) = read_validated_envelopes(&path)
                 .map_err(|_| OverlayError::Transport("mailbox file read failed"))?;
+            // Count each incomplete file once, before compaction. Fully parsed
+            // frames still count as validated if they later expire or are evicted.
+            if validated_bytes < file_bytes {
+                self.incomplete_queues_at_startup += 1;
+            }
             for env in frames {
                 if modified.elapsed().is_ok_and(|age| age >= MAX_MAILBOX_IDLE) {
                     self.expirations = self.expirations.saturating_add(1);
@@ -575,8 +588,9 @@ fn read_complete(reader: &mut impl Read, bytes: &mut [u8]) -> io::Result<bool> {
 
 /// Reads concatenated `WBG0` `SealedEnvelope` frames from `path`, validating each frame
 /// strictly via [`SealedEnvelope::from_wire_bytes`]. Stops cleanly if trailing bytes are
-/// truncated or corrupted.
-fn read_validated_envelopes(path: &Path) -> io::Result<Vec<SealedEnvelope>> {
+/// truncated or corrupted. Also returns the size of the entire valid prefix,
+/// including any frames displaced from the bounded ring.
+fn read_validated_envelopes(path: &Path) -> io::Result<(Vec<SealedEnvelope>, u64)> {
     const MAX_SCAN_BYTES: usize = MAX_TUNNEL_MAILBOX_DISK_BYTES.saturating_mul(2);
 
     let mut reader = BufReader::new(File::open(path)?);
@@ -598,9 +612,8 @@ fn read_validated_envelopes(path: &Path) -> io::Result<Vec<SealedEnvelope>> {
         if !read_complete(&mut reader, &mut wire[5..])? {
             break;
         }
-        scanned_bytes = scanned_bytes.saturating_add(frame_len);
-
         if let Ok(env) = SealedEnvelope::from_wire_bytes(wire) {
+            scanned_bytes = scanned_bytes.saturating_add(frame_len);
             if ring.len() >= MAX_TUNNEL_MAILBOX_FRAMES {
                 ring.pop_front();
             }
@@ -610,7 +623,7 @@ fn read_validated_envelopes(path: &Path) -> io::Result<Vec<SealedEnvelope>> {
         }
     }
 
-    Ok(Vec::from(ring))
+    Ok((Vec::from(ring), scanned_bytes as u64))
 }
 
 #[test]

@@ -729,6 +729,7 @@ struct NodeState {
     inbound_router_pins: RwLock<Vec<RouteHop>>,
     forwarding_changed: Notify,
     forwarding_waiters: Semaphore,
+    mailbox_incomplete_queues_at_startup: usize,
     tunnel_mailboxes: Arc<Mutex<TunnelMailboxStore>>,
     relay_bind_gates: StdMutex<HashMap<[u8; 32], Weak<Mutex<()>>>>,
     relay_selection: Mutex<()>,
@@ -1039,9 +1040,6 @@ impl OverlayNode {
             None => HopKeyPair::generate()?,
         };
 
-        let mut mailbox_store = TunnelMailboxStore::open(config.mailbox_dir, config.relay_enabled)?;
-        let (_, evicted, expired) = mailbox_store.maintenance(std::time::SystemTime::now());
-
         let listener = if let Some(interface) = config.tcp_interface.as_deref() {
             let socket = tcp_socket_on_interface(config.listen_addr, interface)?;
             socket
@@ -1069,6 +1067,12 @@ impl OverlayNode {
         } else {
             (None, None)
         };
+
+        // Reload compacts damaged queues. A port conflict must leave them
+        // untouched so the running router can report incomplete recovery.
+        // No accept loop starts until the store is ready.
+        let mut mailbox_store = TunnelMailboxStore::open(config.mailbox_dir, config.relay_enabled)?;
+        let (_, evicted, expired) = mailbox_store.maintenance(std::time::SystemTime::now());
 
         let (message_broadcast, _) = broadcast::channel(1024);
         let (tunnel_bind_tx, _) = watch::channel(0u64);
@@ -1144,6 +1148,7 @@ impl OverlayNode {
             inbound_router_pins: RwLock::new(Vec::new()),
             forwarding_changed: Notify::new(),
             forwarding_waiters: Semaphore::new(8),
+            mailbox_incomplete_queues_at_startup: mailbox_store.incomplete_queues_at_startup,
             tunnel_mailboxes: Arc::new(Mutex::new(mailbox_store)),
             relay_bind_gates: StdMutex::new(HashMap::new()),
             relay_selection: Mutex::new(()),
@@ -1315,6 +1320,13 @@ impl OverlayNode {
     #[must_use]
     pub fn subscribe_tunnel_losses(&self) -> watch::Receiver<()> {
         self.state.tunnel_loss_tx.subscribe()
+    }
+
+    /// Queue files with unparsed trailing bytes at this startup. No estimate of
+    /// message loss is possible from an incomplete or invalid suffix.
+    #[must_use]
+    pub fn mailbox_incomplete_queues_at_startup(&self) -> usize {
+        self.state.mailbox_incomplete_queues_at_startup
     }
 
     /// Pending envelopes, capacity evictions and idle expirations since startup.

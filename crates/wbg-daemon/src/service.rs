@@ -1183,6 +1183,9 @@ impl DaemonCore {
                 mailbox_pending,
                 mailbox_evicted_since_start,
                 mailbox_expired_since_start,
+                mailbox_incomplete_queues_at_startup: self
+                    .overlay
+                    .mailbox_incomplete_queues_at_startup(),
                 name: format!(
                     "router-{}",
                     hex::encode(&self.overlay.hop_public_key()[..4])

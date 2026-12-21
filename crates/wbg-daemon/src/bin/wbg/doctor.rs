@@ -178,6 +178,12 @@ impl Report {
         if router["mailbox_pending"].as_u64().unwrap_or(0) > 0 {
             self.note("The mailbox has pending items. A stored item does not confirm delivery.");
         }
+        if router["mailbox_incomplete_queues_at_startup"]
+            .as_u64()
+            .is_some_and(|n| n > 0)
+        {
+            self.check("Mailbox recovery was incomplete at startup. The router cannot tell whether any messages were lost. Keep the original backup and ask senders to check Pending messages.");
+        }
         if router["mailbox_evicted_since_start"].as_u64().unwrap_or(0) > 0 {
             self.check("Mailbox items were evicted since startup. Review mailbox load in wbg router links.");
         }
@@ -352,6 +358,16 @@ mod tests {
         report.routing(&status, &network);
         let text = report.lines.join("\n");
         assert!(report.attention && text.contains("needs approval") && text.contains("No room"));
+        assert!(!text.contains("PRIVATE") && !text.contains("192.0.2.33"));
+        assert!(!text.contains("Mailbox recovery"));
+        let mut restored = status.clone();
+        restored["router"]["mailbox_incomplete_queues_at_startup"] = json!(1);
+        restored["router"]["mailbox_pending"] = json!(0);
+        restored["media_storage"]["relay_new_copy_limit_bytes"] = json!(1024);
+        let mut incomplete = Report::default();
+        incomplete.managed_router(&restored);
+        let text = incomplete.lines.join("\n");
+        assert!(incomplete.attention && text.contains("Mailbox recovery was incomplete"));
         assert!(!text.contains("PRIVATE") && !text.contains("192.0.2.33"));
         network["active_strict"] = json!(true);
         network["diagnostics"]["last_shared_router_hold_ms"] = json!(8);

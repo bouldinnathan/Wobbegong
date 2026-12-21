@@ -2001,6 +2001,7 @@ async fn restart_relay_after_corrupt_tail(
     bob_mailbox_file: &std::path::Path,
     bob_pk: &[u8; 32],
 ) -> OverlayNode {
+    assert_eq!(relay_v1.mailbox_incomplete_queues_at_startup(), 0);
     relay_v1.shutdown();
     drop(relay_v1);
     {
@@ -2012,6 +2013,20 @@ async fn restart_relay_after_corrupt_tail(
         f.write_all(b"TRUNCATED_CORRUPT_TAIL")
             .expect("append corrupt tail");
     }
+    // A failed startup must not compact the only evidence of a damaged tail.
+    let busy = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let before = std::fs::read(bob_mailbox_file).unwrap();
+    let failed = OverlayNode::bind(OverlayConfig {
+        listen_addr: busy.local_addr().unwrap(),
+        relay_enabled: true,
+        hop_keypair: Some(relay_kp.clone()),
+        mailbox_dir: Some(mailbox_path.to_path_buf()),
+        ..OverlayConfig::default()
+    })
+    .await;
+    assert!(failed.is_err());
+    assert!(std::fs::read(bob_mailbox_file).unwrap() == before);
+    drop(busy);
 
     let mut relay_v2_opt = None;
     for _ in 0..25 {
@@ -2033,6 +2048,7 @@ async fn restart_relay_after_corrupt_tail(
     }
     let relay_v2 = relay_v2_opt.expect("re-bind relay_v2 on same port");
     assert_eq!(relay_v2.local_addr(), relay_addr);
+    assert_eq!(relay_v2.mailbox_incomplete_queues_at_startup(), 1);
     assert_eq!(relay_v2.mailbox_stats(bob_pk).await, (2, 2048));
     assert_eq!(
         std::fs::metadata(bob_mailbox_file)
@@ -2236,6 +2252,7 @@ fn mailbox_per_hop_512_cap_and_64mib_fifo_eviction_bounds() {
     let mut reloaded =
         TunnelMailboxStore::open(Some(cap_dir.clone()), true).expect("reload capped mailbox");
     assert_eq!(reloaded.hop_len(&alpha_pk), MAX_TUNNEL_MAILBOX_FRAMES);
+    assert_eq!(reloaded.incomplete_queues_at_startup, 0);
     let end = reloaded.batch_end(&alpha_pk).unwrap();
     let drained = reloaded.batch_window(&alpha_pk, 0, end, MAX_TUNNEL_MAILBOX_FRAMES);
     assert_eq!(drained.len(), MAX_TUNNEL_MAILBOX_FRAMES);
@@ -2269,6 +2286,7 @@ fn mailbox_per_hop_512_cap_and_64mib_fifo_eviction_bounds() {
         .unwrap();
     let mut expired = TunnelMailboxStore::open(Some(cap_dir), true).unwrap();
     assert_eq!(expired.maintenance(now), (0, 0, 1));
+    assert_eq!(expired.incomplete_queues_at_startup, 0);
     assert!(expired.batch_end(&alpha_pk).is_none());
     assert!(!path.exists());
 

@@ -955,7 +955,9 @@ and the invited Beta review remain separate checks.
   at `2e9f2e2`, the restored router retained media limits and expiry,
   delivered a queued DM once and served an authenticated three-part file
   with the sender offline. A [short mixed workload](ROUTER_LINKS.md#resource-limits-and-remaining-risks)
-  also passed. Repeat with an independent operator and durable storage.
+  also passed. `wbg router doctor` warns when startup could only read part
+  of a mailbox queue. A busy port leaves the queue intact for the next
+  launch. Repeat recovery with an independent operator and durable storage.
 
 - [ ] BETA-04 Record the exact build, environments, results, blockers and owner decision under B-02 before expanding invitations.
 

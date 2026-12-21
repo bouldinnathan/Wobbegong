@@ -260,6 +260,15 @@ These read-only reports use fixed messages without personal identifiers.
 They can still reveal link state and pending delivery. They make no
 external probes and cannot confirm inbound reachability or DM delivery.
 
+After a restore, check for **Mailbox recovery was incomplete at startup**.
+The status field `router.mailbox_incomplete_queues_at_startup` counts queue
+files where decoding stopped before the end, including the scan limit.
+It only describes the current startup. It cannot detect missing files or
+tell you how many messages were affected. Expiry and capacity evictions
+have separate counters. Preserve the original backup, follow the
+[restore check](LINUX_HOSTING.md#check-hosted-data-after-restoring-a-router)
+and ask senders to check pending DMs before resending.
+
 ### If messages only travel one way
 
 On development builds after v0.1.4, run this on **both** router computers.
