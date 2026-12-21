@@ -372,8 +372,13 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                         page.goto(handoff.read_text().strip(), wait_until="commit")
                     else:
                         page.evaluate("v => localStorage.setItem('wbg_ui_pref_theme', v)", saved)
+                        page.evaluate("localStorage.setItem('wbg_ui_pref_accent', 'iris')")
                         page.goto(url + "pair")
                         expect(page.locator("body")).to_have_css("background-color", expected)
+                        button = page.get_by_role("button", name="Connect browser")
+                        accent = "rgb(96, 64, 173)" if saved == "daylight" else "rgb(182, 165, 255)"
+                        expect(button).to_have_css("background-color", accent)
+                        expect(page.locator(".pairing-brand")).to_have_css("color", accent)
                         code = subprocess.check_output([
                             str(locate_wbg_binary("wbg")), "--data-dir", str(profile),
                             "ui", "access-code",
@@ -383,6 +388,8 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                     for selector in ('meta[name="wbg-origin-proof"]', "#btn-cycle-theme"):
                         page.locator(selector).wait_for(state="attached")
                         expect(page.locator("body")).to_have_css("background-color", expected)
+                        self.assertEqual(page.locator("html").get_attribute("data-accent"),
+                                         None if automatic else "iris")
                         self.assertEqual(len(paused), 1)
                         paused.pop().continue_()
                     page.wait_for_load_state("load")

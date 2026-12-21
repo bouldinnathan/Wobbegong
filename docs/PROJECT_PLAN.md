@@ -720,7 +720,7 @@ and the [existing import formats](ROADMAP.md#discord-style-dataset-imports).
 - [ ] EXT-03 Transfer selected settings and encrypted backups across devices without reviving deleted content, cloning node identities or exposing recovery secrets.
 
   [Browser settings transfer](../clients/wobbegong-secure/README.md#transfer-browser-settings)
-  copies selected theme, Simple or Advanced layout and quiet hours. The
+  copies the selected theme, accent, layout and quiet hours. The
   receiving browser previews each change and can skip any of them.
   Leave layout unchecked when copying to older builds. Encrypted backups,
   recovery and linked device history remain separate work.
@@ -750,8 +750,11 @@ separate native v1 carrier still needs production integration and review.
 
   The shared UI has [Simple and Advanced layouts](PRIVACY.md#browser-layout)
   and [quiet hours](PRIVACY.md#development-build-after-v014--quiet-hours)
-  per browser address. Chromium checked Inspector access at desktop, tablet
-  and phone widths. A native desktop and custom declarative themes remain open.
+  per browser address. **Account and Vault** accepts a theme and a separate
+  named accent. The pairing page reads both before the app loads. Chromium
+  checked Inspector access at desktop, tablet and phone widths, and the
+  three accents across all four themes. A native desktop and more flexible
+  custom themes remain open.
 
 - [ ] EXT-09 Measure idle CPU, memory and battery use. Reduce background work under load. Verify keyboard, screen-reader, touch, contrast, motion and localization support.
 

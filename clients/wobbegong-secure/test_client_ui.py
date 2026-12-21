@@ -2455,7 +2455,7 @@ while ((m = tagRe.exec(html)) !== null) {
   const expanded = /\baria-expanded="(true|false)"/.exec(attrs);
   if (expanded) elem.setAttribute("aria-expanded", expanded[1]);
   if (["call-screen-audio", "dm-report-include-text", "transfer-theme", "transfer-quiet", "transfer-layout",
-       "apply-theme", "apply-quiet", "apply-layout"].includes(elem.id)) elem.checked = /\bchecked\b/.test(attrs);
+       "transfer-accent", "apply-accent", "apply-theme", "apply-quiet", "apply-layout"].includes(elem.id)) elem.checked = /\bchecked\b/.test(attrs);
   if (elem.tagName === "TEXTAREA") elem.readOnly = /\breadonly\b/.test(attrs);
   if (idMatch) { byId.set(idMatch[1], elem); }
   if (/\bdata-close-modal\b/.test(attrs)) { closeModalBtns.push(elem); }
@@ -4925,6 +4925,9 @@ await alertsFixturePost("/api/v1/contacts/dm-alerts", { contact_id: bobAlertsCon
   const quiet = byId.get("transfer-quiet");
   const layout = byId.get("browser-layout");
   const shareLayout = byId.get("transfer-layout");
+  const accent = byId.get("browser-accent");
+  const shareAccent = byId.get("transfer-accent");
+  const applyAccent = byId.get("apply-accent");
   const applyLayout = byId.get("apply-layout");
   const layoutRow = byId.get("transfer-layout-row");
   const base = { format: "wobbegong.settings", version: 1, theme: "system" };
@@ -4936,8 +4939,9 @@ await alertsFixturePost("/api/v1/contacts/dm-alerts", { contact_id: bobAlertsCon
       throw new Error("Settings must copy exactly the selected preferences, with no account or permission data");
     }
   };
-  if (!byId.get("transfer-theme").checked || quiet.checked || shareLayout.checked || layout.value !== "advanced") {
-    throw new Error("Sharing a schedule or browser layout must be opt-in");
+  if (!byId.get("transfer-theme").checked || quiet.checked || shareLayout.checked || layout.value !== "advanced" ||
+      shareAccent.checked || accent.value !== "default") {
+    throw new Error("Only the theme should be selected for sharing at first");
   }
   await copySettings(base);
   quiet.checked = true;
@@ -4967,6 +4971,7 @@ await alertsFixturePost("/api/v1/contacts/dm-alerts", { contact_id: bobAlertsCon
   const incoming = { ...base, theme: "daylight", quiet_hours: { enabled: true, start: "22:00", end: "07:00" } };
   for (const invalid of ["{", JSON.stringify({ ...incoming, relay_pins: [] }), JSON.stringify({ ...incoming, notify: true }),
       JSON.stringify({ ...incoming, layout: "compact" }), JSON.stringify({ ...incoming, layout: ["simple"] }),
+      JSON.stringify({ ...incoming, accent: "url(https://example.invalid/)" }), JSON.stringify({ ...incoming, accent: ["sky"] }),
       '{"format":"wobbegong.settings","version":1,"layout":"simple","layout":"advanced"}']) {
     await preview(invalid);
     if (!changes.classList.contains("hidden")) throw new Error("Invalid settings must never be offered for import");
@@ -4982,19 +4987,21 @@ await alertsFixturePost("/api/v1/contacts/dm-alerts", { contact_id: bobAlertsCon
   if (!changes.classList.contains("hidden") || !isDeepStrictEqual(localStore, original)) {
     throw new Error("Editing a settings code must invalidate the preview");
   }
-  await preview(JSON.stringify({ ...incoming, layout: "simple" }));
+  await preview(JSON.stringify({ ...incoming, layout: "simple", accent: "iris" }));
   const applyQuiet = byId.get("apply-quiet");
   if (changes.classList.contains("hidden") || !byId.get("apply-theme").checked || !applyQuiet.checked ||
+      !applyAccent.checked || !byId.get("transfer-accent-label").textContent.includes("Theme default → Iris") ||
       !applyLayout.checked || layoutRow.classList.contains("hidden") ||
       !/simple/i.test(byId.get("transfer-layout-label").textContent) || layout.value !== "advanced" ||
       !isDeepStrictEqual(localStore, original)) throw new Error("Preview must show every choice without applying it");
   applyLayout.checked = false;
+  applyAccent.checked = false;
   await applyLayout.dispatch("change");
   applyQuiet.checked = false;
   await applyQuiet.dispatch("change");
   await apply.click();
   const expected = new Map(original).set("wbg_ui_pref_theme", "daylight");
-  if (code.value || shareLayout.checked || layout.value !== "advanced" ||
+  if (code.value || shareLayout.checked || layout.value !== "advanced" || accent.value !== "default" ||
       fakeDocEl.dataset.theme !== "daylight" || !isDeepStrictEqual(localStore, expected)) {
     throw new Error("Applying only the theme must leave layout and quiet hours untouched");
   }
@@ -5008,12 +5015,26 @@ await alertsFixturePost("/api/v1/contacts/dm-alerts", { contact_id: bobAlertsCon
       !isDeepStrictEqual(localStore, expected)) {
     throw new Error("Applying a layout must update this browser and persist only that choice");
   }
+  const accentOnly = { format: base.format, version: 1, accent: "iris" };
+  await preview(JSON.stringify(accentOnly));
+  await apply.click();
+  expected.set("wbg_ui_pref_accent", "iris");
+  if (accent.value !== "iris" || fakeDocEl.dataset.accent !== "iris" || !isDeepStrictEqual(localStore, expected)) {
+    throw new Error("An accent code must only set the selected palette");
+  }
+  shareAccent.checked = true;
+  byId.get("transfer-theme").checked = false;
+  await copySettings(accentOnly);
   await preview(JSON.stringify(base));
   if (!layoutRow.classList.contains("hidden") || applyLayout.checked) throw new Error("An older code has no layout");
   await apply.click();
-  if (window.wbgTheme.current.id !== "system" || layout.value !== "simple") {
-    throw new Error("An older theme code must follow the receiving device and preserve its layout");
+  if (window.wbgTheme.current.id !== "system" || layout.value !== "simple" ||
+      fakeDocEl.dataset.accent !== "iris" || shareAccent.checked || applyAccent.checked) {
+    throw new Error("An older theme code must preserve the destination layout and accent");
   }
+  accent.value = "default";
+  await accent.dispatch("change");
+  if ("accent" in fakeDocEl.dataset) throw new Error("Theme default must remove the palette override");
   await preview(JSON.stringify(layoutOnly));
   await apply.click();
   if (layout.value !== "advanced" || localStore.get("wbg_ui_pref_layout") !== "advanced") {

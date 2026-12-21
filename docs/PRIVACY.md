@@ -167,12 +167,19 @@ browser remembers the choice at this address and port for future tabs.
 Existing tabs keep their view. If browser storage is unavailable, only the
 current tab changes.
 
+Choose **Theme** and **Accent color** independently in **Account and
+Vault**. **System appearance** follows light and dark mode. Each accent
+adapts to both. Pairing uses the same choices before you unlock the vault.
+These settings are visible to other people who use this browser profile.
+The app accepts only built-in names. A settings code cannot load a style
+sheet, image or script.
+
 [Transfer browser settings](../clients/wobbegong-secure/README.md#transfer-browser-settings)
-selects only **Theme** by default. **Browser layout** and **Quiet hours**
-are optional. Anyone with the code can read the selected settings, including
+selects only **Theme** by default. **Accent color**, **Browser layout** and
+**Quiet hours** are optional. Anyone with the code can read the selected settings, including
 an enabled schedule. Preview the changes in the receiving browser and choose
-which to apply. Older clients reject codes that include layout, so leave
-it unchecked when copying to one. The code carries no account data,
+which to apply. Leave accent and layout unchecked when copying to an older
+client that does not recognize them. The code carries no account data,
 permissions, router approvals, privacy controls or network and storage settings.
 
 ## Development build after v0.1.4 — quiet hours

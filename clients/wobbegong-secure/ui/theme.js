@@ -1,9 +1,10 @@
 "use strict";
 
 // Run in <head> before the stylesheet, including on the one-use handoff.
-// Only this origin's display preference is needed, even before pairing.
+// Only this origin's display preferences are needed, even before pairing.
 (() => {
-  const key = "wbg_ui_pref_theme";
+  const themeKey = "wbg_ui_pref_theme";
+  const accentKey = "wbg_ui_pref_accent";
   const themes = [
     { id: "system", short: "System", label: "System appearance" },
     { id: "midnight-oled", short: "OLED", label: "Midnight OLED" },
@@ -11,28 +12,37 @@
     { id: "abyssal-slate", short: "Slate", label: "Abyssal Slate" },
     { id: "daylight", short: "Light", label: "Daylight" },
   ];
+  // Imported preferences can only select a palette defined in styles.css.
+  const accents = [
+    { id: "default", label: "Theme default" },
+    { id: "iris", label: "Iris" },
+    { id: "teal", label: "Teal" },
+    { id: "sky", label: "Sky blue" },
+  ];
   const root = document.documentElement;
   const light = window.matchMedia("(prefers-color-scheme: light)");
-  let selected = themes[0];
-  try {
-    const saved = window.localStorage.getItem(key);
-    selected = themes.find((theme) => theme.id === saved) || themes[0];
-  } catch {
-    // Private browsing may block site storage. Follow the system until changed.
+  function read(key, choices) {
+    try {
+      const saved = window.localStorage.getItem(key);
+      return choices.find(item => item.id === saved) || choices[0];
+    } catch {
+      return choices[0];
+    }
   }
+  let selected = read(themeKey, themes);
+  let accent = read(accentKey, accents);
 
   function apply() {
     root.dataset.theme = selected.id === "system"
       ? (light.matches ? "daylight" : "abyssal-slate")
       : selected.id;
+    if (accent.id === "default") delete root.dataset.accent;
+    else root.dataset.accent = accent.id;
   }
   apply();
   light.addEventListener?.("change", apply);
 
-  function select(id) {
-    const theme = themes.find(item => item.id === id);
-    if (!theme) return false;
-    selected = theme;
+  function save(key, id) {
     apply();
     try {
       window.localStorage.setItem(key, id);
@@ -43,10 +53,26 @@
     }
   }
 
+  function select(id) {
+    const theme = themes.find(item => item.id === id);
+    if (!theme) return false;
+    selected = theme;
+    return save(themeKey, id);
+  }
+
   window.wbgTheme = {
+    themes, accents,
     get current() { return selected; },
+    get accent() { return accent; },
     labelFor(id) { return themes.find(item => item.id === id)?.label; },
+    accentLabelFor(id) { return accents.find(item => item.id === id)?.label; },
     select,
-    cycle() { select(themes[(themes.indexOf(selected) + 1) % themes.length].id); },
+    selectAccent(id) {
+      const choice = accents.find(item => item.id === id);
+      if (!choice) return false;
+      accent = choice;
+      return save(accentKey, id);
+    },
+    cycle() { return select(themes[(themes.indexOf(selected) + 1) % themes.length].id); },
   };
 })();

@@ -1294,21 +1294,51 @@
     return typeof state.account.address === "string" ? state.account.address.trim() : "";
   }
 
-  function renderThemeButton() {
-    const btn = el("btn-cycle-theme");
-    const theme = window.wbgTheme?.current;
-    if (theme) {
-      btn.textContent = "Theme: " + theme.short;
-      btn.title = theme.label + " (click to switch)";
-    } else {
-      btn.hidden = true;
+  function setupAppearance() {
+    if (!window.wbgTheme?.accents) {
+      // A failed preference script must not prevent unlocking the vault.
+      el("btn-cycle-theme").hidden = true;
+      el("browser-theme").disabled = el("browser-accent").disabled = true;
+      el("browser-appearance-status").textContent = "Reload to use appearance and transfer settings.";
+      el("settings-transfer").hidden = true;
+      return;
     }
+    const { themes, accents, select, selectAccent } = window.wbgTheme;
+    for (const [field, choices, choose] of [
+      [el("browser-theme"), themes, select],
+      [el("browser-accent"), accents, selectAccent],
+    ]) {
+      for (const choice of choices) {
+        const option = document.createElement("option");
+        option.value = choice.id;
+        option.textContent = choice.label;
+        field.appendChild(option);
+      }
+      field.addEventListener("change", () => {
+        const saved = choose(field.value);
+        renderAppearance();
+        el("browser-appearance-status").textContent = saved
+          ? "Saved for this browser at this address."
+          : "Applied in this tab only. This browser could not save the setting.";
+      });
+    }
+    renderAppearance();
+  }
+
+  function renderAppearance() {
+    const btn = el("btn-cycle-theme");
+    const { current: theme, accent } = window.wbgTheme;
+    el("browser-theme").value = theme.id;
+    el("browser-accent").value = accent.id;
+    el("browser-appearance-status").textContent = "";
+    btn.textContent = "Theme: " + theme.short;
+    btn.title = theme.label + " (click to switch)";
   }
 
   function cycleTheme() {
-    window.wbgTheme.cycle();
-    renderThemeButton();
-    showToast("Switched theme to " + window.wbgTheme.current.label + ".", "info");
+    const saved = window.wbgTheme.cycle();
+    renderAppearance();
+    showToast("Switched theme to " + window.wbgTheme.current.label + (saved ? "." : " in this tab only."), "info");
   }
 
   function applyBrowserLayout(value) {
@@ -1399,7 +1429,7 @@
   function resetSettingsPreview(message = "") {
     settingsPreview = null;
     el("transfer-changes").classList.add("hidden");
-    for (const key of ["theme", "layout", "quiet"]) {
+    for (const key of ["theme", "accent", "layout", "quiet"]) {
       el("apply-" + key).checked = false;
       el("transfer-" + key + "-label").textContent = "";
     }
@@ -1410,6 +1440,7 @@
     resetSettingsPreview(message);
     el("transfer-code").value = "";
     el("transfer-theme").checked = true;
+    el("transfer-accent").checked = false;
     el("transfer-layout").checked = false;
     el("transfer-quiet").checked = false;
   }
@@ -1418,13 +1449,14 @@
     if (!state.unlocked) return;
     const prefs = { format: "wobbegong.settings", version: 1 };
     if (el("transfer-theme").checked) prefs.theme = window.wbgTheme.current.id;
+    if (el("transfer-accent").checked) prefs.accent = window.wbgTheme.accent.id;
     if (el("transfer-layout").checked) prefs.layout = el("browser-layout").value;
     if (el("transfer-quiet").checked) {
       const { enabled, start, end } = state.quietHours;
       prefs.quiet_hours = enabled ? { enabled, start, end } : { enabled };
     }
     const field = el("transfer-code");
-    if (!prefs.theme && !prefs.layout && !prefs.quiet_hours) {
+    if (!prefs.theme && !prefs.accent && !prefs.layout && !prefs.quiet_hours) {
       field.value = "";
       return resetSettingsPreview("Choose a setting to copy.");
     }
@@ -1446,15 +1478,16 @@
     try { prefs = JSON.parse(raw); } catch (_) { return null; }
     // A round trip also rejects ambiguous duplicate keys in the compact code.
     if (prefs?.format !== "wobbegong.settings" || prefs.version !== 1 || JSON.stringify(prefs) !== raw ||
-        Object.keys(prefs).some(key => !["format", "version", "theme", "layout", "quiet_hours"].includes(key))) return null;
+        Object.keys(prefs).some(key => !["format", "version", "theme", "accent", "layout", "quiet_hours"].includes(key))) return null;
     if (Object.hasOwn(prefs, "theme") && !window.wbgTheme.labelFor(prefs.theme)) return null;
+    if (Object.hasOwn(prefs, "accent") && !window.wbgTheme.accentLabelFor(prefs.accent)) return null;
     if (Object.hasOwn(prefs, "layout") && !["simple", "advanced"].includes(prefs.layout)) return null;
     if (Object.hasOwn(prefs, "quiet_hours")) {
       const q = prefs.quiet_hours;
       if (typeof q?.enabled !== "boolean" || Object.keys(q).length !== (q.enabled ? 3 : 1) ||
           (q.enabled && !validQuietTimes(q.start, q.end))) return null;
     }
-    return prefs.theme || prefs.layout || prefs.quiet_hours ? prefs : null;
+    return prefs.theme || prefs.accent || prefs.layout || prefs.quiet_hours ? prefs : null;
   }
 
   function previewSettings() {
@@ -1469,6 +1502,7 @@
       el("transfer-" + key + "-label").textContent = label || "";
     };
     change("theme", prefs.theme && "Theme · " + window.wbgTheme.current.label + " → " + window.wbgTheme.labelFor(prefs.theme));
+    change("accent", prefs.accent && "Accent color · " + window.wbgTheme.accent.label + " → " + window.wbgTheme.accentLabelFor(prefs.accent));
     const layoutLabel = value => value === "simple" ? "Simple" : "Advanced";
     change("layout", prefs.layout && "Browser layout · " + layoutLabel(el("browser-layout").value) + " → " + layoutLabel(prefs.layout));
     change("quiet", prefs.quiet_hours && "Quiet hours · " + quietLabel(state.quietHours) + " → " + quietLabel(prefs.quiet_hours));
@@ -1481,19 +1515,19 @@
     if (!state.unlocked || !settingsPreview || settingsPreview.code !== el("transfer-code").value.trim()) {
       return resetSettingsPreview("Preview the settings before applying changes.");
     }
-    const { theme, layout, quiet_hours: hours } = settingsPreview.prefs;
+    const { theme, accent, layout, quiet_hours: hours } = settingsPreview.prefs;
     const useTheme = theme && el("apply-theme").checked;
+    const useAccent = accent && el("apply-accent").checked;
     const useLayout = layout && el("apply-layout").checked;
     const useHours = hours && el("apply-quiet").checked;
-    if (!useTheme && !useLayout && !useHours) {
+    if (!useTheme && !useAccent && !useLayout && !useHours) {
       el("transfer-status").textContent = "Select a change to apply.";
       return;
     }
     const unsaved = [];
-    if (useTheme) {
-      if (!window.wbgTheme.select(theme)) unsaved.push("theme");
-      renderThemeButton();
-    }
+    if (useTheme && !window.wbgTheme.select(theme)) unsaved.push("theme");
+    if (useAccent && !window.wbgTheme.selectAccent(accent)) unsaved.push("accent color");
+    if (useTheme || useAccent) renderAppearance();
     if (useLayout) {
       el("browser-layout").value = layout;
       if (!saveBrowserLayout()) unsaved.push("layout");
@@ -18914,7 +18948,7 @@
     state.notificationsEnabled = readUiPref(PREF_KEY_NOTIFY, "0") === "1";
     applyBrowserLayout(readUiPref(PREF_KEY_LAYOUT, "advanced"));
     loadQuietHours();
-    renderThemeButton();
+    setupAppearance();
     const cacheMedia = el("cache-downloaded-media");
     cacheMedia.checked = readUiPref(PREF_KEY_MEDIA_CACHE, "0") === "1";
     cacheMedia.addEventListener("change", () => {

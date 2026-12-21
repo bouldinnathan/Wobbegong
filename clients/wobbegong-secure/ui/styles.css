@@ -120,6 +120,32 @@
   --text-highlight: var(--accent-indigo);
 }
 
+/* Accent names never override warning, error or trust colors. */
+:root[data-accent="iris"] {
+  --accent-signal: #b6a5ff;
+  --accent-signal-hover: #d1c7ff;
+}
+:root[data-accent="teal"] {
+  --accent-signal: #38d5bf;
+  --accent-signal-hover: #69ebd6;
+}
+:root[data-accent="sky"] {
+  --accent-signal: #61caff;
+  --accent-signal-hover: #a1defe;
+}
+:root[data-theme="daylight"][data-accent="iris"] {
+  --accent-signal: #6040ad;
+  --accent-signal-hover: #452789;
+}
+:root[data-theme="daylight"][data-accent="teal"] {
+  --accent-signal: #006858;
+  --accent-signal-hover: #004f41;
+}
+:root[data-theme="daylight"][data-accent="sky"] {
+  --accent-signal: #056098;
+  --accent-signal-hover: #064874;
+}
+
 *,
 *::before,
 *::after {
@@ -861,6 +887,13 @@ body.pairing {
   height: 23px;
   background: var(--accent-emerald);
   clip-path: polygon(50% 0, 100% 20%, 100% 60%, 84% 82%, 50% 100%, 16% 82%, 0 60%, 0 20%);
+}
+:root[data-accent] body.pairing {
+  --accent-emerald-dim: color-mix(in srgb, var(--accent-signal) 14%, transparent);
+}
+:root[data-accent] .pairing-brand {
+  color: var(--accent-signal);
+  --accent-emerald: var(--accent-signal);
 }
 .pairing-card p {
   color: var(--text-secondary);
@@ -2339,6 +2372,13 @@ body.pairing {
 :root[data-theme="daylight"] .btn-emerald:hover:not(:disabled) {
   background: #04573e;
 }
+:root[data-accent] .pairing-card .btn-emerald {
+  background: var(--accent-signal);
+  color: var(--on-signal);
+}
+:root[data-accent] .pairing-card .btn-emerald:hover:not(:disabled) {
+  background: var(--accent-signal-hover);
+}
 :root[data-theme="daylight"] :is(.msg-card, .empty-timeline-card) {
   background: var(--bg-modal);
 }
@@ -2512,10 +2552,13 @@ body.pairing {
 #vault-passphrase-form .inline-row {
   flex-wrap: wrap;
 }
-#browser-layout {
+#browser-layout,
+#browser-theme,
+#browser-accent {
   flex: 1 1 9rem;
   min-width: 0;
 }
+#browser-appearance-status,
 #browser-layout-help,
 #browser-layout-status {
   color: var(--text-secondary);

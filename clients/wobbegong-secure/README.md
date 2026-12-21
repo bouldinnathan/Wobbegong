@@ -63,7 +63,10 @@ admitted for human or production use.
   - Pairing and the app follow the system appearance by default. Use **Theme**
     to choose Midnight OLED, Bioluminescent Reef, Abyssal Slate or Daylight,
     or switch back to System. The browser remembers the choice for this
-    Wobbegong address and port.
+    Wobbegong address and port. In development builds, open **Account and
+    Vault** to pick a theme directly and choose **Accent color**. Iris,
+    Teal and Sky blue have light and dark versions. Choose **Theme default**
+    to restore the original colors.
   - Serverless Spaces, `#text` / `#media` / `voice` channels, encrypted Space
     `#channel` history snapshot sync for newly invited members, member revocation
     with `Epoch #N` SenderKey rotation, replies, side threads, emoji reactions,
@@ -108,7 +111,8 @@ admitted for human or production use.
 ## Transfer browser settings
 
 1. Unlock Wobbegong and open **Account and Vault → Transfer browser settings**.
-   Only **Theme** is selected by default. Select **Browser layout** to
+   Only **Theme** is selected by default. Select **Accent color** to
+   copy the accent independently. Select **Browser layout** to
    include **Simple** or **Advanced**. Select **Quiet hours** to include
    that preference. An enabled schedule reveals your usual quiet times.
 2. Choose **Copy selected settings**. If clipboard access is unavailable,
@@ -117,8 +121,8 @@ admitted for human or production use.
 3. Open the same panel there, paste the code and choose **Preview changes**.
    Uncheck anything you want to leave alone. Choose **Apply selected settings**.
 
-Older versions of Wobbegong reject the entire code if it includes a layout.
-For an older browser client, copy again with **Browser layout** unchecked.
+Older versions reject the entire code if it includes an unfamiliar setting.
+When copying to one, leave **Accent color** and **Browser layout** unchecked.
 
 **System** follows the destination display. Quiet hours use local time on
 the destination. Turning quiet hours off leaves any previous times there
