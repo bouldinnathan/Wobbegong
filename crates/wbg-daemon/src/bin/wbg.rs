@@ -786,6 +786,7 @@ fn media_compact_command(
         return Err("usage: wbg media compact".into());
     }
     let result = compact_media_store(data_dir).map_err(|err| match err {
+        err @ (DaemonError::InvalidHopKey | DaemonError::InvalidRouterStore) => err.to_string(),
         DaemonError::DataDirInUse => "stop Wobbegong for this vault before compacting".into(),
         DaemonError::InvalidVaultLock => {
             "invalid or unreadable vault lock file. Check the selected vault directory".into()

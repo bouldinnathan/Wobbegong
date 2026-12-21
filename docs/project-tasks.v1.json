@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-21T04:27:45Z",
+  "updated_at": "2026-12-21T04:32:36Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Private Linux 0.1.4-2 (ddaabf5) passed signed Manjaro and Debian upgrades. Public feeds remain on v0.1.3 pending approval. Dev requires a current Space invitation review in paired sessions. Chromium and terminal checks covered cancellation and a confirmed grant. Stale or substituted requests failed before adding anyone."
+      "note": "Linux 0.1.4-2 (ddaabf5) remains staged after signed Manjaro and Debian upgrades. Public feeds remain on v0.1.3 pending approval. A v0.1.3 router upgraded to dev refused missing media storage and preserved identity, upload pause and drain on restore. Another database under the same key failed startup and compaction. Physical NAS and independent operation remain open."
     },
     {
       "id": "B-02",

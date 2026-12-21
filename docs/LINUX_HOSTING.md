@@ -132,8 +132,8 @@ encrypted attachment retrieved by a fresh client with the uploader offline.
 2. Run `systemctl --user stop "$unit"` for the selected service. Check
    that `systemctl --user is-active "$unit"` prints `inactive`.
    Make an encrypted cold backup of the entire vault or router state
-   directory, including `hop.key`, `profile-role`, `router-identity.pub`
-   when present and `blocks/`, plus the user's
+   directory, including `hop.key`, `profile-role`, `blocks/` and any
+   `router-identity.pub` and `router-blockstore.id` files, plus the user's
    `${XDG_CONFIG_HOME:-$HOME/.config}/wobbegong/` settings and systemd
    overrides. Preserve ownership and permissions. Exclude IPC credentials such as
    `daemon-ipc.json`. Keep one writer per profile. Never start a live clone.
@@ -184,3 +184,28 @@ install. An older backup without a public record can only establish a
 baseline from its existing key. Compare the fingerprint with your separate
 record before reconnecting peers. A match checks identity alone. Check the
 stored data and permissions separately.
+
+### When a router cannot open its media store
+
+If startup reports **Cannot open the expected router media store**, keep
+the service stopped. Check that the disk containing `blocks/blocks.db`
+is mounted in the right place, writable by the service account and has
+free space. If restoring from backup, restore the whole stopped profile
+and its configuration together. Keep the original files while checking
+the restore. Never create an empty database or delete a marker to force
+startup. After restarting, [check hosted data](#check-hosted-data-after-restoring-a-router)
+and verify that pause, drain and account settings are still correct.
+
+In development builds after v0.1.4 the first successful startup records
+the database ID in `router-blockstore.id` beside `hop.key`. The managed
+service at the default location keeps another copy in the same configuration
+directory as `router-identity.pub`. The database records its ID and the
+router’s public key. A missing or different database stops startup before
+the router accepts connections. Offline compaction also checks the saved
+ID. A working router with an older, unmarked database can enroll on upgrade.
+Confirm the original disk is present before that first upgrade.
+
+These checks can identify a swapped disk. They cannot establish who owned
+an unmarked legacy database, detect an older copy of the same store or
+verify that all hosted data survived. A layout where both the profile
+and all configuration records are gone can still look like a new install.

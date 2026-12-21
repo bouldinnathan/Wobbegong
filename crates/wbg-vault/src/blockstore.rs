@@ -252,13 +252,79 @@ impl BlockStore {
         let conn = Connection::open(&db_path)?;
         set_file_permissions_0600(&db_path)?;
         init_blockstore_conn(&conn)?;
-        Ok(Self {
+        Ok(Self::from_disk(
+            conn,
+            block_dir,
+            max_total_bytes,
+            max_chunk_bytes,
+        ))
+    }
+
+    /// Opens a router's ciphertext store under the caller's exclusive profile lease.
+    /// The returned non-secret identifier belongs in a separate profile record.
+    /// A valid legacy store can enroll once, before that record exists.
+    ///
+    /// # Errors
+    /// Refuses missing, unrecognized or mismatched stores. Only a first launch
+    /// with no expected identifier and explicit creation permission may create one.
+    pub fn open_router(
+        block_dir: &Path,
+        max_total_bytes: u64,
+        max_chunk_bytes: usize,
+        router_key: &[u8; 32],
+        expected: Option<&[u8; 32]>,
+        allow_create: bool,
+    ) -> Result<(Self, [u8; 32])> {
+        if max_chunk_bytes == 0 {
+            return Err(VaultError::InvalidInput(
+                "max_chunk_bytes must be greater than zero".into(),
+            ));
+        }
+        let (mut conn, database, _) =
+            checked_blockstore(block_dir, allow_create && expected.is_none())?;
+        configure_blockstore_conn(&conn)?;
+        let tx = conn.transaction()?;
+        let binding = router_store_id(&tx, router_key, expected)?;
+        set_dir_permissions_0700(block_dir)?;
+        set_file_permissions_0600(&database)?;
+        let id = match binding {
+            Some(id) => id,
+            None => {
+                tx.execute_batch(
+                    "CREATE TABLE router_blockstore (
+                        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                        router_key BLOB NOT NULL CHECK (length(router_key) = 32),
+                        store_id BLOB NOT NULL CHECK (length(store_id) = 32)
+                    );",
+                )?;
+                tx.query_row(
+                    "INSERT INTO router_blockstore VALUES (1, ?1, randomblob(32)) RETURNING store_id",
+                    [router_key.as_slice()],
+                    |row| row.get(0),
+                )?
+            }
+        };
+        tx.execute_batch(BLOCKSTORE_SCHEMA_SQL)?;
+        tx.commit()?;
+        Ok((
+            Self::from_disk(conn, block_dir, max_total_bytes, max_chunk_bytes),
+            id,
+        ))
+    }
+
+    fn from_disk(
+        conn: Connection,
+        block_dir: &Path,
+        max_total_bytes: u64,
+        max_chunk_bytes: usize,
+    ) -> Self {
+        Self {
             conn: Mutex::new(conn),
             reserved_bytes: Arc::default(),
             block_dir: Some(block_dir.to_path_buf()),
             max_total_bytes: AtomicU64::new(max_total_bytes),
             max_chunk_bytes,
-        })
+        }
     }
 
     /// Opens an isolated on-disk `BlockStore` with [`DEFAULT_BLOCKSTORE_QUOTA_BYTES`]
@@ -282,44 +348,35 @@ impl BlockStore {
     /// Returns an error if the store is missing, unsuitable for compaction, or SQLite
     /// cannot rebuild it.
     pub fn compact_existing(block_dir: &Path) -> Result<BlockStoreCompaction> {
-        if !fs::symlink_metadata(block_dir).is_ok_and(|metadata| metadata.is_dir()) {
-            return Err(VaultError::InvalidInput(
-                "no regular blockstore directory found in the selected vault".into(),
-            ));
-        }
-        // Resolve any alias for the vault directory before opening the non-linked database.
-        let database = fs::canonicalize(block_dir)?.join(BLOCKS_DB_FILENAME);
-        let metadata = fs::symlink_metadata(&database).ok();
-        let Some(metadata) = metadata.filter(fs::Metadata::is_file) else {
-            return Err(VaultError::InvalidInput(
-                "no regular blockstore file found in the selected vault".into(),
-            ));
-        };
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if metadata.nlink() != 1 {
-                return Err(VaultError::InvalidInput(
-                    "the blockstore file must have only one link".into(),
-                ));
-            }
-        }
-        let conn = Connection::open_with_flags(
-            &database,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )?;
-        conn.pragma_update(None, "trusted_schema", false)?;
+        let (conn, database, database_bytes_before) = checked_blockstore(block_dir, false)?;
+        Self::compact(conn, &database, database_bytes_before)
+    }
+
+    /// Compacts only the already enrolled router store under the profile lease.
+    ///
+    /// # Errors
+    /// Refuses a missing or mismatched binding before running `VACUUM`.
+    pub fn compact_router_existing(
+        block_dir: &Path,
+        router_key: &[u8; 32],
+        expected: &[u8; 32],
+    ) -> Result<BlockStoreCompaction> {
+        let (conn, database, database_bytes_before) = checked_blockstore(block_dir, false)?;
+        let _ = router_store_id(&conn, router_key, Some(expected))?;
+        Self::compact(conn, &database, database_bytes_before)
+    }
+
+    fn compact(
+        conn: Connection,
+        database: &Path,
+        database_bytes_before: u64,
+    ) -> Result<BlockStoreCompaction> {
         conn.pragma_update(None, "temp_store", "FILE")?;
         conn.pragma_update(None, "synchronous", "FULL")?;
-        // Check the format without running schema initialization or returning stored content.
-        conn.prepare(
-            "SELECT blob_cid, chunk_index, byte_len, ciphertext FROM encrypted_blocks LIMIT 0",
-        )
-        .map_err(|_| VaultError::InvalidInput("the file is not a Wobbegong blockstore".into()))?;
         conn.execute_batch("VACUUM")?;
         conn.close().map_err(|(_, err)| err)?;
         Ok(BlockStoreCompaction {
-            database_bytes_before: metadata.len(),
+            database_bytes_before,
             database_bytes_after: fs::metadata(database)?.len(),
         })
     }
@@ -1942,10 +1999,117 @@ fn delete_block_rows(conn: &Connection, key: &[u8]) -> Result<usize> {
     Ok(count)
 }
 
-fn init_blockstore_conn(conn: &Connection) -> Result<()> {
+/// Open a single connection without initializing or changing an existing store.
+/// Publish a fresh schema atomically. A failed first boot can retry without
+/// leaving an empty file indistinguishable from a damaged database.
+fn checked_blockstore(block_dir: &Path, allow_create: bool) -> Result<(Connection, PathBuf, u64)> {
+    if allow_create {
+        let mut dirs = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            dirs.mode(0o700);
+        }
+        dirs.recursive(true).create(block_dir)?;
+    }
+    if !fs::symlink_metadata(block_dir).is_ok_and(|metadata| metadata.is_dir()) {
+        return Err(VaultError::InvalidInput(
+            "no regular blockstore directory found in the selected vault".into(),
+        ));
+    }
+    // Resolve any alias for the profile directory before opening the non-linked database.
+    let database = fs::canonicalize(block_dir)?.join(BLOCKS_DB_FILENAME);
+    let metadata = match fs::symlink_metadata(&database) {
+        Ok(metadata) if metadata.is_file() => metadata,
+        Err(err) if allow_create && err.kind() == std::io::ErrorKind::NotFound => {
+            let staged = tempfile::Builder::new()
+                .prefix(".wbg-blocks-")
+                .tempfile_in(block_dir)?;
+            let fresh = Connection::open(staged.path())?;
+            init_blockstore_conn(&fresh)?;
+            fresh.close().map_err(|(_, err)| err)?;
+            staged
+                .persist_noclobber(&database)
+                .map_err(|err| err.error)?
+                .metadata()?
+        }
+        _ => {
+            return Err(VaultError::InvalidInput(
+                "no regular blockstore file found in the selected vault".into(),
+            ));
+        }
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.nlink() != 1 {
+            return Err(VaultError::InvalidInput(
+                "the blockstore file must have only one link".into(),
+            ));
+        }
+    }
+    let conn = Connection::open_with_flags(
+        &database,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    conn.pragma_update(None, "trusted_schema", false)?;
+    // Check the format without running schema initialization on an existing database.
+    if !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'encrypted_blocks')",
+            [],
+            |row| row.get::<_, bool>(0),
+    )? {
+        return Err(VaultError::InvalidInput("the file is not a Wobbegong blockstore".into()));
+    }
+    conn.prepare(
+        "SELECT blob_cid, chunk_index, byte_len, ciphertext FROM encrypted_blocks LIMIT 0",
+    )
+    .map_err(|_| VaultError::InvalidInput("the file is not a Wobbegong blockstore".into()))?;
+    Ok((conn, database, metadata.len()))
+}
+
+/// Only the complete absence of the binding table on a first enrollment is
+/// eligible for migration. An empty table, a view or a bad row must fail closed.
+fn router_store_id(
+    conn: &Connection,
+    router_key: &[u8; 32],
+    expected: Option<&[u8; 32]>,
+) -> Result<Option<[u8; 32]>> {
+    let binding = conn
+        .query_row(
+            "SELECT type FROM sqlite_schema WHERE name = 'router_blockstore' COLLATE NOCASE",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    if binding.is_none() && expected.is_none() {
+        return Ok(None);
+    }
+    let mismatch = || VaultError::InvalidInput("router blockstore binding mismatch".into());
+    if binding.as_deref() != Some("table") {
+        return Err(mismatch());
+    }
+    let (key, id): ([u8; 32], [u8; 32]) = conn.query_row(
+        "SELECT router_key, store_id FROM router_blockstore
+         WHERE singleton = 1 AND (SELECT COUNT(*) FROM router_blockstore) = 1",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if &key != router_key || expected.is_some_and(|prior| prior != &id) {
+        return Err(mismatch());
+    }
+    Ok(Some(id))
+}
+
+fn configure_blockstore_conn(conn: &Connection) -> Result<()> {
     conn.busy_timeout(Duration::from_millis(5_000))?;
     conn.pragma_update(None, "temp_store", "MEMORY")?;
     conn.pragma_update(None, "synchronous", "FULL")?;
+    Ok(())
+}
+
+fn init_blockstore_conn(conn: &Connection) -> Result<()> {
+    configure_blockstore_conn(conn)?;
     conn.execute_batch(BLOCKSTORE_SCHEMA_SQL)?;
     Ok(())
 }
@@ -2041,7 +2205,13 @@ fn router_traffic_merges_bounds_and_prunes_across_restart() {
         .execute_batch("DROP TRIGGER prune_router_media_traffic; DROP TABLE router_media_traffic;")
         .unwrap();
     drop(store);
-    let store = BlockStore::open_default(dir.path()).unwrap();
+    let key = [17; 32];
+    let open = |router_key: &[u8; 32], expected: Option<&[u8; 32]>| {
+        BlockStore::open_router(dir.path(), 1024, 512, router_key, expected, false)
+    };
+    // An enrolled profile must never adopt an unbound legacy store.
+    assert!(open(&key, Some(&[1; 32])).is_err());
+    let (store, id) = open(&key, None).unwrap();
     assert_eq!(store.router_traffic_days(0).unwrap(), [legacy]);
     let delta = RouterTrafficDay {
         day: 7,
@@ -2078,7 +2248,14 @@ fn router_traffic_merges_bounds_and_prunes_across_restart() {
         .unwrap();
     drop(store);
 
-    let reopened = BlockStore::open_default(dir.path()).unwrap();
+    assert!(open(&[18; 32], None).is_err());
+    let mut other = id;
+    other[0] ^= 1;
+    assert!(open(&key, Some(&other)).is_err());
+    assert!(BlockStore::compact_router_existing(dir.path(), &key, &other).is_err());
+    BlockStore::compact_router_existing(dir.path(), &key, &id).unwrap();
+    let (reopened, retained) = open(&key, Some(&id)).unwrap();
+    assert_eq!(id, retained);
     let days = reopened.router_traffic_days(7).unwrap();
     assert_eq!(days.len(), 14);
     assert_eq!(days[0].day, 1);

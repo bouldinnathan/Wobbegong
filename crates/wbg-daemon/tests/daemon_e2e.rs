@@ -10840,6 +10840,58 @@ async fn daemon_keeps_its_hop_key_when_startup_rejects_an_unsafe_copy() {
     let (_, original_public_key) = original_spec.split_once('#').unwrap();
     relay.shutdown().await;
 
+    // A separate media disk can disappear while the router key and role
+    // remain valid. Never publish a replacement or compact the wrong store.
+    let blocks = dir.path().join("blocks");
+    let original_blocks = dir.path().join("parked-blocks");
+    let store_marker = dir.path().join("router-blockstore.id");
+    let original_store = fs::read(&store_marker).unwrap();
+    assert_eq!(original_store.len(), 32);
+    let db = BlockStore::open_default(&blocks).unwrap();
+    db.set_relay_uploads_paused(true).unwrap();
+    db.set_router_draining(true).unwrap();
+    drop(db);
+    let reject_store = || async {
+        assert!(matches!(
+            DaemonHandle::spawn(config()).await,
+            Err(DaemonError::InvalidRouterStore)
+        ));
+        assert!(matches!(
+            wbg_daemon::compact_media_store(dir.path()),
+            Err(DaemonError::InvalidRouterStore)
+        ));
+        assert_eq!(fs::read(&store_marker).unwrap(), original_store);
+    };
+    fs::rename(&blocks, &original_blocks).unwrap();
+    reject_store().await;
+    assert!(!blocks.exists());
+    fs::create_dir(&blocks).unwrap();
+    reject_store().await;
+    assert!(fs::read_dir(&blocks).unwrap().next().is_none());
+    // Even another valid database created for this public key has a
+    // different store ID. A substituted disk cannot reset a drain.
+    let public = config().existing_hop_public_key().unwrap().unwrap();
+    let (wrong, _) = BlockStore::open_router(&blocks, 4096, 512, &public, None, true).unwrap();
+    drop(wrong);
+    let wrong_path = blocks.join(wbg_vault::blockstore::BLOCKS_DB_FILENAME);
+    let wrong_bytes = fs::read(&wrong_path).unwrap();
+    reject_store().await;
+    assert!(fs::read(&wrong_path).unwrap() == wrong_bytes);
+    fs::rename(&blocks, dir.path().join("substitute")).unwrap();
+    fs::rename(&original_blocks, &blocks).unwrap();
+    wbg_daemon::compact_media_store(dir.path()).unwrap();
+    // Recover a committed binding after interruption before marker creation.
+    fs::remove_file(&store_marker).unwrap();
+    let restored = DaemonHandle::spawn(config()).await.unwrap();
+    assert!(restored.overlay().router_draining());
+    assert_eq!(fs::read(&store_marker).unwrap(), original_store);
+    let api = IpcTestClient::from_handle(&restored);
+    assert_eq!(
+        api.get("/api/v1/status").await.1["media_storage"]["relay_uploads_paused"],
+        true
+    );
+    restored.shutdown().await;
+
     let assert_rejected = || async {
         assert!(matches!(
             DaemonHandle::spawn(config()).await,
@@ -10849,7 +10901,6 @@ async fn daemon_keeps_its_hop_key_when_startup_rejects_an_unsafe_copy() {
     let path = dir.path().join(HOP_KEY_FILENAME);
     let original = dir.path().join("parked-hop-key");
     let marker = dir.path().join("router-identity.pub");
-    let public = config().existing_hop_public_key().unwrap().unwrap();
     assert_eq!(fs::read(&marker).unwrap(), public);
     fs::rename(&path, &original).unwrap();
     assert_rejected().await;

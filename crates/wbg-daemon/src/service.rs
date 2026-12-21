@@ -46,10 +46,10 @@ use wbg_vault::blockstore::{
     BlockReservation, OfflineAttachmentReservation, ReclaimedRelayStorage,
 };
 use wbg_vault::{
-    BlockStore, ContactRecord, DEFAULT_BLOCKSTORE_QUOTA_BYTES, DEFAULT_MAX_CHUNK_BYTES,
-    DhtSubkeyEntry, DmSearchCursor, DmSearchMatch, DmSessionRecord, LocalAccountRecord,
-    MessageRecord, MessageScopeKind, OutboxEntry, PreKeyKind, PreKeyRecord, ReceiptState,
-    RelayDhtStore, SavedMessageMatch, SpaceSearchMatch, VaultDb, VaultError,
+    BlockStore, ContactRecord, DEFAULT_BLOCKSTORE_QUOTA_BYTES, DhtSubkeyEntry, DmSearchCursor,
+    DmSearchMatch, DmSessionRecord, LocalAccountRecord, MessageRecord, MessageScopeKind,
+    OutboxEntry, PreKeyKind, PreKeyRecord, ReceiptState, RelayDhtStore, SavedMessageMatch,
+    SpaceSearchMatch, VaultDb, VaultError,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -450,10 +450,9 @@ impl DaemonCore {
         if policy.members.managed() || config.relay_enabled {
             config.publish_public_handles = false;
         }
-        let blockstore = Arc::new(BlockStore::open(
-            &config.data_dir.join("blocks"),
-            config.media_quota_bytes,
-            DEFAULT_MAX_CHUNK_BYTES,
+        let blockstore = Arc::new(crate::config::open_profile_blockstore(
+            &config,
+            &hop_keypair.public_key(),
         )?);
         let dht = DhtEngine::new();
         let relay_dht = if config.relay_enabled {

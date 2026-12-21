@@ -22,7 +22,9 @@ pub(crate) use wbg_overlay::node::canonical_relay_endpoint as relay_pin_address;
 use wbg_overlay::node::is_relay_advertise_addr;
 use wbg_overlay::{HopKeyPair, parse_peer_spec};
 use wbg_vault::blockstore::BlockStoreCompaction;
-use wbg_vault::{BlockStore, DEFAULT_BLOCKSTORE_QUOTA_BYTES, VaultDb, VaultFiles};
+use wbg_vault::{
+    BlockStore, DEFAULT_BLOCKSTORE_QUOTA_BYTES, DEFAULT_MAX_CHUNK_BYTES, VaultDb, VaultFiles,
+};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::error::{DaemonError, Result};
@@ -35,6 +37,7 @@ const MAX_DAEMON_IPC_BYTES: usize = 4096;
 const DAEMON_LOCK_FILENAME: &str = "daemon.lock";
 const PROFILE_ROLE_FILENAME: &str = "profile-role";
 const ROUTER_IDENTITY_FILENAME: &str = "router-identity.pub";
+const ROUTER_STORE_FILENAME: &str = "router-blockstore.id";
 #[cfg(windows)]
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const MEDIA_LIMIT_FILENAME: &str = "media-limit-mib";
@@ -670,12 +673,10 @@ impl DaemonConfig {
     pub fn existing_hop_public_key(&self) -> Result<Option<[u8; 32]>> {
         let public =
             read_hop_key(&self.data_dir.join(HOP_KEY_FILENAME))?.map(|key| key.public_key());
-        for dir in router_identity_dirs(&self.data_dir) {
-            if let Some(expected) = router_identity(&dir)?
-                && public != Some(expected)
-            {
-                return Err(DaemonError::InvalidHopKey);
-            }
+        let identity = RouterBinding::read(&self.data_dir, false, ROUTER_IDENTITY_FILENAME)
+            .map_err(|_| DaemonError::InvalidHopKey)?;
+        if identity.expected.is_some() && public != identity.expected {
+            return Err(DaemonError::InvalidHopKey);
         }
         Ok(public)
     }
@@ -1646,7 +1647,15 @@ pub(crate) fn bind_profile_identity(
     if !config.relay_enabled {
         if !established {
             if vault != VaultStatus::Found
-                && has_profile_files(dir, &["relay-dht", "mailboxes", ROUTER_IDENTITY_FILENAME])?
+                && has_profile_files(
+                    dir,
+                    &[
+                        "relay-dht",
+                        "mailboxes",
+                        ROUTER_IDENTITY_FILENAME,
+                        ROUTER_STORE_FILENAME,
+                    ],
+                )?
             {
                 return Err(DaemonError::ProfileRoleConflict);
             }
@@ -1682,44 +1691,64 @@ fn router_identity_dirs(dir: &Path) -> impl Iterator<Item = PathBuf> {
     std::iter::once(dir.to_owned()).chain(config)
 }
 
-fn router_identity(dir: &Path) -> Result<Option<[u8; 32]>> {
-    let file = match open_private_local_file(&dir.join(ROUTER_IDENTITY_FILENAME)) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(DaemonError::InvalidHopKey),
-    };
-    let mut bytes = Vec::new();
-    file.take(33)
-        .read_to_end(&mut bytes)
-        .map_err(|_| DaemonError::InvalidHopKey)?;
-    bytes
-        .try_into()
-        .map(Some)
-        .map_err(|_| DaemonError::InvalidHopKey)
+// Managed routers keep independent copies of each 32-byte record in
+// configuration and state. Validate every available copy before filling
+// in missing records, including when upgrading an older profile.
+struct RouterBinding {
+    expected: Option<[u8; 32]>,
+    missing: Vec<PathBuf>,
+}
+
+impl RouterBinding {
+    fn read(dir: &Path, managed: bool, filename: &str) -> io::Result<Self> {
+        let mut expected = None;
+        let mut missing = Vec::new();
+        for folder in router_identity_dirs(dir) {
+            let path = folder.join(filename);
+            match open_private_local_file(&path) {
+                Ok(mut file) => {
+                    let mut bytes = [0; 32];
+                    file.read_exact(&mut bytes)?;
+                    if file.read(&mut [0])? != 0
+                        || expected.replace(bytes).is_some_and(|other| other != bytes)
+                    {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    if folder == dir || managed {
+                        missing.push(path);
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(Self { expected, missing })
+    }
+
+    fn save_missing(self, bytes: &[u8; 32]) -> Result<()> {
+        for path in self.missing {
+            let folder = path.parent().ok_or(DaemonError::Io)?;
+            // Preserve existing directory permissions and never overwrite a
+            // marker that appeared while the profile was being initialized.
+            fs::create_dir_all(folder)?;
+            stage_in_existing_dir(folder, bytes)?
+                .persist_noclobber(&path)
+                .map_err(|error| error.error)?;
+        }
+        Ok(())
+    }
 }
 
 fn load_router_identity(dir: &Path, established: bool, managed: bool) -> Result<HopKeyPair> {
-    let mut expected = None;
-    let mut missing = Vec::new();
-    for folder in router_identity_dirs(dir) {
-        match router_identity(&folder)? {
-            Some(public) => {
-                if expected
-                    .replace(public)
-                    .is_some_and(|other| other != public)
-                {
-                    return Err(DaemonError::InvalidHopKey);
-                }
-            }
-            None if folder == dir || managed => missing.push(folder),
-            None => {}
-        }
-    }
+    let identity = RouterBinding::read(dir, managed, ROUTER_IDENTITY_FILENAME)
+        .map_err(|_| DaemonError::InvalidHopKey)?;
     let key = match read_hop_key(&dir.join(HOP_KEY_FILENAME))? {
         Some(key) => key,
         None => {
             if established
-                || expected.is_some()
+                || identity.expected.is_some()
+                || router_store_binding(dir, managed)?.expected.is_some()
                 || has_profile_files(dir, &["relay-dht", "mailboxes", "blocks"])?
             {
                 return Err(DaemonError::InvalidHopKey);
@@ -1727,21 +1756,54 @@ fn load_router_identity(dir: &Path, established: bool, managed: bool) -> Result<
             create_hop_key(&dir.join(HOP_KEY_FILENAME))?
         }
     };
-    if expected.is_some_and(|public| public != key.public_key()) {
+    if identity
+        .expected
+        .is_some_and(|public| public != key.public_key())
+    {
         return Err(DaemonError::InvalidHopKey);
     }
-    for folder in missing {
-        // First start or first upgrade with a valid key. Never overwrite a
-        // marker that appeared while this profile was being initialized.
-        // The configuration directory may also contain unrelated settings.
-        // Leave its existing permissions alone.
-        fs::create_dir_all(&folder)?;
-        let path = folder.join(ROUTER_IDENTITY_FILENAME);
-        stage_in_existing_dir(&folder, &key.public_key())?
-            .persist_noclobber(&path)
-            .map_err(|error| error.error)?;
-    }
+    identity.save_missing(&key.public_key())?;
     Ok(key)
+}
+
+fn router_store_binding(dir: &Path, managed: bool) -> Result<RouterBinding> {
+    RouterBinding::read(dir, managed, ROUTER_STORE_FILENAME)
+        .map_err(|_| DaemonError::InvalidRouterStore)
+}
+
+/// Called under the directory lease, before opening a listener. A first
+/// startup may have written the key before failing to load network settings.
+/// Both the relay directory and mailboxes come after the first database open.
+pub(crate) fn open_profile_blockstore(
+    config: &DaemonConfig,
+    router_key: &[u8; 32],
+) -> Result<BlockStore> {
+    let dir = &config.data_dir;
+    let blocks = dir.join("blocks");
+    if !config.relay_enabled {
+        return Ok(BlockStore::open(
+            &blocks,
+            config.media_quota_bytes,
+            DEFAULT_MAX_CHUNK_BYTES,
+        )?);
+    }
+    let binding = router_store_binding(dir, config.managed_router)?;
+    let allow_create =
+        binding.expected.is_none() && !has_profile_files(dir, &["relay-dht", "mailboxes"])?;
+    let (store, id) = BlockStore::open_router(
+        &blocks,
+        config.media_quota_bytes,
+        DEFAULT_MAX_CHUNK_BYTES,
+        router_key,
+        binding.expected.as_ref(),
+        allow_create,
+    )
+    .map_err(|_| DaemonError::InvalidRouterStore)?;
+    // A retry after interruption can finish a committed, matching binding.
+    binding
+        .save_missing(&id)
+        .map_err(|_| DaemonError::InvalidRouterStore)?;
+    Ok(store)
 }
 
 /// Changes the local vault passphrase while the daemon is stopped.
@@ -1762,6 +1824,13 @@ pub fn change_vault_passphrase(dir: &Path, current: &[u8], new: &[u8]) -> Result
 /// lease, or the blockstore cannot be compacted.
 pub fn compact_media_store(dir: &Path) -> Result<BlockStoreCompaction> {
     let _lease = lock_data_dir(dir, false)?;
+    if let Some(expected) = router_store_binding(dir, false)?.expected {
+        let public = DaemonConfig::new(dir)
+            .existing_hop_public_key()?
+            .ok_or(DaemonError::InvalidHopKey)?;
+        return BlockStore::compact_router_existing(&dir.join("blocks"), &public, &expected)
+            .map_err(|_| DaemonError::InvalidRouterStore);
+    }
     Ok(BlockStore::compact_existing(&dir.join("blocks"))?)
 }
 

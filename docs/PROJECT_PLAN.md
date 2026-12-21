@@ -587,7 +587,14 @@ router container. A signed v0.1.3 to staged v0.1.4 Manjaro upgrade preserved
 identity, non-default limits and a three-chunk replica with its original
 expiry. A fresh client recovered it with the sender offline. A transient
 service enforced CPU and memory limits. Development builds also
-[check router identity on startup](LINUX_HOSTING.md#when-a-router-cannot-verify-its-identity).
+[check router identity on startup](LINUX_HOSTING.md#when-a-router-cannot-verify-its-identity)
+and [match the media database](LINUX_HOSTING.md#when-a-router-cannot-open-its-media-store)
+to the saved router. The checks cover startup and offline compaction.
+Upgrading an isolated v0.1.3 router with its media store unavailable
+stopped before creating a replacement. Restoring the store preserved the
+fingerprint and upload pause. The managed configuration record also caught
+a missing database when the local record was unavailable. The original
+drain setting survived restoration.
 NAS hardware and Home Assistant deployment and upgrade checks remain open.
 
 **Exit** — A router contributes before registration, survives updates, links

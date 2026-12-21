@@ -54,6 +54,12 @@ pub enum DaemonError {
     )]
     InvalidHopKey,
 
+    /// The expected media disk, database or private binding is unavailable.
+    #[error(
+        "Cannot open the expected router media store. Check the disk mount, permissions and free space. Restore blocks/ and router-blockstore.id from the same router backup if needed."
+    )]
+    InvalidRouterStore,
+
     /// The profile is restricted and its policy is missing or unsafe.
     #[error(
         "Restore a valid mesh-access.json for this profile. Check its owner, permissions, version and public keys."
@@ -306,6 +312,7 @@ impl DaemonError {
                 | OverlayError::Serialization(_),
             ) => (502, "Bad Gateway", "relay_verification_failed"),
             Self::InvalidHopKey => (422, "Unprocessable Content", "invalid_hop_key"),
+            Self::InvalidRouterStore => (422, "Unprocessable Content", "invalid_router_store"),
             Self::InvalidMeshAccess => (422, "Unprocessable Content", "invalid_mesh_access"),
             Self::Overlay(OverlayError::MeshAccessDenied)
             | Self::RelaySetup(OverlayError::MeshAccessDenied) => {
