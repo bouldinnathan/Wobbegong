@@ -108,22 +108,27 @@ admitted for human or production use.
 ## Transfer browser settings
 
 1. Unlock Wobbegong and open **Account and Vault → Transfer browser settings**.
-   Theme is selected by default. Select **Quiet hours** to include that
-   preference. An enabled schedule reveals your usual quiet times.
+   Only **Theme** is selected by default. Select **Browser layout** to
+   include **Simple** or **Advanced**. Select **Quiet hours** to include
+   that preference. An enabled schedule reveals your usual quiet times.
 2. Choose **Copy selected settings**. If clipboard access is unavailable,
    copy the selected text manually. Move the code to your other browser
    through a channel you trust. Anyone with the code can read it.
 3. Open the same panel there, paste the code and choose **Preview changes**.
    Uncheck anything you want to leave alone. Choose **Apply selected settings**.
 
+Older versions of Wobbegong reject the entire code if it includes a layout.
+For an older browser client, copy again with **Browser layout** unchecked.
+
 **System** follows the destination display. Quiet hours use local time on
 the destination. Turning quiet hours off leaves any previous times there
 intact. Closing the panel or locking clears the code in the form. Clear
 your clipboard separately, including any synchronized clipboard history.
 
-This transfers preferences for the current browser and site address. Accounts,
-notification permissions, router approvals and saved content stay separate.
-You still need your normal sign-in and recovery method.
+The selected preferences apply to the receiving browser and site address.
+Accounts, notification permissions, router approvals, privacy controls,
+network and media storage settings stay separate. You still need your
+normal sign-in and recovery method.
 
 ## Voice channels and gaming shortcuts
 

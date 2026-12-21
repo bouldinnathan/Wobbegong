@@ -2454,8 +2454,8 @@ while ((m = tagRe.exec(html)) !== null) {
   if (elem.tagName === "DETAILS") elem.open = /\sopen\b/.test(attrs);
   const expanded = /\baria-expanded="(true|false)"/.exec(attrs);
   if (expanded) elem.setAttribute("aria-expanded", expanded[1]);
-  if (["call-screen-audio", "dm-report-include-text", "transfer-theme", "transfer-quiet",
-       "apply-theme", "apply-quiet"].includes(elem.id)) elem.checked = /\bchecked\b/.test(attrs);
+  if (["call-screen-audio", "dm-report-include-text", "transfer-theme", "transfer-quiet", "transfer-layout",
+       "apply-theme", "apply-quiet", "apply-layout"].includes(elem.id)) elem.checked = /\bchecked\b/.test(attrs);
   if (elem.tagName === "TEXTAREA") elem.readOnly = /\breadonly\b/.test(attrs);
   if (idMatch) { byId.set(idMatch[1], elem); }
   if (/\bdata-close-modal\b/.test(attrs)) { closeModalBtns.push(elem); }
@@ -4920,6 +4920,10 @@ await alertsFixturePost("/api/v1/contacts/dm-alerts", { contact_id: bobAlertsCon
   await transfer.dispatch("toggle", { currentTarget: transfer });
   const code = byId.get("transfer-code");
   const quiet = byId.get("transfer-quiet");
+  const layout = byId.get("browser-layout");
+  const shareLayout = byId.get("transfer-layout");
+  const applyLayout = byId.get("apply-layout");
+  const layoutRow = byId.get("transfer-layout-row");
   const base = { format: "wobbegong.settings", version: 1, theme: "system" };
   const copySettings = async (expected) => {
     const before = clipboardWrites.length;
@@ -4929,7 +4933,9 @@ await alertsFixturePost("/api/v1/contacts/dm-alerts", { contact_id: bobAlertsCon
       throw new Error("Settings must copy exactly the selected preferences, with no account or permission data");
     }
   };
-  if (!byId.get("transfer-theme").checked || quiet.checked) throw new Error("Sharing a schedule must be opt-in");
+  if (!byId.get("transfer-theme").checked || quiet.checked || shareLayout.checked || layout.value !== "advanced") {
+    throw new Error("Sharing a schedule or browser layout must be opt-in");
+  }
   await copySettings(base);
   quiet.checked = true;
   await quiet.dispatch("change");
@@ -4942,6 +4948,11 @@ await alertsFixturePost("/api/v1/contacts/dm-alerts", { contact_id: bobAlertsCon
     throw new Error("Disabling quiet hours must resume alerts without replaying suppressed ones");
   }
   await copySettings({ ...base, quiet_hours: { enabled: false } });
+  const layoutOnly = { format: base.format, version: 1, layout: "advanced" };
+  byId.get("transfer-theme").checked = quiet.checked = false;
+  shareLayout.checked = true;
+  await shareLayout.dispatch("change");
+  await copySettings(layoutOnly);
   const changes = byId.get("transfer-changes");
   const apply = byId.get("transfer-apply");
   const preview = async (text) => {
@@ -4951,8 +4962,11 @@ await alertsFixturePost("/api/v1/contacts/dm-alerts", { contact_id: bobAlertsCon
   };
   const original = new Map(localStore);
   const incoming = { ...base, theme: "daylight", quiet_hours: { enabled: true, start: "22:00", end: "07:00" } };
-  for (const invalid of ["{", JSON.stringify({ ...incoming, relay_pins: [] }), JSON.stringify({ ...incoming, notify: true })]) {
+  for (const invalid of ["{", JSON.stringify({ ...incoming, relay_pins: [] }), JSON.stringify({ ...incoming, notify: true }),
+      JSON.stringify({ ...incoming, layout: "compact" }), JSON.stringify({ ...incoming, layout: ["simple"] }),
+      '{"format":"wobbegong.settings","version":1,"layout":"simple","layout":"advanced"}']) {
     await preview(invalid);
+    if (!changes.classList.contains("hidden")) throw new Error("Invalid settings must never be offered for import");
     await apply.click();
     if (!changes.classList.contains("hidden") || !isDeepStrictEqual(localStore, original)) {
       throw new Error("An invalid settings code or additional privileges must reject the entire transfer");
@@ -4965,20 +4979,43 @@ await alertsFixturePost("/api/v1/contacts/dm-alerts", { contact_id: bobAlertsCon
   if (!changes.classList.contains("hidden") || !isDeepStrictEqual(localStore, original)) {
     throw new Error("Editing a settings code must invalidate the preview");
   }
-  await preview(JSON.stringify(incoming));
+  await preview(JSON.stringify({ ...incoming, layout: "simple" }));
   const applyQuiet = byId.get("apply-quiet");
   if (changes.classList.contains("hidden") || !byId.get("apply-theme").checked || !applyQuiet.checked ||
-      !isDeepStrictEqual(localStore, original)) throw new Error("Preview must show both choices without applying them");
+      !applyLayout.checked || layoutRow.classList.contains("hidden") ||
+      !/simple/i.test(byId.get("transfer-layout-label").textContent) || layout.value !== "advanced" ||
+      !isDeepStrictEqual(localStore, original)) throw new Error("Preview must show every choice without applying it");
+  applyLayout.checked = false;
+  await applyLayout.dispatch("change");
   applyQuiet.checked = false;
   await applyQuiet.dispatch("change");
   await apply.click();
   const expected = new Map(original).set("wbg_ui_pref_theme", "daylight");
-  if (code.value || fakeDocEl.dataset.theme !== "daylight" || !isDeepStrictEqual(localStore, expected)) {
-    throw new Error("Applying only the theme must leave quiet hours and unrelated settings untouched");
+  if (code.value || shareLayout.checked || layout.value !== "advanced" ||
+      fakeDocEl.dataset.theme !== "daylight" || !isDeepStrictEqual(localStore, expected)) {
+    throw new Error("Applying only the theme must leave layout and quiet hours untouched");
+  }
+  await preview(JSON.stringify({ ...layoutOnly, layout: "simple" }));
+  if (!applyLayout.checked || byId.get("apply-theme").checked || applyQuiet.checked) {
+    throw new Error("A layout-only code must offer only the layout change");
+  }
+  await apply.click();
+  expected.set("wbg_ui_pref_layout", "simple");
+  if (layout.value !== "simple" || byId.get("local-identity-details").open ||
+      !isDeepStrictEqual(localStore, expected)) {
+    throw new Error("Applying a layout must update this browser and persist only that choice");
   }
   await preview(JSON.stringify(base));
+  if (!layoutRow.classList.contains("hidden") || applyLayout.checked) throw new Error("An older code has no layout");
   await apply.click();
-  if (window.wbgTheme.current.id !== "system") throw new Error("The system theme must follow the receiving device");
+  if (window.wbgTheme.current.id !== "system" || layout.value !== "simple") {
+    throw new Error("An older theme code must follow the receiving device and preserve its layout");
+  }
+  await preview(JSON.stringify(layoutOnly));
+  await apply.click();
+  if (layout.value !== "advanced" || localStore.get("wbg_ui_pref_layout") !== "advanced") {
+    throw new Error("The exported layout must restore Advanced");
+  }
   await preview(JSON.stringify(incoming));
   await byId.get("transfer-clear").click();
   if (code.value || !changes.classList.contains("hidden")) throw new Error("Clear must discard the code and preview");

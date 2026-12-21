@@ -165,7 +165,15 @@ those details expanded. Phones keep their single-pane navigation.
 Changing the layout leaves permissions and security checks in place. The
 browser remembers the choice at this address and port for future tabs.
 Existing tabs keep their view. If browser storage is unavailable, only the
-current tab changes. Settings transfer leaves this preference on the device.
+current tab changes.
+
+[Transfer browser settings](../clients/wobbegong-secure/README.md#transfer-browser-settings)
+selects only **Theme** by default. **Browser layout** and **Quiet hours**
+are optional. Anyone with the code can read the selected settings, including
+an enabled schedule. Preview the changes in the receiving browser and choose
+which to apply. Older clients reject codes that include layout, so leave
+it unchecked when copying to one. The code carries no account data,
+permissions, router approvals, privacy controls or network and storage settings.
 
 ## Development build after v0.1.4 — quiet hours
 

@@ -685,9 +685,10 @@ and the [existing import formats](ROADMAP.md#discord-style-dataset-imports).
 - [ ] EXT-03 Transfer selected settings and encrypted backups across devices without reviving deleted content, cloning node identities or exposing recovery secrets.
 
   [Browser settings transfer](../clients/wobbegong-secure/README.md#transfer-browser-settings)
-  copies only selected theme and quiet-hours preferences. The receiving
-  browser previews each change. Encrypted backups, recovery and linked
-  device history remain separate work.
+  copies selected theme, Simple or Advanced layout and quiet hours. The
+  receiving browser previews each change and can skip any of them.
+  Leave layout unchecked when copying to older builds. Encrypted backups,
+  recovery and linked device history remain separate work.
 
 - [x] EXT-04 Expose a versioned carrier API and manual encrypted import and export. Support fragments, one-way delivery, delayed acknowledgments and duplicate rejection.
 

@@ -1321,8 +1321,10 @@
     applyBrowserLayout(el("browser-layout").value);
     const layout = el("browser-layout").value;
     writeUiPref(PREF_KEY_LAYOUT, layout);
-    el("browser-layout-status").textContent = readUiPref(PREF_KEY_LAYOUT, "") === layout
+    const saved = readUiPref(PREF_KEY_LAYOUT, "") === layout;
+    el("browser-layout-status").textContent = saved
       ? "Layout saved for this browser." : "Browser storage is unavailable. Layout changed for this tab only.";
+    return saved;
   }
 
   function validQuietTimes(start, end) {
@@ -1393,7 +1395,7 @@
   function resetSettingsPreview(message = "") {
     settingsPreview = null;
     el("transfer-changes").classList.add("hidden");
-    for (const key of ["theme", "quiet"]) {
+    for (const key of ["theme", "layout", "quiet"]) {
       el("apply-" + key).checked = false;
       el("transfer-" + key + "-label").textContent = "";
     }
@@ -1404,6 +1406,7 @@
     resetSettingsPreview(message);
     el("transfer-code").value = "";
     el("transfer-theme").checked = true;
+    el("transfer-layout").checked = false;
     el("transfer-quiet").checked = false;
   }
 
@@ -1411,12 +1414,13 @@
     if (!state.unlocked) return;
     const prefs = { format: "wobbegong.settings", version: 1 };
     if (el("transfer-theme").checked) prefs.theme = window.wbgTheme.current.id;
+    if (el("transfer-layout").checked) prefs.layout = el("browser-layout").value;
     if (el("transfer-quiet").checked) {
       const { enabled, start, end } = state.quietHours;
       prefs.quiet_hours = enabled ? { enabled, start, end } : { enabled };
     }
     const field = el("transfer-code");
-    if (!prefs.theme && !prefs.quiet_hours) {
+    if (!prefs.theme && !prefs.layout && !prefs.quiet_hours) {
       field.value = "";
       return resetSettingsPreview("Choose a setting to copy.");
     }
@@ -1438,14 +1442,15 @@
     try { prefs = JSON.parse(raw); } catch (_) { return null; }
     // A round trip also rejects ambiguous duplicate keys in the compact code.
     if (prefs?.format !== "wobbegong.settings" || prefs.version !== 1 || JSON.stringify(prefs) !== raw ||
-        Object.keys(prefs).some(key => !["format", "version", "theme", "quiet_hours"].includes(key))) return null;
+        Object.keys(prefs).some(key => !["format", "version", "theme", "layout", "quiet_hours"].includes(key))) return null;
     if (Object.hasOwn(prefs, "theme") && !window.wbgTheme.labelFor(prefs.theme)) return null;
+    if (Object.hasOwn(prefs, "layout") && !["simple", "advanced"].includes(prefs.layout)) return null;
     if (Object.hasOwn(prefs, "quiet_hours")) {
       const q = prefs.quiet_hours;
       if (typeof q?.enabled !== "boolean" || Object.keys(q).length !== (q.enabled ? 3 : 1) ||
           (q.enabled && !validQuietTimes(q.start, q.end))) return null;
     }
-    return prefs.theme || prefs.quiet_hours ? prefs : null;
+    return prefs.theme || prefs.layout || prefs.quiet_hours ? prefs : null;
   }
 
   function previewSettings() {
@@ -1460,6 +1465,8 @@
       el("transfer-" + key + "-label").textContent = label || "";
     };
     change("theme", prefs.theme && "Theme · " + window.wbgTheme.current.label + " → " + window.wbgTheme.labelFor(prefs.theme));
+    const layoutLabel = value => value === "simple" ? "Simple" : "Advanced";
+    change("layout", prefs.layout && "Browser layout · " + layoutLabel(el("browser-layout").value) + " → " + layoutLabel(prefs.layout));
     change("quiet", prefs.quiet_hours && "Quiet hours · " + quietLabel(state.quietHours) + " → " + quietLabel(prefs.quiet_hours));
     settingsPreview = { code, prefs };
     el("transfer-status").textContent = "Choose which changes to apply in this browser.";
@@ -1470,10 +1477,11 @@
     if (!state.unlocked || !settingsPreview || settingsPreview.code !== el("transfer-code").value.trim()) {
       return resetSettingsPreview("Preview the settings before applying changes.");
     }
-    const { theme, quiet_hours: hours } = settingsPreview.prefs;
+    const { theme, layout, quiet_hours: hours } = settingsPreview.prefs;
     const useTheme = theme && el("apply-theme").checked;
+    const useLayout = layout && el("apply-layout").checked;
     const useHours = hours && el("apply-quiet").checked;
-    if (!useTheme && !useHours) {
+    if (!useTheme && !useLayout && !useHours) {
       el("transfer-status").textContent = "Select a change to apply.";
       return;
     }
@@ -1482,12 +1490,16 @@
       if (!window.wbgTheme.select(theme)) unsaved.push("theme");
       renderThemeButton();
     }
+    if (useLayout) {
+      el("browser-layout").value = layout;
+      if (!saveBrowserLayout()) unsaved.push("layout");
+    }
     if (useHours) {
       if (!applyQuietHours(hours)) unsaved.push("quiet hours");
       el("quiet-hours-status").textContent = "";
     }
     clearSettingsTransfer(unsaved.length
-      ? "Applied changes. This browser could not save " + unsaved.join(" or ") + " for later."
+      ? "Applied changes. These settings will last only in this tab — " + unsaved.join(", ") + "."
       : "Selected settings saved in this browser.");
   }
 
