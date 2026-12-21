@@ -223,6 +223,7 @@
                         title="Copy full contact ID" aria-label="Copy contact ID"></button>
                 <span id="conv-subtitle">All traffic sealed inside WBG0 fixed-size onion envelopes</span>
               </p>
+              <button id="conv-dm-retention" type="button" class="hidden" aria-controls="dm-retention"></button>
               <button id="space-audience" type="button" class="hidden" aria-controls="inspector-members-pane"></button>
             </div>
           </div>
@@ -630,6 +631,31 @@
             <dd id="sec-conv-trust">—</dd>
           </dl>
         </div>
+
+        <details id="dm-retention" class="inspector-card hidden">
+          <summary id="dm-retention-summary">Auto-delete in this vault</summary>
+          <div class="stack-form">
+            <label for="dm-retention-days" class="field-label">New messages in this DM</label>
+            <select id="dm-retention-days" class="field-input" aria-describedby="dm-retention-help">
+              <option value="0">Keep messages</option>
+              <option value="1">Delete after 1 day</option>
+              <option value="7">Delete after 7 days</option>
+              <option value="30">Delete after 30 days</option>
+            </select>
+            <p id="dm-retention-help" class="muted-note">Timers start when this vault saves a new sent or received message. Changing the duration leaves existing timers alone. Turning it off cancels them.</p>
+            <button type="button" id="dm-retention-review" class="btn btn-sm btn-secondary"
+                    aria-controls="dm-retention-confirmation" aria-expanded="false" disabled>Review change</button>
+            <div id="dm-retention-confirmation" class="stack-form hidden">
+              <p id="dm-retention-warning" class="muted-note"></p>
+              <div class="inline-row">
+                <button type="button" id="dm-retention-cancel" class="btn btn-sm btn-secondary">Cancel</button>
+                <button type="button" id="dm-retention-confirm" class="btn btn-sm btn-danger"
+                        aria-describedby="dm-retention-warning" disabled>Confirm</button>
+              </div>
+            </div>
+            <p id="dm-retention-status" class="muted-note" role="status"></p>
+          </div>
+        </details>
 
         <div id="dm-block-panel" class="inspector-card stack-form hidden">
           <button type="button" id="btn-toggle-dm-block" class="btn btn-sm btn-danger-outline"

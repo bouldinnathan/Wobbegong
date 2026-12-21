@@ -8860,6 +8860,138 @@ async fn offline_dm_files_reassemble_once_and_require_a_separate_receipt() {
 }
 
 #[tokio::test]
+async fn dm_retention_is_prospective_local_and_resists_late_edits() {
+    const CONTACTS: &str = "/api/v1/contacts";
+    const RETENTION: &str = "/api/v1/contacts/dm-retention";
+    const WAIT: Duration = Duration::from_secs(4);
+    const DAY: u64 = 86_400_000;
+    const PASS: &str = "local-retention-fixture";
+
+    async fn send(api: &IpcTestClient, id: &str, body: &str) -> Value {
+        let path = format!("/api/v1/dms/{}/send", pct_seg(id));
+        let (status, sent) = api.post(&path, json!({"body":body})).await;
+        assert_eq!(status, 200);
+        sent["message"].clone()
+    }
+
+    async fn hits(api: &IpcTestClient, query: &str) -> usize {
+        let (status, page) = api.post("/api/v1/dms/search", json!({"query":query})).await;
+        assert_eq!(status, 200);
+        page["matches"].as_array().unwrap().len()
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let (owner, peer, contact) = media_dm_pair(tmp.path(), PASS).await;
+    let api = IpcTestClient::from_handle(&owner);
+    let other = IpcTestClient::from_handle(&peer);
+    let old = send(&api, &contact, "permanent older plan").await;
+    let account = old["sender_id"].as_str().unwrap();
+    wait_until(WAIT, || async { hits(&other, "older plan").await == 1 }).await;
+    let setting = |revision: &Value, days: u32| {
+        json!({
+            "account_id": account, "contact_id": contact, "revision": revision,
+            "days": days, "confirm": true
+        })
+    };
+    let original = api.get(CONTACTS).await.1["dm_retention"].clone();
+    assert_eq!(original["days"], json!({}));
+    let revision = &original["revision"];
+    for (field, value, expected) in [
+        ("account_id", json!(contact), 409),
+        ("confirm", json!(false), 400),
+    ] {
+        let mut invalid = setting(revision, 1);
+        invalid[field] = value;
+        assert_eq!(api.post(RETENTION, invalid).await.0, expected);
+    }
+    assert_eq!(api.post(RETENTION, setting(revision, 2)).await.0, 400);
+    assert_eq!(api.post(RETENTION, setting(revision, 7)).await.0, 200);
+    assert_eq!(api.post(RETENTION, setting(revision, 0)).await.0, 409);
+    send(&api, &contact, "permanent after cancelling").await;
+    let active = api.get(CONTACTS).await.1;
+    assert_eq!(active["dm_retention"]["days"][&contact], 7);
+    let cancel = setting(&active["dm_retention"]["revision"], 0);
+    assert_eq!(api.post(RETENTION, cancel).await.0, 200);
+    let off = api.get(CONTACTS).await.1;
+    assert_eq!(off["dm_retention"]["days"], json!({}));
+    let enable = setting(&off["dm_retention"]["revision"], 1);
+    assert_eq!(api.post(RETENTION, enable).await.0, 200);
+    send(&api, &contact, "temporary outgoing").await;
+    wait_until(WAIT, || async { hits(&other, "temporary").await == 1 }).await;
+    let incoming = send(&other, account, "temporary incoming").await;
+    wait_until(WAIT, || async { hits(&api, "temporary").await == 2 }).await;
+
+    // Advance just the stopped vault's sweep clock. The peer stays online.
+    let mut config = fast_daemon_config(&tmp.path().join("owner"), false);
+    config.listen_addr = owner.listen_addr();
+    owner.shutdown().await;
+    let open = || VaultDb::open_existing(&config.data_dir, PASS.as_bytes()).unwrap();
+    {
+        let db = open();
+        let now = incoming["created_at_ms"].as_u64().unwrap();
+        let sweep = |at| db.expire_local_dms(at, |_, _| None).unwrap();
+        assert!(sweep(now + DAY / 2).is_empty());
+        let id = incoming["message_id"].as_str().unwrap();
+        let edit = format!("dmedit:{id}:10");
+        let held = |at| {
+            db.dm_handoff_cancelled("edit", Some(&edit), &contact, at)
+                .unwrap()
+        };
+        assert!(!held(now + DAY / 2));
+        assert!(held(now + 2 * DAY));
+        assert_eq!(sweep(now + 2 * DAY).len(), 2);
+        assert!(held(now + DAY / 2));
+        assert!(sweep(now + 32 * DAY).is_empty());
+        assert!(
+            !db.list_outbox_entries()
+                .unwrap()
+                .iter()
+                .any(|e| e.entry_id.starts_with("del:"))
+        );
+    }
+
+    let owner = DaemonHandle::spawn(config.clone()).await.unwrap();
+    let api = IpcTestClient::from_handle(&owner);
+    assert_eq!(
+        api.post("/api/v1/account/unlock", json!({"passphrase":PASS}))
+            .await
+            .0,
+        200
+    );
+    assert_eq!(
+        api.get(CONTACTS).await.1["dm_retention"]["days"][&contact],
+        1
+    );
+    assert_eq!(hits(&api, "permanent").await, 2);
+    assert_eq!(hits(&api, "temporary").await, 0);
+    assert_eq!(hits(&other, "temporary").await, 2);
+
+    // Prove the peer's late edit arrived before checking for resurrection.
+    let vault = open();
+    let session = || vault.get_dm_session(&contact).unwrap().unwrap();
+    let before = session();
+    let id = incoming["message_id"].as_str().unwrap();
+    let edit = format!("/api/v1/messages/{}/edit", pct_seg(id));
+    assert_eq!(
+        other
+            .post(&edit, json!({"body":"temporary late edit"}))
+            .await
+            .0,
+        200
+    );
+    wait_until(WAIT, || async {
+        session().ratchet_state_bytes != before.ratchet_state_bytes
+    })
+    .await;
+    let stub = vault.get_message(id).unwrap().unwrap();
+    assert!(stub.deleted && stub.body.is_empty());
+    assert_eq!(hits(&api, "temporary").await, 0);
+    drop(vault);
+    owner.shutdown().await;
+    peer.shutdown().await;
+}
+
+#[tokio::test]
 async fn dm_block_survives_restart_without_losing_history_or_ratchet() {
     const BLOCKS: &str = "/api/v1/contacts/dm-blocks";
     const REMOVAL: &str = "/api/v1/contacts/removal";

@@ -240,6 +240,18 @@ CREATE TABLE IF NOT EXISTS relay_copy_goals (
     copies INTEGER NOT NULL CHECK (copies BETWEEN 1 AND 32)
 );
 
+-- Local-only history settings. A delayed browser request must still
+-- match the revision the user reviewed, including across vault unlocks.
+CREATE TABLE IF NOT EXISTS dm_retention_revision (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    revision INTEGER NOT NULL CHECK (revision >= 0)
+);
+INSERT OR IGNORE INTO dm_retention_revision (singleton, revision) VALUES (1, 0);
+CREATE TABLE IF NOT EXISTS dm_retention (
+    contact_id TEXT PRIMARY KEY NOT NULL REFERENCES contacts(contact_id) ON DELETE CASCADE,
+    days INTEGER NOT NULL CHECK (days IN (1, 7, 30))
+);
+
 -- No row uses the device defaults. An empty list keeps new uploads local.
 CREATE TABLE IF NOT EXISTS relay_placements (
     contact_id TEXT PRIMARY KEY NOT NULL REFERENCES contacts(contact_id) ON DELETE CASCADE,
@@ -414,6 +426,26 @@ CREATE INDEX IF NOT EXISTS idx_messages_unread_dm_by_time
     WHERE scope_kind = 'dm' AND sender_id = scope_id AND deleted = 0
       AND receipt_state <> 'read_by_recipient';
 DROP INDEX IF EXISTS idx_messages_unread_dm;
+
+CREATE TABLE IF NOT EXISTS dm_expirations (
+    message_id TEXT PRIMARY KEY NOT NULL REFERENCES messages(message_id) ON DELETE CASCADE,
+    expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms > 0)
+);
+CREATE INDEX IF NOT EXISTS idx_dm_expirations_due ON dm_expirations(expires_at_ms);
+-- Use this device's save time, rounded up to the next second. Sender
+-- timestamps, retries, reactions and later edits cannot move a deadline.
+CREATE TRIGGER IF NOT EXISTS schedule_new_dm_expiration
+AFTER INSERT ON messages WHEN NEW.scope_kind = 'dm' AND NEW.deleted = 0
+BEGIN
+    INSERT INTO dm_expirations (message_id, expires_at_ms)
+    SELECT NEW.message_id, (CAST(strftime('%s', 'now') AS INTEGER) + days * 86400 + 1) * 1000
+    FROM dm_retention WHERE contact_id = NEW.scope_id;
+END;
+CREATE TRIGGER IF NOT EXISTS cancel_deleted_dm_expiration
+AFTER UPDATE OF deleted ON messages WHEN NEW.scope_kind = 'dm' AND NEW.deleted = 1
+BEGIN
+    DELETE FROM dm_expirations WHERE message_id = NEW.message_id;
+END;
 
 -- Keep the staging key until the worker can discard unfinished ciphertext,
 -- even when the source message is removed in the meantime.
@@ -621,6 +653,15 @@ impl fmt::Debug for VaultDb {
             .field("in_memory", &self.vault_dir.is_none())
             .finish_non_exhaustive()
     }
+}
+
+/// History settings for this vault. Unlisted contacts have no local expiry.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DmRetention {
+    /// Durable change counter used to reject stale reviews.
+    pub revision: u64,
+    /// Lifetime of newly saved messages, in 24-hour days, by contact ID.
+    pub days: BTreeMap<String, u8>,
 }
 
 impl VaultDb {
@@ -2457,6 +2498,85 @@ impl VaultDb {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Reads this vault's local DM expiry policy.
+    ///
+    /// # Errors
+    /// Returns an error on database read failure.
+    pub fn dm_retention(&self) -> Result<DmRetention> {
+        let conn = self.lock_conn()?;
+        Self::read_dm_retention(&conn)
+    }
+
+    fn read_dm_retention(conn: &Connection) -> Result<DmRetention> {
+        let revision = conn.query_row(
+            "SELECT revision FROM dm_retention_revision WHERE singleton = 1",
+            [],
+            |row| row.get(0),
+        )?;
+        let revision = sql_to_u64(revision, "DM timer revision")?;
+        let mut stmt = conn.prepare("SELECT contact_id, days FROM dm_retention")?;
+        let days = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(DmRetention { revision, days })
+    }
+
+    /// Sets a local timer prospectively. Zero also cancels outstanding timers
+    /// for this contact. A stale review changes nothing and returns `None`.
+    ///
+    /// # Errors
+    /// Rejects invalid intervals, unavailable contacts and database failures.
+    pub fn set_dm_retention(
+        &self,
+        contact_id: &str,
+        days: u8,
+        revision: u64,
+    ) -> Result<Option<DmRetention>> {
+        if !matches!(days, 0 | 1 | 7 | 30) {
+            return Err(VaultError::InvalidInput(
+                "invalid DM history lifetime".into(),
+            ));
+        }
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx.execute(
+            "UPDATE dm_retention_revision SET revision = revision + 1
+             WHERE singleton = 1 AND revision = ?1",
+            [u64_to_sql(revision, "DM timer revision")?],
+        )? == 0
+        {
+            return Ok(None);
+        }
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM contacts WHERE contact_id = ?1)
+             AND NOT EXISTS(SELECT 1 FROM removed_dm_contacts WHERE contact_id = ?1)",
+            [contact_id],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Err(VaultError::NotFound("contact".into()));
+        }
+        if days == 0 {
+            tx.execute(
+                "DELETE FROM dm_retention WHERE contact_id = ?1",
+                [contact_id],
+            )?;
+            tx.execute(
+                "DELETE FROM dm_expirations WHERE message_id IN
+                 (SELECT message_id FROM messages WHERE scope_kind = 'dm' AND scope_id = ?1)",
+                [contact_id],
+            )?;
+        } else {
+            tx.execute(
+                "INSERT INTO dm_retention (contact_id, days) VALUES (?1, ?2)
+                 ON CONFLICT(contact_id) DO UPDATE SET days = excluded.days",
+                params![contact_id, days],
+            )?;
+        }
+        let saved = Self::read_dm_retention(&tx)?;
+        tx.commit()?;
+        Ok(Some(saved))
     }
 
     /// Reads the optional monitoring goal for a DM without changing placement.
@@ -5160,7 +5280,85 @@ impl VaultDb {
         let ts = u64_to_sql(deleted_at_ms, "deleted_at_ms")?;
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::redact_message(&tx, message_id, deleted_by, ts, &handle)?;
+        if let Some(entry) = retraction {
+            let matches: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM messages WHERE message_id = ?1
+                  AND scope_kind = 'dm' AND sender_id = ?2 AND scope_id = ?3)",
+                params![message_id, deleted_by, entry.target_id],
+                |row| row.get(0),
+            )?;
+            if !matches || entry.entry_id != format!("del:{message_id}:{}", entry.target_id) {
+                return Err(VaultError::InvalidInput("mismatched DM deletion".into()));
+            }
+            Self::write_outbox_entry(&tx, entry)?;
+        }
+        let stored = tx.query_row(
+            "SELECT message_id, deleted_by, deleted_at_ms
+             FROM tombstones WHERE message_id = ?1",
+            params![message_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
+        )?;
+        tx.commit()?;
+        Ok(TombstoneRecord {
+            message_id: stored.0,
+            deleted_by: stored.1,
+            deleted_at_ms: sql_to_u64(stored.2, "deleted_at_ms")?,
+        })
+    }
 
+    /// Redacts up to 64 due DMs without issuing peer deletion requests.
+    /// Returns only committed (message ID, contact ID) pairs for local cleanup.
+    ///
+    /// # Errors
+    /// A failed batch is rolled back, leaving the original deadlines intact.
+    pub fn expire_local_dms(
+        &self,
+        now_ms: u64,
+        handle: impl Fn(&str, &str) -> Option<[u8; 32]>,
+    ) -> Result<Vec<(String, String)>> {
+        let ts = u64_to_sql(now_ms, "now_ms")?;
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        let due = {
+            let mut stmt = tx.prepare(
+                "SELECT e.message_id, m.scope_id FROM dm_expirations e
+                 JOIN messages m ON m.message_id = e.message_id
+                 WHERE e.expires_at_ms <= ?1 AND m.scope_kind = 'dm' AND m.deleted = 0
+                 ORDER BY e.expires_at_ms LIMIT 64",
+            )?;
+            stmt.query_map([ts], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if !due.is_empty() {
+            let owner: String = tx.query_row(
+                "SELECT account_id FROM local_account WHERE singleton_id = 1",
+                [],
+                |row| row.get(0),
+            )?;
+            for (id, _) in &due {
+                Self::redact_message(&tx, id, &owner, ts, &handle)?;
+            }
+        }
+        tx.commit()?;
+        Ok(due)
+    }
+
+    fn redact_message(
+        tx: &rusqlite::Transaction<'_>,
+        message_id: &str,
+        deleted_by: &str,
+        ts: i64,
+        handle: &impl Fn(&str, &str) -> Option<[u8; 32]>,
+    ) -> Result<()> {
         {
             // Only use references already stored with this message. An incoming
             // deletion cannot supply handles for other files.
@@ -5168,7 +5366,7 @@ impl VaultDb {
                 "SELECT attachments_json FROM messages
                  WHERE message_id = ?1 AND deleted = 0 AND attachments_json NOT IN ('', '[]')",
             )?;
-            revoke_media_handles(&tx, saved.query([message_id])?, &handle)?;
+            revoke_media_handles(tx, saved.query([message_id])?, handle)?;
         }
         tx.execute(
             "INSERT INTO tombstones (message_id, deleted_by, deleted_at_ms)
@@ -5199,42 +5397,12 @@ impl VaultDb {
              )",
             params![format!("dm:{message_id}"), message_id, deleted_by],
         )?;
-        remove_tombstoned_dm_edits(&tx, Some(message_id))?;
+        remove_tombstoned_updates(tx, Some(message_id))?;
         tx.execute(
             "DELETE FROM pending_dm_edits WHERE message_id = ?1",
             [message_id],
         )?;
-        if let Some(entry) = retraction {
-            let matches: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM messages WHERE message_id = ?1
-                  AND scope_kind = 'dm' AND sender_id = ?2 AND scope_id = ?3)",
-                params![message_id, deleted_by, entry.target_id],
-                |row| row.get(0),
-            )?;
-            if !matches || entry.entry_id != format!("del:{message_id}:{}", entry.target_id) {
-                return Err(VaultError::InvalidInput("mismatched DM deletion".into()));
-            }
-            Self::write_outbox_entry(&tx, entry)?;
-        }
-
-        let stored = tx.query_row(
-            "SELECT message_id, deleted_by, deleted_at_ms
-             FROM tombstones WHERE message_id = ?1",
-            params![message_id],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                ))
-            },
-        )?;
-        tx.commit()?;
-        Ok(TombstoneRecord {
-            message_id: stored.0,
-            deleted_by: stored.1,
-            deleted_at_ms: sql_to_u64(stored.2, "deleted_at_ms")?,
-        })
+        Ok(())
     }
 
     /// Fetches a tombstone by `message_id`, if present.
@@ -5272,12 +5440,37 @@ impl VaultDb {
     // 8. outbox_journal
     // -------------------------------------------------------------------------
 
+    /// Checks a direct message, edit or reaction immediately before forwarding.
+    /// Edits have a distinct wire ID and carry their parent in the journal ID.
+    /// A deadline applies even in the interval before the next cleanup sweep.
+    ///
+    /// # Errors
+    /// Returns an error if the current removal status cannot be read.
+    pub fn dm_handoff_cancelled(
+        &self,
+        frame_id: &str,
+        entry_id: Option<&str>,
+        target: &str,
+        now_ms: u64,
+    ) -> Result<bool> {
+        let id = entry_id
+            .and_then(|entry| queued_update_parent(entry, target))
+            .unwrap_or(frame_id);
+        let conn = self.lock_conn()?;
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM tombstones WHERE message_id = ?1)
+             OR EXISTS(SELECT 1 FROM dm_expirations WHERE message_id = ?1 AND expires_at_ms <= ?2)",
+            params![id, u64_to_sql(now_ms, "handoff time")?],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Enqueues (or replaces) a retryable outbound packet in `outbox_journal`.
     ///
     /// # Errors
     ///
     /// Returns [`VaultError::Tombstoned`] for a late retry of a deleted DM
-    /// edit or another [`VaultError`] on database failure.
+    /// edit or reaction, or another [`VaultError`] on database failure.
     pub fn enqueue_outbox(&self, entry: &OutboxEntry) -> Result<()> {
         let conn = self.lock_conn()?;
         Self::write_outbox_entry(&conn, entry)
@@ -5287,8 +5480,8 @@ impl VaultDb {
         let next_retry = u64_to_sql(entry.next_retry_ms, "next_retry_ms")?;
         let created_at = u64_to_sql(entry.created_at_ms, "created_at_ms")?;
         // A transport failure can arrive after a deletion committed. Authorize
-        // the insert in the same statement so it cannot restore that edit.
-        let parent = dm_edit_parent(&entry.entry_id);
+        // the insert in the same statement so it cannot restore an update.
+        let parent = queued_update_parent(&entry.entry_id, &entry.target_id);
         let written = conn.execute(
             "INSERT INTO outbox_journal (
                 entry_id, target_id, packet_bytes, attempts, next_retry_ms, created_at_ms
@@ -5995,32 +6188,41 @@ fn validate_existing_schema(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn dm_edit_parent(entry_id: &str) -> Option<&str> {
-    let (parent, timestamp) = entry_id.strip_prefix("dmedit:")?.rsplit_once(':')?;
+fn queued_update_parent<'a>(entry_id: &'a str, target: &str) -> Option<&'a str> {
+    let (prefix, timestamp) = entry_id.rsplit_once(':')?;
     timestamp.parse::<u64>().ok()?;
-    Some(parent)
+    if let Some(id) = prefix.strip_prefix("dmedit:") {
+        return Some(id);
+    }
+    prefix
+        .strip_prefix("react:")?
+        .strip_suffix(target)?
+        .strip_suffix(':')
 }
 
-// Older vaults may still contain encrypted edits for a deleted DM. On open,
-// check only edit IDs. On deletion, narrow that index range to one message.
-fn remove_tombstoned_dm_edits(conn: &Connection, parent: Option<&str>) -> Result<()> {
-    let prefix = parent.map_or_else(|| "dmedit".to_owned(), |id| format!("dmedit:{id}"));
-    let mut query =
-        conn.prepare("SELECT entry_id FROM outbox_journal WHERE entry_id >= ?1 AND entry_id < ?2")?;
-    let ids = query
-        .query_map(params![format!("{prefix}:"), format!("{prefix};")], |row| {
-            row.get::<_, String>(0)
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for entry_id in ids {
-        if let Some(id) = dm_edit_parent(&entry_id)
-            && parent.is_none_or(|expected| expected == id)
-        {
-            conn.execute(
-                "DELETE FROM outbox_journal WHERE entry_id = ?1
-                 AND EXISTS (SELECT 1 FROM tombstones WHERE message_id = ?2)",
-                params![entry_id, id],
-            )?;
+// Older vaults may still contain queued edits and reactions after deletion.
+// Match the full parent ID. Both account and message IDs can contain colons.
+fn remove_tombstoned_updates(conn: &Connection, parent: Option<&str>) -> Result<()> {
+    let mut query = conn.prepare(
+        "SELECT entry_id, target_id FROM outbox_journal WHERE entry_id >= ?1 AND entry_id < ?2",
+    )?;
+    for kind in ["dmedit", "react"] {
+        let prefix = parent.map_or_else(|| kind.to_owned(), |id| format!("{kind}:{id}"));
+        let ids = query
+            .query_map(params![format!("{prefix}:"), format!("{prefix};")], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (entry_id, target) in ids {
+            if let Some(id) = queued_update_parent(&entry_id, &target)
+                && parent.is_none_or(|expected| expected == id)
+            {
+                conn.execute(
+                    "DELETE FROM outbox_journal WHERE entry_id = ?1
+                     AND EXISTS (SELECT 1 FROM tombstones WHERE message_id = ?2)",
+                    params![entry_id, id],
+                )?;
+            }
         }
     }
     Ok(())
@@ -6056,7 +6258,7 @@ fn initialize_connection(conn: &mut Connection) -> Result<()> {
     )? {
         tx.execute_batch("ALTER TABLE relay_repairs ADD COLUMN expires_at_ms INTEGER CHECK (expires_at_ms > 0);")?;
     }
-    remove_tombstoned_dm_edits(&tx, None)?;
+    remove_tombstoned_updates(&tx, None)?;
     tx.commit()?;
     Ok(())
 }

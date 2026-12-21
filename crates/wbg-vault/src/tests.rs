@@ -1332,11 +1332,16 @@ fn outbound_dm_rolls_back_before_retry_packet_can_be_stored() {
         entry_id: id.to_owned(),
         ..outbox.clone()
     };
-    let edits = ["dmedit:dm-2:101", "dmedit:dm-2:102"];
+    let edits = [
+        "dmedit:dm-2:101",
+        "dmedit:dm-2:102",
+        "react:dm-2:WBG0:peer:103",
+    ];
     let untouched = [
         "dmedit:dm-20:101",
         "dmedit:dm-2:other:101",
         "del:dm-20:WBG0:peer",
+        "react:dm-2:other:WBG0:peer:103",
     ];
     for id in edits.into_iter().chain(untouched) {
         vault.enqueue_outbox(&queued(id)).unwrap();
@@ -1363,6 +1368,18 @@ fn outbound_dm_rolls_back_before_retry_packet_can_be_stored() {
     assert!(!vault.has_outbox_entry(&removal.entry_id).unwrap());
     removal.next_retry_ms = msg.created_at_ms;
     retract(&removal).unwrap();
+    let cancelled = |frame, entry| {
+        vault
+            .dm_handoff_cancelled(frame, entry, &session.contact_id, msg.created_at_ms)
+            .unwrap()
+    };
+    assert!(cancelled("dm-2", None));
+    for id in edits {
+        assert!(cancelled("separate-frame", Some(id)));
+    }
+    for id in untouched {
+        assert!(!cancelled("separate-frame", Some(id)));
+    }
     assert!(vault.wake_dm_outbox(&session.contact_id).unwrap());
     assert_eq!(
         vault

@@ -650,6 +650,10 @@ impl DaemonCore {
             }
         }
         if !core.config.relay_enabled {
+            tasks.push(Self::spawn_dm_expiry_worker(
+                Arc::clone(&core),
+                shutdown_rx.clone(),
+            ));
             if core.relay_forwarding_allowed() {
                 tasks.push(Self::spawn_path_watcher(
                     Arc::clone(&core),
@@ -841,6 +845,53 @@ impl DaemonCore {
                 }
             }
         })
+    }
+
+    fn spawn_dm_expiry_worker(
+        core: Arc<Self>,
+        mut shutdown_rx: watch::Receiver<bool>,
+    ) -> JoinHandle<()> {
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(15));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = shutdown_rx.changed() => break,
+                    _ = ticker.tick() => {}
+                }
+                // Release the account lock between batches. A failed transaction
+                // leaves every deadline in that batch available on the next tick.
+                while !*shutdown_rx.borrow() {
+                    if !matches!(core.expire_dm_batch().await, Ok(true)) {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            }
+        })
+    }
+
+    async fn expire_dm_batch(&self) -> Result<bool> {
+        let mut guard = self.unlocked.lock().await;
+        let Some(rt) = guard.as_mut() else {
+            return Ok(false);
+        };
+        let removed = rt.vault.expire_local_dms(unix_ms(), saved_media_handle)?;
+        if removed.is_empty() {
+            return Ok(false);
+        }
+        for (id, contact_id) in removed {
+            rt.media_chunks.cancel_video_for_message(&id);
+            self.emit_event(
+                "message_deleted",
+                json!({
+                    "message_id": id, "scope_kind": "dm", "scope_id": contact_id,
+                }),
+            );
+        }
+        self.offline_message_removed();
+        Ok(true)
     }
 
     fn spawn_metadata_sync_worker(
@@ -2016,6 +2067,16 @@ impl DaemonCore {
         let account_id_str = account_id.to_wbg0_string();
         let identity_pk = descriptor.to_wbg0_string()?;
 
+        // Finish overdue local removals before exposing history or waking
+        // delivery workers. Backup inspection alone must never run this sweep.
+        let now_ms = unix_ms();
+        while !vault
+            .expire_local_dms(now_ms, saved_media_handle)?
+            .is_empty()
+        {
+            tokio::task::yield_now().await;
+        }
+
         let directory_cap = if parsed_bundle.directory_cap_token.is_empty() {
             create_contact_directory(descriptor.ed25519_pk, DEFAULT_DIRECTORY_SUBKEY_COUNT)?
         } else {
@@ -2740,6 +2801,7 @@ impl DaemonCore {
         &self,
         recipient: Option<(&VaultDb, &str)>,
         message: &AppMessage,
+        entry_id: Option<&str>,
     ) -> Result<()> {
         if Self::space_push(message) {
             if let Some((vault, peer)) = recipient
@@ -2751,10 +2813,16 @@ impl DaemonCore {
             }
             return Err(DaemonError::Crypto(CryptoError::MemberNotAuthorized));
         }
-        if let Some((vault, peer)) = recipient
-            && vault.dm_blocked(peer)?
-        {
-            return Err(DaemonError::DmContactBlocked);
+        if let Some((vault, peer)) = recipient {
+            if vault.dm_blocked(peer)? {
+                return Err(DaemonError::DmContactBlocked);
+            }
+            if let AppMessage::DmRatchetFrame { msg_id, .. }
+            | AppMessage::ReactionFrame { msg_id, .. } = message
+                && vault.dm_handoff_cancelled(msg_id, entry_id, peer, unix_ms())?
+            {
+                return Err(DaemonError::Conflict("Message removed or expired.".into()));
+            }
         }
         Ok(())
     }
@@ -2767,7 +2835,19 @@ impl DaemonCore {
         message: AppMessage,
         recipient: Option<(&VaultDb, &str)>,
     ) -> Result<bool> {
-        self.check_route_recipient(recipient, &message).await?;
+        self.send_route_with_journal(dest, message, recipient, None)
+            .await
+    }
+
+    async fn send_route_with_journal(
+        &self,
+        dest: &PrivateRoute,
+        message: AppMessage,
+        recipient: Option<(&VaultDb, &str)>,
+        entry_id: Option<&str>,
+    ) -> Result<bool> {
+        self.check_route_recipient(recipient, &message, entry_id)
+            .await?;
         if self.network.offline() || self.require_private_tunnel(dest).is_err() {
             return Err(DaemonError::RemoteTransportDisabled);
         }
@@ -2824,7 +2904,8 @@ impl DaemonCore {
             let mut outbound = dest.clone();
             outbound.hops[0] = next;
             let safety = SafetyRoute::new(vec![safety_hop.clone()]);
-            self.check_route_recipient(recipient, &message).await?;
+            self.check_route_recipient(recipient, &message, entry_id)
+                .await?;
             if let Ok(stored) = self
                 .overlay
                 .send_message_route_report(Some(&safety), &outbound, message.clone())
@@ -2847,7 +2928,8 @@ impl DaemonCore {
         {
             let mut outbound = dest.clone();
             outbound.hops[0] = dest.hops[0].router_session();
-            self.check_route_recipient(recipient, &message).await?;
+            self.check_route_recipient(recipient, &message, entry_id)
+                .await?;
             let stored = self
                 .overlay
                 .send_message_route_report(Some(&safety), &outbound, message)
@@ -2884,7 +2966,8 @@ impl DaemonCore {
             return Err(DaemonError::RemoteTransportDisabled);
         }
         let empty_safety = SafetyRoute::empty();
-        self.check_route_recipient(recipient, &message).await?;
+        self.check_route_recipient(recipient, &message, entry_id)
+            .await?;
         Ok(self
             .overlay
             .send_message_route_report(Some(&empty_safety), dest, message)
@@ -4383,6 +4466,7 @@ impl DaemonCore {
                 blocked_contacts: rt.vault.blocked_dm_contacts()?,
                 removed_contacts,
             },
+            dm_retention: rt.vault.dm_retention()?,
             relay_copy_goals: RelayCopyGoalsSnapshot {
                 revision: rt.relay_copy_goals_revision,
                 goals: rt.vault.relay_copy_goals()?,
@@ -4393,6 +4477,33 @@ impl DaemonCore {
                 storage_groups: rt.vault.relay_storage_groups()?,
             },
         })
+    }
+
+    pub(crate) async fn set_dm_retention(
+        &self,
+        req: crate::types::DmRetentionRequest,
+    ) -> Result<wbg_vault::vault::DmRetention> {
+        if !req.confirm || !matches!(req.days, 0 | 1 | 7 | 30) {
+            return Err(DaemonError::InvalidInput(
+                "Confirm a timer of 1, 7 or 30 days, or confirm turning it off.".into(),
+            ));
+        }
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        let changed = || {
+            DaemonError::Conflict(
+                "The account or timer changed. Review the current setting again.".into(),
+            )
+        };
+        if req.account_id != rt.account_id_str {
+            return Err(changed());
+        }
+        let snapshot = rt
+            .vault
+            .set_dm_retention(&req.contact_id, req.days, req.revision)?
+            .ok_or_else(changed)?;
+        self.emit_event("dm_retention_updated", json!(&snapshot));
+        Ok(snapshot)
     }
 
     pub(crate) async fn set_relay_copy_goal(
@@ -6181,7 +6292,7 @@ impl DaemonCore {
             None
         };
         match self
-            .send_route_message_report_for(route, msg.clone(), recipient)
+            .send_route_with_journal(route, msg.clone(), recipient, Some(&entry_id))
             .await
         {
             Ok(_) => {
@@ -6504,7 +6615,7 @@ impl DaemonCore {
                                 .is_some_and(|id| self.mesh_route_allowed(id, r)))
                     {
                         match self
-                            .send_route_message_report_for(r, message, recipient)
+                            .send_route_with_journal(r, message, recipient, Some(entry_id))
                             .await
                         {
                             Err(DaemonError::DmContactBlocked) => continue,

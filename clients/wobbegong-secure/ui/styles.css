@@ -1007,6 +1007,7 @@ body.pairing {
   white-space: nowrap;
 }
 
+#conv-dm-retention,
 #space-audience {
   display: block;
   max-width: 100%;
@@ -1021,6 +1022,7 @@ body.pairing {
   cursor: pointer;
 }
 
+#conv-dm-retention:focus-visible,
 #space-audience:focus-visible {
   outline: 2px solid var(--accent-signal);
   outline-offset: 2px;
@@ -1993,6 +1995,7 @@ body.pairing {
   border: 1px solid var(--border-subtle);
 }
 
+#dm-retention .inline-row,
 #dm-relay-copy-controls .inline-row,
 #dm-block-panel .inline-row {
   flex-wrap: wrap;
@@ -2017,6 +2020,7 @@ body.pairing {
 #dm-storage-result .estimate-warning {
   color: var(--text-warning);
 }
+#dm-retention .muted-note,
 #dm-relay-copy-controls .muted-note,
 #dm-placement .muted-note,
 #dm-block-panel .muted-note {
@@ -2025,6 +2029,7 @@ body.pairing {
 }
 
 #local-identity-details :focus-visible,
+#dm-retention :focus-visible,
 #dm-relay-copy-controls :focus-visible,
 #dm-placement :focus-visible,
 #dm-block-panel :focus-visible {
@@ -2032,6 +2037,13 @@ body.pairing {
   outline-offset: 2px;
 }
 
+#dm-retention > .stack-form {
+  margin-top: 8px;
+}
+#dm-retention-status:empty {
+  display: none;
+}
+#dm-retention summary,
 #dm-placement summary {
   cursor: pointer;
 }

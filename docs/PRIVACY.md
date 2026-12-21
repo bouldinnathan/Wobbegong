@@ -309,6 +309,37 @@ closes access, even if encrypted parts are cached on disk. This does not
 erase those parts, affect copies already exported, or reconstruct identifiers
 that older versions discarded before recording the deletion.
 
+### Local DM timers
+
+In development builds after v0.1.4, open a DM and choose **Inspector →
+Security → Auto-delete in this vault**. Choose **1 day**, **7 days** or
+**30 days**, then review and confirm the change. The timer starts off.
+It applies to both sent and received messages saved in this conversation
+after you enable it. Each 24-hour day counts from when this vault saves
+the message. A delayed delivery gets its full time here.
+
+Changing the duration leaves existing deadlines alone. Choosing **Off**
+and confirming cancels remaining timers for this DM. It cannot bring
+back deleted content. Edits and retries do not restart a timer.
+
+The app checks about every 15 seconds while the vault is unlocked.
+If the app was closed or locked, it removes overdue content at the next
+unlock before showing history. A suspended or older app, storage errors
+or a slow device can delay cleanup. The device clock matters. Moving it
+forward can delete messages early.
+
+Expiry clears local text, reactions and attachment access even for unread
+messages. It cancels queued sends and updates, without sending a removal
+request. Browsers using this vault share the result. A deleted entry
+retains identifiers and delivery information to reject old content.
+Another message can still grant access to the same file.
+
+Messages are stored in the encrypted vault until cleanup. Timers cannot
+recall a packet already handed off or erase a peer's copy, a router's
+copy, previously exported files, screenshots or older backups. Encrypted
+file parts can remain cached. Keep independent backups in mind if you
+restore older history.
+
 ### Delete for me
 
 In development builds after v0.1.4, choose **Delete for me** on a DM

@@ -743,6 +743,14 @@ no credit. Keep payouts, markets and outside compute disabled.
 
 - [x] STORE-10 Demonstrate Alice reusing Bob’s authorized GIF without contacting the provider. Deny unauthorized retrieval and explain when the last copy disappears.
 - [ ] STORE-11 Offer local, mesh-only, hybrid and ephemeral history. Keep mesh-only content and previews off persistent endpoint storage. Explain offline and key-loss risks.
+
+  Development builds offer [local DM timers](PRIVACY.md#local-dm-timers)
+  for new messages. With two temporary accounts and only their clocks
+  advanced, one app removed a new incoming message while running. The
+  other removed overdue messages before showing history on unlock.
+  Older messages and independent copies survived. Timed content still
+  uses encrypted local storage. Mesh-only and hybrid history remain open.
+
 - [ ] STORE-12 Allow voluntary personal or pooled sponsorship. Count physical replica or coding cost once, plus overhead and a configurable 10% reserve. Separate sponsorship from earned work.
 
   Development builds [estimate one or all DMs](MEDIA.md#estimate-storage-for-one-or-all-dms)
@@ -841,7 +849,10 @@ no credit. Keep payouts, markets and outside compute disabled.
   edits that arrive before the original DM. Deletion and contact blocking
   clear pending edits. [Delete for me](PRIVACY.md#delete-for-me) clears a
   received DM from the local vault without changing the sender's copy.
-  Retention windows and full restore checks remain open.
+  [Local DM timers](PRIVACY.md#local-dm-timers) also cancel queued edits
+  and reactions. The sender rechecks the deadline before forwarding.
+  Shared retention policies, edit and retraction windows and full restore
+  checks remain open.
 
 **Exit** — Authorized reuse and recovery work under bounded storage, including
 when a peer leaves. Follow the [shared storage decisions](DISCORD_COMMUNITY_BETA_PLAN.md).

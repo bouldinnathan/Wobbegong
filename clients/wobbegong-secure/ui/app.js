@@ -492,6 +492,7 @@
 
     contacts: [],
     dmAlerts: null,
+    dmRetention: null,
     dmBlocks: null,
     dmBlockPrompt: null,
     dmBlockUpdate: null,
@@ -3426,6 +3427,7 @@
     contactLabelsById.clear();
     state.dmAlerts = null;
     state.dmAlertUpdate = null;
+    clearDmRetention();
     state.dmBlocks = null;
     state.dmBlockPrompt = null;
     state.dmBlockUpdate = null;
@@ -3561,6 +3563,7 @@
     }
     if (status.account !== undefined) {
       if (state.account?.account_id !== status.account?.account_id) {
+        clearDmRetention();
         if (relayRepairView || offlineDm || activeModal === el("modal-spaces") ||
             activeModal === el("modal-space-rules")) closeModals();
         setSpaceInvitations([]);
@@ -3678,6 +3681,125 @@
       if (state.dmAlertUpdate === update) {
         state.dmAlertUpdate = null;
         renderConversationHeader();
+      }
+    }
+  }
+
+  let dmRetentionView = null;
+  let dmRetentionUpdate = null;
+
+  function clearDmRetention() {
+    state.dmRetention = null;
+    dmRetentionUpdate = null;
+    renderDmRetention();
+  }
+
+  function applyDmRetention(snapshot) {
+    if (!state.unlocked || !Number.isSafeInteger(snapshot?.revision) ||
+        snapshot.revision <= (state.dmRetention?.revision ?? -1) ||
+        !snapshot.days || typeof snapshot.days !== "object" || Array.isArray(snapshot.days) ||
+        !Object.values(snapshot.days).every(days => [1, 7, 30].includes(days))) return;
+    state.dmRetention = { revision: snapshot.revision, days: new Map(Object.entries(snapshot.days)) };
+    renderDmRetention();
+  }
+
+  function dmDuration(days) {
+    return days === 1 ? "1 day" : days + " days";
+  }
+
+  function renderDmRetention() {
+    const scope = currentScope();
+    const account = state.account?.account_id;
+    const settings = state.dmRetention;
+    const contact = state.unlocked && account && settings && scope?.kind === "dm" && !dmRemoved(scope.id)
+      ? contactLabelsById.get(scope.id) : null;
+    const panel = el("dm-retention");
+    const input = el("dm-retention-days");
+    const status = el("dm-retention-status");
+    const id = contact?.contact_id;
+    const saved = settings?.days.get(id) ?? 0;
+    const changedChat = !contact || dmRetentionView?.id !== id || dmRetentionView.account !== account;
+    if (changedChat || dmRetentionView.settings !== settings || dmRetentionView.alias !== contact.alias) {
+      if (changedChat) panel.open = false;
+      status.textContent = !changedChat && dmRetentionView.review
+        ? "The conversation or settings changed. Review the new settings before confirming." : "";
+      dmRetentionView = contact ? { id, account, settings, alias: contact.alias, review: null } : null;
+      input.value = String(saved);
+    }
+    panel.classList.toggle("hidden", !contact);
+    el("dm-retention-summary").textContent = "Auto-delete in this vault · " + (saved ? dmDuration(saved) : "Off");
+    const badge = el("conv-dm-retention");
+    badge.classList.toggle("hidden", !saved);
+    badge.textContent = saved ? "Auto-delete here · " + dmDuration(saved) : "";
+    input.disabled = !contact || Boolean(dmRetentionUpdate);
+    const view = dmRetentionView;
+    if (view?.review && (!panel.open || String(view.review.days) !== input.value)) view.review = null;
+    const review = view?.review;
+    const button = el("dm-retention-review");
+    button.disabled = input.disabled || Boolean(review) || input.value === String(saved) ||
+      !["0", "1", "7", "30"].includes(input.value);
+    button.setAttribute("aria-expanded", String(Boolean(review)));
+    el("dm-retention-confirmation").classList.toggle("hidden", !review);
+    el("dm-retention-confirm").disabled = !review;
+    const warning = el("dm-retention-warning");
+    warning.textContent = "";
+    if (!review) return;
+    const name = contact.alias + " (" + shortId(id) + ")";
+    warning.textContent = review.days
+      ? "Auto-delete new messages with " + name + " after " + dmDuration(review.days) + "? " +
+        "This permanently deletes them across browsers using this vault, including unread messages, unsent messages and queued edits. " +
+        "Deletion runs while unlocked or at the next unlock. No retraction is sent. Other people’s copies, router copies, backups and exports can remain."
+      : "Keep new messages with " + name + " and cancel all remaining timers in this vault? Deleted messages cannot be restored.";
+    el("dm-retention-confirm").textContent = review.days ? "Confirm auto-delete" : "Turn off";
+  }
+
+  function reviewDmRetention() {
+    renderDmRetention();
+    const view = dmRetentionView;
+    if (!view || !el("dm-retention").open || el("dm-retention-review").disabled) return;
+    view.review = { account_id: view.account, contact_id: view.id, revision: view.settings.revision,
+      days: Number(el("dm-retention-days").value), confirm: true };
+    el("dm-retention-status").textContent = "";
+    renderDmRetention();
+    el("dm-retention-cancel").focus();
+  }
+
+  function cancelDmRetentionReview() {
+    if (!dmRetentionView) return;
+    dmRetentionView.review = null;
+    el("dm-retention-days").value = String(dmRetentionView.settings.days.get(dmRetentionView.id) ?? 0);
+    renderDmRetention();
+  }
+
+  async function confirmDmRetention() {
+    renderDmRetention();
+    const request = dmRetentionView?.review;
+    if (!request || dmRetentionUpdate || activeModal || document.hidden) return;
+    dmRetentionUpdate = request;
+    cancelDmRetentionReview();
+    const status = el("dm-retention-status");
+    status.textContent = "Saving…";
+    let feedback = "Could not confirm the change. Recheck this DM before trying again.";
+    try {
+      const result = await apiRequest("POST", "/api/v1/contacts/dm-retention", request);
+      if (dmRetentionUpdate !== request) return;
+      applyDmRetention(result);
+      const latest = state.dmRetention;
+      if (latest.revision > request.revision) {
+        feedback = (latest.days.get(request.contact_id) ?? 0) !== request.days
+          ? "Settings changed elsewhere. Review the current setting."
+          : request.days ? "Auto-delete saved for new messages." : "Auto-delete is off. Remaining timers were cancelled.";
+      }
+    } catch (err) {
+      if (dmRetentionUpdate === request && err.status === 409) {
+        feedback = "Settings changed elsewhere. Review the current setting.";
+        await refreshContacts(false).catch(() => { feedback = "Settings changed. Reconnect to refresh them."; });
+      }
+    } finally {
+      if (dmRetentionUpdate === request) {
+        dmRetentionUpdate = null;
+        renderDmRetention();
+        if (dmRetentionView?.id === request.contact_id) status.textContent = feedback;
       }
     }
   }
@@ -4375,6 +4497,7 @@
     state.contacts = rawList.map(normalizeContact).filter(contact => contact && !dmRemoved(contact.contact_id));
     refreshContactNames();
     refreshWarningContacts();
+    applyDmRetention(res.dm_retention);
     applyRelayCopyGoals(res.relay_copy_goals);
     applyRelayPlacements(res.relay_placements);
     if (selectFirst && state.navMode === "dm" && !previousId && state.contacts.length > 0) {
@@ -5479,6 +5602,8 @@
       applyRelayCopyGoals(data);
     } else if (eventName === "relay_placements_updated") {
       applyRelayPlacements(data);
+    } else if (eventName === "dm_retention_updated") {
+      applyDmRetention(data);
     } else if (eventName === "dm_alerts_updated") {
       applyDmAlerts(data);
       renderConversationHeader();
@@ -8521,6 +8646,7 @@
 
   function renderConversationHeader() {
     const scope = currentScope();
+    renderDmRetention();
     renderVerificationPolicy();
     if (state.sharedVideoActivity && (scope?.kind !== "dm" || scope.id !== state.sharedVideoActivity.contactId)) {
       clearSharedVideoActivity();
@@ -16635,6 +16761,7 @@
   }
 
   function syncInspectorButton() {
+    if (!inspectorVisible() && dmRetentionView?.review) cancelDmRetentionReview();
     if (!inspectorVisible() && state.spaceInviteScope) clearSpaceInviteReview();
     if (!inspectorVisible() && state.spaceInviteScope?.revoke) clearSpaceRevokeReview();
     el("btn-toggle-inspector").setAttribute("aria-expanded", String(inspectorVisible()));
@@ -16650,6 +16777,7 @@
   }
 
   function setInspectorTab(tabName) {
+    if (tabName !== "security" && dmRetentionView?.review) cancelDmRetentionReview();
     if (tabName !== "members" && state.spaceInviteScope) clearSpaceInviteReview();
     if (tabName !== "members" && state.spaceInviteScope?.revoke) clearSpaceRevokeReview();
     if (tabName !== "security" && state.dmBlockPrompt) cancelDmBlockPrompt();
@@ -19285,6 +19413,11 @@
         return;
       }
       if (ev.key === "Escape") {
+        if (dmRetentionView?.review && !activeModal) {
+          cancelDmRetentionReview();
+          el("dm-retention-days").focus();
+          return;
+        }
         if (state.dmBlockPrompt && el("modal-backdrop").classList.contains("hidden")) {
           cancelDmBlockPrompt();
           el("btn-toggle-dm-block").focus();
@@ -19955,6 +20088,25 @@
       }
     });
     el("btn-toggle-dm-alerts").addEventListener("click", toggleDmAlerts);
+    el("conv-dm-retention").addEventListener("click", () => {
+      if (!dmRetentionView) return;
+      setInspectorTab("security");
+      el("dm-retention").open = true;
+      el("dm-retention-days").focus();
+    });
+    el("dm-retention").addEventListener("toggle", () => {
+      if (!el("dm-retention").open) cancelDmRetentionReview();
+    });
+    el("dm-retention-days").addEventListener("change", () => {
+      el("dm-retention-status").textContent = "";
+      renderDmRetention();
+    });
+    el("dm-retention-review").addEventListener("click", reviewDmRetention);
+    el("dm-retention-cancel").addEventListener("click", () => {
+      cancelDmRetentionReview();
+      el("dm-retention-days").focus();
+    });
+    el("dm-retention-confirm").addEventListener("click", confirmDmRetention);
     el("btn-toggle-dm-block").addEventListener("click", () => toggleDmBlockPrompt());
     el("dm-block-cancel").addEventListener("click", () => {
       cancelDmBlockPrompt();

@@ -2914,6 +2914,9 @@ async fn dispatch_json_route(
             let req: DmAlertsRequest = parse_json_body(body)?;
             to_val(core.set_dm_alerts(req).await?)
         }
+        ("POST", ["api", "v1", "contacts", "dm-retention"]) => {
+            to_val(core.set_dm_retention(parse_json_body(body)?).await?)
+        }
         ("POST", ["api", "v1", "contacts", "relay-copy-goal"]) => {
             let req: RelayCopyGoalRequest = parse_json_body(body)?;
             to_val(core.set_relay_copy_goal(req).await?)

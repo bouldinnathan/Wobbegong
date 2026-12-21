@@ -511,6 +511,9 @@ pub struct ContactsListResponse {
     /// Alert preferences for the current unlocked vault.
     #[serde(default)]
     pub dm_alerts: DmAlertsSnapshot,
+    /// Optional local history timers for new direct messages.
+    #[serde(default)]
+    pub dm_retention: wbg_vault::vault::DmRetention,
     /// Direct communication blocks, separate from request limits and muting.
     #[serde(default)]
     pub dm_blocks: DmBlocksSnapshot,
@@ -520,6 +523,16 @@ pub struct ContactsListResponse {
     /// Explicit destinations for new uploads in individual DMs.
     #[serde(default)]
     pub relay_placements: RelayPlacementsSnapshot,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DmRetentionRequest {
+    pub account_id: String,
+    pub contact_id: String,
+    pub revision: u64,
+    pub days: u8,
+    pub confirm: bool,
 }
 
 /// This vault's direct communication blocks, ordered within an unlocked session.

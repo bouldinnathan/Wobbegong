@@ -209,6 +209,14 @@ impl DaemonCore {
             )?
             .ok_or_else(invalid)?
         } else {
+            if rt.vault.dm_handoff_cancelled(
+                &record.message_id,
+                None,
+                &record.scope_id,
+                unix_ms(),
+            )? {
+                return Err(invalid());
+            }
             pending_text(rt, &record, peer.account_id())?
         };
 

@@ -2787,6 +2787,8 @@ const videoRelayChecks = [];
 const attachmentRelayChecks = [];
 let nextRelayCheck = null;
 const relayGoalChanges = [];
+let retentionSnapshot = { revision: 0, days: {} };
+const retentionChanges = [];
 const dmEstimateCalls = [];
 let dmEstimateOverride = null;
 let truncateDmEstimate = false;
@@ -3801,6 +3803,16 @@ globalThis.window = {
       dmRetryCalls.push({ path, method: init.method, body: JSON.parse(init.body || "{}") });
       return new Response('{"retry_scheduled":true}');
     }
+    if (path === "/api/v1/contacts/dm-retention" && init.method === "POST") {
+      const request = JSON.parse(init.body);
+      retentionChanges.push(request);
+      if (request.revision !== retentionSnapshot.revision) return Response.json({ error: "conflict" }, { status: 409 });
+      const days = { ...retentionSnapshot.days };
+      if (request.days) days[request.contact_id] = request.days;
+      else delete days[request.contact_id];
+      retentionSnapshot = { revision: request.revision + 1, days };
+      return Response.json(retentionSnapshot);
+    }
     if (path === "/api/v1/contacts/relay-copy-goal" && init.method === "POST") {
       relayGoalChanges.push(JSON.parse(init.body));
     }
@@ -3980,6 +3992,9 @@ globalThis.window = {
     }
     const headers = Object.assign({}, init.headers || {}, { Cookie: cookieHeader });
     const response = await globalThis.fetch(baseUrl + path, Object.assign({}, init, { headers }));
+    if (path === "/api/v1/contacts" && init.method === "GET" && response.ok) {
+      return Response.json({ ...await response.json(), dm_retention: retentionSnapshot });
+    }
     if (path === "/api/v1/dms/unread" && holdUnread) {
       holdUnread = false;
       await new Promise(resolve => { releaseUnread = resolve; });
@@ -4020,6 +4035,8 @@ globalThis.window = {
         start(controller) {
           fixtureEventStream = {
             abort: () => controller.error(new Error("Disconnected")),
+            retentionChanged: () => controller.enqueue(new TextEncoder().encode(
+              JSON.stringify({ event: "dm_retention_updated", data: retentionSnapshot }) + "\n")),
             channelPost: (channel_id) => controller.enqueue(new TextEncoder().encode(
               JSON.stringify({ event: "channel_message", data: { channel_id, message: {
                 message_id: "unread-channel-post", sender_id: "WBG0:host_01", body: "Hidden channel body",
@@ -5903,6 +5920,66 @@ await waitForUi(() => reportModal.classList.contains("hidden") && !reportPreview
   "A deletion from another session must close and clear the pending disclosure");
 await byId.get("dm-report-copy").click();
 if (clipboardWrites.length !== reportCopies + 1) throw new Error("A stale report cannot be copied");
+
+{
+  const panel = byId.get("dm-retention");
+  const days = byId.get("dm-retention-days");
+  const badge = byId.get("conv-dm-retention");
+  const warning = byId.get("dm-retention-warning");
+  const confirm = byId.get("dm-retention-confirm");
+  const review = async value => {
+    days.value = String(value);
+    await days.dispatch("change");
+    await byId.get("dm-retention-review").click();
+    if (confirm.disabled || document.activeElement !== byId.get("dm-retention-cancel") ||
+        !warning.textContent.includes("cara")) throw new Error("Review must identify the DM and focus Cancel");
+  };
+  if (panel.classList.contains("hidden") || days.value !== "0" || !badge.classList.contains("hidden")) {
+    throw new Error("Local expiry must start off without adding a conversation banner");
+  }
+  panel.open = true;
+  await review(7);
+  if (!warning.textContent.includes("unsent") || !warning.textContent.includes("7 days") || retentionChanges.length) {
+    throw new Error("Review must explain irreversible local expiry before any write");
+  }
+  retentionSnapshot = { revision: 1, days: { [bobAlertsContact]: 30 } };
+  fixtureEventStream.retentionChanged();
+  await waitForUi(() => days.value === "30" && confirm.disabled, "A live policy change must invalidate the review");
+  await confirm.click();
+  if (retentionChanges.length || warning.textContent || !badge.textContent.includes("30 days")) {
+    throw new Error("An outdated confirmation must never replace another browser's settings");
+  }
+  await review(7);
+  retentionSnapshot = { revision: 2, days: { [bobAlertsContact]: 1 } };
+  await confirm.click();
+  if (retentionChanges.length !== 1 || days.value !== "1" || !confirm.disabled ||
+      !byId.get("dm-retention-status").textContent.includes("changed")) {
+    throw new Error("A stale revision must refresh the saved duration without automatic retries");
+  }
+  await review(7);
+  await confirm.click();
+  if (!isDeepStrictEqual(retentionChanges[1], { account_id: "WBG0:local_acct_01", contact_id: bobAlertsContact,
+      revision: 2, days: 7, confirm: true }) || badge.classList.contains("hidden") || !badge.textContent.includes("7 days")) {
+    throw new Error("Only the reviewed account, DM and duration should be saved");
+  }
+  panel.open = false;
+  await badge.click();
+  if (!panel.open || document.activeElement !== days) throw new Error("The duration should open its settings");
+  await review(0);
+  if (!warning.textContent.includes("cancel all remaining timers")) throw new Error("Explain what turning off cancels");
+  await contactButton("navigator").click();
+  await confirm.click();
+  if (retentionChanges.length !== 2 || warning.textContent || panel.open || !badge.classList.contains("hidden")) {
+    throw new Error("Changing contacts must clear the previous review and duration");
+  }
+  await contactButton("cara").click();
+  await badge.click();
+  await review(0);
+  await confirm.click();
+  if (retentionChanges.length !== 3 || retentionChanges[2].days !== 0 || !badge.classList.contains("hidden")) {
+    throw new Error("Turning off local expiry must require fresh confirmation");
+  }
+}
 
 const blockDms = byId.get("btn-toggle-dm-block");
 const blockPrompt = byId.get("dm-block-confirmation");
@@ -11132,6 +11209,7 @@ for (const stale of [false, true]) {
   await waitForUi(() => document.body.classList.contains("vault-locked"),
     "A locked reconnect must clear the vault even when the live lock event was missed");
   if (mainComposer.value || collectText(byId.get("contacts-list")).includes("cara") ||
+      !byId.get("dm-retention").classList.contains("hidden") || byId.get("dm-retention-warning").textContent ||
       saveDmVideos.checked || !saveDmVideos.disabled ||
       browserNavigations.length || lockedBrowserSession.textContent !== "Browser session 1234abcd5678ef90") {
     throw new Error("A lock must clear private content and keep this browser paired");
