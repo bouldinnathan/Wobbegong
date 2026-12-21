@@ -42,8 +42,11 @@ On older builds, leave **Relay host** blank at signup. Open **Chats → NET**
 to change modes or enter a router address. If **Restart now** is missing,
 return to the Android home screen and reopen Wobbegong after saving.
 
-Wobbegong stops the engine when you leave the app. Reopen and unlock to
-reconnect to the saved router. In development builds, if Router only has
+Wobbegong stops the engine when you leave the app. On Android 10 and
+later, switching to the other half of a split screen also locks the
+development build, even while Wobbegong is visible. Switching ends calls
+and can clear unsent drafts. When you return, unlock to reconnect to the saved
+router. In development builds, if Router only has
 lost its connection, tap **Review saved routers** in Chats. Tap **Reconnect
 saved relay** to retry. If you disconnected or blocked the router, review
 the reason before choosing **Resume** or **Unblock**. Opening the list
@@ -184,7 +187,7 @@ On the signed trial, **Version & updates** is also available from this screen.
 The trial channel needs a published, signed APK before the first install.
 No Play Store or Google services are required. In **Wobbegong Trial**, choose
 **Version & updates** on the unlock screen or in **Account and Vault**.
-Opening it pauses Wobbegong and locks an open vault. You can also use the
+Opening it stops the chat engine and locks an open vault. You can also use the
 button on the startup error screen or long-press the launcher icon after
 the first launch if your launcher supports shortcuts.
 

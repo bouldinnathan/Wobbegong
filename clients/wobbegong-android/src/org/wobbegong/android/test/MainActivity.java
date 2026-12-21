@@ -58,7 +58,8 @@ public final class MainActivity extends Activity {
     private final DocumentExport documentExport = new DocumentExport(this, this::stopClient);
     private final WifiRouterScan wifiScan = new WifiRouterScan(this);
     private static final Pattern WIFI_SCAN = Pattern.compile("/android/nearby-routers/([0-9a-f]{32})");
-    private boolean resumed;
+    private final ClientForeground foreground = new ClientForeground(
+        Build.VERSION.SDK_INT, this::startClient, this::leaveForeground);
     private boolean updatesAvailable;
     private Session active;
     private WebView webView;
@@ -79,11 +80,59 @@ public final class MainActivity extends Activity {
         }
     }
 
+    // Multiple activities can stay resumed in split-screen on Android 10+.
+    // A dialog changing window focus within this activity is not a handoff.
+    static final class ClientForeground {
+        private final boolean requiresTop;
+        private final Runnable enter;
+        private final Runnable leave;
+        private boolean resumed;
+        private boolean active;
+
+        ClientForeground(int api, Runnable enter, Runnable leave) {
+            requiresTop = api >= Build.VERSION_CODES.Q;
+            this.enter = enter;
+            this.leave = leave;
+        }
+
+        boolean active() {
+            return active;
+        }
+
+        void resume() {
+            resumed = true;
+            if (!requiresTop) setActive(true);
+        }
+
+        void topChanged(boolean top) {
+            if (requiresTop) setActive(resumed && top);
+        }
+
+        void pause() {
+            resumed = false;
+            setActive(false);
+        }
+
+        private void setActive(boolean next) {
+            // A pause after losing top status must not discard a newly returned file.
+            if (active == next) return;
+            active = next;
+            if (active) enter.run();
+            else leave.run();
+        }
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
-        resumed = true;
-        startClient();
+        foreground.resume();
+    }
+
+    @Override
+    @android.annotation.TargetApi(29)
+    public void onTopResumedActivityChanged(boolean top) {
+        super.onTopResumedActivityChanged(top);
+        foreground.topChanged(top);
     }
 
     private boolean clientBusy() {
@@ -91,7 +140,7 @@ public final class MainActivity extends Activity {
     }
 
     private void startClient() {
-        if (!resumed || isFinishing() || isDestroyed() || clientBusy()) return;
+        if (!foreground.active() || isFinishing() || isDestroyed() || clientBusy()) return;
         showMessage("Starting Wobbegong…");
         Session session = new Session();
         active = session;
@@ -109,11 +158,14 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
-        resumed = false;
+        foreground.pause();
+        super.onPause();
+    }
+
+    private void leaveForeground() {
         documentPicker.onPause();
         documentExport.onPause();
         stopClient();
-        super.onPause();
     }
 
     private void stopClient() {
@@ -153,9 +205,7 @@ public final class MainActivity extends Activity {
         } else {
             return;
         }
-        if (resumed) {
-            startClient();
-        }
+        startClient();
     }
 
     @Override
@@ -193,14 +243,14 @@ public final class MainActivity extends Activity {
         Session session = active;
         WebView view = webView;
         String url = view == null ? null : view.getUrl();
-        if (!resumed || session == null || session.stopped || url == null
+        if (!foreground.active() || session == null || session.stopped || url == null
                 || !isEngineOrigin(Uri.parse(url), session.uiPort)) {
             defaultAction.run();
             return;
         }
         view.evaluateJavascript(
             "!document.dispatchEvent(new Event('wbg-android-back', {cancelable: true}))", handled -> {
-                if (resumed && webView == view && active == session && !session.stopped
+                if (foreground.active() && webView == view && active == session && !session.stopped
                         && !"true".equals(handled)) {
                     defaultAction.run();
                 }
@@ -223,10 +273,9 @@ public final class MainActivity extends Activity {
     }
 
     private void openUpdates() {
-        if (!resumed || !updatesAvailable || isFinishing() || isDestroyed()) return;
+        if (!foreground.active() || !updatesAvailable || isFinishing() || isDestroyed()) return;
         try {
-            // Android pauses this activity and locks the vault before
-            // the user can request a download on the native screen.
+            // Handing off to the updater ends the session even in split-screen.
             startActivity(new Intent(this, AppUpdates.class));
         } catch (RuntimeException unavailable) {
             Toast.makeText(this, "The update screen is unavailable.", Toast.LENGTH_LONG).show();
@@ -237,8 +286,8 @@ public final class MainActivity extends Activity {
     static final class StartupRetry {
         private boolean used;
 
-        boolean take(boolean resumed, boolean closing, boolean visible, boolean busy) {
-            if (used || !resumed || closing || !visible || busy) return false;
+        boolean take(boolean foreground, boolean closing, boolean visible, boolean busy) {
+            if (used || !foreground || closing || !visible || busy) return false;
             used = true;
             return true;
         }
@@ -260,7 +309,7 @@ public final class MainActivity extends Activity {
         Button retry = new Button(this);
         retry.setText("Try again");
         retry.setOnClickListener(button -> {
-            if (!request.take(resumed, isFinishing() || isDestroyed(),
+            if (!request.take(foreground.active(), isFinishing() || isDestroyed(),
                     button.isAttachedToWindow() && button.isShown(), clientBusy())) return;
             button.setEnabled(false);
             startClient();
@@ -284,7 +333,7 @@ public final class MainActivity extends Activity {
     }
 
     private boolean currentPage(WebView view, Session session) {
-        return resumed && active == session && !session.stopped && webView == view
+        return foreground.active() && active == session && !session.stopped && webView == view
             && view.getUrl() != null && isEngineOrigin(Uri.parse(view.getUrl()), session.uiPort);
     }
 
@@ -407,7 +456,7 @@ public final class MainActivity extends Activity {
     }
 
     private void openClient(Session session, String url, String token) {
-        if (!resumed || active != session || session.stopped || isFinishing() || isDestroyed()) return;
+        if (!foreground.active() || active != session || session.stopped || isFinishing() || isDestroyed()) return;
         try {
             // Keep the reference for stopClient even if provider setup fails partway through.
             webView = new WebView(this);
@@ -434,9 +483,7 @@ public final class MainActivity extends Activity {
             @Override
             public boolean onShowFileChooser(WebView caller, ValueCallback<Uri[]> callback,
                                              FileChooserParams params) {
-                return documentPicker.choose(caller, callback, params, () ->
-                    resumed && webView == caller && active == session && !session.stopped
-                        && caller.getUrl() != null && isEngineOrigin(Uri.parse(caller.getUrl()), port));
+                return documentPicker.choose(caller, callback, params, () -> currentPage(caller, session));
             }
         });
         view.setWebViewClient(new WebViewClient() {
@@ -502,8 +549,7 @@ public final class MainActivity extends Activity {
                     return true;
                 }
                 return interceptWifiScan(v, session, request)
-                    || documentExport.intercept(v, request, port, () ->
-                        resumed && webView == v && active == session && !session.stopped);
+                    || documentExport.intercept(v, request, port, () -> currentPage(v, session));
             }
 
             @Override

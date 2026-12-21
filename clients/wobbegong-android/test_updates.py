@@ -138,6 +138,7 @@ import java.util.Arrays;
 import java.util.Locale;
 import org.wobbegong.android.test.AppUpdates.Policy;
 import org.wobbegong.android.test.DocumentExport.Source;
+import org.wobbegong.android.test.MainActivity.ClientForeground;
 import org.wobbegong.android.test.MainActivity.TransferPolicy;
 import org.wobbegong.android.test.MainActivity.TransferSample;
 import org.wobbegong.android.test.MainActivity.NativeRequest;
@@ -295,7 +296,49 @@ public class Check {
         assert !fallback.trim().isEmpty() && fallback.equals(Policy.downloadFailure(599));
     }
 
+    private static void foregroundHandoff() {
+        StringBuilder events = new StringBuilder();
+        Runnable start = () -> events.append("start ");
+        Runnable lock = () -> events.append("lock ");
+        ClientForeground legacy = new ClientForeground(28, start, lock);
+        legacy.resume();
+        assert legacy.active();
+        legacy.pause();
+        assert !legacy.active() && events.toString().equals("start lock ");
+
+        for (int api : new int[] {29, 35}) {
+            events.setLength(0);
+            ClientForeground client = new ClientForeground(api, start, lock);
+            client.resume();
+            client.pause(); // A background launch may never become top-resumed.
+            client.topChanged(true); // A late callback cannot reopen the vault.
+            client.resume();
+            assert !client.active() && events.length() == 0;
+            client.topChanged(true);
+            client.topChanged(true);
+            assert client.active() && events.toString().equals("start ");
+            String updates = "/android/version-updates";
+            assert Policy.canOpen(true, client.active(), true, true, "GET", updates, null, null);
+            client.topChanged(false); // Another activity takes over without a pause.
+            assert !client.active() && events.toString().equals("start lock ");
+            assert !Policy.canOpen(true, client.active(), true, true, "GET", updates, null, null);
+            assert !new StartupRetry().take(client.active(), false, true, false);
+            client.topChanged(true);
+            assert client.active() && events.toString().equals("start lock start ");
+
+            client.topChanged(false);
+            events.append("file "); // Picker result arrives before the following pause.
+            client.pause();
+            client.resume();
+            assert !client.active() && events.toString().endsWith("lock file ");
+            client.topChanged(true);
+            client.pause(); // Fall back to pause even without a top-loss callback.
+            assert !client.active() && events.toString().endsWith("lock file start lock ");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        foregroundHandoff();
         documentExports();
         wifiReplies();
         updateRecovery();

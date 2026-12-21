@@ -503,6 +503,14 @@ downloading an update. Local Java checks rejected duplicate taps, a stale
 screen and attempts during another session. The signed APK, engine and
 WebView recovery and in-place installation still need a device trial.
 
+The current trial is foreground only. On Android 10 and later, switching
+to another app in split-screen stops the session even when both apps
+stay visible. Local lifecycle checks exercised the loss of the active
+window without a pause, returning to a locked session and keeping the
+picker result through a delayed pause. Test split-screen and the picker
+on a handset before relying on these transitions. Authorized background
+delivery remains open.
+
 The Android trial labels its local default **Phone only** and hides
 remote host fields until the user enables Router only. In Chats, **Set up
 a router** opens a suggestion without saving, scanning or connecting.
