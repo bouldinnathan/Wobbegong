@@ -361,8 +361,33 @@ fn offline_verification_checks_all_pages_without_changing_the_vault() {
     let mut live = sample_message("live", MessageScopeKind::Dm, "WBG0:bob_id", "fixture");
     live.sender_id.clone_from(&live.scope_id);
     live.attachments_json = r#"[{"blob_cid":"live"}]"#.into();
+    vault
+        .set_dm_retention(&live.scope_id, 1, 0)
+        .unwrap()
+        .unwrap();
     vault.put_message(&live).unwrap();
+    let mut overdue = live.clone();
+    overdue.message_id = "overdue".into();
+    overdue.attachments_json = r#"[{"blob_cid":"expired"},{"blob_cid":"live"}]"#.into();
+    vault.put_message(&overdue).unwrap();
+    vault.backdate_dm_expiration(&overdue.message_id, 1_000);
     drop(vault);
+    // Expiry has passed without any cleanup. The newer row cannot authorize
+    // either file or crowd the live grant and the older canary out of the scan.
+    let before = snapshot();
+    let mut files = Vec::new();
+    let truncated = VaultDb::verify_offline_dm_attachments(path, passphrase, None, 2, |raw| {
+        let item: serde_json::Value = serde_json::from_str(raw).unwrap();
+        files.push(item["blob_cid"].as_str().unwrap().to_owned());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(files, ["live", "aa"]);
+    assert!(!truncated);
+    assert!(
+        snapshot() == before,
+        "offline scan modified the timed vault"
+    );
     // Bare verification still accepts a legacy nonempty account record.
     verify().unwrap();
     let expected = wbg_crypto::AccountId([17; 32]);
@@ -381,12 +406,17 @@ fn offline_verification_checks_all_pages_without_changing_the_vault() {
         .unwrap();
         // A deleted message may still have stale references in an older backup.
         conn.execute(
-            "UPDATE messages SET sender_id = scope_id, deleted = 1 WHERE message_id = 'msg-canary-1'",
+            "UPDATE messages SET sender_id = scope_id, deleted = 1
+             WHERE message_id IN ('msg-canary-1', 'overdue')",
             [],
         )
         .unwrap();
-        conn.execute_batch("DROP TABLE linked_routers; DROP TABLE media_preference_scope;")
-            .unwrap();
+        conn.execute_batch(
+            "DROP TABLE linked_routers; DROP TABLE media_preference_scope;
+             DROP TRIGGER schedule_new_dm_expiration; DROP TRIGGER cancel_deleted_dm_expiration;
+             DROP TABLE dm_expirations; DROP TABLE dm_retention; DROP TABLE dm_retention_revision;",
+        )
+        .unwrap();
     }
     fs::write(path.join(".vault-setup-salt"), salt).unwrap();
     fs::set_permissions(&db, fs::Permissions::from_mode(0o400)).unwrap();

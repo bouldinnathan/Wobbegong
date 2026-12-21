@@ -4496,6 +4496,22 @@ impl VaultDb {
         } else {
             "NULL"
         };
+        // A stopped vault cannot run the expiry worker. Filter each message
+        // before the reference limit so an older independent grant still counts.
+        // Backups from before DM timers have none of these tables. If timer
+        // settings exist but their deadlines are missing, let preparation fail.
+        let has_timers: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema
+                WHERE name IN ('dm_expirations', 'dm_retention', 'dm_retention_revision'))",
+            [],
+            |row| row.get(0),
+        )?;
+        let live = if has_timers {
+            "AND NOT EXISTS (SELECT 1 FROM dm_expirations e
+                 WHERE e.message_id = m.message_id AND e.expires_at_ms <= unixepoch() * 1000)"
+        } else {
+            ""
+        };
         // json_each also walks objects, including an empty object with no rows.
         // Surface an invalid container as one rejected row instead of skipping it.
         let sql = format!(
@@ -4506,7 +4522,7 @@ impl VaultDb {
              ) a
              WHERE m.scope_kind = 'dm' AND m.deleted = 0 AND m.attachments_json NOT IN ('', '[]')
                AND m.sender_id IN (m.scope_id, (SELECT account_id FROM local_account WHERE singleton_id = 1))
-               {filter}
+               {filter} {live}
              ORDER BY m.rowid DESC, a.key ASC LIMIT ?1",
         );
         let mut stmt = conn.prepare(&sql)?;

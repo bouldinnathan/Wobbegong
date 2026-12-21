@@ -389,6 +389,11 @@ edits cannot restore the text. A different message can still grant access
 to the same file. Earlier backups, reports, screenshots and files saved
 outside the vault can survive. You cannot undo this action in the app.
 
+When checking a stopped vault or estimating its media storage, Wobbegong
+ignores attachments from expired DMs. Another unexpired message can still
+grant access to the same file. The check leaves the encrypted backup
+unchanged, so it can still contain expired messages.
+
 ## Before joining a Space
 
 In development builds after v0.1.4, open **Space invitations** in Chats.
