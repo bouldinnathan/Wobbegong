@@ -27,8 +27,8 @@ result with `./watch_coverage --check DAY-01`. See the
 [`ddaabf539f6022071d5e4616296a42e980c44c7e`](https://github.com/bouldinnathan/Wobbegong/commit/ddaabf539f6022071d5e4616296a42e980c44c7e)
 replace the private `0.1.4-1` candidate. Five focused checks covered
 [queued deletions and out-of-order edits](LIMITATIONS.md#product-and-platform-limits).
-The APT signature and package digest matched. The installed trial used
-pacman on disposable x86-64 Manjaro with four isolated networks.
+The DM trial used pacman on disposable x86-64 Manjaro with four isolated
+networks.
 
 Both routers upgraded from v0.1.3 and retained their identities. The
 clients exchanged messages and read receipts on `0.1.4-1`, restarted
@@ -40,8 +40,16 @@ change and a restart. The recipient then disconnected. The sender saw
 received it once after the mailbox router restarted. The sender unlocked
 and the recipient receipt cleared the pending entry.
 
-The public release and package feeds remain on v0.1.3. This trial did
-not exercise a live public network or an installed Debian package.
+On isolated Debian 13.8 amd64, APT verified local copies of the signed
+feeds and installed `0.1.3-1`, then upgraded to `0.1.4-2`. The router
+kept running until a manual restart. It reopened with the same identity
+on TCP 19410 and the specified 41 MiB limit and 17-hour retention.
+The package checks and `dpkg --audit` passed. Uninstalling left the
+router data in place. This trial used a disposable Linux namespace,
+without a desktop, systemd session or public network.
+
+The public release and package feeds remain on v0.1.3. The development
+changes described below are separate from the signed candidate.
 
 ### Linux v0.1.3 release check
 
@@ -913,8 +921,13 @@ suggests local recovery steps for a failed APT or pacman job.
 The development installer distinguishes an interrupted Debian or Ubuntu
 transaction from an absent package. It stops before setup or repair and
 points to `dpkg --audit`. It also rechecks failed installation attempts.
-Recovery after a vault migration or interrupted package transaction,
-wider withdrawal and user notification remain open under PROD-04.
+On isolated Debian 13.8, stopping after unpacking `0.1.4-2` over
+`0.1.3-1` left Wobbegong in the Debian audit. The development installer
+at `ed48026` reported the interruption without changing that state.
+Configuring just the affected package cleared the audit. The same router
+reopened with its original identity and configured limits. Recovery after
+a vault migration, wider withdrawal and user notification remain open
+under PROD-04.
 
 ### Platform decisions
 
