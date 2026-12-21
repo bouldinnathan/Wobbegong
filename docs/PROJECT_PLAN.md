@@ -803,7 +803,12 @@ no credit. Keep payouts, markets and outside compute disabled.
   blocked cached previews and downloads on both sides of a relayed Space
   conversation. Deleting a DM cancels queued edits and prevents late
   retries from adding them back. The vault also checks for leftover
-  edits on open. On receipt, a bounded encrypted queue holds authenticated
+  edits on open. A signed DM removal request and local deletion now
+  commit together where the mesh allows them. In a two-router trial,
+  the recipient's vault redacted the original after 65 simulated failures
+  and a sender restart. The sender reports a queued request or a local-only
+  deletion. Transport success cannot confirm erasure on another device.
+  On receipt, a bounded encrypted queue holds authenticated
   edits that arrive before the original DM. Deletion and contact blocking
   clear pending edits. [Delete for me](PRIVACY.md#delete-for-me) clears a
   received DM from the local vault without changing the sender's copy.

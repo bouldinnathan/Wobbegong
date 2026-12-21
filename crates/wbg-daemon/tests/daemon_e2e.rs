@@ -3023,7 +3023,25 @@ async fn two_router_dms_and_receipts_recover_once_after_outage_and_restart() {
     assert_eq!(hub_api.post(links, approve(false)).await.0, 200);
     let paused = send_trial_dm(&a, &ab, "before sender restart").await;
     assert_eq!(paused["receipt_state"], "QueuedLocal");
+    let removed = moved["message_id"].as_str().unwrap();
+    let deletion = format!("del:{removed}:{bob_id}");
+    let (status, removal) = a
+        .post(
+            &format!("/api/v1/messages/{}/delete", pct_seg(removed)),
+            json!({}),
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(removal["dm_retraction_queued"], true);
     alice.shutdown().await;
+    // A prolonged outage used to discard this signed retraction after
+    // 64 failures. Only a fresh tunnel can wake this deferred retry.
+    let mut retry = vault.get_outbox_entry(&deletion).unwrap().unwrap();
+    retry.attempts = 65;
+    retry.next_retry_ms = deferred;
+    vault.enqueue_outbox(&retry).unwrap();
+    let bob_vault = VaultDb::open_existing(&bob_dir, b"two-router-fixture").unwrap();
+    assert!(!bob_vault.get_message(removed).unwrap().unwrap().deleted);
     let entry = format!("dm:{}", paused["message_id"].as_str().unwrap());
     vault
         .mark_outbox_attempt(&entry, deferred)
@@ -3053,6 +3071,15 @@ async fn two_router_dms_and_receipts_recover_once_after_outage_and_restart() {
     wait_for_trial_receipt(&a, &ab, &paused, delivered).await;
     assert_eq!(alice.overlay().tunnel_bind_epoch(), 1);
     assert!(!vault.has_outbox_entry(&entry).unwrap());
+    wait_until(Duration::from_secs(4), || async {
+        bob_vault
+            .get_message(removed)
+            .unwrap()
+            .is_some_and(|row| row.deleted && row.body.is_empty())
+            && !vault.has_outbox_entry(&deletion).unwrap()
+    })
+    .await;
+    drop(bob_vault);
     let history = b.get(&format!("{ba}/messages")).await.1;
     assert_eq!(
         history["messages"]

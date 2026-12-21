@@ -1336,19 +1336,50 @@ fn outbound_dm_rolls_back_before_retry_packet_can_be_stored() {
     let untouched = [
         "dmedit:dm-20:101",
         "dmedit:dm-2:other:101",
-        "del:dm-2:WBG0:peer",
+        "del:dm-20:WBG0:peer",
     ];
     for id in edits.into_iter().chain(untouched) {
         vault.enqueue_outbox(&queued(id)).unwrap();
     }
-    vault
-        .apply_tombstone(
+    let mut removal = queued("del:dm-2:WBG0:peer");
+    let retract = |entry: &OutboxEntry| {
+        vault.apply_tombstone_with_retraction(
             &msg.message_id,
             &msg.sender_id,
             msg.created_at_ms,
             |_, _| None,
+            Some(entry),
         )
-        .unwrap();
+    };
+    removal.next_retry_ms = u64::MAX;
+    assert!(retract(&removal).is_err());
+    assert!(vault.get_tombstone(&msg.message_id).unwrap().is_none());
+    assert_eq!(
+        vault.get_message(&msg.message_id).unwrap().unwrap().body,
+        msg.body
+    );
+    assert!(vault.has_outbox_entry(&outbox.entry_id).unwrap());
+    assert!(vault.has_outbox_entry(edits[0]).unwrap());
+    assert!(!vault.has_outbox_entry(&removal.entry_id).unwrap());
+    removal.next_retry_ms = msg.created_at_ms;
+    retract(&removal).unwrap();
+    assert!(vault.wake_dm_outbox(&session.contact_id).unwrap());
+    assert_eq!(
+        vault
+            .get_outbox_entry(&removal.entry_id)
+            .unwrap()
+            .unwrap()
+            .next_retry_ms,
+        0
+    );
+    assert_eq!(
+        vault
+            .get_outbox_entry(untouched[2])
+            .unwrap()
+            .unwrap()
+            .next_retry_ms,
+        outbox.next_retry_ms
+    );
     assert!(!vault.has_outbox_entry(&outbox.entry_id).unwrap());
     assert!(vault.get_message(&msg.message_id).unwrap().unwrap().deleted);
     for id in edits {

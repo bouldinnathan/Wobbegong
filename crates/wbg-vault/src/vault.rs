@@ -5139,6 +5139,24 @@ impl VaultDb {
         deleted_at_ms: u64,
         handle: impl Fn(&str, &str) -> Option<[u8; 32]>,
     ) -> Result<TombstoneRecord> {
+        self.apply_tombstone_with_retraction(message_id, deleted_by, deleted_at_ms, handle, None)
+    }
+
+    /// Commit redaction and the sender's optional signed DM deletion together.
+    /// Receiving a deletion or deleting for this device alone uses `apply_tombstone`.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a mismatched author, recipient or journal key. Any database
+    /// or packet write failure rolls back the entire deletion.
+    pub fn apply_tombstone_with_retraction(
+        &self,
+        message_id: &str,
+        deleted_by: &str,
+        deleted_at_ms: u64,
+        handle: impl Fn(&str, &str) -> Option<[u8; 32]>,
+        retraction: Option<&OutboxEntry>,
+    ) -> Result<TombstoneRecord> {
         let ts = u64_to_sql(deleted_at_ms, "deleted_at_ms")?;
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -5186,6 +5204,18 @@ impl VaultDb {
             "DELETE FROM pending_dm_edits WHERE message_id = ?1",
             [message_id],
         )?;
+        if let Some(entry) = retraction {
+            let matches: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM messages WHERE message_id = ?1
+                  AND scope_kind = 'dm' AND sender_id = ?2 AND scope_id = ?3)",
+                params![message_id, deleted_by, entry.target_id],
+                |row| row.get(0),
+            )?;
+            if !matches || entry.entry_id != format!("del:{message_id}:{}", entry.target_id) {
+                return Err(VaultError::InvalidInput("mismatched DM deletion".into()));
+            }
+            Self::write_outbox_entry(&tx, entry)?;
+        }
 
         let stored = tx.query_row(
             "SELECT message_id, deleted_by, deleted_at_ms
@@ -5349,7 +5379,7 @@ impl VaultDb {
         )?)
     }
 
-    /// Wake only unconfirmed DMs and receipts for a verified contact whose route recovered.
+    /// Wake DMs, DM retractions, receipts and route updates when a contact's route recovers.
     /// Keep the original packets, ordering and attempt counts.
     ///
     /// # Errors
@@ -5359,7 +5389,11 @@ impl VaultDb {
         Ok(conn.execute(
             "UPDATE outbox_journal SET next_retry_ms = 0
              WHERE target_id = ?1 AND (entry_id GLOB 'dm:*' OR entry_id GLOB 'ack-[23]:*'
-                                      OR entry_id GLOB 'route:*')",
+                  OR entry_id GLOB 'route:*'
+                  OR (entry_id GLOB 'del:*' AND entry_id IN (
+                      SELECT 'del:' || message_id || ':' || ?1 FROM messages
+                       WHERE scope_kind = 'dm' AND scope_id = ?1 AND deleted = 1
+                  )))",
             [target_id],
         )? != 0)
     }

@@ -18596,14 +18596,20 @@
   async function deleteMessage(messageId) {
     const session = state.mediaSession;
     try {
-      await apiRequest(
+      const result = await apiRequest(
         "POST",
         "/api/v1/messages/" + encodeURIComponent(messageId) + "/delete",
         {}
       );
       if (session !== state.mediaSession) return;
       if (!findMessageById(messageId)?.deleted) applyMessageChange({ message_id: messageId }, true);
-      showToast("Message deleted. Others may have saved copies.", "info");
+      if (result?.dm_retraction_queued === true) {
+        showToast("Deleted here. Removal request queued. The recipient may still have a copy.", "info");
+      } else if (result?.dm_retraction_queued === false) {
+        showToast("Deleted here only. This managed mesh does not send removal requests.", "info");
+      } else {
+        showToast("Message deleted. Others may have saved copies.", "info");
+      }
     } catch (err) {
       if (session !== state.mediaSession) return;
       showToast("Could not delete message: " + err.message, "error");

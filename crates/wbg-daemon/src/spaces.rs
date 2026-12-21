@@ -2433,7 +2433,7 @@ impl DaemonCore {
 
     /// Issues an `Ed25519`-signed deletion tombstone (permitted for message author or Space owner).
     pub(crate) async fn delete_message(&self, message_id: &str) -> Result<DeleteMessageResponse> {
-        let (frame, targets, access, vault_arc) = {
+        let (frame, targets, access, vault_arc, dm_retraction_queued) = {
             let mut guard = self.unlocked.lock().await;
             let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
             let msg = rt
@@ -2457,16 +2457,7 @@ impl DaemonCore {
                 ));
             }
 
-            let targets = Self::resolve_message_scope_routes(rt, &msg)?;
-            rt.vault.apply_tombstone(
-                message_id,
-                &rt.account_id_str,
-                unix_ms(),
-                crate::service::saved_media_handle,
-            )?;
-            rt.media_chunks.cancel_video_for_message(message_id);
-            self.offline_message_removed();
-
+            let mut targets = Self::resolve_message_scope_routes(rt, &msg)?;
             let scope_kind = msg.scope_kind.as_str().to_string();
             let scope_id = msg.scope_id.clone();
             let sender_bytes = rt.account_id.to_bytes();
@@ -2481,7 +2472,38 @@ impl DaemonCore {
                 sender_id: sender_bytes,
                 sig,
             };
-            (frame, targets, access, Arc::clone(&rt.vault))
+            // The managed mesh does not admit deletion frames. Never save
+            // one there to send later under a different policy.
+            let retraction = if msg.scope_kind == MessageScopeKind::Dm && !self.managed_mesh() {
+                Some(self.route_push_outbox_entry(
+                    format!("del:{message_id}:{}", msg.scope_id),
+                    Some(msg.scope_id.clone()),
+                    targets.first().map(|(_, route)| route),
+                    frame.clone(),
+                    0,
+                )?)
+            } else {
+                None
+            };
+            rt.vault.apply_tombstone_with_retraction(
+                message_id,
+                &rt.account_id_str,
+                unix_ms(),
+                crate::service::saved_media_handle,
+                retraction.as_ref(),
+            )?;
+            rt.media_chunks.cancel_video_for_message(message_id);
+            self.offline_message_removed();
+            let queued = (msg.scope_kind == MessageScopeKind::Dm).then_some(retraction.is_some());
+            if queued.is_some() {
+                // The journal worker owns even the first attempt, so a
+                // late failure cannot replace an already completed retry.
+                targets.clear();
+            }
+            if retraction.is_some() {
+                self.outbox_notify.notify_one();
+            }
+            (frame, targets, access, Arc::clone(&rt.vault), queued)
         };
 
         for (peer_id, route) in targets {
@@ -2507,6 +2529,7 @@ impl DaemonCore {
         Ok(DeleteMessageResponse {
             deleted: true,
             message_id: message_id.to_string(),
+            dm_retraction_queued,
         })
     }
 

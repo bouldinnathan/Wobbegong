@@ -324,7 +324,7 @@ impl DaemonCore {
                     let pending = self.route_push_outbox_entry(
                         format!("route:{}", contact.contact_id),
                         Some(contact.contact_id.clone()),
-                        &route,
+                        Some(&route),
                         AppMessage::DmRouteUpdate {
                             sender_id: rt.account_id.to_bytes(),
                             signed_record: entry.to_cbor_bytes()?,

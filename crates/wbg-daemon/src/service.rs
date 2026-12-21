@@ -5240,7 +5240,7 @@ impl DaemonCore {
                     self.route_push_outbox_entry(
                         format!("ack-3:{}", req.message_id),
                         Some(contact_id.to_owned()),
-                        &PrivateRoute::from_bytes(&contact.route_blob)?,
+                        Some(&PrivateRoute::from_bytes(&contact.route_blob)?),
                         message,
                         0,
                     )
@@ -6096,13 +6096,16 @@ impl DaemonCore {
         &self,
         entry_id: String,
         peer_id: Option<String>,
-        route: &PrivateRoute,
+        route: Option<&PrivateRoute>,
         message: AppMessage,
         attempts: u32,
     ) -> Result<OutboxEntry> {
         let target_id = peer_id.clone().unwrap_or_else(|| "overlay".to_owned());
         let packet_bytes = encode_cbor_vec(&OutboxJournalTask::RoutePush {
-            route_bytes: route.to_bytes()?,
+            route_bytes: route
+                .map(PrivateRoute::to_bytes)
+                .transpose()?
+                .unwrap_or_default(),
             peer_id,
             message,
             tunnel_only: self.network.relay_only(),
@@ -6204,7 +6207,7 @@ impl DaemonCore {
             None
         };
         let receipt = matches!(&msg, AppMessage::DmReceiptAck { .. });
-        if let Ok(entry) = self.route_push_outbox_entry(entry_id, peer_id, route, msg, 1)
+        if let Ok(entry) = self.route_push_outbox_entry(entry_id, peer_id, Some(route), msg, 1)
             && vault.enqueue_outbox(&entry).is_ok()
             && receipt
         {
@@ -6256,6 +6259,7 @@ impl DaemonCore {
                 && !entry.entry_id.starts_with("dm:")
                 && !entry.entry_id.starts_with("ack-2:")
                 && !entry.entry_id.starts_with("ack-3:")
+                && !entry.entry_id.starts_with("del:")
             {
                 continue;
             }
@@ -6383,7 +6387,39 @@ impl DaemonCore {
                     message,
                     ..
                 } => {
-                    if pass == OutboxPass::FirstTunnel && entry.next_retry_ms > now_ms {
+                    // Retry only a deletion issued by this DM's author for
+                    // this recipient. Space deletions keep their own rules.
+                    let dm_retraction = if let AppMessage::DeleteTombstoneFrame {
+                        scope_kind,
+                        scope_id,
+                        msg_id,
+                        sender_id,
+                        sig,
+                    } = &message
+                        && scope_kind == "dm"
+                    {
+                        if sig.len() != 64
+                            || peer_id.as_ref() != Some(scope_id)
+                            || &entry.target_id != scope_id
+                            || entry.entry_id != format!("del:{msg_id}:{scope_id}")
+                            || !vault_arc.get_message(msg_id)?.is_some_and(|row| {
+                                row.deleted
+                                    && row.scope_kind == MessageScopeKind::Dm
+                                    && row.scope_id == *scope_id
+                                    && row.sender_id == AccountId(*sender_id).to_wbg0_string()
+                            })
+                        {
+                            vault_arc.ack_outbox_entry(entry_id)?;
+                            continue;
+                        }
+                        true
+                    } else {
+                        false
+                    };
+                    if pass == OutboxPass::FirstTunnel
+                        && entry.next_retry_ms > now_ms
+                        && !dm_retraction
+                    {
                         let AppMessage::DmReceiptAck {
                             msg_id,
                             state: 2 | 3,
@@ -6432,7 +6468,9 @@ impl DaemonCore {
                     let is_receipt = matches!(&message, AppMessage::DmReceiptAck { .. });
                     let valid_receipt = matches!(&message, AppMessage::DmReceiptAck { proof, .. } if proof.len() == 32);
                     if (is_receipt && !valid_receipt)
-                        || (!is_receipt && entry.attempts > MAX_CONTROL_PUSH_ATTEMPTS)
+                        || (!is_receipt
+                            && !dm_retraction
+                            && entry.attempts > MAX_CONTROL_PUSH_ATTEMPTS)
                     {
                         let _ = vault_arc.ack_outbox_entry(entry_id);
                         continue;
@@ -6472,14 +6510,16 @@ impl DaemonCore {
                     if sent_ok {
                         let _ = vault_arc.ack_outbox_entry(entry_id);
                     } else {
-                        let delay = if valid_receipt {
+                        let delay = if valid_receipt || dm_retraction {
                             dm_retry_delay_ms(entry.attempts, OUTBOX_PUSH_RETRY_MS)
                         } else {
                             OUTBOX_PUSH_RETRY_MS
                         };
                         let _ = vault_arc
                             .mark_outbox_attempt(entry_id, unix_ms().saturating_add(delay));
-                        if valid_receipt && let Some(route) = &route {
+                        if (valid_receipt || dm_retraction)
+                            && let Some(route) = &route
+                        {
                             self.watch_dm_path(&entry.target_id, route).await;
                         }
                     }

@@ -250,9 +250,20 @@ A history page already on its way cannot put the old version back.
 When you delete a DM you sent, the sending vault cancels queued copies
 of the original and its edits. A failed send cannot put a deleted edit
 back in the queue. Opening an older vault also removes leftover queued
-edits for deleted messages. The signed deletion notice can still travel.
-Packets already in transit or stored by a router may reach the recipient
-before the deletion does.
+edits for deleted messages.
+
+**Removal request queued** means your vault saved a signed request in
+the same transaction as the deletion. Keep the account unlocked and
+connected to send it. If the route is down, Wobbegong retries with up
+to 30 seconds between attempts and can resume after a restart. The
+request can stay in your encrypted queue indefinitely while the route
+is unavailable. A successful handoff ends retries. It does not prove
+that the recipient erased their copy. Packets already in transit or
+stored by a router may arrive first.
+
+**Deleted here only** means the managed mesh does not allow this kind
+of request. The other person keeps their copy. The separate **Delete
+for me** action on a received message always stays local.
 
 An edit can arrive before its original DM. The receiving vault keeps the
 newest authenticated edit for that sender and message until the original

@@ -1123,6 +1123,9 @@ pub struct DeleteMessageResponse {
     pub deleted: bool,
     /// Redacted `message_id`.
     pub message_id: String,
+    /// Whether this DM deletion queued a request, never proof of receipt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dm_retraction_queued: Option<bool>,
 }
 
 /// Request body for `POST /api/v1/messages/{id}/edit`.
@@ -1920,7 +1923,7 @@ pub enum OutboxJournalTask {
     },
     /// Fire-and-acknowledge push (`InviteHandshake`, `DmReceiptAck`, `SpaceInviteFrame`, `ChannelSenderKeyFrame`, etc.).
     RoutePush {
-        /// Fallback `PrivateRoute::to_bytes()`.
+        /// Fallback `PrivateRoute::to_bytes()`, empty when a DM deletion awaits a route.
         route_bytes: Vec<u8>,
         /// Optional peer `AccountId` (used to look up refreshed `PrivateRoute` if updated).
         peer_id: Option<String>,
