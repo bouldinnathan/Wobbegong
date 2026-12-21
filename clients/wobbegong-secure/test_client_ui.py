@@ -2814,6 +2814,7 @@ let holdNextVaultStatus = false;
 let releaseVaultStatus = null;
 let holdNextVaultUnlock = false;
 let releaseVaultUnlock = null;
+let nextVaultFailure = null;
 const deferredImages = [];
 const revokedObjectUrls = [];
 globalThis.Image = class {
@@ -3802,6 +3803,11 @@ globalThis.window = {
         releaseSpacesSnapshot = () => resolve(Response.json({ spaces: [] }));
       });
     }
+    if (nextVaultFailure && ["/api/v1/account/unlock", "/api/v1/account/check-passphrase"].includes(path)) {
+      const { status, error } = nextVaultFailure;
+      nextVaultFailure = null;
+      return Response.json({ error }, { status });
+    }
     if (path === "/api/v1/status" && holdNextVaultStatus) {
       holdNextVaultStatus = false;
       return new Promise((resolve) => {
@@ -4130,6 +4136,22 @@ if (byId.get("vault-status-label").textContent !== "SQLCipher Unlocked" ||
   throw new Error("Expected unlocked status label, got: " + byId.get("vault-status-label").textContent);
 }
 await byId.get("vault-status-pill").click();
+const vaultFailures = [
+  [507, "disk_full", "Free space outside the vault folder"],
+  [503, "local_request_busy", "Wait a moment"],
+  [500, "internal_error", "free space and write access"],
+];
+for (const [status, error, advice] of vaultFailures) {
+  nextVaultFailure = { status, error };
+  const field = byId.get("modal-unlock-passphrase");
+  field.value = "fixture-passphrase";
+  await byId.get("vault-passphrase-form").dispatch("submit");
+  const feedback = byId.get("vault-passphrase-status").textContent;
+  if (field.value || field.disabled || !feedback.includes("Keep this session open") || !feedback.includes(advice) ||
+      feedback.includes(error) || document.body.classList.contains("vault-locked")) {
+    throw new Error("A storage failure while checking the passphrase must leave the open session usable");
+  }
+}
 const copyBuild = byId.get("vault-build-copy");
 if (byId.get("vault-build-info").classList.contains("hidden") ||
     byId.get("vault-build-version").textContent !== "Version 0.1.0" ||
@@ -10197,8 +10219,21 @@ if (!vaultDiscovery.classList.contains("found") || !vaultDiscovery.textContent.i
 byId.get("gate-unlock-passphrase").value = "wrong-fixture-passphrase";
 await byId.get("gate-unlock-form").dispatch("submit");
 if (!vaultDiscovery.classList.contains("problem") || !vaultDiscovery.textContent.includes("could not be unlocked") ||
-    byId.get("gate-unlock-passphrase").value) {
+    !vaultDiscovery.textContent.includes("Check the passphrase") || byId.get("gate-unlock-passphrase").value ||
+    collectText(byId.get("toast-container")).includes("invalid_passphrase")) {
   throw new Error("Unlock failure must show permanent red feedback and clear the passphrase input");
+}
+for (const [status, error, advice] of vaultFailures) {
+  nextVaultFailure = { status, error };
+  byId.get("gate-unlock-passphrase").value = "fixture-passphrase";
+  await byId.get("gate-unlock-form").dispatch("submit");
+  const message = vaultDiscovery.textContent;
+  const toasts = collectText(byId.get("toast-container"));
+  if (!message.includes(advice) || !message.includes("try again") || (status !== 503 && !message.includes("Keep all vault files")) ||
+      message.includes("passphrase") || message.includes(error) || toasts.includes(error) || toasts.includes(advice) ||
+      byId.get("gate-unlock-passphrase").value || byId.get("gate-unlock-button").disabled) {
+    throw new Error("Unlock must distinguish storage errors from a wrong passphrase and offer one safe retry hint");
+  }
 }
 byId.get("gate-unlock-passphrase").value = "invalid-vault-fixture";
 await byId.get("gate-unlock-form").dispatch("submit");

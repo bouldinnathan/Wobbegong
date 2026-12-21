@@ -405,7 +405,7 @@
     vaultViewRequiresUnlock: false,
     unlocked: false,
     vaultStatus: "checking",
-    vaultUnlockError: "",
+    vaultUnlockError: null,
     listenAddr: "127.0.0.1:0",
     homeDomain: "",
     relayAddr: "",
@@ -2041,15 +2041,15 @@
     el("recovery-warning").open = false;
     clearRecoveryWarning();
     const found = state.unlocked || state.vaultStatus === "found";
-    const failed = Boolean(state.vaultUnlockError);
+    const failed = state.vaultUnlockError;
     el("recovery-status").textContent = state.unlocked
       ? "This vault is open. Confirm you know the passphrase before locking or restarting."
-      : failed ? state.vaultUnlockError
+      : failed ? failed.message
       : found ? "Vault files found. Unlock them with the original passphrase."
       : el("gate-vault-discovery").textContent;
     el("recovery-browser").open = found && !failed;
-    el("recovery-files").open = !found;
-    el("recovery-lost").open = failed && found;
+    el("recovery-files").open = !found || failed?.folder === true;
+    el("recovery-lost").open = found && failed?.passphrase === true;
     openModal("modal-recovery");
     el("modal-recovery").querySelector("[data-close-modal]").focus();
   }
@@ -2376,6 +2376,17 @@
     el("vault-passphrase-status").textContent = "";
   }
 
+  function vaultStorageAdvice(error) {
+    if (error.code === "disk_full" || error.status === 507) {
+      return "The vault drive is full. Keep all vault files. Free space outside the vault folder on that drive, then try again.";
+    }
+    if (error.code === "local_request_busy") return "Wobbegong is busy. Wait a moment, then try again.";
+    if (error.status >= 500) {
+      return "Check free space and write access to the vault folder. Keep all vault files and try again.";
+    }
+    return "";
+  }
+
   async function checkVaultPassphrase(event) {
     event.preventDefault();
     const field = el("modal-unlock-passphrase");
@@ -2406,8 +2417,10 @@
         clearBrowserVault();
         return;
       }
+      const advice = vaultStorageAdvice(error);
       status.textContent = error.code === "invalid_passphrase" ?
-        "Incorrect passphrase. Your vault is still open. Try again before locking or restarting." : failed;
+        "Incorrect passphrase. Your vault is still open. Try again before locking or restarting." :
+        advice ? "Keep this session open. " + advice : failed;
     } finally {
       if (vaultPassphraseCheck === controller) {
         vaultPassphraseCheck = null;
@@ -3266,7 +3279,7 @@
     const vaultStatus = status.vault_status ??
       (status.vault_exists === undefined ? state.vaultStatus : status.vault_exists ? "found" : "missing");
     if (vaultStatus !== state.vaultStatus || state.unlocked) {
-      state.vaultUnlockError = "";
+      state.vaultUnlockError = null;
     }
     state.vaultStatus = vaultStatus;
     if (status.listen_addr) {
@@ -7822,7 +7835,7 @@
     const canUnlock = state.vaultStatus === "found";
     const hasProblem = Boolean(state.vaultUnlockError) ||
       ["missing", "invalid", "selection_required", "remembered_unavailable"].includes(state.vaultStatus);
-    status.textContent = state.vaultUnlockError || feedback[state.vaultStatus] || feedback.checking;
+    status.textContent = state.vaultUnlockError?.message || feedback[state.vaultStatus] || feedback.checking;
     status.classList.toggle("found", canUnlock && !state.vaultUnlockError);
     status.classList.toggle("problem", hasProblem);
     el("gate-vault-help").classList.toggle("hidden", !hasProblem);
@@ -17576,22 +17589,32 @@
     }
   }
 
+  const VAULT_LOCK_CHANGED = "Vault was locked while this request was in progress. Unlock it again.";
+
   async function unlockVault(passphrase) {
-    let res;
     try {
-      res = await apiRequest("POST", "/api/v1/account/unlock", { passphrase });
+      const res = await apiRequest("POST", "/api/v1/account/unlock", { passphrase });
+      applyVaultActivation(res);
     } catch (err) {
-      const feedback = {
-        invalid_passphrase: "Vault could not be unlocked. Check the passphrase and that both files belong to the same vault.",
-        invalid_vault: "Invalid Wobbegong vault. Choose the folder with your original vault.db and matching vault.salt.",
-        not_found: "No account was found in the selected vault. Check the folder you used with your account.",
-      };
-      state.vaultUnlockError = feedback[err.message] || "Vault could not be unlocked. Check the selected vault folder.";
+      if (returningToBrowserPairing || state.unlocked) return;
+      if (err.message === VAULT_LOCK_CHANGED) {
+        state.vaultUnlockError = null;
+        showToast(VAULT_LOCK_CHANGED, "error");
+      } else if (err.code === "invalid_passphrase") {
+        state.vaultUnlockError = { passphrase: true,
+          message: "Vault could not be unlocked. Check the passphrase and that both files belong to the same vault." };
+      } else if (err.code === "invalid_vault" || err.code === "not_found") {
+        state.vaultUnlockError = { folder: true, message: err.code === "invalid_vault"
+          ? "Invalid Wobbegong vault. Choose the folder with your original vault.db and matching vault.salt."
+          : "No account was found in the selected vault. Check the folder you used with your account." };
+      } else {
+        state.vaultUnlockError = { message: vaultStorageAdvice(err) ||
+          "Vault could not be unlocked. Check that Wobbegong is running and try again." };
+      }
       renderVaultDiscovery();
-      throw err;
+      return;
     }
-    applyVaultActivation(res);
-    state.vaultUnlockError = "";
+    state.vaultUnlockError = null;
     closeModals();
     showToast("Unlocked SQLCipher vault.", "success");
     await refreshDaemonStatus();
@@ -17638,7 +17661,7 @@
 
   function applyVaultActivation(account) {
     if (!observeVaultLock(account.vault_lock_generation)) {
-      throw new Error("Vault was locked while this request was in progress. Unlock it again.");
+      throw new Error(VAULT_LOCK_CHANGED);
     }
     // Ignore status responses requested before this browser opened the vault.
     state.mediaSession += 1;
@@ -18725,8 +18748,6 @@
       }
       try {
         await unlockVault(el("gate-unlock-passphrase").value);
-      } catch (err) {
-        showToast("Unlock failed: " + err.message, "error");
       } finally {
         el("gate-unlock-passphrase").value = "";
       }

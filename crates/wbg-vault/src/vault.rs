@@ -920,9 +920,9 @@ impl VaultDb {
         let salt = generate_salt()?;
         let derived = derive_vault_key(passphrase, &salt)?;
         let raw_key = format_sqlcipher_raw_key(&derived);
-        let conn = Connection::open_in_memory()?;
+        let mut conn = Connection::open_in_memory()?;
         unlock_connection(&conn, raw_key.as_str())?;
-        initialize_connection(&conn)?;
+        initialize_connection(&mut conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
             vault_dir: None,
@@ -5579,13 +5579,13 @@ fn open_vault_file(db_path: &Path, raw_key: &str, flags: OpenFlags) -> Result<Co
         .ok_or_else(|| VaultError::InvalidInput("database path needs a filename".into()))?;
     // Resolve a directory alias before SQLite checks the database path for links.
     let db_path = fs::canonicalize(parent)?.join(name);
-    let conn = Connection::open_with_flags(&db_path, flags | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+    let mut conn = Connection::open_with_flags(&db_path, flags | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
     unlock_connection(&conn, raw_key)?;
     if !flags.contains(OpenFlags::SQLITE_OPEN_CREATE) {
         validate_existing_schema(&conn)?;
     }
     set_file_permissions_0600(&db_path)?;
-    initialize_connection(&conn)?;
+    initialize_connection(&mut conn)?;
     set_file_permissions_0600(&db_path)?;
     Ok(conn)
 }
@@ -5653,16 +5653,19 @@ fn remove_tombstoned_dm_edits(conn: &Connection, parent: Option<&str>) -> Result
     Ok(())
 }
 
-fn initialize_connection(conn: &Connection) -> Result<()> {
+fn initialize_connection(conn: &mut Connection) -> Result<()> {
     conn.busy_timeout(Duration::from_millis(5_000))?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "temp_store", "MEMORY")?;
     conn.pragma_update(None, "secure_delete", "ON")?;
     conn.pragma_update(None, "synchronous", "FULL")?;
-    conn.execute_batch(SCHEMA_SQL)?;
-    ensure_messages_edited_at_column(conn)?;
+    // Keep schema changes and all opening cleanup atomic, including late
+    // failures while pruning older outbox entries.
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(SCHEMA_SQL)?;
+    ensure_messages_edited_at_column(&tx)?;
     // Install after migrating vaults that predate message edits.
-    conn.execute_batch(
+    tx.execute_batch(
         "CREATE TRIGGER IF NOT EXISTS invalidate_local_channel_post
          AFTER UPDATE OF body, created_at_ms, edited_at_ms, sender_id, scope_kind, scope_id, deleted ON messages
          WHEN OLD.scope_kind = 'channel' AND (
@@ -5673,14 +5676,15 @@ fn initialize_connection(conn: &Connection) -> Result<()> {
             DELETE FROM local_channel_posts WHERE message_id = OLD.message_id;
          END;",
     )?;
-    if !conn.query_row(
+    if !tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('relay_repairs') WHERE name = 'expires_at_ms')",
         [],
         |row| row.get::<_, bool>(0),
     )? {
-        conn.execute_batch("ALTER TABLE relay_repairs ADD COLUMN expires_at_ms INTEGER CHECK (expires_at_ms > 0);")?;
+        tx.execute_batch("ALTER TABLE relay_repairs ADD COLUMN expires_at_ms INTEGER CHECK (expires_at_ms > 0);")?;
     }
-    remove_tombstoned_dm_edits(conn, None)?;
+    remove_tombstoned_dm_edits(&tx, None)?;
+    tx.commit()?;
     Ok(())
 }
 

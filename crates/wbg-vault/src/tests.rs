@@ -1181,7 +1181,7 @@ fn outbound_dm_rolls_back_before_retry_packet_can_be_stored() {
 
     // Recreate a pre-fix journal containing an edit left behind by deletion.
     drop(vault);
-    {
+    let vault = {
         let salt = fs::read(dir.path().join(VAULT_SALT_FILENAME)).unwrap();
         let key = derive_vault_key(passphrase, &salt.try_into().unwrap()).unwrap();
         let conn = rusqlite::Connection::open(dir.path().join(VAULT_DB_FILENAME)).unwrap();
@@ -1193,8 +1193,37 @@ fn outbound_dm_rolls_back_before_retry_packet_can_be_stored() {
             rusqlite::params![edits[0], outbox.target_id, outbox.packet_bytes],
         )
         .unwrap();
-    }
-    let vault = VaultDb::open_existing(dir.path(), passphrase).unwrap();
+        // Fail the final cleanup statement after both schema and data changes.
+        // ABORT only cancels that statement. The opening transaction must undo the rest.
+        conn.execute_batch(
+            "DROP INDEX idx_outbox_due;
+             INSERT INTO request_counts(received_at_s, accepted) VALUES (1, 1);
+             CREATE TRIGGER fail_edit_cleanup BEFORE DELETE ON outbox_journal
+             BEGIN SELECT RAISE(ABORT, 'fixture edit cleanup failed'); END;",
+        )
+        .unwrap();
+        let upgrade_state = || -> (bool, bool, bool) {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = 'idx_outbox_due'),
+                        EXISTS(SELECT 1 FROM request_counts WHERE received_at_s = 1),
+                        EXISTS(SELECT 1 FROM outbox_journal WHERE entry_id = ?1)",
+                [edits[0]],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap()
+        };
+        assert!(matches!(
+            VaultDb::open_existing(dir.path(), passphrase),
+            Err(VaultError::Sqlite(rusqlite::Error::SqliteFailure(_, Some(message))))
+                if message == "fixture edit cleanup failed"
+        ));
+        assert_eq!(upgrade_state(), (false, true, true));
+        conn.execute_batch("DROP TRIGGER fail_edit_cleanup;")
+            .unwrap();
+        let vault = VaultDb::open_existing(dir.path(), passphrase).unwrap();
+        assert_eq!(upgrade_state(), (true, false, false));
+        vault
+    };
     assert!(!vault.has_outbox_entry(edits[0]).unwrap());
     for id in untouched {
         assert!(vault.has_outbox_entry(id).unwrap());

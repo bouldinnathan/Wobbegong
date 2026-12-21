@@ -967,9 +967,17 @@ On isolated Debian 13.8, stopping after unpacking `0.1.4-2` over
 `0.1.3-1` left Wobbegong in the Debian audit. The development installer
 at `ed48026` reported the interruption without changing that state.
 Configuring just the affected package cleared the audit. The same router
-reopened with its original identity and configured limits. Recovery after
-a vault migration, wider withdrawal and user notification remain open
-under PROD-04.
+reopened with its original identity and configured limits.
+
+Development builds commit [vault migration and cleanup](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#if-the-vault-wont-open-after-an-update)
+together. A forced failure at the final cleanup statement left both the
+prior schema and queued data intact. In a separate Linux trial, a file
+size limit prevented an update from growing a disposable v0.1.3 vault.
+After the limit was lifted, the same account, contact and two messages
+reopened. The original peer received a third message once and the upgraded
+account reopened all three after another restart. This tests retrying a
+failed migration. Recovery after a faulty migration has already committed,
+wider withdrawal and user notification remain open under PROD-04.
 
 ### Platform decisions
 

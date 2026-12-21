@@ -3572,6 +3572,22 @@ fn execute_subcommand(
         }
     }
 
+    if status != 200 && path == "/api/v1/account/unlock" {
+        // Preserve the machine-readable reply on stdout. An interrupted
+        // upgrade can also surface as a generic database or I/O failure.
+        match ipc_error_code(&resp_json) {
+            "disk_full" => eprintln!(
+                "Free space on the vault drive outside the vault folder, then retry unlock. Keep all vault files together."
+            ),
+            "internal_error" => eprintln!(
+                "Keep all vault files together. Check free space and write access to the vault folder, then retry unlock."
+            ),
+            "local_request_busy" => {
+                eprintln!("Wait for the current operation to finish, then retry unlock.")
+            }
+            _ => {}
+        }
+    }
     if status == 200 && path.ends_with("/storage-estimate") && resp_json["truncated"] == true {
         eprintln!("Partial estimate. Only the newest 4096 attachment references are included.");
     }

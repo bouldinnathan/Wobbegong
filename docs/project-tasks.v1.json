@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-21T04:08:14Z",
+  "updated_at": "2026-12-21T04:10:21Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -85,7 +85,7 @@
       "milestone": "PRODUCTION",
       "title": "Complete independent security review and production hardening",
       "status": "in_progress",
-      "note": "Dev staging checks each Linux executable against its inventory and the glibc ceiling. Twelve focused checks passed. All three programs in ddaabf5 matched glibc 2.39 or older. Resolve older notice text and review licensing and independent reproduction before production."
+      "note": "A failed vault migration rolled back schema and cleanup together. A file limit interrupted a v0.1.3 upgrade. Retry kept the account and two DMs, and a third arrived once. Dev staging checks ELF metadata against the inventory. Licensing, independent reproduction, external review and recovery after a committed migration remain open."
     },
     {
       "id": "P-02",

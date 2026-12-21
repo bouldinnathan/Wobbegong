@@ -498,6 +498,22 @@ The installer does not request a Wobbegong restart. Reopen the desktop
 when ready. For a service, run `systemctl --user daemon-reload` and follow
 the [restart instructions](#updates) when a brief interruption is acceptable.
 
+### If the vault won't open after an update
+
+Keep the original vault folder intact, including any journal files.
+Check that the drive is mounted, has free space and allows your login
+account to write to that folder. If the drive is full, free space
+elsewhere on the same drive. Wait for any package update to finish.
+Then retry unlocking the same vault with the same passphrase.
+
+Development builds after v0.1.4 apply vault schema updates and startup
+cleanup together. A failed database transaction can be retried. This
+protection covers the encrypted vault database only. It does not repair an
+incomplete package installation or bring back previously deleted data.
+If opening still fails, stop and keep the complete folder for recovery.
+Avoid creating a replacement account, deleting journal files or running
+an older version against the vault.
+
 ## Fix missing tools
 
 The signed packages support **x86-64** Linux. Check with `uname -m` and
