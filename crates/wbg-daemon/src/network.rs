@@ -1444,6 +1444,7 @@ mod tests {
 
     #[tokio::test]
     async fn idle_space_sync_reports_same_epoch_channel_changes_once() {
+        use crate::spaces::SpaceHistoryRead;
         use crate::{
             CreateChannelRequest, CreateSpaceRequest, InviteSpaceMemberRequest, JoinSpaceRequest,
             PassphraseRequest, types::SpaceSyncPackage,
@@ -1821,7 +1822,7 @@ mod tests {
             .unwrap();
         assert_eq!(fresh["review"]["access_revision"], 1);
         pasted.accept = Some(serde_json::from_value(fresh["review"].clone()).unwrap());
-        reopened.core.join_space(pasted).await.unwrap();
+        reopened.core.join_space(pasted.clone()).await.unwrap();
         assert!(matches!(
             reopened
                 .core
@@ -1829,6 +1830,46 @@ mod tests {
                 .await,
             Err(DaemonError::Conflict(_))
         ));
+        // Hold a history read through another local exit, this time without
+        // restarting or rotating keys. Only a fresh read may commit.
+        let core = &reopened.core;
+        let pending_read = {
+            let guard = core.unlocked.lock().await;
+            let rt = guard.as_ref().unwrap();
+            let current = DaemonCore::active_space(rt, &space.space_id).unwrap();
+            SpaceHistoryRead::capture(&rt.vault, &current).unwrap()
+        };
+        let rules = core.space_rules(&space.space_id).await.unwrap();
+        core.remove_local_space(&space.space_id, &rules["local_removal"])
+            .await
+            .unwrap();
+        let fresh = core.review_space_join(pasted.clone()).await.unwrap();
+        pasted.accept = Some(serde_json::from_value(fresh["review"].clone()).unwrap());
+        assert_eq!(
+            core.join_space(pasted).await.unwrap().space.epoch,
+            joined.epoch
+        );
+        let fresh_read = {
+            let guard = core.unlocked.lock().await;
+            let rt = guard.as_ref().unwrap();
+            assert!(!pending_read.current(rt).unwrap());
+            let current = DaemonCore::active_space(rt, &space.space_id).unwrap();
+            let fresh = SpaceHistoryRead::capture(&rt.vault, &current).unwrap();
+            assert!(fresh.current(rt).unwrap());
+            fresh
+        };
+        // Even unchanged membership cannot carry a read through a vault lock.
+        core.lock_account().await;
+        core.unlock_account(PassphraseRequest {
+            passphrase: "local fixture only".into(),
+        })
+        .await
+        .unwrap();
+        assert!(
+            !fresh_read
+                .current(core.unlocked.lock().await.as_ref().unwrap())
+                .unwrap()
+        );
         // Changed unsigned record details cannot suppress a signed exclusion.
         assert!(matches!(
             reopened

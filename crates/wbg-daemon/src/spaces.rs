@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -73,6 +73,35 @@ impl SpaceAccess {
         vault
             .space_access_revision(&self.id)
             .is_ok_and(|v| v == self.revision)
+    }
+}
+
+/// A history download may span a vault lock or local exit. Never keep the
+/// unlocked vault alive just to finish the download.
+pub(crate) struct SpaceHistoryRead {
+    vault: Weak<VaultDb>,
+    access: SpaceAccess,
+    epoch: u64,
+}
+
+impl SpaceHistoryRead {
+    pub(crate) fn capture(vault: &Arc<VaultDb>, space: &SpaceRecord) -> Result<Self> {
+        Ok(Self {
+            vault: Arc::downgrade(vault),
+            access: SpaceAccess::capture(vault, &space.space_id)?,
+            epoch: space.epoch,
+        })
+    }
+
+    pub(crate) fn current(&self, rt: &UnlockedRuntime) -> Result<bool> {
+        if !self.vault.ptr_eq(&Arc::downgrade(&rt.vault)) || !self.access.current(&rt.vault) {
+            return Ok(false);
+        }
+        let Some(space) = rt.vault.get_space(&self.access.id)? else {
+            return Ok(false);
+        };
+        Ok(space.epoch == self.epoch
+            && DaemonCore::ensure_active_space_member(&space, &rt.account_id_str).is_ok())
     }
 }
 
@@ -3263,7 +3292,7 @@ impl DaemonCore {
     /// `SPACE_HISTORY_SUBKEY` + `BlockStore` for late joiners and offline catch-up.
     #[allow(clippy::too_many_lines)]
     pub(crate) async fn sync_space_history_for_space(&self, space_id: &str) -> Result<()> {
-        let (epoch, epoch_key, history_cap, last_cid) = {
+        let (read, epoch_key, history_cap, last_cid) = {
             let guard = self.unlocked.lock().await;
             let Some(rt) = guard.as_ref() else {
                 return Ok(());
@@ -3280,8 +3309,14 @@ impl DaemonCore {
                 .last_synced_history_cid
                 .get(&(space_id.to_string(), space.epoch))
                 .copied();
-            (space.epoch, epoch_key, cap, last_cid)
+            (
+                SpaceHistoryRead::capture(&rt.vault, &space)?,
+                epoch_key,
+                cap,
+                last_cid,
+            )
         };
+        let epoch = read.epoch;
 
         let Some(subkey) = self
             .fetch_dht_subkey_from_peers(history_cap.record_id, SPACE_HISTORY_SUBKEY)
@@ -3311,6 +3346,15 @@ impl DaemonCore {
                 raw_chunks.push(local_bytes);
                 continue;
             }
+            {
+                let guard = self.unlocked.lock().await;
+                let Some(rt) = guard.as_ref() else {
+                    return Ok(());
+                };
+                if !read.current(rt)? {
+                    return Ok(());
+                }
+            }
             let Some(chunk_bytes) = self
                 .fetch_media_replica_chunk(&peers, replica_handle, chunk_index)
                 .await?
@@ -3331,27 +3375,23 @@ impl DaemonCore {
         };
         let encrypted_chunks = reconstruct_encrypted_chunks(&raw_chunks, &att_cap)?;
         let sealed_snapshot = Zeroizing::new(decrypt_media(&encrypted_chunks, &att_cap)?);
-        let _ = self
-            .blockstore
-            .put_verified_blob(&ptr.blob_cid, &raw_chunks);
-
         let snapshot = open_space_history_snapshot(&epoch_key, space_id, epoch, &sealed_snapshot)?;
         if snapshot.space_id != space_id || snapshot.epoch != epoch {
             return Ok(());
         }
 
+        // Serialize the cache, merge and final notification with space_removed.
+        let mut guard = self.unlocked.lock().await;
         let (new_messages, new_edits, new_reactions, new_deletes) = {
-            let mut guard = self.unlocked.lock().await;
             let Some(rt) = guard.as_mut() else {
                 return Ok(());
             };
-            let Some(space) = rt.vault.get_space(space_id)? else {
-                return Ok(());
-            };
-            if space.epoch != epoch {
+            if !read.current(rt)? {
                 return Ok(());
             }
-            Self::ensure_active_space_member(&space, &rt.account_id_str)?;
+            let _ = self
+                .blockstore
+                .put_verified_blob(&ptr.blob_cid, &raw_chunks);
 
             let valid_channels: BTreeSet<String> = rt
                 .vault
@@ -3526,6 +3566,7 @@ impl DaemonCore {
         for message_id in new_deletes {
             self.emit_event("message_deleted", json!({ "message_id": message_id }));
         }
+        drop(guard);
         Ok(())
     }
 
