@@ -975,7 +975,10 @@ and the [existing import formats](ROADMAP.md#discord-style-dataset-imports).
   builds can [create a chat snapshot](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#make-a-stopped-chat-snapshot).
   A stopped chat and its selected settings matched the staged copy.
   Overwriting the snapshot, selecting it for login and launching it all
-  failed. The snapshot contains sensitive account data. It excludes the
+  failed. The Linux folder picker and CLI now identify an unverified
+  snapshot separately from a selectable vault. Partial copies, conflicting
+  salts and a linked marker stayed invalid. The snapshot contains
+  sensitive account data. It excludes the
   node key, IPC credentials and attachment store. There is no automatic
   restore or replacement enrollment.
   You can [check a stopped vault copy](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-a-stopped-vault-backup)

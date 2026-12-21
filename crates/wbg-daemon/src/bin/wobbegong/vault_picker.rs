@@ -3,7 +3,7 @@
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
-use wbg_daemon::{DaemonConfig, VaultStatus};
+use wbg_daemon::{DaemonConfig, VaultStatus, config::chat_snapshot_hint};
 use wbg_vault::{VaultDb, VaultFiles};
 
 #[cfg_attr(target_os = "linux", path = "vault_picker_linux.rs")]
@@ -20,7 +20,8 @@ pub(super) fn offer_search(path: &Path) -> bool {
     let prompt = match VaultDb::inspect_files(path) {
         VaultFiles::Found => return false,
         VaultFiles::Missing => "Wobbegong did not find a vault in its usual folders.",
-        VaultFiles::Invalid => "The vault files in the usual folder are incomplete or invalid.",
+        VaultFiles::Invalid => chat_snapshot_hint(path)
+            .unwrap_or("The vault files in the usual folder are incomplete or invalid."),
     };
     platform::offer_search(prompt)
 }
@@ -62,10 +63,14 @@ pub(super) fn choose(profile: Option<&str>) -> io::Result<Option<PathBuf>> {
                 PickerChoice::Browse => continue,
             }
         }
-        let invalid = scan
-            .vaults
-            .iter()
-            .any(|(_, status)| *status == VaultStatus::Invalid);
+        let (invalid, snapshot) = search_warnings(&scan.vaults);
+        if scan.complete
+            && !invalid
+            && let Some(hint) = snapshot
+        {
+            platform::report_search_problem("Chat snapshot found", hint)?;
+            continue;
+        }
         let (title, prompt) = match (scan.complete, invalid) {
             (false, false) => (
                 "Vault search incomplete",
@@ -84,7 +89,7 @@ pub(super) fn choose(profile: Option<&str>) -> io::Result<Option<PathBuf>> {
                 "Choose another folder or the folder containing your original vault.db and vault.salt.",
             ),
         };
-        platform::report_search_problem(title, prompt)?;
+        platform::report_search_problem(title, &with_snapshot_hint(prompt, snapshot))?;
     }
     Ok(None)
 }
@@ -110,13 +115,33 @@ pub(super) fn warn_vault_not_remembered() {
     platform::warn_vault_not_remembered();
 }
 
+fn search_warnings(vaults: &[(PathBuf, VaultStatus)]) -> (bool, Option<&'static str>) {
+    let mut invalid = false;
+    let mut snapshot = None;
+    for (path, status) in vaults {
+        if *status == VaultStatus::Invalid {
+            if let Some(hint) = chat_snapshot_hint(path) {
+                snapshot = Some(hint);
+            } else {
+                invalid = true;
+            }
+        }
+    }
+    (invalid, snapshot)
+}
+
+fn with_snapshot_hint(prompt: &str, snapshot: Option<&str>) -> String {
+    match snapshot {
+        Some(hint) => format!("{prompt}\n{hint}"),
+        None => prompt.to_owned(),
+    }
+}
+
 fn pick_from_list(
     vaults: Vec<(PathBuf, VaultStatus)>,
     search_complete: bool,
 ) -> io::Result<PickerChoice> {
-    let invalid = vaults
-        .iter()
-        .any(|(_, status)| *status == VaultStatus::Invalid);
+    let (invalid, snapshot) = search_warnings(&vaults);
     let vaults: Vec<_> = vaults
         .into_iter()
         .filter_map(|(path, status)| (status == VaultStatus::Found).then_some(path))
@@ -136,7 +161,7 @@ fn pick_from_list(
             "Search was incomplete and found some invalid vault files.\nChoose a vault from the results or browse to a narrower folder."
         }
     };
-    match platform::pick_from_list(&vaults, prompt)? {
+    match platform::pick_from_list(&vaults, &with_snapshot_hint(prompt, snapshot))? {
         None => Ok(PickerChoice::Cancel),
         Some(response) if response == b"browse" => Ok(PickerChoice::Browse),
         Some(response) => str::from_utf8(&response)

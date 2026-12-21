@@ -4542,9 +4542,16 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
         let vaults: Vec<_> = inventory
             .into_iter()
             .map(|(path, status)| {
-                let path = serde_json::to_value(path)
+                let data_dir = serde_json::to_value(&path)
                     .map_err(|_| "a vault path could not be represented as text")?;
-                Ok(json!({ "data_dir": path, "vault_status": status }))
+                if status == wbg_daemon::VaultStatus::Invalid
+                    && let Some(hint) = wbg_daemon::config::chat_snapshot_hint(&path)
+                {
+                    return Ok(json!({
+                        "data_dir": data_dir, "vault_status": "snapshot", "guidance": hint
+                    }));
+                }
+                Ok(json!({ "data_dir": data_dir, "vault_status": status }))
             })
             .collect::<std::result::Result<_, &str>>()?;
         let mut output = json!({ "vaults": vaults });

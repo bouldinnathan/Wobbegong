@@ -618,6 +618,46 @@ fn explicit_folder_search_lists_nested_vaults_without_opening_them() {
     let partial = scan();
     assert_eq!(partial["scan_complete"], false);
     assert_eq!(partial["vaults"], complete["vaults"]);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
+
+        let snapshot = search.join("snapshot");
+        fs::DirBuilder::new().mode(0o700).create(&snapshot).unwrap();
+        let marker = snapshot.join("snapshot.salt");
+        fs::copy(valid.join("vault.salt"), &marker).unwrap();
+        let listing = || request(root, Some(&snapshot), &["vault", "list"]).unwrap();
+        assert_eq!(listing()["vaults"][0]["vault_status"], "invalid");
+        fs::copy(valid.join("vault.db"), snapshot.join("vault.db")).unwrap();
+        fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o400)
+            .open(snapshot.join("daemon.lock"))
+            .unwrap();
+        let found = scan();
+        let item = &found["vaults"][2];
+        assert_eq!(item["data_dir"], json!(snapshot));
+        assert_eq!(item["vault_status"], "snapshot");
+        assert!(
+            item["guidance"]
+                .as_str()
+                .unwrap()
+                .contains("wbg vault verify")
+        );
+        assert_eq!(&listing()["vaults"][0], item);
+        assert_eq!(
+            wbg_vault::VaultDb::inspect_files(&snapshot),
+            wbg_vault::VaultFiles::Invalid
+        );
+
+        fs::copy(&marker, snapshot.join("vault.salt")).unwrap();
+        assert_eq!(listing()["vaults"][0]["vault_status"], "invalid");
+        fs::remove_file(snapshot.join("vault.salt")).unwrap();
+        fs::remove_file(&marker).unwrap();
+        symlink(valid.join("vault.salt"), &marker).unwrap();
+        assert_eq!(listing()["vaults"][0]["vault_status"], "invalid");
+    }
     assert_eq!(fs::read(valid.join("vault.db")).unwrap(), original);
     assert!(!valid.join("daemon-ipc.json").exists());
     assert!(!incomplete.join("vault.salt").exists());

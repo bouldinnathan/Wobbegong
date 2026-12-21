@@ -333,9 +333,12 @@ If interrupted, a hidden `.wbg-incomplete-*` folder can contain private
 data. Protect it as you would the original. Use a new name for a fresh copy.
 
 Keep the original and its passphrase. You can [verify the snapshot](#check-a-stopped-vault-backup)
-later. Its `snapshot.salt` and private `daemon.lock` are intentional. The
-launcher may list this folder as invalid. Never rename the files to launch
-it. A snapshot cannot enroll another device, prove freshness without the
+later. Its `snapshot.salt` and private `daemon.lock` are intentional.
+The Linux folder picker and `wbg vault list` recognize an unverified
+**snapshot** by its files. This label alone cannot confirm that the
+backup is intact. Incomplete copies may still appear as **invalid**.
+Keep the original and never rename backup files to launch them.
+A snapshot cannot enroll another device, prove freshness without the
 original or safely roll a live account back. There is no restore command.
 
 ### Check a stopped vault backup

@@ -539,6 +539,51 @@ fn inspect_vault_status(path: &Path) -> VaultStatus {
     }
 }
 
+/// Display hint for local inventory only. File metadata cannot establish
+/// authenticity, integrity, or whether the original is still current.
+#[must_use]
+pub fn chat_snapshot_hint(path: &Path) -> Option<&'static str> {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        None
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use wbg_vault::vault::SNAPSHOT_SALT_FILENAME;
+        use wbg_vault::{VAULT_DB_FILENAME, VAULT_SALT_FILENAME, VAULT_SALT_LEN};
+
+        let dir = checked_vault_directory(path).ok()?;
+        let file_length = |name: &str| {
+            let meta = fs::symlink_metadata(dir.join(name)).ok()?;
+            is_regular_local_file(&meta).then_some(meta.len())
+        };
+        if file_length(SNAPSHOT_SALT_FILENAME)? != VAULT_SALT_LEN as u64
+            || file_length(DAEMON_LOCK_FILENAME)? != 0
+        {
+            return None;
+        }
+        let bytes = file_length(VAULT_DB_FILENAME)?;
+        if bytes < 4096 || !bytes.is_multiple_of(4096) {
+            return None;
+        }
+        for name in [
+            VAULT_SALT_FILENAME,
+            "vault.db-journal",
+            "vault.db-wal",
+            "vault.db-shm",
+        ] {
+            if !matches!(fs::symlink_metadata(dir.join(name)), Err(e) if e.kind() == io::ErrorKind::NotFound)
+            {
+                return None;
+            }
+        }
+        Some(
+            "Unverified chat snapshot. You cannot sign in with this backup. Keep your original vault and check the backup with wbg vault verify DIR.",
+        )
+    }
+}
+
 fn vault_search_roots(include_legacy_local: bool) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     let xdg = nonempty_env_path("XDG_DATA_HOME").filter(|path| path.is_absolute());
