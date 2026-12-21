@@ -93,6 +93,7 @@ use crate::video::{MediaChunkCache, playable_video_type};
 #[path = "media_placement.rs"]
 mod media_placement;
 use media_placement::UploadPlacement;
+pub(crate) use media_placement::distinct_hosts_first;
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "dm_files.rs"]

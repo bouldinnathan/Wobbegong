@@ -728,8 +728,11 @@ no credit. Keep payouts, markets and outside compute disabled.
   store saved the file from the remaining router and reopened all three
   parts after restart with no network. [Copy reports](MEDIA.md#encrypted-media-storage)
   warn when previously checked routers disconnect. Tied reads try
-  different hosts before a second port. Independent operators, withdrawal
-  and separate disk, NAS and cloud quotas still need verification.
+  different hosts before a second port. Availability checks use the same
+  ordering. Four stalled ports on one host left the complete copy on a
+  second host visible at its original position without downloading data.
+  Independent operators, withdrawal and separate disk, NAS and cloud
+  quotas still need verification.
 
 - [ ] STORE-16 Enforce conversation retention, edit and retraction windows across managed quotes, indexes and restores. Keep independent grants separate from revocable references.
 

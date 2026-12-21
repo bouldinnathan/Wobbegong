@@ -841,24 +841,23 @@ impl DaemonCore {
         ciphertext_bytes: u64,
     ) -> Vec<RelayObservation> {
         let mut reports = Vec::with_capacity(relays.len());
-        let probes = stream::iter(
-            relays
-                .into_iter()
-                .enumerate()
-                .map(|(index, hop)| async move {
-                    let reply = self
-                        .overlay
-                        .call_direct(
-                            &hop,
-                            AppCall::ReplicaProbe {
-                                handle,
-                                ciphertext_bytes,
-                            },
-                        )
-                        .await;
-                    (index, reply)
-                }),
-        );
+        // One stalled host with many ports must not consume every slot
+        // before another permitted host gets a chance to answer.
+        let probes = stream::iter(crate::service::distinct_hosts_first(relays).map(
+            |(index, hop)| async move {
+                let reply = self
+                    .overlay
+                    .call_direct(
+                        &hop,
+                        AppCall::ReplicaProbe {
+                            handle,
+                            ciphertext_bytes,
+                        },
+                    )
+                    .await;
+                (index, reply)
+            },
+        ));
         let mut replies = probes.buffer_unordered(RELAY_PROBE_CONCURRENCY);
         let deadline = Instant::now() + RELAY_PROBE_TIMEOUT;
         while let Ok(Some((index, reply))) = timeout_at(deadline, replies.next()).await {

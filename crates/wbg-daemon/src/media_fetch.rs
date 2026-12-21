@@ -309,8 +309,7 @@ async fn media_range_fails_over_without_expanding_consent() {
     let mut servers = Vec::new();
     let mut hops = Vec::new();
     let (reads, mut requests) = tokio::sync::mpsc::unbounded_channel();
-    for number in 0..4 {
-        let host = if number < 2 { 1 } else { 2 };
+    for (number, host) in [1, 1, 2, 2, 1, 1].into_iter().enumerate() {
         let server = OverlayNode::bind(OverlayConfig {
             listen_addr: ([127, 0, 0, host], 0).into(),
             relay_enabled: true,
@@ -325,6 +324,16 @@ async fn media_range_fails_over_without_expanding_consent() {
                 let mut data = data.clone();
                 let reads = reads.clone();
                 Box::pin(async move {
+                    if let AppCall::ReplicaProbe { .. } = call {
+                        if host == 1 {
+                            tokio::time::sleep(ATTEMPT_TIMEOUT).await;
+                        }
+                        return AppReply::ReplicaProbeResult {
+                            availability: ReplicaAvailability::Complete,
+                            present: Vec::new(),
+                            expires_at_ms: None,
+                        };
+                    }
                     if let AppCall::ReplicaGetChunk { chunk_index, .. } = call {
                         let _ = reads.send(number);
                         match number {
@@ -350,6 +359,10 @@ async fn media_range_fails_over_without_expanding_consent() {
         hops.push(server.local_route_hop());
         servers.push(server);
     }
+    // Keep the original four playback sources. For the availability check,
+    // put four distinct ports of the stalled host before the healthy host.
+    let mut probe_hops = hops.split_off(4);
+    probe_hops.extend_from_slice(&hops[..3]);
     tokio::time::timeout(Duration::from_secs(3), async {
         let allowed = || async { Ok(()) };
         let (_, part) = core
@@ -384,6 +397,16 @@ async fn media_range_fails_over_without_expanding_consent() {
     })
     .await
     .expect("a stalled source cannot block verified playback");
+    let reports = core
+        .probe_relay_availability(probe_hops, handle, chunks[0].ciphertext.len() as u64)
+        .await;
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].index, 4);
+    assert_eq!(reports[0].availability, ReplicaAvailability::Complete);
+    assert!(
+        requests.is_empty(),
+        "availability checks must not fetch data"
+    );
     daemon.shutdown().await;
     for server in servers {
         server.shutdown();

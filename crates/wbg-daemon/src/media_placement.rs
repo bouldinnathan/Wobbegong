@@ -14,6 +14,19 @@ pub(super) fn advertised_host(hop: &RouteHop) -> String {
     host.trim_end_matches('.').to_owned()
 }
 
+// Retain the input indices so an out-of-order reply always describes
+// the correct router. Keep the first eligible router and every fallback.
+pub(crate) fn distinct_hosts_first(
+    relays: Vec<RouteHop>,
+) -> impl Iterator<Item = (usize, RouteHop)> {
+    let mut hosts = BTreeSet::new();
+    let (first, others): (Vec<_>, Vec<_>) = relays
+        .into_iter()
+        .enumerate()
+        .partition(|(_, hop)| hosts.insert(advertised_host(hop)));
+    first.into_iter().chain(others)
+}
+
 impl DaemonCore {
     pub(crate) async fn set_relay_placement(
         &self,
@@ -118,12 +131,9 @@ impl UploadPlacement {
         } else if limit.is_some_and(|n| n > 1 && usize::from(n) < relays.len()) {
             // Keep the eligible primary first. Prefer another advertised host
             // before a second port on the same one.
-            let mut hosts = BTreeSet::new();
-            let (mut first, others): (Vec<_>, Vec<_>) = relays
-                .drain(..)
-                .partition(|hop| hosts.insert(advertised_host(hop)));
-            first.extend(others);
-            *relays = first;
+            *relays = distinct_hosts_first(std::mem::take(relays))
+                .map(|(_, hop)| hop)
+                .collect();
         }
         if let Some(n) = limit {
             relays.truncate(usize::from(n));

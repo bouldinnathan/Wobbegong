@@ -316,6 +316,9 @@ Development builds warn when two complete copies use the same host
 address, even on different ports. Losing that host or its network can
 make both copies unreachable. Check with the operators before relying on
 them for recovery. Different addresses can also share a disk or a network.
+When checking availability, the client tries one port per advertised host
+before repeat ports. Four stalled ports on one host can otherwise use the
+entire three-second window. An unchecked router may still have a copy.
 The timestamp and count describe the last check. Development builds
 show a separate warning if any router that reported a complete copy
 disconnects. Reconnecting with the same key at a new address clears
