@@ -545,8 +545,9 @@ no credit. Keep payouts, markets and outside compute disabled.
 
   Development builds can [verify a full relay copy](MEDIA.md#verify-a-full-relay-copy).
   An explicit read measures recovery from one pinned source without using
-  a device copy, an alternate router or persistent cache space. The result
-  proves retrieval at that time. Independent service checks and accounting
+  a device copy, an alternate router or persistent cache space. The local
+  inventory offers this check separately from removal. A timestamp records
+  when the read succeeded. Independent service checks and accounting
   for redundancy and personal allowances remain open.
 
 - [x] STORE-10 Demonstrate Alice reusing Bob’s authorized GIF without contacting the provider. Deny unauthorized retrieval and explain when the last copy disappears.

@@ -3261,6 +3261,9 @@ globalThis.window = {
       return Response.json({ entries: [{
         message_id: "damaged-copy-message", attachment_index: 0, blob_cid: "WBG0:damaged-fixture",
         filename: "damaged.webm", conversation: "navigator", stored_bytes: 64, damaged: true,
+      }, {
+        message_id: "seed-read-msg-1", attachment_index: 2, blob_cid: "WBG0:fixture_offline.webm",
+        filename: "offline.webm", conversation: "Bob", stored_bytes: 19, total_bytes: 3, can_verify_relay: true,
       }], next: null });
     }
     if (path === "/api/v1/media/cleanup" || path === "/api/v1/media/cleanup-preview") {
@@ -7694,6 +7697,7 @@ if (attachmentShareCalls.length !== 1 ||
     videoRequests().length !== 2) {
   throw new Error("Resharing must send the approved destination and surface quota errors");
 }
+const inventoryReadsBefore = relayVerifyCalls.length;
 await byId.get("btn-quota-manage").click();
 if (!quotaNotice.classList.contains("hidden") || byId.get("modal-vault").classList.contains("hidden") ||
     byId.get("local-media-inventory").classList.contains("hidden") ||
@@ -7705,8 +7709,54 @@ if (!quotaNotice.classList.contains("hidden") || byId.get("modal-vault").classLi
 const copySearch = byId.get("local-media-search-form");
 const copyFilename = byId.get("local-media-filename");
 const localCopies = byId.get("local-media-inventory-results");
+const inventoryCheck = findNodes(localCopies, node =>
+  node.tagName === "SUMMARY" && node.textContent === "Check before removal");
+if (inventoryCheck.length !== 1 || !localCopies.children.find(card =>
+    collectText(card).includes("offline.webm") && card.contains(inventoryCheck[0]))) {
+  throw new Error("Only eligible DM files may offer a router check before removal");
+}
+const inventoryDetails = inventoryCheck[0].parentNode;
+inventoryDetails.open = true;
+await inventoryDetails.dispatch("toggle");
+const inventorySource = findNodes(inventoryDetails, node =>
+  node.tagName === "SELECT" && node.getAttribute("aria-label") === "Router to verify")[0];
+const inventoryVerify = findNodes(inventoryDetails, node =>
+  node.tagName === "BUTTON" && node.textContent === "Verify full copy")[0];
+if (inventorySource?.value !== "" || inventorySource.children[0]?.value !== "" ||
+    !inventorySource.children.some(option => option.value === chosenSpec) || !inventoryVerify?.disabled) {
+  throw new Error("Checking a local copy must start with no source selected");
+}
+inventorySource.value = chosenSpec;
+await inventorySource.dispatch("change");
+if (inventoryVerify.disabled || relayVerifyCalls.length !== inventoryReadsBefore) {
+  throw new Error("Browsing files and selecting a router must not start a read");
+}
+{
+  const transfers = () => [relayRestoreCalls, relayScheduleCalls, seedCalls, mediaUploads, mediaDownloads]
+    .map(calls => calls.length).join();
+  const before = transfers();
+  finishRelayVerify = null;
+  const read = inventoryVerify.click();
+  if (!finishRelayVerify) throw new Error("The explicit inventory check must request a full read");
+  finishRelayVerify();
+  await read;
+  const request = relayVerifyCalls.at(-1);
+  if (relayVerifyCalls.length !== inventoryReadsBefore + 1 || request.method !== "POST" ||
+      request.path !== "/api/v1/messages/seed-read-msg-1/attachments/2/verify-relay-copy" ||
+      Object.keys(request.body).length !== 2 || request.body.source_relay !== chosenSpec ||
+      request.body.user_consented !== true || !collectText(localCopies).includes("Verified 19 B") ||
+      transfers() !== before || removeLocalCalls.length || storageCleanupCalls.length) {
+    throw new Error("Inventory verification must read only the chosen source and keep the local copy");
+  }
+}
 copyFilename.value = " clip ";
 await copySearch.dispatch("submit");
+finishRelayVerify = null;
+const detachedCheck = inventoryVerify.click();
+if (inventoryVerify.isConnected || relayVerifyCalls.length !== inventoryReadsBefore + 1) {
+  throw new Error("A discarded inventory row must not start another read");
+}
+await detachedCheck;
 if (storageInventoryCalls.at(-1).filename !== "clip" || storageInventoryCalls.at(-1).after !== null ||
     !collectText(localCopies).includes("first-clip.webm") || collectText(localCopies).includes("Damaged copy")) {
   throw new Error("Searching local copies must apply the filename from the start of inventory");

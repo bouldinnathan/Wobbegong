@@ -6989,6 +6989,7 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
     assert_eq!(saved_copies[0]["attachment_index"], 24);
     assert_eq!(saved_copies[0]["filename"], "clip.webm");
     assert_eq!(saved_copies[0]["stored_bytes"], used);
+    assert_eq!(saved_copies[0]["can_verify_relay"], true);
     assert_eq!(
         saved_copies[1],
         json!({
@@ -6996,12 +6997,19 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
             "attachment_index": 0,
             "blob_cid": local_only["attachment"]["blob_cid"],
             "filename": "small.webm", "conversation": contact["data"]["contact"]["alias"],
+            "can_verify_relay": true,
             "from_current_dm": false, "stored_bytes": 26, "total_bytes": 10,
         })
     );
     let clip_search = cli_json(&["media", "list-local", "--filename", " CLIP "]).await;
     assert_eq!(clip_search["entries"], json!([saved_copies[0]]));
     assert!(clip_search["next"].is_null());
+    let (code, picker) = sender_api
+        .post(list_path, json!({"video_filter": {"query": "clip"}}))
+        .await;
+    assert_eq!(code, 200);
+    assert_eq!(picker["entries"][0]["message_id"], message_id);
+    assert!(picker["entries"][0].get("can_verify_relay").is_none());
     assert_eq!(
         recipient_api
             .post(list_path, json!({ "filename": "clip" }))
@@ -7016,6 +7024,7 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
     assert_eq!(code, 200);
     assert_eq!(recipient_page["entries"].as_array().unwrap().len(), 1);
     assert_eq!(recipient_page["entries"][0]["stored_bytes"], 26);
+    assert_eq!(recipient_page["entries"][0]["can_verify_relay"], true);
     assert!(recipient_page["next"].is_null());
     assert_eq!(
         cli(&["media", "remove-local", message_id, "0"])

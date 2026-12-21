@@ -107,6 +107,8 @@ struct LocalCopy {
     stored_bytes: u64,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     damaged: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    can_verify_relay: bool,
     total_bytes: u64,
     from_current_dm: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -488,6 +490,7 @@ impl DaemonCore {
                 conversation: conversation.chars().take(256).collect(),
                 stored_bytes: bytes,
                 damaged,
+                can_verify_relay: local_copies && row.scope_kind == MessageScopeKind::Dm,
                 total_bytes: size,
                 from_current_dm,
                 commons_source,

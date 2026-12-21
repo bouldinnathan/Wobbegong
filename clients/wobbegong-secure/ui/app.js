@@ -2796,6 +2796,12 @@
         card.appendChild(makeEl("div", "attachment-filename", copy.filename || "Attachment"));
         card.appendChild(makeEl("div", "muted-note", copy.conversation + " · " +
           formatByteSize(copy.stored_bytes) + " encrypted" + (copy.damaged ? " · Damaged copy" : "")));
+        if (copy.can_verify_relay === true) {
+          card.appendChild(renderRelayCopyActions({
+            messageId: copy.message_id, attachmentIndex: copy.attachment_index, totalBytes: copy.total_bytes,
+            isCurrent: () => view === localMediaInventory && results.contains(card),
+          }));
+        }
         card.appendChild(renderLocalCopyRemoval(copy.message_id, copy.attachment_index, copy.blob_cid, () => {
           if (view === localMediaInventory) {
             card.remove();
@@ -8931,6 +8937,11 @@
     const button = makeEl("button", "btn btn-xs btn-danger-outline", "Remove from this device");
     button.type = "button";
     button.addEventListener("click", async () => {
+      if (!button.isConnected || button.disabled || !state.unlocked) return;
+      if (state.relayRestoreInFlight.has(relayAttachmentPath(messageId, attachmentIndex) + "/")) {
+        showToast("Wait for the current transfer to finish before removing this copy.", "info");
+        return;
+      }
       const session = state.mediaSession;
       button.disabled = true;
       try {
@@ -9165,6 +9176,11 @@
   }
 
   const relayCopyPickers = new WeakMap();
+  function refreshRelayCopyPickers() {
+    for (const picker of document.querySelectorAll("details.relay-copy-picker[open]")) {
+      relayCopyPickers.get(picker)?.();
+    }
+  }
   const MEDIA_UPLOAD_GUIDANCE = "Check Media uploads in Mesh and routers.";
 
   function renderRelayRepairControls(view) {
@@ -9472,21 +9488,25 @@
       "No copy saved. This check does not guarantee retention or earn credit.";
   }
 
-  function renderRelayCopyRestore(messageId, attachmentIndex, hasDeviceCopy, filename, contactId, totalBytes, isCurrent) {
+  // Inventory checks only read. The conversation supplies the additional
+  // context for restoring, scheduling or sharing from this device.
+  function renderRelayCopyActions({ messageId, attachmentIndex, totalBytes, isCurrent, restore }) {
+    const hasDeviceCopy = restore?.hasDeviceCopy;
     const attachment = relayAttachmentPath(messageId, attachmentIndex);
     const path = attachment + "/";
-    const notes = state.relayRecoveryNotes;
-    const note = makeEl("p", "muted-note", notes.get(path));
+    const notes = restore ? state.relayRecoveryNotes : null;
+    const currentPanel = () => (!notes || notes === state.relayRecoveryNotes) && isCurrent();
+    const note = makeEl("p", "muted-note", notes?.get(path));
     note.setAttribute("role", "status");
     const clearNote = () => {
-      notes.delete(path);
+      notes?.delete(path);
       note.textContent = "";
     };
     const panel = makeEl("div", "attachment-local-copy");
     const details = makeEl("details", "relay-copy-picker");
-    details.appendChild(makeEl("summary", "btn btn-xs btn-secondary", "Relay copy"));
+    details.appendChild(makeEl("summary", "btn btn-xs btn-secondary", restore ? "Relay copy" : "Check before removal"));
     const source = makeEl("select", "field-input field-input-sm");
-    source.setAttribute("aria-label", "Copy source");
+    source.setAttribute("aria-label", restore ? "Copy source" : "Router to verify");
     details.appendChild(source);
     const verify = makeEl("button", "btn btn-xs btn-secondary hidden", "Verify full copy");
     verify.type = "button";
@@ -9499,7 +9519,7 @@
     details.appendChild(readNotice);
     const destination = makeEl("select", "field-input field-input-sm");
     destination.setAttribute("aria-label", "Relay destination");
-    details.appendChild(destination);
+    if (restore) details.appendChild(destination);
     const button = makeEl("button", "btn btn-xs btn-secondary",
       hasDeviceCopy ? "Restore relay copy" : "Copy between relays");
     button.type = "button";
@@ -9517,17 +9537,21 @@
     const updateSources = () => {
       const chosen = state.relayRestoreInFlight.get(path) || source.value;
       source.replaceChildren();
-      if (hasDeviceCopy) {
-        addOption(source, "device", "This device");
+      const routers = state.relayConnections?.restore_targets || [];
+      if (restore) {
+        if (hasDeviceCopy) addOption(source, "device", "This device");
+        addOption(source, "auto", "Find a copy on this device or connected relays");
+      } else {
+        addOption(source, "", routers.length ? "Choose a connected router" : "No connected router · Check Mesh");
       }
-      addOption(source, "auto", "Find a copy on this device or connected relays");
-      for (const spec of state.relayConnections?.restore_targets || []) {
+      for (const spec of routers) {
         addRelayOption(source, spec);
       }
       source.value = Array.from(source.children).some((option) => option.value === chosen)
-        ? chosen : hasDeviceCopy ? "device" : "auto";
+        ? chosen : !restore ? "" : hasDeviceCopy ? "device" : "auto";
     };
     const updateDestinations = () => {
+      if (!restore) return;
       const chosen = destination.value;
       const sourceKey = source.value.split("#")[1];
       const targets = relayUploadTargets().filter(spec => spec.split("#")[1] !== sourceKey);
@@ -9550,6 +9574,7 @@
       verify.disabled = busy || !canVerify;
       verify.textContent = verifying ? "Verifying full copy…" : "Verify full copy";
       source.disabled = busy;
+      if (!restore) return;
       destination.disabled = busy || !source.value;
       button.disabled = busy || !source.value || !destination.value;
       button.textContent = busy && !verifying ? "Copying encrypted attachment…" :
@@ -9575,10 +9600,11 @@
       updateRestoreButton();
     });
     const runAction = async (verifyOnly) => {
+      if (!verifyOnly && !restore) return;
       const selectedSource = source.value;
       const selected = destination.value;
       if ((verifyOnly ? verify : button).disabled || state.relayRestoreInFlight.has(path) ||
-          notes !== state.relayRecoveryNotes || !details.isConnected || !isCurrent()) {
+          !details.isConnected || !currentPanel()) {
         return;
       }
       const autoSource = selectedSource === "auto";
@@ -9607,20 +9633,22 @@
         request.relay_spec = selected;
       }
       const session = state.mediaSession;
-      const current = () => state.mediaSession === session && notes === state.relayRecoveryNotes && isCurrent();
+      const current = () => state.mediaSession === session && currentPanel();
       clearNote();
       state.relayRestoreInFlight.set(path, verifyOnly ? selectedSource : "");
       updateRestoreButton();
+      refreshRelayCopyPickers();
       try {
         const report = await apiRequest("POST", path + action, request);
         if (current()) {
           const summary = verifyOnly ? relayVerificationNote(report, selectedSource) : relayRecoveryNote(report.recovery);
           if (summary) {
-            if (notes.size >= MAX_RELAY_COPY_REPORTS) {
+            if (notes && notes.size >= MAX_RELAY_COPY_REPORTS) {
               notes.delete(notes.keys().next().value);
             }
-            notes.set(path, summary);
-            note.textContent = summary;
+            const result = verifyOnly ? new Date().toLocaleString() + " · " + summary : summary;
+            notes?.set(path, result);
+            note.textContent = result;
           }
           if (verifyOnly) return;
           const stored = report.replicas_stored;
@@ -9650,7 +9678,8 @@
         if (state.mediaSession === session) {
           state.relayRestoreInFlight.delete(path);
           updateRestoreButton();
-          if (!button.isConnected) {
+          refreshRelayCopyPickers();
+          if (restore && !details.isConnected) {
             renderTimeline();
             renderThreadDrawer();
           }
@@ -9658,16 +9687,19 @@
       }
     };
     verify.addEventListener("click", () => runAction(true));
+    panel.appendChild(details);
+    panel.appendChild(note);
+    if (!restore) return panel;
     button.addEventListener("click", () => runAction(false));
     details.appendChild(button);
     const schedule = makeEl("button", "btn btn-xs btn-secondary", "Schedule repair…");
     schedule.type = "button";
     schedule.title = "Schedule a repair or share temporarily from this device";
     schedule.setAttribute("aria-description", schedule.title);
-    schedule.addEventListener("click", () => openRelayRepairView({ messageId, attachmentIndex, filename, contactId }));
+    schedule.addEventListener("click", () => openRelayRepairView({
+      messageId, attachmentIndex, filename: restore.filename, contactId: restore.contactId,
+    }));
     details.appendChild(schedule);
-    panel.appendChild(details);
-    panel.appendChild(note);
     return panel;
   }
 
@@ -9778,8 +9810,10 @@
         card.appendChild(share);
       }
       const hasDeviceCopy = message.sender_id === state.account?.account_id || decrypted?.availableOffline;
-      card.appendChild(renderRelayCopyRestore(message.message_id, attachmentIndex, hasDeviceCopy,
-        filename, message.scope_id, totalBytes, isCurrent));
+      card.appendChild(renderRelayCopyActions({
+        messageId: message.message_id, attachmentIndex, totalBytes, isCurrent,
+        restore: { hasDeviceCopy, filename, contactId: message.scope_id },
+      }));
     }
 
     if (mime.startsWith("video/") && el("watch-video").canPlayType?.(mime) === "") {
@@ -15904,9 +15938,7 @@
       renderRelayRepairControls(relayRepairView);
       refreshSeedTargets(relayRepairView);
     }
-    for (const picker of document.querySelectorAll("details.relay-copy-picker[open]")) {
-      relayCopyPickers.get(picker)?.();
-    }
+    refreshRelayCopyPickers();
     renderNetwork();
     const ul = el("mesh-peers-list");
     ul.replaceChildren();

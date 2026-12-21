@@ -186,6 +186,13 @@ older messages and ignores capitalization for ASCII letters. Clear the field
 and search again to see all local copies. Each page looks past recent
 references without saved bytes and repeated references to the same copy.
 Use **Older messages** to continue through earlier attachments when available.
+
+On a DM file in development builds, expand **Check before removal** and
+choose a connected router. Only **Verify full copy** starts a
+[full read](#verify-a-full-relay-copy). The result shows when the check
+finished. A failed check leaves the local file in place. Keep the file
+until you have another copy you trust.
+
 Choose **Remove local copy** and confirm to free the
 local bytes. Other messages using the same file lose their offline copy on
 this device. Relay copies keep their own retention policy.

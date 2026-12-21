@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-21T00:04:17Z",
+  "updated_at": "2026-12-21T00:08:09Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Dev browser and CLI can verify a whole DM file from one router. Unauthorized, mispinned, empty and corrupt sources failed. A good read used no cache space or repair job. No retention or service credit is implied."
+      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Dev Manage local copies can check one chosen router before removing a DM file. A filtered-out row could not read again. Browsing and selecting did not transfer, upload or remove data."
     },
     {
       "id": "B-02",
