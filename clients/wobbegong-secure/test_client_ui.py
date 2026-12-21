@@ -2212,10 +2212,11 @@ class WobbegongSecureClientTests(unittest.TestCase):
                     })
                 commands = {
                     "first": [("WBG0:screen-one", 1, True)],
+                    "first-update": [("WBG0:screen-one", 2, True)],
                     "second": [("WBG0:screen-two", 2, True)],
                     "second-pending": [("WBG0:screen-two", 3, True)],
                     "stop": [("WBG0:screen-two", 4, False), ("WBG0:screen-two", 1, True)],
-                    "stop-first": [("WBG0:screen-one", 2, False)],
+                    "stop-first": [("WBG0:screen-one", 3, False)],
                     "resume": [("WBG0:screen-three", 1, True)],
                     "pending": [("WBG0:screen-three", 2, True)],
                     "stale-during-reconnect": [("WBG0:screen-reloading", 1, True)],
@@ -2223,6 +2224,7 @@ class WobbegongSecureClientTests(unittest.TestCase):
                     "pending-before-hide": [("WBG0:screen-three", 4, True)],
                     "while-hidden": [("WBG0:screen-background", 1, True)],
                     "visible-again": [("WBG0:screen-background", 2, True)],
+                    "still-live": [("WBG0:screen-background", 3, True)],
                     "speaker-screens": [("WBG0:peer_bob_99", 1, True), ("WBG0:audio-two", 1, True)],
                     "speaker-late": [("WBG0:peer_bob_99", 2, True)],
                     "speaker-back": [("WBG0:peer_bob_99", 3, True)],
@@ -2377,7 +2379,7 @@ class FakeElement {
     if (k === "data-theme") { this.dataset.theme = String(v); }
   }
   getAttribute(k) { return this.attributes[k] || null; }
-  removeAttribute(k) { delete this.attributes[k]; if (k === "src") { this.src = ""; } }
+  removeAttribute(k) { delete this.attributes[k]; if (["src", "href", "download"].includes(k)) this[k] = ""; }
   canPlayType(mime) { return ["video/quicktime", "video/x-msvideo"].includes(mime) ? "" : "maybe"; }
   play() {
     this.paused = false;
@@ -2457,7 +2459,11 @@ class FakeElement {
       fillStyle: "", strokeStyle: "", lineWidth: 1, font: "",
       fillRect() {}, strokeRect() {}, fillText() {},
       clearRect: () => { this.lastDrawnImage = null; },
-      drawImage: (image, ...rect) => { this.lastDrawnImage = image; this.lastDrawnRect = rect; },
+      drawImage: (image, ...rect) => {
+        this.drawCount = (this.drawCount || 0) + 1;
+        this.lastDrawnImage = image;
+        this.lastDrawnRect = rect;
+      },
     };
   }
   toDataURL(type) {
@@ -7235,6 +7241,13 @@ if (sessionGifTransfers.length !== 1 || sessionGifTransfers[0].cache_on_disk !==
     !collectText(attachmentCard("preview.gif")).includes("Open for this session")) {
   throw new Error("Choosing a session-only GIF must skip disk storage even when the offline action is highlighted");
 }
+const imageSaveLink = byId.get("lightbox-download");
+await findNodes(attachmentCard("preview.gif"), node => node.classList?.contains("attachment-zoom"))[0].click();
+if (imageSaveLink.classList.contains("hidden") || imageSaveLink.download !== "preview.gif" ||
+    !imageSaveLink.href?.startsWith("blob:") || imageSaveLink.href !== byId.get("lightbox-img").src) {
+  throw new Error("An ordinary image must still offer its decrypted file");
+}
+await byId.get("btn-close-lightbox").click();
 preferOffline.checked = false;
 await preferOffline.dispatch("change");
 if (videoRequests().length || videoCopyStatusCalls.length) {
@@ -8490,6 +8503,8 @@ await byId.get("btn-call-send-test-frame").click();
 const shareCanvas = byId.get("screen-share-canvas");
 const otherShares = byId.get("screen-share-others");
 const shareLightbox = byId.get("modal-lightbox");
+const shareZoom = byId.get("lightbox-screen");
+const callDeckToggle = byId.get("btn-toggle-call-deck");
 deferImageDecoding = true;
 async function queueScreenEvent(command, ready) {
   const response = await window.fetch("/api/v1/calls/frame", {
@@ -8532,12 +8547,24 @@ if (shareCanvas.lastDrawnImage !== deferredImages[0] || shareLightbox.classList.
 if (shareCanvas.lastDrawnRect.join(",") !== "230,0,180,320") {
   throw new Error("An incoming portrait picture should retain its shape inside the preview");
 }
+if (shareZoom.classList.contains("hidden") || shareZoom.lastDrawnImage !== shareCanvas ||
+    byId.get("lightbox-title").textContent.includes(testCallRoom) || byId.get("lightbox-img").src ||
+    !imageSaveLink.classList.contains("hidden") || imageSaveLink.href || imageSaveLink.download) {
+  throw new Error("Live enlargement must have no downloadable snapshot or room ID");
+}
+const firstZoomDraw = shareZoom.drawCount;
+await queueScreenEvent("first-update", () => deferredImages.length === 2);
+deferredImages[0] = deferredImages.pop();
+deferredImages[0].onload();
+if (shareZoom.drawCount !== firstZoomDraw + 1 || shareZoom.lastDrawnImage !== shareCanvas ||
+    shareCanvas.lastDrawnImage !== deferredImages[0]) throw new Error("Zoom must follow the presenter's next picture");
 await queueScreenEvent("second", () => deferredImages.length === 2);
 const secondPicture = deferredImages.pop();
 secondPicture.onload();
 const secondTile = otherShares.children[0];
 const secondCanvas = secondTile?.children[0];
 if (otherShares.classList.contains("hidden") || otherShares.children.length !== 1 ||
+    shareZoom.drawCount !== firstZoomDraw + 1 || shareZoom.lastDrawnImage !== shareCanvas ||
     secondTile?.tagName !== "BUTTON" || !secondTile.children[1]?.textContent ||
     secondCanvas?.lastDrawnImage !== secondPicture || shareCanvas.lastDrawnImage !== deferredImages[0] ||
     shareLightbox.classList.contains("hidden")) {
@@ -8557,7 +8584,8 @@ if (!otherShares.classList.contains("hidden") || otherShares.children.length || 
   throw new Error("Stopping a tile must discard late pictures and keep the other presenter enlarged");
 }
 await queueScreenEvent("stop-first", () => shareCanvas.classList.contains("hidden"));
-if (shareCanvas.lastDrawnImage || !shareLightbox.classList.contains("hidden") ||
+if (shareCanvas.lastDrawnImage || shareZoom.lastDrawnImage || !shareZoom.classList.contains("hidden") ||
+    !shareLightbox.classList.contains("hidden") ||
     !byId.get("screen-share-panel").classList.contains("hidden")) {
   throw new Error("Stopping the last presenter must clear the picture, panel, and lightbox");
 }
@@ -8575,7 +8603,7 @@ interrupted.abort();
 await waitForUi(() => shareCanvas.classList.contains("hidden"), "The event stream disconnect must clear the share");
 lateDisconnectDecode();
 if (!rosterHeading.textContent.includes("Last known") ||
-    shareCanvas.lastDrawnImage || pendingImage.sourceUrl || !revokedObjectUrls.includes(pendingUrl) ||
+    shareCanvas.lastDrawnImage || shareZoom.lastDrawnImage || pendingImage.sourceUrl || !revokedObjectUrls.includes(pendingUrl) ||
     !shareLightbox.classList.contains("hidden")) {
   throw new Error("A disconnected viewer must discard its pixels, image URL, and enlarged preview");
 }
@@ -8613,15 +8641,23 @@ await document.dispatch("visibilitychange");
 if (!shareCanvas.classList.contains("hidden")) {
   throw new Error("Returning to the tab must not restore the previous picture");
 }
+await callDeckToggle.click();
 await queueScreenEvent("visible-again", () => deferredImages.length === 7);
 deferredImages[6].onload();
 if (shareCanvas.lastDrawnImage !== deferredImages[6]) {
   throw new Error("Returning viewers must be able to see a new live picture");
 }
+await queueScreenEvent("still-live", () => deferredImages.length === 8);
+deferredImages[7].onload();
+if (!byId.get("call-deck").classList.contains("hidden") || callDeckToggle.getAttribute("aria-expanded") !== "false" ||
+    !callDeckToggle.textContent.includes("1 live screen")) {
+  throw new Error("New pictures must indicate a live screen without reopening a closed deck");
+}
 await queueScreenEvent("peers-lost", () => shareCanvas.classList.contains("hidden"));
-if (shareCanvas.lastDrawnImage) {
+if (shareCanvas.lastDrawnImage || callDeckToggle.textContent.includes("live screen")) {
   throw new Error("Losing the final peer must clear the remote image while local events stay connected");
 }
+await callDeckToggle.click();
 deferImageDecoding = false;
 
 let stoppedTracks = 0;
@@ -8731,7 +8767,7 @@ senderStream.abort();
 await waitForUi(() => stoppedTracks === 3 && releaseScreenStop,
   "Losing the event stream must stop the local capture and notify viewers");
 if (!stopSharingControl.classList.contains("hidden") || !shareCanvas.classList.contains("hidden") ||
-    !shareLightbox.classList.contains("hidden") || shareCanvas.lastDrawnImage || !screenToggle.disabled) {
+    !shareLightbox.classList.contains("hidden") || shareCanvas.lastDrawnImage || shareZoom.lastDrawnImage || !screenToggle.disabled) {
   throw new Error("Local capture and both previews must clear while the stop response is pending");
 }
 releaseScreenStop();
@@ -8905,7 +8941,7 @@ const beforeMuted = scheduledAudioSources.length;
 await observeScreenEvent(`participant-audio ${speakerOne} ${rawPkt.toString("base64")}`, speakerOne);
 await observeScreenEvent("speaker-late", speakerOne);
 if (callPeople.children.length !== 2 || collectText(callPeople).includes("cara") ||
-    !shareCanvas.classList.contains("hidden") || !shareLightbox.classList.contains("hidden") ||
+    !shareCanvas.classList.contains("hidden") || !shareLightbox.classList.contains("hidden") || shareZoom.lastDrawnImage ||
     otherShares.children.length !== 1 || scheduledAudioSources.length !== beforeMuted) {
   throw new Error("Late media must not restore a departed caller, their screen or its enlarged view. " +
     JSON.stringify({ roster: collectText(callPeople), canvas: shareCanvas.className, lightbox: shareLightbox.className,

@@ -233,7 +233,8 @@
             <button type="button" id="btn-follow-shared-video" class="btn btn-sm btn-primary hidden">Follow shared video</button>
             <button type="button" id="btn-toggle-dm-alerts" class="btn btn-sm btn-secondary hidden"
                     title="Change sound and desktop alerts for this DM. Unread badges stay visible.">Mute alerts</button>
-            <button type="button" id="btn-toggle-call-deck" class="btn btn-sm btn-secondary" title="Open Encrypted Voice &amp; Screen-Share Room">
+            <button type="button" id="btn-toggle-call-deck" class="btn btn-sm btn-secondary" title="Open Encrypted Voice &amp; Screen-Share Room"
+                    aria-controls="call-deck" aria-expanded="false" aria-live="polite" aria-atomic="true">
               Voice / Screen
             </button>
             <button type="button" id="btn-toggle-inspector" class="btn btn-sm btn-secondary" title="Toggle Thread, Members &amp; Security Inspector"
@@ -335,7 +336,8 @@
                           aria-describedby="call-screen-guidance"> Include tab audio</label>
             <button type="button" id="btn-call-screen-toggle" class="btn btn-xs btn-secondary"
                     aria-describedby="call-screen-guidance" disabled>Share Screen</button>
-            <p id="call-screen-guidance">Share one window or tab and silence system alerts.
+            <p id="call-screen-guidance">View only. Viewers can capture what you show. Sharing gives them no remote control.
+              Share one window or tab and silence system alerts.
               Wobbegong message alerts pause in this tab while you choose or share a screen.
               For sound, mute your microphone and choose a browser tab with audio enabled.
               Windows and full screens share video only.</p>
@@ -1746,9 +1748,10 @@
       <div class="modal-body lightbox-body">
         <div class="lightbox-stage">
           <img id="lightbox-img" class="lightbox-img" alt="Decrypted full-size preview">
+          <canvas id="lightbox-screen" class="hidden" width="640" height="320" role="img" aria-labelledby="lightbox-title"></canvas>
         </div>
         <div class="lightbox-footer">
-          <a id="lightbox-download" class="btn btn-xs btn-secondary" download="decrypted-media.png">Save Decrypted Image</a>
+          <a id="lightbox-download" class="btn btn-xs btn-secondary">Save Decrypted Image</a>
         </div>
       </div>
     </div>

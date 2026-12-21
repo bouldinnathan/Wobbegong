@@ -505,6 +505,14 @@ keeps the same account through restarts, network changes and updates.
 - [x] MEDIA-04 Synchronize play, pause, seek, late join and reconnect for uploads and authorized YouTube sessions.
 - [ ] MEDIA-05 Replace periodic capture frames with endpoint-encrypted, congestion-controlled audio and video. Verify native capture, consent and reconnect.
 - [ ] MEDIA-06 [implemented] Clear screen sharing on both ends after stop, permission loss or disconnect. Check stale frames across browsers and devices.
+
+  The [enlarged screen](MEDIA.md#video-and-screen-sharing) now follows
+  the selected presenter live. It has no attachment download action.
+  In two Chromium sessions a synthetic screen changed color in the
+  enlarged view and cleared on stop, track mute and presenter departure.
+  New frames left manually collapsed controls closed. Physical capture
+  and permission loss across devices still need verification.
+
 - [x] MEDIA-07 Distinguish duplicate-send protection from view-once access while preserving existing APIs.
 - [ ] MEDIA-08 Coordinate unopened, viewed, withdrawn and expired media across devices. Retire keys and disclose capture and deletion limits.
 - [x] MEDIA-09 Provide quick device switching, mute, deafen, per-user volume and push-to-talk. Preserve mute through reconnect and device changes.

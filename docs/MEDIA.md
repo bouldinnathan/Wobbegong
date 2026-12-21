@@ -1385,8 +1385,15 @@ Before selecting a screen, choose **Standard** (640 × 320, up to three
 frames per second) or **Economy** (384 × 192, one frame per second).
 Both fit the whole picture inside the frame. The persistent stop control
 shows the selected surface when available, picture size and audio state.
-The call can show a main picture and up to two more presenters. Select a
-picture to enlarge it. A stop, departure or four seconds of inactivity
+The call can show a main picture and up to two more presenters. In
+development builds, select a picture to follow that presenter live in
+an enlarged view. Press Escape to return. Collapsing the call controls
+keeps them closed as new frames arrive. The button shows how many screens
+are live. **Stop screen sharing** stays available to the presenter.
+
+Screen sharing lets others watch. It grants no control of your device.
+The enlarged view has no download button, but viewers can still take
+screenshots or record their display. A stop, departure or four seconds of inactivity
 clears that presenter's picture and any enlarged view of it. Stopping your
 own capture clears your preview immediately, even if the network stalls.
 

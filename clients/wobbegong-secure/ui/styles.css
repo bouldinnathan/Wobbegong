@@ -3303,7 +3303,7 @@ body.pairing {
 .modal-lightbox-card {
   max-width: 90vw;
   width: auto;
-  min-width: 360px;
+  min-width: min(360px, calc(100vw - 40px));
 }
 
 .lightbox-body {
@@ -3328,6 +3328,17 @@ body.pairing {
   max-width: 82vw;
   max-height: 70vh;
   object-fit: contain;
+}
+
+#lightbox-screen {
+  display: block;
+  width: min(calc(90vw - 56px), 128vh);
+  height: auto;
+  object-fit: contain;
+}
+
+.lightbox-footer:has(#lightbox-download.hidden) {
+  display: none;
 }
 
 .lightbox-footer {

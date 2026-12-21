@@ -2950,6 +2950,7 @@
     modalOpener = null;
     activeModal = null;
     const imageOpener = lightboxOpener;
+    const wasScreen = Boolean(state.call.screenLightbox);
     const mediaPickerButton = el("modal-gifs").classList.contains("hidden") ? null : {
       gif: "btn-open-gifs", video: "btn-open-commons-videos", image: "btn-open-images",
     }[composerMediaKind];
@@ -2989,7 +2990,8 @@
       (pendingDmsOpener.classList.contains("hidden") ? el("compose-input") : pendingDmsOpener).focus();
     }
     if (imageOpener && state.unlocked) {
-      (imageOpener.isConnected ? imageOpener : el("compose-input")).focus();
+      const fallback = wasScreen ? el("btn-toggle-call-deck") : el("compose-input");
+      (imageOpener.isConnected && !imageOpener.classList.contains("hidden") ? imageOpener : fallback).focus();
     }
     if (dmOpener && state.unlocked) {
       (dmOpener.isConnected ? dmOpener : el("compose-input")).focus();
@@ -3008,13 +3010,22 @@
     image.alt = "Decrypted full-size preview";
     el("lightbox-download").removeAttribute("href");
     el("lightbox-download").removeAttribute("download");
-    state.call.screenLightbox = null;
+    if (state.call.screenLightbox) {
+      state.call.screenLightbox = null;
+      const zoom = el("lightbox-screen");
+      zoom.getContext("2d")?.clearRect(0, 0, zoom.width, zoom.height);
+      zoom.classList.add("hidden");
+      image.classList.remove("hidden");
+      el("lightbox-download").classList.remove("hidden");
+      el("btn-close-lightbox").setAttribute("aria-label", "Close image");
+    }
   }
 
-  function openImageLightbox(imgUrl, titleText, screenCanvas = null, description = titleText, opener = null, messageId = null) {
+  function openImageLightbox(imgUrl, titleText, description, opener, messageId) {
     if (!imgUrl) {
       return;
     }
+    clearImageLightbox();
     el("lightbox-title").textContent = String(titleText || "Decrypted Media Preview");
     el("lightbox-img").alt = description || "Decrypted full-size preview";
     el("lightbox-img").src = imgUrl;
@@ -3024,7 +3035,6 @@
     lightboxOpener = opener;
     lightboxMessageId = messageId;
     el("btn-close-lightbox").focus();
-    state.call.screenLightbox = screenCanvas;
   }
 
   /* Vault Lock & Full Ephemeral Cleanup */
@@ -6927,6 +6937,7 @@
     ctx.fillText(labelText, 28, h - 42);
     ctx.fillStyle = "#94a3b8";
     ctx.fillText("Timestamp: " + new Date().toISOString(), 28, h - 22);
+    refreshScreenZoom(canvas);
   }
 
   function releaseScreenDecode(view) {
@@ -6954,14 +6965,32 @@
     tile.canvas.getContext("2d")?.clearRect(0, 0, tile.canvas.width, tile.canvas.height);
     tile.button.remove();
     el("screen-share-others").classList.toggle("hidden", tiles.size === 0);
+    renderCallToggle();
     if (state.call.screenLightbox === tile.canvas) closeModals();
   }
 
-  function enlargeScreen(canvas, opener) {
-    const url = canvas.toDataURL("image/png");
-    if (!url) return;
-    const title = "Encrypted Screen Share — " + (state.call.joinedRoomId || "Room");
-    openImageLightbox(url, title, canvas, title, opener);
+  function refreshScreenZoom(canvas) {
+    // Only mirror the selected presenter, after the source frame has passed its freshness checks.
+    if (state.call.screenLightbox !== canvas) return;
+    el("lightbox-screen").getContext("2d")?.drawImage(canvas, 0, 0);
+  }
+
+  function enlargeScreen(canvas, opener, label) {
+    clearImageLightbox();
+    el("lightbox-title").textContent = label + " · View only";
+    el("lightbox-img").classList.add("hidden");
+    el("lightbox-download").classList.add("hidden");
+    const zoom = el("lightbox-screen");
+    zoom.width = canvas.width;
+    zoom.height = canvas.height;
+    zoom.classList.remove("hidden");
+    state.call.screenLightbox = canvas;
+    refreshScreenZoom(canvas);
+    openModal("modal-lightbox");
+    lightboxOpener = opener;
+    const close = el("btn-close-lightbox");
+    close.setAttribute("aria-label", "Close screen view");
+    close.focus();
   }
 
   function remoteScreenView(sender) {
@@ -6989,7 +7018,7 @@
       button.appendChild(canvas);
       button.appendChild(makeEl("span", "", label));
       button.addEventListener("click", () => {
-        if (screenTiles.get(sender)?.canvas === canvas) enlargeScreen(canvas, button);
+        if (screenTiles.get(sender)?.canvas === canvas) enlargeScreen(canvas, button, label);
       });
       const others = el("screen-share-others");
       others.appendChild(button);
@@ -7019,6 +7048,7 @@
     state.call.screenIdleTimer = null;
     releaseScreenDecode(state.call.screenView);
     state.call.screenView = null;
+    renderCallToggle();
     updateTestFrameControl();
     const canvas = el("screen-share-canvas");
     canvas.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
@@ -7067,6 +7097,7 @@
     ctx.fillStyle = "#000";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(image, ...rect);
+    refreshScreenZoom(canvas);
   }
 
   function renderScreenSharingControl() {
@@ -7587,7 +7618,6 @@
       const { canvas } = view;
       const isCurrent = () => state.call.screenView === view || state.call.screenTiles.get(sender) === view;
       state.call.rxScreenFrames += 1;
-      state.call.deckOpen = true;
       renderCallDeck();
 
       const isPng = bytes.length > 4 && bytes[0] === 0x89 && bytes[1] === 0x50;
@@ -8156,16 +8186,23 @@
     el("call-other-rooms").classList.toggle("hidden", !others.children.length);
   }
 
+  function renderCallToggle() {
+    const call = state.call;
+    const deckToggle = el("btn-toggle-call-deck");
+    const screens = call.screenTiles.size + (call.screenView?.sender ? 1 : 0);
+    const label = call.audioActive && !call.audioTimer ? "Mic on · " + shortId(call.joinedRoomId) : "Voice / Screen";
+    const activity = !call.deckOpen && screens ? " · " + screens + (screens === 1 ? " live screen" : " live screens") : "";
+    if (deckToggle.textContent !== label + activity) deckToggle.textContent = label + activity;
+    deckToggle.setAttribute("aria-expanded", String(call.deckOpen));
+    deckToggle.title = call.joinedRoomId ? callAudience(call.joinedRoomId) : "Open voice and screen sharing";
+  }
+
   function renderCallDeck() {
     renderCallCamera();
+    renderCallToggle();
     const deck = el("call-deck");
     const joined = Boolean(state.call.joinedRoomId);
     const mode = transmitSettings().mode;
-    const liveMic = state.call.audioActive && !state.call.audioTimer;
-    const deckToggle = el("btn-toggle-call-deck");
-    deckToggle.setAttribute("aria-expanded", String(state.call.deckOpen));
-    deckToggle.textContent = liveMic ? "Mic on · " + shortId(state.call.joinedRoomId) : "Voice / Screen";
-    deckToggle.title = joined ? callAudience(state.call.joinedRoomId) : "Open voice and screen sharing";
     renderChannelControls(state.call.joinedRoomId);
     if (!state.call.deckOpen) {
       deck.classList.add("hidden");
@@ -10468,7 +10505,7 @@
         zoom.setAttribute("aria-label", "Open image " + filename);
         zoom.appendChild(img);
         zoom.addEventListener("click", () => {
-          if (isCurrent()) openImageLightbox(decrypted.url, filename, null, img.alt, zoom, message.message_id);
+          if (isCurrent()) openImageLightbox(decrypted.url, filename, img.alt, zoom, message.message_id);
         });
         if (mime === "image/gif") {
           card.appendChild(gifPreview(decrypted.url, {
@@ -19466,7 +19503,7 @@
     const primaryScreen = el("screen-share-canvas");
     primaryScreen.addEventListener("click", () => {
       if (state.call.screenView && el("screen-canvas-overlay").classList.contains("hidden")) {
-        enlargeScreen(primaryScreen, primaryScreen);
+        enlargeScreen(primaryScreen, primaryScreen, el("screen-share-label").textContent);
       }
     });
     primaryScreen.addEventListener("keydown", (event) => {

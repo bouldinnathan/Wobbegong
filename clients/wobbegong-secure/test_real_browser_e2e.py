@@ -1316,7 +1316,7 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                         window.testScreenTrack = track;
                         function draw() {
                             if (track.readyState === "live") {
-                                ctx.fillStyle = "#fe3450";
+                                ctx.fillStyle = window.testScreenColor || "#fe3450";
                                 ctx.fillRect(0, 0, canvas.width, canvas.height);
                                 requestAnimationFrame(draw);
                             }
@@ -1845,6 +1845,20 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                 expect(page_bob.locator("#screen-canvas-overlay")).to_be_hidden()
                 page_bob.locator("#screen-share-canvas").click()
                 expect(page_bob.locator("#modal-lightbox")).to_be_visible()
+                zoom = page_bob.locator("#lightbox-screen")
+                expect(zoom).to_be_visible()
+                expect(page_bob.locator("#lightbox-download")).to_be_hidden()
+                self.assertIsNone(page_bob.locator("#lightbox-download").get_attribute("href"))
+                # A screenshot would keep the original color even as frames arrive.
+                center = """channel => {
+                    const canvas = document.querySelector('#lightbox-screen');
+                    const pixel = canvas.getContext('2d').getImageData(
+                        canvas.width >> 1, canvas.height >> 1, 1, 1).data;
+                    return pixel[channel] > 180 && pixel[2 - channel] < 120;
+                }"""
+                page_bob.wait_for_function(center, arg=0, timeout=6000)
+                page_alice.evaluate("window.testScreenColor = 'blue'")
+                page_bob.wait_for_function(center, arg=2, timeout=6000)
                 page_alice.locator("#btn-toggle-call-deck").click()
                 expect(page_alice.locator("#call-deck")).to_be_hidden()
                 stop_screen = page_alice.get_by_role("button", name="Stop screen sharing", exact=True)
@@ -1863,6 +1877,10 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                 page_alice.wait_for_function('() => window.testScreenTrack.readyState === "ended"')
                 expect(page_bob.locator("#screen-share-canvas")).to_be_hidden(timeout=2500)
                 expect(page_bob.locator("#modal-lightbox")).to_be_hidden()
+                expect(zoom).to_be_hidden()
+                self.assertEqual(zoom.evaluate(
+                    "z => z.getContext('2d').getImageData(z.width >> 1, z.height >> 1, 1, 1).data[3]"
+                ), 0)
                 expect(page_bob.locator("#lightbox-img")).not_to_have_attribute("src", re.compile(".+"))
                 # Stop mic stream cleanly before taking steady screenshot
                 page_alice.locator("#btn-call-audio-toggle").click()
