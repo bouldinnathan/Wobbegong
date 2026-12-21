@@ -17466,7 +17466,7 @@
     const routerOnly = data?.active_mode === "relay_only";
     const inviteNote = el("invite-router-only");
     inviteNote.textContent = phoneOnlyNetwork()
-      ? "Phone only is active. Before exchanging invites with another device, set up a router in Chats. Create a fresh code after connecting."
+      ? "Phone only is active. To invite someone on another device, connect to a router first."
       : offline ? "Offline is active. For another device, connect to a trusted router before creating or accepting an invite. Create a fresh code after connecting."
       : routerOnly && !state.relayAddr ? routerConnectionHelp()
       : "";
@@ -17480,6 +17480,8 @@
     const nearby = nearbyRouters();
     const shortcut = el("nearby-router-shortcut");
     const step = androidRouterStep();
+    el("invite-router-setup").classList.toggle("hidden", !step);
+    el("invite-router-setup").textContent = step;
     shortcut.classList.toggle("hidden", (!step && !nearby.length) || Boolean(state.relayAddr));
     shortcut.textContent = step || (nearby.length === 1 ? "Review nearby router · " + nearby[0] :
       nearby.length ? "Review " + nearby.length + " nearby routers" : "");
@@ -19697,6 +19699,9 @@
       });
       document.addEventListener("wbg-wifi-scan-result", finishWifiScan);
     }
+    el("invite-router-setup").addEventListener("click", () => {
+      if (activeModal === el("modal-invites") && androidRouterStep()) return openAndroidRouterSetup();
+    });
     el("nearby-router-shortcut").addEventListener("click", event => {
       if (androidRouterStep()) return openAndroidRouterSetup();
       const nearby = nearbyRouters();
@@ -19786,7 +19791,9 @@
         generatedInvite = { code, id: String(res.invite_id || ""), expiresAt };
         el("generated-invite-code").textContent = code ? shortId(code) : "";
         const label = res.invite_id ? "Invite " + res.invite_id.slice(0, 12) + " · " : "";
-        el("generated-invite-expiry").textContent = label +
+        const route = res.has_router_route === true ? "Includes a router route. " :
+          res.has_router_route === false ? "No router route. For Router only contacts, connect to a router and generate a new code. " : "";
+        el("generated-invite-expiry").textContent = route + label +
           (expiresAt ? "Expires " + new Date(expiresAt).toLocaleString() : "");
         el("generated-invite-box").classList.remove("hidden");
         await loadActiveContactInvites();

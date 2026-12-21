@@ -503,6 +503,7 @@ class MockWbgdHandler(http.server.BaseHTTPRequestHandler):
                 200,
                 {
                     "invite_code": "WBG0:inv_one_shot_token",
+                    "has_router_route": False,
                     "safety_code": SAFETY_CODE_FIXTURE,
                     **invite,
                 },
@@ -4881,6 +4882,9 @@ if (document.activeElement !== byId.get("btn-generate-invite") ||
 await byId.get("btn-generate-invite").click();
 if (!byId.get("generated-invite-expiry").textContent.includes("Expires ")) {
   throw new Error("Generated invite must display its signed expiration deadline");
+}
+if (!byId.get("generated-invite-expiry").textContent.includes("No router route")) {
+  throw new Error("A direct invite needs its own warning even if the client is connected");
 }
 const generated = byId.get("generated-invite-code");
 const expectedInviteCode = "WBG0:inv_one_shot_token";

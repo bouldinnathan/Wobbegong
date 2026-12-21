@@ -433,6 +433,9 @@ pub struct ResolveContactRequest {
 pub struct CreateInviteResponse {
     /// One-shot `"WBG0:<b64url>"` invitation token.
     pub invite_code: String,
+    /// The signed offer contains a router tunnel. Does not assert reachability.
+    #[serde(default)]
+    pub has_router_route: bool,
     /// Opaque identifier used to revoke the invite.
     #[serde(default)]
     pub invite_id: String,

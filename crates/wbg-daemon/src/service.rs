@@ -3556,6 +3556,9 @@ impl DaemonCore {
         })
         .await?;
 
+        // Describe the route sealed into this code, even if the client connects
+        // to another router before the owner copies it.
+        let has_router_route = crate::dm_route::is_relay_tunnel_route(&fresh_route, true);
         let (owner_pk, schema, slot0_subkey, invite_code, preview_safety, expires_at_ms) = {
             let mut guard = self.unlocked.lock().await;
             require_vault_session(&session)?;
@@ -3641,6 +3644,7 @@ impl DaemonCore {
         require_vault_session(&session)?;
         Ok(CreateInviteResponse {
             invite_code,
+            has_router_route,
             invite_id: hex::encode(slot0_subkey.record_id.to_bytes()),
             safety_code: preview_safety,
             expires_at_ms,

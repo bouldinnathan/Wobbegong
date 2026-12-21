@@ -49,9 +49,15 @@ Someone connected to the router can also open **Mesh** and choose
 blocks automatic copying, the invitation appears selected on one line.
 Use **Copy** before switching apps. Share it privately.
 
-Create the contact code **after** connecting. A code made in Phone only
-or Offline can contain a route that works only on the sender’s device.
-Connecting later leaves the old code unchanged. If the recipient sees
+Create the contact code **after** connecting. In development builds the
+invite screen also offers **Set up a router** when the phone is still
+in Phone only. Review the suggested setting before saving.
+
+**No router route** means someone using Router only cannot use this
+code. Connecting later leaves it unchanged. Revoke that invite and
+generate a new code. **Includes a router route** describes the code
+and does not guarantee that the two routers can reach each other.
+If the recipient sees
 **This code has no usable route for Router only**, the sender should
 connect, revoke the old code and generate a new one. Compare the contact
 safety codes separately before exchanging private messages.

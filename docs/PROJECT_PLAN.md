@@ -547,6 +547,12 @@ The hosted phone check kept the key through an IPv6 port change,
 required a new choice after a host edit and ignored a delayed preview
 after closing and reopening Mesh.
 
+Each newly generated contact invite now describes its own route, even
+if the sender connects later. The Android engine on Linux showed a
+direct invite warning and opened the router setup suggestion without
+saving. Router only rejected that type of code and exchanged messages
+with a fresh router invite. The label does not certify reachability.
+
 The Android trial offers a [single Wi-Fi search](../clients/wobbegong-android/README.md#find-your-first-router-on-wi-fi)
 for the first router. The phone asks before broadcasting on its default
 Wi-Fi interface. Replies only suggest an address for fingerprint review.

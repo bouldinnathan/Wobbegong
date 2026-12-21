@@ -1068,6 +1068,7 @@ mod tests {
 
     async fn exchange_text(alice: &DaemonHandle, alice_id: &str, bob: &DaemonHandle, bob_id: &str) {
         let invite = alice.core.create_invite().await.unwrap();
+        assert!(invite.has_router_route);
         bob.core
             .accept_invite(AcceptInviteRequest {
                 invite_code: invite.invite_code.clone(),
@@ -1835,6 +1836,7 @@ mod tests {
             .unwrap();
         create(&local, "Local").await;
         let direct = local.core.create_invite().await.unwrap();
+        assert!(!direct.has_router_route);
         local.shutdown().await;
         assert!(matches!(
             alice
