@@ -411,7 +411,9 @@ Security → Where new files go**. Choose a setting and select **Save upload
 settings** before attaching a file.
 
 - **Use device defaults** starts with the primary router when eligible.
-  If a device limit leaves room for only some routers, Wobbegong tries
+  If a device limit leaves room for only some routers, Wobbegong first
+  avoids repeating a [storage group](#group-routers-that-could-go-offline-together)
+  you marked. Among otherwise equal choices, it tries
   one port per host address before choosing a second port on the same
   host. For example, with two attempts and three eligible routers, it
   prefers one at `office.example:19410` and one at `home.example:19410`
@@ -445,6 +447,29 @@ has an explicit placement, unscoped uploads from older clients stay local.
 An upload with `selected_router_count` reports how many keys were selected
 before applying connection and device limits. Check `replicas_stored` for
 the number of complete copies acknowledged.
+
+### Group routers that could go offline together
+
+In a development build, open **Mesh and routers → Group routers that
+could go offline together**. Choose a connected router, enter a number
+from 1 to 32 and select **Save group**. Give routers the same number if
+they share an operator, storage device or power supply. Use 0 to clear a
+label. You can edit or clear a saved label even when that router is offline.
+
+Suppose your home router and your NAS are in group 1 and a friend's router
+is in group 2. With your home router first and a limit of two, automatic
+uploads try the friend's router before the NAS. An ungrouped router is
+also eligible before a repeated group. If only group 1 is available,
+both home devices can still receive copies. An explicit DM selection
+always keeps the order you chose. To exclude a router, use the
+[upload controls](#stop-uploads-to-a-router).
+
+The encrypted vault stores up to 128 labels by router key. A label applies
+across conversations in this vault. It follows a key to a new address.
+Label changes can interrupt a DM upload in progress. They make no network
+request and leave existing copies and scheduled repairs in place.
+Detailed reports warn when two complete copies share a group. Group numbers
+are your own notes. They cannot prove separate ownership or storage.
 
 ### How partial transfers resume
 

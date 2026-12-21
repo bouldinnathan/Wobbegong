@@ -75,6 +75,7 @@ class MockWbgdState:
         self.relay_copy_goals: dict[str, int] = {}
         self.relay_copy_revision = 0
         self.relay_placements: dict[str, list[str]] = {}
+        self.storage_groups: dict[str, int] = {}
         self.relay_placement_revision = 0
         self.active_invites: dict[str, dict[str, object]] = {}
         self.dm_messages: dict[str, list[dict[str, object]]] = {}
@@ -111,7 +112,11 @@ class MockWbgdState:
         return {"revision": self.relay_copy_revision, "goals": self.relay_copy_goals.copy()}
 
     def relay_placement_snapshot(self) -> dict[str, object]:
-        return {"revision": self.relay_placement_revision, "placements": self.relay_placements.copy()}
+        return {
+            "revision": self.relay_placement_revision,
+            "placements": self.relay_placements.copy(),
+            "storage_groups": self.storage_groups.copy(),
+        }
 
     def dm_history_from(self, contact_id: str, start_at: str | None = None) -> dict[str, object]:
         messages = sorted(
@@ -562,11 +567,20 @@ class MockWbgdHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if path == "/api/v1/contacts/relay-placement":
-            cid = str(body["contact_id"])
-            if body["mode"] == "default":
-                st.relay_placements.pop(cid, None)
+            if body["mode"] == "storage_group":
+                key, group = body.get("key"), body.get("group")
+                if not (isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9_-]{43}", key)
+                        and type(group) is int and 0 <= group <= 32):
+                    self._send_json(400, {"error": "bad_request"})
+                    return
+                if group:
+                    st.storage_groups[key] = group
+                else:
+                    st.storage_groups.pop(key, None)
+            elif body["mode"] == "default":
+                st.relay_placements.pop(str(body["contact_id"]), None)
             else:
-                st.relay_placements[cid] = body["keys"]
+                st.relay_placements[str(body["contact_id"])] = body["keys"]
             st.relay_placement_revision += 1
             snapshot = st.relay_placement_snapshot()
             st.publish_event("relay_placements_updated", snapshot)
@@ -2770,6 +2784,8 @@ let truncateDmEstimate = false;
 let holdDmEstimate = false;
 let releaseDmEstimate = null;
 const placementChanges = [];
+const storageGroupChanges = [];
+let routerConnectionAttempts = 0;
 const attachmentShareCalls = [];
 const watchSyncCalls = [];
 const watchRefreshTimers = new Map();
@@ -3005,6 +3021,8 @@ globalThis.window = {
       return Response.json({ error: "message_changed" }, { status: 409 });
     }
     if (init.method === "POST" && /\/(?:send(?:-once)?|edit)$/.test(path)) messageWriteAttempts += 1;
+    if (["/api/v1/peers/add-relay", "/api/v1/peers/connect", "/api/v1/peers/reconnect",
+         "/api/v1/peers/prefer", "/api/v1/server/select"].includes(path)) routerConnectionAttempts += 1;
     if (mediaRouterFixture && ["/api/v1/status", "/api/v1/peers/deny-media", "/api/v1/peers/allow-media"].includes(path)) {
       if (init.method === "POST") {
         const body = JSON.parse(init.body);
@@ -3785,7 +3803,8 @@ globalThis.window = {
       return estimate;
     }
     if (path === "/api/v1/contacts/relay-placement" && init.method === "POST") {
-      placementChanges.push(JSON.parse(init.body));
+      const change = JSON.parse(init.body);
+      (change.mode === "storage_group" ? storageGroupChanges : placementChanges).push(change);
     }
     if (path === "/api/v1/contacts/verify") {
       contactVerifyCalls.push(JSON.parse(init.body || "{}"));
@@ -8023,14 +8042,61 @@ if (dmEstimate() || relayGoalChanges.length !== 1 || relayGoalChanges[0].contact
 }
 const checkOfflineRelays = findNodes(attachmentCard("offline.webm"), (node) =>
   node.tagName === "BUTTON" && node.textContent === "Check relay copies")[0];
+const placementReport = () => findNodes(attachmentCard("offline.webm"), node =>
+  node.classList?.contains("relay-placement-report") && !node.classList.contains("hidden"))
+  .map(collectText).join(" ").trim();
+const openMesh = () => byId.get("mesh-status-pill").click();
 nextRelayCheck = { complete: 2, relays: [
-  reportedCopy("router.test:8080", "a"), { ...reportedCopy("router.test:19410", "b"), draining: true },
+  { relay_spec: restoreRelaySpec, status: "complete" },
+  { relay_spec: "relay.thedead.dog:19410#" + handoffDestinationSpec.split("#")[1], status: "complete", draining: true },
 ] };
 await checkOfflineRelays.click();
 const sharedGoalReport = collectText(attachmentCard("offline.webm"));
 if (!["2 of 3", "Independent storage is unverified", sharedHostText, "separate hosts and operators", "winding down"]
     .every(note => sharedGoalReport.includes(note))) {
   throw new Error("A shared host must prompt a warning without reducing the reported copy count");
+}
+{
+  const specs = [restoreRelaySpec, handoffDestinationSpec];
+  const [first, second] = specs.map(spec => spec.split("#")[1]);
+  mediaRouterFixture = { restore_targets: specs, media_denied_specs: [],
+    entries: specs.map((spec, i) => ({ address: spec.split("#")[0], role: i ? "standby" : "primary",
+      saved: true, saved_spec: spec })) };
+  await openMesh();
+  const panel = byId.get("router-groups");
+  if (panel.classList.contains("hidden")) throw new Error("Storage groups must be available in Mesh");
+  panel.open = true;
+  const router = byId.get("router-group-key"), number = byId.get("router-group-number");
+  const setGroup = async (key, group, previous) => {
+    if (!router.children.some(option => option.value === key)) throw new Error("Missing connected router key");
+    router.value = key;
+    await router.dispatch("change");
+    if (String(number.value) !== String(previous)) throw new Error("Show the saved group for the selected router");
+    number.value = String(group);
+    await number.dispatch("input");
+    if (byId.get("router-group-save").disabled) throw new Error("Cannot save a changed storage group");
+    await byId.get("router-group-form").dispatch("submit");
+    if (!isDeepStrictEqual(storageGroupChanges.at(-1), { mode: "storage_group", key, group })) {
+      throw new Error("A storage group change must contain only its mode, router key and group number");
+    }
+  };
+  const before = placementReport(), connections = routerConnectionAttempts;
+  await setGroup(first, 1, 0);
+  if (placementReport() !== before) throw new Error("One grouped router alone must not trigger a shared group warning");
+  await setGroup(second, 1, 0);
+  if (!placementReport().includes("same storage group") || !collectText(attachmentCard("offline.webm")).includes("2 of 3")) {
+    throw new Error("Warn about complete copies in the same storage group without changing the count");
+  }
+  await setGroup(second, 0, 1);
+  if (placementReport() !== before || storageGroupChanges.length !== 3 || placementChanges.length ||
+      routerConnectionAttempts !== connections || mediaUploads.length !== uploadsBeforeEstimate ||
+      attachmentRelayChecks.length + videoRelayChecks.length !== checksBeforeGoal + 1 ||
+      mediaDownloads.length !== downloadsBeforeGoal) {
+    throw new Error("Clearing a group must restore the previous report without connecting, transferring or checking");
+  }
+  panel.open = false;
+  await closeModalBtns[0].click();
+  mediaRouterFixture = null;
 }
 await checkOfflineRelays.click();
 const goalReport = collectText(attachmentCard("offline.webm"));
@@ -8091,7 +8157,6 @@ if (!relayDestination.children.some((option) => option.value === chosenSpec)) {
   mediaRouterFixture = { entries: [primary, backup], media_denied_specs: [],
     restore_targets: [chosenSpec, alias, sameHostBackup] };
   const mesh = byId.get("mesh-peers-list");
-  const openMesh = () => byId.get("mesh-status-pill").click();
   const mediaButton = label => findNodes(mesh, node => node.tagName === "BUTTON" && node.textContent === label)[0];
   const containsOption = (picker, value) => picker.children.some(option => option.value === value);
   const readSource = findNodes(restoreDetails, node => node.getAttribute?.("aria-label") === "Copy source")[0];
@@ -8115,9 +8180,6 @@ if (!relayDestination.children.some((option) => option.value === chosenSpec)) {
   };
   const placementUploads = mediaUploads.length;
   const placementChecks = attachmentRelayChecks.length + videoRelayChecks.length;
-  const placementReport = () => findNodes(attachmentCard("offline.webm"), node =>
-    node.classList?.contains("relay-placement-report") && !node.classList.contains("hidden"))
-    .map(collectText).join(" ").trim();
   if (placement.classList.contains("hidden") || placementMode.value !== "default" || placementReport()) {
     throw new Error("A DM without a saved router selection must use device defaults");
   }
@@ -10644,7 +10706,8 @@ if (!composerConnection.classList.contains("hidden") || composerConnectionStatus
   throw new Error("A vault lock must clear DM composer connection feedback");
 }
 if (!diagnostics.classList.contains("hidden") || !diagnosticsButton.classList.contains("hidden") ||
-    routerLinks.children.length || diagnosticsAdvice.textContent || byId.get("network-failure").textContent) {
+    routerLinks.children.length || diagnosticsAdvice.textContent || byId.get("network-failure").textContent ||
+    byId.get("router-group-key").children.some(option => option.value)) {
   throw new Error("Router metadata and retry status must clear when the vault locks");
 }
 if (generated.value || byId.get("generated-invite-expiry").textContent) {

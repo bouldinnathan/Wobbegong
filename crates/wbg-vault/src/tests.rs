@@ -228,11 +228,34 @@ fn populate_canary_vault(vault: &VaultDb) {
 
 #[test]
 fn sqlcipher_in_memory_and_constants_smoke() {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+
     let vault = VaultDb::open_in_memory(b"in-memory-passphrase").expect("open in-memory vault");
     let cipher_ver = vault.cipher_version().expect("query cipher_version");
     assert!(!cipher_ver.is_empty());
     assert_eq!(DEFAULT_BLOCKSTORE_QUOTA_BYTES, 268_435_456);
     assert_eq!(DEFAULT_MAX_CHUNK_BYTES, 66_000);
+
+    let key = |n: u8| URL_SAFE_NO_PAD.encode([n; 32]);
+    assert!(vault.relay_storage_groups().unwrap().is_empty());
+    assert!(
+        vault
+            .set_relay_storage_group(&format!("{}=", key(1)), 1)
+            .is_err()
+    );
+    assert!(vault.set_relay_storage_group(&key(1), 33).is_err());
+    for n in 1..=128 {
+        vault.set_relay_storage_group(&key(n), 1).unwrap();
+    }
+    assert!(vault.set_relay_storage_group(&key(129), 1).is_err());
+    let groups = vault.set_relay_storage_group(&key(1), 32).unwrap();
+    assert_eq!(groups.len(), 128);
+    assert_eq!(groups[&key(1)], 32);
+    assert!(!groups.contains_key(&key(129)));
+    vault.set_relay_storage_group(&key(1), 0).unwrap();
+    let groups = vault.set_relay_storage_group(&key(129), 2).unwrap();
+    assert!(!groups.contains_key(&key(1)));
+    assert_eq!(groups, vault.relay_storage_groups().unwrap());
 }
 
 #[test]

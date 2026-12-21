@@ -50,6 +50,7 @@ const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 // above those counters and within the browser's exact integer range.
 const FIRST_DURABLE_CALL_SEQ: u64 = 1 << 48;
 const MAX_CALL_SEQ: u64 = (1 << 53) - 1;
+const MAX_RELAY_STORAGE_GROUP_ENTRIES: usize = 128;
 const PENDING_DM_EDIT_TTL_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 const CALL_SEQ_RESERVATION: u64 = 256;
 
@@ -234,6 +235,12 @@ CREATE TABLE IF NOT EXISTS relay_placements (
     router_keys BLOB NOT NULL CHECK (
         typeof(router_keys) = 'blob' AND length(router_keys) <= 1024 AND length(router_keys) % 32 = 0
     )
+);
+
+-- Local hints about routers that may fail together. These grant no access.
+CREATE TABLE IF NOT EXISTS relay_storage_groups (
+    router_key BLOB PRIMARY KEY NOT NULL CHECK (typeof(router_key) = 'blob' AND length(router_key) = 32),
+    group_number INTEGER NOT NULL CHECK (typeof(group_number) = 'integer' AND group_number BETWEEN 1 AND 32)
 );
 
 CREATE TABLE IF NOT EXISTS dm_verification_policy (
@@ -2443,6 +2450,83 @@ impl VaultDb {
         Ok(goals)
     }
 
+    fn decode_router_key(key: &str) -> Result<[u8; 32]> {
+        let mut raw = [0_u8; 32];
+        if key.len() != 43
+            || URL_SAFE_NO_PAD.decode_slice(key, &mut raw) != Ok(32)
+            || URL_SAFE_NO_PAD.encode(raw) != key
+        {
+            return Err(VaultError::InvalidInput("invalid router key".into()));
+        }
+        Ok(raw)
+    }
+
+    /// Returns this vault's advisory storage groups by router public key.
+    /// A group neither authorizes a router nor establishes independent storage.
+    ///
+    /// # Errors
+    /// Rejects unreadable, malformed or oversized group lists.
+    pub fn relay_storage_groups(&self) -> Result<BTreeMap<String, u8>> {
+        let conn = self.lock_conn()?;
+        Self::read_relay_storage_groups(&conn)
+    }
+
+    fn read_relay_storage_groups(conn: &Connection) -> Result<BTreeMap<String, u8>> {
+        let invalid = || VaultError::CorruptVault("invalid router storage groups".into());
+        let mut stmt = conn.prepare("SELECT router_key, group_number FROM relay_storage_groups")?;
+        let mut rows = stmt.query([])?;
+        let mut groups = BTreeMap::new();
+        while let Some(row) = rows.next()? {
+            let raw = row.get::<_, [u8; 32]>(0).map_err(|_| invalid())?;
+            let group = row.get::<_, u8>(1).map_err(|_| invalid())?;
+            if groups.len() >= MAX_RELAY_STORAGE_GROUP_ENTRIES
+                || !(1..=32).contains(&group)
+                || groups.insert(URL_SAFE_NO_PAD.encode(raw), group).is_some()
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(groups)
+    }
+
+    /// Sets a router's shared storage group (1–32), or clears it with zero.
+    ///
+    /// # Errors
+    /// Rejects noncanonical router keys, invalid groups, a 129th entry,
+    /// corrupt saved rows or a database failure.
+    pub fn set_relay_storage_group(&self, key: &str, group: u8) -> Result<BTreeMap<String, u8>> {
+        let raw = Self::decode_router_key(key)?;
+        if group > 32 {
+            return Err(VaultError::InvalidInput(
+                "router storage group must be between 0 and 32".into(),
+            ));
+        }
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut groups = Self::read_relay_storage_groups(&tx)?;
+        if group == 0 {
+            tx.execute(
+                "DELETE FROM relay_storage_groups WHERE router_key = ?1",
+                [raw],
+            )?;
+            groups.remove(key);
+        } else {
+            if groups.len() >= MAX_RELAY_STORAGE_GROUP_ENTRIES && !groups.contains_key(key) {
+                return Err(VaultError::InvalidInput(
+                    "at most 128 router storage group entries".into(),
+                ));
+            }
+            tx.execute(
+                "INSERT INTO relay_storage_groups (router_key, group_number) VALUES (?1, ?2)
+                 ON CONFLICT(router_key) DO UPDATE SET group_number = excluded.group_number",
+                params![raw, group],
+            )?;
+            groups.insert(key.to_owned(), group);
+        }
+        tx.commit()?;
+        Ok(groups)
+    }
+
     /// Lists ordered router keys for new DM uploads. An empty list means local only.
     /// Contacts without an entry use the device's normal placement policy.
     ///
@@ -2509,17 +2593,12 @@ impl VaultDb {
             let mut packed = Vec::with_capacity(keys.len() * 32);
             let mut seen = BTreeSet::new();
             for key in keys {
-                let mut raw = [0_u8; 32];
-                if key.len() != 43
-                    || !seen.insert(key)
-                    || URL_SAFE_NO_PAD.decode_slice(key, &mut raw) != Ok(32)
-                    || URL_SAFE_NO_PAD.encode(raw) != *key
-                {
+                if !seen.insert(key) {
                     return Err(VaultError::InvalidInput(
                         "invalid or duplicate router key".into(),
                     ));
                 }
-                packed.extend_from_slice(&raw);
+                packed.extend_from_slice(&Self::decode_router_key(key)?);
             }
             tx.execute(
                 "INSERT INTO relay_placements (contact_id, router_keys) VALUES (?1, ?2)

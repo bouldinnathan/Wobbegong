@@ -730,7 +730,14 @@ no credit. Keep payouts, markets and outside compute disabled.
   Under a copy limit, automatic uploads now try different host addresses
   first. Explicit DM selections retain their order. The browser warns
   about two complete copies on one address and still reports both copies.
-  Losing a whole operator across several addresses remains a separate risk.
+  [Storage groups](MEDIA.md#group-routers-that-could-go-offline-together)
+  can mark routers on several addresses that could fail together. With
+  two attempts, a three-router check kept the primary and preferred the
+  spare in another group. Saved labels survived restart and could be
+  cleared offline. Grouping two routers with complete copies added a
+  warning without another upload or probe. Clearing one label removed
+  the warning. Both checks kept the reported count at two of three.
+  The labels cannot establish operator independence.
 
 - [ ] STORE-14 Start repair on confirmed removal or critical loss. Handle temporary outages, grace, sponsorship and export before expiry without resurrecting erased data.
 

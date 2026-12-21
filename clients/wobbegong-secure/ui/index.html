@@ -1184,6 +1184,21 @@
           <ul id="mesh-peers-list" class="peer-pill-list">
             <li class="muted-note">No peers connected in this session yet.</li>
           </ul>
+          <details id="router-groups" class="hidden">
+            <summary>Group routers that could go offline together</summary>
+            <form id="router-group-form" class="stack-form" autocomplete="off" novalidate>
+              <p id="router-group-help" class="muted-note">Give routers the same number if they share an operator, disk or power supply. For example, put both home routers in group 1 and a friend's router in group 2.</p>
+              <label for="router-group-key" class="field-label">Router</label>
+              <select id="router-group-key" class="field-input" aria-describedby="router-group-help"></select>
+              <label for="router-group-number" class="field-label">Storage group (1–32, or 0 to clear)</label>
+              <div class="inline-row">
+                <input id="router-group-number" class="field-input" type="number" min="0" max="32" step="1" inputmode="numeric" required>
+                <button type="submit" id="router-group-save" class="btn btn-sm btn-secondary" disabled>Save group</button>
+              </div>
+              <p class="muted-note">Saved in this vault. Automatic uploads prefer different groups when space for copies is limited. Your chosen DM order stays in effect. Groups cannot prove that copies are independent.</p>
+              <p id="router-group-status" class="muted-note" role="status"></p>
+            </form>
+          </details>
         </div>
       </div>
     </div>

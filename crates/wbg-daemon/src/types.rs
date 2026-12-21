@@ -570,6 +570,10 @@ pub struct RelayPlacementsSnapshot {
     pub revision: u64,
     /// Ordered public router keys by contact. Empty means local-only.
     pub placements: BTreeMap<String, Vec<String>>,
+    /// Local, user-assigned groups of routers that can fail together.
+    /// These labels are advisory, never evidence of independent storage.
+    #[serde(default)]
+    pub storage_groups: BTreeMap<String, u8>,
 }
 
 #[derive(Deserialize)]
@@ -581,6 +585,10 @@ pub(crate) enum RelayPlacementRequest {
     Selected {
         contact_id: String,
         keys: Vec<String>,
+    },
+    StorageGroup {
+        key: String,
+        group: u8,
     },
 }
 

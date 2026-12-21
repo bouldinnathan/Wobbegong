@@ -4365,6 +4365,7 @@ impl DaemonCore {
             relay_placements: crate::types::RelayPlacementsSnapshot {
                 revision: rt.relay_placements_revision,
                 placements: rt.vault.relay_placements()?,
+                storage_groups: rt.vault.relay_storage_groups()?,
             },
         })
     }

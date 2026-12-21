@@ -6263,12 +6263,10 @@ async fn attachment_upload_reports_a_paused_primary_and_places_a_spare_copy() {
 
     // A host preference never bypasses a media block. With no other host
     // eligible, a different approved port still gets the second attempt.
+    let other_pin = json!({"peer_spec": other.peer_spec()});
     assert_eq!(
         sender_api
-            .post(
-                "/api/v1/peers/deny-media",
-                json!({"peer_spec": other.peer_spec()})
-            )
+            .post("/api/v1/peers/deny-media", other_pin.clone())
             .await
             .0,
         200
@@ -6285,6 +6283,55 @@ async fn attachment_upload_reports_a_paused_primary_and_places_a_spare_copy() {
     );
     assert_eq!(
         spare_api.get(status).await.1["media_storage"]["used_bytes"],
+        17
+    );
+
+    // The primary and other host now share an operator. Prefer the spare
+    // in a different group even though it shares the primary's IP address.
+    assert_eq!(
+        sender_api
+            .post("/api/v1/peers/allow-media", other_pin)
+            .await
+            .0,
+        200
+    );
+    assert_eq!(
+        primary_api
+            .post("/api/v1/host/relay-uploads", json!({"paused":false}))
+            .await
+            .0,
+        200
+    );
+    for (router, group) in [(&primary, 1), (&other, 1), (&spare, 32)] {
+        let spec = router.peer_spec();
+        let key = spec.split_once('#').unwrap().1;
+        let tag = json!({"mode":"storage_group", "key":key, "group":group});
+        let (code, snapshot) = sender_api
+            .post("/api/v1/contacts/relay-placement", tag)
+            .await;
+        assert_eq!(code, 200);
+        assert_eq!(snapshot["storage_groups"][key], group);
+        assert_eq!(snapshot["placements"], json!({}));
+    }
+    let (code, grouped) = sender_api
+        .post(
+            "/api/v1/media/upload",
+            json!({"filename":"grouped.bin","mime":"application/octet-stream","data_b64":"Ag=="}),
+        )
+        .await;
+    assert_eq!(code, 200);
+    assert_eq!(grouped["relays_attempted"], 2);
+    assert_eq!(grouped["replicas_stored"], 2);
+    assert_eq!(
+        primary_api.get(status).await.1["media_storage"]["used_bytes"],
+        17
+    );
+    assert_eq!(
+        spare_api.get(status).await.1["media_storage"]["used_bytes"],
+        34
+    );
+    assert_eq!(
+        other_api.get(status).await.1["media_storage"]["used_bytes"],
         17
     );
 }
@@ -8227,15 +8274,31 @@ async fn contact_relay_placement_preserves_order_and_never_falls_back() {
     let pin = |router: &DaemonHandle| json!({"addr": router.peer_spec(), "relay": true});
     let key = |node: &DaemonHandle| node.peer_spec().split_once('#').unwrap().1.to_owned();
     let preferred = key(&spare);
+    let primary_key = key(&primary);
     let selected = |keys: Value| json!({"contact_id": contact, "mode": "selected", "keys": keys});
+    let tag = |key: &str, group: u8| json!({"mode":"storage_group","key":key,"group":group});
     for router in [&spare, &primary] {
         assert_eq!(api.post(connect, pin(router)).await.0, 200);
     }
-    let order = json!([preferred, key(&primary)]);
+    assert_eq!(
+        api.get(CONTACTS).await.1["relay_placements"]["storage_groups"],
+        json!({})
+    );
+    for invalid in [tag("invalid", 1), tag(&key(&peer), 1), tag(&preferred, 33)] {
+        assert_eq!(api.post(PLACEMENT, invalid).await.0, 400);
+    }
+    for router in [&preferred, &primary_key] {
+        assert_eq!(api.post(PLACEMENT, tag(router, 7)).await.0, 200);
+    }
+    let order = json!([preferred, primary_key]);
     let (code, saved) = api.post(PLACEMENT, selected(order.clone())).await;
     assert_eq!(code, 200);
     assert!(saved["revision"].is_u64());
     assert_eq!(saved["placements"], json!({(contact.as_str()): order}));
+    assert_eq!(
+        saved["storage_groups"],
+        json!({(preferred.as_str()):7, (primary_key.as_str()):7})
+    );
     for keys in [
         json!(["invalid"]),
         json!([preferred, preferred]),
@@ -8257,10 +8320,17 @@ async fn contact_relay_placement_preserves_order_and_never_falls_back() {
             .0,
         200
     );
-    assert_eq!(
-        api.get(CONTACTS).await.1["relay_placements"]["placements"],
-        saved["placements"]
-    );
+    let restored = api.get(CONTACTS).await.1["relay_placements"].clone();
+    assert_eq!(restored["placements"], saved["placements"]);
+    assert_eq!(restored["storage_groups"], saved["storage_groups"]);
+    // A saved DM selection alone cannot authorize a new group while offline.
+    assert_eq!(api.get(STATUS).await.1["peer_count"], 0);
+    assert_eq!(api.post(PLACEMENT, tag(&preferred, 8)).await.0, 200);
+    let (code, untagged) = api.post(PLACEMENT, tag(&primary_key, 0)).await;
+    assert_eq!(code, 200);
+    assert_eq!(untagged["storage_groups"], json!({(preferred.as_str()):8}));
+    assert_eq!(untagged["placements"], saved["placements"]);
+    assert_eq!(api.post(PLACEMENT, tag(&primary_key, 7)).await.0, 400);
     for router in [&spare, &primary] {
         assert_eq!(api.post(connect, pin(router)).await.0, 200);
     }
@@ -8298,6 +8368,7 @@ async fn contact_relay_placement_preserves_order_and_never_falls_back() {
     let (code, cleared) = api.post(PLACEMENT, reset).await;
     assert_eq!(code, 200);
     assert_eq!(cleared["placements"], json!({}));
+    assert_eq!(cleared["storage_groups"], untagged["storage_groups"]);
     assert_eq!(api.get(CONTACTS).await.1["relay_placements"], cleared);
     upload(&api, None, None, 1).await;
     assert_eq!(main.get(STATUS).await.1["media_storage"]["used_bytes"], 17);

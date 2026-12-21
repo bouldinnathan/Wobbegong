@@ -459,6 +459,8 @@
     relayCopyGoals: null,
     relayGoalUpdate: null,
     relayPlacements: null,
+    routerGroupView: null,
+    routerGroupUpdate: null,
     placementDraft: null,
     placementUpdate: null,
     dmAlertUpdate: null,
@@ -3242,6 +3244,7 @@
     state.relayGoalUpdate = null;
     renderRelayCopyGoal();
     state.relayPlacements = null;
+    state.routerGroupUpdate = null;
     state.placementUpdate = null;
     renderRelayPlacement();
     state.spaces = [];
@@ -3903,7 +3906,15 @@
     if (!state.unlocked || !Number.isSafeInteger(snapshot?.revision) ||
         snapshot.revision <= (state.relayPlacements?.revision ?? -1) ||
         !snapshot.placements || typeof snapshot.placements !== "object") return;
-    state.relayPlacements = { revision: snapshot.revision, placements: new Map(Object.entries(snapshot.placements)) };
+    const groups = snapshot.storage_groups;
+    state.relayPlacements = {
+      revision: snapshot.revision,
+      placements: new Map(Object.entries(snapshot.placements)),
+      groups: groups && typeof groups === "object" && !Array.isArray(groups)
+        ? new Map(Object.entries(groups).filter(([key, id]) =>
+          /^[A-Za-z0-9_-]{43}$/.test(key) && Number.isInteger(id) && id >= 1 && id <= 32))
+        : null,
+    };
     renderRelayPlacement();
     refreshRelayReportNotes();
   }
@@ -3916,6 +3927,88 @@
       if (report) renderPlacementReport(note, report.contactId, report.relays);
     }
     if (state.watchSession?.relayDetails) renderWatchCopyStatus(state.watchSession);
+  }
+
+  function renderRouterGroups(reset = false) {
+    const groups = state.relayPlacements?.groups;
+    const panel = el("router-groups");
+    const picker = el("router-group-key");
+    const number = el("router-group-number");
+    const feedback = el("router-group-status");
+    const button = el("router-group-save");
+    panel.classList.toggle("hidden", !groups);
+    if (!groups) {
+      panel.open = false;
+      state.routerGroupView = null;
+      picker.replaceChildren();
+      picker.value = number.value = feedback.textContent = "";
+      button.disabled = true;
+      return;
+    }
+    const choices = new Map();
+    for (const spec of state.relayConnections?.restore_targets || []) {
+      const key = spec.split("#")[1];
+      if (/^[A-Za-z0-9_-]{43}$/.test(key) && !choices.has(key)) choices.set(key, relayDisplayName(spec));
+    }
+    for (const key of groups.keys()) {
+      if (!choices.has(key)) choices.set(key, "Offline · " + shortId(key));
+    }
+    const view = state.routerGroupView;
+    const signature = JSON.stringify([Array.from(choices), Array.from(groups)]);
+    if (view?.signature !== signature) {
+      const previous = picker.value;
+      picker.replaceChildren();
+      for (const [key, label] of choices) {
+        const suffix = groups.has(key) ? " · Group " + groups.get(key) : " · Ungrouped";
+        const option = makeEl("option", "", label + suffix);
+        option.value = key;
+        picker.appendChild(option);
+      }
+      picker.value = choices.has(previous) ? previous : choices.keys().next().value || "";
+    }
+    const key = picker.value;
+    const saved = groups.get(key) ?? 0;
+    if (reset || view?.key !== key || view?.saved !== saved) {
+      number.value = key ? String(saved) : "";
+      feedback.textContent = key ? "" : "Connect a router to mark it here.";
+    }
+    state.routerGroupView = { signature, key, saved };
+    picker.disabled = number.disabled = Boolean(state.routerGroupUpdate) || !key;
+    button.disabled = picker.disabled || !/^\d{1,2}$/.test(number.value) ||
+      Number(number.value) > 32 || Number(number.value) === saved;
+  }
+
+  async function saveRouterGroup(event) {
+    event.preventDefault();
+    renderRouterGroups();
+    const groups = state.relayPlacements?.groups;
+    if (!groups || !state.unlocked || activeModal !== el("modal-mesh") || el("router-group-save").disabled) return;
+    const key = el("router-group-key").value;
+    const group = Number(el("router-group-number").value);
+    const feedback = el("router-group-status");
+    if (group && !groups.has(key) && groups.size >= 128) {
+      feedback.textContent = "Clear a group from one of the 128 saved routers first.";
+      return;
+    }
+    const request = { mode: "storage_group", key, group };
+    state.routerGroupUpdate = request;
+    renderRouterGroups();
+    feedback.textContent = "Saving…";
+    try {
+      const snapshot = await apiRequest("POST", "/api/v1/contacts/relay-placement", request);
+      if (state.routerGroupUpdate !== request) return;
+      applyRelayPlacements(snapshot);
+      feedback.textContent = (state.relayPlacements?.groups?.get(key) ?? 0) === group
+        ? (group ? "Storage group saved." : "Storage group cleared.")
+        : "Settings changed elsewhere. Review the current groups.";
+    } catch (_err) {
+      if (state.routerGroupUpdate === request) feedback.textContent = "Could not save. Check the router and try again.";
+    } finally {
+      if (state.routerGroupUpdate === request) {
+        state.routerGroupUpdate = null;
+        renderRouterGroups();
+      }
+    }
   }
 
   function placementTargets() {
@@ -3937,6 +4030,7 @@
   }
 
   function renderRelayPlacement() {
+    renderRouterGroups();
     const scope = currentScope();
     const id = state.unlocked && scope?.kind === "dm" && state.relayPlacements ? scope.id : "";
     const panel = el("dm-placement");
@@ -3968,7 +4062,8 @@
     const targets = placementTargets();
     const request = placementRequest(draft, targets);
     el("dm-placement-save").disabled = mode.disabled || !request || JSON.stringify(request.keys) === JSON.stringify(saved);
-    const view = JSON.stringify([draft.mode, draft.keys, Array.from(targets), mode.disabled]);
+    const groups = state.relayPlacements.groups;
+    const view = JSON.stringify([draft.mode, draft.keys, Array.from(targets), mode.disabled, Array.from(groups || [])]);
     if (draft.view === view) return;
     draft.view = view;
     const focused = choices.contains(document.activeElement) && document.activeElement?.value;
@@ -3993,12 +4088,18 @@
         renderRelayPlacement();
       });
       row.appendChild(box);
-      row.appendChild(makeEl("span", "", (box.checked ? (rank + 1) + ". " : "") + name));
+      const group = groups?.get(key);
+      row.appendChild(makeEl("span", "", (box.checked ? (rank + 1) + ". " : "") + name + (group ? " · Group " + group : "")));
       choices.appendChild(row);
       if (focused === key) box.focus({ preventScroll: true });
     }
     if (!request && draft.keys.length) {
       choices.appendChild(makeEl("p", "muted-note", "A new selection is unavailable. Remove it or reconnect before saving."));
+    }
+    if (draft.mode === "selected" && sharedStorageGroup(draft.keys)) {
+      const warning = makeEl("p", "muted-note", "Two or more selected routers are in the same storage group. Their copies could go offline together.");
+      warning.setAttribute("role", "status");
+      choices.appendChild(warning);
     }
     if (draft.mode === "selected" && sharedRelayHost(draft.keys.map(key => targets.get(key)))) {
       const warning = makeEl("p", "muted-note", SHARED_RELAY_WARNING);
@@ -8714,7 +8815,7 @@
     const relayNote = el("watch-relay-status");
     relayNote.classList.toggle("hidden", !showRelays || !watch.relayStatus);
     const placement = watch.allowSync ? describePlacement(watch.contactId, watch.relayDetails) : "";
-    relayNote.textContent = showRelays ? [watch.relayStatus, describeCopyConnections(watch.relayDetails), placement]
+    relayNote.textContent = showRelays ? [watch.relayStatus, describeCopyConnections(watch.relayDetails), describeStorageGroups(watch.relayDetails), placement]
       .filter(Boolean).join(" ") : "";
     renderRelayProbeDetails(el("watch-relay-details"), showRelays ? watch.relayDetails : null);
     note.classList.toggle("hidden", !attachment);
@@ -8805,9 +8906,29 @@
       "None of the routers that reported a complete copy are connected. Reconnect in Mesh or check for other copies.";
   }
 
+  function sharedStorageGroup(keys) {
+    const groups = state.relayPlacements?.groups;
+    if (!groups?.size) return false;
+    const seen = new Set();
+    for (const key of new Set(keys)) {
+      const group = groups.get(key);
+      if (!group) continue;
+      if (seen.has(group)) return true;
+      seen.add(group);
+    }
+    return false;
+  }
+
+  function describeStorageGroups(relays) {
+    if (!Array.isArray(relays)) return "";
+    const complete = relays.filter(relay => relay.status === "complete").map(relay => relay.relay_spec?.split("#")[1]);
+    return sharedStorageGroup(complete)
+      ? "Two or more complete copies are on routers in the same storage group. They could go offline together." : "";
+  }
+
   const relayPlacementReports = new WeakMap();
   function renderPlacementReport(note, contactId, relays) {
-    const text = [describeCopyConnections(relays), describePlacement(contactId, relays)].filter(Boolean).join(" ");
+    const text = [describeCopyConnections(relays), describeStorageGroups(relays), describePlacement(contactId, relays)].filter(Boolean).join(" ");
     if (note.textContent !== text) note.textContent = text;
     note.classList.toggle("hidden", !text);
     if (Array.isArray(relays)) relayPlacementReports.set(note, { contactId, relays });
@@ -19465,6 +19586,9 @@
       renderRelayPlacement();
     });
     el("dm-placement-form").addEventListener("submit", saveRelayPlacement);
+    el("router-group-key").addEventListener("change", () => renderRouterGroups(true));
+    el("router-group-number").addEventListener("input", () => renderRouterGroups());
+    el("router-group-form").addEventListener("submit", saveRouterGroup);
 
     el("btn-copy-safety-code").addEventListener("click", () => {
       const code = el("verify-local-code").value;

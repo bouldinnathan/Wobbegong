@@ -32,44 +32,67 @@ impl DaemonCore {
         &self,
         request: RelayPlacementRequest,
     ) -> Result<RelayPlacementsSnapshot> {
-        let (contact, keys) = match request {
-            RelayPlacementRequest::Default { contact_id } => (contact_id, None),
-            RelayPlacementRequest::Selected { contact_id, keys } => (contact_id, Some(keys)),
-        };
         let session = self.vault_session().await?;
         let live = self.client_routers().await;
         let mut guard = self.unlocked.lock().await;
         require_vault_session(&session)?;
         let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
-        if let Some(keys) = &keys {
-            // An existing key can be kept while disconnected. An address
-            // change never substitutes a new identity for the saved one.
-            let prior = rt
-                .vault
-                .relay_placements()?
-                .remove(&contact)
-                .unwrap_or_default();
-            let mut seen = BTreeSet::new();
-            if keys.len() > 32
-                || keys.iter().any(|key| {
-                    !seen.insert(key)
-                        || (!prior.contains(key)
-                            && !live.iter().any(|hop| {
-                                self.media_upload_allowed(hop)
-                                    && URL_SAFE_NO_PAD.encode(hop.hop_pk) == *key
-                            }))
-                })
-            {
-                return Err(DaemonError::InvalidInput(
-                    "choose up to 32 different connected routers that allow media uploads".into(),
-                ));
+        let mut storage_groups = rt.vault.relay_storage_groups()?;
+        let placements = match request {
+            RelayPlacementRequest::StorageGroup { key, group } => {
+                // An existing label can be changed or removed while offline.
+                // A label never authorizes dialling, storage or a key change.
+                if !storage_groups.contains_key(&key)
+                    && !live
+                        .iter()
+                        .any(|hop| URL_SAFE_NO_PAD.encode(hop.hop_pk) == key)
+                {
+                    return Err(DaemonError::InvalidInput(
+                        "choose a connected router".into(),
+                    ));
+                }
+                let placements = rt.vault.relay_placements()?;
+                storage_groups = rt.vault.set_relay_storage_group(&key, group)?;
+                placements
             }
-        }
-        let placements = rt.vault.set_relay_placement(&contact, keys.as_deref())?;
+            RelayPlacementRequest::Default { contact_id } => {
+                rt.vault.set_relay_placement(&contact_id, None)?
+            }
+            RelayPlacementRequest::Selected {
+                contact_id: contact,
+                keys,
+            } => {
+                // An existing key can be kept while disconnected. An address
+                // change never substitutes a new identity for the saved one.
+                let prior = rt
+                    .vault
+                    .relay_placements()?
+                    .remove(&contact)
+                    .unwrap_or_default();
+                let mut seen = BTreeSet::new();
+                if keys.len() > 32
+                    || keys.iter().any(|key| {
+                        !seen.insert(key)
+                            || (!prior.contains(key)
+                                && !live.iter().any(|hop| {
+                                    self.media_upload_allowed(hop)
+                                        && URL_SAFE_NO_PAD.encode(hop.hop_pk) == *key
+                                }))
+                    })
+                {
+                    return Err(DaemonError::InvalidInput(
+                        "choose up to 32 different connected routers that allow media uploads"
+                            .into(),
+                    ));
+                }
+                rt.vault.set_relay_placement(&contact, Some(&keys))?
+            }
+        };
         rt.relay_placements_revision += 1;
         let snapshot = RelayPlacementsSnapshot {
             revision: rt.relay_placements_revision,
             placements,
+            storage_groups,
         };
         self.emit_event("relay_placements_updated", json!(&snapshot));
         Ok(snapshot)
@@ -81,6 +104,7 @@ pub(super) struct UploadPlacement {
     revision: u64,
     audience: Option<(MessageScopeKind, String)>,
     selected: Option<Vec<String>>,
+    storage_groups: BTreeMap<String, u8>,
 }
 
 impl UploadPlacement {
@@ -106,6 +130,11 @@ impl UploadPlacement {
             vault: Arc::downgrade(&rt.vault),
             revision: rt.relay_placements_revision,
             audience: scope.map(|(kind, id)| (kind, id.to_owned())),
+            storage_groups: if selected.is_none() {
+                rt.vault.relay_storage_groups()?
+            } else {
+                BTreeMap::new()
+            },
             selected,
         })
     }
@@ -128,12 +157,53 @@ impl UploadPlacement {
                 .map(|hop| (URL_SAFE_NO_PAD.encode(hop.hop_pk), hop))
                 .collect();
             relays.extend(keys.iter().filter_map(|key| allowed.remove(key)));
-        } else if limit.is_some_and(|n| n > 1 && usize::from(n) < relays.len()) {
-            // Keep the eligible primary first. Prefer another advertised host
-            // before a second port on the same one.
-            *relays = distinct_hosts_first(std::mem::take(relays))
-                .map(|(_, hop)| hop)
+        } else if let Some(n) = limit
+            && n > 1
+            && usize::from(n) < relays.len()
+        {
+            if self.storage_groups.is_empty() {
+                *relays = distinct_hosts_first(std::mem::take(relays))
+                    .take(usize::from(n))
+                    .map(|(_, hop)| hop)
+                    .collect();
+                return;
+            }
+            // Keep the first eligible router. Try a fresh group before a
+            // repeated one, then prefer a different advertised host. A key
+            // with no group remains eligible without a claim of independence.
+            let mut candidates: Vec<_> = relays
+                .drain(..)
+                .map(|hop| {
+                    let group = self
+                        .storage_groups
+                        .get(&URL_SAFE_NO_PAD.encode(hop.hop_pk))
+                        .copied();
+                    (advertised_host(&hop), group, hop)
+                })
                 .collect();
+            let mut groups = BTreeSet::new();
+            let mut hosts = BTreeSet::new();
+            while relays.len() < usize::from(n) {
+                let Some((index, _)) =
+                    candidates
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|(_, (host, group, _))| {
+                            (
+                                group.is_some_and(|id| groups.contains(&id)),
+                                hosts.contains(host),
+                            )
+                        })
+                else {
+                    break;
+                };
+                let (host, group, hop) = candidates.remove(index);
+                hosts.insert(host);
+                if let Some(id) = group {
+                    groups.insert(id);
+                }
+                relays.push(hop);
+            }
         }
         if let Some(n) = limit {
             relays.truncate(usize::from(n));
