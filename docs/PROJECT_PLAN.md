@@ -1255,6 +1255,10 @@ and the invited Beta review remain separate checks.
   A read-only trial reported the same torn queue twice with unchanged
   bytes and modification times. It refused a running router, a different
   fingerprint, linked queue files and a mismatched volume marker.
+  The optional `--against ORIGINAL_DIR` comparison also caught a missing
+  queue, a one-second expiry change and a one-byte difference in a file
+  whose size and timestamp still matched. Comparing a profile with itself
+  failed.
   After restart, the original delivered the queued DM once.
   `wbg router doctor` warns when startup could only read part of a mailbox
   queue. A busy TCP port leaves the queue intact for the next

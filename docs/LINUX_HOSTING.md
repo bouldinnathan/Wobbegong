@@ -198,17 +198,29 @@ is stopped. Leave the original backup untouched.
 wbg router verify-mailbox
 ```
 
-Compare the fingerprint with your separate record. For a different
-directory, you can check both in one command. Enter just the saved
-`SHA256:…` fingerprint when prompted, without the router address.
+Compare the fingerprint with your separate record. When both directories
+are available, keep the original and restored copy stopped. Use the next
+command to compare every queue with the original, including its exact
+modification time. That timestamp controls expiry. A backup tool that
+rounds or resets timestamps can change how long queues survive.
+
+Enter just the saved `SHA256:…` fingerprint, without the router address.
+If the original is unavailable, leave its prompt blank for a structural
+check of the restored directory alone.
 
 ```sh
 (
   printf 'Restored router directory: '
   IFS= read -r restored_router &&
+  printf 'Stopped original directory (Enter if unavailable): ' &&
+  IFS= read -r original_router &&
   printf 'Fingerprint recorded before backup: ' &&
-  IFS= read -r saved_fingerprint &&
-  wbg --data-dir "${restored_router:?Enter the restored directory}" router verify-mailbox --expect-fingerprint "${saved_fingerprint:?Enter the recorded fingerprint}"
+  IFS= read -r saved_fingerprint || exit 1
+  set -- --expect-fingerprint "${saved_fingerprint:?Enter the recorded fingerprint}"
+  if [ -n "$original_router" ]; then
+    set -- "$@" --against "$original_router"
+  fi
+  wbg --data-dir "${restored_router:?Enter the restored directory}" router verify-mailbox "$@"
 )
 ```
 
@@ -217,14 +229,18 @@ mailbox and storage markers. Keep `daemon.lock` in the backup. The check
 opens no database or network connection. It reports only the public fingerprint
 and aggregate counts. A queue can hold messages, receipts and retries.
 
-- **Exit 0** means the available queues passed the structural checks. A
-  missing queue or an older complete copy can pass. This cannot verify
-  the contents, age of the backup, hosted media or delivery.
-- **Exit 1** warns about empty or incomplete files, expiry or excess data.
-  Startup may discard entries. Compare with another stopped copy first.
+- **Exit 0** means the available queues passed the structural checks.
+  With `--against`, the identity, volume marker, queue names, bytes and
+  modification times also matched. Without the original, a wholly missing
+  queue can pass. Neither check proves freshness, validates hosted media
+  or confirms delivery.
+- **Exit 1** warns about a difference between copies, empty or incomplete
+  files, expiry or excess data. Startup may discard entries. Keep both
+  copies stopped and check the backup first.
 - **Exit 2** means the check could not confirm the profile or inspect it
   safely. Check the fingerprint, owner, private permissions, volume markers
-  and directory contents. Linked or unexpected files, more than 2,048
+  and directory contents. A comparison needs two distinct directories.
+  Linked or unexpected files, more than 2,048
   queues or over 128 MiB of queue files stop the scan. Avoid deleting
   files or creating missing markers to silence an error.
 

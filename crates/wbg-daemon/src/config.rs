@@ -1975,6 +1975,16 @@ mod stopped_mailbox {
         pub incomplete_queues: usize,
         /// A queue or the aggregate inventory exceeds the normal retention limits.
         pub over_capacity: bool,
+        /// Equality of identity, volume, queue names, write times and contents
+        /// when the caller also selected a separate stopped original.
+        pub matches_original: Option<bool>,
+    }
+
+    struct QueueSet {
+        _lease: File,
+        key: [u8; 32],
+        volume: [u8; 32],
+        queues: std::ops::Range<usize>,
     }
 
     #[derive(Default)]
@@ -2031,7 +2041,12 @@ mod stopped_mailbox {
             RouterBinding::read_id(&path)?.ok_or(DaemonError::InvalidRouterMailbox)
         }
 
-        fn profile(&mut self, selected: &Path, root: &Path, queues: &Path) -> Result<[u8; 32]> {
+        fn profile(
+            &mut self,
+            selected: &Path,
+            root: &Path,
+            queues: &Path,
+        ) -> Result<([u8; 32], [u8; 32])> {
             let role = root.join(PROFILE_ROLE_FILENAME);
             self.track(&role, false)?;
             let mut stored = Vec::new();
@@ -2071,10 +2086,10 @@ mod stopped_mailbox {
                     return Err(DaemonError::InvalidRouterMailbox);
                 }
             }
-            Ok(key)
+            Ok((key, id))
         }
 
-        fn inspect(&mut self, dir: &Path) -> Result<RouterMailboxReport> {
+        fn open(&mut self, dir: &Path) -> Result<QueueSet> {
             // Strip trailing separators so a final symlink cannot be followed
             // as an intermediate directory. A symlinked home is still usable.
             let selected: PathBuf = std::path::absolute(dir)?.components().collect();
@@ -2083,7 +2098,7 @@ mod stopped_mailbox {
             let lease = lock_vault_copy(&root)?;
             unchanged(&lock, &lease.metadata()?)?;
             let queues = self.pin(&root.join("mailboxes"))?;
-            let key = self.profile(&selected, &root, &queues)?;
+            let (key, volume) = self.profile(&selected, &root, &queues)?;
             let first = self.entries.len();
             let mut bytes = 0_u64;
             for entry in fs::read_dir(&queues)? {
@@ -2106,14 +2121,70 @@ mod stopped_mailbox {
                     return Err(DaemonError::InvalidRouterMailbox);
                 }
             }
+            self.entries[first..].sort_unstable_by(|a, b| a.0.file_name().cmp(&b.0.file_name()));
+            Ok(QueueSet {
+                _lease: lease,
+                key,
+                volume,
+                queues: first..self.entries.len(),
+            })
+        }
+
+        fn same_queues(&self, copy: &QueueSet, original: &QueueSet) -> Result<bool> {
+            if copy.key != original.key
+                || copy.volume != original.volume
+                || copy.queues.len() != original.queues.len()
+            {
+                return Ok(false);
+            }
+            let mut left = vec![0; 64 * 1024];
+            let mut right = vec![0; left.len()];
+            for ((a, ma), (b, mb)) in self.entries[copy.queues.clone()]
+                .iter()
+                .zip(&self.entries[original.queues.clone()])
+            {
+                // Startup uses the last modification time to expire idle mail.
+                if a.file_name() != b.file_name()
+                    || ma.len() != mb.len()
+                    || ma.modified()? != mb.modified()?
+                {
+                    return Ok(false);
+                }
+                let mut first = open_private_local_file(a)?;
+                let mut second = open_private_local_file(b)?;
+                unchanged(ma, &first.metadata()?)?;
+                unchanged(mb, &second.metadata()?)?;
+                let mut remaining = ma.len();
+                while remaining > 0 {
+                    let n = remaining.min(left.len() as u64) as usize;
+                    first.read_exact(&mut left[..n])?;
+                    second.read_exact(&mut right[..n])?;
+                    if left[..n] != right[..n] {
+                        return Ok(false);
+                    }
+                    remaining -= n as u64;
+                }
+            }
+            Ok(true)
+        }
+
+        fn inspect(&mut self, dir: &Path, against: Option<&Path>) -> Result<RouterMailboxReport> {
+            // Hold both leases and use the same inode registry for both
+            // directories. An alias of the original is not a backup.
+            let copy = self.open(dir)?;
+            let original = against.map(|path| self.open(path)).transpose()?;
             // Check the aggregate budget before parsing. Open just one queue at
             // a time so a full router does not need 1,024 free descriptors.
             let now = std::time::SystemTime::now();
             let mut report = RouterMailboxReport {
-                key,
+                key: copy.key,
+                matches_original: original
+                    .as_ref()
+                    .map(|source| self.same_queues(&copy, source))
+                    .transpose()?,
                 ..Default::default()
             };
-            for (path, before) in &self.entries[first..] {
+            for (path, before) in &self.entries[copy.queues] {
                 let file = open_private_local_file(path)?;
                 unchanged(before, &file.metadata()?)?;
                 let queue = inspect_mailbox_queue(file, now)?;
@@ -2135,16 +2206,22 @@ mod stopped_mailbox {
     }
 
     /// Inspect a stopped Linux router without opening its databases or changing any queue.
+    /// If supplied, the original must be stopped and distinct from the selected copy.
     /// This checks frame structure, not delivery or recipient authentication.
     ///
     /// # Errors
     /// Refuses busy, unsafe, unbound or changing profiles, unknown queue entries,
     /// and scans exceeding twice the normal queue count or disk byte limit.
-    pub fn verify_router_mailbox(dir: &Path) -> Result<RouterMailboxReport> {
-        Inputs::default().inspect(dir).map_err(|error| match error {
-            DaemonError::DataDirInUse => error,
-            _ => DaemonError::InvalidRouterMailbox,
-        })
+    pub fn verify_router_mailbox(
+        dir: &Path,
+        against: Option<&Path>,
+    ) -> Result<RouterMailboxReport> {
+        Inputs::default()
+            .inspect(dir, against)
+            .map_err(|error| match error {
+                DaemonError::DataDirInUse => error,
+                _ => DaemonError::InvalidRouterMailbox,
+            })
     }
 }
 

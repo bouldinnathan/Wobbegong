@@ -1598,8 +1598,16 @@ enum RouterDisplay {
 
 #[cfg(target_os = "linux")]
 fn verify_router_mailbox(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
-    const USAGE: &str = "Usage: wbg [--data-dir DIR] router verify-mailbox [--expect-fingerprint SHA256:…]. Stop the router before checking its mailbox.";
-    let expected = match args {
+    const USAGE: &str = "Usage: wbg [--data-dir DIR] router verify-mailbox [--against ORIGINAL_DIR] [--expect-fingerprint SHA256:…]. Stop the router before checking its mailbox.";
+    let mut args = args.to_vec();
+    let original = take_opt(&mut args, "--against")?;
+    if original
+        .as_ref()
+        .is_some_and(|path| path.trim().is_empty() || path.starts_with('-'))
+    {
+        return Err(USAGE.into());
+    }
+    let expected = match args.as_slice() {
         [] => None,
         [flag, fingerprint]
             if flag == "--expect-fingerprint" && fingerprint.starts_with("SHA256:") =>
@@ -1608,9 +1616,9 @@ fn verify_router_mailbox(dir: &Path, args: &[String]) -> Result<ExitCode, String
         }
         _ => return Err(USAGE.into()),
     };
-    let report = wbg_daemon::config::verify_router_mailbox(dir).map_err(|error| match error {
+    let report = wbg_daemon::config::verify_router_mailbox(dir, original.as_deref().map(Path::new)).map_err(|error| match error {
         DaemonError::DataDirInUse => "Router profile is busy. Stop the router and any other check on this profile first.",
-        _ => "Could not safely inspect the mailbox. Keep the backup untouched. Check the router directory, private permissions, identity and volume markers, queue files and scan limits.",
+        _ => "Could not safely inspect the mailbox. Keep the backup untouched. Check the router directory, private permissions, identity and volume markers, queue files and scan limits. Use separate directories for a comparison.",
     })?;
     let fingerprint = wbg_daemon::relay_trust::fingerprint(&report.key);
     if expected.is_some_and(|value| value != &fingerprint) {
@@ -1630,9 +1638,21 @@ fn verify_router_mailbox(dir: &Path, args: &[String]) -> Result<ExitCode, String
         report.expired_queues,
         if report.over_capacity { "yes" } else { "no" }
     );
-    println!(
-        "This read-only check cannot detect missing queues, prove freshness or confirm delivery."
-    );
+    match report.matches_original {
+        Some(true) => println!(
+            "The router identity, volume marker, queue files and expiry timestamps match the selected original."
+        ),
+        Some(false) => {
+            eprintln!(
+                "Mailbox mismatch. The router, volume marker, queue files or expiry timestamps differ. Keep both copies stopped and check the backup before starting."
+            );
+            return Ok(ExitCode::FAILURE);
+        }
+        None => println!(
+            "A wholly missing queue can pass this check. Use --against ORIGINAL_DIR to compare with a separate stopped router."
+        ),
+    }
+    println!("This read-only check cannot prove freshness or confirm delivery.");
     if report.incomplete_queues != 0 || report.expired_queues != 0 || report.over_capacity {
         eprintln!(
             "Startup may discard queued data. Keep this backup untouched and compare with another stopped copy before starting."
@@ -4125,7 +4145,8 @@ fn usage_text() -> &'static str {
         "  router links               Show uptime, peer activity, retries, links and return paths\n",
         "  router status              Inspect the router without selecting a chat vault\n",
         "  router doctor              Check local routing, mailbox and media status privately\n",
-        "  router verify-mailbox [--expect-fingerprint SHA256:…]   Inspect a stopped Linux router before startup\n",
+        "  router verify-mailbox [--against ORIGINAL_DIR] [--expect-fingerprint SHA256:…]\n",
+        "                            Inspect a stopped Linux router before startup\n",
         "  router traffic [--json]    Show seven days of local forwarding, mailbox and media activity\n",
         "  router traffic share       Let the linked account read new traffic totals for up to one hour\n",
         "  router traffic stop-sharing  End access to traffic totals immediately\n",
