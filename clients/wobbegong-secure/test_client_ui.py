@@ -2256,10 +2256,13 @@ class WobbegongSecureClientTests(unittest.TestCase):
             },
         ]
         mock_state.messages_index["seed-read-msg-1"] = mock_state.dm_messages["WBG0:peer_bob_99"][0]
+        mock_state.messages_index["seed-legacy-unconfirmed"] = mock_state.dm_messages["WBG0:peer_bob_99"][1]
         orig_publish = self.mock_daemon.state.publish_event
 
         def _hooked_publish(event_name: str, data: dict[str, object]) -> None:
             if event_name == "message_edited" and data.get("body") == "Edited while the stream was down":
+                return
+            if event_name == "message_deleted" and data.get("message_id") == "seed-legacy-unconfirmed":
                 return
             orig_publish(event_name, data)
             if event_name == "channel_message":
@@ -2710,6 +2713,7 @@ const sharedCommonsTransfers = [];
 const mediaDownloads = [];
 const savedDownloadNames = [];
 const storageInventoryCalls = [];
+let releaseInventoryPage = null;
 const storageCleanupCalls = [];
 let offlineCacheFailure = "quota";
 const draftReleaseCalls = [];
@@ -3429,6 +3433,9 @@ globalThis.window = {
         }], next: body.after ? null : { row_id: 120, index: 1 } });
       }
       storageInventoryCalls.push(body);
+      if (body.filename === "held inventory") {
+        await new Promise(resolve => { releaseInventoryPage = resolve; });
+      }
       if (body.filename === "older only" && !body.after) {
         return Response.json({ entries: [], next: { row_id: 99, index: 0 } });
       }
@@ -5556,8 +5563,17 @@ if (desktopAlerts.length !== displayedNotifications || alertChimes !== chimesBef
   throw new Error("A muted DM must play no chime and display no notification");
 }
 
+await document.dispatch("keydown", { key: "k", ctrlKey: true });
+const cachedQuery = byId.get("search-query-input");
+cachedQuery.value = "Older delivery attempt";
+await cachedQuery.dispatch("input");
+const cachedResults = byId.get("search-results-list");
+if (!collectText(cachedResults).includes(cachedQuery.value)) {
+  throw new Error("Expected a cached result for the inactive conversation before disconnection");
+}
 const interruptedUnreadStream = fixtureEventStream;
 interruptedUnreadStream.abort();
+await alertsFixturePost("/api/v1/messages/seed-legacy-unconfirmed/delete", {});
 const missedDm = await (await alertsFixturePost("/api/v1/fixture/incoming-dm", {
   contact_id: bobAlertsContact, silent: true,
 })).json();
@@ -5565,6 +5581,14 @@ await waitForUi(() => fixtureEventStream !== interruptedUnreadStream &&
   byId.get("stream-status-label").textContent === "NDJSON Live" &&
   byId.get("btn-phone-chats").textContent === "Chats (2)",
   "A missed DM must be counted after reconnect without a live message event");
+if (cachedQuery.value !== "Older delivery attempt" || collectText(cachedResults).includes(cachedQuery.value)) {
+  throw new Error("A missed deletion must clear the inactive DM excerpt while preserving the search query");
+}
+await cachedQuery.dispatch("input");
+if (collectText(cachedResults).includes(cachedQuery.value)) {
+  throw new Error("Repeating a search must not revive an inactive DM from before the gap");
+}
+await document.dispatch("keydown", { key: "Escape" });
 await alertsFixturePost("/api/v1/dms/" + encodeURIComponent(bobAlertsContact) + "/read",
   { message_id: missedDm.message_id });
 await waitForUi(() => byId.get("btn-phone-chats").textContent === "Chats (1)",
@@ -9040,6 +9064,18 @@ if (storageInventoryCalls.at(-1).filename !== null || storageInventoryCalls.at(-
     !collectText(localCopies).includes("Damaged copy")) {
   throw new Error("Clearing the filename must restore the unfiltered local inventory");
 }
+copyFilename.value = "held inventory";
+const staleInventory = copySearch.dispatch("submit");
+await waitForUi(() => releaseInventoryPage, "Expected an outstanding inventory search");
+await alertsFixturePost("/api/v1/messages/first-attachment/delete", {});
+await waitForUi(() => byId.get("local-media-inventory").classList.contains("hidden"),
+  "Deleting a file reference must invalidate the outstanding inventory page");
+releaseInventoryPage();
+await staleInventory;
+if (localCopies.children.length || copyFilename.value) {
+  throw new Error("A delayed inventory response must not restore a deleted filename or its actions");
+}
+await byId.get("btn-manage-local-media").click();
 copyFilename.value = "temporary filter";
 await globalThis.document.dispatch("keydown", { key: "Escape" });
 if (copyFilename.value) throw new Error("Closing inventory must clear the filename filter");

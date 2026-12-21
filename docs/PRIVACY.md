@@ -322,6 +322,12 @@ Changing the duration leaves existing deadlines alone. Choosing **Off**
 and confirming cancels remaining timers for this DM. It cannot bring
 back deleted content. Edits and retries do not restart a timer.
 
+When a browser reconnects after missing updates, it reloads the current
+DM page and clears older search excerpts and file previews. Unsent text
+stays in the composer. You may need to select an earlier quote or shared
+file again if the refreshed page cannot confirm it. Reopen **Manage local
+copies** to see a fresh list.
+
 The app checks about every 15 seconds while the vault is unlocked.
 If the app was closed or locked, it removes overdue content at the next
 unlock before showing history. A suspended or older app, storage errors

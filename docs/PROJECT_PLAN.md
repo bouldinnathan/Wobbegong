@@ -856,6 +856,9 @@ no credit. Keep payouts, markets and outside compute disabled.
   received DM from the local vault without changing the sender's copy.
   [Local DM timers](PRIVACY.md#local-dm-timers) also cancel queued edits
   and reactions. The sender rechecks the deadline before forwarding.
+  After a missed removal, reconnecting cleared an inactive DM's cached
+  search excerpt. An inventory reply delayed past deletion could no
+  longer restore the filename or its actions.
   Shared retention policies, edit and retraction windows and full restore
   checks remain open.
 

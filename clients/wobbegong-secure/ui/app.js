@@ -550,6 +550,7 @@
     eventReconnectTimer: null,
     eventBackoffMs: 500,
     streamConnected: false,
+    missedEvents: false,
 
     call: {
       deckOpen: false,
@@ -1264,12 +1265,14 @@
   // page before checking for another message that still grants the same file.
   function clearDeletedReferences(removed) {
     if (!removed.size) return;
+    if (localMediaInventory && (localMediaInventory.busy ||
+        localMediaInventory.messageIds?.some(id => removed.has(id)))) {
+      clearLocalMediaInventory();
+    }
     const keys = new Set();
     for (const [id, attachments] of removed) {
       for (const changes of state.pendingHistoryReads) changes.set(id, { deleted: true });
       for (const attachment of attachments) keys.add(attachmentKey(attachment));
-      updateReplyDrafts(id, { deleted: true });
-      state.consentedMessageEmbeds.delete(id);
     }
     for (const [key, entry] of state.decryptedMediaCache) {
       for (const id of entry.pagedSources?.keys() || []) {
@@ -1279,6 +1282,18 @@
         }
       }
     }
+    clearMessageViews(removed);
+    invalidateMessageSearch(removed);
+    evictUnreferencedMedia(keys);
+  }
+
+  // A missing page is not a tombstone. Drop outdated previews without
+  // marking any row deleted in a history request that may still be in flight.
+  function clearMessageViews(removed) {
+    for (const draft of state.composeDrafts.values()) {
+      if (removed.has(draft.reply?.message_id)) draft.reply = null;
+    }
+    for (const id of removed.keys()) state.consentedMessageEmbeds.delete(id);
     if (removed.has(state.sharedVideoActivity?.messageId)) clearSharedVideoActivity();
     if ([lightboxMessageId, youtubeReview?.watch?.messageId, dmReport?.id, dmDeletion?.review.message_id, offlineDm?.id,
          relayRepairView?.target?.messageId, attachmentShare?.messageId, state.watchSession?.messageId]
@@ -1296,8 +1311,6 @@
     }
     state.stagedAttachments = state.stagedAttachments.filter(entry =>
       !removed.has(entry.source?.messageId) && !removed.has(entry.reusedAttachment?.message_id));
-    invalidateMessageSearch(removed);
-    evictUnreferencedMedia(keys);
     renderComposeStaging();
   }
 
@@ -3116,6 +3129,7 @@
         return;
       }
       view.next = page.next;
+      view.messageIds = page.entries.map(copy => copy.message_id);
       const emptyMessage = page.next ? "No local copies matched in these messages. Choose Older messages to keep looking." :
         view.filename ? "No matching local copies." : "No local copies.";
       for (const copy of page.entries) {
@@ -5079,6 +5093,7 @@
     startAt = anchor !== null && anchor === state.dmHistory?.anchor && state.dmHistory?.startAt === true,
     before = null,
     page = null,
+    preserveScroll = false,
   } = {}) {
     const scope = currentScope();
     if (!state.unlocked || scope?.kind !== "dm" || scope.id !== contactId) {
@@ -5095,6 +5110,10 @@
     const session = state.mediaSession;
     const isCurrent = () => state.unlocked && state.mediaSession === session && state.dmHistory === history;
     const inConversation = () => state.navMode === "dm" && state.activeContactId === contactId;
+    const timeline = el("message-timeline");
+    const top = timeline.scrollTop;
+    const first = preserveScroll && timeline.scrollHeight - top - timeline.clientHeight > 32
+      ? timeline.firstElementChild?.dataset.messageId : null;
     history.loading = true;
     if (before === null) {
       // Pages are replaceable. Keep just the sources of cached URLs so a
@@ -5133,8 +5152,10 @@
       }
       renderCommonsLinkPreview();
       renderTimeline(before !== null);
-      if (before === null && startAt) {
-        el("message-timeline").scrollTop = 0;
+      if (first && timeline.firstElementChild?.dataset.messageId === first) {
+        timeline.scrollTop = top;
+      } else if (before === null && startAt) {
+        timeline.scrollTop = 0;
       }
       if (before === null && !anchor) {
         await markVisibleConversationRead();
@@ -5316,6 +5337,7 @@
       state.eventAbortController = null;
     }
     state.streamConnected = false;
+    state.missedEvents = false;
     clearRouterInvitationCopy();
     clearSharedVideoActivity();
     refreshRelayReportNotes();
@@ -5334,6 +5356,52 @@
         ensureEventStream();
       }
     }, waitMs);
+  }
+
+  // Resubscription refreshes only the visible DM page. Discard cached
+  // matches from other pages and recheck open views against the new page
+  // before resuming playback. Keep draft text and independent file grants.
+  function resetDmSnapshots() {
+    clearLocalMediaInventory();
+    invalidateMessageSearch(new Set(timelineSearchMatches
+      .filter(item => item.scopeKind === "dm").map(item => item.messageId)));
+    const stale = new Set();
+    const keys = new Set();
+    for (const [key, messages] of state.messagesByScope) {
+      if (!key.startsWith("dm:")) continue;
+      for (const message of messages) {
+        stale.add(message.message_id);
+        for (const att of message.attachments) keys.add(attachmentKey(att));
+      }
+      state.messagesByScope.delete(key);
+    }
+    if (currentScope()?.kind !== "dm") state.dmHistory = null;
+    for (const [key, entry] of state.decryptedMediaCache) {
+      if (!entry.pagedSources?.size) continue;
+      for (const id of entry.pagedSources.keys()) stale.add(id);
+      entry.pagedSources.clear();
+      keys.add(key);
+    }
+    for (const [key, draft] of state.composeDrafts) {
+      if (key.startsWith("dm:") && draft.reply) stale.add(draft.reply.message_id);
+    }
+    for (const entry of state.stagedAttachments) {
+      if (entry.source) stale.add(entry.source.messageId);
+      if (entry.reusedAttachment) stale.add(entry.reusedAttachment.message_id);
+    }
+    if (state.watchSession?.allowSync) stale.add(state.watchSession.messageId);
+    if (youtubeReview?.watch) stale.add(youtubeReview.watch.messageId);
+    if (savedMediaSearch) searchSavedMedia();
+    return () => {
+      for (const [key, messages] of state.messagesByScope) {
+        if (!key.startsWith("dm:")) continue;
+        for (const message of messages) {
+          if (!message.deleted) stale.delete(message.message_id);
+        }
+      }
+      if (stale.size) clearMessageViews(stale);
+      evictUnreferencedMedia(keys);
+    };
   }
 
   function ensureEventStream() {
@@ -5383,6 +5451,7 @@
         clearDmStorageEstimate();
         const pendingEvents = [];
         const scope = currentScope();
+        const reconcile = state.missedEvents && resetDmSnapshots();
         const snapshots = [refreshContacts(), refreshDmUnreadCounts()];
         const spaceSnapshot = refreshSpaces(controller.signal).then(() => {
           if (current() && scope?.kind === "channel" &&
@@ -5396,12 +5465,21 @@
         if (!el("modal-discord-archive").classList.contains("hidden")) {
           snapshots.push(refreshSavedDiscordChannels());
         }
-        if (scope?.kind === "dm") {
-          snapshots.push(refreshDmHistory(scope.id));
-        }
+        const dmPage = scope?.kind === "dm" ? refreshDmHistory(scope.id, { preserveScroll: true }) : null;
+        if (reconcile) {
+          const finish = () => {
+            controller.signal.removeEventListener("abort", finish);
+            if (state.unlocked && state.mediaSession === session) reconcile();
+          };
+          controller.signal.addEventListener("abort", finish, { once: true });
+          snapshots.push(Promise.resolve(dmPage).finally(() => {
+            if (!controller.signal.aborted) finish();
+          }));
+        } else if (dmPage) snapshots.push(dmPage);
         void Promise.all([spaceSnapshot, Promise.allSettled(snapshots)]).then(() => {
           if (current()) {
             state.streamConnected = true;
+            state.missedEvents = false;
             state.eventBackoffMs = 500;
             refreshRelayReportNotes();
             renderInspectorMembersPane();
@@ -5462,6 +5540,7 @@
         if (state.eventAbortController === controller) {
           state.eventAbortController = null;
           state.streamConnected = false;
+          state.missedEvents = true;
           clearRouterInvitationCopy();
           refreshRelayReportNotes();
           clearDmStorageEstimate();
@@ -19672,6 +19751,9 @@
     el("rail-dm-home").addEventListener("click", () => {
       if (state.watchSession || youtubeReview?.watch) {
         closeModals();
+      }
+      if (state.activeContactId && state.dmHistory?.contactId !== state.activeContactId) {
+        return selectDmContact(state.activeContactId, false);
       }
       state.navMode = "dm";
       state.activeThreadRootId = null;
