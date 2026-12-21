@@ -9557,7 +9557,7 @@
     return wrap;
   }
 
-  function renderVideoOpenControls(att, message, attachmentIndex, isCurrent) {
+  function videoPlaybackActions(att, message, attachmentIndex, isCurrent) {
     const supportsRanges = supportsVideoRanges(att);
     const canSaveWhilePlaying = supportsRanges && message.scope_kind === "dm";
     const session = state.mediaSession;
@@ -9578,6 +9578,12 @@
       const url = videoRangeUrl(message.message_id, attachmentIndex);
       openWatchSession(message, attachmentIndex, { url, filename: att.filename, attachment: att, copyStatus });
     };
+    return { canOpen, openRangePlayer, canSaveWhilePlaying, supportsRanges, session };
+  }
+
+  function renderVideoOpenControls(att, message, attachmentIndex, isCurrent) {
+    const { canOpen, openRangePlayer, canSaveWhilePlaying, supportsRanges, session } =
+      videoPlaybackActions(att, message, attachmentIndex, isCurrent);
     const controls = renderAttachmentOpenControls(att, supportsRanges ? openRangePlayer : null, isCurrent, canSaveWhilePlaying);
     if (canSaveWhilePlaying) {
       const save = makeEl("button", "btn btn-xs btn-secondary dm-video-save", "Save as you watch");
@@ -11815,6 +11821,54 @@
     return option;
   }
 
+  function canPairVideos(small, original) {
+    return supportsVideoRanges(small) && supportsVideoRanges(original) &&
+      !small.commons_source && !original.commons_source && small.blob_cid && original.blob_cid &&
+      small.media_key && original.media_key && small.media_key !== original.media_key &&
+      canonicalMediaCid(small.blob_cid) !== canonicalMediaCid(original.blob_cid) &&
+      Number.isSafeInteger(small.total_bytes) && Number.isSafeInteger(original.total_bytes) &&
+      small.total_bytes > 0 && small.total_bytes < original.total_bytes;
+  }
+
+  function renderVideoChoice(card, att, message, isCurrent) {
+    if (message.scope_kind !== "dm" || !supportsVideoRanges(att)) return;
+    const files = message.attachments;
+    if (att.smaller_video_for) {
+      const original = files.find(file => file.blob_cid === att.smaller_video_for);
+      if (original && canPairVideos(att, original)) {
+        card.appendChild(makeEl("p", "muted-note", "Sender’s smaller version of " +
+          original.filename + videoSizeLabel(original) + ". Actions here apply to the smaller file."));
+      }
+      return;
+    }
+    const index = files.findIndex(file => file.smaller_video_for === att.blob_cid && canPairVideos(file, att));
+    if (index < 0) return;
+    const small = files[index];
+    const key = attachmentKey(small);
+    const valid = () => {
+      if (!isCurrent()) return false;
+      const file = findMessageById(message.message_id)?.attachments?.[index];
+      return file?.smaller_video_for === att.blob_cid && attachmentKey(file) === key;
+    };
+    const { canOpen, openRangePlayer } = videoPlaybackActions(small, message, index, valid);
+    const panel = makeEl("div", "video-choice");
+    const button = makeEl("button", "btn btn-xs btn-primary", "Play smaller version" + videoSizeLabel(small));
+    button.type = "button";
+    button.addEventListener("click", async () => {
+      if (!canOpen() || button.disabled || !card.contains(button)) return;
+      button.disabled = true;
+      try {
+        await openRangePlayer();
+      } finally {
+        button.disabled = !canOpen();
+      }
+    });
+    panel.appendChild(button);
+    panel.appendChild(makeEl("span", "muted-note", "The sender paired “" + small.filename +
+      "” with this original. The contents may differ. Other actions on this card use the original."));
+    card.appendChild(panel);
+  }
+
   function renderAttachmentElement(att, message, attachmentIndex) {
     const card = makeEl("div", "attachment-card");
     const revision = state.channelRemovalRevisions.get(message.scope_id);
@@ -11844,6 +11898,7 @@
     );
     metaRow.appendChild(makeEl("span", "attachment-cid", shortId(String(att.blob_cid || "64KiB-AEAD"))));
     card.appendChild(metaRow);
+    renderVideoChoice(card, att, message, isCurrent);
     if (state.unlocked && message.message_id && att.blob_cid && att.media_key) {
       card.appendChild(renderRelayCopyCheck(message, attachmentIndex, filename, att.blob_cid));
     }
@@ -13357,6 +13412,58 @@
     }
   }
 
+  function draftVideoChoices(staged) {
+    const uploads = staged.filter(entry => entry.draftScope?.kind === "dm" &&
+      !entry.source && !entry.reusedAttachment && supportsVideoRanges(entry.attachment) && !entry.attachment.commons_source);
+    // Store the exact choice on the smaller draft only. Removing either
+    // file retires the association, including after another picker opens.
+    const taken = new Set();
+    for (const entry of uploads) {
+      if (!entry.smallerVideoFor) continue;
+      const original = uploads.find(file => file.attachment.blob_cid === entry.smallerVideoFor);
+      if (!original || taken.has(entry) || taken.has(original) || !canPairVideos(entry.attachment, original.attachment)) {
+        delete entry.smallerVideoFor;
+      } else {
+        taken.add(entry);
+        taken.add(original);
+      }
+    }
+    return uploads.flatMap(entry => {
+      if (taken.has(entry) && !entry.smallerVideoFor) return [];
+      const originals = uploads.filter(file => (!taken.has(file) || file.attachment.blob_cid === entry.smallerVideoFor) &&
+        canPairVideos(entry.attachment, file.attachment));
+      return originals.length ? [{ entry, originals }] : [];
+    });
+  }
+
+  function renderDraftVideoChoices(container, staged) {
+    for (const { entry, originals } of draftVideoChoices(staged)) {
+      const file = entry.attachment;
+      const label = makeEl("label", "video-choice");
+      label.appendChild(makeEl("span", "", "Offer “" + file.filename + "”" + videoSizeLabel(file) + " as a smaller version"));
+      const select = makeEl("select", "field-input");
+      const empty = makeEl("option", "", "Keep as a separate video");
+      empty.value = "";
+      select.appendChild(empty);
+      for (const { attachment } of originals) {
+        const option = makeEl("option", "", "Pair with " + attachment.filename + videoSizeLabel(attachment));
+        option.value = attachment.blob_cid;
+        select.appendChild(option);
+      }
+      select.value = entry.smallerVideoFor || "";
+      select.disabled = Boolean(entry.sending);
+      select.addEventListener("change", () => {
+        if (!state.unlocked || entry.sending || !container.contains(select) ||
+            !stagedAttachmentsForScope(currentScope()).includes(entry)) return;
+        entry.smallerVideoFor = select.value;
+        renderComposeStaging();
+      });
+      label.appendChild(select);
+      label.appendChild(makeEl("span", "muted-note", "Both files use storage and upload quota. Pair only versions of the same video."));
+      container.appendChild(label);
+    }
+  }
+
   function renderComposeStaging() {
     renderComposeConnection();
     const draft = activeComposeDraft();
@@ -13424,6 +13531,7 @@
       });
     }
 
+    if (scope?.kind === "dm" && staged.length) renderDraftVideoChoices(attWrap, staged);
     const embedWrap = el("compose-embed-preview");
     embedWrap.replaceChildren();
     if (draft?.embed) {
@@ -19594,9 +19702,16 @@
 
     const { revision, reply, embed } = draft;
     const replyToId = reply?.message_id || null;
+    if (scope.kind === "dm") draftVideoChoices(staged);
     const attachments = staged.filter(({ reusedAttachment }) => !reusedAttachment)
-      .map(({ attachment, altText }) => altText === undefined ? attachment :
-        { ...attachment, alt_text: altText.trim() || undefined });
+      .map(({ attachment, altText, smallerVideoFor }) => {
+        const file = { ...attachment };
+        // A reused file never inherits a relationship to an earlier DM.
+        delete file.smaller_video_for;
+        if (scope.kind === "dm" && smallerVideoFor) file.smaller_video_for = smallerVideoFor;
+        if (altText !== undefined) file.alt_text = altText.trim() || undefined;
+        return file;
+      });
     const references = { gif: [], video: [], image: [], commons: [] };
     for (const { reusedAttachment, reusedAttachmentKind, altText } of staged) {
       if (reusedAttachment) {

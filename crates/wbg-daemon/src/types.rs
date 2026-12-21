@@ -706,6 +706,10 @@ pub struct AttachmentRef {
         deserialize_with = "deserialize_alt_text"
     )]
     pub alt_text: Option<String>,
+    /// Sender-designated smaller video for this exact original ciphertext ID
+    /// in the same DM message. This label grants no access to another file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smaller_video_for: Option<String>,
 }
 
 fn deserialize_alt_text<'de, D: serde::Deserializer<'de>>(

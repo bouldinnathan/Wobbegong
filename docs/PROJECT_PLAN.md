@@ -671,7 +671,9 @@ keeps the same account through restarts, network changes and updates.
   Desktop ranges retained parallel reads. Retry restores the last known
   position, speed and paused state if the player resets during a failure.
   A simulated browser reset left shared playback at the original position.
-  Saved previews stayed local. Adaptive renditions, device
+  Saved previews stayed local. A sender can pair a [smaller DM video](MEDIA.md#offer-a-smaller-video-in-a-dm)
+  with the original. The receiver selected the smaller file without a
+  provider lookup or full download of the original. Adaptive renditions, device
   codec coverage and hardware decoding remain open.
 - [x] MEDIA-04 Synchronize play, pause, seek, late join and reconnect for uploads and authorized YouTube sessions.
 - [ ] MEDIA-05 Replace periodic capture frames with endpoint-encrypted, congestion-controlled audio and video. Verify native capture, consent and reconnect.
@@ -706,8 +708,9 @@ keeps the same account through restarts, network changes and updates.
   [Original video downloads](MEDIA.md#download-an-original-video) preserve
   the uploaded bytes in the desktop and paired browser. Android's export
   request and file type checks cover the extra containers. Verification
-  with the system picker, alternative renditions and temporary demand-based
-  copies remain open.
+  with the system picker, automatic quality selection and temporary
+  demand-based copies remain open. Senders can supply a smaller version
+  explicitly. Sharing one file leaves its association with the other behind.
 - [ ] MEDIA-14 Add temporary guest meetings, host controls, listen-only broadcasts and device handoff. Distinguish public streams and gate recording and transcripts on consent.
 
   Development clients support [private owner broadcasts](MEDIA.md#private-owner-broadcasts)
@@ -1099,6 +1102,11 @@ installations remain open.
   Both argument orders stopped before creating files. A conflicting lock
   command left the intended account unlocked. A misplaced folder option
   cannot become a DM or channel post by accident.
+
+  The packaged Linux launcher opens a named account with
+  `wbg --profile work desktop`. Creation requires `--new` and an unused
+  or empty profile. A missing account never starts signup implicitly.
+  Named launches use per-vault Chromium storage or private Firefox windows.
 
   Development builds keep [automatic DM video saving](PRIVACY.md#automatic-dm-video-saving)
   separate for each vault in a browser. Chromium opened two accounts

@@ -9778,6 +9778,46 @@ if (![findSharedVideo, followSharedVideo].every((button) => button.classList.con
 }
 await contactButton("cara").click();
 
+{
+  const clips = [new File(["large recording"], "desk-original.mp4", { type: "video/mp4" }),
+    new File(["clip"], "phone-version.webm", { type: "video/webm" })];
+  const pick = () => findNodes(attachmentList, n => n.tagName === "SELECT")[0];
+  const loadFiles = async files => {
+    await mediaButton.click();
+    mediaInput.files = files;
+    await mediaInput.dispatch("change");
+  };
+  await loadFiles(clips);
+  const select = pick();
+  if (!select || select.value || select.children.length !== 2 ||
+      !select.children[1].textContent.includes("desk-original.mp4")) {
+    throw new Error("Separate uploads must stay independent until explicitly paired within a DM");
+  }
+  select.value = select.children[1].value;
+  await select.dispatch("change");
+  await findNodes(attachmentList, n => n.classList?.contains("banner-close"))[0].click();
+  if (pick()) throw new Error("Removing the original must retire its pairing");
+  await loadFiles([clips[0]]);
+  if (pick().value) throw new Error("A replacement file must require a new pairing choice");
+  const replacement = pick();
+  replacement.value = replacement.children[1].value;
+  await replacement.dispatch("change");
+  const external = commonsRequests.length;
+  const downloads = mediaDownloads.length;
+  await mainForm.dispatch("submit");
+  const smaller = () => findNodes(byId.get("message-timeline"), n =>
+    n.tagName === "BUTTON" && n.textContent.startsWith("Play smaller version"))[0];
+  await waitForUi(smaller, "The offered smaller version must be playable from the original");
+  if (!smaller().textContent.includes("4 B")) throw new Error("Show the cost before starting playback");
+  await smaller().click();
+  if (!watchPlayer.src.startsWith("/media/video/") || !watchPlayer.src.endsWith("/0") ||
+      watchPlayer.getAttribute("aria-label") !== "phone-version.webm" ||
+      commonsRequests.length !== external || mediaDownloads.length !== downloads) {
+    throw new Error("Play smaller must request only the selected stream and never fetch the original or contact a provider");
+  }
+  await document.dispatch("keydown", { key: "Escape" });
+}
+
 if (fakeDocEl.dataset.theme !== "abyssal-slate") {
   throw new Error("Expected default theme abyssal-slate, got: " + fakeDocEl.dataset.theme);
 }

@@ -4801,17 +4801,23 @@ async fn saved_gif_is_previewed_locally_and_staged_for_another_dm() {
         ("mkv", "video/matroska"),
         ("legacy.mkv", "video/x-matroska"),
     ];
+    let clip_contents = |extension: &str| match extension {
+        "mp4" => "video inventory fixture original",
+        "ogv" => "video inventory fixture longer original",
+        _ => "video inventory fixture",
+    };
     for (extension, mime) in video_formats
         .into_iter()
         .chain([("bin", "application/octet-stream")])
     {
+        let contents = clip_contents(extension);
         let (code, uploaded) = alice_api
             .post(
                 "/api/v1/media/upload",
                 json!({
                     "filename": format!("Uploaded lantern.{extension}"),
                     "mime": mime,
-                    "data_b64": STANDARD.encode(b"video inventory fixture"),
+                    "data_b64": STANDARD.encode(contents),
                 }),
             )
             .await;
@@ -4832,6 +4838,37 @@ async fn saved_gif_is_previewed_locally_and_staged_for_another_dm() {
     attachments.push(uploaded_image.clone());
     let bob_path = format!("/api/v1/dms/{}", pct_seg(&ids[1]));
     let cara_path = format!("/api/v1/dms/{}", pct_seg(&ids[2]));
+    // The sender can offer two independent uploads, never a missing original,
+    // the same key under a different encoding, a chain or a second alternative.
+    let standalone_clip = attachments[3].clone();
+    let larger = attachments[4].clone();
+    attachments[3]["smaller_video_for"] = larger["blob_cid"].clone();
+    let small = &attachments[3];
+    let mut same_key = larger.clone();
+    same_key["media_key"] = json!(hex::encode_upper(
+        wbg_crypto::decode_wbg0_fixed::<32>(small["media_key"].as_str().unwrap()).unwrap()
+    ));
+    let mut middle = larger.clone();
+    middle["smaller_video_for"] = attachments[5]["blob_cid"].clone();
+    let mut second = attachments[6].clone();
+    second["smaller_video_for"] = larger["blob_cid"].clone();
+    let mut attributed_video = larger.clone();
+    attributed_video["commons_source"] = saved_video["commons_source"].clone();
+    let mut equal = larger.clone();
+    equal["total_bytes"] = small["total_bytes"].clone();
+    for invalid in [
+        json!([small]),
+        json!([small, same_key]),
+        json!([small, middle, attachments[5]]),
+        json!([small, larger, second]),
+        json!([small, attributed_video]),
+        json!([small, equal]),
+    ] {
+        let (code, _) = alice_api
+            .post(&format!("{bob_path}/send"), json!({"attachments":invalid}))
+            .await;
+        assert_eq!(code, 400);
+    }
     // A newly staged capability is already bound to Bob before its first send.
     assert_eq!(
         alice_api
@@ -4885,7 +4922,11 @@ async fn saved_gif_is_previewed_locally_and_staged_for_another_dm() {
     assert_eq!(code, 200);
     let uploaded_videos = uploaded_videos["entries"].as_array().unwrap();
     assert_eq!(uploaded_videos.len(), video_formats.len());
-    for (entry, (extension, mime)) in uploaded_videos.iter().zip(video_formats) {
+    // The inventory ranks larger stored copies first. Equal sizes keep
+    // their attachment order, including the smaller WebM alternative.
+    let mut expected_formats = video_formats;
+    expected_formats.sort_by_key(|(ext, _)| std::cmp::Reverse(clip_contents(ext).len()));
+    for (entry, (extension, mime)) in uploaded_videos.iter().zip(expected_formats) {
         assert_eq!(entry["filename"], format!("Uploaded lantern.{extension}"));
         let path = format!(
             "/media/video/{}/{}/local",
@@ -4917,6 +4958,7 @@ async fn saved_gif_is_previewed_locally_and_staged_for_another_dm() {
         .await;
     assert_eq!(excluded["entries"], json!([]));
     let uploaded_clip = &source["message"]["attachments"][3];
+    assert_eq!(uploaded_clip["smaller_video_for"], larger["blob_cid"]);
     let clip_cid = &uploaded_clip["blob_cid"];
     let video_path = format!("/api/v1/messages/{}/attachments/3", pct_seg(message_id));
     let stage_video = format!("{video_path}/stage-saved-video");
@@ -4948,6 +4990,7 @@ async fn saved_gif_is_previewed_locally_and_staged_for_another_dm() {
     assert_eq!(code, 200);
     let copy = &copied["attachment"];
     assert_eq!(copy["mime"], uploaded_clip["mime"]);
+    assert!(copy.get("smaller_video_for").is_none());
     assert_ne!(copy["blob_cid"], *clip_cid);
     assert_ne!(copy["media_key"], uploaded_clip["media_key"]);
     let (code, read) = alice_api
@@ -5310,9 +5353,10 @@ async fn saved_gif_is_previewed_locally_and_staged_for_another_dm() {
         bob_api.get(&alice_path).await.1["messages"]
             .as_array()
             .is_some_and(|messages| {
-                messages
-                    .iter()
-                    .any(|message| message["message_id"] == message_id)
+                messages.iter().any(|message| {
+                    message["message_id"] == message_id
+                        && message["attachments"][3]["smaller_video_for"] == larger["blob_cid"]
+                })
             })
     })
     .await;
@@ -5601,7 +5645,7 @@ async fn saved_gif_is_previewed_locally_and_staged_for_another_dm() {
         .post(&format!("{bob_path}/send-once"), reuse_video.clone())
         .await;
     assert_eq!(code, 200);
-    assert_eq!(reused["message"]["attachments"], json!([uploaded_clip]));
+    assert_eq!(reused["message"]["attachments"], json!([standalone_clip]));
     let (code, retried) = alice_api
         .post(&format!("{bob_path}/send-once"), reuse_video.clone())
         .await;

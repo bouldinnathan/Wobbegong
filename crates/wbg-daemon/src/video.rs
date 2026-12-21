@@ -370,6 +370,70 @@ pub(crate) fn playable_video_type(attachment: &AttachmentRef) -> Result<&'static
     Ok(content_type)
 }
 
+/// A sender's pairing is only a display hint. Both files must be independent,
+/// playable uploads in this message. Never resolve a label against a vault,
+/// provider or relay, and never substitute a file during a range request.
+pub(crate) fn validate_video_choices(
+    scope: MessageScopeKind,
+    attachments: &[AttachmentRef],
+) -> Result<()> {
+    if !attachments
+        .iter()
+        .any(|file| file.smaller_video_for.is_some())
+    {
+        return Ok(());
+    }
+    let invalid = || {
+        DaemonError::InvalidInput(
+            "Pair a smaller uploaded video with one larger original in the same DM message.".into(),
+        )
+    };
+    if scope != MessageScopeKind::Dm {
+        return Err(invalid());
+    }
+
+    // Count aliases of the same ciphertext together. Unrelated duplicate
+    // files remain legal, but an ambiguous slot cannot be part of a pair.
+    let mut slots = BTreeMap::new();
+    for file in attachments {
+        let cid = parse_wbg0_or_hex_32(&file.blob_cid).map_err(|_| invalid())?;
+        slots
+            .entry(cid)
+            .and_modify(|slot| *slot = None)
+            .or_insert(Some(file));
+    }
+    // Taking each slot once rules out fan-out, chains and cycles.
+    let mut take = |id: &str| {
+        let cid = parse_wbg0_or_hex_32(id).map_err(|_| invalid())?;
+        let file = slots.remove(&cid).flatten().ok_or_else(invalid)?;
+        if file.blob_cid != id || file.commons_source.is_some() {
+            return Err(invalid());
+        }
+        playable_video_type(file)?;
+        let key = Zeroizing::new(parse_wbg0_or_hex_32(&file.media_key).map_err(|_| invalid())?);
+        Ok((file.total_bytes, key))
+    };
+    for file in attachments {
+        if let Some(id) = &file.smaller_video_for {
+            let (small_bytes, small_key) = take(&file.blob_cid)?;
+            let (original_bytes, original_key) = take(id)?;
+            if small_bytes >= original_bytes || *small_key == *original_key {
+                return Err(invalid());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Unsupported peer hints must not hide a message or change its attachments.
+pub(crate) fn sanitize_video_choices(scope: MessageScopeKind, attachments: &mut [AttachmentRef]) {
+    if validate_video_choices(scope, attachments).is_err() {
+        for file in attachments {
+            file.smaller_video_for = None;
+        }
+    }
+}
+
 impl DaemonCore {
     // The native picker names a message and a slot, never a filesystem path
     // or a raw capability. A surviving grant elsewhere cannot replace it.

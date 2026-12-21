@@ -88,7 +88,9 @@ use crate::types::{
     StatusResponse, VaultStatus, VerifyContactRequest, VerifyContactResponse,
     WATCH_LINK_NO_ATTACHMENT, WatchSyncRequest, WatchSyncSignal, format_receipt_pascal,
 };
-use crate::video::{MediaChunkCache, playable_video_type};
+use crate::video::{
+    MediaChunkCache, playable_video_type, sanitize_video_choices, validate_video_choices,
+};
 
 #[path = "media_placement.rs"]
 mod media_placement;
@@ -241,6 +243,7 @@ impl UnlockedRuntime {
         if attachments.is_empty() {
             return Ok(());
         }
+        validate_video_choices(scope, attachments)?;
         let mut cids = BTreeSet::new();
         let mut keys = Zeroizing::new(Vec::with_capacity(attachments.len()));
         for attachment in attachments {
@@ -5255,6 +5258,9 @@ impl DaemonCore {
                     ));
                 }
                 require_attachment_cid(&attachment, &reference.blob_cid)?;
+                // A saved selection reuses this file alone. A pairing belongs
+                // only to the original message, even within the same DM.
+                attachment.smaller_video_for = None;
                 if let Some(text) = reference.alt_text.as_deref().map(str::trim) {
                     attachment.alt_text = (!text.is_empty()).then(|| text.to_owned());
                 }
@@ -5633,13 +5639,14 @@ impl DaemonCore {
                 sender_alias,
                 body,
                 reply_to_id,
-                attachments,
+                mut attachments,
                 embed,
                 created_at_ms,
                 receipt_key,
                 ..
             } => {
                 let reply_route = PrivateRoute::from_bytes(&contact.route_blob)?;
+                sanitize_video_choices(MessageScopeKind::Dm, &mut attachments);
                 let attachments_json = serde_json::to_string(&attachments)?;
                 let embed_json = match &embed {
                     Some(e) => serde_json::to_string(e)?,
@@ -7954,12 +7961,14 @@ impl DaemonCore {
     }
 
     pub(crate) fn build_message_view(vault: &VaultDb, rec: &MessageRecord) -> Result<MessageView> {
-        let attachments: Vec<AttachmentRef> =
+        let mut attachments: Vec<AttachmentRef> =
             if rec.deleted || rec.attachments_json.trim().is_empty() {
                 Vec::new()
             } else {
                 serde_json::from_str(&rec.attachments_json).unwrap_or_default()
             };
+        // This path also reads older vault records and merged Space history.
+        sanitize_video_choices(rec.scope_kind, &mut attachments);
         let embed: Option<EmbedPreview> = if rec.deleted || rec.embed_json.trim().is_empty() {
             None
         } else {
@@ -8351,6 +8360,7 @@ impl EncryptedAttachment {
                 sha256_or_b3: Some(encode_wbg0_string(cap.plaintext_blake3())),
                 commons_source,
                 alt_text,
+                smaller_video_for: None,
             },
             cid,
             replica_handle,

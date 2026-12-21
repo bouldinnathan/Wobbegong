@@ -2115,7 +2115,7 @@ impl DaemonCore {
                 (fresh, Zeroizing::new(plain))
             };
 
-            let wire: ChannelWirePayload = decode_cbor_slice(&plain_bytes)?;
+            let mut wire: ChannelWirePayload = decode_cbor_slice(&plain_bytes)?;
             if wire.message_id != msg_id
                 || wire.space_id != space_id
                 || wire.channel_id != channel_id
@@ -2220,6 +2220,10 @@ impl DaemonCore {
                     (InboundChannelAction::NoOp, owner_slot2)
                 }
             } else {
+                crate::video::sanitize_video_choices(
+                    MessageScopeKind::Channel,
+                    &mut wire.attachments,
+                );
                 let attachments_json = serde_json::to_string(&wire.attachments)?;
                 let embed_json = match &wire.embed {
                     Some(e) => serde_json::to_string(e)?,

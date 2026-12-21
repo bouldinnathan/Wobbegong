@@ -1940,6 +1940,25 @@ body.pairing {
   margin-top: 4px;
 }
 
+.video-choice {
+  display: grid;
+  gap: 6px;
+  padding: 10px;
+  background: var(--accent-emerald-dim);
+  border-radius: var(--radius-sm);
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.video-choice select {
+  max-width: 100%;
+  min-width: 0;
+}
+.video-choice .btn {
+  justify-self: start;
+  min-height: 38px;
+}
+
 .compose-row {
   display: flex;
   flex-wrap: wrap;

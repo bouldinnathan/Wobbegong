@@ -216,6 +216,27 @@ Choose **Remove local copy** and confirm to free the
 local bytes. Other messages using the same file lose their offline copy on
 this device. Relay copies keep their own retention policy.
 
+### Offer a smaller video in a DM
+
+In a development build, attach two versions from your device to the same
+DM draft. For example, attach the original MP4 and a smaller WebM you
+made for a phone. Both need a format that supports playback in parts.
+Under the smaller file, change **Keep as a separate video** to **Pair
+with** the original. Check both names and sizes, then send. Removing
+either file cancels the pairing. Wobbegong does not convert the files or
+compare the footage. Both uploads use their own storage and router quota.
+
+The recipient can choose **Play smaller version** on the original’s card.
+Playback reads only the selected version. If it fails, Wobbegong won’t
+switch to the larger file. Normal save-as-you-watch settings apply to
+the selected video. To download, keep, share or seed a particular file,
+use that file’s own card. Reusing just one version in a new message
+doesn’t send its partner. Older apps show two independent attachments.
+
+Pairing is for direct uploads. Provider imports and saved references
+remain separate. A sender may pair different footage, so check the
+original before relying on an excerpt.
+
 ### Video transfer and playback
 
 In development builds, Wobbegong asks the browser locally whether it
