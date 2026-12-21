@@ -2585,6 +2585,8 @@ globalThis.document = {
 
 const unfurlCalls = [];
 const readCalls = [];
+let holdUnread = false;
+let releaseUnread;
 const typingCalls = [];
 const mediaUploads = [];
 let finishManualUpload = null;
@@ -3893,6 +3895,10 @@ globalThis.window = {
     }
     const headers = Object.assign({}, init.headers || {}, { Cookie: cookieHeader });
     const response = await globalThis.fetch(baseUrl + path, Object.assign({}, init, { headers }));
+    if (path === "/api/v1/dms/unread" && holdUnread) {
+      holdUnread = false;
+      await new Promise(resolve => { releaseUnread = resolve; });
+    }
     if (path.endsWith("/revoke-review") && mismatchRevokeRoster) {
       const review = await response.json();
       return Response.json({ ...review, members: [...review.members, "WBG0:unseen"] });
@@ -5358,10 +5364,16 @@ await waitForUi(() => byId.get("btn-phone-chats").textContent === "Chats",
   const alerts = desktopAlerts.length;
   const chimes = alertChimes;
   await byId.get("vault-status-pill").click();
+  // Queue the pre-message count until the newer alert is already visible.
+  holdUnread = true;
+  await document.dispatch("visibilitychange");
+  await waitForUi(() => releaseUnread, "Expected an in-flight unread count");
   const covered = await (await alertsFixturePost("/api/v1/fixture/incoming-dm", {
     contact_id: bobAlertsContact,
   })).json();
   const reads = () => readCalls.filter(call => call.message_id === covered.message_id).length;
+  await waitForUi(() => desktopAlerts.length === alerts + 1, "The new DM must alert before the old count arrives");
+  releaseUnread();
   await waitForUi(() => byId.get("btn-phone-chats").textContent === "Chats (1)" &&
     desktopAlerts.length === alerts + 1, "An incoming DM behind a dialog must remain unread and notify");
   await byId.get("btn-open-search").click();

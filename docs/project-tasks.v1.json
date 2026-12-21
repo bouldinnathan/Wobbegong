@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-21T06:44:01Z",
+  "updated_at": "2026-12-21T06:45:24Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Linux 0.1.4-2 (ddaabf5) passed signed upgrades. Public feeds remain on v0.1.3 pending approval. Hosted Android exported only locally authored Space text after consent. Account changes and rejoining invalidated the old file selection. The physical picker and replacement enrollment remain open."
+      "note": "Linux 0.1.4-2 (ddaabf5) passed signed upgrades. Public feeds remain on v0.1.3 pending approval. A stale count no longer dismisses a covered DM alert. Hosted Android checked account and membership before saving personal Space text. Physical picker and enrollment remain open."
     },
     {
       "id": "B-02",

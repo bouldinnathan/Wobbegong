@@ -176,6 +176,8 @@ records the recovery and publication history.
   In development builds, a dialog covering a DM keeps it unread. Chromium
   showed Delivered on the other client until the recipient closed Account
   and Vault. The visible conversation then sent one Read acknowledgment.
+  A delayed unread count from before the message arrived can no longer
+  dismiss its notification while the dialog is open.
 
 - [ ] DAY-06 [blocked] Restart locked and reopen the same history. Recover a disposable account from a trusted device and show what cannot be recovered without one.
 - [x] DAY-07 [released] Send a picture, GIF and small file. Preview, reopen and download the original bytes. Show a clear error if a copy is unavailable.

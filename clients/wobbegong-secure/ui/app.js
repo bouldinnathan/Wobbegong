@@ -1729,7 +1729,9 @@
       while (refresh.dirty && state.dmUnreadRefresh === refresh) {
         refresh.dirty = false;
         const res = await apiRequest("GET", "/api/v1/dms/unread").catch(() => null);
-        if (state.dmUnreadRefresh === refresh && res?.unread_counts) {
+        // A newer DM can arrive before this snapshot. Its old zero count
+        // would dismiss the new notification before the next refresh.
+        if (!refresh.dirty && state.dmUnreadRefresh === refresh && res?.unread_counts) {
           applyDmUnreadCounts(res.unread_counts);
         }
       }
