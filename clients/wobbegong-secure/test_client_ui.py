@@ -8340,6 +8340,35 @@ if (videoRelayChecks.length || checkVideoRelays.classList.contains("hidden")) {
   throw new Error("Reporting a partial local copy should offer a relay check without starting one");
 }
 {
+  const details = byId.get("watch-playback-details");
+  const stats = byId.get("watch-playback-stats");
+  let samples = 0;
+  sessionPlayer.videoWidth = 1280;
+  sessionPlayer.videoHeight = 720;
+  sessionPlayer.getVideoPlaybackQuality = () => {
+    samples++;
+    return { totalVideoFrames: 312, droppedVideoFrames: 4 };
+  };
+  await sessionPlayer.dispatch("resize");
+  if (samples || stats.textContent) throw new Error("Collapsed playback details must stay idle");
+  details.open = true;
+  await details.dispatch("toggle");
+  document.hidden = true;
+  await sessionPlayer.dispatch("resize");
+  document.hidden = false;
+  if (samples !== 1 || !["1280 × 720", "Total frames 312", "Dropped frames 4"].every(s => stats.textContent.includes(s))) {
+    throw new Error("Read the player's actual dimensions and frame counts only while visible");
+  }
+  delete sessionPlayer.getVideoPlaybackQuality;
+  await sessionPlayer.dispatch("resize");
+  if (!stats.textContent.includes("Frame counts unavailable") || !stats.textContent.includes("1280 × 720") ||
+      videoRelayChecks.length || videoRequests().length) {
+    throw new Error("Missing browser counters must leave resolution visible without fetching anything");
+  }
+  delete sessionPlayer.videoWidth;
+  delete sessionPlayer.videoHeight;
+}
+{
   const streamNote = byId.get("watch-stream-status");
   const retry = byId.get("btn-watch-retry-stream");
   const full = byId.get("btn-watch-open-full");
@@ -8369,6 +8398,9 @@ if (videoRelayChecks.length || checkVideoRelays.classList.contains("hidden")) {
     throw new Error("A sustained stall should offer retry and a separate full-file choice without fetching it");
   }
   await retry.click();
+  if (byId.get("watch-playback-details").open || byId.get("watch-playback-stats").textContent) {
+    throw new Error("Reloading a source must clear its playback details");
+  }
   // Simulate a browser resetting playback as it reloads the range source.
   sessionPlayer.currentTime = 0;
   sessionPlayer.playbackRate = 1;
@@ -9875,6 +9907,9 @@ await contactButton("cara").click();
   }
   const switchVersion = byId.get("btn-watch-switch-version");
   const smallUrl = watchPlayer.src;
+  const fallback = byId.get("watch-fallback");
+  if (!fallback.disabled || fallback.checked) throw new Error("Never upgrade a smaller file automatically");
+  videoCopyStatus = { saved_chunks: 0, available_chunks: 0, total_chunks: 1 };
   const saves = videoRetentionCalls.length;
   if (byId.get("watch-version-choice").classList.contains("hidden") ||
       !switchVersion.textContent.includes("original (15 B)")) {
@@ -9893,6 +9928,30 @@ await contactButton("cara").click();
       watchSyncCalls.at(-1).attachment_index !== 0 || !switchVersion.textContent.includes("smaller version (4 B)")) {
     throw new Error("Switching must resume the exact paired original locally at the same time and speed");
   }
+  await waitForUi(() => !fallback.disabled, "Wait for the original's storage status before offering fallback");
+  if (fallback.checked) throw new Error("Automatic switching needs fresh consent");
+  fallback.checked = true;
+  await fallback.dispatch("change", { currentTarget: fallback });
+  videoStallTimeouts = new Map();
+  watchPlayer.readyState = 2;
+  await watchPlayer.dispatch("waiting");
+  const [brief] = videoStallTimeouts.values();
+  watchPlayer.currentTime = 12;
+  brief();
+  if (watchPlayer.src === smallUrl) throw new Error("Slow progress is not a stall");
+  await watchPlayer.dispatch("stalled");
+  const [switchAfterStall] = videoStallTimeouts.values();
+  switchAfterStall();
+  videoStallTimeouts = null;
+  await watchPlayer.dispatch("loadedmetadata");
+  if (watchPlayer.src !== smallUrl || watchPlayer.paused || watchPlayer.currentTime !== 12 ||
+      watchPlayer.playbackRate !== 1.5 || fallback.checked || !fallback.disabled) {
+    throw new Error("An opted-in stalled stream must switch once and resume the smaller file");
+  }
+  await switchVersion.click();
+  await watchPlayer.dispatch("loadedmetadata");
+  await waitForUi(() => !fallback.disabled, "Manual original must offer a fresh choice");
+  if (fallback.checked) throw new Error("A manual switch must not carry the last opt-in forward");
   watchPlayer.pause();
   watchPlayer.currentTime = 14;
   await switchVersion.click();

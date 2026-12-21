@@ -239,6 +239,18 @@ playback speed and pause state when possible. It ends sync with the previous
 video and leaves existing offline saves alone. A switch can use mobile data,
 but it won’t start an offline save. Reopen the message if its files changed.
 
+While streaming the original, you can also choose **Switch to the smaller
+version if playback stalls for 3 seconds**. This lasts for one viewing.
+Wobbegong waits for playback to stop advancing with too little data
+buffered. Pausing, seeking or leaving the player in the background
+won’t trigger a switch. The option turns off when you sync playback or
+save as you watch. It never switches back to the larger file automatically.
+
+Open **Playback details** to see resolution and, when the browser
+provides them, total and dropped frames. These readings stay on your
+device and clear when you close or switch the video. They can help
+compare versions but cannot confirm hardware acceleration.
+
 Pairing is for direct uploads. Provider imports and saved references
 remain separate. A sender may pair different footage, so check the
 original before relying on an excerpt.

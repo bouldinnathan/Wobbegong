@@ -1856,12 +1856,21 @@
         <div id="watch-version-choice" class="video-choice hidden">
           <span id="watch-current-version" class="muted-note" role="status"></span>
           <button type="button" id="btn-watch-switch-version" class="btn btn-sm btn-secondary" aria-describedby="watch-version-note"></button>
+          <label id="watch-fallback-choice" class="muted-note hidden">
+            <input type="checkbox" id="watch-fallback" autocomplete="off" aria-describedby="watch-version-note">
+            Switch to the smaller version if playback stalls for 3 seconds. This viewing only.
+          </label>
           <span id="watch-version-note" class="muted-note">The sender’s versions may differ. Switching stops playback sync and may use mobile data. It won’t start a new offline save.</span>
         </div>
         <p id="watch-stream-status" class="muted-note" role="status"></p>
         <p id="watch-copy-status" class="muted-note hidden" role="status"></p>
         <p id="watch-relay-status" class="muted-note hidden" role="status"></p>
         <ul id="watch-relay-details" class="relay-copy-details muted-note hidden" aria-label="Last relay check"></ul>
+        <details id="watch-playback-details">
+          <summary>Playback details</summary>
+          <p id="watch-playback-stats" aria-live="off"></p>
+          <p class="muted-note">These numbers stay on this device. Your browser chooses how to decode video. These readings can’t confirm whether it uses hardware acceleration.</p>
+        </details>
         <p id="watch-status" class="muted-note" role="status"></p>
         <div class="attachment-actions">
           <button type="button" id="btn-watch-share" class="btn btn-sm btn-primary">Share my playback</button>

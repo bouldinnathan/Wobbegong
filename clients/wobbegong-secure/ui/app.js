@@ -9782,6 +9782,21 @@
     }
   }
 
+  function canUseSmallerStream(watch) {
+    return Boolean(watch?.alternate?.smaller && watch.rangeUrl && !watch.fullSessionFile &&
+      !watch.mode && watch.copyStatus && !watch.savedOffline && !watch.copyStatus.saving_while_playing &&
+      !watch.retentionPending && !dmBlocked(watch.contactId));
+  }
+
+  function renderStreamFallback(watch) {
+    const eligible = canUseSmallerStream(watch);
+    if (watch && !eligible) watch.fallback = false;
+    el("watch-fallback-choice").classList.toggle("hidden", !eligible);
+    const checkbox = el("watch-fallback");
+    checkbox.checked = eligible && watch.fallback === true;
+    checkbox.disabled = !eligible;
+  }
+
   function switchWatchVersion() {
     const watch = state.watchSession;
     if (!watch?.alternate || activeModal !== el("modal-watch") || !state.unlocked ||
@@ -9818,6 +9833,7 @@
     const blocked = watch?.allowSync && dmBlocked(watch.contactId);
     const alternate = !blocked && watch?.alternate;
     el("watch-version-choice").classList.toggle("hidden", !alternate);
+    renderStreamFallback(watch);
     el("watch-current-version").textContent = alternate
       ? (alternate.smaller ? "Original" : "Smaller version") + " · " + watch.attachment.filename : "";
     el("btn-watch-switch-version").textContent = alternate
@@ -9831,6 +9847,7 @@
   }
 
   function renderWatchCopyStatus(watch) {
+    if (state.watchSession === watch) renderStreamFallback(watch);
     const note = el("watch-copy-status");
     const { attachment, copyStatus, savedOffline } = watch;
     const complete = savedOffline || watch.fullSessionFile ||
@@ -10253,6 +10270,18 @@
       session.stallTimer = null;
       // A stalled network fetch may be harmless while buffered video still plays.
       if (!session.fileSwitch && (player.paused || player.ended || player.currentTime !== position)) return;
+      // A fallback is one-way and bound to this exact live pair. It cannot
+      // interrupt a seek, switch a synchronized session or fetch an original.
+      if (session === state.watchSession && session.fallback && canUseSmallerStream(session) &&
+          !session.fileSwitch && !session.failedSwitch && !player.error && !player.seeking &&
+          player.readyState < 3 && !document.hidden && state.streamConnected &&
+          activeModal === el("modal-watch")) {
+        switchWatchVersion();
+        if (session !== state.watchSession) {
+          if (state.watchSession) showToast("Playback stalled. Switched to the smaller version.", "info");
+          return;
+        }
+      }
       playbackNotice(session, session.localOnly
         ? "Waiting for the saved copy. Retry reads only this device."
         : "Video is buffering. Retry the stream or check your router connection.", true, true);
@@ -10316,6 +10345,46 @@
     });
   }
 
+  function clearPlaybackDetails() {
+    el("watch-playback-details").open = false;
+    el("watch-playback-stats").textContent = "";
+  }
+
+  function refreshPlaybackDetails(periodic = false) {
+    const watch = state.watchSession;
+    if (!watch || !state.unlocked || watch.vaultSession !== state.mediaSession ||
+        document.hidden || !el("watch-playback-details").open) return;
+    // A browser can send dozens of timeupdate events per second. Sample only
+    // the current player, without scheduling any work between events.
+    const now = performance.now();
+    if (periodic && now < watch.nextDetailsSample) return;
+    watch.nextDetailsSample = now + 1000;
+    const player = watch.player;
+    const stats = el("watch-playback-stats");
+    if (player.readyState < 1) {
+      stats.textContent = "Waiting for video information.";
+      return;
+    }
+    const { videoWidth, videoHeight } = player;
+    const parts = [videoWidth > 0 && videoHeight > 0
+      ? "Resolution " + videoWidth + " × " + videoHeight : "Resolution unavailable"];
+    let quality;
+    try {
+      quality = player.getVideoPlaybackQuality?.();
+    } catch (_err) {
+      // Some browsers expose the API but cannot supply counters for this source.
+    }
+    if (Number.isSafeInteger(quality?.totalVideoFrames) && quality.totalVideoFrames >= 0) {
+      parts.push("Total frames " + quality.totalVideoFrames);
+    }
+    if (Number.isSafeInteger(quality?.droppedVideoFrames) && quality.droppedVideoFrames >= 0) {
+      parts.push("Dropped frames " + quality.droppedVideoFrames);
+    }
+    if (parts.length === 1) parts.push("Frame counts unavailable");
+    const text = parts.join(" · ");
+    if (stats.textContent !== text) stats.textContent = text;
+  }
+
   function retryVideoStream(session) {
     if (!state.unlocked || !session?.canRetry || !session.rangeUrl || session.fullSessionFile) return;
     const player = session.player;
@@ -10324,6 +10393,7 @@
     session.fileSwitch = session.failedSwitch || session.fileSwitch || playbackPosition(player);
     session.failedSwitch = null;
     playbackNotice(session, session.localOnly ? "Reopening the saved copy…" : "Retrying the stream…");
+    if (session === state.watchSession) clearPlaybackDetails();
     player.src = session.rangeUrl;
     watchForStall(session);
   }
@@ -10349,6 +10419,7 @@
       watch.failedSwitch = null;
       playbackNotice(watch);
       watch.fullSessionFile = true;
+      clearPlaybackDetails();
       player.src = result.url;
     }
     renderWatchCopyStatus(watch);
@@ -10626,6 +10697,7 @@
     watch.fileSwitch = null;
     playbackNotice(watch);
     state.watchSession = null;
+    clearPlaybackDetails();
     renderRelayProbeDetails(el("watch-relay-details"), null);
     const player = el("watch-video");
     player.pause();
@@ -20544,6 +20616,17 @@
       watchPlayer.addEventListener(event, scheduleWatchPlayback);
     }
     bindPlaybackRecovery(watchPlayer, () => state.watchSession);
+    const playbackDetails = el("watch-playback-details");
+    playbackDetails.addEventListener("toggle", () => {
+      if (playbackDetails.open) refreshPlaybackDetails();
+      else clearPlaybackDetails();
+    });
+    for (const event of ["loadedmetadata", "resize", "playing", "pause", "ended"]) {
+      watchPlayer.addEventListener(event, () => refreshPlaybackDetails());
+    }
+    watchPlayer.addEventListener("timeupdate", () => {
+      if (playbackDetails.open) refreshPlaybackDetails(true);
+    });
     watchPlayer.addEventListener("loadedmetadata", () => restoreWatchPlayback(state.watchSession));
     for (const event of ["loadedmetadata", "seeked", "ended"]) {
       watchPlayer.addEventListener(event, () => refreshWatchCopyStatus(state.watchSession));
@@ -20556,6 +20639,13 @@
     });
     el("btn-watch-retry-stream").addEventListener("click", () => retryVideoStream(state.watchSession));
     el("btn-watch-switch-version").addEventListener("click", switchWatchVersion);
+    el("watch-fallback").addEventListener("change", event => {
+      const watch = state.watchSession;
+      if (watch && activeModal === el("modal-watch") && canUseSmallerStream(watch)) {
+        watch.fallback = event.currentTarget.checked;
+      }
+      renderStreamFallback(watch);
+    });
     el("btn-saved-video-retry").addEventListener("click", () => retryVideoStream(savedVideoPreview));
     el("btn-watch-save-offline").addEventListener("click", () => openCompleteWatchFile(true));
     el("btn-watch-save-progress").addEventListener("click", toggleWatchVideoRetention);
@@ -21754,6 +21844,7 @@
     window.addEventListener("blur", clearRouterInvitationCopy);
     document.addEventListener("visibilitychange", () => {
       renderAndroidNetworkControls();
+      if (playbackDetails.open && !document.hidden) refreshPlaybackDetails();
       if (!document.hidden) refreshQuietHours();
       if (savedVideoPreview) renderSavedVideoStorage(savedVideoPreview);
       if (document.hidden) {
