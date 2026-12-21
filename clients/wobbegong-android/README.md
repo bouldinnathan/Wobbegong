@@ -115,12 +115,19 @@ open on Android 10 or later, charge to at least 60%, turn off battery saver
 and let the phone cool down. The active network must have validated internet
 access and be unmetered, noncellular and free of roaming. The app cannot
 verify the underlying network for a VPN, so optional transfers pause on a VPN.
-Android 8 and 9 lack the required thermal reading. Use **Refresh status**
-to check. Explicit messaging, playback and manual repairs can still use data.
+Android 8 and 9 lack the required thermal reading.
+
+If the panel says **Optional transfers paused**, tap **Why paused?** in a
+development build. Android shows the current reason, such as Battery Saver
+or a metered connection. If the reading is missing or stale, wait for a new
+one. Use **Refresh status** to update the panel. Opening the explanation
+does not change any settings. Explicit messaging, playback and manual
+repairs can still use data.
 
 The app uses Android's network state permission to check the connection.
-Only an allow or pause signal goes to the local engine. If the signal
-stops, permission expires within 15 seconds. The app provides no background
+The reason stays in Android. Only an allow or pause signal goes to the local
+engine. If the signal stops, permission expires within 15 seconds.
+The app provides no background
 router or storage service for other people.
 
 ## If Wobbegong cannot start

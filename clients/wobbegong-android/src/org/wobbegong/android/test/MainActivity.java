@@ -14,6 +14,7 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.WindowManager;
 import android.webkit.RenderProcessGoneDetail;
@@ -62,6 +63,8 @@ public final class MainActivity extends Activity {
     private Session active;
     private WebView webView;
     private AlertDialog restartPrompt;
+    private AlertDialog transferPrompt;
+    private final Runnable expireTransferStatus = this::renderTransferStatus;
     private Runnable startupTimeout;
     private Runnable unregisterSystemBack;
 
@@ -114,6 +117,7 @@ public final class MainActivity extends Activity {
     }
 
     private void stopClient() {
+        dismissTransferStatus();
         if (restartPrompt != null) {
             restartPrompt.dismiss();
             restartPrompt = null;
@@ -156,6 +160,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        dismissTransferStatus();
         if (unregisterSystemBack != null) {
             unregisterSystemBack.run();
         }
@@ -283,18 +288,66 @@ public final class MainActivity extends Activity {
             && view.getUrl() != null && isEngineOrigin(Uri.parse(view.getUrl()), session.uiPort);
     }
 
-    static final class RestartRequest {
-        static final String PATH = "/android/restart-network";
+    enum NativeRequest {
+        RESTART("/android/restart-network"),
+        TRANSFERS("/android/transfer-status");
 
-        static boolean allowed(boolean current, boolean mainFrame, boolean gesture, boolean redirect,
-                               String method, String path, String query, String fragment) {
+        final String path;
+
+        NativeRequest(String path) {
+            this.path = path;
+        }
+
+        boolean allowed(boolean current, boolean mainFrame, boolean gesture, boolean redirect,
+                        String method, String requestedPath, String query, String fragment) {
             return current && mainFrame && gesture && !redirect && "GET".equals(method)
-                && PATH.equals(path) && query == null && fragment == null;
+                && path.equals(requestedPath) && query == null && fragment == null;
+        }
+    }
+
+    private void showTransferStatus(WebView view, Session session) {
+        if (transferPrompt != null || restartPrompt != null || isFinishing() || isDestroyed()
+                || !currentPage(view, session)) return;
+        AlertDialog prompt = new AlertDialog.Builder(this)
+            .setTitle("Optional transfers")
+            .setMessage(TransferPolicy.UNKNOWN.message)
+            .setPositiveButton("Close", null)
+            .create();
+        prompt.setOnDismissListener(dialog -> {
+            if (transferPrompt == dialog) {
+                transferPrompt = null;
+                mainHandler.removeCallbacks(expireTransferStatus);
+            }
+        });
+        prompt.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        transferPrompt = prompt;
+        renderTransferStatus();
+        prompt.show();
+    }
+
+    private void dismissTransferStatus() {
+        mainHandler.removeCallbacks(expireTransferStatus);
+        if (transferPrompt != null) {
+            transferPrompt.dismiss();
+            transferPrompt = null;
+        }
+    }
+
+    private void renderTransferStatus() {
+        if (transferPrompt == null) return;
+        mainHandler.removeCallbacks(expireTransferStatus);
+        TransferSample sample = active == null ? null : active.transferSample;
+        long now = SystemClock.elapsedRealtime();
+        TransferPolicy reason = TransferSample.current(sample, now);
+        transferPrompt.setMessage(reason.message + "\n\nThese checks apply to queued offline saves, "
+            + "scheduled repairs and extra router copies. Keep Wobbegong open for transfers.");
+        if (reason != TransferPolicy.UNKNOWN) {
+            mainHandler.postDelayed(expireTransferStatus, sample.expiresAt - now);
         }
     }
 
     private void confirmNetworkRestart(WebView view, Session session) {
-        if (!currentPage(view, session) || restartPrompt != null) return;
+        if (!currentPage(view, session) || restartPrompt != null || transferPrompt != null) return;
         AlertDialog prompt = new AlertDialog.Builder(this)
             .setTitle("Apply saved network settings?")
             .setMessage("Restarting ends calls, clears unsent drafts and locks your vault. "
@@ -424,11 +477,16 @@ public final class MainActivity extends Activity {
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) {
                 Uri uri = request.getUrl();
                 if (!isEngineOrigin(uri, port)) return true;
-                if (RestartRequest.PATH.equals(uri.getEncodedPath())) {
-                    if (RestartRequest.allowed(currentPage(v, session), request.isForMainFrame(),
+                for (NativeRequest action : NativeRequest.values()) {
+                    if (!action.path.equals(uri.getEncodedPath())) continue;
+                    if (action.allowed(currentPage(v, session), request.isForMainFrame(),
                             request.hasGesture(), request.isRedirect(), request.getMethod(),
                             uri.getEncodedPath(), uri.getEncodedQuery(), uri.getEncodedFragment())) {
-                        v.post(() -> confirmNetworkRestart(v, session));
+                        if (action == NativeRequest.TRANSFERS) {
+                            v.post(() -> showTransferStatus(v, session));
+                        } else if (action == NativeRequest.RESTART) {
+                            v.post(() -> confirmNetworkRestart(v, session));
+                        }
                     }
                     return true;
                 }
@@ -461,17 +519,65 @@ public final class MainActivity extends Activity {
         view.loadUrl(url, Collections.singletonMap("X-Wbg-Ui-Bootstrap", token));
     }
 
-    // Applies only to queued offline saves and scheduled repairs of the user's media.
-    static final class TransferPolicy {
-        static boolean power(boolean charging, int percent, boolean saver, int thermal) {
-            return charging && percent >= 60 && percent <= 100 && !saver
-                && thermal >= PowerManager.THERMAL_STATUS_NONE
-                && thermal <= PowerManager.THERMAL_STATUS_LIGHT;
+    // The same decision supplies both the private explanation and the one-byte signal.
+    enum TransferPolicy {
+        READY("Phone conditions allow optional transfers. Other limits may still apply."),
+        UNKNOWN("Current phone conditions are unknown. Wait for a fresh reading."),
+        UNSUPPORTED("Optional transfers need Android 10 or later to check thermal conditions."),
+        NO_NETWORK("No active network confirmed. Connect to unmetered Wi-Fi with internet access."),
+        BLOCKED("Android is blocking network access. Check the app’s network permission."),
+        UNVALIDATED("Android has not confirmed internet access. Check your Wi-Fi connection."),
+        METERED("The connection is metered. Use an unmetered network."),
+        ROAMING("Android cannot confirm a non-roaming connection. Use unmetered Wi-Fi."),
+        CELLULAR("Mobile data is in use. Connect to unmetered Wi-Fi."),
+        VPN("A VPN can hide mobile data use. Keep it on if needed. Optional transfers will wait."),
+        CHARGING("Plug in the phone and keep it charging."),
+        BATTERY("Keep charging until the battery reaches at least 60%."),
+        SAVER("Battery Saver is on. Wait until it turns off."),
+        HOT("Let the phone cool down before optional transfers resume.");
+
+        final String message;
+
+        TransferPolicy(String message) {
+            this.message = message;
         }
 
-        static boolean network(boolean validated, boolean unmetered, boolean nonRoaming,
-                               boolean cellular, boolean vpn) {
-            return validated && unmetered && nonRoaming && !cellular && !vpn;
+        int signal() {
+            return this == READY ? '1' : '0';
+        }
+
+        static TransferPolicy power(boolean charging, int percent, boolean saver, int thermal) {
+            if (percent < 0 || percent > 100 || thermal < PowerManager.THERMAL_STATUS_NONE
+                    || thermal > PowerManager.THERMAL_STATUS_SHUTDOWN) return UNKNOWN;
+            if (thermal > PowerManager.THERMAL_STATUS_LIGHT) return HOT;
+            if (!charging) return CHARGING;
+            if (percent < 60) return BATTERY;
+            return saver ? SAVER : READY;
+        }
+
+        static TransferPolicy network(boolean validated, boolean unmetered, boolean nonRoaming,
+                                      boolean cellular, boolean vpn) {
+            if (vpn) return VPN;
+            if (cellular) return CELLULAR;
+            if (!unmetered) return METERED;
+            if (!nonRoaming) return ROAMING;
+            return validated ? READY : UNVALIDATED;
+        }
+    }
+
+    static final class TransferSample {
+        private static final long VALID_MS = 15_000;
+        final TransferPolicy reason;
+        final long expiresAt;
+
+        TransferSample(TransferPolicy reason, long now) {
+            this.reason = reason;
+            expiresAt = now + VALID_MS;
+        }
+
+        static TransferPolicy current(TransferSample sample, long now) {
+            return sample != null && now >= sample.expiresAt - VALID_MS && now < sample.expiresAt
+                ? sample.reason : TransferPolicy.UNKNOWN;
         }
     }
 
@@ -481,6 +587,15 @@ public final class MainActivity extends Activity {
         private Runnable stopTimeout;
         private volatile boolean stopped;
         private int uiPort;
+        private TransferSample transferSample;
+
+        private void publishTransferSample(TransferSample sample) {
+            mainHandler.post(() -> {
+                if (active != this || stopped) return;
+                transferSample = sample;
+                renderTransferStatus();
+            });
+        }
 
         // Network callbacks, periodic sampling and writes share one background
         // looper. Only the allow/pause byte goes to the app-private process.
@@ -491,8 +606,8 @@ public final class MainActivity extends Activity {
             private BatteryManager battery;
             private PowerManager power;
             private Network current;
-            private boolean blocked = true;
-            private boolean suitable;
+            private Boolean blocked;
+            private TransferPolicy networkState = TransferPolicy.UNKNOWN;
 
             TransferMonitor(OutputStream pipe) {
                 this.pipe = pipe;
@@ -527,8 +642,8 @@ public final class MainActivity extends Activity {
             @Override
             public void onAvailable(Network network) {
                 current = network;
-                blocked = true;
-                suitable = false;
+                blocked = null;
+                networkState = TransferPolicy.UNKNOWN;
                 refresh();
             }
 
@@ -551,12 +666,13 @@ public final class MainActivity extends Activity {
             @Override
             public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
                 if (!network.equals(current)) return;
-                suitable = eligible(caps);
+                networkState = networkPolicy(caps);
                 refresh();
             }
 
-            private boolean eligible(NetworkCapabilities caps) {
-                return caps != null && TransferPolicy.network(
+            private TransferPolicy networkPolicy(NetworkCapabilities caps) {
+                if (caps == null) return TransferPolicy.UNKNOWN;
+                return TransferPolicy.network(
                     caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
                     caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
                     caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING),
@@ -566,35 +682,48 @@ public final class MainActivity extends Activity {
             }
 
             private void refresh() {
+                publishTransferSample(null);
                 controls.removeCallbacks(this);
                 controls.post(this);
+            }
+
+            private TransferPolicy sampleConditions() {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return TransferPolicy.UNSUPPORTED;
+                if (connectivity == null) return TransferPolicy.UNKNOWN;
+                if (current == null) return TransferPolicy.NO_NETWORK;
+                if (blocked == null) return TransferPolicy.UNKNOWN;
+                if (blocked) return TransferPolicy.BLOCKED;
+                if (networkState != TransferPolicy.READY) return networkState;
+                // Recheck the active network outside platform callbacks, as for the engine.
+                if (!current.equals(connectivity.getActiveNetwork())) return TransferPolicy.UNKNOWN;
+                if (connectivity.isActiveNetworkMetered()) return TransferPolicy.METERED;
+                TransferPolicy network = networkPolicy(connectivity.getNetworkCapabilities(current));
+                if (network != TransferPolicy.READY) return network;
+                if (battery == null || power == null) return TransferPolicy.UNKNOWN;
+                return TransferPolicy.power(battery.isCharging(),
+                    battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY),
+                    power.isPowerSaveMode(), power.getCurrentThermalStatus());
             }
 
             @Override
             public void run() {
                 controls.removeCallbacks(this);
                 if (stopped) return;
-                boolean allow = false;
+                TransferPolicy reason = TransferPolicy.UNKNOWN;
                 try {
-                    // Read the active-network snapshot outside the platform callbacks.
-                    allow = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-                        && connectivity != null && current != null && !blocked && suitable
-                        && current.equals(connectivity.getActiveNetwork())
-                        && !connectivity.isActiveNetworkMetered()
-                        && eligible(connectivity.getNetworkCapabilities(current))
-                        && battery != null && power != null
-                        && TransferPolicy.power(battery.isCharging(),
-                            battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY),
-                            power.isPowerSaveMode(), power.getCurrentThermalStatus());
+                    reason = sampleConditions();
                 } catch (RuntimeException unavailable) {
                     // An unknown condition cannot grant a new transfer window.
                 }
                 if (stopped) return;
                 try {
-                    pipe.write(allow ? '1' : '0');
+                    TransferSample sample = new TransferSample(reason, SystemClock.elapsedRealtime());
+                    pipe.write(reason.signal());
                     pipe.flush();
+                    publishTransferSample(sample);
                     controls.postDelayed(this, 4_000);
                 } catch (IOException closed) {
+                    publishTransferSample(null);
                     // The engine also expires permission if it stops receiving updates.
                 }
             }

@@ -2160,9 +2160,11 @@ body.pairing {
 #mobile-media-limits .muted-note {
   line-height: 1.45;
 }
-#mobile-limit-settings .btn,
-#mobile-refresh {
-  min-height: 40px;
+#mobile-transfer-status {
+  flex-basis: 100%;
+}
+#mobile-media-limits .btn {
+  min-height: 44px;
 }
 #removed-contacts > .muted-note {
   margin: 6px 0;

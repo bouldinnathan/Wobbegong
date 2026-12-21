@@ -515,9 +515,11 @@ phone still needs checks for consent, interface changes, discovery, clipboard
 behavior and offline exchange.
 
 The Android trial has [per-device limits](../clients/wobbegong-android/README.md#limit-storage-and-transfers)
-and pauses optional media transfers. The host engine, phone-sized browser
-and Java policy checks passed. Confirm actual power and network transitions
-on a physical phone before marking MOB-08 verified.
+and pauses optional media transfers. **Why paused?** displays the first
+unmet condition in Android without sharing the reason with the engine
+or browser. The host engine, phone-sized browser and Java policy checks
+cover the controls. Confirm the native dialog and actual power and network
+transitions on a physical phone before marking MOB-08 verified.
 
 **Exit** — A linked GrapheneOS phone receives messages independently and
 keeps the same account through restarts, network changes and updates.

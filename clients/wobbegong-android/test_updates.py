@@ -138,7 +138,8 @@ import java.util.Locale;
 import org.wobbegong.android.test.AppUpdates.Policy;
 import org.wobbegong.android.test.DocumentExport.Source;
 import org.wobbegong.android.test.MainActivity.TransferPolicy;
-import org.wobbegong.android.test.MainActivity.RestartRequest;
+import org.wobbegong.android.test.MainActivity.TransferSample;
+import org.wobbegong.android.test.MainActivity.NativeRequest;
 import org.wobbegong.android.test.MainActivity.StartupRetry;
 public class Check {
     private static void documentExports() throws IOException {
@@ -265,32 +266,48 @@ public class Check {
         assert retry.take(true, false, true, false);
         assert !retry.take(true, false, true, false);   // Duplicate tap.
         assert new StartupRetry().take(true, false, true, false);
-        assert TransferPolicy.power(true, 60, false, 1);
-        assert TransferPolicy.power(true, 100, false, 0);
-        assert !TransferPolicy.power(false, 100, false, 0);
-        assert !TransferPolicy.power(true, 80, true, 0);
-        for (int percent : new int[] {Integer.MIN_VALUE, 59, 101}) {
-            assert !TransferPolicy.power(true, percent, false, 0);
+        assert TransferPolicy.power(true, 60, false, 1) == TransferPolicy.READY;
+        assert TransferPolicy.power(true, 100, false, 0) == TransferPolicy.READY;
+        assert TransferPolicy.power(false, 100, false, 0) == TransferPolicy.CHARGING;
+        assert TransferPolicy.power(true, 80, true, 0) == TransferPolicy.SAVER;
+        assert TransferPolicy.power(true, 59, false, 0) == TransferPolicy.BATTERY;
+        for (int percent : new int[] {Integer.MIN_VALUE, 101}) {
+            assert TransferPolicy.power(true, percent, false, 0) == TransferPolicy.UNKNOWN;
         }
-        for (int thermal : new int[] {-1, 2, 6}) {
-            assert !TransferPolicy.power(true, 80, false, thermal);
+        assert TransferPolicy.power(true, 80, false, -1) == TransferPolicy.UNKNOWN;
+        for (int thermal : new int[] {2, 6}) {
+            assert TransferPolicy.power(true, 80, false, thermal) == TransferPolicy.HOT;
         }
-        assert TransferPolicy.network(true, true, true, false, false);
-        assert !TransferPolicy.network(false, true, true, false, false);
-        assert !TransferPolicy.network(true, false, true, false, false);
-        assert !TransferPolicy.network(true, true, false, false, false);
-        assert !TransferPolicy.network(true, true, true, true, false);
-        assert !TransferPolicy.network(true, true, true, false, true);
-        String restart = "/android/restart-network";
-        assert RestartRequest.allowed(true, true, true, false, "GET", restart, null, null);
-        assert !RestartRequest.allowed(false, true, true, false, "GET", restart, null, null);
-        assert !RestartRequest.allowed(true, false, true, false, "GET", restart, null, null);
-        assert !RestartRequest.allowed(true, true, false, false, "GET", restart, null, null);
-        assert !RestartRequest.allowed(true, true, true, true, "GET", restart, null, null);
-        assert !RestartRequest.allowed(true, true, true, false, "POST", restart, null, null);
-        assert !RestartRequest.allowed(true, true, true, false, "GET", restart + "/", null, null);
-        assert !RestartRequest.allowed(true, true, true, false, "GET", restart, "", null);
-        assert !RestartRequest.allowed(true, true, true, false, "GET", restart, null, "");
+        assert TransferPolicy.network(true, true, true, false, false) == TransferPolicy.READY;
+        assert TransferPolicy.network(false, true, true, false, false) == TransferPolicy.UNVALIDATED;
+        assert TransferPolicy.network(true, false, true, false, false) == TransferPolicy.METERED;
+        assert TransferPolicy.network(true, true, false, false, false) == TransferPolicy.ROAMING;
+        assert TransferPolicy.network(true, true, true, true, false) == TransferPolicy.CELLULAR;
+        assert TransferPolicy.network(true, true, true, false, true) == TransferPolicy.VPN;
+        assert TransferSample.current(null, 1) == TransferPolicy.UNKNOWN;
+        for (TransferPolicy reason : TransferPolicy.values()) {
+            assert !reason.message.isEmpty();
+            assert reason.signal() == (reason == TransferPolicy.READY ? '1' : '0');
+            TransferSample sample = new TransferSample(reason, 100);
+            assert TransferSample.current(sample, 99) == TransferPolicy.UNKNOWN;
+            assert TransferSample.current(sample, 100) == reason;
+            assert TransferSample.current(sample, 15099) == reason;
+            assert TransferSample.current(sample, 15100) == TransferPolicy.UNKNOWN;
+        }
+        for (NativeRequest request : NativeRequest.values()) {
+            String path = request == NativeRequest.RESTART ? "/android/restart-network" : "/android/transfer-status";
+            assert request.allowed(true, true, true, false, "GET", path, null, null);
+            assert !request.allowed(false, true, true, false, "GET", path, null, null);
+            assert !request.allowed(true, false, true, false, "GET", path, null, null);
+            assert !request.allowed(true, true, false, false, "GET", path, null, null);
+            assert !request.allowed(true, true, true, true, "GET", path, null, null);
+            assert !request.allowed(true, true, true, false, "POST", path, null, null);
+            assert !request.allowed(true, true, true, false, "GET", path + "/", null, null);
+            assert !request.allowed(true, true, true, false, "GET", path, "", null);
+            assert !request.allowed(true, true, true, false, "GET", path, null, "");
+        }
+        assert !NativeRequest.RESTART.allowed(true, true, true, false, "GET", "/android/transfer-status", null, null);
+        assert !NativeRequest.TRANSFERS.allowed(true, true, true, false, "GET", "/android/restart-network", null, null);
         String updates = "/android/version-updates";
         assert Policy.canOpen(true, true, true, true, "GET", updates, null, null);
         assert !Policy.canOpen(false, true, true, true, "GET", updates, null, null);

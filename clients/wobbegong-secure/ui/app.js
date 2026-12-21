@@ -2180,6 +2180,7 @@
     el("mobile-refresh").disabled = false;
     el("mobile-limit-status").textContent = "";
     el("mobile-transfer-status").textContent = "";
+    el("mobile-pause-reason").classList.add("hidden");
     el("offline-mobile-paused").classList.add("hidden");
     for (const id of ["mobile-quota-mib", "mobile-relay-copy-limit"]) {
       el(id).value = el(id).defaultValue = "";
@@ -2191,6 +2192,7 @@
       mobileTransfers = value;
       const status = el("mobile-transfer-status");
       const text = value === "paused" ? "Optional transfers paused" : "Optional transfers allowed";
+      el("mobile-pause-reason").classList.toggle("hidden", !androidWebView || value !== "paused");
       if (status.textContent !== text) status.textContent = text;
     }
     el("offline-mobile-paused").classList.toggle("hidden", mobileTransfers !== "paused" || !offlineSaveView?.pending);
@@ -18924,6 +18926,12 @@
     el("mobile-quota-form").addEventListener("submit", event => saveMobileLimit(event, "quota_mib", el("mobile-quota-mib")));
     el("mobile-relay-form").addEventListener("submit", event => saveMobileLimit(event, "relay_copy_limit", el("mobile-relay-copy-limit")));
     el("mobile-refresh").addEventListener("click", refreshMediaStorageUsage);
+    el("mobile-pause-reason").addEventListener("click", event => {
+      if (state.unlocked && mobileTransfers === "paused" && activeModal === el("modal-vault") &&
+          el("mobile-media-limits").open && visibleAndroidTap(event)) {
+        window.location.assign("/android/transfer-status");
+      }
+    });
     el("btn-profile-disk-use").addEventListener("click", checkProfileDiskUse);
     el("btn-manage-local-media").addEventListener("click", toggleLocalMediaInventory);
     el("btn-offline-saves").addEventListener("click", toggleOfflineSaves);
