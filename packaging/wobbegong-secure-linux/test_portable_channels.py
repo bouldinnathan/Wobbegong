@@ -32,7 +32,8 @@ case "$source" in *.pkg.tar.zst*) : >"$HOME/package-fetch" ;; esac
 exec cp -- "$source" "$output"
 """
 
-# The staged programs must share one fresh profile, never the installed data.
+# Staging uses a fresh profile. An explicit current/start must keep the
+# installed profile locked through exec without inheriting WBG_DATA_DIR.
 STARTUP = """#!/usr/bin/python3 -I
 import os, sys
 from pathlib import Path
@@ -41,12 +42,26 @@ args = sys.argv[1:]
 if args == ["--help"]:
     sys.exit(0)
 home = Path(os.environ["HOME"])
-assert home.is_absolute() and home != Path("/home/user")
+assert home.is_absolute()
 assert not any(key.startswith("WBG_") for key in os.environ)
 pos = args.index("--data-dir")
 data = Path(args[pos + 1])
-assert data == home / "data" and not data.is_symlink()
 del args[pos:pos + 2]
+if home == Path("/home/user"):
+    import fcntl
+    profile = Path(sys.argv[0]).resolve().parent.parent
+    assert profile.parent == home and Path(sys.argv[0]).name == "wobbegong"
+    assert data.resolve() == profile / "data" and not data.is_symlink()
+    assert args[:3] == ["--ui-port", "0", "--allow-pinned-remote-relays"]
+    fd = os.open(profile, os.O_RDONLY | os.O_DIRECTORY)
+    fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("opened", profile.name, *args[3:])
+        sys.exit(0)
+    sys.exit("missing portable profile lock")
+assert data == home / "data" and not data.is_symlink()
 port = data / "ready-port"
 if Path(sys.argv[0]).name == "wbg":
     number = int(port.read_text())
@@ -310,8 +325,8 @@ class PortableChannels(unittest.TestCase):
             if Path(directory).is_dir():
                 command.extend(["--ro-bind", directory, directory])
 
-        def invoke(*args, expected=0, mounts=()):
-            result = subprocess.run([*command, *mounts, "--", "sh", "/install", *args],
+        def invoke(*args, expected=0, mounts=(), program=("sh", "/install")):
+            result = subprocess.run([*command, *mounts, "--", *program, *args],
                                     input="", capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
             return result
@@ -349,6 +364,16 @@ class PortableChannels(unittest.TestCase):
 
         fetched = home / "package-fetch"
 
+        def launch(profile, *args, reject=None):
+            result = invoke(*args, program=(f"/home/user/{profile.name}/current/start",),
+                            expected=1 if reject else 0)
+            if reject:
+                self.assertIn(reject, result.stderr)
+                self.assertNotIn("opened", result.stdout)
+            else:
+                self.assertEqual(result.stdout.strip(), " ".join(("opened", profile.name, *args)))
+            self.assertFalse(fetched.exists(), "launch tried to fetch a package")
+
         def check(status, *messages, args=("--check-portable", "stable"), installed="0.1.4-1"):
             fetched.unlink(missing_ok=True)
             result = invoke(*args, expected=status)
@@ -360,6 +385,9 @@ class PortableChannels(unittest.TestCase):
 
         check(0, "matches the signed offer")
         check(0, "matches the signed offer", args=("--check-portable-preview", preview))
+        launch(main)
+        launch(beta, "--no-open")
+        intact()
         # A native correction must warn a login that never saw the pause.
         # An older offer cannot erase that warning or affect portable installs.
         (root / "os-release").write_text("ID=arch\n")
@@ -437,6 +465,21 @@ class PortableChannels(unittest.TestCase):
         issue(paused=True)
         affected = ("Portable updates paused through 0.1.6-1", "installed version is affected")
         check(3, *affected)
+        launch(main, "--no-open", reject="Portable updates paused")
+        launch(beta)
+        state = home / ".local/state/wobbegong-installer"
+        notice = state / f"stable-x86_64-{stable}.through"
+        saved = notice.with_suffix(".saved")
+        notice.rename(saved)
+        notice.symlink_to(saved.name)
+        unreadable = "Cannot check saved portable withdrawals"
+        launch(main, reject=unreadable)
+        notice.unlink()
+        notice.touch(mode=0o600)
+        notice.write_text("invalid")
+        launch(main, reject=unreadable)
+        saved.replace(notice)
+        intact()
         # Exact installs never consult the channel. The check alone must have saved the pause.
         install("--portable", "0.1.6-1", reject="Portable updates paused")
         install("--portable", "stable", reject="Portable updates paused")
@@ -455,7 +498,6 @@ class PortableChannels(unittest.TestCase):
         intact()
         update = signed_package(arch, "0.1.6-2", stable)
         # A login that skipped the pause learns the floor from the corrected offer.
-        state = home / ".local/state/wobbegong-installer"
         state.rename(home / "first-login-state")
         issue(previous={"through": "0.1.6-1"})
         check(3, *affected, "Newer signed offer", "0.1.6-2")
@@ -464,6 +506,8 @@ class PortableChannels(unittest.TestCase):
         check(0, "matches the signed offer", args=("--check-portable-preview", preview))
         install("--portable", "stable")
         check(0, "matches the signed offer", installed="0.1.6-2")
+        launch(main, "--no-open")
+        intact("0.1.6-2")
 
 
 if __name__ == "__main__":

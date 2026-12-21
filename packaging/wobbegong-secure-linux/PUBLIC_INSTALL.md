@@ -192,9 +192,18 @@ channel and signing key in `${XDG_STATE_HOME:-$HOME/.local/state}/wobbegong-inst
 The next corrected offer also warns you if you missed the pause and
 your installed version is affected. Once this login has seen either
 notice, exact-version and offline portable updates also refuse withdrawn
-revisions. Keep those files
-when moving the installation. The notice itself expires after 30 days.
-The saved restriction remains in effect.
+revisions. The notice itself expires after 30 days. The saved restriction
+remains in effect.
+
+New development installations also check this record when you run
+`current/start` or `current/start --no-open`. The check runs offline
+and uses Python 3.9 or later. It applies only to the installed channel
+and publisher. If the installer is still working, wait and try again.
+Keep the private installer state directory with its original ownership
+and permissions when moving the installation. If it is missing or the
+record is damaged, restore it from a trusted current backup before
+starting. A stable pause does not block a separate preview installation.
+Earlier launchers and direct executable launches skip this check.
 
 Exact-version and offline commands do not fetch new notices. A different
 login, an older installer, a restored home directory or a stale mirror may

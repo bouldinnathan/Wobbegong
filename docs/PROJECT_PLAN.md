@@ -1272,8 +1272,12 @@ preserved the profile. The [manual notice check](../packaging/wobbegong-secure-l
 identified affected installs and a newer offer without downloading a
 package. A fresh login that missed the pause learned the withdrawn range
 from the correction and refused the older online and offline packages.
-Renewal kept the restriction and rejected changed package bytes. Preview
-remained independent. Neither portable channel is public.
+Renewal kept the restriction and rejected changed package bytes.
+New [portable launchers](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#if-portable-updates-are-paused)
+check the saved restriction offline. The isolated launcher refused
+a paused stable version and a linked or malformed record. Preview and
+a corrected stable revision opened with their separate profiles intact.
+Neither portable channel is public.
 In isolated APT and pacman checks,
 [package repair](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#repair-an-installed-linux-package)
 withheld restart guidance when the installed version was wrong or a required

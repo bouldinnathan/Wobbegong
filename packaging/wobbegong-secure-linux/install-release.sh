@@ -49,11 +49,45 @@ lock_update_state() {
     flock -n 9 || die 'Another installer or notice check is running. Wait for it to finish and try again.'
 }
 
+# The installed portable launcher and the installer must interpret the
+# same per-publisher file identically. Only embed code from this script.
+pause_reader() {
+    cat <<'PAUSE_READER'
+import os, re, stat
+
+
+def version(text):
+    if not re.fullmatch(r"(0|[1-9][0-9]{0,5})(\.(0|[1-9][0-9]{0,5})){2}-[1-9][0-9]{0,5}", text):
+        raise ValueError
+    return tuple(map(int, re.split("[.-]", text)))
+
+
+def previous_pause(directory, record, lock):
+    info = os.fstat(lock)
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077
+            or not os.path.samestat(info, os.lstat(directory))):
+        raise ValueError
+    try:
+        fd = os.open(record, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=lock)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "rb") as saved:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077
+                or info.st_nlink != 1 or not 0 < info.st_size <= 28):
+            raise ValueError
+        text = saved.read(29).decode("ascii")
+        version(text)
+        return text
+PAUSE_READER
+}
+
 check_release_index() {
     # The caller authenticates channel indexes before either pass. An exact
     # or offline install also honors pauses already seen by this login.
-    python3 -I - "$work" "$channel" "$1" "$index_signer" "$pause_dir" "${version-}" "${destination-}" "${release_prefix-}" <<'INDEX'
-import hashlib, json, os, re, secrets, stat, sys, time
+    reader=$(pause_reader) || die 'Cannot load the update notice reader.'
+    check=$(cat <<'INDEX'
+import hashlib, json, secrets, sys, time
 from pathlib import Path
 
 folder, channel, phase, publisher, directory, requested, destination, prefix = sys.argv[1:]
@@ -69,31 +103,6 @@ def unique(pairs):
     if len(fields) != len(pairs):
         raise ValueError
     return fields
-
-
-def version(text):
-    if not re.fullmatch(r"(0|[1-9][0-9]{0,5})(\.(0|[1-9][0-9]{0,5})){2}-[1-9][0-9]{0,5}", text):
-        raise ValueError
-    return tuple(map(int, re.split("[.-]", text)))
-
-
-def previous_pause():
-    info = os.fstat(9)
-    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077
-            or not os.path.samestat(info, os.lstat(directory))):
-        raise ValueError
-    try:
-        fd = os.open(record, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=9)
-    except FileNotFoundError:
-        return None
-    with os.fdopen(fd, "rb") as saved:
-        info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077
-                or info.st_nlink != 1 or not 0 < info.st_size <= 28):
-            raise ValueError
-        text = saved.read(29).decode("ascii")
-        version(text)
-        return text
 
 
 def remember_pause(through):
@@ -179,7 +188,7 @@ def stop(through):
 
 
 try:
-    floor = previous_pause()
+    floor = previous_pause(directory, record, 9)
 except (ValueError, OSError):
     sys.exit(f"Cannot read {kind} update restrictions. Check the private installer state directory.")
 
@@ -244,6 +253,11 @@ try:
 except (TypeError, ValueError, RecursionError, OSError):
     sys.exit(f"Invalid {kind} channel index. Check the selected channel and its publisher.")
 INDEX
+    ) || die 'Cannot load the update notice check.'
+    python3 -I - "$work" "$channel" "$1" "$index_signer" "$pause_dir" "${version-}" "${destination-}" "${release_prefix-}" <<PROGRAM
+$reader
+$check
+PROGRAM
 }
 
 # Reuse this login's verified native notice without contacting a server.
@@ -399,8 +413,9 @@ portable_install() {
         check_release_index payload >/dev/null
     fi
 
-    python3 -I - "$work" "$version" "$destination" "$1" "$release_prefix" <<'PORTABLE'
-import fcntl, http.client, json, os, re, resource, shutil, signal, stat, subprocess, sys, tarfile, tempfile, time
+    reader=$(pause_reader) || die 'Cannot load the portable notice reader.'
+    python3 -I - "$work" "$version" "$destination" "$1" "$release_prefix" "$index_signer" "$reader" <<'PORTABLE'
+import fcntl, http.client, json, os, re, resource, shlex, shutil, signal, stat, subprocess, sys, tarfile, tempfile, time
 from pathlib import Path
 
 work, version, root = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
@@ -542,6 +557,38 @@ def unpack(stage):
             tuple(map(int, libc[6:].split("."))) < tuple(map(int, needed.split(".")))):
         sys.exit("This portable release requires glibc " + needed + " or newer.")
     check_startup(stage)
+    # Use the channel, publisher and revision chosen by the verified install,
+    # never values supplied to the launcher by a caller or a later download.
+    scope = "preview" if sys.argv[5].startswith("preview-") else "stable"
+    record = f"{scope}-x86_64-{sys.argv[6]}.through"
+    guard = sys.argv[7] + """
+
+import fcntl, sys
+
+record, installed, expected, base, data, *options = sys.argv[1:]
+try:
+    if os.path.basename(base) != expected:
+        sys.exit("Launch the installed version with current/start.")
+    state = os.environ.get("XDG_STATE_HOME") or os.path.join(os.environ["HOME"], ".local/state")
+    if not os.path.isabs(state):
+        raise ValueError
+    directory = os.path.join(state, "wobbegong-installer")
+    # Hold the shared notice lock through exec. The profile lock on fd 9
+    # stays open for the running app, but this descriptor closes on exec.
+    lock = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    floor = previous_pause(directory, record, lock)
+    if floor and version(installed) <= version(floor):
+        sys.exit(f"Portable updates paused through {floor}. Keep your data and install a newer signed revision.")
+except (OSError, ValueError, KeyError):
+    sys.exit("Cannot check saved portable withdrawals. Wait for setup to finish and check your private installer state directory.")
+program = os.path.join(base, "wobbegong")
+try:
+    os.execv(program, [program, "--data-dir", data, "--ui-port", "0", "--allow-pinned-remote-relays", *options])
+except OSError:
+    sys.exit("Cannot open the installed portable desktop. Check the installation and required libraries.")
+"""
+    command = shlex.join(["python3", "-I", "-c", guard, record, version, sys.argv[5] + version])
     (stage / "start").write_text("""#!/bin/sh
 set -eu
 umask 077
@@ -558,7 +605,7 @@ flock -sn 9 || { echo 'Wait for portable setup to finish.' >&2; exit 1; }
 [ "$base" = "$(readlink -f -- "$base/../current")" ] ||
     { echo 'Launch the installed version with current/start.' >&2; exit 1; }
 unset WBG_YOUTUBE_DATA_API_KEY_FILE WBG_DATA_DIR
-exec "$base/wobbegong" --data-dir "$data" --ui-port 0 --allow-pinned-remote-relays "$@"
+exec """ + command + """ "$base" "$data" "$@"
 """)
     (stage / "start").chmod(0o700)
 
