@@ -749,6 +749,10 @@ read_installed_version() {
     case "$package_revision" in -*|*[[:space:]]*) die 'Could not confirm the installed package version. Check the package before restarting.' ;; esac
 }
 
+valid_package_revision() {
+    printf '%s\n' "$1" | grep -Eq '^(0|[1-9][0-9]{0,5})(\.(0|[1-9][0-9]{0,5})){2}-[1-9][0-9]{0,5}$'
+}
+
 read_notice_revision() {
     if [ "$manager" = pacman ]; then
         database=/var/lib/pacman
@@ -761,7 +765,7 @@ read_notice_revision() {
     fi
     read_installed_version
     [ -n "$package_revision" ] || die 'No installed Wobbegong system package could be confirmed.'
-    printf '%s\n' "$package_revision" | grep -Eq '^(0|[1-9][0-9]{0,5})(\.(0|[1-9][0-9]{0,5})){2}-[1-9][0-9]{0,5}$' ||
+    valid_package_revision "$package_revision" ||
         die 'Unrecognized system package revision. Check the source of this installation.'
 }
 
@@ -914,7 +918,7 @@ check_vault() {
     esac
     if /usr/bin/wbg $vault_flag status >/dev/null 2>&1; then
         if [ "$mode" = headless ] && systemctl --user is-active --quiet wobbegong-headless.service; then
-            if [ "$1" = before ]; then
+            if [ "$1" = after ]; then
                 printf '%s\n' 'The service is running. Restart it when ready to use the update and unlock again.'
             fi
         else
@@ -1287,27 +1291,36 @@ if [ "$manager" = apt ]; then
     remember_file /etc/apt/keyrings/wobbegong.gpg
     run_privileged install -D -m 0644 "$work/publisher.gpg" /etc/apt/keyrings/wobbegong.gpg
     install_source
+    set -- -o "Dir::Etc::sourcelist=$source_file" -o Dir::Etc::sourceparts=-
     if [ "$mode" = repair ]; then
         # Refresh only the signed feed without removing unrelated package lists.
-        set -- -o "Dir::Etc::sourcelist=$source_file" -o Dir::Etc::sourceparts=-
         run_privileged apt-get -o APT::Update::Error-Mode=any -o APT::Get::List-Cleanup=false "$@" update ||
             die 'Could not refresh the Wobbegong feed. Check connectivity and retry repair.'
-        # APT can report success when the installed version is unavailable.
-        available=$(apt-cache "$@" madison wobbegong) || die 'Could not read the signed Wobbegong package index.'
-        candidate=$(printf '%s\n' "$available" | awk '$1 == "wobbegong" && $2 == "|" { print $3; exit }')
-        [ -n "$candidate" ] && dpkg --compare-versions "$candidate" ge "$installed" ||
-            die 'The signed feed has no current or newer Wobbegong package. Repair cancelled.'
-        install_apt_wobbegong install -y --no-remove --reinstall "$@" "wobbegong=$candidate"
     else
         run_privileged apt-get -o APT::Update::Error-Mode=any update ||
             die 'Could not refresh APT. Check connectivity and rerun setup.'
-        install_apt_wobbegong install -y wobbegong
+    fi
+    # APT can report success for an installed package after its offer was
+    # withdrawn. Read only the publisher's refreshed lists, without a shared cache.
+    available=$(apt-cache "$@" -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= madison wobbegong) ||
+        die 'Could not read the signed Wobbegong package index.'
+    candidate=$(printf '%s\n' "$available" | awk '$1 == "wobbegong" && $2 == "|" && $4 == "|" { print $3; exit }')
+    valid_package_revision "$candidate" ||
+        die 'No valid Wobbegong offer in the signed feed. Keep your data and check the publisher’s security advisory.'
+    if [ -n "$installed" ]; then
+        dpkg --compare-versions "$candidate" ge "$installed" ||
+            die 'The signed feed has no current or newer Wobbegong package. Keep the installed version and check the publisher’s security advisory.'
+    fi
+    if [ "$mode" = repair ]; then
+        install_apt_wobbegong install -y --no-remove --reinstall "$@" "wobbegong=$candidate"
+    else
+        # Keep normal distribution sources available for dependencies.
+        install_apt_wobbegong install -y "wobbegong=$candidate"
+        read_installed_version
+        [ "$package_revision" = "$candidate" ] ||
+            die 'APT did not install the offered Wobbegong revision. Check APT before restarting Wobbegong.'
     fi
     commit_feed
-    if [ "$mode" != repair ]; then
-        read_installed_version
-        [ -n "$package_revision" ] || die 'Could not confirm the installed package. Check APT before restarting Wobbegong.'
-    fi
     if [ "$automatic" = yes ]; then
         run_privileged apt-get install -y unattended-upgrades
         run_privileged tee /etc/apt/apt.conf.d/52wobbegong-updates >/dev/null <<'EOF'

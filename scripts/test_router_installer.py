@@ -55,12 +55,6 @@ if [ -f "$HOME/migration" ]; then
         'vercmp 0.1.2-1 0.1.3-1') echo -1; exit 0 ;;
         'vercmp 0.1.3-1 0.1.3-1') echo 0; exit 0 ;;
         'vercmp 0.1.4-1 0.1.3-1') echo 1; exit 0 ;;
-        'apt-cache -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/wobbegong.sources -o Dir::Etc::sourceparts=- madison wobbegong')
-            version=0.1.3-1
-            if [ "$failure" = older ]; then version=0.1.2-1; fi
-            echo "wobbegong | $version | source"; exit 0 ;;
-        'dpkg --compare-versions 0.1.3-1 ge 0.1.3-1') exit 0 ;;
-        'dpkg --compare-versions 0.1.2-1 ge 0.1.3-1') exit 1 ;;
         'curl '*) for target do :; done; echo public-key > "$target"; exit 0 ;;
         'gpg '*)
             if [ "$failure" = key ]; then echo pub:; echo fpr:::::::::WRONG:; exit 0; fi ;;
@@ -72,15 +66,24 @@ if [ -f "$HOME/migration" ]; then
                 cancel) kill -TERM "$PPID"; exit 1 ;;
                 signature|new-key-failure) if [ "$1" = pacman ]; then exit 1; fi ;;
             esac ;;
-        'sudo apt-get install -y wobbegong'|'sudo apt-get install -y --no-remove --reinstall '*)
+        'sudo apt-get install -y wobbegong=0.1.3-1'|'sudo apt-get install -y --no-remove --reinstall '*)
             [ "$failure" != signature ] && [ "$failure" != interrupted ]; exit $? ;;
         'wbg --service-vault vault list --selected') echo '{"vault_status": "found"}'; exit 0 ;;
         'wbg --service-vault ui url') echo http://127.0.0.1:28421/; exit 0 ;;
     esac
 fi
 case "${0##*/} $*" in
+    'apt-cache -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/wobbegong.sources -o Dir::Etc::sourceparts=- -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= madison wobbegong')
+        case "${failure:-}" in
+            empty) exit 0 ;;
+            older) version=0.1.2-1 ;;
+            *) version=0.1.3-1 ;;
+        esac
+        echo "wobbegong | $version | source" ;;
+    'dpkg --compare-versions 0.1.3-1 ge 0.1.3-1') exit 0 ;;
+    'dpkg --compare-versions 0.1.2-1 ge 0.1.3-1') exit 1 ;;
     'dpkg-query -W -f=${db:Status-Status} ${db:Status-Eflag} ${Version} wobbegong')
-        grep -q '^sudo .*install -y wobbegong$' "$HOME/calls" || exit 1
+        grep -q '^sudo .*install -y wobbegong=0\.1\.3-1$' "$HOME/calls" || exit 1
         echo 'installed ok 0.1.3-1' ;;
     'systemctl --user is-enabled '*)
         if [ -f "$HOME/unit-state" ]; then cat "$HOME/unit-state"; exit 1; fi
@@ -239,7 +242,7 @@ class RouterInstallerTests(unittest.TestCase):
                 if "install" in args:
                     self.assertIn("--no-remove", args)
         if not arch:
-            self.assertTrue(any("apt-get" in args and "install" in args and "wobbegong" in args
+            self.assertTrue(any("apt-get" in args and "install" in args and "wobbegong=0.1.3-1" in args
                                 for args in privileged))
         return calls
 
@@ -388,6 +391,8 @@ class RouterInstallerTests(unittest.TestCase):
                               ("missing-record", "wrong-version", "missing-wbgd", "incomplete"))
                 faults = (("missing", "decline", "new-key-failure") if arch else
                           ("missing", "older", "signature", "interrupted")) + incomplete + ("success",)
+            elif not arch:
+                faults += ("empty", "older", "wrong-version")
             for fault in faults:
                 with self.subTest(arch=arch, fault=fault):
                     (self.home / "migration").write_text(fault)
@@ -400,7 +405,8 @@ class RouterInstallerTests(unittest.TestCase):
                     (root / "pacman.conf").write_text(saved[root / "pacman.conf"])
                     ok = fault == "success"
                     committed = ok or fault in incomplete
-                    self.sandbox("/installer", role, answers="y\n\n" if arch and fault != "decline" else "\n",
+                    options = ["--manual-updates"] if fault == "empty" else []
+                    self.sandbox("/installer", role, *options, answers="y\n\n" if arch and fault != "decline" else "\n",
                                  expected=0 if ok else 1, missing_wbgd=fault == "missing-wbgd")
                     calls = (self.home / "calls").read_text()
                     if fault in incomplete:
@@ -421,9 +427,18 @@ class RouterInstallerTests(unittest.TestCase):
                     elif ok:
                         self.assertIn(f"enable --now wobbegong-{role[2:]}.service", calls)
                         if not arch:
+                            self.assertIn("sudo apt-get install -y wobbegong=0.1.3-1\n", calls)
                             self.assertIn("wbg --service-vault ui url", calls)
                     else:
                         self.assertNotIn("enable --now", calls)
+                        if fault in ("empty", "older", "wrong-version"):
+                            self.assertNotIn("Restart it when ready", self.output)
+                            self.assertNotRegex(calls, r"loginctl|daemon-reload|ui url|52wobbegong-updates")
+                            if fault == "wrong-version":
+                                self.assertIn("did not install the offered", self.output)
+                            else:
+                                self.assertIn("security advisory", self.output)
+                                self.assertNotIn("sudo apt-get install", calls)
                     if fault != "new-key-failure":
                         self.assertNotIn("pacman-key --add", calls)
                     if fault in ("key", "mixed"):

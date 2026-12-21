@@ -918,8 +918,19 @@ If switching from the old package repository, use the current install
 command for the same role. A failed refresh or rejected package restores
 the previous feed settings. Setup preserves your router identity and vault.
 
+In development builds after v0.1.4, Ubuntu and Debian setup also checks
+the refreshed Wobbegong feed for a signed offer at least as new as your
+installed package. If you see **No valid Wobbegong offer**, keep your
+data and check the publisher's security advisory before trying again.
+An empty listing alone cannot tell you why the package is unavailable.
+Setup checks the installed revision before changing automatic update
+settings or starting a service.
+
 Ubuntu and Debian use `sudo apt-get update && sudo apt-get install --only-upgrade wobbegong`.
 Arch and Manjaro use `sudo pacman -Syu`, which upgrades the entire system.
+Afterward, check the installed revision with `dpkg-query -W wobbegong`
+or `pacman -Q wobbegong` respectively. A successful system upgrade can
+leave Wobbegong unchanged. Confirm the intended revision before restarting.
 In development builds after v0.1.4, use the [checked restart commands](#schedule-one-restart)
 after upgrading. On the published v0.1.3 package, confirm the upgrade
 succeeded before restarting a running service with

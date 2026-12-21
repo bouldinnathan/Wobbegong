@@ -1108,6 +1108,13 @@ login that missed the pause. Replaying an older signed offer did not
 clear the warning. No package, privilege request or service change was
 needed. The check is manual and the public feed has no system notices.
 
+Development [APT setup](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#updates)
+requires a current or newer revision in the refreshed Wobbegong feed.
+An isolated Debian 13 package database had Wobbegong installed and a
+newer revision listed in another feed. Setup's scoped query rejected
+the empty signed Wobbegong feed. Installer fixtures checked rollback
+and withheld service activation after a missing or mismatched offer.
+
 Development builds commit [vault migration and cleanup](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#if-the-vault-wont-open-after-an-update)
 together. A forced failure at the final cleanup statement left both the
 prior schema and queued data intact. In a separate Linux trial, a file
