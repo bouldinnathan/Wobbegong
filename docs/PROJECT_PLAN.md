@@ -589,7 +589,9 @@ no credit. Keep payouts, markets and outside compute disabled.
   on the same deadline. A missing date promises no retention. When a copy
   would expire just after a scheduled probe, the next check can wait up to
   one extra minute to verify the loss. The date alone never starts an upload.
-  A busy local transfer leaves the repair due on the next worker pass.
+  A busy transfer or unavailable destination leaves the repair due for
+  a later worker pass. Other permitted destinations can proceed while
+  the exact approved address and key are unavailable.
   Sponsorship, grace and coordinated handoff still need work.
 
 - [ ] STORE-15 Support separate quotas on disks, NAS and authorized cloud stores. Check actual retrieval, owner withdrawal and correlated failures, including a whole operator going offline.

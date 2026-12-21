@@ -610,10 +610,15 @@ impl DaemonCore {
         })
     }
 
+    async fn live_repair_destination(&self, relays: &[RouteHop], spec: &str) -> Option<RouteHop> {
+        let hop = connected_relay(relays, spec).ok()?;
+        (self.media_upload_allowed(&hop) && self.overlay.has_live_relay_tunnel(&hop).await)
+            .then_some(hop)
+    }
+
     async fn run_due_relay_repair(&self) -> Result<()> {
         let now = unix_ms();
-        let next = now.saturating_add(REPAIR_RECHECK_MS);
-        let (job, vault, attachment, permit) = {
+        let (jobs, vault) = {
             let guard = self.unlocked.lock().await;
             let Some(rt) = guard.as_ref() else {
                 return Ok(());
@@ -621,15 +626,55 @@ impl DaemonCore {
             if !self.optional_media_ready() {
                 return Ok(());
             }
-            let Some(job) = rt
-                .vault
-                .list_relay_repairs()?
-                .into_iter()
-                .next()
-                .filter(|job| job.next_check_ms <= now)
+            let jobs = rt.vault.list_relay_repairs()?;
+            if jobs.first().is_none_or(|job| job.next_check_ms > now) {
+                return Ok(());
+            }
+            (jobs, Arc::downgrade(&rt.vault))
+        };
+        // The worker often wakes before the first router has reconnected.
+        // Inspect existing tunnels only. Skip waiting jobs in this bounded
+        // queue so another approved destination can use this pass.
+        let relays = self.client_routers().await;
+        for job in jobs.iter().take_while(|job| job.next_check_ms <= now) {
+            let ready = self
+                .live_repair_destination(&relays, &job.relay_spec)
+                .await
+                .is_some();
+            // Don't reread messages for a waiting destination every tick.
+            // Deleting the message already removes its schedules in the vault.
+            if !ready && job.last_result == "destination_unavailable" {
+                continue;
+            }
+            let guard = self.unlocked.lock().await;
+            let Some(rt) = guard
+                .as_ref()
+                .filter(|rt| vault.ptr_eq(&Arc::downgrade(&rt.vault)))
             else {
                 return Ok(());
             };
+            if !self.optional_media_ready() {
+                return Ok(());
+            }
+            if !rt.vault.has_relay_repair(job.id)? {
+                continue;
+            }
+            let attachment = match dm_attachment(rt, &job.message_id, job.attachment_index) {
+                Ok((_, attachment)) => attachment,
+                Err(DaemonError::NotFound(_) | DaemonError::Forbidden(_)) => {
+                    rt.vault.cancel_relay_repair(job.id)?;
+                    continue;
+                }
+                Err(err) => return Err(err),
+            };
+            if !ready {
+                rt.vault.record_relay_repair(
+                    job.id,
+                    job.next_check_ms,
+                    "destination_unavailable",
+                )?;
+                continue;
+            }
             // Local contention hasn't used a router probe. Leave the job
             // due for the next worker pass and avoid rewriting a busy vault
             // at every tick. The normal window starts only with a slot.
@@ -642,18 +687,26 @@ impl DaemonCore {
             // An interrupted mobile check must stay due, even if the app
             // stops before a resume signal. Other hosts reserve the retry
             // window before starting network work as usual.
+            let next = unix_ms().saturating_add(REPAIR_RECHECK_MS);
             if !self.config.mobile_media_controls {
                 rt.vault.record_relay_repair(job.id, next, "checking")?;
             }
-            match dm_attachment(rt, &job.message_id, job.attachment_index) {
-                Ok((_, attachment)) => (job, Arc::downgrade(&rt.vault), attachment, permit),
-                Err(DaemonError::NotFound(_) | DaemonError::Forbidden(_)) => {
-                    rt.vault.cancel_relay_repair(job.id)?;
-                    return Ok(());
-                }
-                Err(err) => return Err(err),
-            }
-        };
+            drop(guard);
+            return self
+                .check_due_repair(job, vault, attachment, permit, next)
+                .await;
+        }
+        Ok(())
+    }
+
+    async fn check_due_repair(
+        &self,
+        job: &RelayRepairJob,
+        vault: Weak<VaultDb>,
+        attachment: AttachmentRef,
+        permit: tokio::sync::SemaphorePermit<'_>,
+        next: u64,
+    ) -> Result<()> {
         let access = ReplicaRepairAccess {
             vault,
             message_id: &job.message_id,
@@ -677,6 +730,11 @@ impl DaemonCore {
         {
             if outcome == "attachment_changed" {
                 rt.vault.cancel_relay_repair(job.id)?;
+            } else if outcome == "destination_unavailable" {
+                // The exact tunnel disappeared between selection and the
+                // final preflight. No probe started, so restore its due time.
+                rt.vault
+                    .record_relay_repair(job.id, job.next_check_ms, outcome)?;
             } else {
                 rt.vault
                     .record_relay_repair(job.id, next_repair_check(next, expiry), outcome)?;
@@ -727,12 +785,16 @@ impl DaemonCore {
         _permit: tokio::sync::SemaphorePermit<'_>,
     ) -> (&'static str, Option<u64>) {
         let relays = self.client_routers().await;
-        let Ok(destination) = connected_relay(&relays, spec) else {
+        let destination = if access.job_id.is_some() {
+            self.live_repair_destination(&relays, spec).await
+        } else {
+            connected_relay(&relays, spec)
+                .ok()
+                .filter(|hop| self.media_upload_allowed(hop))
+        };
+        let Some(destination) = destination else {
             return ("destination_unavailable", None);
         };
-        if !self.media_upload_allowed(&destination) {
-            return ("destination_unavailable", None);
-        }
         if self.check_replica_repair(access).await.is_err() {
             return ("interrupted", None);
         }

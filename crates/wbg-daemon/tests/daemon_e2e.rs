@@ -8473,6 +8473,7 @@ async fn partial_repair_source(
     part: wbg_crypto::EncryptedChunk,
     reading: Arc<Notify>,
     release: Arc<Semaphore>,
+    small_probes: mpsc::UnboundedSender<u32>,
 ) -> wbg_overlay::OverlayNode {
     let relay = wbg_overlay::OverlayNode::bind_loopback(true).await.unwrap();
     let part = Arc::new(part);
@@ -8481,8 +8482,21 @@ async fn partial_repair_source(
             let part = Arc::clone(&part);
             let reading = Arc::clone(&reading);
             let release = Arc::clone(&release);
+            let small_probes = small_probes.clone();
             Box::pin(async move {
                 match call {
+                    // Both sources already hold the separate one-byte video plus its tag.
+                    AppCall::ReplicaProbe {
+                        ciphertext_bytes: 17,
+                        ..
+                    } => {
+                        small_probes.send(part.chunk_index).unwrap();
+                        AppReply::ReplicaProbeResult {
+                            availability: wbg_overlay::ReplicaAvailability::Complete,
+                            present: Vec::new(),
+                            expires_at_ms: None,
+                        }
+                    }
                     AppCall::ReplicaProbe { .. } => AppReply::ReplicaProbeResult {
                         availability: wbg_overlay::ReplicaAvailability::Partial,
                         present: vec![1 << part.chunk_index],
@@ -8522,6 +8536,8 @@ async fn scheduled_repair_combines_partial_sources_and_honors_in_flight_deletion
     let retained = send_video_reference(&api, &contact, &cap).await;
     cap.sha256_or_b3[0] ^= 1;
     let bad_digest = send_video_reference(&api, &contact, &cap).await;
+    let (_, small_cap) = wbg_crypto::encrypt_media(&[8], "video/webm").unwrap();
+    let small = send_video_reference(&api, &contact, &small_cap).await;
 
     // No single source has a complete copy. Only the client holds the tail.
     BlockStore::open_default(&tmp.path().join("owner/blocks"))
@@ -8530,9 +8546,16 @@ async fn scheduled_repair_combines_partial_sources_and_honors_in_flight_deletion
         .unwrap();
     let reading = Arc::new(Notify::new());
     let release = Arc::new(Semaphore::new(0));
+    let (small_probes, mut checked) = mpsc::unbounded_channel();
     let mut sources = Vec::new();
     for part in &chunks[..2] {
-        let source = partial_repair_source(part.clone(), reading.clone(), release.clone()).await;
+        let source = partial_repair_source(
+            part.clone(),
+            reading.clone(),
+            release.clone(),
+            small_probes.clone(),
+        )
+        .await;
         client
             .overlay()
             .connect_relay(&source.peer_spec())
@@ -8587,6 +8610,15 @@ async fn scheduled_repair_combines_partial_sources_and_honors_in_flight_deletion
         .unwrap();
     let request = json!({"user_consented": true, "relay_spec": destination.peer_spec()});
     let path = |id: &str| format!("/api/v1/messages/{id}/attachments/0/schedule-relay-repair");
+    let job_by_id = |jobs: &Value, id: &Value| {
+        jobs["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|job| job["id"] == *id)
+            .unwrap()
+            .clone()
+    };
     // Hold a manual transfer at the second source while the worker wakes.
     // No destination probe was attempted, so a new wake can retry right away.
     let repair = format!("/api/v1/messages/{bad_digest}/attachments/0/repair-relay-copy");
@@ -8613,24 +8645,59 @@ async fn scheduled_repair_combines_partial_sources_and_honors_in_flight_deletion
         .await
         .expect("repair reached the second source");
     assert_eq!(probes.load(Ordering::SeqCst), 1);
+
+    // Queue both checks behind the stalled transfer. Withdraw upload permission
+    // for the first destination before the worker can inspect either schedule.
+    let check = |i: usize| json!({"user_consented": true, "relay_spec": sources[i].peer_spec()});
+    let pin = json!({"peer_spec": sources[0].peer_spec()});
+    let (code, first) = api.post(&path(&small), check(0)).await;
+    assert_eq!(code, 200);
+    let due = job_by_id(&api.get(JOBS).await.1, &first["id"])["next_check_ms"].clone();
+    assert_eq!(
+        api.post("/api/v1/peers/deny-media", pin.clone()).await.0,
+        200
+    );
+    let (code, second) = api.post(&path(&small), check(1)).await;
+    assert_eq!(code, 200);
     let delete = format!("/api/v1/messages/{deleted}/delete");
     assert_eq!(api.post(&delete, json!({})).await.0, 200);
-    assert_eq!(api.get(JOBS).await.1["jobs"], json!([]));
+    assert_eq!(api.get(JOBS).await.1["jobs"].as_array().unwrap().len(), 2);
     release.close();
 
-    // The single worker must finish the cancelled transfer before this one.
+    wait_until(WAIT, || async {
+        let jobs = api.get(JOBS).await.1;
+        let waiting = job_by_id(&jobs, &first["id"]);
+        waiting["last_result"] == "destination_unavailable"
+            && waiting["next_check_ms"] == due
+            && job_by_id(&jobs, &second["id"])["last_result"] == "reported_complete"
+    })
+    .await;
+    assert_eq!(checked.try_recv().unwrap(), 1);
+    assert!(checked.is_empty());
+    assert_eq!(api.post("/api/v1/peers/allow-media", pin).await.0, 200);
+    assert_eq!(
+        api.post(&path(&small), check(0)).await,
+        (200, first.clone())
+    );
+    wait_until(WAIT, || async {
+        job_by_id(&api.get(JOBS).await.1, &first["id"])["last_result"] == "reported_complete"
+    })
+    .await;
+    assert_eq!(checked.try_recv().unwrap(), 0);
+
+    // This wake must skip both recent successes and resume the multipart repair.
     // Count every destination write, including any late or duplicate part.
     let (code, job) = api.post(&path(&retained), request.clone()).await;
     assert_eq!(code, 200);
     wait_until(WAIT, || async {
-        let jobs = api.get(JOBS).await.1;
-        jobs["jobs"][0]["id"] == job["id"] && jobs["jobs"][0]["last_result"] == "confirmed"
+        job_by_id(&api.get(JOBS).await.1, &job["id"])["last_result"] == "confirmed"
     })
     .await;
     assert_eq!(
-        api.get(JOBS).await.1["jobs"][0]["next_check_ms"],
+        job_by_id(&api.get(JOBS).await.1, &job["id"])["next_check_ms"],
         expiry + 1_000
     );
+    assert!(checked.is_empty(), "a successful check was repeated early");
     let mut offered: Vec<u8> = chunks
         .iter()
         .flat_map(|part| *blake3::hash(&part.ciphertext).as_bytes())

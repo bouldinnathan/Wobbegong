@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-21T00:46:08Z",
+  "updated_at": "2026-12-21T00:51:43Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Dev browser settings transfer supports an optional layout. Two isolated profiles applied only Simple at 375 pixels, kept theme and quiet hours unchanged, and cleared form codes on lock. Encrypted backups remain open."
+      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Dev relay repairs stay due while disconnected or uploads are off. A denied router received no probes, another job ran and restoring permission resumed the first on the next wake. Deletion and retry limits held."
     },
     {
       "id": "B-02",

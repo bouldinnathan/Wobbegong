@@ -9432,7 +9432,11 @@
       row.appendChild(makeEl("strong", "", name));
       row.appendChild(makeEl("p", "muted-note", relay));
       const next = job.next_check_ms > Date.now() ? " · Next check after " + formatTimestamp(job.next_check_ms) : "";
-      row.appendChild(makeEl("p", "muted-note", (RELAY_REPAIR_OUTCOMES[job.last_result] ?? "Unknown status") + next));
+      const outcome = RELAY_REPAIR_OUTCOMES[job.last_result] ?? "Unknown status";
+      const waiting = job.last_result === "destination_unavailable" && !next;
+      row.appendChild(makeEl("p", "muted-note", waiting ? outcome +
+        ". Repair stays due. In Mesh, reconnect the same address and key and allow media uploads. No other destination is used." :
+        outcome + next));
       const cancel = makeEl("button", "btn btn-secondary btn-sm", "Cancel repair");
       cancel.type = "button";
       cancel.setAttribute("aria-label", "Cancel repair for " + name + " on " + relay);

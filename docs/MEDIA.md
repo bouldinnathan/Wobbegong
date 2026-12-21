@@ -829,21 +829,30 @@ wbg media relay-repairs
 ```
 
 The vault stores up to 16 schedules and retains them across daemon restarts.
-After unlock, the daemon checks due schedules one at a time, at most once
-per attachment and destination every ten minutes. It attempts repair when
-the destination reports a missing, partial, or expired copy. The same
-source verification, upload limits, and retention rules apply as for a
-one-time repair. A destination that cannot be checked is retried later.
+After unlock, the daemon processes due schedules one at a time. It asks
+each destination about a given attachment at most once every ten minutes.
+It attempts repair when the destination reports a missing, partial or
+expired copy. One-time and scheduled repairs use the same source
+verification, upload limits and retention rules. `destination_unchecked`
+means the request returned no usable report. The normal retry interval applies.
 `reported_complete` is the relay's availability report. `confirmed` means
 the destination acknowledged the complete upload during a repair.
 
-In development builds after v0.1.4, `transfer_busy` means another transfer
-held the local slot. The worker tries again on its next pass. Waiting for
-that slot uses no router request and does not start a ten-minute delay.
+In development builds after v0.1.4, `destination_unavailable` means the
+relay disconnected, its key changed or media uploads are off. The repair
+stays due while other schedules run. In **Mesh and routers**, reconnect
+the exact approved address and key and allow media uploads. Wobbegong
+never substitutes another destination.
 
-A complete copy that would expire
-just after its next check can move that check to one second after the
-reported expiry. The schedule can move back by up to one minute. Missing,
+`transfer_busy` means another transfer held the local slot. In either
+case, waiting sends no router request. While the device is awake, the
+vault is unlocked and transfers are allowed, Wobbegong checks due jobs
+on its next pass, normally every 15 seconds. The ten-minute interval
+starts when Wobbegong asks the router about the copy.
+
+A complete copy that would expire just after its next check can move
+that check to one second after the reported expiry. This can delay
+the check by up to one minute. Missing,
 past or distant dates leave the ten-minute interval unchanged. A fresh
 check must still report loss before repair begins. Locking, power limits
 and unavailable connections can delay the check further. Temporary sharing
