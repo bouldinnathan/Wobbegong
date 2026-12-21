@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-21T01:09:12Z",
+  "updated_at": "2026-12-21T01:13:42Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Dev improves focus and contrast across four themes. Chromium checked 37 label states and 14 focus indicators per theme. Broader accessibility and physical devices remain open."
+      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Dev cancels queued DM edits at deletion, rejects late retries and clears obsolete edits on reopen. Three vault checks and the daemon DM search and reopen check passed. In-flight copies may still arrive."
     },
     {
       "id": "B-02",

@@ -1110,6 +1110,19 @@ fn outbound_dm_rolls_back_before_retry_packet_can_be_stored() {
         .commit_outbound_dm(&session, &msg, &outbox, &receipt_key)
         .unwrap();
     assert!(vault.has_outbox_entry(&outbox.entry_id).unwrap());
+    let queued = |id: &str| OutboxEntry {
+        entry_id: id.to_owned(),
+        ..outbox.clone()
+    };
+    let edits = ["dmedit:dm-2:101", "dmedit:dm-2:102"];
+    let untouched = [
+        "dmedit:dm-20:101",
+        "dmedit:dm-2:other:101",
+        "del:dm-2:WBG0:peer",
+    ];
+    for id in edits.into_iter().chain(untouched) {
+        vault.enqueue_outbox(&queued(id)).unwrap();
+    }
     vault
         .apply_tombstone(
             &msg.message_id,
@@ -1120,6 +1133,37 @@ fn outbound_dm_rolls_back_before_retry_packet_can_be_stored() {
         .unwrap();
     assert!(!vault.has_outbox_entry(&outbox.entry_id).unwrap());
     assert!(vault.get_message(&msg.message_id).unwrap().unwrap().deleted);
+    for id in edits {
+        assert!(!vault.has_outbox_entry(id).unwrap());
+        assert!(matches!(
+            vault.enqueue_outbox(&queued(id)),
+            Err(VaultError::Tombstoned(ref parent)) if parent == "dm-2"
+        ));
+    }
+    for id in untouched {
+        assert!(vault.has_outbox_entry(id).unwrap());
+    }
+
+    // Recreate a pre-fix journal containing an edit left behind by deletion.
+    drop(vault);
+    {
+        let salt = fs::read(dir.path().join(VAULT_SALT_FILENAME)).unwrap();
+        let key = derive_vault_key(passphrase, &salt.try_into().unwrap()).unwrap();
+        let conn = rusqlite::Connection::open(dir.path().join(VAULT_DB_FILENAME)).unwrap();
+        let raw_key = crate::kdf::format_sqlcipher_raw_key(&key);
+        conn.pragma_update(None, "key", raw_key.as_str()).unwrap();
+        conn.execute(
+            "INSERT INTO outbox_journal (entry_id, target_id, packet_bytes, attempts, next_retry_ms, created_at_ms)
+             VALUES (?1, ?2, ?3, 1, 0, 0)",
+            rusqlite::params![edits[0], outbox.target_id, outbox.packet_bytes],
+        )
+        .unwrap();
+    }
+    let vault = VaultDb::open_existing(dir.path(), passphrase).unwrap();
+    assert!(!vault.has_outbox_entry(edits[0]).unwrap());
+    for id in untouched {
+        assert!(vault.has_outbox_entry(id).unwrap());
+    }
 }
 
 #[test]

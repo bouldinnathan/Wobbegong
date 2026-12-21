@@ -607,7 +607,9 @@ no credit. Keep payouts, markets and outside compute disabled.
   Chromium closed its open image and cleared the download link while leaving
   a separate message available. Deleting the last authorized reference
   blocked cached previews and downloads on both sides of a relayed Space
-  conversation. Retention windows and restore checks remain open.
+  conversation. Deleting a DM cancels queued edits and prevents late
+  retries from adding them back. The vault also checks for leftover
+  edits on open. Retention windows and full restore checks remain open.
 
 **Exit** — Authorized reuse and recovery work under bounded storage, including
 when a peer leaves. Follow the [shared storage decisions](DISCORD_COMMUNITY_BETA_PLAN.md).

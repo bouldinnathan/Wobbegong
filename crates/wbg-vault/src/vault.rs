@@ -4413,6 +4413,7 @@ impl VaultDb {
              )",
             params![format!("dm:{message_id}"), message_id, deleted_by],
         )?;
+        remove_tombstoned_dm_edits(&tx, Some(message_id))?;
 
         let stored = tx.query_row(
             "SELECT message_id, deleted_by, deleted_at_ms
@@ -4473,7 +4474,8 @@ impl VaultDb {
     ///
     /// # Errors
     ///
-    /// Returns [`VaultError`] on database write failure.
+    /// Returns [`VaultError::Tombstoned`] for a late retry of a deleted DM
+    /// edit or another [`VaultError`] on database failure.
     pub fn enqueue_outbox(&self, entry: &OutboxEntry) -> Result<()> {
         let conn = self.lock_conn()?;
         Self::write_outbox_entry(&conn, entry)
@@ -4482,10 +4484,14 @@ impl VaultDb {
     fn write_outbox_entry(conn: &Connection, entry: &OutboxEntry) -> Result<()> {
         let next_retry = u64_to_sql(entry.next_retry_ms, "next_retry_ms")?;
         let created_at = u64_to_sql(entry.created_at_ms, "created_at_ms")?;
-        conn.execute(
+        // A transport failure can arrive after a deletion committed. Authorize
+        // the insert in the same statement so it cannot restore that edit.
+        let parent = dm_edit_parent(&entry.entry_id);
+        let written = conn.execute(
             "INSERT INTO outbox_journal (
                 entry_id, target_id, packet_bytes, attempts, next_retry_ms, created_at_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ) SELECT ?1, ?2, ?3, ?4, ?5, ?6
+             WHERE ?7 IS NULL OR NOT EXISTS (SELECT 1 FROM tombstones WHERE message_id = ?7)
              ON CONFLICT(entry_id) DO UPDATE SET
                 target_id = excluded.target_id,
                 packet_bytes = excluded.packet_bytes,
@@ -4499,8 +4505,14 @@ impl VaultDb {
                 i64::from(entry.attempts),
                 next_retry,
                 created_at,
+                parent,
             ],
         )?;
+        if written == 0
+            && let Some(id) = parent
+        {
+            return Err(VaultError::Tombstoned(id.to_owned()));
+        }
         Ok(())
     }
 
@@ -5156,6 +5168,37 @@ fn validate_existing_schema(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+fn dm_edit_parent(entry_id: &str) -> Option<&str> {
+    let (parent, timestamp) = entry_id.strip_prefix("dmedit:")?.rsplit_once(':')?;
+    timestamp.parse::<u64>().ok()?;
+    Some(parent)
+}
+
+// Older vaults may still contain encrypted edits for a deleted DM. On open,
+// check only edit IDs. On deletion, narrow that index range to one message.
+fn remove_tombstoned_dm_edits(conn: &Connection, parent: Option<&str>) -> Result<()> {
+    let prefix = parent.map_or_else(|| "dmedit".to_owned(), |id| format!("dmedit:{id}"));
+    let mut query =
+        conn.prepare("SELECT entry_id FROM outbox_journal WHERE entry_id >= ?1 AND entry_id < ?2")?;
+    let ids = query
+        .query_map(params![format!("{prefix}:"), format!("{prefix};")], |row| {
+            row.get::<_, String>(0)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for entry_id in ids {
+        if let Some(id) = dm_edit_parent(&entry_id)
+            && parent.is_none_or(|expected| expected == id)
+        {
+            conn.execute(
+                "DELETE FROM outbox_journal WHERE entry_id = ?1
+                 AND EXISTS (SELECT 1 FROM tombstones WHERE message_id = ?2)",
+                params![entry_id, id],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn initialize_connection(conn: &Connection) -> Result<()> {
     conn.busy_timeout(Duration::from_millis(5_000))?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -5164,6 +5207,7 @@ fn initialize_connection(conn: &Connection) -> Result<()> {
     conn.pragma_update(None, "synchronous", "FULL")?;
     conn.execute_batch(SCHEMA_SQL)?;
     ensure_messages_edited_at_column(conn)?;
+    remove_tombstoned_dm_edits(conn, None)?;
     Ok(())
 }
 

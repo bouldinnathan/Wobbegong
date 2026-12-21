@@ -221,6 +221,13 @@ unsent text intact. When a search result changes or a change arrives during
 a search, the browser keeps your query and prompts you to search again.
 A history page already on its way cannot put the old version back.
 
+When you delete a DM you sent, the sending vault cancels queued copies
+of the original and its edits. A failed send cannot put a deleted edit
+back in the queue. Opening an older vault also removes leftover queued
+edits for deleted messages. The signed deletion notice can still travel.
+Packets already in transit or stored by a router may reach the recipient
+before the deletion does.
+
 The author can delete their message. A Space owner can also remove someone
 else’s channel post. When the browser receives the deletion, it closes the
 message’s image preview and removes draft attachments that reference that

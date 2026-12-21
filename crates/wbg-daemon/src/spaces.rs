@@ -2171,6 +2171,10 @@ impl DaemonCore {
                 frame,
                 vault,
             } => {
+                // Deletion may have won the race since we released the vault guard.
+                if vault.get_tombstone(message_id)?.is_some() {
+                    return Err(DaemonError::Conflict("message was deleted".to_string()));
+                }
                 self.deliver_or_queue_route_push(
                     &vault,
                     format!("dmedit:{message_id}:{edited_at_ms}"),
