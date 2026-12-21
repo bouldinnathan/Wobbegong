@@ -1607,7 +1607,7 @@ case "$mode" in
             printf '%s\n' 'Keeping the existing router settings, upstream and identity.'
         fi
         printf '%s\n' 'Media defaults to 64 MiB and 24 hours per copy. Saved limits take priority.' \
-            'Development builds after v0.1.4 use local link speed and power at startup unless you saved limits.' \
+            'At startup, the router uses local link speed and power unless you saved limits.' \
             'Forwarding and serving stored data each get 128–1024 KiB/s (128 on battery, 256 when unknown).' \
             'New copies must leave 256 MiB free plus room for database writes.' \
             'Low or unknown free space pauses new copies without deleting existing ones.' \
