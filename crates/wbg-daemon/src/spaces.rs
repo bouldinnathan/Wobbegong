@@ -127,6 +127,7 @@ const CALL_CTRL_JOIN: &str = "join";
 pub(crate) mod group_calls;
 const CALL_CTRL_LEAVE: &str = "leave";
 const CALL_CAMERA: &str = "camera";
+const BROADCAST_PREFIX: &str = "broadcast-";
 const PICTURE_FRAME_DISPATCH_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_CONCURRENT_PICTURE_FRAME_ROUTES: usize = 4;
 const MAX_CAMERA_BYTES: usize = 48 * 1024;
@@ -138,6 +139,12 @@ struct ResolvedCallRoom {
     space: bool,
     epoch_key: SpaceEpochKey,
     recipient_ids: Vec<String>,
+}
+
+#[derive(Clone, Copy)]
+enum CallAction {
+    Presence,
+    Media,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -3682,7 +3689,7 @@ impl DaemonCore {
         let (participants, wire_msg, routes) = {
             let mut guard = self.unlocked.lock().await;
             let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
-            let resolved = Self::resolve_call_room_outbound(rt, &room_id)?;
+            let resolved = Self::resolve_call_room_outbound(rt, &room_id, CallAction::Presence)?;
             let wire_msg = group_calls::change(rt, &room_id, &resolved, true)?;
             let roster = rt.active_calls.entry(room_id.clone()).or_default();
             roster.insert(rt.account_id_str.clone());
@@ -3722,7 +3729,7 @@ impl DaemonCore {
             let mut guard = self.unlocked.lock().await;
             let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
             rt.joined_calls.remove(&room_id);
-            let maybe_send = Self::resolve_call_room_outbound(rt, &room_id)
+            let maybe_send = Self::resolve_call_room_outbound(rt, &room_id, CallAction::Presence)
                 .ok()
                 .and_then(|resolved| {
                     let msg = group_calls::change(rt, &room_id, &resolved, false).ok()??;
@@ -3798,10 +3805,10 @@ impl DaemonCore {
                     "Join the call before sharing media.".into(),
                 ));
             }
-            let resolved = if camera {
+            let resolved = if camera && !room_id.starts_with(BROADCAST_PREFIX) {
                 resolve_camera_dm(rt, &room_id)?
             } else {
-                Self::resolve_call_room_outbound(rt, &room_id)?
+                Self::resolve_call_room_outbound(rt, &room_id, CallAction::Media)?
             };
             let outbound_room_wire =
                 outbound_wire_room_id(&room_id, &rt.account_id_str, &resolved.recipient_ids);
@@ -4335,25 +4342,44 @@ impl DaemonCore {
         }
     }
 
-    fn resolve_call_room_outbound(
-        rt: &mut UnlockedRuntime,
+    // A broadcast is a separate room bound to exactly one existing channel.
+    // Both directions check the Space owner from the authenticated membership.
+    // Signed presence remains available to every current member.
+    fn call_space(
+        rt: &UnlockedRuntime,
         room_id: &str,
-    ) -> Result<ResolvedCallRoom> {
-        let channel_candidate = room_id.strip_prefix("channel-").unwrap_or(room_id);
+        sender: &str,
+        action: CallAction,
+    ) -> Result<Option<SpaceRecord>> {
+        let broadcast = room_id.strip_prefix(BROADCAST_PREFIX);
+        let channel_candidate = broadcast
+            .or_else(|| room_id.strip_prefix("channel-"))
+            .unwrap_or(room_id);
         if let Some(ch) = rt.vault.get_channel(channel_candidate)?
             && let Some(sp) = rt.vault.get_space(&ch.space_id)?
         {
-            Self::ensure_active_space_member(&sp, &rt.account_id_str)?;
-            let epoch_key = reconstruct_space_epoch_key(&sp)?;
-            let recipient_ids = active_other_members(&sp, &rt.account_id_str)?;
-            return Ok(ResolvedCallRoom {
-                space: true,
-                epoch_key,
-                recipient_ids,
-            });
+            if broadcast.is_some() && matches!(action, CallAction::Media) && sp.owner_id != sender {
+                return Err(DaemonError::Forbidden(
+                    "Only the Space owner can share media in this broadcast.".into(),
+                ));
+            }
+            return Ok(Some(sp));
         }
+        if broadcast.is_some() {
+            // A missing or revoked channel must never open a local room.
+            return Err(DaemonError::Forbidden(
+                "An active Space channel is required for a broadcast.".into(),
+            ));
+        }
+        Ok(rt.vault.get_space(room_id)?)
+    }
 
-        if let Some(sp) = rt.vault.get_space(room_id)? {
+    fn resolve_call_room_outbound(
+        rt: &mut UnlockedRuntime,
+        room_id: &str,
+        action: CallAction,
+    ) -> Result<ResolvedCallRoom> {
+        if let Some(sp) = Self::call_space(rt, room_id, &rt.account_id_str, action)? {
             Self::ensure_active_space_member(&sp, &rt.account_id_str)?;
             let epoch_key = reconstruct_space_epoch_key(&sp)?;
             let recipient_ids = active_other_members(&sp, &rt.account_id_str)?;
@@ -4389,37 +4415,19 @@ impl DaemonCore {
         wire_room_id: &str,
         epoch: u64,
         sender_id_str: &str,
-    ) -> Result<(SpaceEpochKey, String)> {
-        let channel_candidate = wire_room_id
-            .strip_prefix("channel-")
-            .unwrap_or(wire_room_id);
-        if let Some(ch) = rt.vault.get_channel(channel_candidate)?
-            && let Some(sp) = rt.vault.get_space(&ch.space_id)?
-        {
-            if sp.epoch != epoch {
-                return Err(DaemonError::Crypto(CryptoError::EpochMismatch {
-                    expected: sp.epoch,
-                    actual: epoch,
-                }));
-            }
-            Self::ensure_active_space_member(&sp, &rt.account_id_str)?;
-            Self::ensure_active_space_member(&sp, sender_id_str)?;
-            return Ok((reconstruct_space_epoch_key(&sp)?, wire_room_id.to_string()));
+        action: CallAction,
+    ) -> Result<SpaceEpochKey> {
+        let sp = Self::call_space(rt, wire_room_id, sender_id_str, action)?
+            .ok_or_else(|| DaemonError::NotFound(format!("call room {wire_room_id}")))?;
+        if sp.epoch != epoch {
+            return Err(DaemonError::Crypto(CryptoError::EpochMismatch {
+                expected: sp.epoch,
+                actual: epoch,
+            }));
         }
-
-        if let Some(sp) = rt.vault.get_space(wire_room_id)? {
-            if sp.epoch != epoch {
-                return Err(DaemonError::Crypto(CryptoError::EpochMismatch {
-                    expected: sp.epoch,
-                    actual: epoch,
-                }));
-            }
-            Self::ensure_active_space_member(&sp, &rt.account_id_str)?;
-            Self::ensure_active_space_member(&sp, sender_id_str)?;
-            return Ok((reconstruct_space_epoch_key(&sp)?, wire_room_id.to_string()));
-        }
-
-        Err(DaemonError::NotFound(format!("call room {wire_room_id}")))
+        Self::ensure_active_space_member(&sp, &rt.account_id_str)?;
+        Self::ensure_active_space_member(&sp, sender_id_str)?;
+        reconstruct_space_epoch_key(&sp)
     }
 
     fn routes_for_peer_ids(rt: &UnlockedRuntime, peer_ids: &[String]) -> Vec<PrivateRoute> {
@@ -4505,6 +4513,21 @@ fn active_other_members(space: &SpaceRecord, self_id: &str) -> Result<Vec<String
 
 fn call_room_id(raw: &str) -> Result<String> {
     let name = sanitize_space_or_channel_name(raw, "room_id")?;
+    // Unlike ordinary local rooms, broadcasts cannot be trimmed, truncated,
+    // wrapped in the old channel alias, or redirected using a second prefix.
+    let lower = name.to_ascii_lowercase();
+    let bare = lower.trim_start_matches("channel-");
+    if (bare.starts_with(BROADCAST_PREFIX) || bare == "broadcast")
+        && (name != raw
+            || !name
+                .strip_prefix(BROADCAST_PREFIX)
+                .and_then(|channel| channel.strip_prefix("chan-"))
+                .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric())))
+    {
+        return Err(DaemonError::InvalidInput(
+            "Use broadcast- followed by the exact channel ID.".into(),
+        ));
+    }
     // An older channel shortcut wrapped the existing chan- ID a second
     // time. Keep the original wire context for incoming authenticated data.
     Ok(if name.starts_with("channel-chan-") {
@@ -4515,6 +4538,9 @@ fn call_room_id(raw: &str) -> Result<String> {
 }
 
 fn room_belongs_to_space(room_id: &str, space_id: &str, channel_ids: &[String]) -> bool {
+    if let Some(channel) = room_id.strip_prefix(BROADCAST_PREFIX) {
+        return channel_ids.iter().any(|id| id == channel);
+    }
     if room_id == space_id {
         return true;
     }

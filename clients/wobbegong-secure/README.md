@@ -154,6 +154,13 @@ If you see **Last known**, wait for reconnection and choose **Sync**.
 A delayed leave can keep someone on the list. Earlier copies cannot be
 recalled. Everyone needs an updated app for [Space calls](../../docs/MEDIA.md#space-call-audience).
 
+For a presentation, choose **Format → Owner broadcast** before joining
+a channel call. The Space owner chooses **Join as presenter**, then turns
+on the microphone, camera or screen as needed. Other members choose
+**Join as listener**. Listening needs no capture permissions. Use **Leave**
+and choose **Group call** to return to the separate discussion. A broadcast
+is private to the Space. All members can see who joins.
+
 Open **Channel controls** to choose how you transmit.
 
 - **Standard** lets you unmute deliberately or hold to talk.

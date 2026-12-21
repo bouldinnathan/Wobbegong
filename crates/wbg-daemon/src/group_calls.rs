@@ -513,9 +513,13 @@ impl DaemonCore {
         seq: u64,
         bytes: &[u8],
     ) -> Result<()> {
-        if !matches!(kind, CALL_CTRL_JOIN | CALL_CTRL_LEAVE | "audio" | "screen")
-            || call_room_id(room)? != room
-        {
+        let action = match kind {
+            CALL_CTRL_JOIN | CALL_CTRL_LEAVE => CallAction::Presence,
+            "audio" | "screen" => CallAction::Media,
+            CALL_CAMERA if room.starts_with(BROADCAST_PREFIX) => CallAction::Media,
+            _ => return Ok(()),
+        };
+        if call_room_id(room)? != room {
             return Ok(());
         }
         let peer = sender.to_wbg0_string();
@@ -527,7 +531,7 @@ impl DaemonCore {
             if sender == &rt.account_id {
                 return Ok(());
             }
-            let (space_key, _) = Self::resolve_call_room_inbound(rt, room, epoch, &peer)?;
+            let space_key = Self::resolve_call_room_inbound(rt, room, epoch, &peer, action)?;
             let key = (room.to_string(), sender.to_bytes(), epoch);
             let Some(next) = rt
                 .call_rx_seq
@@ -538,13 +542,16 @@ impl DaemonCore {
             else {
                 return Ok(());
             };
-            if matches!(kind, "audio" | "screen") {
+            if matches!(action, CallAction::Media) {
                 if !rt.joined_calls.contains(room) {
                     return Ok(());
                 }
                 let call = rt.group_calls.get_mut(room).ok_or_else(no_access)?;
                 call.change_epoch(epoch);
                 let body = call.open(&rt.identity, room, sender, kind, seq, bytes)?;
+                if kind == CALL_CAMERA {
+                    validate_camera_frame(&body)?;
+                }
                 rt.call_rx_seq.insert(key, next);
                 self.emit_event("call_frame", json!({
                     "room_id": room, "kind": kind, "sender_id": peer, "seq": seq, "data_b64": STANDARD.encode(&*body),
@@ -615,7 +622,9 @@ impl DaemonCore {
                 if let Some(call) = rt.group_calls.get_mut(&room) {
                     call.refresh = Some(now + REFRESH);
                 }
-                let Ok(resolved) = Self::resolve_call_room_outbound(rt, &room) else {
+                let Ok(resolved) =
+                    Self::resolve_call_room_outbound(rt, &room, CallAction::Presence)
+                else {
                     continue;
                 };
                 if !resolved.space || !rt.joined_calls.contains(&room) {

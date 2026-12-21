@@ -271,6 +271,12 @@ where
     }
 }
 
+const CAMERA_FIXTURE_JPEG: &str = concat!(
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8U",
+    "HRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAADAAQBAREA",
+    "/8QAFAABAAAAAAAAAAAAAAAAAAAABv/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AHv/Z",
+);
+
 fn fast_daemon_config(dir: &Path, relay: bool) -> DaemonConfig {
     let mut cfg = DaemonConfig::new(dir);
     cfg.relay_enabled = relay;
@@ -12659,11 +12665,7 @@ async fn camera_stays_within_a_joined_verified_direct_call() {
         return;
     }
     let frame = |data: &str| json!({"room_id": alice_room, "kind": "camera", "data_b64": data});
-    let picture = concat!(
-        "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8U",
-        "HRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAADAAQBAREA",
-        "/8QAFAABAAAAAAAAAAAAAAAAAAAABv/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AHv/Z",
-    );
+    let picture = CAMERA_FIXTURE_JPEG;
     let call = "/api/v1/calls/frame";
     assert_eq!(
         alice_api
@@ -13011,10 +13013,23 @@ async fn search_saved_dms_reopens_history_and_excludes_deleted_text() {
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn full_blind_relay_e2ee_protocol_and_revocation_flow() {
-    async fn wait_for_roster(clients: &[&IpcTestClient], room: &str, members: &[&str]) {
-        let mut participants = members.to_vec();
-        participants.sort_unstable();
-        let expected = json!([{"room_id": room, "participants": participants}]);
+    async fn wait_for_roster(
+        clients: &[&IpcTestClient],
+        room: &str,
+        members: &[&str],
+        broadcast_members: &[&str],
+    ) {
+        let roster = |id: &str, ids: &[&str]| {
+            let mut participants = ids.to_vec();
+            participants.sort_unstable();
+            json!({"room_id": id, "participants": participants})
+        };
+        let mut calls = Vec::new();
+        if !broadcast_members.is_empty() {
+            calls.push(roster(&format!("broadcast-{room}"), broadcast_members));
+        }
+        calls.push(roster(room, members));
+        let expected = Value::Array(calls);
         wait_until(Duration::from_secs(3), || async {
             for client in clients {
                 let (code, active) = client.get("/api/v1/calls/active").await;
@@ -14395,7 +14410,7 @@ async fn full_blind_relay_e2ee_protocol_and_revocation_flow() {
     let (code, joined) = eve_api.post("/api/v1/calls/join", eve_room.clone()).await;
     assert_eq!(code, 200);
     assert_eq!(joined["room_id"], voice_id);
-    wait_for_roster(&clients, &voice_id, &members).await;
+    wait_for_roster(&clients, &voice_id, &members, &[]).await;
 
     let pcm_sample_b64 = STANDARD.encode(b"opus-encrypted-audio-packet-epoch-1");
     let (cf_code, _) = alice_api
@@ -14438,9 +14453,57 @@ async fn full_blind_relay_e2ee_protocol_and_revocation_flow() {
         200
     );
     assert_eq!(eve_api.post(frame, eve_audio).await.0, 403);
-    wait_for_roster(&clients[..2], &voice_id, &members[..2]).await;
+    wait_for_roster(&clients[..2], &voice_id, &members[..2], &[]).await;
     assert_eq!(eve_api.post("/api/v1/calls/join", eve_room).await.0, 200);
-    wait_for_roster(&clients, &voice_id, &members).await;
+    wait_for_roster(&clients, &voice_id, &members, &[]).await;
+
+    // The same channel can host a regular call and a separate owner broadcast.
+    // Being a speaker in the first room grants no transmit rights in the second.
+    let broadcast = format!("broadcast-{voice_id}");
+    let room = json!({"room_id": broadcast});
+    let join = "/api/v1/calls/join";
+    let leave = "/api/v1/calls/leave";
+    for client in clients {
+        let (code, joined) = client.post(join, room.clone()).await;
+        assert_eq!(code, 200);
+        assert_eq!(joined["room_id"], broadcast);
+    }
+    wait_for_roster(&clients, &voice_id, &members, &members).await;
+    for kind in ["audio", "screen", "camera"] {
+        let data = if kind == "camera" {
+            CAMERA_FIXTURE_JPEG.to_owned()
+        } else {
+            STANDARD.encode(format!("private broadcast {kind}"))
+        };
+        let packet = json!({"room_id": broadcast, "kind": kind, "data_b64": data});
+        for listener in [&bob_api, &eve_api] {
+            assert_eq!(listener.post(frame, packet.clone()).await.0, 403);
+        }
+        assert_eq!(alice_api.post(frame, packet).await.0, 200);
+        for events in [&mut bob_events, &mut eve_events] {
+            let received = recv_matching_event(events, Duration::from_secs(3), |ev| {
+                ev["event"] == "call_frame" && ev["data"]["data_b64"] == data
+            })
+            .await;
+            assert_eq!(received["data"]["sender_id"], alice_id);
+            assert_eq!(received["data"]["room_id"], broadcast);
+            assert_eq!(received["data"]["kind"], kind);
+        }
+    }
+
+    // Eve stays in the ordinary call. Only Bob should be a broadcast recipient.
+    assert_eq!(eve_api.post(leave, room.clone()).await.0, 200);
+    wait_for_roster(&clients[..2], &voice_id, &members, &members[..2]).await;
+    let stop = json!({"room_id": broadcast, "kind": "screen", "data_b64": ""});
+    assert_eq!(bob_api.post(frame, stop.clone()).await.0, 403);
+    let (code, report) = alice_api.post(frame, stop).await;
+    assert_eq!(code, 200);
+    assert_eq!(
+        report["screen_stop"],
+        json!({"recipient_count": 1, "submitted_routes": 1})
+    );
+    assert_eq!(eve_api.post(join, room.clone()).await.0, 200);
+    wait_for_roster(&clients, &voice_id, &members, &members).await;
 
     // 7. Cryptographic Member Revocation (`Epoch 1 -> Epoch 2`)!
     // Alice revokes Eve -> rotates SpaceEpochKey to Epoch 2 wrapped ONLY for `[Alice, Bob]`.
@@ -14467,7 +14530,7 @@ async fn full_blind_relay_e2ee_protocol_and_revocation_flow() {
             && ev["data"]["space"]["epoch"] == 2
     })
     .await;
-    wait_for_roster(&clients[..2], &voice_id, &members[..2]).await;
+    wait_for_roster(&clients[..2], &voice_id, &members[..2], &members[..2]).await;
 
     // Alice sends post-revocation Epoch 2 channel message AND Epoch 2 screen-share frame!
     let (ep2_code, ep2_msg) = alice_api
@@ -14519,10 +14582,15 @@ async fn full_blind_relay_e2ee_protocol_and_revocation_flow() {
         ev["event"] == "space_removed" && ev["data"]["space_id"] == space_id
     })
     .await;
+    assert_eq!(eve_api.post(join, room.clone()).await.0, 403);
     assert_eq!(
         eve_api.get("/api/v1/calls/active").await,
         (200, json!({"calls": []}))
     );
+    for client in &clients[..2] {
+        assert_eq!(client.post(leave, room.clone()).await.0, 200);
+    }
+    wait_for_roster(&clients[..2], &voice_id, &members[..2], &[]).await;
     assert!(
         removed["data"]["channel_ids"]
             .as_array()
@@ -14620,7 +14688,7 @@ async fn full_blind_relay_e2ee_protocol_and_revocation_flow() {
         200
     );
     // A new vault session must confirm the audience before sharing media.
-    wait_for_roster(&[&resumed_api, &bob_api], &voice_id, &members[..2]).await;
+    wait_for_roster(&[&resumed_api, &bob_api], &voice_id, &members[..2], &[]).await;
     let refreshed_audio = STANDARD.encode(b"audio-frame-after-restart");
     let refreshed_screen = STANDARD.encode(b"screen-keyframe-after-restart");
     let mut last_seq = bob_ep2_screen["data"]["seq"].as_u64().unwrap();

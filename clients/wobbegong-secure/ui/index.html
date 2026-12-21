@@ -259,7 +259,7 @@
                 <div id="call-destination"></div>
                 <details id="call-audience-details" class="hidden">
                   <summary><span id="call-audience" role="status"></span></summary>
-                  <p>Updated apps share new audio and screen frames only with people listed as joined on the sender’s device.
+                  <p>Updated apps share new audio and pictures only with people listed as joined on the sender’s device.
                     A delayed leave can keep someone on the list. Sync refreshes your local list. It cannot confirm who received
                     a frame or recall a recording. Everyone needs an updated app for Space calls.</p>
                 </details>
@@ -271,6 +271,12 @@
             </div>
 
             <div class="call-controls">
+              <label id="call-format-field" class="hidden">Format
+                <select id="call-format" class="field-input field-input-sm" autocomplete="off">
+                  <option value="discussion">Group call</option>
+                  <option value="broadcast">Owner broadcast</option>
+                </select>
+              </label>
               <input type="text" id="call-custom-room-input" class="field-input field-input-sm" placeholder="Room ID..." aria-label="Encrypted Call Room ID">
               <button type="button" id="btn-call-refresh" class="btn btn-xs btn-secondary" title="Refresh Active Calls">Sync</button>
               <button type="button" id="btn-call-join" class="btn btn-xs btn-emerald">Join Call</button>

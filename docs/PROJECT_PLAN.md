@@ -709,6 +709,13 @@ keeps the same account through restarts, network changes and updates.
   with the system picker, alternative renditions and temporary demand-based
   copies remain open.
 - [ ] MEDIA-14 Add temporary guest meetings, host controls, listen-only broadcasts and device handoff. Distinguish public streams and gate recording and transcripts on consent.
+
+  Development clients support [private owner broadcasts](MEDIA.md#private-owner-broadcasts)
+  in a room separate from the channel discussion. Any current member can
+  listen. Only the Space owner can send audio, camera or screen frames.
+  Guests, delegated presenters, device handoff, public streams and
+  consent controls for recording and transcripts remain open.
+
 - [x] MEDIA-15 Support gaming channels, per-channel transmit controls and accessibility shortcuts. Expose conflicting hotkeys and degrade video before voice.
 
 [Channel controls](../clients/wobbegong-secure/README.md#voice-channels-and-gaming-shortcuts)

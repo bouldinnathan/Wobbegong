@@ -1559,7 +1559,27 @@ Rejoining requires a new response. Recipients can keep earlier recordings.
 **Last known** means the mesh is offline, the browser lost live updates or
 it could not confirm the list. Reconnect and choose **Sync** to read the local roster
 again. A name on that list does not confirm delivery or playback. This
-change leaves direct calls and unmatched local room names unchanged.
+change leaves direct calls and ordinary unmatched local room names unchanged.
+
+### Private owner broadcasts
+
+In a Space channel, choose **Format → Owner broadcast**. This opens a
+separate room from the regular group call. Everyone needs an updated
+client and daemon. An older daemon may treat a broadcast name as a local
+room where nobody else can hear you.
+
+Only the Space owner can present. Choose **Join as presenter** and turn
+on the microphone, camera or screen separately. Every current Space
+member can choose **Join as listener**, even before the presenter joins.
+Listeners can adjust playback volume, mute or leave without giving the
+browser permission to use a microphone or camera. Changing their transmit
+settings cannot grant permission to present.
+
+The participant list identifies the presenter and listeners. Members can
+see who joins. When the presenter leaves, listeners can wait or leave.
+Use **Leave**, select **Group call** and join again to hold a discussion.
+There is no public stream, guest link or built-in recording. People who
+receive a stream can still record it outside Wobbegong.
 
 ## Audio behavior
 
@@ -1638,7 +1658,8 @@ Both endpoints need a camera-capable build. The prototype sends up to four
 context. An authenticated stop clears the contact's preview. If the stop
 cannot reach them, their last picture clears after four idle seconds.
 These pictures are live call data. Wobbegong does not save them as
-attachments. Camera sharing is available in verified DM calls.
+attachments. Camera sharing is available in verified DM calls on builds
+that enable them, and to the presenter in a private owner broadcast.
 
 The browser clears the remote screen preview when the event stream drops.
 After reconnecting, it reloads conversation state before showing newly

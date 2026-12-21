@@ -9794,6 +9794,7 @@ byId.get("call-custom-room-input").value = "channel-chan-audio-fixture";
 await byId.get("btn-call-join").click();
 if (testCallRoom !== "chan-audio-fixture") throw new Error("A channel call must join the canonical room");
 callSpaceFixture = { space_id: "space-call-fixture", name: "Voice test",
+  owner_id: "WBG0:peer_cara_99", members: ["WBG0:peer_cara_99", "WBG0:local_acct_01"],
   channels: [{ channel_id: testCallRoom, name: "Audio", kind: "voice" }] };
 const callAudienceSummary = byId.get("call-audience");
 const callPeople = byId.get("call-participants");
@@ -10674,6 +10675,46 @@ if (participantVolume.value !== "100" || muteParticipant.getAttribute("aria-pres
 }
 
 await byId.get("btn-call-leave").click();
+{
+  const format = byId.get("call-format");
+  const join = byId.get("btn-call-join");
+  const mode = byId.get("call-transmit-mode");
+  if (byId.get("call-format-field").classList.contains("hidden") || format.value !== "discussion") {
+    throw new Error("A Space channel must open in normal group call mode");
+  }
+  const captures = [];
+  navigator.mediaDevices = {
+    async getUserMedia() { captures.push("input"); throw new Error("Unexpected capture"); },
+    async getDisplayMedia() { captures.push("screen"); throw new Error("Unexpected capture"); },
+  };
+  format.value = "broadcast";
+  await format.dispatch("change");
+  if (join.textContent !== "Join as listener" || !byId.get("call-destination").textContent.includes("Listen only")) {
+    throw new Error("Listeners must see their role before joining");
+  }
+  await join.click();
+  if (testCallRoom !== "broadcast-chan-audio-fixture" || !format.disabled || !mode.disabled ||
+      mode.value !== "listen" || !collectText(callPeople).includes("You · Listener")) {
+    throw new Error("Broadcast membership must be isolated from the ordinary channel");
+  }
+  mode.value = "standard";
+  await mode.dispatch("change");
+  for (const id of ["audio-toggle", "push-to-talk", "camera-toggle", "screen-toggle", "send-test-frame"]) {
+    const button = byId.get("btn-call-" + id);
+    if (!button.disabled) throw new Error("Listener control enabled: " + id);
+    await button.dispatch("click");
+  }
+  if (captures.length || mode.value !== "listen" || byId.get("btn-call-deafen-toggle").disabled) {
+    throw new Error("A listener must retain playback controls without opening any capture device");
+  }
+  await byId.get("btn-call-leave").click();
+  format.value = "discussion";
+  await format.dispatch("change");
+  if (byId.get("call-custom-room-input").value !== "chan-audio-fixture" || mode.disabled) {
+    throw new Error("Leaving a broadcast must restore access to its separate discussion");
+  }
+  delete navigator.mediaDevices;
+}
 await contactButton("cara").click();
 byId.get("call-custom-room-input").value = "";
 let permitCamera;

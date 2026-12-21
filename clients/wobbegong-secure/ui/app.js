@@ -5179,7 +5179,14 @@
         evictRemovedSpace(space.space_id);
       }
     }
+    const previousRole = broadcastRole(state.call.joinedRoomId);
     state.spaces = spaces;
+    if (previousRole && previousRole !== broadcastRole(state.call.joinedRoomId)) {
+      // A new role requires a fresh join, with all capture stopped.
+      void leaveCallRoom();
+    } else if (state.call.deckOpen) {
+      renderCallDeck();
+    }
     setSpaceInvitations(Array.isArray(res.invitations) ? res.invitations.filter(offer =>
       nonemptyText(offer?.space_id) && nonemptyText(offer.space_name) && nonemptyText(offer.owner_id) &&
       !visibleSpaceIds.has(offer.space_id)) : []);
@@ -5239,7 +5246,7 @@
     state.stagedAttachments = state.stagedAttachments.filter(({ draftScope }) =>
       draftScope?.kind !== "channel" || !removedChannelIds.has(draftScope.id));
     evictUnreferencedMedia(evictedAttachmentKeys);
-    const isRemovedRoom = (room) => room === spaceId || removedChannelIds.has(room) ||
+    const isRemovedRoom = (room) => room === spaceId || removedChannelIds.has(callChannelId(room)) ||
       (typeof room === "string" && room.startsWith("channel-") && removedChannelIds.has(room.slice(8)));
     state.call.activeRooms = state.call.activeRooms.filter((room) => !isRemovedRoom(room.room_id));
     for (const id of state.call.transmitSettings.keys()) {
@@ -5538,13 +5545,13 @@
     const space = state.spaces.find((s) => s.space_id === state.activeSpaceId);
     const channel = space && space.channels.find((c) => c.channel_id === channelId);
     if (channel && channel.kind === "voice") {
-      if (state.call.joinedRoomId && callSettingId(state.call.joinedRoomId) !== channelId) {
+      if (state.call.joinedRoomId && callChannelId(state.call.joinedRoomId) !== channelId) {
         // Release every capture synchronously. Joining the next channel needs
         // its own action and must never carry a live microphone across.
         void leaveCallRoom();
       }
       state.call.deckOpen = true;
-      el("call-custom-room-input").value = channelId;
+      el("call-custom-room-input").value = state.call.joinedRoomId || channelId;
       renderCallDeck();
     }
 
@@ -7187,10 +7194,8 @@
     // A legacy frame or a local join fallback cannot confirm the entire audience.
     call.rosterConfirmed = confirmed;
     call.participants = [...new Set(participants.filter(id => typeof id === "string" && id))];
-    if (!cameraContact()) {
-      void stopCallCamera();
-      clearCallCameraView();
-    }
+    if (!canSendCamera()) void stopCallCamera();
+    if (!cameraContact()) clearCallCameraView();
     for (const [sender, playback] of call.participantAudio) {
       if (!call.participants.includes(sender)) {
         clearParticipantPlayback(playback);
@@ -7380,12 +7385,39 @@
     return typeof roomId === "string" && roomId.startsWith("channel-chan-") ? roomId.slice(8) : roomId;
   }
 
+  // A discussion and a broadcast share membership, never media or settings.
+  function callChannelId(room) {
+    return room?.startsWith("broadcast-") ? room.slice("broadcast-".length) : callSettingId(room);
+  }
+
+  function broadcastRole(room) {
+    if (!room?.startsWith("broadcast-")) return "";
+    const account = state.account?.account_id;
+    const space = callSpace(room);
+    if (!space?.owner_id || !space.members.includes(account) ||
+        !space.channels.some(ch => ch.channel_id === callChannelId(room))) return "unavailable";
+    return space.owner_id === account ? "owner" : "listener";
+  }
+
+  function chooseCallFormat() {
+    if (!state.unlocked || state.call.joining || state.call.joinedRoomId) return;
+    const room = resolvedCallRoomId();
+    const channel = callChannelId(room);
+    if (!callSpace(room)?.channels.some(ch => ch.channel_id === channel)) return;
+    el("call-custom-room-input").value = el("call-format").value === "broadcast"
+      ? "broadcast-" + channel : channel;
+    renderCallDeck();
+  }
+
   function transmitSettings() {
-    return state.call.transmitSettings.get(callSettingId(state.call.joinedRoomId)) || standardTransmit;
+    const room = state.call.joinedRoomId;
+    const settings = state.call.transmitSettings.get(callSettingId(room)) || standardTransmit;
+    const role = broadcastRole(room);
+    return role && role !== "owner" ? { ...settings, mode: "listen" } : settings;
   }
 
   function callSpace(roomId) {
-    const id = callSettingId(roomId);
+    const id = callChannelId(roomId);
     if (!id || id.startsWith("dm-")) return null;
     return state.spaces.find(space => space.space_id === id || space.channels.some(ch => ch.channel_id === id));
   }
@@ -7394,7 +7426,15 @@
     const id = callSettingId(roomId);
     if (id.startsWith("dm-")) return "Direct call with " + recipientName(id.slice(3));
     if (space) {
-      const channel = space.channels.find(item => item.channel_id === id);
+      const channel = space.channels.find(item => item.channel_id === callChannelId(id));
+      const role = broadcastRole(id);
+      if (role && channel) {
+        const audience = space.name + " / #" + channel.name + " · Private broadcast · ";
+        if (role === "unavailable") return audience + "Check Space membership before joining.";
+        return audience + (role === "owner"
+          ? "Only you can present. Any Space member can join and receive your audio, camera and screen."
+          : "Listen only. Only the Space owner can present. All Space members can see who joins.");
+      }
       return space.name + (channel ? " / #" + channel.name : "") +
         " · Any member of this Space can join without approval.";
     }
@@ -7412,6 +7452,7 @@
     if (!roomId) controls.open = false;
     const settings = transmitSettings();
     el("call-transmit-mode").value = settings.mode;
+    el("call-transmit-mode").disabled = broadcastRole(roomId) === "listener";
     const conflicts = new Set();
     for (const [action, buttonId] of Object.entries(callKeys)) {
       const key = settings[action];
@@ -7436,7 +7477,7 @@
   function changeChannelControls() {
     const room = state.call.joinedRoomId;
     if (!state.unlocked || !room) return;
-    const mode = el("call-transmit-mode").value;
+    const mode = broadcastRole(room) === "listener" ? "listen" : el("call-transmit-mode").value;
     if (!["standard", "hold", "listen"].includes(mode)) return;
     const settings = { mode };
     for (const action of Object.keys(callKeys)) {
@@ -8345,6 +8386,10 @@
 
   function cameraContact() {
     const { joinedRoomId, participants } = state.call;
+    if (broadcastRole(joinedRoomId) === "listener") {
+      const owner = callSpace(joinedRoomId).owner_id;
+      return participants.includes(owner) ? { contact_id: owner, alias: "Space owner" } : null;
+    }
     if (!joinedRoomId?.startsWith("dm-")) {
       return null;
     }
@@ -8353,19 +8398,25 @@
       contact.contact_id === peer && contact.verified) || null;
   }
 
+  function canSendCamera() {
+    const role = broadcastRole(state.call.joinedRoomId);
+    return role ? role === "owner" : Boolean(cameraContact());
+  }
+
   function renderCallCamera() {
     const { cameraCapture, cameraStop, cameraView, cameraInputAvailable } = state.call;
     const local = Boolean(cameraCapture?.live);
     const button = el("btn-call-camera-toggle");
     const canCapture = typeof navigator.mediaDevices?.getUserMedia === "function";
-    const verifiedCall = Boolean(cameraContact());
+    const verifiedCall = canSendCamera();
     el("call-camera-device").classList.toggle("hidden", !canCapture || !verifiedCall);
     button.disabled = Boolean(transmitSettings().mode === "listen" || cameraStop || (!cameraCapture &&
       (!state.unlocked || document.hidden || !canCapture || !state.streamConnected || !verifiedCall ||
         !cameraInputAvailable)));
     button.title = !canCapture ? "Camera capture is unavailable in this browser." :
       !cameraInputAvailable ? "Select an available camera in Call devices." :
-      "Camera requires both people to join a verified DM call.";
+      broadcastRole(state.call.joinedRoomId) === "owner" ? "Share your camera with members who join this broadcast." :
+      "Camera is available to the Space owner in a broadcast or to both people in a verified DM call.";
     button.textContent = cameraCapture ? (local ? "Stop camera" : "Cancel camera request") : "Start camera";
     button.setAttribute("aria-pressed", String(local));
     el("call-local-camera-tile").classList.toggle("hidden", !local);
@@ -8424,7 +8475,7 @@
   function changeCallCameraInput() {
     const call = state.call;
     const selected = el("call-camera-input").value;
-    if (!state.unlocked || !cameraContact() || selected === call.cameraInputId) {
+    if (!state.unlocked || !canSendCamera() || selected === call.cameraInputId) {
       return;
     }
     call.cameraInputId = selected;
@@ -8442,7 +8493,7 @@
       return stopCallCamera();
     }
     if (transmitSettings().mode === "listen" || !state.unlocked || document.hidden || call.cameraStop || !call.cameraInputAvailable ||
-        !state.streamConnected || !cameraContact() ||
+        !state.streamConnected || !canSendCamera() ||
         typeof navigator.mediaDevices?.getUserMedia !== "function") {
       return;
     }
@@ -8559,6 +8610,9 @@
         state.call.departed.has(data.sender_id)) {
       return;
     }
+    const role = broadcastRole(state.call.joinedRoomId);
+    if (role && (role !== "listener" || data.sender_id !== callSpace(state.call.joinedRoomId)?.owner_id ||
+        !state.call.participants.includes(data.sender_id))) return;
     const kind = String(data.kind || "audio");
     const rawB64 = String(data.data_b64 || "");
     if (kind === "screen") {
@@ -9111,6 +9165,9 @@
   }
 
   function callRestriction(roomId) {
+    if (broadcastRole(roomId) === "unavailable") {
+      return "Choose a channel in a Space you belong to and refresh its member list.";
+    }
     if (!roomId.startsWith("dm-")) return "";
     if (dmBlocked(roomId.slice(3))) return contactPolicyLabel(roomId.slice(3));
     if (!state.dmCallsEnabled) return "Direct calls are paused pending independent security review.";
@@ -9147,9 +9204,11 @@
     if (heading.textContent !== title) heading.textContent = title;
     const list = el("call-participants");
     list.replaceChildren();
+    const presenter = broadcastRole(joinedRoomId) && callSpace(joinedRoomId)?.owner_id;
     const people = joinedRoomId ? participants : [null];
     for (const id of people) {
-      const row = id ? makeEl("span", "participant-chip", callParticipantLabel(id)) :
+      const role = presenter ? (id === presenter ? " · Presenter" : " · Listener") : "";
+      const row = id ? makeEl("span", "participant-chip", callParticipantLabel(id) + role) :
         makeEl("span", "muted-note", "You have not joined a call.");
       row.setAttribute("role", "listitem");
       list.appendChild(row);
@@ -9164,7 +9223,9 @@
     others.replaceChildren();
     for (const room of rooms) {
       if (typeof room === "string" && room) {
-        others.appendChild(makeEl("span", "participant-chip", room.length > 32 ? shortId(room) : room));
+        const channel = broadcastRole(room) && callSpace(room)?.channels.find(ch => ch.channel_id === callChannelId(room));
+        const label = channel ? "Broadcast · #" + channel.name : room.length > 32 ? shortId(room) : room;
+        others.appendChild(makeEl("span", "participant-chip", label));
       }
     }
     el("call-other-rooms").classList.toggle("hidden", !others.children.length);
@@ -9196,6 +9257,13 @@
 
     const roomLabel = state.call.joinedRoomId || resolvedCallRoomId();
     const space = callSpace(roomLabel);
+    const role = broadcastRole(roomLabel);
+    const listener = role === "listener";
+    const format = el("call-format");
+    format.value = role ? "broadcast" : "discussion";
+    format.disabled = joined || Boolean(state.call.joining);
+    el("call-format-field").classList.toggle("hidden",
+      !space?.channels.some(channel => channel.channel_id === callChannelId(roomLabel)));
     const meshConnected = state.network?.active_mode !== "offline" && (state.peerCount > 0 || Boolean(state.relayAddr));
     const current = state.streamConnected && (!space || (state.call.rosterConfirmed && meshConnected));
     el("call-destination").textContent = callAudience(roomLabel, space);
@@ -9207,13 +9275,18 @@
     if (space) {
       const others = state.call.participants.filter(id => id !== state.account?.account_id).length;
       const count = others ? others + (others === 1 ? " other listed" : " others listed") : "No one else listed";
-      label = "Audio & screen · " + (!joined ? "Joined participants only" : current ? count : "Last known · " + count);
+      label = (role ? "Broadcast · " : "Audio & screen · ") +
+        (!joined ? "Joined participants only" : current ? count : "Last known · " + count);
     }
     if (audience.textContent !== label) audience.textContent = label;
     el("call-custom-room-input").disabled = joined || Boolean(state.call.joining);
     el("call-room-id").textContent = roomLabel.length > 32 ? shortId(roomLabel) : roomLabel;
-    const restriction = joined ? (state.streamConnected ? "" :
-      "Reconnecting. Your microphone is off until you unmute.") : callRestriction(roomLabel);
+    let restriction = joined ? "" : callRestriction(roomLabel);
+    if (joined && !state.streamConnected) {
+      restriction = listener ? "Reconnecting to the broadcast…" : "Reconnecting. Your microphone is off until you unmute.";
+    } else if (joined && listener && !state.call.participants.includes(space.owner_id)) {
+      restriction = "Waiting for the Space owner to present.";
+    }
     el("call-access-note").textContent = restriction;
     el("call-access-note").classList.toggle("hidden", !restriction);
 
@@ -9221,6 +9294,7 @@
     dot.className = "call-live-dot" + choose(joined && (!space || current), " live", "");
 
     const joinBtn = el("btn-call-join");
+    joinBtn.textContent = listener ? "Join as listener" : role === "owner" ? "Join as presenter" : "Join Call";
     joinBtn.disabled = Boolean(restriction || state.call.joining);
     const leaveBtn = el("btn-call-leave");
     const audioBtn = el("btn-call-audio-toggle");
@@ -9256,7 +9330,7 @@
     talkBtn.className = "btn btn-xs " + choose(holdingTalk && state.call.audioActive, "btn-emerald", "btn-secondary");
     el("call-devices").classList.toggle("hidden", !joined ||
       typeof navigator.mediaDevices?.enumerateDevices !== "function");
-    el("call-audio-input").disabled = !joined || typeof navigator.mediaDevices?.getUserMedia !== "function";
+    el("call-audio-input").disabled = listener || !joined || typeof navigator.mediaDevices?.getUserMedia !== "function";
     el("call-audio-output").disabled = !joined || Boolean(state.call.audioOutputSwitch) ||
       typeof state.call.playbackCtx?.setSinkId !== "function";
     deafenBtn.textContent = choose(state.call.deafened, "Deafened", "Deafen");
@@ -21552,6 +21626,7 @@
     navigator.mediaDevices?.addEventListener?.("devicechange", refreshCallDevices);
     el("btn-call-deafen-toggle").addEventListener("click", toggleCallDeafen);
     el("call-custom-room-input").addEventListener("input", renderCallDeck);
+    el("call-format").addEventListener("change", chooseCallFormat);
     el("btn-call-screen-toggle").addEventListener("click", toggleScreenShare);
     el("btn-stop-screen-sharing").addEventListener("click", stopSharingScreen);
     el("btn-call-send-test-frame").addEventListener("click", sendTestScreenFrame);
