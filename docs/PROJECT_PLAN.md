@@ -1022,9 +1022,20 @@ Both `5ead7d1` and `ddaabf5` lack notice text for `rc-zip` and
 now includes both [upstream license texts](../licensing/rc-zip/README.md)
 for these exact versions. Regenerating the index for the same 220 registry
 entries left no missing third-party text. Seven workspace crates still
-lack a Cargo license declaration. Independent builds from source and the
-license and update trust reviews remain open. The public and staged
-releases are unchanged.
+lack a Cargo license declaration. The license and update trust reviews
+remain open.
+
+**The Linux source rebuild did not match.** An offline rebuild of
+`ddaabf5` on the same x86-64 host used a clean checkout, a fresh Cargo
+target and matching internal paths. Both signed package formats contained
+the original three executables. All three rebuilt binaries differed,
+changing the archive and inventory. One difference was the OpenSSL build
+time. The development builder now passes the commit timestamp to Cargo.
+The pinned OpenSSL metadata generator produced the same date with two
+different caller timestamps. A matching full rebuild is still unproven.
+The [release verifier](../packaging/wobbegong-secure-linux/RELEASE.md#compare-a-separate-source-build)
+can compare a new archive and inventory against a signed release record.
+The public and staged releases predate this record and remain unchanged.
 
 The development [portable installer](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#signed-portable-channels)
 starts the signed desktop offline with a disposable profile before it

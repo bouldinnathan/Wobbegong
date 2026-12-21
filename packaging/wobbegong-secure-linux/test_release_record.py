@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from release_record import verify_record, write_record
+from release_record import file_identity, verify_record, write_record
 from test_portable_channels import gpg, signer
 
 
@@ -35,14 +35,29 @@ class ReleaseRecordTests(unittest.TestCase):
             return signature
 
         package_sig = sign(package)
+        rebuilt = root / archive
+        inventory = root / (archive + ".cdx.json")
+        rebuilt.write_bytes(b"archive")
+        inventory.write_bytes(b"fixture")
         record = write_record(
             release, commit=commit, package_version=version, epoch=1700000000,
-            archive={"name": archive, "size": 7, "sha256": "ab" * 32}, scope="Local fixture",
+            archive=file_identity(rebuilt), scope="Local fixture",
         )
         self.assertEqual(record, release / "release.json")
         signature = sign(record)
         expected = dict(fingerprint=fingerprint, package_version=version, commit=commit)
         verify_record(release, **expected)
+        verify_record(release, rebuilt_archive=rebuilt, **expected)
+        for path in (rebuilt, inventory):
+            with self.subTest(rebuilt=path.name):
+                original = path.read_bytes()
+                path.write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "differs from the signed"):
+                    verify_record(release, rebuilt_archive=rebuilt, **expected)
+                path.write_bytes(original)
+        inventory.unlink()
+        with self.assertRaisesRegex(ValueError, "Missing regular release file"):
+            verify_record(release, rebuilt_archive=rebuilt, **expected)
         wrong_pin = ("0" if fingerprint[0] != "0" else "1") + fingerprint[1:]
         for changed in ({"fingerprint": wrong_pin}, {"package_version": "0.2.1-1"},
                         {"commit": commit[:-1] + "8"}):

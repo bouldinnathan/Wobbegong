@@ -67,7 +67,7 @@ def _read_small(path, maximum):
     return data
 
 
-def verify_record(folder, *, fingerprint, package_version, commit):
+def verify_record(folder, *, fingerprint, package_version, commit, rebuilt_archive=None):
     if not re.fullmatch("[A-F0-9]{40}", fingerprint):
         raise ValueError("Expected the full uppercase publisher fingerprint")
     data = _read_small(folder / "release.json", 65536)
@@ -99,6 +99,14 @@ def verify_record(folder, *, fingerprint, package_version, commit):
         raise ValueError("Invalid release record") from error
     if data != expected:
         raise ValueError("The signed release does not match the requested build and downloaded files")
+    if rebuilt_archive is not None:
+        # Compare with the authenticated snapshot. Never execute the rebuilt
+        # programs or look up their hashes in the rebuild's own inventory.
+        if file_identity(rebuilt_archive) != record["input_archive"]:
+            raise ValueError("Rebuilt archive differs from the signed input archive")
+        inventory = rebuilt_archive.with_name(rebuilt_archive.name + ".cdx.json")
+        if file_identity(inventory) not in record["assets"]:
+            raise ValueError("Rebuilt dependency inventory differs from the signed inventory")
 
 
 def main():
@@ -107,12 +115,16 @@ def main():
     parser.add_argument("--commit", required=True)
     parser.add_argument("--package-version", required=True, help="Version with package revision, e.g. 0.1.5-1")
     parser.add_argument("--fingerprint", required=True, help="Trusted publisher, obtained separately")
+    parser.add_argument("--rebuilt-archive", type=Path,
+                        help="Also compare a separate Linux archive and its adjacent .cdx.json")
     args = parser.parse_args()
     try:
         verify_record(**vars(args))
     except (OSError, ValueError) as error:
         parser.error(str(error))
     print("Verified the publisher, release identity and all eight Linux assets.")
+    if args.rebuilt_archive is not None:
+        print("The rebuilt archive and dependency inventory match the signed record byte for byte.")
 
 
 if __name__ == "__main__":

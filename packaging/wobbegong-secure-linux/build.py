@@ -90,6 +90,10 @@ def main():
         parser.error("commit tracked changes before packaging")
 
     revision = git("rev-parse", "HEAD")
+    if not build_windows and not native_profile:
+        epoch = int(git("--no-replace-objects", "show", "-s", "--format=%ct", revision))
+        if epoch <= 0:
+            parser.error("Linux packaging requires a positive source commit timestamp")
     assets = read_ui_assets()
     target_dir = args.target_dir.resolve()
     output_dir = args.output_dir.resolve()
@@ -103,7 +107,6 @@ def main():
 
         if architecture != "x86_64":
             parser.error("native test packaging requires an x86-64 build host")
-        epoch = int(git("show", "-s", "--format=%ct", revision))
         version = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
         if build_debian:
             debian.check_tools()
@@ -130,6 +133,10 @@ def main():
         build.extend(["--no-default-features", "--package", "wbg-daemon", "--bins"])
     build.extend(["--jobs", str(args.jobs), "--target-dir", str(target_dir)])
     env = {**os.environ, UI_DIGEST_ENV: ui_digest(assets), SOURCE_COMMIT_ENV: revision}
+    # In particular, vendored OpenSSL otherwise records the wall clock in
+    # every executable. The publication time of signed indexes is separate.
+    if not build_windows and not native_profile:
+        env["SOURCE_DATE_EPOCH"] = str(epoch)
     build_dir = target_dir / "release"
     install_doc = PACKAGE_DIR / ("NATIVE_PROFILE_INSTALL.md" if native_profile else "INSTALL.md")
     bin_names = NATIVE_PROFILE_PROGRAMS if native_profile else BINARIES

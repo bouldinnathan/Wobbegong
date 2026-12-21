@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-21T05:47:59Z",
+  "updated_at": "2026-12-21T05:58:52Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -85,7 +85,7 @@
       "milestone": "PRODUCTION",
       "title": "Complete independent security review and production hardening",
       "status": "in_progress",
-      "note": "Linux dev checks a stopped backup with wbg vault verify DIR --match-account --local-dm-media. It identified a swapped account, missing file and damaged part without changing the backup. Freshness, device recovery, independent review and reproducible builds remain open."
+      "note": "The clean Linux rebuild of ddaabf5 differed in all three executables. The development builder now sets the source timestamp and the verifier compares rebuilt archives and inventories. Full reproducibility, licensing, independent review and device recovery remain open."
     },
     {
       "id": "P-02",

@@ -21,7 +21,10 @@ package so its build metadata records the package environment.
 Use a checkout in a generic location such as `/var/tmp/wobbegong-source` and
 put the build target outside your home directory. OpenSSL records its own
 build and module paths, including compiler flags. From that checkout, use
-generic C compiler paths and remap Rust paths.
+generic C compiler paths and remap Rust paths. The Linux archive builder
+sets `SOURCE_DATE_EPOCH` from the source commit for Cargo and its build
+scripts. Use a fresh target for each release. A reused dependency can
+still contain the timestamp from a different build.
 
 ```sh
 wbg_build_target=$(mktemp -d /var/tmp/wobbegong-build.XXXXXXXX)
@@ -107,7 +110,7 @@ copies the script unchanged into the next release.
 
 For stable builds staged with this version of the tool, download all ten
 assets into an empty directory. Exclude GitHub's generated source archives.
-The public v0.1.3 and the original staged v0.1.4 predate this record.
+The public v0.1.3 and both staged v0.1.4 revisions predate this record.
 Run the following from a trusted source checkout using the previously
 approved publisher fingerprint, full source commit and package version.
 The package version includes the revision, for example `0.1.5-1`.
@@ -132,6 +135,39 @@ stage twice with the same inputs, source checkout, packaging tools and Arch
 root. Compare the `.deb` and `.pkg.tar.zst` bytes. Signatures and feed
 timestamps can differ. This comparison covers packaging an existing archive.
 Rebuilding its binaries independently from source is a separate check.
+
+### Compare a separate source build
+
+Use a separate checkout at the exact approved commit. Follow
+[Prepare a release](#prepare-a-release) through the archive build only,
+with a fresh Cargo target and empty output directory. Use the same
+toolchain, dependency versions, compiler flags and build paths as the
+original publisher. For the comparison, use isolated build environments
+with matching internal paths for the source and fresh target. Two
+different temporary names can survive in the binaries even with Rust
+path remapping. Keep the downloaded files separate from the rebuild.
+This step needs no signing key.
+
+For a release with a signed record, point `wbg_rebuilt_archive` at
+the new `.tar.gz` file. Keep its generated `.tar.gz.cdx.json` beside it.
+Run the verifier from a trusted checkout.
+
+```sh
+python3 -B packaging/wobbegong-secure-linux/release_record.py \
+  "${wbg_download_dir:?Set the release download directory}" \
+  --fingerprint "${wbg_release_fingerprint:?Set the approved publisher fingerprint}" \
+  --commit "${wbg_source_commit:?Set the approved 40-character source commit}" \
+  --package-version "${wbg_package_version:?Set the approved version and revision}" \
+  --rebuilt-archive "${wbg_rebuilt_archive:?Set the rebuilt Linux archive path}"
+```
+
+The verifier authenticates the published record and checks all downloads
+before comparing the new archive and inventory with their signed names,
+lengths and digests. It never executes the rebuilt programs. A mismatch
+can come from toolchain differences, embedded paths or changed inputs.
+Investigate before publishing. Do not replace a mismatched inventory
+with the downloaded one. A match alone cannot prove who ran the build,
+which inputs they used, or that the software is safe.
 
 ## Signed portable channels
 
