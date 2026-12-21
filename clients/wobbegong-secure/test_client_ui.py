@@ -3269,10 +3269,13 @@ globalThis.window = {
         }
         if (body.commons_filter.url === archivedCommonsUrl) {
           const other = { ...archivedCommonsEntry, from_current_dm: false, conversation: "navigator" };
+          if (body.after?.row_id === 81) return Response.json({ entries: [
+            { ...other, message_id: "older-copy", blob_cid: "WBG0:older-copy", conversation: "Cara" },
+          ], next: null });
           return Response.json({ entries: [
             { ...other, stored_bytes: 40, commons_source: { ...other.commons_source, revision: "5".repeat(40) } },
-            { ...other, message_id: "other-copy", stored_bytes: 0 },
-          ], next: null });
+            { ...other, message_id: "other-copy", blob_cid: "WBG0:other-copy" },
+          ], next: { row_id: 81, index: 0 } });
         }
         if (body.commons_filter.url === sharedCommonsGif.commons_source.page_url) {
           const entries = sharedCommonsGifOnDisk || body.commons_filter.include_relay_candidates ?
@@ -3405,6 +3408,15 @@ globalThis.window = {
     if (path === "/api/v1/messages/saved-commons-message/attachments/1/stage-saved-commons") {
       savedCommonsCalls.push({ path, body: JSON.parse(init.body || "{}") });
       return new Response(JSON.stringify({ attachment: savedCommonsAttachment, relays_attempted: 0 }));
+    }
+    if (path === "/api/v1/messages/other-copy/attachments/2/stage-saved-commons" ||
+        path === "/api/v1/messages/older-copy/attachments/2/stage-saved-commons") {
+      savedCommonsCalls.push({ path, body: JSON.parse(init.body) });
+      if (path.includes("/other-copy/")) return Response.json({ error: "not_found" }, { status: 404 });
+      return Response.json({
+        attachment: { ...savedCommonsAttachment, commons_source: archivedCommonsEntry.commons_source },
+        draft_release_token: "fixture-alternate-release",
+      });
     }
     if (path === "/api/v1/messages/shared-commons-gif/attachments/0/stage-saved-commons") {
       sharedCommonsTransfers.push(JSON.parse(init.body || "{}"));
@@ -6925,12 +6937,38 @@ if (savedCommonsCalls.length !== beforeArchivedLookup + 1 ||
 }
 const findAlternate = findNodes(byId.get("commons-file-alternate"), (node) =>
   node.tagName === "BUTTON" && node.textContent === "Find another copy")[0];
+const alternateReads = () => savedCommonsCalls.slice(beforeArchivedLookup).filter(call =>
+  call.path.endsWith("/stage-saved-commons"));
 await findAlternate.click();
 if (findAlternate.textContent !== "I have permission. Try relay" ||
-    savedCommonsCalls.length !== beforeArchivedLookup + 2 ||
+    alternateReads().length ||
     savedCommonsCalls.at(-1).body.commons_filter.exclude_contact_id !== "WBG0:peer_bob_99" ||
     commonsRequests.length !== beforeArchivedReuse) {
   throw new Error("Find another copy must ignore a different revision and wait for consent before a relay read");
+}
+await findAlternate.click();
+if (findAlternate.textContent !== "Find another copy" || alternateReads().length !== 1 ||
+    !alternateReads()[0].path.includes("/other-copy/") || !byId.get("compose-attachments-list").classList.contains("hidden")) {
+  throw new Error("A missing alternate must let the user search again without trying the next copy automatically");
+}
+await findAlternate.click();
+if (findAlternate.textContent !== "I have permission. Try relay" || alternateReads().length !== 1 ||
+    !savedCommonsCalls.slice(beforeArchivedLookup).some(({ body }) => body.after?.row_id === 81) ||
+    commonsRequests.length !== beforeArchivedReuse) {
+  throw new Error("A later saved match must wait for fresh permission without contacting Commons");
+}
+await findAlternate.click();
+if (alternateReads().length !== 2 || !alternateReads()[1].path.includes("/older-copy/") ||
+    alternateReads().some(({ body }) => body.user_consented !== true || body.allow_relay !== true ||
+      body.contact_id !== "WBG0:peer_bob_99" || body.expected_revision?.page_id !== archivedCommonsEntry.commons_source.page_id ||
+      body.expected_revision?.revision !== archivedCommonsEntry.commons_source.revision) ||
+    !collectText(byId.get("compose-attachments-list")).includes(savedCommonsAttachment.filename) ||
+    sentCommonsReferences.length || commonsRequests.length !== beforeArchivedReuse) {
+  throw new Error("Consent must stage only the later matching copy without a provider call or send");
+}
+await removeVideoDraft(savedCommonsAttachment.filename);
+if (draftReleaseCalls.at(-1)?.draft_release_token !== "fixture-alternate-release") {
+  throw new Error("Removing the alternate must release its fresh draft");
 }
 await commonsAttach.click();
 if (!collectText(byId.get("compose-attachments-list")).includes(archivedCommonsEntry.filename) ||
@@ -7038,9 +7076,14 @@ for (const useRelay of [false, true]) {
     throw new Error("The confirmed share must pin the revision and avoid a follow-up provider request");
   }
   if (useRelay) {
-    if (!findAction("Check Wikimedia and add") ||
-        !byId.get("gif-status").textContent.includes("Could not add the saved GIF")) {
+    if (!findAction("Find another copy") || !findAction("Check Wikimedia and add") ||
+        !byId.get("gif-status").textContent.includes("This copy is unavailable")) {
       throw new Error("An unavailable relay copy must keep the download as a separate choice");
+    }
+    await findAction("Find another copy").click();
+    if (!collectText(gifResults).includes("No other copy found") ||
+        sharedCommonsTransfers.length !== beforeTransfers + 1 || commonsRequests.length !== beforeProvider + 1) {
+      throw new Error("Exhausting the saved copies must not retry the same relay or contact Wikimedia");
     }
     await globalThis.document.dispatch("keydown", { key: "Escape" });
   } else {

@@ -1090,14 +1090,19 @@ For a Commons link or result already shared in this DM, choose **Find
 another copy** to search your other DMs for the exact revision. This search
 stays on your device. In the picker, enable **Include copies that may be on
 connected relays** to include references without a local file. Confirm
-permission before making a fresh copy or trying a relay.
+permission before making a fresh copy or trying a relay. If the file is
+missing, choose **Find another copy** again. Wobbegong skips that
+attachment, looks for the same revision and asks for permission again
+before reading another copy. Once you reach the end, a new search can
+retry copies that may have come back online.
 
 Searching Wikimedia Commons sends your query and the host's IP address to
 Wikimedia. Selecting a result checks the current DM's saved history for that
 exact revision, even outside the visible timeline. A match reuses the
 reference without another provider request. Otherwise the picker may offer
-a saved copy from another DM. If that copy is unavailable, retry or choose
-**Check Wikimedia and add**. This tells Wikimedia which file you want and
+a saved copy from another DM. If that copy is unavailable, you can retry
+it or use **Find another copy** without contacting Wikimedia. Choosing
+**Check Wikimedia and add** tells Wikimedia which file you want and
 reveals the host's IP address. If no saved copy is offered, selecting the
 online result itself authorizes the check and any necessary download.
 Wobbegong stops if the selected revision is gone or no longer eligible for
@@ -1159,8 +1164,9 @@ your device or **Try relay copy** when the history has a reference and the
 bytes may still be on a connected relay. Confirm permission to stage a fresh
 encrypted copy in the current draft. Wobbegong checks the bytes against the
 saved revision and carries its attribution into the draft.
-If a relay copy is unavailable, retry or choose **Check current Commons
-revision** to contact Commons separately.
+If a copy is unavailable, retry it or choose **Find another copy** to
+check your other DMs. **Check current Commons revision** contacts
+Commons separately.
 
 In a DM, choose **Video** to find [streamable videos](#video-transfer-and-playback) by
 filename across your DMs, including older messages. **Available offline only**

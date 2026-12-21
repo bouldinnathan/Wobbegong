@@ -674,6 +674,12 @@ no credit. Keep payouts, markets and outside compute disabled.
   Third-party pooled caching and service credit remain separate work.
 
 - [x] STORE-05 Acquire permitted images and GIFs once with consent. Reuse saved copies, explain source loss and avoid public viewing identifiers.
+
+  In development builds **Find another copy** skips missing attachments
+  and checks later pages of saved DMs for the exact Commons revision.
+  Each new source needs separate confirmation. Running out of saved
+  copies never triggers an automatic provider request.
+
 - [x] STORE-06 Prioritize local copies, then fetch verified ranges concurrently from healthy sources. Cancel duplicates, stale seeks and slow requests.
 - [x] STORE-07 Prioritize rare blocks and resume missing ranges using a sparse block map. Stage and verify individual chunks before enabling unordered uploads.
 - [x] STORE-08 Extend scheduled repair to independent hosts with bounded memory and final integrity checks. Replace lost replicas and honor deletions.

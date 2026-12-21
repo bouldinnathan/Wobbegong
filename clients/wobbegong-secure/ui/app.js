@@ -12237,8 +12237,12 @@
     return Boolean(left && right && left.page_id === right.page_id && left.revision === right.revision);
   }
 
+  function savedCommonsCopyKey(entry) {
+    return entry.message_id + ":" + entry.attachment_index;
+  }
+
   async function findSavedCommonsCopy(link, currentDm, isCurrent, {
-    source = null, includeRelayCandidates = true,
+    source = null, includeRelayCandidates = true, skipped = null,
   } = {}) {
     const filter = currentDm ? { current_contact_id: link.contactId } : {
       exclude_contact_id: link.contactId, include_relay_candidates: includeRelayCandidates,
@@ -12254,7 +12258,8 @@
         return null;
       }
       const entries = (page.entries || []).filter((entry) =>
-        !source || sameCommonsRevision(entry.commons_source, source));
+        (!source || sameCommonsRevision(entry.commons_source, source)) &&
+        !skipped?.has(savedCommonsCopyKey(entry)));
       const match = currentDm ? entries.find((entry) => entry.from_current_dm === true) :
         entries.find((entry) => entry.stored_bytes > 0);
       if (match) {
@@ -12276,7 +12281,7 @@
 
   // A reference can outlive its bytes. Search only the unlocked vault here,
   // then require a second action before staging a fresh, separately keyed copy.
-  function offerAlternateCommonsCopy(container, source, contactId, focusKey = "") {
+  function offerAlternateCommonsCopy(container, source, contactId, focusKey = "", unavailable = null) {
     if (!commonsAttribution(source) || !Number.isSafeInteger(source.page_id) || source.page_id <= 0 ||
         !/^[a-f0-9]{40}$/i.test(source.revision)) return;
     const picker = Boolean(focusKey);
@@ -12290,10 +12295,14 @@
     button.type = "button";
     if (picker) button.dataset.gifFocus = focusKey + ":alternate";
     const title = commonsFileTitle(commonsFileUrl(source.page_url));
-    button.setAttribute("aria-label", "Find another copy of " + title + " in your other DMs");
+    const findLabel = "Find another copy of " + title + " in your other DMs";
+    button.setAttribute("aria-label", findLabel);
     panel.appendChild(note);
     panel.appendChild(button);
     container.appendChild(panel);
+    // Keep failed references only for this search, never across DMs or locks.
+    const skipped = new Set();
+    if (unavailable) skipped.add(savedCommonsCopyKey(unavailable));
     let copy = null;
     let busy = false;
     const current = () => {
@@ -12312,13 +12321,16 @@
       try {
         if (!copy) {
           note.textContent = "Checking your other DMs for this version…";
-          const includeRelayCandidates = !picker || el("gif-include-relays").checked;
-          const match = await findSavedCommonsCopy(link, false, current, { source, includeRelayCandidates });
+          const includeRelayCandidates = !picker ||
+            (!el("gif-offline-only").checked && el("gif-include-relays").checked);
+          const match = await findSavedCommonsCopy(link, false, current, { source, includeRelayCandidates, skipped });
           if (!current()) return;
           if (!match) {
-            note.textContent = includeRelayCandidates ?
+            note.textContent = skipped.size && includeRelayCandidates ?
+              "No other copy found. Search again to retry the unavailable copies." : includeRelayCandidates ?
               "No matching copy found. If the last copy is gone, ask the sender to share it again." :
               "No matching local copy. Enable relay copies in the picker to look for other sources.";
+            skipped.clear();
             return;
           }
           copy = match;
@@ -12334,9 +12346,17 @@
         await finishComposerMediaPick(res, current, session, picker);
       } catch (err) {
         if (!current()) return;
+        if (copy && err.status === 404) {
+          skipped.add(savedCommonsCopyKey(copy));
+          copy = null;
+          button.textContent = "Find another copy";
+          button.setAttribute("aria-label", findLabel);
+          note.textContent = "That copy is unavailable. Check your other DMs for the same version.";
+          return;
+        }
         note.textContent = mediaReadBusy(err) ? err.message :
           err.status === 507 ? showMediaQuotaNotice(err.code) :
-          copy ? "That copy is unavailable. Try again or ask the sender to share the file again." :
+          copy ? "Could not add this copy. Try again." :
             "Could not check your saved copies. Try again.";
       } finally {
         busy = false;
@@ -12436,14 +12456,16 @@
     const details = el("commons-file-details");
     const sourceRow = el("commons-file-source");
     const alternate = el("commons-file-alternate");
-    if (!sameDm || staged) {
+    const unavailable = !sameDm && saved?.unavailable ? saved.entry : null;
+    if ((!sameDm && !unavailable) || staged) {
       alternateCommonsLink = null;
       alternate.replaceChildren();
     } else if (!sameCommonsLink(alternateCommonsLink, link) ||
+               alternateCommonsLink.unavailable !== unavailable ||
                !sameCommonsRevision(alternateCommonsLink.source, source)) {
-      alternateCommonsLink = { ...link, source };
+      alternateCommonsLink = { ...link, source, unavailable };
       alternate.replaceChildren();
-      offerAlternateCommonsCopy(alternate, source, link.contactId);
+      offerAlternateCommonsCopy(alternate, source, link.contactId, "", unavailable);
     }
     sourceRow.replaceChildren();
     el("compose-commons-file").classList.toggle("hidden", !link || Boolean(staged));
@@ -12594,12 +12616,10 @@
     } catch (err) {
       if (mediaReadBusy(err)) {
         lookup.note = err.message;
-      } else if (err.status === 404 && allowRelay) {
+      } else if (err.status === 404) {
+        lookup.unavailable = true;
         lookup.review = false;
-        lookup.note = "No verified relay copy is available. Try again or check the current Commons revision.";
-      } else if (err.status === 404 || err.status === 409) {
-        lookup.entry = null;
-        lookup.note = "This saved copy is unavailable. Check Commons for the current version.";
+        lookup.note = "This copy is unavailable. Retry it or find another copy in your DMs.";
       } else {
         lookup.note = err.status === 507 && savedCommonsLinkIsCurrent(lookup) ? showMediaQuotaNotice(err.code) :
           "Could not add the saved copy.";
@@ -13128,6 +13148,7 @@
     review.appendChild(confirm);
     const active = () => savedMediaSearchIsCurrent(search) && el("gif-results").contains(card);
 
+    let offeredAlternate = false;
     add.addEventListener("click", () => {
       if (!active()) {
         return;
@@ -13171,6 +13192,10 @@
           } else if (err.status === 404) {
             status.textContent = relayCopy ? "No verified copy was found on connected relays." :
               "This saved copy is no longer available.";
+            if (!offeredAlternate) {
+              offerAlternateCommonsCopy(card, entry.commons_source, search.contactId, focusKey, entry);
+              offeredAlternate = true;
+            }
           } else {
             status.textContent = "Could not add this saved GIF.";
           }
@@ -13420,6 +13445,9 @@
           search.note = err.message;
         } else if (err.status === 507) {
           search.note = showMediaQuotaNotice(err.code);
+        } else if (copy && err.status === 404) {
+          search.reuse = { choice, copy, unavailable: true };
+          search.note = "This copy is unavailable. Retry it or find another copy in your DMs.";
         } else if (copy) {
           search.note = "Could not add the saved " + format.name + ". Retry or choose Check Wikimedia and add.";
         } else if (err.status === 409) {
@@ -13479,6 +13507,9 @@
       provider.disabled = Boolean(pending);
       provider.addEventListener("click", () => addCommonsMedia(choice, search, { checkProvider: true }));
       card.appendChild(review);
+      if (!pending && search.reuse.unavailable) {
+        offerAlternateCommonsCopy(card, choice.source, search.contactId, focusKey, copy);
+      }
       card.appendChild(provider);
     } else {
       card.appendChild(makeEl("small", "muted-note", existing ? "Reuse from this DM" : "Looks for a saved copy first"));
@@ -13537,6 +13568,7 @@
     });
     const confirm = makeEl("button", "btn btn-xs btn-primary hidden",
       storedLocally ? "I have permission. Add copy" : "I have permission. Try relay");
+    let offeredAlternate = false;
     confirm.type = "button";
     confirm.dataset.gifFocus = focusKey + ":confirm";
     confirm.addEventListener("click", async () => {
@@ -13559,6 +13591,10 @@
           status.textContent = mediaReadBusy(err) ? err.message :
             err.status === 507 ? showMediaQuotaNotice(err.code) :
             "Could not add the saved " + type + ". Try another copy.";
+          if (err.status === 404 && provenance && !offeredAlternate) {
+            offerAlternateCommonsCopy(card, entry.commons_source, search.contactId, focusKey, entry);
+            offeredAlternate = true;
+          }
         }
       } finally {
         search.adding = false;
