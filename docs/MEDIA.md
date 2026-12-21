@@ -408,7 +408,7 @@ percentages from 0 to 100.
 To try three copies across all saved DMs from the terminal, run
 
 ```sh
-wbg media estimate-dms --copies 3
+wbg media estimate-dms --copies 3 --disk
 ```
 
 To use different goals in different conversations, select **All saved
@@ -419,13 +419,13 @@ you want it included. To use saved goals and a one-copy fallback from
 the terminal, run
 
 ```sh
-wbg media estimate-dms --saved-goals --copies 1
+wbg media estimate-dms --saved-goals --copies 1 --disk
 ```
 
 If the same encrypted file appears in two DMs that call for three copies
 and one copy, the estimate budgets three copies in total for that file.
 An additional file in the second DM needs one more copy. The estimate
-adds the reserve once to the combined encrypted size. In terminal output,
+adds the reserve once per estimate. In terminal output,
 `planned_copies` counts individual copies across all distinct files and
 `saved_goal_references` counts references with a saved goal. Other
 references use `fallback_copies`.
@@ -434,7 +434,7 @@ For just one conversation, replace `CONTACT_ID` with the contact's ID.
 All three commands accept the optional reserve percentage.
 
 ```sh
-wbg media estimate-dm CONTACT_ID --copies 3 --reserve-percent 20
+wbg media estimate-dm CONTACT_ID --copies 3 --reserve-percent 20 --disk
 ```
 
 Reusing a GIF in the same DM counts once. **Share to another DM** protects
@@ -445,11 +445,26 @@ For example, four references to two files totaling 131,097 bytes plus 64
 bytes of encryption tags need 131,161 bytes per copy. Three copies plus a
 10% reserve take 432,832 bytes, rounding the reserve up once.
 
-The combined estimate assumes the same routers could hold the copies for
-both chats. Separate destinations can require more space. The estimate
-doesn't change who can read a file, check availability, contact routers,
-upload files, allocate space or award credit. It excludes disk and database
-overhead.
+The browser and `--disk` also show how much room the replicas could need
+in router databases. Use **one** of the following totals.
+
+- `total_bytes` covers encrypted payloads and reserve. Omit `--disk` for
+  the original payload-only response.
+- `disk.total_bytes` includes those payloads, estimated database overhead
+  and a reserve calculated on the full database size. Small files can use
+  much more space than their payloads suggest.
+
+The database model packs chunks, expiry records and indexes into SQLite
+pages, using this device's page size or 4 KiB when unknown. Two files can
+share pages on the same router. Two copies of one file use different
+routers. Separate destinations, fragmentation, journals, shared database
+structures and filesystem overhead can change the actual cost.
+
+`disk.local_store` separately measures the current profile's entire media
+database, including reusable pages. It can be unavailable. This number
+includes files outside the selected DM and need not grow by the amount
+of the estimate. The preview works locally. It does not check availability,
+contact routers, upload files, allocate space or award credit.
 
 Only the newest 4,096 saved attachment references in the chosen scope
 count. Larger results are marked partial. Deleted messages and removed

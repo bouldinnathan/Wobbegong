@@ -3630,10 +3630,11 @@ fn execute_subcommand(
                     "compact" => return media_compact_command(data_dir, &rest),
                     "estimate-dm" | "estimate-dms" => {
                         let usage = if sub == "estimate-dms" {
-                            "Use wbg media estimate-dms [--saved-goals] --copies 1..32 [--reserve-percent 0..100]."
+                            "Use wbg media estimate-dms [--saved-goals] --copies 1..32 [--reserve-percent 0..100] [--disk]."
                         } else {
-                            "Use wbg media estimate-dm CONTACT_ID --copies 1..32 [--reserve-percent 0..100]."
+                            "Use wbg media estimate-dm CONTACT_ID --copies 1..32 [--reserve-percent 0..100] [--disk]."
                         };
+                        let disk = take_flag(&mut rest, "--disk");
                         let goals = sub == "estimate-dms" && take_flag(&mut rest, "--saved-goals");
                         let copies = take_opt(&mut rest, "--copies")?
                             .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
@@ -3659,6 +3660,9 @@ fn execute_subcommand(
                         };
                         let mut plan =
                             json!({ "copies": copies, "reserve_percent": reserve_percent });
+                        if disk {
+                            plan["include_disk"] = true.into();
+                        }
                         if goals {
                             plan["use_saved_goals"] = true.into();
                         }
@@ -4333,8 +4337,9 @@ fn usage_text() -> &'static str {
         "  delete-for-me <MESSAGE_ID>  Remove a received DM from this vault only. Other copies remain.\n",
         "    Review the sender and timestamps in a terminal. Type DELETE to confirm or press Enter to cancel.\n",
         "  media <upload|download>\n",
-        "  media estimate-dm <CONTACT_ID> --copies 1..32 [--reserve-percent 0..100]\n",
-        "  media estimate-dms [--saved-goals] --copies 1..32 [--reserve-percent 0..100]\n",
+        "  media estimate-dm <CONTACT_ID> --copies 1..32 [--reserve-percent 0..100] [--disk]\n",
+        "  media estimate-dms [--saved-goals] --copies 1..32 [--reserve-percent 0..100] [--disk]\n",
+        "    --disk estimates router database pages and separately reports this profile's local media database size.\n",
         "    With --saved-goals, --copies applies only to DMs without a goal.\n",
         "    Plan encrypted attachment storage for one chat or all visible saved DMs.\n",
         "    Apply one hypothetical copy count to all files with a 10% reserve by default.\n",

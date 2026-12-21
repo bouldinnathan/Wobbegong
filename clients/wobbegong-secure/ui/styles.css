@@ -2031,12 +2031,34 @@ body.pairing {
   width: 100%;
   margin-block: 4px 8px;
 }
+#dm-storage-result:not(:empty) {
+  margin-top: 10px;
+  line-height: 1.45;
+}
 #dm-storage-result strong {
   display: block;
   color: var(--text-primary);
 }
 #dm-storage-result .estimate-warning {
   color: var(--text-warning);
+  margin-bottom: 6px;
+}
+#dm-storage-result .estimate-breakdown {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 8px;
+  margin: 6px 0;
+}
+#dm-storage-result .estimate-breakdown dd {
+  margin: 0;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+#dm-storage-result .estimate-copy-budget,
+#dm-storage-result .estimate-local {
+  border-top: 1px solid var(--border-subtle);
+  margin-top: 8px;
+  padding-top: 8px;
 }
 #dm-retention .muted-note,
 #dm-relay-copy-controls .muted-note,

@@ -165,6 +165,20 @@ pub struct RouterTrafficDay {
     pub replica_bytes_read: u64,
 }
 
+/// One logical SQLite snapshot of the entire local blockstore. Filesystem
+/// allocation, journals and the separate chat vault are outside these totals.
+#[derive(Debug, Clone, Copy)]
+pub struct BlockStorePageUsage {
+    /// Bytes per SQLite page.
+    pub page_bytes: u64,
+    /// Main database pages, including unused pages still in the file.
+    pub database_bytes: u64,
+    /// Whole pages on SQLite's freelist, available for reuse in this database.
+    pub reusable_bytes: u64,
+    /// Ciphertext counted against quota, including offline staging.
+    pub payload_bytes: u64,
+}
+
 /// Ciphertext usage and relay retention from one blockstore snapshot.
 pub struct RelayStorageUsage {
     /// Running ciphertext limit.
@@ -1705,6 +1719,41 @@ impl BlockStore {
     pub fn used_bytes(&self) -> Result<u64> {
         let conn = self.lock_conn()?;
         query_used_bytes_conn(&conn)
+    }
+
+    /// Measure the existing database without opening a second connection,
+    /// reading media contents or counting pending reservations as stored.
+    /// In-memory stores have no disk measurement.
+    ///
+    /// # Errors
+    /// Fails if page counters or usage cannot be read consistently.
+    pub fn database_page_usage(&self) -> Result<Option<BlockStorePageUsage>> {
+        if self.block_dir.is_none() {
+            return Ok(None);
+        }
+        let conn = self.lock_conn()?;
+        let (page, pages, free, payload): (u32, u32, u32, i64) = conn.query_row(
+            "SELECT page_size, page_count, freelist_count, used_bytes
+             FROM pragma_page_size, pragma_page_count, pragma_freelist_count, blockstore_usage",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+        let invalid = || VaultError::CorruptVault("invalid blockstore page totals".into());
+        let payload_bytes = u64::try_from(payload).map_err(|_| invalid())?;
+        let page_bytes = u64::from(page);
+        if !page.is_power_of_two()
+            || !(512..=65_536).contains(&page)
+            || free >= pages
+            || payload_bytes > u64::from(pages - free) * page_bytes
+        {
+            return Err(invalid());
+        }
+        Ok(Some(BlockStorePageUsage {
+            page_bytes,
+            database_bytes: u64::from(pages) * page_bytes,
+            reusable_bytes: u64::from(free) * page_bytes,
+            payload_bytes,
+        }))
     }
 
     /// Reads stored and reserved ciphertext byte counts in that order.

@@ -9292,17 +9292,34 @@ async fn saved_dm_estimate_counts_shared_payloads_once_and_respects_removal() {
     let first_only = format!("/api/v1/dms/{}/storage-estimate", pct_seg(&first_id));
     assert_eq!(api.post(&first_only, saved.clone()).await.0, 400);
     let owner_dir = tmp.path().join("owner");
-    let (result, saved_result) = tokio::task::spawn_blocking(move || {
+    let (result, saved_result, mut on_disk) = tokio::task::spawn_blocking(move || {
         let run = |args: &[&str]| run_wbg_cli(env!("CARGO_BIN_EXE_wbg"), &owner_dir, args);
         (
             run(&["media", "estimate-dms", "--copies", "3"]),
             run(&["media", "estimate-dms", "--saved-goals", "--copies", "1"]),
+            run(&[
+                "media",
+                "estimate-dms",
+                "--disk",
+                "--saved-goals",
+                "--copies",
+                "1",
+            ]),
         )
     })
     .await
     .unwrap();
     assert_eq!(result, expected);
     assert_eq!(saved_result, saved_expected);
+    let disk = on_disk.as_object_mut().unwrap().remove("disk").unwrap();
+    assert_eq!(on_disk, saved_expected);
+    assert_eq!(disk["chunk_rows"], 4);
+    let page = disk["page_bytes"].as_u64().unwrap();
+    let occupied = page * 5 * 3;
+    assert_eq!(disk["database_bytes"], occupied);
+    assert_eq!(disk["overhead_bytes"], occupied - 68);
+    assert_eq!(disk["total_bytes"], occupied + occupied.div_ceil(10));
+    assert!(disk["local_store"]["database_bytes"].as_u64().unwrap() >= page);
     assert_eq!(
         api.post(
             "/api/v1/contacts/dm-blocks",

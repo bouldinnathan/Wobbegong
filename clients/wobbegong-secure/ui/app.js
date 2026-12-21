@@ -4261,6 +4261,42 @@
     button.disabled = el("dm-relay-copy-goal").disabled;
   }
 
+  function validDmDiskEstimate(disk, replicas, copies, percent) {
+    if (!disk) return false;
+    const { page_bytes: page, chunk_rows: rows, database_bytes: db, overhead_bytes: overhead,
+      reserve_bytes: reserve, total_bytes: total, local_store: local } = disk;
+    const bytes = n => Number.isSafeInteger(n) && n >= 0;
+    if (![page, rows, db, overhead, reserve, total].every(bytes) ||
+        page < 512 || page > 65536 || (page & (page - 1)) !== 0 ||
+        rows < copies || rows > copies * 1024 || (db === 0) !== (copies === 0) ||
+        db % page !== 0 || db !== replicas + overhead || !Number.isSafeInteger(db * percent) ||
+        Math.ceil(db * percent / 100) !== reserve || total !== db + reserve) return false;
+    if (local === null) return true;
+    return local && [local.database_bytes, local.reusable_bytes, local.payload_bytes].every(bytes) &&
+      local.database_bytes % page === 0 && local.reusable_bytes % page === 0 &&
+      local.payload_bytes <= local.database_bytes - local.reusable_bytes;
+  }
+
+  function estimateSize(bytes) {
+    if (bytes >= 1024 ** 4) return (bytes / 1024 ** 4).toFixed(2) + " TiB";
+    if (bytes >= 1024 ** 3) return (bytes / 1024 ** 3).toFixed(2) + " GiB";
+    return formatByteSize(bytes);
+  }
+
+  function renderDmDiskEstimate(result, disk, replicas, percent) {
+    const breakdown = makeEl("dl", "estimate-breakdown");
+    for (const [label, bytes] of [
+      ["Encrypted copies", replicas],
+      ["Database overhead", disk.overhead_bytes],
+      ["Reserve (" + percent + "%)", disk.reserve_bytes],
+    ]) {
+      breakdown.appendChild(makeEl("dt", "", label));
+      breakdown.appendChild(makeEl("dd", "", estimateSize(bytes)));
+    }
+    result.appendChild(breakdown);
+    result.appendChild(makeEl("div", "", "Assumes compact storage on each router. Actual disk use can vary."));
+  }
+
   async function estimateDmStorage(event) {
     event.preventDefault();
     const scope = currentScope();
@@ -4283,7 +4319,7 @@
     if (!/^\d{1,3}$/.test(reserve.value) || percent > 100) {
       return status("Choose a whole reserve percentage from 0 to 100.");
     }
-    const request = dmEstimateRequest = { copies, reserve_percent: percent };
+    const request = dmEstimateRequest = { copies, reserve_percent: percent, include_disk: true };
     if (byGoals) request.use_saved_goals = true;
     const session = state.mediaSession;
     const current = () => dmEstimateRequest === request && state.unlocked && state.mediaSession === session &&
@@ -4297,7 +4333,7 @@
       if (!current()) return;
       const { references, unique_files: files, plaintext_bytes: plain, encryption_bytes: tags,
         ciphertext_bytes: encrypted, replica_bytes: replicas, reserve_bytes: extra, total_bytes: total } = data;
-      const { saved_goal_references: withGoal, planned_copies: planned } = data;
+      const { saved_goal_references: withGoal, planned_copies: planned, disk } = data;
       const maxCopyBytes = 64 * 1024 * 1024;
       const validCopies = byGoals
         ? data.copies === undefined && data.fallback_copies === copies &&
@@ -4311,28 +4347,41 @@
           ![references, files, plain, tags, encrypted, replicas, extra, total].every(n => Number.isSafeInteger(n) && n >= 0) ||
           files > references || references > 4096 || (data.truncated && references !== 4096) ||
           (!files && references) || encrypted > files * maxCopyBytes || plain + tags !== encrypted ||
-          Math.ceil(replicas * percent / 100) !== extra || replicas + extra !== total) {
+          Math.ceil(replicas * percent / 100) !== extra || replicas + extra !== total ||
+          (disk !== undefined && !validDmDiskEstimate(disk, replicas, byGoals ? planned : copies * files, percent))) {
         return status("Incomplete estimate. Try again.");
       }
       result.replaceChildren();
       if (data.truncated) result.appendChild(makeEl("strong", "estimate-warning",
         "Partial estimate · Only the newest 4,096 attachment references are included."));
       const count = byGoals ? planned : copies;
-      result.appendChild(makeEl("strong", "", (all ? "All saved DMs" : "This DM") + " · " +
-        formatByteSize(total) + " total for " + count + (byGoals ? " planned" : "") +
-        (count === 1 ? " copy" : " copies") + " with " + percent + "% reserve"));
+      const scopeName = !all ? "This DM" : data.truncated ? "Latest DM attachments" : "All saved DMs";
+      result.appendChild(makeEl("strong", "", scopeName + " · " +
+        (disk ? estimateSize(disk.total_bytes) + " estimated on disk" : "Disk estimate unavailable")));
+      if (disk) renderDmDiskEstimate(result, disk, replicas, percent);
+      result.appendChild(makeEl("div", "estimate-copy-budget",
+        "Without database overhead · " + estimateSize(total) + " total for " + count +
+        (byGoals ? " planned" : "") + (count === 1 ? " copy" : " copies") +
+        (byGoals ? "" : " per file") + (disk ? " at the same reserve rate." : " with " + percent + "% reserve.")));
       result.appendChild(makeEl("div", "", files + (files === 1 ? " distinct file" : " distinct files") +
         " across " + references + (references === 1 ? " attachment." : " attachments.")));
       if (byGoals) result.appendChild(makeEl("div", "", "Saved goals apply to " + withGoal +
         " of " + references + (references === 1 ? " attachment." : " attachments.") +
         (withGoal < references ? " The rest use " + copies + (copies === 1 ? " copy." : " copies.") : "")));
-      result.appendChild(makeEl("div", "", formatByteSize(plain) + " of files + " + formatByteSize(tags) +
-        (byGoals ? " of encryption tags before replication." : " of encryption tags per copy.")));
-      result.appendChild(makeEl("div", "", formatByteSize(replicas) + " encrypted + " +
-        formatByteSize(extra) + " reserve. Excludes database and disk overhead."));
+      result.appendChild(makeEl("div", "", estimateSize(plain) + " of files + " + estimateSize(tags) +
+        " of encryption tags before replication."));
+      if (disk) {
+        const local = disk.local_store;
+        result.appendChild(makeEl("strong", "estimate-local", "Local media database · whole profile"));
+        result.appendChild(makeEl("div", "", local
+          ? estimateSize(local.database_bytes) + " currently allocated, including " +
+            estimateSize(local.payload_bytes) + " of media and " + estimateSize(local.reusable_bytes) +
+            " reusable inside the database."
+          : "Local measurements unavailable."));
+      }
     } catch (err) {
       if (current()) status(err.status === 400 && byGoals ? "Cannot estimate saved goals. Check for updates or use one count for all saved DMs." :
-        err.status === 400 ? "Could not verify the selected attachment sizes." :
+        err.status === 400 ? "Could not estimate attachment sizes. Check for updates." :
         "Estimate unavailable. Check that Wobbegong is up to date and try again.");
     } finally {
       if (dmEstimateRequest === request) {

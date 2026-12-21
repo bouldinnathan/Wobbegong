@@ -848,8 +848,10 @@ no credit. Keep payouts, markets and outside compute disabled.
   encrypted files. Including a 10% reserve, the estimate fell from 75 to
   57 bytes when one contact was removed. Blocking kept the history in
   scope. Locking stopped estimation. The browser and CLI flag partial
-  estimates beyond 4,096 references. Actual placement, overhead measurement, sponsorship and
-  allocation remain open.
+  estimates beyond 4,096 references. The browser and CLI `--disk` option
+  now model database pages for encrypted chunks, retention records and
+  indexes. A separate measurement shows how much of the local media
+  database is reusable. Actual remote allocation and sponsorship remain open.
 
 - [ ] STORE-13 Select independent replicas or erasure coding per conversation. [Per-DM goals and manual availability checks](MEDIA.md#encrypted-media-storage) show one reported copy out of three requested. Distinguish independent protection from reports by distinct keys.
 

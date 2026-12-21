@@ -7,6 +7,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use wbg_crypto::{MEDIA_CHUNK_BYTES, encode_wbg0_string};
+use wbg_vault::blockstore::BlockStorePageUsage;
 use wbg_vault::vault::{AttachmentInventoryFilter, AttachmentInventoryRow};
 use wbg_vault::{MessageScopeKind, VaultError};
 
@@ -174,6 +175,173 @@ pub(crate) struct DmStorageEstimateRequest {
     reserve_percent: u8,
     #[serde(default)]
     use_saved_goals: bool,
+    #[serde(default)]
+    include_disk: bool,
+}
+
+// One hypothetical router. Model the five b-trees occupied by timed replicas
+// in BLOCKSTORE_SCHEMA_SQL. Account for shared pages within this plan, without
+// guessing what spare room a particular router has in its existing tables.
+#[derive(Clone, Copy, Default)]
+struct RouterPages {
+    files: u64,
+    chunks: u64,
+    block_leaves: u64,
+    leaf_room: u64,
+    overflow: u64,
+}
+
+impl RouterPages {
+    // Pack a run of equal-sized encrypted_blocks rows without iterating over
+    // all the chunks of a large file. SQLite never splits a cell across leaves.
+    fn add_chunks(&mut self, page: u64, count: u64, bytes: u64) {
+        if count == 0 {
+            return;
+        }
+        self.chunks += count;
+        // Budget the widest fields in an admitted chunk: 32-byte key, 2-byte
+        // chunk index, 3-byte length and up to 7 record header bytes.
+        let record = bytes + 32 + 2 + 3 + 7;
+        // SQLite table-leaf payload rule (btreePayloadToLocal). Overflow
+        // pages use four bytes for a next-page pointer. Assume no reserved
+        // trailer, as in the ordinary blocks.db opened without a codec key.
+        let max_local = page - 35;
+        let local = if record <= max_local {
+            record
+        } else {
+            let min = (page - 12) * 32 / 255 - 23;
+            let candidate = min + (record - min) % (page - 4);
+            if candidate <= max_local {
+                candidate
+            } else {
+                min
+            }
+        };
+        self.overflow += count * (record - local).div_ceil(page - 4);
+        // Cell offset, up to 9 rowid bytes and 3 payload-length bytes, plus
+        // the first overflow pointer if needed. A leaf header uses 8 bytes.
+        let cell = 2 + 9 + 3 + local + if local < record { 4 } else { 0 };
+        let fit = count.min(self.leaf_room / cell);
+        self.leaf_room -= fit * cell;
+        if count > fit {
+            let capacity = (page - 8) / cell;
+            self.block_leaves += (count - fit).div_ceil(capacity);
+            let used = (count - fit - 1) % capacity + 1;
+            self.leaf_room = page - 8 - used * cell;
+        }
+    }
+
+    fn pages(self, page: u64) -> u64 {
+        // Model dense branch levels with 12-byte headers. Table separators
+        // hold rowids, index separators budget a full key plus child pointer.
+        let tree = |mut leaves: u64, separator: u64| {
+            let fanout = 1 + (page - 12) / separator;
+            let mut total = leaves;
+            while leaves > 1 {
+                leaves = leaves.div_ceil(fanout);
+                total += leaves;
+            }
+            total
+        };
+        let leaves = |rows: u64, cell: u64| rows.div_ceil((page - 8) / cell);
+        let table_separator = 2 + 4 + 9;
+        // Index cells include a 2-byte offset, 1 length byte, a serial-type
+        // header and up to 8 bytes per stored rowid or expiration timestamp.
+        let index = |rows: u64, record: u64| tree(leaves(rows, 3 + record), 3 + record + 4);
+        self.overflow
+            + tree(self.block_leaves, table_separator)
+            + index(self.chunks, 4 + 32 + 2 + 8) // (storage key, chunk index, rowid)
+            + tree(leaves(self.files, 2 + 9 + 1 + 3 + 32 + 8), table_separator) // deadline table
+            + index(self.files, 3 + 32 + 8) // deadline primary key
+            + index(self.files, 4 + 8 + 32 + 8) // deadline by time
+    }
+}
+
+fn estimate_replica_disk(
+    mut files: Vec<(u64, u8)>,
+    reserve_percent: u8,
+    local: Option<BlockStorePageUsage>,
+) -> serde_json::Value {
+    const CHUNK: u64 = (MEDIA_CHUNK_BYTES + TAG_BYTES) as u64;
+    // Routers are never contacted. Use the local page size as a proxy, or
+    // SQLite's usual 4 KiB default if no local measurement is available.
+    // Exclude unrelated schema pages, fragmentation, journals and filesystem
+    // overhead. This models page occupancy, not an allocation guarantee.
+    let page = local.map_or(4096, |usage| usage.page_bytes);
+    // Use a reproducible insertion order. The first N routers hold each
+    // file, so no two replicas of one file share a page or a destination.
+    files.sort_unstable();
+    let mut routers = [RouterPages::default(); 32];
+    let mut replica_bytes = 0u64;
+    for (size, copies) in files {
+        replica_bytes += size * u64::from(copies);
+        for router in &mut routers[..usize::from(copies)] {
+            router.files += 1;
+            router.add_chunks(page, size / CHUNK, CHUNK);
+            let tail = size % CHUNK;
+            router.add_chunks(page, u64::from(tail != 0), tail);
+        }
+    }
+    // At most 4096 × 32 × 1024 chunk rows. Even ten 64 KiB units per
+    // row (five trees, branches and overflow) keep bytes × 100 below 2^53.
+    let chunk_rows: u64 = routers.iter().map(|r| r.chunks).sum();
+    let database_bytes = page * routers.iter().map(|r| r.pages(page)).sum::<u64>();
+    let reserve_bytes = (database_bytes * u64::from(reserve_percent)).div_ceil(100);
+    serde_json::json!({
+        "page_bytes": page, "chunk_rows": chunk_rows, "database_bytes": database_bytes,
+        "overhead_bytes": database_bytes - replica_bytes,
+        "reserve_bytes": reserve_bytes, "total_bytes": database_bytes + reserve_bytes,
+        "local_store": local.map(|usage| serde_json::json!({
+            "database_bytes": usage.database_bytes, "reusable_bytes": usage.reusable_bytes,
+            "payload_bytes": usage.payload_bytes,
+        })),
+    })
+}
+
+#[test]
+fn replica_disk_estimate_counts_shared_pages_and_bounds_reserve() {
+    // Two tiny files share pages on the first router. Each of the other
+    // two replicas needs its own five trees. Round the reserve only once.
+    let small = estimate_replica_disk(vec![(17, 3), (17, 1)], 9, None);
+    assert_eq!(
+        small,
+        serde_json::json!({
+            "page_bytes": 4096, "chunk_rows": 4, "database_bytes": 61440,
+            "overhead_bytes": 61440 - 68, "reserve_bytes": 5530, "total_bytes": 66970,
+            "local_store": null,
+        })
+    );
+    let full = (MEDIA_CHUNK_BYTES + TAG_BYTES) as u64;
+    let large = estimate_replica_disk(vec![(full + 17, 1)], 0, None);
+    assert_eq!(large["chunk_rows"], 2);
+    assert_eq!(large["total_bytes"], (5 + 16) * 4096);
+
+    // A real local measurement remains separate even when no DM is in scope.
+    let dir = tempfile::tempdir().unwrap();
+    let store = wbg_vault::BlockStore::open_default(dir.path()).unwrap();
+    store.put_chunk(&[1; 32], 0, &[1; 17]).unwrap();
+    let local = store.database_page_usage().unwrap().unwrap();
+    let empty = estimate_replica_disk(vec![], 10, Some(local));
+    assert_eq!(empty["total_bytes"], 0);
+    assert_eq!(empty["local_store"]["payload_bytes"], 17);
+    assert!(local.database_bytes >= local.reusable_bytes + 17);
+
+    let max = crate::replicas::MAX_STAGED_BYTES as u64;
+    for page_bytes in (9..=16).map(|shift| 1u64 << shift) {
+        let plan = estimate_replica_disk(
+            vec![(max, 32); ESTIMATE_REFERENCES as usize],
+            100,
+            Some(BlockStorePageUsage {
+                page_bytes,
+                ..local
+            }),
+        );
+        let bytes = plan["database_bytes"].as_u64().unwrap();
+        assert_eq!(plan["chunk_rows"], 4096 * 32 * 1024);
+        assert_eq!(plan["overhead_bytes"], bytes - max * 4096 * 32);
+        assert_eq!(plan["total_bytes"], 2 * bytes);
+        assert!(bytes * 100 < 1u64 << 53);
+    }
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -317,9 +485,9 @@ impl DaemonCore {
             .map_err(|_| DaemonError::Io)?
     }
 
-    /// Plan from local attachment metadata only. Count the same encrypted
-    /// payload once even when shared across DMs. When using saved goals,
-    /// budget the largest count requested for each distinct payload.
+    /// Plan from local attachment metadata and optional aggregate page usage.
+    /// Count an encrypted payload shared across DMs once, using the largest
+    /// requested copy count for that payload when planning with saved goals.
     pub(crate) async fn estimate_dm_storage(
         self: &Arc<Self>,
         contact_id: Option<&str>,
@@ -329,6 +497,7 @@ impl DaemonCore {
             copies,
             reserve_percent,
             use_saved_goals,
+            include_disk,
         } = request;
         if use_saved_goals && contact_id.is_some() {
             return Err(DaemonError::InvalidInput(
@@ -388,6 +557,13 @@ impl DaemonCore {
                 result["fallback_copies"] = copies.into();
             } else {
                 result["copies"] = copies.into();
+            }
+            if include_disk {
+                result["disk"] = estimate_replica_disk(
+                    files.values().map(|&(_, size, n)| (size, n)).collect(),
+                    reserve_percent,
+                    core.blockstore.database_page_usage().ok().flatten(),
+                );
             }
             Ok(result)
         })

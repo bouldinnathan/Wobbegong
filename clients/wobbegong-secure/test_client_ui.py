@@ -3857,10 +3857,18 @@ globalThis.window = {
       const references = path === "/api/v1/dms/storage-estimate" ? 7 : 4;
       const counts = byGoals ? { fallback_copies: body.copies, saved_goal_references: 5, planned_copies: 4 + body.copies }
         : { copies: body.copies };
+      const database = 16384 * (byGoals ? Math.max(4, body.copies) : body.copies);
+      const diskReserve = Math.ceil(database * body.reserve_percent / 100);
+      const disk = body.include_disk === true ? {
+        page_bytes: 4096, chunk_rows: byGoals ? counts.planned_copies : 2 * body.copies,
+        database_bytes: database, overhead_bytes: database - replicas, reserve_bytes: diskReserve,
+        total_bytes: database + diskReserve,
+        local_store: truncateDmEstimate ? null : { database_bytes: 98304, reusable_bytes: 32768, payload_bytes: 40960 },
+      } : undefined;
       const estimate = Response.json({ ...counts, reserve_percent: body.reserve_percent,
         references: truncateDmEstimate ? 4096 : references, unique_files: 2,
         plaintext_bytes: 80, encryption_bytes: 32, ciphertext_bytes: 112, replica_bytes: replicas,
-        reserve_bytes: reserve, total_bytes: replicas + reserve, truncated: truncateDmEstimate, ...dmEstimateOverride });
+        reserve_bytes: reserve, total_bytes: replicas + reserve, truncated: truncateDmEstimate, disk, ...dmEstimateOverride });
       if (holdDmEstimate) return new Promise(resolve => { releaseDmEstimate = () => resolve(estimate); });
       return estimate;
     }
@@ -8527,9 +8535,11 @@ await goalInput.dispatch("input");
 if (dmEstimate() || dmReserve.value !== "10") throw new Error("Enter a new goal to clear the old preview");
 await previewDmStorage();
 if (!isDeepStrictEqual(dmEstimateCalls, [{ path: "/api/v1/dms/" + encodeURIComponent(bobAlertsContact) + "/storage-estimate",
-    method: "POST", body: { copies: 3, reserve_percent: 10 } }]) ||
+    method: "POST", body: { copies: 3, reserve_percent: 10, include_disk: true } }]) ||
     !["370 B total for 3 copies", "2 distinct files across 4 attachments", "32 B of encryption tags",
-      "336 B encrypted", "34 B reserve"].every(part => dmEstimate().includes(part)) ||
+      "52.8 KiB estimated on disk", "Encrypted copies 336 B", "Database overhead 47.7 KiB",
+      "Reserve (10%) 4.8 KiB", "Local media database · whole profile", "96.0 KiB currently allocated",
+      "40.0 KiB of media", "32.0 KiB reusable inside the database"].every(part => dmEstimate().includes(part)) ||
     dmEstimate().includes("Partial estimate") || relayGoalChanges.length || mediaUploads.length !== uploadsBeforeEstimate ||
     relayVerifyCalls.length || seedCalls.length || mediaDownloads.length !== downloadsBeforeGoal ||
     attachmentRelayChecks.length + videoRelayChecks.length !== checksBeforeGoal) {
@@ -8546,7 +8556,9 @@ truncateDmEstimate = true;
 await previewDmStorage();
 truncateDmEstimate = false;
 if (!dmEstimate().startsWith("Partial estimate") || !dmEstimate().includes("4,096") ||
-    !dmEstimate().includes("336 B total") || dmEstimateCalls.at(-1).body.reserve_percent !== 0) {
+    !dmEstimate().includes("336 B total") || dmEstimateCalls.at(-1).body.reserve_percent !== 0 ||
+    !dmEstimate().includes("48.0 KiB estimated on disk") || !dmEstimate().includes("Reserve (0%) 0 B") ||
+    !dmEstimate().includes("Local measurements unavailable") || dmEstimate().includes("96.0 KiB")) {
   throw new Error("A capped estimate with no spare capacity must visibly warn about the excluded history");
 }
 dmStorageScope.value = "all";
@@ -8557,7 +8569,7 @@ if (dmEstimate() || dmEstimateCalls.length !== 2 || byId.get("dm-storage-all-hel
 }
 await previewDmStorage();
 if (!isDeepStrictEqual(dmEstimateCalls.at(-1), { path: "/api/v1/dms/storage-estimate",
-    method: "POST", body: { copies: 3, reserve_percent: 0 } }) ||
+    method: "POST", body: { copies: 3, reserve_percent: 0, include_disk: true } }) ||
     !["All saved DMs", "336 B total for 3 copies", "2 distinct files across 7 attachments"].every(s => dmEstimate().includes(s)) ||
     relayGoalChanges.length || placementChanges.length || mediaUploads.length !== uploadsBeforeEstimate ||
     mediaDownloads.length !== downloadsBeforeGoal || seedCalls.length || relayVerifyCalls.length ||
@@ -8582,14 +8594,19 @@ dmReserve.value = "10";
 await dmReserve.dispatch("input");
 await previewDmStorage();
 if (!isDeepStrictEqual(dmEstimateCalls.at(-1), { path: "/api/v1/dms/storage-estimate", method: "POST",
-    body: { use_saved_goals: true, copies: 2, reserve_percent: 10 } }) ||
-    !["388 B total for 6 planned copies", "5 of 7 attachments", "352 B encrypted", "36 B reserve"]
+    body: { use_saved_goals: true, copies: 2, reserve_percent: 10, include_disk: true } }) ||
+    !["388 B total for 6 planned copies", "5 of 7 attachments", "Encrypted copies 352 B",
+      "70.4 KiB estimated on disk", "Database overhead 63.7 KiB", "Reserve (10%) 6.4 KiB"]
       .every(s => dmEstimate().includes(s)) || goalInput.value !== "3" || relayGoalChanges.length ||
     placementChanges.length || mediaUploads.length !== uploadsBeforeEstimate || mediaDownloads.length !== downloadsBeforeGoal ||
     attachmentRelayChecks.length + videoRelayChecks.length !== checksBeforeGoal || seedCalls.length || relayVerifyCalls.length) {
   throw new Error("Preview saved goals and the separate fallback without changing settings or moving files");
 }
-for (dmEstimateOverride of [{ copies: 2 }, { saved_goal_references: 8 }, { planned_copies: 65 }, { total_bytes: 387 }]) {
+const invalidDisk = { page_bytes: 4096, chunk_rows: 6, database_bytes: 65536,
+  overhead_bytes: 65536 - 352, reserve_bytes: 36, total_bytes: 65536 + 36, local_store: null };
+for (dmEstimateOverride of [{ copies: 2 }, { saved_goal_references: 8 }, { planned_copies: 65 }, { total_bytes: 387 },
+    { disk: invalidDisk }, { disk: { ...invalidDisk, reserve_bytes: 6554, total_bytes: 72090,
+      local_store: { database_bytes: 4096, reusable_bytes: 4096, payload_bytes: 200 } } }]) {
   await previewDmStorage();
   if (!dmEstimate().includes("Incomplete estimate")) throw new Error("Reject inconsistent saved-goal reports");
 }
