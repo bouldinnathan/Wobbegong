@@ -1607,7 +1607,7 @@ mod tests {
             package.revoked_ids.push(contact.contact_id.clone());
             crate::service::encode_cbor_vec(&package).unwrap()
         };
-        core.flush_outbox_with_horizon(i64::MAX as u64, true)
+        core.flush_outbox(crate::service::OutboxPass::Rebind)
             .await
             .unwrap();
         assert!(!vault.has_outbox_entry(&stale.entry_id).unwrap());
@@ -1885,7 +1885,7 @@ mod tests {
         ));
         alice
             .core
-            .flush_outbox_with_horizon(i64::MAX as u64, true)
+            .flush_outbox(crate::service::OutboxPass::Rebind)
             .await
             .unwrap();
         let entry = vault

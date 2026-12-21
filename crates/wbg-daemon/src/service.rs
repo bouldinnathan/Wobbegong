@@ -358,6 +358,13 @@ impl RelayRetries {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OutboxPass {
+    Due,
+    FirstTunnel,
+    Rebind,
+}
+
 /// Shared headless daemon state coordinating overlay, DHT, `BlockStore`, and `VaultDb`.
 pub(crate) struct DaemonCore {
     handle_publish_lock: Mutex<()>,
@@ -885,6 +892,9 @@ impl DaemonCore {
     ) -> JoinHandle<()> {
         let interval = core.config.sync_interval.max(Duration::from_millis(100));
         tokio::spawn(async move {
+            // A verified bind can precede unlock. Consume this one-time wake
+            // in the same worker that reads the journal, in either order.
+            let mut first_tunnel_pending = true;
             let mut ticker = tokio::time::interval(interval);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
@@ -897,11 +907,17 @@ impl DaemonCore {
                             _ = ticker.tick() => {}
                         }
                         // Rebinds and ordinary ticks share this worker and cannot flush the same snapshot concurrently.
-                        if core.retry_outbox_after_rebind.swap(false, Ordering::Relaxed) {
-                            let _ = core.flush_outbox_with_horizon(i64::MAX as u64, true).await;
+                        let pass = if core.retry_outbox_after_rebind.swap(false, Ordering::Relaxed) {
+                            OutboxPass::Rebind
+                        } else if first_tunnel_pending && core.first_tunnel_ready().await {
+                            OutboxPass::FirstTunnel
                         } else {
-                            let _ = core.flush_due_outbox().await;
+                            OutboxPass::Due
+                        };
+                        if pass != OutboxPass::Due {
+                            first_tunnel_pending = false;
                         }
+                        let _ = core.flush_outbox(pass).await;
                     } => {}
                 }
             }
@@ -6134,16 +6150,28 @@ impl DaemonCore {
         false
     }
 
-    async fn flush_due_outbox(&self) -> Result<()> {
-        self.flush_outbox_with_horizon(unix_ms(), false).await
+    async fn first_tunnel_ready(&self) -> bool {
+        if self.overlay.tunnel_bind_epoch() == 0
+            || self.network.offline()
+            || self.unlocked.lock().await.is_none()
+        {
+            return false;
+        }
+        for router in self.client_routers().await {
+            if self.overlay.has_live_relay_tunnel(&router).await {
+                return true;
+            }
+        }
+        false
     }
 
-    async fn flush_outbox_with_horizon(
-        &self,
-        horizon_ms: u64,
-        force_unconfirmed_dm: bool,
-    ) -> Result<()> {
+    async fn flush_outbox(&self, pass: OutboxPass) -> Result<()> {
         let now_ms = unix_ms();
+        let horizon_ms = if pass == OutboxPass::Due {
+            now_ms
+        } else {
+            i64::MAX as u64
+        };
         let (due_entries, vault_arc) = {
             let guard = self.unlocked.lock().await;
             let Some(rt) = guard.as_ref() else {
@@ -6159,6 +6187,14 @@ impl DaemonCore {
         let mut by_target = HashMap::new();
         let mut batches: Vec<Vec<OutboxEntry>> = Vec::new();
         for entry in due_entries {
+            if pass == OutboxPass::FirstTunnel
+                && entry.next_retry_ms > now_ms
+                && !entry.entry_id.starts_with("dm:")
+                && !entry.entry_id.starts_with("ack-2:")
+                && !entry.entry_id.starts_with("ack-3:")
+            {
+                continue;
+            }
             let index = *by_target.entry(entry.target_id.clone()).or_insert_with(|| {
                 let index = batches.len();
                 batches.push(Vec::new());
@@ -6168,9 +6204,7 @@ impl DaemonCore {
         }
 
         let mut retries = stream::iter(batches)
-            .map(|entries| {
-                self.flush_outbox_target(&vault_arc, entries, now_ms, force_unconfirmed_dm)
-            })
+            .map(|entries| self.flush_outbox_target(&vault_arc, entries, now_ms, pass))
             .buffer_unordered(MAX_ACTIVE_OUTBOX_TARGETS);
         let mut first_error = None;
         while let Some(result) = retries.next().await {
@@ -6198,7 +6232,7 @@ impl DaemonCore {
         vault_arc: &Arc<VaultDb>,
         entries: Vec<OutboxEntry>,
         now_ms: u64,
-        force_unconfirmed_dm: bool,
+        pass: OutboxPass,
     ) -> Result<()> {
         let mut refreshed_routes = HashMap::new();
         for entry in entries {
@@ -6229,7 +6263,12 @@ impl DaemonCore {
                         vault_arc.ack_outbox_entry(entry_id)?;
                         continue;
                     }
-                    if !force_unconfirmed_dm && entry.next_retry_ms > now_ms {
+                    // A restarted sender may already have a durable remote
+                    // copy. Leave its normal receipt backoff undisturbed.
+                    if pass == OutboxPass::FirstTunnel
+                        && entry.next_retry_ms > now_ms
+                        && msg_rec.receipt_state != ReceiptState::QueuedLocal
+                    {
                         continue;
                     }
                     if vault_arc.dm_blocked(&contact_id)? {
@@ -6280,6 +6319,27 @@ impl DaemonCore {
                     message,
                     ..
                 } => {
+                    if pass == OutboxPass::FirstTunnel && entry.next_retry_ms > now_ms {
+                        let AppMessage::DmReceiptAck {
+                            msg_id,
+                            state: 2 | 3,
+                            proof,
+                            ..
+                        } = &message
+                        else {
+                            continue;
+                        };
+                        if proof.len() != 32
+                            || !vault_arc.get_message(msg_id)?.is_some_and(|row| {
+                                !row.deleted
+                                    && row.scope_kind == MessageScopeKind::Dm
+                                    && Some(&row.sender_id) == peer_id.as_ref()
+                                    && row.scope_id == row.sender_id
+                            })
+                        {
+                            continue;
+                        }
+                    }
                     let recipient = if Self::space_push(&message) {
                         if !self
                             .space_push_is_current(vault_arc, peer_id.as_deref(), &message)

@@ -2895,7 +2895,54 @@ async fn two_router_dms_and_receipts_recover_once_after_outage_and_restart() {
     let moved = send_trial_dm(&a, &ab, "after a primary switch").await;
     wait_for_trial_receipt(&a, &ab, &moved, delivered).await;
     assert_eq!(alice.overlay().relay_peers().await, [a_hop]);
-    assert_eq!(wbg_daemon::load_saved_relays(&alice_dir), [hub_pin]);
+    assert_eq!(wbg_daemon::load_saved_relays(&alice_dir), [hub_pin.clone()]);
+
+    // Lose forwarding and stop Alice while her DM is still local. Make
+    // the retry so distant that only the first usable tunnel can wake it.
+    let approve = |approved: bool| json!({"fingerprint": new_identity, "approved": approved});
+    assert_eq!(hub_api.post(links, approve(false)).await.0, 200);
+    let paused = send_trial_dm(&a, &ab, "before sender restart").await;
+    assert_eq!(paused["receipt_state"], "QueuedLocal");
+    alice.shutdown().await;
+    let entry = format!("dm:{}", paused["message_id"].as_str().unwrap());
+    vault
+        .mark_outbox_attempt(&entry, deferred)
+        .unwrap()
+        .unwrap();
+    assert_eq!(hub_api.post(links, approve(true)).await.0, 200);
+    let mut config = strict_dm_config(&alice_dir);
+    config.reconnect_saved_relays = false;
+    let alice = DaemonHandle::spawn(config).await.unwrap();
+    let a = IpcTestClient::from_handle(&alice);
+    assert_eq!(
+        a.post("/api/v1/server/select", json!({"domain": hub_pin}))
+            .await
+            .0,
+        200
+    );
+    assert_eq!(alice.overlay().tunnel_bind_epoch(), 1);
+    assert_eq!(
+        vault
+            .get_outbox_entry(&entry)
+            .unwrap()
+            .unwrap()
+            .next_retry_ms,
+        deferred
+    );
+    unlock_existing(&a).await;
+    wait_for_trial_receipt(&a, &ab, &paused, delivered).await;
+    assert_eq!(alice.overlay().tunnel_bind_epoch(), 1);
+    assert!(!vault.has_outbox_entry(&entry).unwrap());
+    let history = b.get(&format!("{ba}/messages")).await.1;
+    assert_eq!(
+        history["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["message_id"] == paused["message_id"])
+            .count(),
+        1
+    );
     drop(vault);
     alice.shutdown().await;
     bob.shutdown().await;
@@ -3859,11 +3906,14 @@ async fn read_receipt_reaches_sender_after_recipient_restart_with_relay_offline(
                 .receipt_state,
             wbg_vault::ReceiptState::ReadByRecipient
         );
-        assert!(
-            vault
-                .has_outbox_entry(&format!("ack-3:{message_id}"))
-                .unwrap()
-        );
+        // This restart unlocks before the first bind. The receipt cannot
+        // arrive on the normal retry timer during this test.
+        let deferred = i64::MAX as u64;
+        let ack = vault
+            .mark_outbox_attempt(&format!("ack-3:{message_id}"), deferred)
+            .unwrap()
+            .unwrap();
+        assert_eq!(ack.next_retry_ms, deferred);
     }
 
     let relay = DaemonHandle::spawn(relay_config).await.unwrap();

@@ -5307,6 +5307,29 @@ if (dmAlerts.textContent !== "Mute alerts") {
 }
 await waitForUi(() => byId.get("btn-phone-chats").textContent === "Chats",
   "Reading the visible history must clear its messages from the saved unread count");
+{
+  const alerts = desktopAlerts.length;
+  const chimes = alertChimes;
+  await byId.get("vault-status-pill").click();
+  const covered = await (await alertsFixturePost("/api/v1/fixture/incoming-dm", {
+    contact_id: bobAlertsContact,
+  })).json();
+  const reads = () => readCalls.filter(call => call.message_id === covered.message_id).length;
+  await waitForUi(() => byId.get("btn-phone-chats").textContent === "Chats (1)" &&
+    desktopAlerts.length === alerts + 1, "An incoming DM behind a dialog must remain unread and notify");
+  await byId.get("btn-open-search").click();
+  document.hidden = true;
+  await document.dispatch("visibilitychange");
+  document.hidden = false;
+  await document.dispatch("visibilitychange");
+  if (byId.get("modal-search").classList.contains("hidden") || reads() ||
+      alertChimes !== chimes + 1 || desktopAlerts.at(-1).closed) {
+    throw new Error("Switching dialogs or returning to a covered tab must not acknowledge the DM");
+  }
+  await closeModalBtns[0].click();
+  await waitForUi(() => reads() === 1 && byId.get("btn-phone-chats").textContent === "Chats" &&
+    desktopAlerts.at(-1).closed, "Uncovering the same DM must read it once and clear the notification");
+}
 await globalAlerts.click();
 
 const messageCardById = id => dmTimeline.children.find(card => card.dataset.messageId === id);

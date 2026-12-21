@@ -70,6 +70,12 @@ fragmented transfers and memory-only mailboxes may provide no confirmation.
 The sender keeps retrying until the recipient confirms delivery. Only an
 authenticated receipt from the recipient can mark a message delivered or read.
 
+In development builds after v0.1.4, a new DM stays unread while an app
+dialog covers the chat. Closing the dialog lets the visible conversation
+send a Read receipt. A hidden tab, a different chat or a closed phone
+conversation pane keeps that acknowledgment on hold. Read means the app
+displayed the conversation. It cannot tell whether someone read the words.
+
 ## Development build after v0.1.3 — private router lists
 
 In [private directory mode](PRIVATE_ROUTER_DIRECTORY.md#run-a-router-with-a-private-list)

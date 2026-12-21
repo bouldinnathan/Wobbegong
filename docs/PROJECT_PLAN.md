@@ -172,6 +172,11 @@ records the recovery and publication history.
 - [x] DAY-03 [released] Exchange a one-use invitation and compare contact safety codes. Save both contacts. Confirm that a reused or revoked invite cannot add someone.
 - [x] DAY-04 [released] Exchange encrypted text both ways. Check the right sender, message order, visible errors and a single copy of each reply.
 - [x] DAY-05 [released] Show unread counts and a private notification while the conversation is closed. Open the right thread and clear the count when read.
+
+  In development builds, a dialog covering a DM keeps it unread. Chromium
+  showed Delivered on the other client until the recipient closed Account
+  and Vault. The visible conversation then sent one Read acknowledgment.
+
 - [ ] DAY-06 [blocked] Restart locked and reopen the same history. Recover a disposable account from a trusted device and show what cannot be recovered without one.
 - [x] DAY-07 [released] Send a picture, GIF and small file. Preview, reopen and download the original bytes. Show a clear error if a copy is unavailable.
 - [x] DAY-08 [released] Collapse long encoded values to one line. Copy the full value deliberately and keep private codes out of logs and notifications.
@@ -265,6 +270,12 @@ targets. Publishing a signed update still requires owner approval.
 - [x] NET-19 [released] Let two approved routers use one authenticated connection for encrypted forwarding in both directions, whichever router opened it. Support a router behind NAT without a new inbound port. Bind permission to the verified router and live session. Reject client-only connections, wrong keys and revoked permissions.
 - [x] NET-20 [released] Exchange only the verified route information needed for DMs and receipts between approved routers. Refresh stale contact routes after a reconnect, address change or primary switch. Reject expired or replayed updates and keep private routes inside their mesh.
 - [x] NET-21 [released] Wake queued messages and receipts as soon as an approved route returns. Preserve order across outages and restarts, suppress duplicates and back off when no path works. Keep strict, offline and private routing choices intact.
+
+  Development builds also [retry after a client restart](ROUTER_LINKS.md#if-a-message-is-still-pending)
+  once an unlocked vault and the first usable router tunnel are both
+  available. Locally queued DMs and pending receipts can resume early.
+  A message already forwarded or stored keeps its normal retry schedule.
+
 - [x] NET-22 [released] Negotiate forwarding support with older routers. Preserve compatible routes and queued messages. If a required feature is missing, identify which router needs an update without silently changing trust or privacy settings.
 - [x] NET-23 [released] Pass the six-step, two-router check in `./watch_coverage --plan`. Confirm encrypted DMs and receipts both ways, one copy after an outage and automatic recovery after both routers restart. Each client must use only its own router.
 - [x] NET-28 [released] Repeat the two-router DM check on installed packages across separate networks. Router B dials a verified hostname and forwarded port for router A while A's client uses its LAN address and TCP 19410. Require messages and receipts both ways with no inbound port on B. Keep messages queued on a key mismatch.

@@ -997,12 +997,38 @@
     return state.composeDrafts.get(key);
   }
 
+  let coveredScope = null;
+
+  function conversationCovered() {
+    return activeModal || document.getElementById("relay-trust-dialog")?.open;
+  }
+
   function viewedScope() {
     if (!state.unlocked || document.hidden ||
         (phoneLayout?.matches && el("workspace-grid").dataset.phonePane !== "conversation")) {
       return null;
     }
-    return currentScope();
+    const scope = currentScope();
+    if (conversationCovered()) {
+      coveredScope = scope;
+      return null;
+    }
+    return scope;
+  }
+
+  function resumeCoveredConversation() {
+    if (!coveredScope || conversationCovered()) return;
+    const previous = coveredScope;
+    coveredScope = null;
+    const session = state.mediaSession;
+    // A dialog action can open another dialog or navigate to a different chat.
+    // Let it finish before deciding which messages are actually visible.
+    window.setTimeout(() => {
+      if (session !== state.mediaSession) return;
+      const visible = viewedScope();
+      if (visible?.kind !== previous.kind || visible.id !== previous.id) return;
+      void markVisibleConversationRead();
+    }, 0);
   }
 
   function showPhonePane(pane) {
@@ -1070,6 +1096,7 @@
       clearUnreadForScope(key);
       renderSpaceRail();
       renderSidebar();
+      renderThreadDrawer();
     }
     renderTimeline();
     if (scope.kind === "dm") {
@@ -3011,6 +3038,7 @@
     if (dmOpener && state.unlocked) {
       (dmOpener.isConnected ? dmOpener : el("compose-input")).focus();
     }
+    resumeCoveredConversation();
   }
 
   let lightboxOpener = null;
@@ -3112,6 +3140,7 @@
   }
 
   function purgeUnlockedClientState() {
+    coveredScope = null;
     clearSpaceDialogs();
     setSpaceInvitations([]);
     clearRecoveryWarning();
@@ -17510,6 +17539,7 @@
       return dialog.returnValue;
     } finally {
       dialog.remove();
+      resumeCoveredConversation();
     }
   }
 

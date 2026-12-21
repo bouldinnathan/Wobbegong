@@ -375,6 +375,12 @@ is waiting on this device. A DM waiting for confirmation may already have
 arrived. Ask the recipient whether they saw it before resending. Pending
 messages retry automatically. A forwarding check only describes a path.
 
+After restarting a development client, unlock the vault and let it connect
+to a trusted router. Either step can happen first. When both are ready,
+the client gives locally queued DMs and pending delivery and read receipts
+an early retry. Messages already forwarded or stored remotely keep their
+normal wait for a receipt. Existing blocks and routing restrictions apply.
+
 | What you see | Next step |
 | --- | --- |
 | Awaiting approval | Alice compares Bob’s fingerprint and approves the incoming router. |
