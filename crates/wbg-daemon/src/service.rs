@@ -1159,6 +1159,8 @@ impl DaemonCore {
         let vault_status = self.vault_status();
         let (mailbox_pending, mailbox_evicted_since_start, mailbox_expired_since_start) =
             self.overlay.mailbox_counts().await;
+        let mailbox_directory_detached =
+            self.config.relay_enabled && self.overlay.mailbox_directory_detached().await;
         StatusResponse {
             require_verified_contacts,
             dm_calls_enabled: cfg!(feature = "preview-dm-calls"),
@@ -1188,6 +1190,7 @@ impl DaemonCore {
                 serve_kib_s: Some(self.config.relay_serve_kib_s),
                 draining: self.overlay.router_draining(),
                 mailbox_pending,
+                mailbox_directory_detached,
                 mailbox_evicted_since_start,
                 mailbox_expired_since_start,
                 mailbox_incomplete_queues_at_startup: self

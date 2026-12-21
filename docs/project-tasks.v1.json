@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-21T06:13:43Z",
+  "updated_at": "2026-12-21T06:17:53Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Linux 0.1.4-2 (ddaabf5) passed signed upgrades. Public feeds remain on v0.1.3 pending approval. Development routers rejected swapped or missing mailbox disks. The restored queue delivered once with the sender locked. Hosted Android respected a manual disconnect. Physical checks remain open."
+      "note": "Linux 0.1.4-2 (ddaabf5) passed signed upgrades. Public feeds remain on v0.1.3 pending approval. Linux development routers rejected swapped mailbox disks on startup and stopped confirming storage during a live swap. A recipient collected a DM once from memory while the sender stayed locked."
     },
     {
       "id": "B-02",

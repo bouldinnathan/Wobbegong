@@ -28,8 +28,87 @@ const TMP_FILE_PREFIX: &str = ".tmp.";
 // Keep the original opaque wire format. A queue expires after 30 idle days.
 const MAX_MAILBOX_IDLE: Duration = Duration::from_secs(30 * 24 * 3600);
 
+// Keep every queue operation on the directory that was actually opened.
+// A path check alone would still allow a mount change before rename or unlink.
+struct MailboxDirectory {
+    path: PathBuf,
+    #[cfg(target_os = "linux")]
+    binding: DirectoryBinding,
+}
+
+#[cfg(target_os = "linux")]
+struct DirectoryBinding {
+    configured: PathBuf,
+    handle: File,
+    identity: (u64, u64),
+    detached: std::sync::atomic::AtomicBool,
+}
+
+impl MailboxDirectory {
+    fn open(path: PathBuf) -> Result<Self> {
+        ensure_private_dir(&path)?;
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+            let error = || OverlayError::Transport("cannot pin mailbox directory");
+            let handle = File::open(&path).map_err(|_| error())?;
+            let meta = handle.metadata().map_err(|_| error())?;
+            let pinned = PathBuf::from(format!("/proc/self/fd/{}", handle.as_raw_fd()));
+            let via_proc = fs::metadata(&pinned).map_err(|_| error())?;
+            let identity = (meta.dev(), meta.ino());
+            if !meta.is_dir() || (via_proc.dev(), via_proc.ino()) != identity {
+                return Err(error());
+            }
+            let directory = Self {
+                path: pinned,
+                binding: DirectoryBinding {
+                    configured: path,
+                    handle,
+                    identity,
+                    detached: false.into(),
+                },
+            };
+            if directory.current().is_none() {
+                return Err(error());
+            }
+            Ok(directory)
+        }
+        #[cfg(not(target_os = "linux"))]
+        Ok(Self { path })
+    }
+
+    fn current(&self) -> Option<&Path> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            use std::sync::atomic::Ordering;
+            let binding = &self.binding;
+            if binding.detached.load(Ordering::Relaxed) {
+                return None;
+            }
+            if !fs::symlink_metadata(&binding.configured)
+                .is_ok_and(|m| m.is_dir() && (m.dev(), m.ino()) == binding.identity)
+            {
+                // RAM can advance while disk writes are suspended. Never
+                // append to a stale prefix if the old mount later reappears.
+                binding.detached.store(true, Ordering::Relaxed);
+                return None;
+            }
+        }
+        Some(&self.path)
+    }
+
+    fn sync_current(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        let result = self.binding.handle.sync_all();
+        #[cfg(not(target_os = "linux"))]
+        let result = File::open(&self.path).and_then(|file| file.sync_all());
+        result.is_ok() && self.current().is_some()
+    }
+}
+
 pub(crate) struct TunnelMailboxStore {
-    mailbox_dir: Option<PathBuf>,
+    mailbox_dir: Option<MailboxDirectory>,
     per_hop: HashMap<[u8; 32], VecDeque<(u64, SealedEnvelope)>>,
     fifo_order: VecDeque<(u64, [u8; 32])>,
     next_seq: u64,
@@ -46,7 +125,10 @@ impl TunnelMailboxStore {
     /// Opens a tunnel mailbox store, reloading and validating persisted `SealedEnvelope`
     /// frames from `mailbox_dir` when `relay_enabled` is `true`.
     pub(crate) fn open(mailbox_dir: Option<PathBuf>, relay_enabled: bool) -> Result<Self> {
-        let active_dir = if relay_enabled { mailbox_dir } else { None };
+        let active_dir = mailbox_dir
+            .filter(|_| relay_enabled)
+            .map(MailboxDirectory::open)
+            .transpose()?;
         let mut store = Self {
             mailbox_dir: active_dir,
             per_hop: HashMap::new(),
@@ -61,12 +143,22 @@ impl TunnelMailboxStore {
             incomplete_queues_at_startup: 0,
         };
 
-        if let Some(dir) = store.mailbox_dir.clone() {
-            ensure_private_dir(&dir)?;
+        if let Some(dir) = store.mailbox_dir.as_ref().map(|d| d.path.clone()) {
             store.reload_from_dir(&dir)?;
+            if store.directory_detached() {
+                return Err(OverlayError::Transport(
+                    "mailbox directory changed during startup",
+                ));
+            }
         }
 
         Ok(store)
+    }
+
+    pub(crate) fn directory_detached(&self) -> bool {
+        self.mailbox_dir
+            .as_ref()
+            .is_some_and(|dir| dir.current().is_none())
     }
 
     /// Enqueues a `SealedEnvelope` for `target_hop_pk`, enforcing per-hop (`512` frames),
@@ -101,7 +193,10 @@ impl TunnelMailboxStore {
             self.enqueue_in_memory(target_hop_pk, envelope, &mut compacted_other_hops);
         self.last_enqueue.insert(target_hop_pk, now);
 
-        let Some(dir) = self.mailbox_dir.as_deref() else {
+        let Some(directory) = &self.mailbox_dir else {
+            return false;
+        };
+        let Some(dir) = directory.current() else {
             return false;
         };
         let mut persisted = true;
@@ -122,7 +217,7 @@ impl TunnelMailboxStore {
         {
             persisted &= self.compact(dir, &target_hop_pk, durable).is_ok();
         }
-        durable && persisted && File::open(dir).and_then(|file| file.sync_all()).is_ok()
+        durable && persisted && directory.sync_current()
     }
 
     /// Captures the upper boundary of the currently queued batch.
@@ -155,7 +250,11 @@ impl TunnelMailboxStore {
                     .sum::<usize>();
             }
             self.last_enqueue.remove(hop);
-            if let Some(dir) = &self.mailbox_dir {
+            if let Some(dir) = self
+                .mailbox_dir
+                .as_ref()
+                .and_then(MailboxDirectory::current)
+            {
                 let _ = remove_hop_file(dir, hop);
             }
             self.maybe_compact_fifo_index();
@@ -216,7 +315,11 @@ impl TunnelMailboxStore {
             self.per_hop.remove(target);
             self.last_enqueue.remove(target);
         }
-        if let Some(ref dir) = self.mailbox_dir {
+        if let Some(dir) = self
+            .mailbox_dir
+            .as_ref()
+            .and_then(MailboxDirectory::current)
+        {
             let _ = self.compact(dir, target, false);
         }
         self.maybe_compact_fifo_index();
@@ -452,6 +555,9 @@ fn ensure_private_dir(dir: &Path) -> Result<()> {
         builder
             .create(dir)
             .map_err(|_| OverlayError::Transport("mailbox directory create failed"))?;
+        if !fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir()) {
+            return Err(OverlayError::Transport("invalid mailbox directory"));
+        }
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
             .map_err(|_| OverlayError::Transport("mailbox directory chmod failed"))?;
     }
@@ -624,6 +730,50 @@ fn read_validated_envelopes(path: &Path) -> io::Result<(Vec<SealedEnvelope>, u64
     }
 
     Ok((Vec::from(ring), scanned_bytes as u64))
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn mailbox_swap_stops_disk_mutations_and_receipts_until_restart() {
+    use std::os::unix::fs::symlink;
+
+    let base = tempfile::tempdir().unwrap();
+    let path = base.path().join("mailboxes");
+    let parked = base.path().join("original");
+    let target = crate::HopKeyPair::generate().unwrap().public_key();
+    let frame = |id| SealedEnvelope::seal_to_x25519(&target, &[id]).unwrap();
+    let first = frame(1);
+    let other = frame(2);
+    let open = || TunnelMailboxStore::open(Some(path.clone()), true).unwrap();
+    let mut store = open();
+    assert!(store.enqueue_with_receipt(target, first.clone()));
+    assert!(!store.directory_detached());
+    fs::rename(&path, &parked).unwrap();
+    fs::create_dir(&path).unwrap();
+    let replacement = hop_file_path(&path, &target);
+    fs::write(&replacement, other.as_wire_bytes()).unwrap();
+    // The replacement even has the expected prefix length. Never append
+    // to it, rewrite it after collection, or delete it on expiry.
+    assert!(!store.enqueue_with_receipt(target, frame(3)));
+    assert!(store.directory_detached());
+    assert_eq!(store.hop_len(&target), 2);
+    assert_eq!(store.acknowledge_through(&target, 1), 1);
+    assert_eq!(fs::read(&replacement).unwrap(), other.as_wire_bytes());
+    store.maintenance(SystemTime::now() + MAX_MAILBOX_IDLE + Duration::from_secs(1));
+    assert_eq!(store.hop_len(&target), 0);
+    assert_eq!(fs::read(&replacement).unwrap(), other.as_wire_bytes());
+    fs::rename(&path, base.path().join("replacement")).unwrap();
+    symlink(&parked, &path).unwrap();
+    assert!(TunnelMailboxStore::open(Some(path.clone()), true).is_err());
+    fs::remove_file(&path).unwrap();
+    fs::rename(&parked, &path).unwrap();
+    assert!(!store.enqueue_with_receipt(target, frame(4)));
+    assert_eq!(fs::read(&replacement).unwrap(), first.as_wire_bytes());
+    drop(store);
+    let mut restarted = open();
+    assert!(!restarted.directory_detached());
+    assert_eq!(restarted.hop_len(&target), 1);
+    assert!(restarted.enqueue_with_receipt(target, frame(5)));
 }
 
 #[test]

@@ -1329,6 +1329,16 @@ impl OverlayNode {
         self.state.mailbox_incomplete_queues_at_startup
     }
 
+    /// On Linux a replaced or inaccessible mailbox directory suspends disk
+    /// writes until the original is restored and the process is restarted.
+    pub async fn mailbox_directory_detached(&self) -> bool {
+        self.state
+            .tunnel_mailboxes
+            .lock()
+            .await
+            .directory_detached()
+    }
+
     /// Pending envelopes, capacity evictions and idle expirations since startup.
     pub async fn mailbox_counts(&self) -> (usize, u64, u64) {
         let counts = self

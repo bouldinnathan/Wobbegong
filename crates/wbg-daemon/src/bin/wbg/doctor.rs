@@ -175,6 +175,9 @@ impl Report {
                 "The router is draining. Check wbg router settings before expecting new traffic.",
             );
         }
+        if router["mailbox_directory_detached"] == true {
+            self.check("Mailbox disk unavailable or changed. New queued mail is in memory only. Drain the router and let recipients reconnect before stopping. Restore the original mailbox disk before restarting.");
+        }
         if router["mailbox_pending"].as_u64().unwrap_or(0) > 0 {
             self.note("The mailbox has pending items. A stored item does not confirm delivery.");
         }
@@ -361,6 +364,7 @@ mod tests {
         assert!(!text.contains("PRIVATE") && !text.contains("192.0.2.33"));
         assert!(!text.contains("Mailbox recovery"));
         let mut restored = status.clone();
+        restored["router"]["mailbox_directory_detached"] = json!(true);
         restored["router"]["mailbox_incomplete_queues_at_startup"] = json!(1);
         restored["router"]["mailbox_pending"] = json!(0);
         restored["media_storage"]["relay_new_copy_limit_bytes"] = json!(1024);
@@ -368,6 +372,7 @@ mod tests {
         incomplete.managed_router(&restored);
         let text = incomplete.lines.join("\n");
         assert!(incomplete.attention && text.contains("Mailbox recovery was incomplete"));
+        assert!(text.contains("memory only") && text.contains("original mailbox disk"));
         assert!(!text.contains("PRIVATE") && !text.contains("192.0.2.33"));
         network["active_strict"] = json!(true);
         network["diagnostics"]["last_shared_router_hold_ms"] = json!(8);

@@ -639,6 +639,13 @@ original let the recipient collect a queued DM once with the sender
 locked. In a separate Linux mount namespace, the managed configuration
 alone caught an absent mount and an empty replacement. Restoring the
 original mount preserved the router fingerprint.
+If a [running Linux router loses its mailbox directory](LINUX_HOSTING.md#if-the-mailbox-disk-changes-while-running),
+queued delivery can continue in memory. A same-size substitute queue
+remained unchanged through a new deposit, collection and expiry. The
+router withheld storage confirmation until restart on the original disk.
+During a live swap, `wbg router doctor` reported memory-only queuing.
+The recipient collected the DM once from memory with the sender locked.
+The warning cleared on restart and the router kept its identity.
 NAS hardware and Home Assistant deployment and upgrade checks remain open.
 
 **Exit** — A router contributes before registration, survives updates, links

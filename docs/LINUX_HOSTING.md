@@ -240,3 +240,26 @@ An older unmarked directory can be enrolled in place. The first check
 cannot establish that it belongs to this router. A matching ID cannot
 detect an old copy of the same volume or a missing individual message.
 Stop the service before changing mounts.
+
+### If the mailbox disk changes while running
+
+Development Linux routers hold the original directory open and use
+`/proc/self/fd` for mailbox files. Keep procfs available inside the
+router container. If the original path disappears, becomes inaccessible
+or points elsewhere, the router stops writing queues and confirming new
+storage. It can still forward messages and hold bounded queues in memory.
+Run `wbg router doctor` to check for **Mailbox disk unavailable or changed**.
+
+1. [Drain the router](ROUTER_LINKS.md#drain-a-router-before-stopping-it)
+   to stop new deposits. Let recipients reconnect and collect pending
+   mail while the router is running. Ask senders to check for receipts.
+2. Stop the router before restoring the mount. Anything left only in
+   memory will be lost on shutdown. The original disk may still have
+   messages collected while disk writes were paused.
+3. Restore the original mailbox disk, restart and run `wbg router doctor`
+   again. Check delivery and the saved drain setting before reopening
+   the router to new traffic. Restoring the path alone leaves writes paused.
+
+The running check compares the directory's device and inode at the time
+of access. It cannot detect every disk error or changes inside the same
+directory.

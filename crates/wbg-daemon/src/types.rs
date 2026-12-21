@@ -209,6 +209,10 @@ pub struct RouterStatus {
     /// Envelopes awaiting a tunnel acknowledgement.
     #[serde(default)]
     pub mailbox_pending: usize,
+    /// The Linux mailbox directory changed or became inaccessible. New
+    /// frames may still reach a recipient from memory until shutdown.
+    #[serde(default)]
+    pub mailbox_directory_detached: bool,
     /// Envelopes evicted under capacity pressure.
     #[serde(default)]
     pub mailbox_evicted_since_start: u64,
