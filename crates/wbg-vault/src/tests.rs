@@ -954,6 +954,10 @@ fn expired_dm_media_loses_access_before_cleanup_but_keeps_independent_grants() {
     let mut timed = sample_message("timed", MessageScopeKind::Dm, contact, "");
     timed.attachments_json = r#"[{"blob_cid":"shared","media_key":"first"},{"blob_cid":"private","media_key":"second"}]"#.into();
     vault.put_message(&timed).unwrap();
+    let future = sample_message("future", MessageScopeKind::Dm, contact, "keep me");
+    vault.put_message(&future).unwrap();
+    let deadline = 1_000;
+    vault.backdate_dm_expiration("timed", deadline);
     let due = i64::MAX as u64;
     let source = |id, at| vault.live_dm_attachment_source(id, at).unwrap().is_some();
     let allowed = |id, at| {
@@ -965,7 +969,20 @@ fn expired_dm_media_loses_access_before_cleanup_but_keeps_independent_grants() {
     assert!(!source("timed", due) && source("permanent", due));
     assert!(allowed(1, due) && !allowed(2, due) && allowed(3, due));
     assert!(!vault.get_message("timed").unwrap().unwrap().deleted);
+    // Switch off before the cleanup worker runs. The future timer is
+    // cancelled, but the due message cannot regain media or send an edit.
+    let held = |at| {
+        vault
+            .dm_handoff_cancelled("edit", Some("dmedit:timed:10"), contact, at)
+            .unwrap()
+    };
+    assert!(held(deadline) && !source("future", due));
+    vault.set_dm_retention(contact, 0, 1).unwrap().unwrap();
+    assert!(held(deadline) && !source("timed", deadline) && !allowed(2, deadline));
+    assert!(source("future", due));
     assert_eq!(vault.expire_local_dms(due, normalize).unwrap().len(), 1);
+    assert!(vault.get_message("timed").unwrap().unwrap().deleted);
+    assert_eq!(vault.get_message("future").unwrap().unwrap(), future);
     assert!(allowed(1, due) && !allowed(2, due));
     vault
         .apply_tombstone("permanent", &permanent.sender_id, due, normalize)

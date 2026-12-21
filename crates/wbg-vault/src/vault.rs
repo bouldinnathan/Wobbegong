@@ -2523,7 +2523,7 @@ impl VaultDb {
         Ok(DmRetention { revision, days })
     }
 
-    /// Sets a local timer prospectively. Zero also cancels outstanding timers
+    /// Sets a local timer prospectively. Zero cancels only future deadlines
     /// for this contact. A stale review changes nothing and returns `None`.
     ///
     /// # Errors
@@ -2562,8 +2562,11 @@ impl VaultDb {
                 "DELETE FROM dm_retention WHERE contact_id = ?1",
                 [contact_id],
             )?;
+            // The insert trigger schedules whole-second deadlines. Keep due
+            // rows blocking transfers until the next sweep redacts them.
             tx.execute(
-                "DELETE FROM dm_expirations WHERE message_id IN
+                "DELETE FROM dm_expirations WHERE expires_at_ms > unixepoch() * 1000
+                 AND message_id IN
                  (SELECT message_id FROM messages WHERE scope_kind = 'dm' AND scope_id = ?1)",
                 [contact_id],
             )?;
@@ -2577,6 +2580,18 @@ impl VaultDb {
         let saved = Self::read_dm_retention(&tx)?;
         tx.commit()?;
         Ok(Some(saved))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn backdate_dm_expiration(&self, message_id: &str, deadline_ms: u64) {
+        let conn = self.lock_conn().unwrap();
+        let changed = conn
+            .execute(
+                "UPDATE dm_expirations SET expires_at_ms = ?2 WHERE message_id = ?1",
+                params![message_id, i64::try_from(deadline_ms).unwrap()],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
     }
 
     /// Reads the optional monitoring goal for a DM without changing placement.

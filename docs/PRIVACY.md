@@ -337,8 +337,9 @@ after you enable it. Each 24-hour day counts from when this vault saves
 the message. A delayed delivery gets its full time here.
 
 Changing the duration leaves existing deadlines alone. Choosing **Off**
-and confirming cancels remaining timers for this DM. It cannot bring
-back deleted content. Edits and retries do not restart a timer.
+and confirming cancels only timers that have time left for this DM.
+Expired messages stay scheduled for removal even if the cleanup check
+has yet to run. Edits and retries do not restart a timer.
 
 When a browser reconnects after missing updates, it reloads the current
 DM page and clears older search excerpts and file previews. Unsent text

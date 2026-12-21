@@ -3766,7 +3766,7 @@
       ? "Auto-delete new messages with " + name + " after " + dmDuration(review.days) + "? " +
         "This permanently deletes them across browsers using this vault, including unread messages, unsent messages and queued edits. " +
         "Deletion runs while unlocked or at the next unlock. No retraction is sent. Other people’s copies, router copies, backups and exports can remain."
-      : "Keep new messages with " + name + " and cancel all remaining timers in this vault? Deleted messages cannot be restored.";
+      : "Keep new messages with " + name + " and cancel all remaining timers for this DM in this vault? Expired messages will still be removed. Deleted messages cannot be restored.";
     el("dm-retention-confirm").textContent = review.days ? "Confirm auto-delete" : "Turn off";
   }
 
