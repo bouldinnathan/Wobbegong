@@ -774,8 +774,10 @@ A failed snapshot write left the original intact. After a successful change,
 the same account and history reopened with the new passphrase.
 [Recover access](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#warn-contacts-about-suspected-account-misuse)
 offers a generic warning to send separately and a temporary checklist of
-verified, unblocked contacts. Account key rotation and lost-device
-revocation across independent installations remain open.
+verified, unblocked contacts. On Android the [phone recovery guide](../clients/wobbegong-android/README.md#if-you-are-unsure-of-your-passphrase)
+offers a passphrase check without leaving the app or locking an open
+vault. Account key rotation and lost-device revocation across independent
+installations remain open.
 
 - [ ] COM-03 Finish encrypted channels, groups, threads, roles and search. Display effective audience, external participants and forwarding permissions.
 
@@ -1011,8 +1013,15 @@ and the invited Beta review remain separate checks.
   used a loopback router on TCP 19410. The phone checked the host fingerprint
   and rejected a prior direct invite with guidance to request a fresh code.
   A new code disappeared on acceptance, contact safety codes matched and
-  one DM arrived each way. Physical devices, offline delivery, recovery
-  and revocation still need a combined cross-platform check.
+  one DM arrived each way. In a follow-up at `fd3c74d`, the phone engine
+  stopped and a Linux browser handed off the unlocked vault to a second
+  browser. The old session lost access. Lockdown disconnected the
+  replacement. After a router restart with the desktop stopped, the
+  phone retrieved a queued DM. The desktop reopened its original vault
+  and received the reply while the phone was locked. Both senders received
+  confirmations and each account retained four distinct messages once.
+  This covers browser revocation on the original host. Physical devices,
+  replacement enrollment and lost-phone revocation remain open.
 
 - [ ] BETA-03 Verify operator setup, monitoring, backup, restoration and updates with an independent host. Use diagnostics that exclude private content.
 

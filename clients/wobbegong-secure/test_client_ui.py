@@ -4023,8 +4023,9 @@ if (process.argv.includes("--android-wifi")) {
   const pin = address + "#" + "k".repeat(43);
   const urls = [], posts = [];
   let retryPin;
-  const status = { unlocked: true, vault_exists: true, relay_preview_enabled: true,
-    account: { account_id: "WBG0:test", alias: "Tester" }, relay_connections: { entries: [] } };
+  const status = { unlocked: false, vault_exists: false, relay_preview_enabled: true,
+    account: null, relay_connections: { entries: [] } };
+  const accountActions = [];
   window.navigator = { userAgent: "WobbegongAndroidTest" };
   window.location.assign = path => urls.push(path);
   let expire;
@@ -4043,6 +4044,18 @@ if (process.argv.includes("--android-wifi")) {
   };
   window.fetch = async (path, init) => {
     if (path === "/api/v1/events") return new Promise(() => {});
+    if (path.startsWith("/api/v1/account/") && init.method === "POST") {
+      const action = path.split("/").at(-1);
+      accountActions.push(action);
+      if (JSON.parse(init.body).passphrase !== "fixture") {
+        return Response.json({ error: "invalid_passphrase" }, { status: 403 });
+      }
+      if (action === "check-passphrase") return Response.json({ verified: true });
+      if (action !== "unlock") throw new Error("Recovery must not change the account or lock the vault");
+      status.unlocked = true;
+      status.account = { account_id: "WBG0:test", alias: "Tester" };
+      return Response.json(status.account);
+    }
     if (init.method === "POST") posts.push([path, JSON.parse(init.body)]);
     if (path === "/api/v1/status") return Response.json(status);
     if (path === "/api/v1/network") return Response.json({ ...networkFixture,
@@ -4059,7 +4072,50 @@ if (process.argv.includes("--android-wifi")) {
     return Response.json({ contacts: [], spaces: [], unread: [] });
   };
   startClient();
+  const hidden = id => byId.get(id).classList.contains("hidden");
+  const gate = byId.get("gate-vault-discovery");
+  const guide = byId.get("recovery-status");
+  await waitForUi(() => gate.textContent.includes("No vault found"), "Android missing vault");
+  await byId.get("gate-recover-access").click();
+  if (!guide.textContent.includes("Android user profile") || hidden("recovery-android") ||
+      !byId.get("gate-recovery-note").textContent.includes("clearing app storage") ||
+      !["gate-vault-help", "recovery-host-note", "recovery-browser", "recovery-files",
+        "recovery-host-lockdown", "recovery-lost", "recovery-android-check"].every(hidden)) {
+    throw new Error("Phone recovery should protect app data and omit desktop instructions");
+  }
+  await byId.get("recovery-close").click();
+  status.vault_exists = true;
+  await byId.get("gate-recheck-vault").click();
+  const unlock = byId.get("gate-unlock-passphrase");
+  unlock.value = "wrong";
+  await byId.get("gate-unlock-form").dispatch("submit");
+  await byId.get("gate-recover-access").click();
+  if (unlock.value || !guide.textContent.includes("original passphrase") ||
+      !hidden("gate-vault-help") || !hidden("recovery-android-check") || !hidden("vault-passphrase-form")) {
+    throw new Error("A failed phone unlock must keep retry guidance and clear the passphrase");
+  }
+  await byId.get("recovery-close").click();
+  unlock.value = "fixture";
+  await byId.get("gate-unlock-form").dispatch("submit");
   await waitForUi(() => byId.get("vault-status-label").textContent === "SQLCipher Unlocked", "WebView unlock");
+  await byId.get("vault-status-pill").click();
+  await byId.get("vault-recover-access").click();
+  if (!guide.textContent.includes("Switching apps") || hidden("recovery-android-check") ||
+      hidden("recovery-warning") || !hidden("recovery-browser")) throw new Error("Protect the phone's last open session");
+  await byId.get("recovery-android-check").click();
+  const field = byId.get("modal-unlock-passphrase");
+  if (document.activeElement !== field || field.value || hidden("vault-passphrase-form") ||
+      accountActions.join() !== "unlock,unlock") throw new Error("The shortcut should only focus the open-vault check");
+  for (const [guess, expected] of [["wrong", "still open"], ["fixture", "verified"]]) {
+    field.value = guess;
+    await byId.get("vault-passphrase-form").dispatch("submit");
+    if (field.value || !byId.get("vault-passphrase-status").textContent.includes(expected) ||
+        document.body.classList.contains("vault-locked")) throw new Error("A phone passphrase check must leave the vault open");
+  }
+  if (urls.length || posts.length || accountActions.join() !== "unlock,unlock,check-passphrase,check-passphrase") {
+    throw new Error("Phone recovery must not navigate away, lock, pair or send anything else");
+  }
+  await byId.get("modal-backdrop").click();
   await byId.get("mesh-status-pill").click();
   const section = byId.get("android-wifi-search");
   const hints = byId.get("android-wifi-routers");

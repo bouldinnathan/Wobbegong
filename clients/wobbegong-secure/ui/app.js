@@ -2072,16 +2072,23 @@
     clearRecoveryWarning();
     const found = state.unlocked || state.vaultStatus === "found";
     const failed = state.vaultUnlockError;
-    el("recovery-status").textContent = state.unlocked
-      ? "This vault is open. Confirm you know the passphrase before locking or restarting."
-      : failed ? failed.message
-      : found ? "Vault files found. Unlock them with the original passphrase."
-      : el("gate-vault-discovery").textContent;
-    el("recovery-browser").open = found && !failed;
-    el("recovery-files").open = !found || failed?.folder === true;
-    el("recovery-lost").open = found && failed?.passphrase === true;
+    if (androidWebView) {
+      el("recovery-status").textContent = state.unlocked
+        ? "Stay in Wobbegong. Switching apps or opening a file picker locks this vault. Check your passphrase here first. A wrong guess leaves the vault open."
+        : el("gate-vault-discovery").textContent;
+      el("recovery-android-check").classList.toggle("hidden", !state.unlocked);
+    } else {
+      el("recovery-status").textContent = state.unlocked
+        ? "This vault is open. Confirm you know the passphrase before locking or restarting."
+        : failed ? failed.message
+        : found ? "Vault files found. Unlock them with the original passphrase."
+        : el("gate-vault-discovery").textContent;
+      el("recovery-browser").open = found && !failed;
+      el("recovery-files").open = !found || failed?.folder === true;
+      el("recovery-lost").open = found && failed?.passphrase === true;
+    }
     openModal("modal-recovery");
-    el("modal-recovery").querySelector("[data-close-modal]").focus();
+    el("recovery-close").focus();
   }
 
   function openModal(modalId) {
@@ -2412,10 +2419,12 @@
 
   function vaultStorageAdvice(error) {
     if (error.code === "disk_full" || error.status === 507) {
+      if (androidWebView) return "Phone storage is full. Keep Wobbegong’s app data. Free space elsewhere before trying again.";
       return "The vault drive is full. Keep all vault files. Free space outside the vault folder on that drive, then try again.";
     }
     if (error.code === "local_request_busy") return "Wobbegong is busy. Wait a moment, then try again.";
     if (error.status >= 500) {
+      if (androidWebView) return "Keep Wobbegong’s app data. Check available phone storage and try again.";
       return "Check free space and write access to the vault folder. Keep all vault files and try again.";
     }
     return "";
@@ -2453,7 +2462,8 @@
       }
       const advice = vaultStorageAdvice(error);
       status.textContent = error.code === "invalid_passphrase" ?
-        "Incorrect passphrase. Your vault is still open. Try again before locking or restarting." :
+        (androidWebView ? "Incorrect passphrase. Your vault is still open. Try again before leaving Wobbegong." :
+          "Incorrect passphrase. Your vault is still open. Try again before locking or restarting.") :
         advice ? "Keep this session open. " + advice : failed;
     } finally {
       if (vaultPassphraseCheck === controller) {
@@ -7903,7 +7913,12 @@
   }
 
   function renderVaultDiscovery() {
-    const feedback = {
+    const feedback = androidWebView ? {
+      checking: "Checking for a vault on this phone…",
+      found: "Vault found on this phone. Enter the original passphrase to unlock it.",
+      missing: "No vault found in this app. If you already have one, check the original phone and Android user profile.",
+      invalid: "This phone’s vault is incomplete or unreadable. Keep the app and its data intact.",
+    } : {
       checking: "Checking for a vault…",
       found: "Vault files found. Enter your passphrase to verify and unlock them.",
       missing: "No vault found here. If you already have an account, find your original vault below.",
@@ -7918,7 +7933,7 @@
     status.textContent = state.vaultUnlockError?.message || feedback[state.vaultStatus] || feedback.checking;
     status.classList.toggle("found", canUnlock && !state.vaultUnlockError);
     status.classList.toggle("problem", hasProblem);
-    el("gate-vault-help").classList.toggle("hidden", !hasProblem);
+    el("gate-vault-help").classList.toggle("hidden", androidWebView || !hasProblem);
     const canRecheck = ["checking", "missing", "invalid"].includes(state.vaultStatus) ||
       (canUnlock && Boolean(state.vaultUnlockError));
     el("gate-recheck-vault").classList.toggle("hidden", !canRecheck);
@@ -17818,10 +17833,13 @@
         state.vaultUnlockError = null;
         showToast(VAULT_LOCK_CHANGED, "error");
       } else if (err.code === "invalid_passphrase") {
-        state.vaultUnlockError = { passphrase: true,
-          message: "Vault could not be unlocked. Check the passphrase and that both files belong to the same vault." };
+        state.vaultUnlockError = { passphrase: true, message: androidWebView
+          ? "Could not unlock this phone’s vault. Check the original passphrase and try again. There is no reset."
+          : "Vault could not be unlocked. Check the passphrase and that both files belong to the same vault." };
       } else if (err.code === "invalid_vault" || err.code === "not_found") {
-        state.vaultUnlockError = { folder: true, message: err.code === "invalid_vault"
+        state.vaultUnlockError = { folder: true, message: androidWebView
+          ? "Could not open this phone’s vault. Keep the app and its data intact. Check that you’re using the original Android user profile."
+          : err.code === "invalid_vault"
           ? "Invalid Wobbegong vault. Choose the folder with your original vault.db and matching vault.salt."
           : "No account was found in the selected vault. Check the folder you used with your account." };
       } else {
@@ -18653,6 +18671,20 @@
     el("btn-footer-vault").addEventListener("click", () => openModal("modal-vault"));
     el("gate-recover-access").addEventListener("click", openRecoveryGuide);
     el("vault-recover-access").addEventListener("click", openRecoveryGuide);
+    if (androidWebView) {
+      for (const id of ["recovery-host-note", "recovery-browser", "recovery-files", "recovery-host-lockdown", "recovery-lost"]) {
+        el(id).classList.add("hidden");
+      }
+      el("recovery-android").classList.remove("hidden");
+      el("gate-recovery-note").textContent = "Keep your passphrase private. There is no reset. Uninstalling Wobbegong or clearing app storage can erase this phone’s vault.";
+      el("vault-recovery-location").textContent = "This phone holds your vault. Switching apps locks it. Check your passphrase before leaving Wobbegong.";
+      el("vault-passphrase-label").textContent = "Check your passphrase without locking this vault";
+      el("recovery-android-check").addEventListener("click", () => {
+        if (!state.unlocked || activeModal !== el("modal-recovery")) return;
+        openModal("modal-vault");
+        el("modal-unlock-passphrase").focus();
+      });
+    }
     if (androidTrialUpdates) {
       for (const id of ["gate-updates", "vault-updates"]) {
         el(id + "-help").classList.remove("hidden");

@@ -137,6 +137,23 @@ engine. If the signal stops, permission expires within 15 seconds.
 The app provides no background
 router or storage service for other people.
 
+## If you are unsure of your passphrase
+
+**Stay in Wobbegong if your vault is open.** Switching apps or choosing a
+file locks it. Open **Account and Vault → Recover access → Check passphrase**.
+Enter the passphrase and tap **Check passphrase**. A wrong guess keeps the
+vault open. You can try again without switching apps.
+
+On the locked screen, open **Recover access**. Check that you are using
+the original phone and Android user profile. Keep Wobbegong installed
+and leave its app storage intact. Clearing storage or uninstalling can
+erase the only copy of this account.
+
+This trial uses a separate phone account. The desktop cannot unlock it,
+reset its passphrase or revoke it if the phone goes missing. Warn trusted
+contacts privately through another channel if someone else may have access.
+If you start over, verify the new account with each contact again.
+
 ## If Wobbegong cannot start
 
 In development builds of **Wobbegong Test** and **Wobbegong Trial**, tap

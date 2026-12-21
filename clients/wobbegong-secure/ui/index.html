@@ -749,7 +749,7 @@
             <button type="button" id="btn-modal-lock" class="btn btn-danger btn-sm">Lock Vault</button>
           </div>
           <form id="vault-passphrase-form" class="stack-form hidden" autocomplete="off">
-            <label for="modal-unlock-passphrase" class="field-label">Check your passphrase without locking any browser</label>
+            <label id="vault-passphrase-label" for="modal-unlock-passphrase" class="field-label">Check your passphrase without locking any browser</label>
             <div class="inline-row">
               <input type="password" id="modal-unlock-passphrase" class="field-input" placeholder="Vault passphrase" autocomplete="off" required>
               <button type="submit" id="btn-modal-unlock" class="btn btn-primary btn-sm">Check passphrase</button>
@@ -993,7 +993,7 @@
 
         <div class="modal-section">
           <h4>Account access</h4>
-          <p class="muted-note">The computer running Wobbegong holds your vault. A paired browser alone cannot replace that computer.</p>
+          <p id="vault-recovery-location" class="muted-note">The computer running Wobbegong holds your vault. A paired browser alone cannot replace that computer.</p>
           <button type="button" id="vault-recover-access" class="btn btn-secondary btn-sm">Recover access</button>
         </div>
       </div>
@@ -1002,11 +1002,16 @@
     <section id="modal-recovery" class="modal-card hidden" role="dialog" aria-modal="true" aria-labelledby="recovery-title" tabindex="-1">
       <div class="modal-header">
         <h3 id="recovery-title">Recover access</h3>
-        <button type="button" class="modal-close" data-close-modal aria-label="Close recovery guide">×</button>
+        <button type="button" id="recovery-close" class="modal-close" data-close-modal aria-label="Close recovery guide">×</button>
       </div>
       <div class="modal-body recovery-guide">
         <p id="recovery-status" class="gate-vault-discovery"></p>
-        <p><strong>Keep your last working browser open.</strong> If you’re unsure of the passphrase, save anything you need privately before closing, restarting or disconnecting. <strong>Lock Vault</strong> locks the vault for every browser.</p>
+        <p id="recovery-host-note"><strong>Keep your last working browser open.</strong> If you’re unsure of the passphrase, save anything you need privately before closing, restarting or disconnecting. <strong>Lock Vault</strong> locks the vault for every browser.</p>
+        <button type="button" id="recovery-android-check" class="btn btn-secondary hidden">Check passphrase</button>
+        <div id="recovery-android" class="hidden">
+          <p><strong>Keep Wobbegong installed.</strong> Uninstalling or clearing app storage can erase this phone’s vault. There is no passphrase reset.</p>
+          <p>Your phone account is separate. Your desktop cannot restore this vault or revoke access on this phone. If you create a new account, verify its new identity with your contacts.</p>
+        </div>
         <details id="recovery-browser">
           <summary>I have the original computer and need a new browser</summary>
           <ol>
@@ -1045,8 +1050,10 @@
             <div id="recovery-warning-contacts" role="group" aria-label="People warned" aria-describedby="recovery-warning-help"></div>
             <p id="recovery-warning-progress" role="status"></p>
           </div>
-          <p><strong>On a trusted Linux host</strong>, run <code>wbg ui lockdown</code> as the user running Wobbegong, with the same vault options you started with. For a headless service with an explicitly selected vault, use <code>wbg --service-vault ui lockdown</code>. This disconnects all browsers, cancels pending pairing codes and locks that vault.</p>
-          <p>If safe, check your passphrase first. You’ll need it and a fresh pairing code to reconnect. Lockdown can’t erase copies, change account keys or secure a compromised host.</p>
+          <div id="recovery-host-lockdown">
+            <p><strong>On a trusted Linux host</strong>, run <code>wbg ui lockdown</code> as the user running Wobbegong, with the same vault options you started with. For a headless service with an explicitly selected vault, use <code>wbg --service-vault ui lockdown</code>. This disconnects all browsers, cancels pending pairing codes and locks that vault.</p>
+            <p>If safe, check your passphrase first. You’ll need it and a fresh pairing code to reconnect. Lockdown can’t erase copies, change account keys or secure a compromised host.</p>
+          </div>
         </details>
         <details id="recovery-lost">
           <summary>I lost the vault or forgot the passphrase</summary>
