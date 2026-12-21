@@ -1104,6 +1104,15 @@
     return null;
   }
 
+  function composeDraftFor(key) {
+    if (!state.composeDrafts.has(key)) {
+      state.composeDrafts.set(key, {
+        text: "", revision: 0, reply: null, embed: null, dismissedUrl: null, sending: false, dmSendAttempt: null,
+      });
+    }
+    return state.composeDrafts.get(key);
+  }
+
   function activeComposeDraft() {
     const scope = state.unlocked && currentScope();
     const key = scope ? scopeKey(scope.kind, scope.id) : null;
@@ -1114,12 +1123,7 @@
         previous.text = input.value;
       }
       state.composeDraftKey = key;
-      if (key !== null && !state.composeDrafts.has(key)) {
-        state.composeDrafts.set(key, {
-          text: "", revision: 0, reply: null, embed: null, dismissedUrl: null, sending: false, dmSendAttempt: null,
-        });
-      }
-      input.value = state.composeDrafts.get(key)?.text || "";
+      input.value = key === null ? "" : composeDraftFor(key).text;
     }
     return state.composeDrafts.get(key);
   }
@@ -2317,8 +2321,7 @@
     }
   }
 
-  // This checklist exists only while the guide is open. It never creates
-  // messages, reads contact addresses or records a delivery receipt.
+  // Checkmarks are manual. Preparing a draft does not count as warning someone.
   const warnedContacts = new Set();
 
   function clearRecoveryWarning() {
@@ -2329,10 +2332,47 @@
     el("recovery-warning-list").classList.add("hidden");
   }
 
+  function warningContacts() {
+    return state.unlocked && state.dmBlocks && !state.call.screenCapture
+      ? state.contacts.filter(c => c.verified && !dmBlocked(c.contact_id)) : [];
+  }
+
+  function draftRecoveryWarning(button, contactId) {
+    if (activeModal !== el("modal-recovery") || !el("recovery-warning").open ||
+        !button.isConnected || !warningContacts().some(c => c.contact_id === contactId)) return;
+    const status = el("recovery-warning-status");
+    if (!state.streamConnected) {
+      status.textContent = "Wait for this browser to reconnect to the vault, or copy the warning instead.";
+      return;
+    }
+    const input = el("compose-input");
+    const selected = activeComposeDraft();
+    const draft = composeDraftFor(scopeKey("dm", contactId));
+    const active = selected === draft;
+    if ((active ? input.value : draft.text) || draft.reply || draft.embed || draft.sending ||
+        draft.dmSendAttempt || stagedAttachmentsForScope({ kind: "dm", id: contactId }).length) {
+      status.textContent = "This DM already has a draft or an unfinished send. Review it first, or copy the warning instead.";
+      return;
+    }
+    // Bind the text to the chosen DM before navigation starts a history read.
+    // Do not dispatch an input event, which would announce typing to the peer.
+    draft.text = el("recovery-warning-text").textContent.trim();
+    draft.revision += 1;
+    if (active) input.value = draft.text;
+    closeModals();
+    if (active) {
+      showPhonePane("conversation");
+      renderComposeStaging();
+    } else {
+      void selectDmContact(contactId);
+    }
+    input.focus();
+    showToast("Draft only. Review the recipient and wording, then choose Send.", "info");
+  }
+
   function refreshWarningContacts() {
     if (activeModal !== el("modal-recovery") || !el("recovery-warning").open) return;
-    const contacts = state.unlocked && state.dmBlocks && !state.call.screenCapture
-      ? state.contacts.filter(c => c.verified && !dmBlocked(c.contact_id)) : [];
+    const contacts = warningContacts();
     const eligible = new Set(contacts.map(c => c.contact_id));
     for (const id of warnedContacts) if (!eligible.has(id)) warnedContacts.delete(id);
     const list = el("recovery-warning-contacts");
@@ -2354,8 +2394,17 @@
         else warnedContacts.delete(id);
         progress();
       });
-      label.append(box, makeEl("bdi", "", contact.alias), makeEl("span", "", shortId(id)));
-      list.appendChild(label);
+      label.appendChild(box);
+      label.appendChild(makeEl("bdi", "", contact.alias));
+      label.appendChild(makeEl("span", "", shortId(id)));
+      const button = makeEl("button", "btn btn-secondary btn-sm", "Draft DM");
+      button.type = "button";
+      button.setAttribute("aria-label", "Draft DM for " + contact.alias + " · " + shortId(id));
+      button.addEventListener("click", () => draftRecoveryWarning(button, id));
+      const row = makeEl("div", "warning-contact");
+      row.appendChild(label);
+      row.appendChild(button);
+      list.appendChild(row);
     }
     progress();
   }

@@ -6195,9 +6195,53 @@ await contactButton("cara").click();
 if (blockDms.textContent !== "Unblock DMs" || !byId.get("btn-send-message").disabled) {
   throw new Error("Restoration must never grant permission to send or receive DMs");
 }
-await alertsFixturePost("/api/v1/contacts/dm-blocks", {contact_id: bobAlertsContact, blocked: false});
-await waitForUi(() => blockDms.textContent === "Block DMs" && !byId.get("btn-send-message").disabled,
-  "An unblock from another browser must restore the composer");
+{
+  const guide = byId.get("recovery-warning");
+  const list = byId.get("recovery-warning-contacts");
+  const input = byId.get("compose-input");
+  const text = html.match(/<p id="recovery-warning-text">([^<]+)<\/p>/)[1];
+  byId.get("recovery-warning-text").textContent = text;
+  const writes = messageWriteAttempts;
+  const copies = clipboardWrites.length;
+  const openGuide = async () => {
+    await byId.get("vault-status-pill").click();
+    await byId.get("vault-recover-access").click();
+    guide.open = true;
+    await guide.dispatch("toggle", { currentTarget: guide });
+  };
+  await openGuide();
+  if (list.children.length) throw new Error("Only verified, unblocked contacts can receive a warning draft");
+  await alertsFixturePost("/api/v1/contacts/dm-blocks", {contact_id: bobAlertsContact, blocked: false});
+  await waitForUi(() => blockDms.textContent === "Block DMs" && !byId.get("btn-send-message").disabled,
+    "An unblock from another browser must restore the composer");
+  const [draftButton] = list.querySelectorAll("button");
+  if (list.children.length !== 1 || !draftButton?.getAttribute("aria-label").includes(bobAlertsContact)) {
+    throw new Error("Name the verified recipient on the warning action");
+  }
+  input.value = "Unsent message for Cara";
+  await draftButton.click();
+  if (input.value !== "Unsent message for Cara" || !byId.get("recovery-warning-status").textContent.includes("draft")) {
+    throw new Error("A warning cannot replace an existing draft");
+  }
+  await closeModalBtns[0].click();
+  input.value = "";
+  await contactButton("navigator").click();
+  input.value = "Unsent message for Navigator";
+  await openGuide();
+  await draftButton.click();
+  if (input.value !== "Unsent message for Navigator" || !list.children.length) throw new Error("Ignore a stale selection");
+  await list.querySelectorAll("button")[0].click();
+  if (byId.get("conv-contact-id").textContent !== bobAlertsContact || document.activeElement !== input ||
+      input.value !== text || !text.includes("safety code") || /WBG0:|https?:|cara|navigator/i.test(text) ||
+      messageWriteAttempts !== writes || clipboardWrites.length !== copies || list.children.length) {
+    throw new Error("Only open the selected DM with a neutral, unsent, editable security warning");
+  }
+  input.value = "";
+  await contactButton("navigator").click();
+  if (input.value !== "Unsent message for Navigator") throw new Error("Opening a warning must preserve the other DM draft");
+  input.value = "";
+  await contactButton("cara").click();
+}
 
 await globalThis.document.dispatch("keydown", { key: "k", ctrlKey: true });
 if (byId.get("modal-search").classList.contains("hidden")) {

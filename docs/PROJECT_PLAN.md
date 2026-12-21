@@ -993,7 +993,10 @@ A failed snapshot write left the original intact. After a successful change,
 the same account and history reopened with the new passphrase.
 [Recover access](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#warn-contacts-about-suspected-account-misuse)
 offers a generic warning to send separately and a temporary checklist of
-verified, unblocked contacts. On Android the [phone recovery guide](../clients/wobbegong-android/README.md#if-you-are-unsure-of-your-passphrase)
+verified, unblocked contacts. Once the vault is secure, **Draft DM** can
+prepare a warning for one contact. It leaves existing drafts alone and
+waits for manual review and sending.
+On Android the [phone recovery guide](../clients/wobbegong-android/README.md#if-you-are-unsure-of-your-passphrase)
 offers a passphrase check without leaving the app or locking an open
 vault. Account key rotation and lost-device revocation across independent
 installations remain open.

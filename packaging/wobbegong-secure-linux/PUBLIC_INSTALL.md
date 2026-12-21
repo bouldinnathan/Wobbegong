@@ -708,6 +708,13 @@ clears them. The operating system may still keep a copy of the warning
 on its clipboard. Use a different trusted device if the host itself may
 be compromised.
 
+After securing your vault, development builds also offer **Draft DM**
+beside each verified, unblocked contact. Review the recipient and wording
+in the conversation. Choose **Send** yourself. An existing draft or
+unfinished send is kept intact. Opening the chat can mark messages read.
+If someone else still has access to your account, use another trusted
+channel and compare safety codes before relying on a DM.
+
 ## Check local status in a development build
 
 Run one command as the user running Wobbegong.
