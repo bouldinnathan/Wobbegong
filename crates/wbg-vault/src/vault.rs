@@ -3071,6 +3071,36 @@ impl VaultDb {
         Ok(out)
     }
 
+    /// Check other active network capabilities for this owner without
+    /// loading membership keys or unrelated Spaces. Do not re-enter this
+    /// vault from the predicate.
+    ///
+    /// # Errors
+    /// Returns an error if the saved capabilities cannot be read.
+    pub fn other_space_cap_matches(
+        &self,
+        owner_id: &str,
+        space_id: &str,
+        matches: impl Fn(&[u8]) -> bool,
+    ) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT dht_cap FROM spaces WHERE owner_id = ?1 AND space_id <> ?2
+             AND length(epoch_key_bytes) > 0",
+        )?;
+        let mut rows = stmt.query(params![owner_id, space_id])?;
+        while let Some(row) = rows.next()? {
+            let cap = row
+                .get_ref(0)?
+                .as_blob()
+                .map_err(|_| VaultError::CorruptVault("invalid Space capability".into()))?;
+            if matches(cap) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Local exits and removals observed for this Space, independent of the
     /// owner's epoch. A new membership or never-joined Space starts at zero.
     ///

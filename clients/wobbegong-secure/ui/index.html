@@ -551,9 +551,10 @@
                 <code id="space-invite-account" class="code-break" dir="ltr"></code>
               </details>
               <p id="space-invite-audience" class="muted-note"></p>
+              <p id="space-invite-record-warning" class="space-record-warning"></p>
               <div class="inline-row">
                 <button type="button" id="space-invite-cancel" class="btn btn-sm btn-secondary">Cancel</button>
-                <button type="button" id="space-invite-confirm" class="btn btn-sm btn-primary" aria-describedby="space-invite-recipient space-invite-audience">Confirm invite</button>
+                <button type="button" id="space-invite-confirm" class="btn btn-sm btn-primary" aria-describedby="space-invite-recipient space-invite-audience space-invite-record-warning">Confirm invite</button>
               </div>
             </section>
             <div id="space-invite-output-wrap" class="code-output-wrap hidden">
@@ -1255,13 +1256,14 @@
           </form>
           <p id="join-space-status" class="muted-note" role="status" tabindex="-1"></p>
           <section id="join-space-review" class="stack-form hidden" aria-labelledby="join-space-title">
-            <h4 id="join-space-title" tabindex="-1">Review Space rules</h4>
+            <h4 id="join-space-title" tabindex="-1" aria-describedby="join-space-record-warning">Review Space rules</h4>
             <div>Space <strong id="join-space-name" dir="auto"></strong></div>
             <div>Owner account <code id="join-space-owner" class="code-break" dir="ltr"></code></div>
             <div id="join-space-summary" class="muted-note"></div>
+            <p id="join-space-record-warning" class="space-record-warning"></p>
             <p class="muted-note">Check the owner’s full account ID with someone you trust. The Space name alone can be misleading.</p>
             <ol id="join-space-rules" class="space-rules-list"></ol>
-            <label class="checkbox-row"><input type="checkbox" id="join-space-agree" autocomplete="off"> I agree to these Space rules.</label>
+            <label class="checkbox-row"><input type="checkbox" id="join-space-agree" autocomplete="off" aria-describedby="join-space-record-warning"> I agree to these Space rules.</label>
             <div class="inline-row">
               <button type="button" id="join-space-accept" class="btn btn-primary btn-sm" disabled>Accept and join</button>
               <button type="button" id="join-space-dismiss" class="btn btn-secondary btn-sm hidden">Dismiss invitation</button>
@@ -1300,6 +1302,7 @@
       <div class="modal-body">
         <strong id="space-rules-name" class="code-break" dir="auto"></strong>
         <p id="space-rules-status" class="muted-note" role="status"></p>
+        <p id="space-rules-record-warning" class="space-record-warning" role="status"></p>
         <ol id="space-rules-list" class="space-rules-list"></ol>
         <section id="space-post-export" class="stack-form hidden" aria-labelledby="space-export-title">
           <h4 id="space-export-title">Save my posts</h4>

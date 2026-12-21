@@ -463,6 +463,7 @@ impl DaemonCore {
         };
         Ok(json!({
             "space_id": space.space_id, "space_name": space.name,
+            "legacy_record": legacy_space_record(&space),
             "contact_id": contact.contact_id, "review": review,
         }))
     }
@@ -677,9 +678,12 @@ impl DaemonCore {
         let guard = self.unlocked.lock().await;
         let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
         let review = Self::join_review(rt, &pkg, &bundle)?;
+        let cap = Self::space_member_cap(&pkg, &bundle)?;
         Ok(json!({
             "space_name": sanitize_space_or_channel_name(&pkg.name, "space name")?,
             "member_count": bundle.entries.len(), "review": review, "rules": SPACE_RULES_V1,
+            "legacy_record": legacy_manifest(&cap),
+            "record_conflict": Self::space_record_conflict(rt, &pkg, &cap)?,
         }))
     }
 
@@ -774,6 +778,7 @@ impl DaemonCore {
         };
         Ok(json!({
             "rules_version": SPACE_RULES_VERSION, "rules": SPACE_RULES_V1,
+            "legacy_record": legacy_space_record(space),
             "accepted_at_ms": accepted, "local_removal": removal,
         }))
     }
@@ -886,6 +891,7 @@ impl DaemonCore {
         bundle: &SpaceEpochBundle,
         review: &SpaceJoinReview,
     ) -> Result<()> {
+        let cap = Self::space_member_cap(pkg, bundle)?;
         let recipient = {
             let guard = self.unlocked.lock().await;
             let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
@@ -894,9 +900,9 @@ impl DaemonCore {
                     "The invitation, account or rules changed. Review the Space again.".into(),
                 ));
             }
+            Self::require_available_space_record(rt, pkg, &cap)?;
             rt.account_id
         };
-        let cap = RecordCapability::decode_token(&pkg.dht_member_cap_token)?;
         let Some(entry) = self
             .fetch_dht_subkey_from_peers(cap.record_id, SPACE_METADATA_SUBKEY)
             .await?
@@ -933,6 +939,11 @@ impl DaemonCore {
                 self.emit_event("space_invitations_changed", json!({}));
             }
             return Err(CryptoError::MemberNotAuthorized.into());
+        }
+        let advertised = Self::space_member_cap(&current, &roster)
+            .map_err(|_| DaemonError::SpaceMembershipUnavailable)?;
+        if advertised.record_id != cap.record_id || advertised.secret != cap.secret {
+            return Err(DaemonError::SpaceMembershipUnavailable);
         }
         Ok(())
     }
@@ -1126,13 +1137,51 @@ impl DaemonCore {
             ));
         }
 
-        let member_cap = RecordCapability::decode_token(&pkg.dht_member_cap_token)?;
-        if member_cap.owner_pk != bundle.issuer.ed25519_pk {
-            return Err(DaemonError::Forbidden(
-                "Space DHT capability owner_pk mismatch".to_string(),
+        Ok(bundle)
+    }
+
+    // The capability is outside the signed roster. Check it before granting
+    // access, never as a prerequisite for honoring a signed removal.
+    fn space_member_cap(
+        pkg: &SpaceSyncPackage,
+        bundle: &SpaceEpochBundle,
+    ) -> Result<RecordCapability> {
+        let cap = RecordCapability::decode_token(&pkg.dht_member_cap_token)?;
+        if cap.owner_pk != bundle.issuer.ed25519_pk
+            || cap.writer_secret.is_some()
+            || !matches!(&cap.schema, DhtSchema::SlotRoster { owner_slots: SPACE_OWNER_SLOTS, member_writers } if member_writers.len() <= 1)
+            || cap.schema.to_canonical_cbor()? != pkg.dht_schema_cbor
+        {
+            return Err(DaemonError::SpaceMembershipUnavailable);
+        }
+        Ok(cap)
+    }
+
+    fn space_record_conflict(
+        rt: &UnlockedRuntime,
+        pkg: &SpaceSyncPackage,
+        cap: &RecordCapability,
+    ) -> Result<bool> {
+        // Secret changes do not change the network address. Compare IDs
+        // even for records that cannot open one another's data.
+        Ok(rt
+            .vault
+            .other_space_cap_matches(&pkg.owner_id, &pkg.space_id, |bytes| {
+                decode_space_cap_bytes(bytes).is_ok_and(|other| other.record_id == cap.record_id)
+            })?)
+    }
+
+    fn require_available_space_record(
+        rt: &UnlockedRuntime,
+        pkg: &SpaceSyncPackage,
+        cap: &RecordCapability,
+    ) -> Result<()> {
+        if Self::space_record_conflict(rt, pkg, cap)? {
+            return Err(DaemonError::Conflict(
+                "Another Space already uses this network record. Ask the owner to create a new Space.".into(),
             ));
         }
-        Ok(bundle)
+        Ok(())
     }
 
     fn offer_incoming_space(
@@ -1160,6 +1209,7 @@ impl DaemonCore {
         if pkg.revoked_ids.contains(&rt.account_id_str) {
             return Err(CryptoError::MemberNotAuthorized.into());
         }
+        Self::space_member_cap(pkg, bundle)?;
         let summary = SpaceRecord {
             space_id: pkg.space_id.clone(),
             name: sanitize_space_or_channel_name(&pkg.name, "space name")?,
@@ -1275,7 +1325,20 @@ impl DaemonCore {
 
             let prev_epoch = existing.as_ref().map_or(0, |prev| prev.epoch);
 
-            let dht_cap_bytes = pkg.dht_member_cap_token.as_bytes().to_vec();
+            let cap = Self::space_member_cap(&pkg, &bundle)?;
+            let dht_cap_bytes = if let Some(local) = existing.as_ref().filter(|_| already_joined) {
+                // Never redirect a joined Space, including on a newer epoch.
+                // Keep the saved bytes even for an equivalent incoming token.
+                if local.dht_cap != pkg.dht_member_cap_token.as_bytes() {
+                    let pinned = decode_space_dht_cap(local)?;
+                    if pinned.record_id != cap.record_id || pinned.secret != cap.secret {
+                        return Err(DaemonError::SpaceMembershipUnavailable);
+                    }
+                }
+                local.dht_cap.clone()
+            } else {
+                pkg.dht_member_cap_token.as_bytes().to_vec()
+            };
 
             let space_rec = SpaceRecord {
                 space_id: pkg.space_id.clone(),
@@ -1297,6 +1360,7 @@ impl DaemonCore {
                 if Self::join_review(rt, &pkg, &bundle)? != *review {
                     return Err(DaemonError::Conflict("Review the Space again.".into()));
                 }
+                Self::require_available_space_record(rt, &pkg, &cap)?;
                 rt.vault.accept_space_offer(
                     &space_rec,
                     &rt.account_id_str,
@@ -3735,6 +3799,7 @@ impl DaemonCore {
             name: space.name.clone(),
             epoch: space.epoch,
             owner_id: space.owner_id.clone(),
+            legacy_record: legacy_space_record(space),
             members: space.member_ids()?,
             revoked_members: if space.owner_id == rt.account_id_str {
                 space.revoked_ids()?
@@ -4193,9 +4258,21 @@ fn reconstruct_space_epoch_key(space: &SpaceRecord) -> Result<SpaceEpochKey> {
 }
 
 fn decode_space_dht_cap(space: &SpaceRecord) -> Result<RecordCapability> {
-    let token = std::str::from_utf8(&space.dht_cap)
+    decode_space_cap_bytes(&space.dht_cap)
+}
+
+fn decode_space_cap_bytes(bytes: &[u8]) -> Result<RecordCapability> {
+    let token = std::str::from_utf8(bytes)
         .map_err(|_| DaemonError::InvalidInput("corrupt Space DHT capability UTF-8".to_string()))?;
     Ok(RecordCapability::decode_token(token.trim())?)
+}
+
+fn legacy_manifest(cap: &RecordCapability) -> bool {
+    matches!(&cap.schema, DhtSchema::SlotRoster { owner_slots: SPACE_OWNER_SLOTS, member_writers } if member_writers.is_empty())
+}
+
+fn legacy_space_record(space: &SpaceRecord) -> bool {
+    decode_space_dht_cap(space).is_ok_and(|cap| legacy_manifest(&cap))
 }
 
 fn extract_ed25519_signing_key(rt: &UnlockedRuntime) -> SigningKey {

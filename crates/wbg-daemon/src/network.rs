@@ -1185,7 +1185,7 @@ mod tests {
             .revoke_space_member(
                 &withdrawn.space_id,
                 crate::RevokeSpaceMemberRequest {
-                    member_id: contact_id,
+                    member_id: contact_id.clone(),
                 },
             )
             .await
@@ -1203,6 +1203,30 @@ mod tests {
                 .await,
             Err(DaemonError::Forbidden(_))
         ));
+        // Hold back the second signed removal until the guest has rejoined.
+        owner
+            .core
+            .revoke_space_member(
+                &space.space_id,
+                crate::RevokeSpaceMemberRequest {
+                    member_id: contact_id,
+                },
+            )
+            .await
+            .unwrap();
+        let latest = owner
+            .core
+            .dht
+            .get_subkey(cap.record_id, SPACE_METADATA_SUBKEY)
+            .unwrap();
+        let mut exclusion: SpaceSyncPackage =
+            crate::service::decode_cbor_slice(&cap.open_subkey(&latest).unwrap()).unwrap();
+        exclusion
+            .dht_member_cap_token
+            .clone_from(&old_package.dht_member_cap_token);
+        exclusion
+            .dht_schema_cbor
+            .clone_from(&old_package.dht_schema_cbor);
         owner.shutdown().await;
 
         let guest = DaemonHandle::spawn(config.clone()).await.unwrap();
@@ -1214,40 +1238,6 @@ mod tests {
         .unwrap();
         // A direct delivery can be reviewed without opening a Space or
         // learning its routes. A changed offer invalidates that review.
-        core.handle_space_invite_frame(&crate::service::encode_cbor_vec(&old_package).unwrap())
-            .await
-            .unwrap();
-        let mut old = JoinSpaceRequest::default();
-        old.pending_space_id = Some(withdrawn.space_id.clone());
-        let before_removal = core.review_space_join(old.clone()).await.unwrap();
-        old.accept = Some(serde_json::from_value(before_removal["review"].clone()).unwrap());
-        core.publish_dht_subkey(removed_cap.owner_pk, &removed_cap.schema, &removal)
-            .await
-            .unwrap();
-        let mut events = core.subscribe_events();
-        assert!(matches!(
-            core.join_space(old).await,
-            Err(DaemonError::Crypto(
-                wbg_crypto::CryptoError::MemberNotAuthorized
-            ))
-        ));
-        assert!(core.list_spaces().await.unwrap().invitations.is_empty());
-        assert!(
-            std::iter::from_fn(|| events.try_recv().ok())
-                .all(|event| event.event != "space_updated")
-        );
-        let tombstone = core
-            .unlocked
-            .lock()
-            .await
-            .as_ref()
-            .unwrap()
-            .vault
-            .get_space(&withdrawn.space_id)
-            .unwrap()
-            .unwrap();
-        assert!(tombstone.epoch_key_bytes.is_empty() && tombstone.dht_cap.is_empty());
-
         let payload = crate::service::encode_cbor_vec(&package).unwrap();
         core.handle_space_invite_frame(&payload).await.unwrap();
         let mut request = JoinSpaceRequest::default();
@@ -1257,6 +1247,8 @@ mod tests {
         assert_eq!(pending.invitations.len(), 1);
         let first = core.review_space_join(request.clone()).await.unwrap();
         assert_eq!(first["space_name"], "Workshop");
+        assert_eq!(first["legacy_record"], false);
+        assert_eq!(first["record_conflict"], false);
         assert!(core.join_space(request.clone()).await.is_err());
         request.accept = Some(serde_json::from_value(first["review"].clone()).unwrap());
         let mut changed = package.clone();
@@ -1297,9 +1289,11 @@ mod tests {
             .space_invite_code
             .clone_from(&invitation.space_invite_code);
         let joined = core.join_space(request).await.unwrap().space;
+        assert!(!joined.legacy_record);
         assert!(joined.channels.is_empty());
         assert!(core.list_spaces().await.unwrap().invitations.is_empty());
         let rules = core.space_rules(&space.space_id).await.unwrap();
+        assert_eq!(rules["legacy_record"], false);
         assert!(rules["accepted_at_ms"].is_u64());
         assert_eq!(rules["local_removal"]["channel_count"], 0);
         let mut events = core.subscribe_events();
@@ -1316,6 +1310,87 @@ mod tests {
         assert_eq!(updated["space_id"], joined.space_id);
         assert_eq!(updated["epoch"], joined.epoch);
         assert_eq!(updated["channels"], json!([channel]));
+        // A redirected offer stays reviewable and dismissible. Try a
+        // different secret for the same address, not just the same token.
+        let mut collision = old_package.clone();
+        let mut changed_cap = cap.clone();
+        changed_cap.secret = wbg_dht::RecordSecret::random();
+        collision.dht_member_cap_token = changed_cap.encode_token().unwrap();
+        collision.dht_schema_cbor = cap.schema.to_canonical_cbor().unwrap();
+        core.handle_space_invite_frame(&crate::service::encode_cbor_vec(&collision).unwrap())
+            .await
+            .unwrap();
+        let mut conflict = JoinSpaceRequest::default();
+        conflict.pending_space_id = Some(withdrawn.space_id.clone());
+        let warning = core.review_space_join(conflict.clone()).await.unwrap();
+        assert_eq!(warning["record_conflict"], true);
+        conflict.accept = Some(serde_json::from_value(warning["review"].clone()).unwrap());
+        assert!(matches!(
+            core.join_space(conflict.clone()).await,
+            Err(DaemonError::Conflict(_))
+        ));
+        core.dismiss_space_invitation(&withdrawn.space_id, conflict.accept.as_ref().unwrap())
+            .await
+            .unwrap();
+
+        // A legacy address is a warning even without a known conflict.
+        let legacy = wbg_dht::create_space_manifest(cap.owner_pk, 8, vec![]).unwrap();
+        collision.dht_member_cap_token = legacy.owner_capability.encode_token().unwrap();
+        collision.dht_schema_cbor = legacy.schema.to_canonical_cbor().unwrap();
+        let mut older = JoinSpaceRequest::default();
+        older.space_invite_code = wbg_crypto::encode_wbg0_cbor_string(&collision).unwrap();
+        let historical = core.review_space_join(older).await.unwrap();
+        assert_eq!(historical["legacy_record"], true);
+        assert_eq!(historical["record_conflict"], false);
+
+        // An active Space stays on its original record and read secret.
+        for replacement in [&changed_cap, &removed_cap] {
+            let mut redirected = package.clone();
+            redirected.dht_member_cap_token = replacement.encode_token().unwrap();
+            redirected.dht_schema_cbor = replacement.schema.to_canonical_cbor().unwrap();
+            assert!(matches!(
+                core.handle_space_invite_frame(
+                    &crate::service::encode_cbor_vec(&redirected).unwrap()
+                )
+                .await,
+                Err(DaemonError::SpaceMembershipUnavailable)
+            ));
+        }
+
+        core.handle_space_invite_frame(&crate::service::encode_cbor_vec(&old_package).unwrap())
+            .await
+            .unwrap();
+        let mut old = JoinSpaceRequest::default();
+        old.pending_space_id = Some(withdrawn.space_id.clone());
+        let before_removal = core.review_space_join(old.clone()).await.unwrap();
+        old.accept = Some(serde_json::from_value(before_removal["review"].clone()).unwrap());
+        core.publish_dht_subkey(removed_cap.owner_pk, &removed_cap.schema, &removal)
+            .await
+            .unwrap();
+        let mut events = core.subscribe_events();
+        assert!(matches!(
+            core.join_space(old).await,
+            Err(DaemonError::Crypto(
+                wbg_crypto::CryptoError::MemberNotAuthorized
+            ))
+        ));
+        assert!(core.list_spaces().await.unwrap().invitations.is_empty());
+        assert!(
+            std::iter::from_fn(|| events.try_recv().ok())
+                .all(|event| event.event != "space_updated")
+        );
+        let tombstone = core
+            .unlocked
+            .lock()
+            .await
+            .as_ref()
+            .unwrap()
+            .vault
+            .get_space(&withdrawn.space_id)
+            .unwrap()
+            .unwrap();
+        assert!(tombstone.epoch_key_bytes.is_empty() && tombstone.dht_cap.is_empty());
+
         // A channel appeared since the first review, without rotating the epoch.
         assert!(matches!(
             core.remove_local_space(&space.space_id, &rules["local_removal"])
@@ -1395,6 +1470,17 @@ mod tests {
                 .await,
             Err(DaemonError::Conflict(_))
         ));
+        // Changed unsigned record details cannot suppress a signed exclusion.
+        assert!(matches!(
+            reopened
+                .core
+                .handle_space_invite_frame(&crate::service::encode_cbor_vec(&exclusion).unwrap())
+                .await,
+            Err(DaemonError::Crypto(
+                wbg_crypto::CryptoError::MemberNotAuthorized
+            ))
+        ));
+        assert!(reopened.core.list_spaces().await.unwrap().spaces.is_empty());
         reopened.shutdown().await;
     }
 
@@ -1547,6 +1633,7 @@ mod tests {
             snapshot
                 == json!({
                     "space_id": removed_space, "space_name": lifted.name, "contact_id": member,
+                    "legacy_record": false,
                     "review": {
                         "space_id": removed_space, "contact_id": member,
                         "owner_id": lifted.owner_id, "epoch": lifted.epoch, "members": lifted.members,

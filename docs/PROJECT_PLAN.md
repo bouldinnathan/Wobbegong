@@ -713,7 +713,12 @@ revocation across independent installations remain open.
   invitation. Lifting alone grants no access. Development builds check
   available signed removals before local admission and use separate
   network records for each new Space from one owner. [Older Spaces can
-  collide](LIMITATIONS.md#communication-media-and-integration-limits).
+  collide](PRIVACY.md#older-spaces-and-missed-updates). Reviews warn about
+  older records and block known conflicts even offline. An accepted
+  record stays fixed through updates. In a paired browser, the first Space
+  from a v0.1.3 owner opened after review. The second remained dismissible
+  offline. The CLI also warned about the conflict. Existing collisions
+  remain unresolved.
   Linked-device enforcement and historical backfill policy still need work.
 
 - [ ] COM-05 Record affirmative agreement to versioned rules. Enforce export, retention, erasure, moderation, appeals and audit permissions.

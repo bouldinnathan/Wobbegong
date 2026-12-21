@@ -3774,6 +3774,8 @@ globalThis.window = {
       spaceEntryCalls.push({ path, body });
       if (path.endsWith("/join-review")) {
         const response = Response.json({ space_name: "Joined Mesh Guild", member_count: 2, rules: entryRules,
+          legacy_record: body.pending_space_id === "dismiss-this" || body.space_invite_code === "WBG0:space_inv_test",
+          record_conflict: body.pending_space_id === "dismiss-this",
           review: entryReview(body.pending_space_id ||
             (body.space_invite_code === "WBG0:leave_fixture" ? "joined-space-local" : "joined-space-code")) });
         if (body.space_invite_code === "WBG0:delayed") {
@@ -3792,6 +3794,7 @@ globalThis.window = {
       const accepted_at_ms = path.includes("/joined-space-code/") ? 1730000000000 : null;
       const space_id = path.split("/")[4];
       return Response.json({ rules_version: 2, rules: entryRules, accepted_at_ms,
+        legacy_record: space_id === "joined-space-code",
         local_removal: space_id.startsWith("joined-space-") ? { ...localSpaceReview, space_id, accepted_at_ms } : null });
     }
     const headers = Object.assign({}, init.headers || {}, { Cookie: cookieHeader });
@@ -3804,7 +3807,9 @@ globalThis.window = {
       return Response.json({ jobs: jobs.map(job => ({ ...job, expires_at_ms: repairExpiry })) });
     }
     if (path === "/api/v1/spaces" && init.method === "GET" && response.ok) {
-      return Response.json({ ...await response.json(), invitations: pendingSpaces });
+      const snapshot = await response.json();
+      for (const space of snapshot.spaces) if (space.name === "Reef Lab") space.legacy_record = true;
+      return Response.json({ ...snapshot, invitations: pendingSpaces });
     }
     if (peerChannelMessage && path.startsWith("/api/v1/channels/") && path.endsWith("/messages") && response.ok) {
       const history = await response.json();
@@ -9440,6 +9445,8 @@ invitePicker.value = sameNameContacts[0];
 await invitePicker.dispatch("change");
 await reviewSpaceInvite();
 if (spaceControlHidden("space-invite-review") || document.activeElement !== inviteCancel ||
+    !spaceAudience.textContent.includes("May miss member removals") ||
+    !byId.get("space-invite-record-warning").textContent.includes("Create a replacement Space") ||
     !reviewedRecipient.textContent.includes("Casey") || !reviewedRecipient.textContent.includes("Unverified") ||
     !reviewedRecipient.textContent.includes(inviteShortId(sameNameContacts[0])) ||
     reviewedAccount.textContent !== sameNameContacts[0] || byId.get("space-invite-details").open ||
@@ -9557,6 +9564,9 @@ const allowPostExport = async () => {
 const checkSpaceRules = async accepted => {
   await byId.get("btn-space-rules").click();
   const status = byId.get("space-rules-status").textContent;
+  if (accepted && !byId.get("space-rules-record-warning").textContent.includes("including removals")) {
+    throw new Error("The rules response must surface an older record even when the list omitted that flag");
+  }
   if (!status.includes("version 2") || !status.includes(accepted ? "Accepted on" : "No acceptance recorded") ||
       !isDeepStrictEqual(byId.get("space-rules-list").children.map(n => n.textContent), entryRules)) {
     throw new Error("Membership alone must never imply acceptance of displayed rules");
@@ -9622,7 +9632,15 @@ if (!isDeepStrictEqual(spaceEntryCalls, [{ path: "/api/v1/spaces/join-review", b
     !byId.get("join-space-summary").textContent.includes("2 members · Rules version 2") ||
     !isDeepStrictEqual(byId.get("join-space-rules").children.map(n => n.textContent), entryRules) ||
     !acceptSpace.disabled || agreeRules.checked) throw new Error("Review all rules and the owner before opting in");
+const joinWarning = byId.get("join-space-record-warning");
+if (!agreeRules.disabled || !joinWarning.textContent.includes("blocked, even offline") ||
+    !joinWarning.textContent.includes("replacement Space") || byId.get("join-space-dismiss").disabled) {
+  throw new Error("An active record conflict must explain why only dismissal is available");
+}
+agreeRules.checked = true;
+await agreeRules.dispatch("change");
 await acceptSpace.click();
+if (!acceptSpace.disabled || spaceEntryCalls.length !== 1) throw new Error("A stale checkbox cannot bypass a record conflict");
 await byId.get("join-space-dismiss").click();
 if (spaceEntryCalls.length !== 2 || !isDeepStrictEqual(spaceEntryCalls.at(-1), {
   path: "/api/v1/spaces/dismiss", body: { pending_space_id: "dismiss-this", review: entryReview("dismiss-this") },
@@ -9641,6 +9659,8 @@ if (enterCode.value || !spaceControlHidden("join-space-review") || byId.get("joi
 }
 enterCode.value = "WBG0:space_inv_test";
 await reviewEntry();
+if (agreeRules.disabled || !joinWarning.textContent.includes("including removals") ||
+    joinWarning.textContent.includes("blocked")) throw new Error("An older record alone must allow agreement");
 agreeRules.checked = true;
 await agreeRules.dispatch("change");
 enterCode.value = "WBG0:changed";
@@ -9829,10 +9849,13 @@ if (collectText(channelTimeline).includes("Edited while the stream was down") ||
 await byId.get("btn-open-space-modal").click();
 enterCode.value = "WBG0:leave_fixture";
 await reviewEntry();
+if (joinWarning.textContent) throw new Error("A new Space cannot inherit a previous invitation warning");
 await agreeAndJoin();
 localSpaceReview.epoch++;
 await byId.get("btn-space-rules").click();
-if (!spaceControlHidden("space-local-removal")) throw new Error("A mismatched epoch cannot authorize removal");
+if (byId.get("space-rules-record-warning").textContent || !spaceControlHidden("space-local-removal")) {
+  throw new Error("A mismatched epoch cannot authorize removal or label a new Space as old");
+}
 await byId.get("modal-backdrop").click();
 localSpaceReview.epoch--;
 const confirmSpaceLoss = async () => {

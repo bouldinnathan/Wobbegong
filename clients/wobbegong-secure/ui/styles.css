@@ -2251,6 +2251,17 @@ body.pairing {
   display: block;
   color: var(--text-secondary);
 }
+.space-record-warning {
+  margin: 0;
+  padding-inline-start: 10px;
+  border-inline-start: 3px solid currentColor;
+  color: var(--text-warning);
+  line-height: 1.45;
+  font-size: 13px;
+}
+.space-record-warning:empty {
+  display: none;
+}
 .space-rules-list {
   display: grid;
   gap: 0.6em;

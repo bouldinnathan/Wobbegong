@@ -85,9 +85,11 @@ elsewhere.
   to the same network record. A device can then miss channel updates or
   a removal. Avoid relying on separate Spaces from the same owner in
   those builds. Development builds give each newly created Space a
-  separate record. Existing Spaces keep their original records. If the
-  client cannot read a conflicting record, it stops the new join. A
-  pending invitation is [reviewed locally](PRIVACY.md#before-joining-a-space).
+  separate record. Older Spaces keep their original records and show a
+  warning. If an active Space already uses an invitation's record,
+  [review and dismissal](PRIVACY.md#older-spaces-and-missed-updates)
+  remain available. Joining is blocked even offline. Existing collisions
+  still require a replacement Space created on an updated build.
   An offline device cannot see a removal it has not yet received.
 - A router accepting or storing a message cannot confirm recipient delivery.
   Mail can be evicted at 512 frames per destination, 1,024 destinations or

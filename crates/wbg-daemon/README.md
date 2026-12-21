@@ -54,6 +54,11 @@ invitation locally. Only the owner can remove you from their roster.
 After joining, `wbg spaces rules SPACE_ID` shows the rules and any recorded
 acceptance time. [What the recipient controls](../../docs/PRIVACY.md#before-joining-a-space)
 
+If the review warns about [an older Space](../../docs/PRIVACY.md#older-spaces-and-missed-updates),
+members may miss removals. If another active Space already uses the same
+network record, joining is blocked. You can still dismiss the offer and
+ask the owner to create a replacement with an updated build.
+
 Members can run `wbg spaces remove-local SPACE_ID` to
 [remove a Space from this vault](../../docs/PRIVACY.md#remove-a-space-from-this-vault).
 Check the name, ID, owner and channel count. Press Enter to cancel.

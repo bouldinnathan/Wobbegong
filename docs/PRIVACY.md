@@ -301,6 +301,25 @@ under development.
 For a [terminal walkthrough](../crates/wbg-daemon/README.md#review-a-space-before-joining),
 run `wbg spaces list`. Keep invitation codes private.
 
+### Older Spaces and missed updates
+
+Older versions could use one network record for several Spaces from the
+same owner. This can hide updates, including a member's removal.
+Development builds warn about older records in the audience, rules and
+invitation reviews. The warning means there is a risk, even if this
+device knows of only one Space from that owner.
+
+If another active Space in your vault already uses the record, you can
+review or dismiss the invitation. Joining is blocked even offline. Keep
+your current Space. Ask the owner to create a replacement on an updated
+build and invite the intended members again. Old history stays in the
+original Space. Avoid sharing sensitive material there.
+
+The client keeps the record it accepted for an active Space. Later
+updates cannot silently switch it to a different record. A newer signed
+membership list that removes you still takes effect when received.
+This cannot recover updates that never reached the device.
+
 ## Save your own Space posts
 
 In development builds, open **Space rules**, acknowledge the plaintext

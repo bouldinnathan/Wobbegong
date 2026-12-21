@@ -856,6 +856,9 @@ pub struct SpaceView {
     pub epoch: u64,
     /// Creator/owner `AccountId`.
     pub owner_id: String,
+    /// Older network records can overlap with another Space from this owner.
+    #[serde(default)]
+    pub legacy_record: bool,
     /// Authorized active member `AccountId`s.
     pub members: Vec<String>,
     /// Owner's local restrictions on future invitations. Omitted for other viewers.

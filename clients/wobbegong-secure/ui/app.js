@@ -846,6 +846,7 @@
       name: String(raw.name || (existing && existing.name) || "Space"),
       epoch: epochVal,
       owner_id: ownerId,
+      legacy_record: raw.legacy_record === true,
       members,
       revoked_members: [...new Set(excluded)],
       channels,
@@ -3984,11 +3985,21 @@
     }
   }
 
+  function spaceRecordWarning(legacy, owner, conflict = false) {
+    if (!legacy && !conflict) return "";
+    const risk = conflict
+      ? "Joining is blocked, even offline. Another active Space uses this network record. Keep your current Space."
+      : "This older Space may share a network record with another Space from the same owner.";
+    return risk + " Members could miss updates, including removals. " +
+      (owner ? "Create" : "Ask the owner to create") + " a replacement Space with an updated version of Wobbegong.";
+  }
+
   function clearSpaceReview(message = "") {
     spaceReview = null;
     el("join-space-review").classList.add("hidden");
     for (const id of ["join-space-name", "join-space-owner", "join-space-summary"]) el(id).textContent = "";
     el("join-space-rules").replaceChildren();
+    el("join-space-record-warning").textContent = "";
     el("join-space-agree").checked = false;
     el("join-space-accept").disabled = true;
     el("join-space-dismiss").classList.add("hidden");
@@ -4005,6 +4016,7 @@
     clearSpaceRemoval();
     el("space-rules-name").textContent = "";
     el("space-rules-status").textContent = "";
+    el("space-rules-record-warning").textContent = "";
     el("space-rules-list").replaceChildren();
   }
 
@@ -4033,7 +4045,7 @@
     el("join-space-status").textContent = "Checking invitation…";
     el("join-space-preview").disabled = true;
     try {
-      const { review, space_name: name, member_count: members, rules } =
+      const { review, space_name: name, member_count: members, rules, legacy_record, record_conflict } =
         await apiRequest("POST", "/api/v1/spaces/join-review", input);
       if (!currentSpaceReview(view)) return;
       if (review?.account_id !== account || !nonemptyText(review.owner_id) || !nonemptyText(review.space_id) ||
@@ -4044,12 +4056,14 @@
         return clearSpaceReview("Could not verify this invitation and its rules. Request a fresh invitation.");
       }
       view.review = review;
+      view.conflict = record_conflict === true;
       el("join-space-status").textContent = "";
       el("join-space-name").textContent = name;
       el("join-space-owner").textContent = review.owner_id;
       el("join-space-summary").textContent = members + (members === 1 ? " member" : " members") +
         " · Rules version " + review.rules_version;
-      el("join-space-agree").disabled = false;
+      el("join-space-record-warning").textContent = spaceRecordWarning(legacy_record === true, false, view.conflict);
+      el("join-space-agree").disabled = view.conflict;
       el("join-space-dismiss").disabled = false;
       el("join-space-dismiss").classList.toggle("hidden", !offer);
       el("join-space-review").classList.remove("hidden");
@@ -4071,7 +4085,7 @@
   async function finishSpaceReview(dismiss) {
     const view = spaceReview;
     if (!currentSpaceReview(view) || !view.review || view.saving ||
-        (dismiss ? !view.offer : !el("join-space-agree").checked)) return;
+        (dismiss ? !view.offer : view.conflict || !el("join-space-agree").checked)) return;
     view.saving = true;
     el("join-space-code").readOnly = true;
     for (const id of ["join-space-agree", "join-space-accept", "join-space-dismiss"]) el(id).disabled = true;
@@ -4235,12 +4249,16 @@
       id: space.space_id, epoch: space.epoch, account: state.account?.account_id, session: state.mediaSession,
     };
     el("space-rules-name").textContent = space.name;
+    const recordWarning = el("space-rules-record-warning");
+    const owner = space.owner_id === view.account;
+    recordWarning.textContent = spaceRecordWarning(space.legacy_record, owner);
     const status = el("space-rules-status");
     status.textContent = "Loading rules…";
     try {
-      const { rules_version: version, rules, accepted_at_ms: accepted, local_removal: review } =
+      const { rules_version: version, rules, accepted_at_ms: accepted, local_removal: review, legacy_record } =
         await apiRequest("GET", "/api/v1/spaces/" + encodeURIComponent(view.id) + "/rules");
       if (!currentSpaceRules(view)) return;
+      if (legacy_record === true && !space.legacy_record) recordWarning.textContent = spaceRecordWarning(true, owner);
       if (!displaySpaceRules(el("space-rules-list"), version, rules)) throw new Error("invalid_rules");
       const recorded = Number.isSafeInteger(accepted) && accepted > 0 && Number.isFinite(new Date(accepted).getTime());
       status.textContent = "Rules version " + version + (recorded
@@ -16080,7 +16098,7 @@
     const stale = state.streamConnected ? "" : "Last known · ";
     const readers = !known ? "Space audience unavailable" : count === 1
       ? "Only you in this Space" : "All " + count + " Space members, including you";
-    audience.textContent = stale + readers;
+    audience.textContent = stale + readers + (space.legacy_record ? " · May miss member removals" : "");
     el("thread-audience").textContent = "Replies go to the whole Space. " + audience.textContent;
     const role = !known || !space.owner_id ? "Your role is unknown" :
       space.owner_id === self ? "You are the owner" : "You are a member";
@@ -16142,6 +16160,7 @@
     if (!owner || !contact || owner.revoked_members.includes(id)) return null;
     return {
       spaceName: owner.name,
+      legacyRecord: owner.legacy_record,
       contact_id: id,
       review: {
         owner_id: owner.owner_id,
@@ -16166,6 +16185,7 @@
     el("space-invite-recipient").textContent = "";
     el("space-invite-account").textContent = "";
     el("space-invite-audience").textContent = "";
+    el("space-invite-record-warning").textContent = "";
     el("space-invite-submit").classList.remove("hidden");
   }
 
@@ -18866,7 +18886,7 @@
     });
     el("join-space-agree").addEventListener("change", () => {
       el("join-space-accept").disabled = !currentSpaceReview(spaceReview) || !spaceReview.review ||
-        spaceReview.saving || !el("join-space-agree").checked;
+        spaceReview.conflict || spaceReview.saving || !el("join-space-agree").checked;
     });
     el("join-space-accept").addEventListener("click", () => finishSpaceReview(false));
     el("join-space-dismiss").addEventListener("click", () => finishSpaceReview(true));
@@ -18945,6 +18965,7 @@
       const existing = saved.review.members.includes(contactId);
       el("space-invite-recipient").textContent = spaceInviteRecipient({ ...saved.review, contact_id: contactId });
       el("space-invite-account").textContent = contactId;
+      el("space-invite-record-warning").textContent = spaceRecordWarning(saved.legacyRecord, true);
       el("space-invite-audience").textContent = existing
         ? "This contact already belongs to “" + owner.name + "”. A new invite resends access to the Space, including earlier messages."
         : "This contact will immediately join “" + owner.name + "” and may see earlier messages in all channels and threads.";

@@ -182,8 +182,25 @@ fn send_ipc_to(
         .and_then(|s| s.parse::<u16>().ok())
         .ok_or_else(|| "invalid HTTP status code".to_string())?;
 
-    // Older hosts may return plain text. Access errors use fixed guidance
-    // based on status only, never response content or session identifiers.
+    // Older hosts may return plain text. Retain only recognized Space
+    // refusal codes for fixed guidance, never arbitrary error details.
+    let payload_bytes = &raw_resp[hdr_end + 4..];
+    if status_code != 200
+        && matches!(
+            path,
+            "/api/v1/spaces/join-review" | "/api/v1/spaces/join" | "/api/v1/spaces/dismiss"
+        )
+    {
+        let error = serde_json::from_slice::<Value>(payload_bytes).unwrap_or(Value::Null);
+        let refusal = match (status_code, error["error"].as_str()) {
+            (403, Some("member_not_authorized")) => json!({"error": "member_not_authorized"}),
+            (409, Some("space_membership_unavailable")) => {
+                json!({"error": "space_membership_unavailable"})
+            }
+            _ => Value::Null,
+        };
+        return Ok((status_code, refusal));
+    }
     if (path == UI_LOCKDOWN_PATH && status_code == 404)
         || (matches!(path, UI_HANDOFF_PATH | UI_REVOKE_OTHERS_PATH) && status_code != 200)
         || (status_code != 200
@@ -192,15 +209,10 @@ fn send_ipc_to(
                 || path.ends_with("/invite-reviewed")
                 || path.ends_with("/rules")
                 || path.ends_with("/remove-local")
-                || path.ends_with("/export-mine")
-                || matches!(
-                    path,
-                    "/api/v1/spaces/join-review" | "/api/v1/spaces/join" | "/api/v1/spaces/dismiss"
-                )))
+                || path.ends_with("/export-mine")))
     {
         return Ok((status_code, Value::Null));
     }
-    let payload_bytes = &raw_resp[hdr_end + 4..];
     let json_val: Value = if payload_bytes.is_empty() {
         json!({})
     } else {
@@ -1589,6 +1601,13 @@ fn confirm_space_action(action: &str, cancelled: &str) -> Result<(), String> {
     Ok(())
 }
 
+const LEGACY_SPACE_WARNING: &str = "This older Space may share a network record with other Spaces from the same owner. Members could miss updates, including removals. The owner should create a replacement Space with an updated version of Wobbegong.";
+const SPACE_CONFLICT_WARNING: &str = "Joining is blocked, even offline. Another active Space uses this network record, so you could miss updates, including removals. Ask the owner to create a replacement Space with an updated version of Wobbegong.";
+
+fn space_record_flag(response: &Value, key: &str) -> Option<bool> {
+    response.get(key).map_or(Some(false), Value::as_bool)
+}
+
 fn review_space_invite(data_dir: &Path, sid: &str, cid: &str) -> Result<ExitCode, String> {
     const INVALID: &str = "Could not verify the Space and recipient. No invitation sent.";
     const UNKNOWN: &str = "Invitation unconfirmed. Check 'wbg spaces list' before retrying.";
@@ -1638,6 +1657,9 @@ fn review_space_invite(data_dir: &Path, sid: &str, cid: &str) -> Result<ExitCode
         "Space {name:?} ({sid:?})\nCurrent members: {}",
         members.len()
     );
+    if space_record_flag(&preview, "legacy_record").ok_or(INVALID)? {
+        eprintln!("{LEGACY_SPACE_WARNING}");
+    }
     let verification = if verified { "verified" } else { "unverified" };
     eprintln!("Recipient {alias:?} ({verification})\nFull account ID {cid:?}");
     let action = if members.contains(cid) {
@@ -1722,9 +1744,16 @@ fn space_offer_text(offer: &Value, pending: Option<&str>) -> Option<String> {
         .filter(|s| !s.trim().is_empty())?;
     let count = offer["member_count"].as_u64().filter(|&n| n > 0)?;
     let rules = space_rules_text(&offer["rules"], &review["rules_version"])?;
-    Some(format!(
+    let mut text = format!(
         "Invited Space (check the owner ID) {name:?}\nSpace ID {sid:?} • epoch {epoch}\nOwner {owner:?}\nYour account {account:?}\nMembers {count}\n{rules}"
-    ))
+    );
+    let legacy = space_record_flag(offer, "legacy_record")?;
+    if space_record_flag(offer, "record_conflict")? {
+        let _ = write!(text, "\n{SPACE_CONFLICT_WARNING}");
+    } else if legacy {
+        let _ = write!(text, "\n{LEGACY_SPACE_WARNING}");
+    }
+    Some(text)
 }
 
 fn show_space_rules(data_dir: &Path, args: &[String]) -> Result<ExitCode, String> {
@@ -1748,7 +1777,12 @@ fn show_space_rules(data_dir: &Path, args: &[String]) -> Result<ExitCode, String
         Some(value) if value.is_u64() => format!("Accepted at {value} (Unix milliseconds)."),
         _ => return Err("Could not verify the acceptance record.".into()),
     };
+    let legacy = space_record_flag(&response, "legacy_record")
+        .ok_or("Could not verify the Space record status.")?;
     println!("Space {sid:?}\n{rules}\n{acceptance}");
+    if legacy {
+        println!("{LEGACY_SPACE_WARNING}");
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -1985,6 +2019,11 @@ fn space_offer_command(
         return Ok(ExitCode::SUCCESS);
     }
     eprintln!("{text}");
+    if !dismiss && offer["record_conflict"] == true {
+        return Err(
+            "No changes made. You can still review or dismiss a pending invitation.".into(),
+        );
+    }
     let review = &offer["review"];
     let action = if dismiss {
         eprintln!("Dismiss this pending invitation without joining.");
