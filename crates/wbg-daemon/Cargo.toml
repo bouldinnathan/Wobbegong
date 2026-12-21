@@ -43,6 +43,7 @@ getrandom.workspace = true
 gif.workspace = true
 hex.workspace = true
 png.workspace = true
+qrcode = { version = "=0.14.1", default-features = false }
 rand.workspace = true
 rand_core.workspace = true
 rc-zip-sync = { version = "=4.4.2", default-features = false, features = ["file", "deflate"] }

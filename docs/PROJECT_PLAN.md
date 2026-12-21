@@ -532,6 +532,12 @@ locks. A Linux-hosted Android engine reopened locked with Router only
 active and the same test vault. The native confirmation and app lifecycle
 still need a physical device check.
 
+On a trusted Linux router, [show a QR invitation](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#share-a-router-invitation)
+with `wbg router invite --qr`. A local decoder read the running test
+router’s exact address, port and public key from the terminal. The QR
+option refused loopback addresses and redirected output. This gives the
+phone a router pin. Account enrollment and a phone camera trial remain open.
+
 The Android trial offers a [single Wi-Fi search](../clients/wobbegong-android/README.md#find-your-first-router-on-wi-fi)
 for the first router. The phone asks before broadcasting on its default
 Wi-Fi interface. Replies only suggest an address for fingerprint review.

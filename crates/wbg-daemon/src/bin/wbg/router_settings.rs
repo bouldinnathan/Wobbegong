@@ -334,6 +334,9 @@ pub(super) fn run() -> Result<ExitCode, String> {
         }
         let can_enable = state.stopped || state.disabled;
         let can_disable = !state.stopped || state.enabled;
+        if state.active && draining == Some(false) {
+            println!("  qr      Show a router invitation for a trusted phone");
+        }
         if can_enable {
             println!("  on      Start now and enable automatic startup on the configured network");
         }
@@ -362,6 +365,14 @@ pub(super) fn run() -> Result<ExitCode, String> {
         match ask("Type a choice, refresh, or press Enter to close. ")?.as_str() {
             "" | "quit" => return Ok(ExitCode::SUCCESS),
             "refresh" => {}
+            "qr" if state.active && draining == Some(false) => {
+                match super::show_router_identity(&dir, super::RouterDisplay::InviteQr) {
+                    Ok(()) => {
+                        ask("Press Enter to return to Router Settings. ")?;
+                    }
+                    Err(reason) => println!("{reason}"),
+                }
+            }
             "on" if can_enable => change_service(true),
             "off" if can_disable => change_service(false),
             "limits" => {

@@ -1582,6 +1582,66 @@ fn private_router_list_note(result: &Value) -> Option<String> {
     Some(note)
 }
 
+enum RouterDisplay {
+    Fingerprint,
+    Invite,
+    InviteQr,
+}
+
+fn show_router_identity(data_dir: &Path, display: RouterDisplay) -> Result<(), String> {
+    let (code, status) = send_ipc_request(data_dir, "GET", "/api/v1/status", None)?;
+    if code != 200 {
+        return Err("Could not read the router's current address and key.".into());
+    }
+    let spec = status["relay_peer_spec"]
+        .as_str()
+        .ok_or("No listening relay in this profile")?;
+    let (address, Some(key)) =
+        wbg_overlay::parse_peer_spec(spec).map_err(|_| "Invalid relay address")?
+    else {
+        return Err("Missing relay key".into());
+    };
+    if matches!(display, RouterDisplay::Fingerprint) {
+        println!(
+            "{}  {}",
+            address,
+            wbg_daemon::relay_trust::fingerprint(&key)
+        );
+        return Ok(());
+    }
+    let endpoint = address
+        .parse::<std::net::SocketAddr>()
+        .ok()
+        .filter(|addr| wbg_overlay::node::is_relay_advertise_addr(*addr))
+        .ok_or("Configure a reachable router address before sharing an invitation.")?;
+    let invitation = wbg_overlay::RouteHop::new(address, key).to_peer_spec();
+    if matches!(display, RouterDisplay::Invite) {
+        println!("{invitation}");
+        return Ok(());
+    }
+    if endpoint.ip().to_canonical().is_loopback() {
+        return Err("A phone cannot reach this computer's loopback address. Configure the router on its LAN or VPN address first.".into());
+    }
+    if !io::stdout().is_terminal() {
+        return Err(
+            "Open the QR code in a terminal or omit --qr for the one-line invitation.".into(),
+        );
+    }
+    // Encode the same pinned endpoint locally. Never include the status
+    // response, a claim code, a browser pairing ticket or an account ID.
+    let code = qrcode::QrCode::new(invitation.as_bytes())
+        .map_err(|_| "Could not render the invitation. Omit --qr for the one-line version.")?;
+    let image = code.render::<qrcode::render::unicode::Dense1x2>().build();
+    println!("Router invitation for {endpoint}. Share only with trusted people.");
+    println!("Scan as text, then paste into Use an invitation. Accounts stay separate.");
+    // Standard half-block characters pack two rows into one terminal line.
+    // Set both colors so either terminal theme keeps the white quiet zone.
+    for row in image.lines() {
+        println!("\x1b[0;38;2;0;0;0;48;2;255;255;255m{row}\x1b[0m");
+    }
+    Ok(())
+}
+
 fn router_links_command(data_dir: &Path, args: &[String]) -> Result<ExitCode, String> {
     const LINKS: &str = "/api/v1/host/router-links";
     let (wanted, supplied) = match args {
@@ -3901,8 +3961,8 @@ fn usage_text() -> &'static str {
         "  peers connect <ADDR> [--relay]  Connect and make a negotiated relay primary\n",
         "    Unattended connections require an invitation or an address with a saved key.\n",
         "  relay trust <HOST[:PORT]>  Inspect and approve an upstream relay for router setup\n",
-        "  relay invite               Print this profile's router invitation (HOST:PORT#KEY)\n",
-        "  router invite              Print the installed router's invitation (HOST:PORT#KEY)\n",
+        "  relay invite [--qr]        Print this profile's router invitation as text or QR\n",
+        "  router invite [--qr]       Show the installed router's HOST:PORT#KEY or a QR code\n",
         "  router claim [start|status|approve|cancel]  Link this router to one account. Start is the default\n",
         "  router unclaim             Revoke the linked account here and keep the router identity\n",
         "  nodes link                 Paste a private claim invitation into a hidden terminal prompt\n",
@@ -4275,7 +4335,7 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
                 args.remove(0);
             }
             [_, cmd] if cmd == "key" => args[0] = "mesh".into(),
-            [_, cmd] if matches!(cmd.as_str(), "fingerprint" | "invite") => {
+            [_, cmd, ..] if matches!(cmd.as_str(), "fingerprint" | "invite") => {
                 args[0] = "relay".into();
             }
             _ => {
@@ -4473,42 +4533,17 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
         println!("{}", URL_SAFE_NO_PAD.encode(key));
         return Ok(ExitCode::SUCCESS);
     }
-    if let [group, action] = args.as_slice()
+    if let [group, action, options @ ..] = args.as_slice()
         && group == "relay"
         && matches!(action.as_str(), "fingerprint" | "invite")
     {
-        let (code, status) = send_ipc_request(&config.data_dir, "GET", "/api/v1/status", None)?;
-        if code != 200 {
-            return Err("Could not read the router's current address and key.".into());
-        }
-        let spec = status["relay_peer_spec"]
-            .as_str()
-            .ok_or("No listening relay in this profile")?;
-        let (address, Some(key)) =
-            wbg_overlay::parse_peer_spec(spec).map_err(|_| "Invalid relay address")?
-        else {
-            return Err("Missing relay key".into());
+        let display = match (action.as_str(), options) {
+            ("fingerprint", []) => RouterDisplay::Fingerprint,
+            ("invite", []) => RouterDisplay::Invite,
+            ("invite", [flag]) if flag == "--qr" => RouterDisplay::InviteQr,
+            _ => return Err("Use fingerprint or invite [--qr] for this router.".into()),
         };
-        if action == "invite" {
-            if !address
-                .parse()
-                .is_ok_and(wbg_overlay::node::is_relay_advertise_addr)
-            {
-                return Err(
-                    "Configure a reachable router address before sharing an invitation.".into(),
-                );
-            }
-            println!(
-                "{}",
-                wbg_overlay::RouteHop::new(address, key).to_peer_spec()
-            );
-        } else {
-            println!(
-                "{}  {}",
-                address,
-                wbg_daemon::relay_trust::fingerprint(&key)
-            );
-        }
+        show_router_identity(&config.data_dir, display)?;
         return Ok(ExitCode::SUCCESS);
     }
     execute_subcommand(&config.data_dir, args)

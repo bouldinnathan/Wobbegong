@@ -31,6 +31,16 @@ build with **Router only** and a running [Linux router](../../packaging/wobbegon
    connect** only if they match. Once connected, use **INV** to exchange a
    contact invitation with a second account using the same router.
 
+**QR shortcut for steps 4 and 5.** In a Linux development build after
+v0.1.4, run `wbg router invite --qr` on the trusted router. Before
+unlocking the phone app, scan the terminal using a trusted offline QR
+reader and copy the text. In Chats, tap **Choose a router**, then **Use
+an invitation**. Paste the text and tap **Set Home relay and connect**.
+The code supplies the address, port and expected public key. If the key
+matches, the app can connect without a separate fingerprint prompt.
+This only connects the router. You still need a contact invitation.
+Keep the clipboard and QR code private.
+
 Create the contact code **after** connecting. A code made in Phone only
 or Offline can contain a route that works only on the sender’s device.
 Connecting later leaves the old code unchanged. If the recipient sees

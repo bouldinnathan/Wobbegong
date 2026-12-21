@@ -882,6 +882,7 @@ or stop the system service.
 | --- | --- |
 | `off` | Stop this router now and disable automatic startup. Delivery may be delayed. Keep the identity, pending mail, settings and stored copies. |
 | `on` | Start the configured router now and enable automatic startup again. It retries the approved upstream if one is configured. |
+| `qr` | Show the running router’s [invitation](#share-a-router-invitation) as a QR code. Available when the router is accepting traffic. |
 | `pause` | Refuse new media copies. In-progress transfers may finish. Keep forwarding messages and serving retained copies. |
 | `resume` | Accept new encrypted media copies within the router's configured quota. |
 | `drain` | Refuse new forwarding, mailbox deposits, media uploads and directory registrations. Leave the service running so recipients can collect queued mail. |
@@ -955,6 +956,22 @@ For a custom profile, use `wbg --data-dir "$profile" relay invite`.
 On a desktop, open **Mesh** and select **Copy router invitation** next
 to a saved, connected router. The app checks that the live key still
 matches the saved key before copying.
+
+To connect a nearby phone, choose **qr** in Router Settings or run
+
+```sh
+wbg router invite --qr
+```
+
+Scan the terminal with a trusted offline QR reader and copy the result
+as text. In Wobbegong, select **Use an invitation**, paste the text and
+connect. Anyone who can see the terminal or its scrollback can read the
+address and public key. A trusted invitation supplies the expected key
+so you may see no separate fingerprint prompt. If you cannot verify who
+displayed the code, ask the operator for the fingerprint separately.
+For a custom profile, use `wbg --data-dir "$profile" relay invite --qr`.
+Use a LAN or VPN address for the phone. If the terminal wraps the image,
+widen it or use the one-line invitation instead.
 
 Send the one-line invitation through a trusted channel. It contains
 the router's address, TCP port and public key. Choose **Use an invitation**
