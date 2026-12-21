@@ -1072,8 +1072,12 @@ and the invited Beta review remain separate checks.
   delivered a queued DM once and served an authenticated three-part file
   with the sender offline. A [short mixed workload](ROUTER_LINKS.md#resource-limits-and-remaining-risks)
   also passed. `wbg router doctor` warns when startup could only read part
-  of a mailbox queue. A busy port leaves the queue intact for the next
-  launch. Repeat recovery with an independent operator and durable storage.
+  of a mailbox queue. A busy TCP port leaves the queue intact for the next
+  launch. In an isolated network, the [nearby discovery report](ROUTER_LINKS.md#check-whether-the-router-is-doing-work)
+  identified a busy UDP 19410 while TCP stayed reachable. Discovery
+  recovered on its next 15-second retry without a restart. Draining
+  paused replies and disabling discovery left the UDP port free.
+  Repeat recovery with an independent operator and durable storage.
 
 - [ ] BETA-04 Record the exact build, environments, results, blockers and owner decision under B-02 before expanding invitations.
 

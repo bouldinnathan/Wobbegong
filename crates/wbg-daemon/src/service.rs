@@ -77,7 +77,7 @@ use crate::types::{
     CreateAccountRequest, CreateInviteResponse, DaemonEvent, DirectX3dhBootstrap,
     DirectX3dhEnvelope, DmAlertsRequest, DmAlertsSnapshot, DmBlockRequest, DmBlocksSnapshot,
     DmReceiptKey, DmWirePayload, EmbedPreview, HandleDirectoryCard, InviteOfferPayload,
-    InviteResponsePayload, InviteWireToken, KnownPeerEndpoint, LockAccountResponse,
+    InviteResponsePayload, InviteWireToken, KnownPeerEndpoint, LanReplyStatus, LockAccountResponse,
     MarkReadRequest, MarkReadResponse, MediaCacheFailure, MediaDownloadRequest,
     MediaDownloadResponse, MediaReplicationReport, MediaStorageStatus, MediaUploadRequest,
     MediaUploadResponse, MessageEnvelopeResponse, MessageView, MessagesListResponse,
@@ -427,6 +427,7 @@ pub(crate) struct DaemonCore {
     pub(crate) outbox_notify: Notify,
     retry_outbox_after_rebind: AtomicBool,
     last_manual_dm_retry: Mutex<Option<Instant>>,
+    lan_replies: watch::Sender<LanReplyStatus>,
     shutdown_tx: watch::Sender<bool>,
     // Hold through all tasks with access to the vault and blockstore.
     _data_dir_lock: File,
@@ -571,6 +572,7 @@ impl DaemonCore {
             outbox_notify: Notify::new(),
             retry_outbox_after_rebind: AtomicBool::new(false),
             last_manual_dm_retry: Mutex::new(None),
+            lan_replies: watch::channel(LanReplyStatus::Disabled).0,
             shutdown_tx,
             _data_dir_lock: data_dir_lock,
         });
@@ -621,13 +623,14 @@ impl DaemonCore {
             }));
         }
         if core.config.managed_router && core.config.advertise_on_lan {
+            core.lan_replies.send_replace(LanReplyStatus::Starting);
             let listen = core.config.listen_addr;
             let router = Arc::clone(&core);
             let mut stop = shutdown_rx.clone();
             tasks.push(tokio::spawn(async move {
                 tokio::select! {
                     _ = stop.changed() => {},
-                    () = crate::lan_discovery::respond(listen, &router.overlay) => {},
+                    () = crate::lan_discovery::respond(listen, &router.overlay, &router.lan_replies) => {},
                 }
             }));
         }
@@ -1162,6 +1165,7 @@ impl DaemonCore {
             self.overlay.mailbox_counts().await;
         let mailbox_directory_detached =
             self.config.relay_enabled && self.overlay.mailbox_directory_detached().await;
+        let draining = self.overlay.router_draining();
         StatusResponse {
             require_verified_contacts,
             dm_calls_enabled: cfg!(feature = "preview-dm-calls"),
@@ -1189,7 +1193,11 @@ impl DaemonCore {
             router: self.config.relay_enabled.then(|| RouterStatus {
                 forward_kib_s: Some(self.config.relay_forward_kib_s),
                 serve_kib_s: Some(self.config.relay_serve_kib_s),
-                draining: self.overlay.router_draining(),
+                draining,
+                lan_replies: Some(match *self.lan_replies.borrow() {
+                    LanReplyStatus::Listening if draining => LanReplyStatus::Draining,
+                    state => state,
+                }),
                 mailbox_pending,
                 mailbox_directory_detached,
                 mailbox_evicted_since_start,

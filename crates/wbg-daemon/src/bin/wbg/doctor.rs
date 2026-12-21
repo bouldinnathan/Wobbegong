@@ -5,12 +5,41 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::process::ExitCode;
 
+use serde::Deserialize;
 use serde_json::Value;
 use wbg_daemon::{
-    BUILD_SOURCE_COMMIT, BUILD_VERSION, DaemonConfig, VaultStatus, read_daemon_ipc_file,
+    BUILD_SOURCE_COMMIT, BUILD_VERSION, DaemonConfig, LanReplyStatus, VaultStatus,
+    read_daemon_ipc_file,
 };
 
 use super::send_ipc_to;
+
+// Discovery is optional. Older routers may omit this observation entirely.
+pub(super) fn nearby_reply_note(router: &Value) -> Option<&'static str> {
+    Some(
+        match LanReplyStatus::deserialize(router.get("lan_replies")?).ok()? {
+            LanReplyStatus::Disabled => {
+                "Nearby discovery replies are off. Clients can enter the router host and TCP port manually."
+            }
+            LanReplyStatus::Unsupported => {
+                "Nearby discovery needs a specific private IPv4 address and a TCP port. Clients can enter the router address manually."
+            }
+            LanReplyStatus::Starting => "Nearby discovery is starting. Check again shortly.",
+            LanReplyStatus::Listening => {
+                "Nearby discovery is listening on UDP 19410. Reachability is unconfirmed. Try a search from another device on the same LAN."
+            }
+            LanReplyStatus::Draining => {
+                "Nearby discovery replies are paused while this router drains."
+            }
+            LanReplyStatus::PortInUse => {
+                "Nearby discovery is waiting. Local UDP 19410 is already in use. Retrying every 15 seconds. Clients can enter the router host and TCP port now."
+            }
+            LanReplyStatus::Unavailable => {
+                "Nearby discovery is unavailable. Check local permissions for UDP 19410. Clients can enter the router host and TCP port manually."
+            }
+        },
+    )
+}
 
 #[derive(Default)]
 struct Report {
@@ -169,6 +198,9 @@ impl Report {
             Some(addr) if addr.ip().is_unspecified() => self.note("Listening on all interfaces for this address family. Share a reachable LAN or VPN address with trusted peers."),
             Some(_) => self.note("A listening address is configured. Check the chosen TCP port from a trusted LAN or VPN device."),
             None => self.check("Could not confirm the listening address. Check wbg router settings."),
+        }
+        if let Some(note) = nearby_reply_note(router) {
+            self.note(note);
         }
         if router["draining"] == true {
             self.note(
@@ -341,6 +373,35 @@ pub(super) fn client(config: &DaemonConfig, service_vault: bool) -> ExitCode {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn nearby_replies_are_advisory_and_private() {
+        let mut status = json!({"listen_addr": "192.0.2.33:21000", "router": {"name": "PRIVATE"}});
+        assert!(nearby_reply_note(&status["router"]).is_none());
+        for (state, hint) in [
+            ("disabled", "off"),
+            ("unsupported", "private IPv4"),
+            ("starting", "starting"),
+            ("listening", "Reachability is unconfirmed"),
+            ("draining", "paused"),
+            ("port_in_use", "already in use"),
+            ("unavailable", "unavailable"),
+        ] {
+            status["router"]["lan_replies"] = json!(state);
+            let mut report = Report::default();
+            report.managed_router(&status);
+            let note = nearby_reply_note(&status["router"]).unwrap();
+            assert!(!report.attention && report.lines.contains(&note));
+            assert!(
+                note.contains(hint) && !note.contains("PRIVATE") && !note.contains("192.0.2.33")
+            );
+            if state == "port_in_use" {
+                assert!(note.contains("UDP 19410") && note.contains("15 seconds"));
+                assert!(note.contains("enter the router host and TCP port"));
+            }
+        }
+        assert!(nearby_reply_note(&json!({"lan_replies": "PRIVATE"})).is_none());
+    }
 
     #[test]
     fn local_findings_omit_identifiers_and_resolved_failures() {

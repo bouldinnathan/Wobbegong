@@ -76,6 +76,9 @@ fn display_router(dir: &Path, drain: Option<&RouterDrainStatus>) -> Option<bool>
             .map(|state| state.mailbox_pending)
             .or_else(|| router["mailbox_pending"].as_u64())?
     );
+    if let Some(note) = super::doctor::nearby_reply_note(router) {
+        println!("{note}");
+    }
     let limit = media["relay_new_copy_limit_bytes"].as_u64();
     let admission = if paused {
         "paused"

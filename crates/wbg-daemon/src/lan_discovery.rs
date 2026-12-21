@@ -2,12 +2,15 @@
 //! A request carries a fresh random challenge and a zero port. A reply
 //! echoes it with the router's TCP port. The UDP source supplies the IP.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::time::Duration;
 
 use tokio::net::UdpSocket;
+use tokio::sync::watch;
 use tokio::time::{Instant, timeout_at};
 
+use crate::LanReplyStatus;
 use crate::relay_trust::ROUTER_PORT;
 
 const MAGIC: &[u8; 8] = b"WBGLAN01";
@@ -16,6 +19,7 @@ const SIZE: usize = PORT_AT + 2;
 const WINDOW: Duration = Duration::from_millis(450);
 const MAX_HINTS: usize = 8;
 const MAX_REPLIES_PER_SECOND: usize = 16;
+const RETRY_DELAY: Duration = Duration::from_secs(15);
 
 // Ask the OS which interface it would use, without sending a packet. A
 // wildcard listener may receive broadcasts from several different networks.
@@ -91,23 +95,43 @@ fn is_query(packet: &[u8], from: SocketAddr) -> bool {
         && matches!(from.ip(), IpAddr::V4(ip) if ip.is_private())
 }
 
-pub(crate) async fn respond(listen: SocketAddr, router_node: &wbg_overlay::OverlayNode) {
-    let SocketAddr::V4(router) = listen else {
-        return;
+pub(crate) async fn respond(
+    listen: SocketAddr,
+    router_node: &wbg_overlay::OverlayNode,
+    status: &watch::Sender<LanReplyStatus>,
+) {
+    let router = match listen {
+        SocketAddr::V4(addr) if addr.ip().is_private() && addr.port() != 0 => addr,
+        _ => {
+            status.send_replace(LanReplyStatus::Unsupported);
+            return;
+        }
     };
-    if !router.ip().is_private() || router.port() == 0 {
-        return;
+    // Drop a failed socket before waiting. The daemon cancels both the
+    // receive loop and the retry delay on shutdown.
+    loop {
+        let state = match serve(router, router_node, status).await {
+            Err(err) if err.kind() == io::ErrorKind::AddrInUse => LanReplyStatus::PortInUse,
+            _ => LanReplyStatus::Unavailable,
+        };
+        status.send_replace(state);
+        tokio::time::sleep(RETRY_DELAY).await;
     }
-    let Ok(socket) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, ROUTER_PORT)).await else {
-        return;
-    };
-    if socket.set_ttl(1).is_err() {
-        return;
-    }
+}
+
+async fn serve(
+    router: SocketAddrV4,
+    router_node: &wbg_overlay::OverlayNode,
+    status: &watch::Sender<LanReplyStatus>,
+) -> io::Result<()> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, ROUTER_PORT)).await?;
+    socket.set_ttl(1)?;
+    status.send_replace(LanReplyStatus::Listening);
     let mut packet = [0; SIZE + 1];
     let mut window = Instant::now();
     let mut seen = Vec::with_capacity(MAX_REPLIES_PER_SECOND);
-    while let Ok((len, from)) = socket.recv_from(&mut packet).await {
+    loop {
+        let (len, from) = socket.recv_from(&mut packet).await?;
         if !is_query(&packet[..len], from) || router_node.router_draining() {
             continue;
         }

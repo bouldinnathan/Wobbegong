@@ -267,6 +267,18 @@ These read-only reports use fixed messages without personal identifiers.
 They can still reveal link state and pending delivery. They make no
 external probes and cannot confirm inbound reachability or DM delivery.
 
+If a nearby search misses a router, check **Nearby discovery** in
+`wbg router doctor` or `wbg router settings`. On development builds,
+`router.lan_replies` reports whether the local UDP socket is listening.
+If UDP 19410 is busy or the socket fails, the router retries every 15
+seconds. You can still enter the host and its TCP port, then verify the
+fingerprint. For example, use `192.168.1.50` for the default TCP port or
+`192.168.1.50:21122` for a custom port. Keep UDP 19410 on the LAN.
+
+Nearby replies need a specific private IPv4 listen address. They pause
+while draining and stay off when discovery is disabled or the router uses
+a private directory or restricted mesh. Older daemons omit this field.
+
 After a restore, check for **Mailbox recovery was incomplete at startup**.
 The status field `router.mailbox_incomplete_queues_at_startup` counts queue
 files where decoding stopped before the end, including the scan limit.

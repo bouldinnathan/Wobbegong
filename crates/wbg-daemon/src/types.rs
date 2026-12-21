@@ -190,9 +190,33 @@ pub struct RelayConnectionsStatus {
     pub media_denied_specs: Vec<String>,
 }
 
+/// State of this router's local UDP responder, independent of TCP routing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LanReplyStatus {
+    /// This launch or its access policy suppresses nearby discovery.
+    #[default]
+    Disabled,
+    /// Discovery requires a specific private IPv4 address and TCP port.
+    Unsupported,
+    /// The responder has not tried to bind yet.
+    Starting,
+    /// The local socket is open. Other hosts may still be unable to reach it.
+    Listening,
+    /// The socket is open but the router is withholding replies during drain.
+    Draining,
+    /// Another listener owns the discovery port. The router will retry.
+    PortInUse,
+    /// Socket setup or reception failed. The router will retry.
+    Unavailable,
+}
+
 /// Process-local diagnostics from an account-free router.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouterStatus {
+    /// Absent on daemons predating nearby responder diagnostics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan_replies: Option<LanReplyStatus>,
     /// New forwarding, replica uploads and directory registrations are paused.
     #[serde(default)]
     pub draining: bool,
