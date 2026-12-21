@@ -882,7 +882,10 @@ separate native v1 carrier still needs production integration and review.
   motion disables transitions and hides the moving call level meter.
   Turning it on stops open GIFs. Chromium checked keyboard focus, manual
   playback and reuse of the saved preview without a second download.
-  Physical input methods and screen readers still need verification.
+  In development builds, a rejected browser pairing code returns focus
+  to the empty field with the error and expiry instructions. A full
+  session list focuses the limit notice instead. Physical input methods
+  and screen readers still need verification.
 
 - [ ] EXT-10 Separate view-only sharing from remote assistance. Require explicit grants, visible controls, an immediate stop and separately enrolled unattended administration.
 - [ ] EXT-11 Review source licensing, contributor rights, branding, interoperability and independent distribution. Document maintainer delegation, succession and release-key recovery.

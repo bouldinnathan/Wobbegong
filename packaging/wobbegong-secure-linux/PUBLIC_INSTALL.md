@@ -249,6 +249,12 @@ one-time code only on that page within five minutes. Allow browser session
 storage. A new tab may need a fresh code. For remote access, tunnel the
 loopback port over SSH. Never forward the browser interface publicly.
 
+If a code expires, run the access-code command again. The development
+pairing page returns keyboard focus to the empty field and describes the
+error there. If the browser limit is reached, disconnect an unused browser
+first. Run `wbg ui sessions` on the host to check the list. Use the same
+vault options as above.
+
 Video range playback requires service workers. Keep the original browser
 account vault and passphrase. Another device cannot reset them.
 

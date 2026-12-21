@@ -362,6 +362,29 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                 page.goto(url + "pair")
                 expect(page.locator("body")).to_have_css("background-color", system_color)
                 self.assertTrue(page.evaluate("document.body.scrollWidth <= innerWidth"))
+                # A rejected code must return focus and the error to the
+                # keyboard user without returning the submitted secret.
+                retry = browser.new_page(color_scheme=mode, viewport=page.viewport_size)
+                retry.set_default_timeout(5000)
+                retry.goto(url + "pair")
+                field = retry.get_by_label("Browser access code")
+                expect(field).to_have_attribute("aria-describedby", "pair-help")
+                retry.keyboard.press("Tab")
+                expect(field).to_be_focused()
+                field.fill("0" * 64)
+                with retry.expect_response(url + "pair") as rejected:
+                    retry.keyboard.press("Enter")
+                self.assertEqual(rejected.value.status, 403)
+                expect(field).to_be_focused()
+                expect(field).to_have_value("")
+                expect(field).to_have_attribute("aria-invalid", "true")
+                expect(field).to_have_attribute("aria-describedby", "pair-error pair-help")
+                expect(retry.get_by_role("alert")).to_contain_text("invalid or expired")
+                expect(retry.locator("#pair-help")).to_contain_text("five minutes")
+                expect(retry.locator("body")).to_have_css("background-color", system_color)
+                self.assertNotIn("0" * 64, retry.content())
+                self.assertTrue(retry.evaluate("document.body.scrollWidth <= innerWidth"))
+                retry.close()
                 for automatic in (True, False):
                     # Hold the deferred bundle on the POST response and on the
                     # app shell. Neither may need it to set the initial colors.

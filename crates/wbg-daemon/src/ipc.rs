@@ -88,25 +88,6 @@ const PAIRING_HEAD: &str = r#"<!doctype html><html lang="en"><head>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%2310b981' d='M16 2L5 7v9q0 10 11 14 11-4 11-14V7z'/%3E%3C/svg%3E">
 <script src="/theme.js"></script><link rel="stylesheet" href="/styles.css">"#;
-const PAIRING_FORM: &str = r#"<title>Connect this browser · Wobbegong</title></head>
-<body class="pairing"><main class="pairing-card">
-<div class="pairing-brand">Wobbegong</div>
-<h1>Connect this browser</h1>
-<p>Open a terminal on the computer running Wobbegong and run this command.</p>
-<code>wbg ui access-code</code>
-<p>Paste the single-use code below. It expires in five minutes.</p>
-<form method="post" action="/pair" autocomplete="off">
-<label class="field-label" for="pair-code">Browser access code</label>
-<input class="field-input" id="pair-code" name="code" type="password" required
-       autocomplete="off" spellcheck="false" minlength="64" maxlength="64"
-       pattern="[0-9a-f]{64}" title="Paste all 64 characters of your browser access code">
-<button class="btn btn-emerald btn-block" type="submit">Connect browser</button>
-</form>
-<details><summary>Help getting a code</summary>
-<p>Use the same user account and vault options you used to start Wobbegong.
-If Linux cannot find the command, try the full path.</p>
-<code>/usr/bin/wbg ui access-code</code>
-</details></main></body></html>"#;
 
 pub(crate) type UiPairingSlot = Arc<OnceLock<HeadlessUi>>;
 
@@ -1486,14 +1467,10 @@ async fn serve_ui_gateway_request(
     }
 }
 
-const INVALID_PAIRING_CODE: ((u16, &str), &str) = (
-    (403, "Forbidden"),
-    "The code is invalid or expired. Get a new code from the terminal.",
-);
-const PAIRED_BROWSER_LIMIT: ((u16, &str), &str) = (
-    (409, "Conflict"),
-    "The browser limit was reached. Disconnect a browser or run wbg ui sessions on the host.",
-);
+enum PairingIssue {
+    RejectedCode,
+    BrowserLimit,
+}
 
 async fn disconnect_browser(
     stream: &mut TcpStream,
@@ -1546,17 +1523,47 @@ async fn disconnect_browser(
 async fn write_pairing_page(
     stream: &mut TcpStream,
     head_only: bool,
-    error: Option<((u16, &'static str), &'static str)>,
+    error: Option<PairingIssue>,
 ) -> Result<()> {
-    let message;
-    let (status, body) = if let Some((status, notice)) = error {
-        message =
-            PAIRING_FORM.replacen("</h1>", &format!(r#"</h1><p role="alert">{notice}</p>"#), 1);
-        (status, message.as_str())
-    } else {
-        ((200, "OK"), PAIRING_FORM)
+    // Keep the initial reading order. On retry, focus the part the user
+    // can act on. Never echo the submitted code or any request data.
+    let (status, notice, field) = match error {
+        None => ((200, "OK"), "", r#"aria-describedby="pair-help""#),
+        Some(PairingIssue::RejectedCode) => (
+            (403, "Forbidden"),
+            r#"<p id="pair-error" role="alert">The code is invalid or expired. Get a new code from the terminal.</p>"#,
+            r#"autofocus aria-invalid="true" aria-describedby="pair-error pair-help""#,
+        ),
+        Some(PairingIssue::BrowserLimit) => (
+            (409, "Conflict"),
+            r#"<p id="pair-error" role="alert" tabindex="-1" autofocus>The browser limit was reached. Disconnect an unused browser before trying again. Run <code>wbg ui sessions</code> on the host to see connected browsers.</p>"#,
+            r#"aria-describedby="pair-error pair-help""#,
+        ),
     };
-    let page = format!("{PAIRING_HEAD}{body}");
+    let page = format!(
+        r#"{PAIRING_HEAD}<title>Connect this browser · Wobbegong</title></head>
+<body class="pairing"><main class="pairing-card">
+<div class="pairing-brand">Wobbegong</div>
+<h1>Connect this browser</h1>
+{notice}
+<p>Open a terminal on the computer running Wobbegong and run this command.</p>
+<code>wbg ui access-code</code>
+<p id="pair-help">Paste all 64 characters of the single-use code. It expires in five minutes.</p>
+<form method="post" action="/pair" autocomplete="off">
+<label class="field-label" for="pair-code">Browser access code</label>
+<input class="field-input" id="pair-code" name="code" type="password" required {field}
+       autocomplete="off" autocapitalize="none" spellcheck="false" minlength="64" maxlength="64"
+       pattern="[0-9a-f]{{64}}" title="Paste all 64 characters of your browser access code">
+<button class="btn btn-emerald btn-block" type="submit">Connect browser</button>
+</form>
+<details><summary>Help getting a code</summary>
+<p>Use the same user account and vault options you used to start Wobbegong.
+If Linux cannot find the command, try the full path.</p>
+<code>/usr/bin/wbg ui access-code</code>
+<p>If you selected a vault for the headless service, use this command instead.</p>
+<code>wbg --service-vault ui access-code</code>
+</details></main></body></html>"#
+    );
     write_ui_static_response(
         stream,
         status,
@@ -1604,10 +1611,10 @@ async fn redeem_browser_code(
     .await
     {
         Ok(Ok(body)) => Zeroizing::new(body),
-        _ => return write_pairing_page(stream, false, Some(INVALID_PAIRING_CODE)).await,
+        _ => return write_pairing_page(stream, false, Some(PairingIssue::RejectedCode)).await,
     };
     let Some(code) = body.strip_prefix(b"code=") else {
-        return write_pairing_page(stream, false, Some(INVALID_PAIRING_CODE)).await;
+        return write_pairing_page(stream, false, Some(PairingIssue::RejectedCode)).await;
     };
     let (token, proof) = match pairing.redeem(
         code,
@@ -1616,9 +1623,11 @@ async fn redeem_browser_code(
         desktop,
     ) {
         Ok(Some(token)) => token,
-        Ok(None) => return write_pairing_page(stream, false, Some(INVALID_PAIRING_CODE)).await,
+        Ok(None) => {
+            return write_pairing_page(stream, false, Some(PairingIssue::RejectedCode)).await;
+        }
         Err(DaemonError::Conflict(_)) => {
-            return write_pairing_page(stream, false, Some(PAIRED_BROWSER_LIMIT)).await;
+            return write_pairing_page(stream, false, Some(PairingIssue::BrowserLimit)).await;
         }
         Err(error) => return write_ui_error_response(stream, &error).await,
     };
