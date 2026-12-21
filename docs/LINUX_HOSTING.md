@@ -68,8 +68,9 @@ This experimental option uses the **installed** `/usr/bin/wbgd` with a new
 profile. It does not install packages or change the packaged router unit.
 Use a different port if that unit already listens on this address. You
 need the signed Linux package, Python 3, a systemd user session, a recent
-Bubblewrap with `--bind-fd` and `--disable-userns`, and permission to create
-user namespaces. Leave system security settings intact if preflight fails.
+Bubblewrap with `--bind-fd`, `--ro-bind-fd` and `--disable-userns`, and
+permission to create user namespaces. Leave system security settings intact
+if preflight fails.
 
 Run from a trusted development checkout as a regular user. For a local
 trial use the command as written. To accept trusted LAN connections,
@@ -120,6 +121,35 @@ and backup. Never initialize a replacement over lost or unmounted state.
 On Manjaro x86-64, upgrading signed packages from v0.1.3 to the staged
 v0.1.4 candidate preserved the fingerprint, media limit, expiry and an
 encrypted attachment retrieved by a fresh client with the uploader offline.
+
+### Change the isolated router's limits
+
+Use the matching `wbg` and `wbgd` from one package. With v0.1.3 and the
+staged v0.1.4, the launcher uses the quota and retention from `init`.
+After upgrading to a development build with `wbg router limits`, **start
+the isolated router once before editing limits**. The updated launcher
+keeps the original quota and retention in `router/router-limits.json`.
+If you already saved a policy, that file takes precedence. The outer
+`settings.json` then stores only the address and port.
+
+For example, to set a 32 MiB media limit and 12-hour retention while
+keeping the other limits, use the same login and the shell function above.
+Omitting `--data-dir` would target the regular packaged router.
+
+```sh
+state="$HOME/.local/state/wobbegong-isolated/router"
+wbg --data-dir "$state" router limits &&
+  systemctl --user stop wobbegong-isolated.service &&
+  wbg --data-dir "$state" router limits --media-mib 32 --retention-hours 12 &&
+  run_isolated_router start
+```
+
+After startup, check `media_storage.quota_bytes` and
+`media_storage.relay_retention_hours` with `wbg --data-dir "$state" status`.
+[Router limits](ROUTER_LINKS.md#change-router-limits) apply to new copies.
+Existing copies keep their deadlines. If a migrated policy is missing,
+invalid or unsupported by the installed package, the launcher stops.
+Restore the matching package and the complete stopped profile.
 
 ## Back up and upgrade
 

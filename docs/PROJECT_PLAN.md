@@ -704,6 +704,11 @@ media reads and confirmations stop. A replacement mount stayed empty,
 `wbg router doctor` warned until restart and the original disk reopened
 with the same router identity. Replacing the database alone also stopped
 media access. Two-router DM delivery and receipts still worked.
+The development [isolated launcher](LINUX_HOSTING.md#change-the-isolated-routers-limits)
+now uses saved router limits after restart. A disposable v0.1.3 profile
+kept its identity, 38 MiB quota and 13-hour retention through migration.
+Separate edits changed only the selected limits. Missing, linked and
+malformed policies stopped startup after migration.
 NAS hardware and Home Assistant deployment and upgrade checks remain open.
 
 **Exit** — A router contributes before registration, survives updates, links
