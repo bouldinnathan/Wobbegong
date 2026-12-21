@@ -1,0 +1,24 @@
+configuration:
+  private_network:
+    name: Private network
+    description: Leave off for the first start. Enable only on a trusted LAN or VPN. Other apps on the container network may then reach this router.
+  upstream:
+    name: Upstream router
+    description: Leave blank for the first router. To link to another trusted Wobbegong router, enable Private network and enter its private IPv4:PORT#PUBLIC_KEY invitation.
+  media_mib:
+    name: Encrypted media limit (MiB)
+    description: Maximum media payload storage. Allow extra disk space for queued messages and database files.
+  local_reserve_mib:
+    name: Local reserve (MiB)
+    description: Portion of the media limit kept out of new relay uploads. Must be at most the media limit.
+  retention_hours:
+    name: Retention for new media copies (hours)
+    description: Existing copies keep their original expiry times.
+  forward_kib_s:
+    name: Forwarding allowance (KiB/s)
+    description: Shared limit for accepting traffic to forward.
+  serve_kib_s:
+    name: Stored data allowance (KiB/s)
+    description: Shared limit for serving media, directory reads and queued messages.
+network:
+  "19410/tcp": Wobbegong router for trusted LAN or VPN clients only. Leave disabled until Private network is enabled and the host firewall restricts access.

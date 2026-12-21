@@ -1,0 +1,31 @@
+name: Wobbegong Router
+slug: wobbegong_router
+version: "0.1.4-dev.1"
+description: Relay encrypted Wobbegong traffic on a trusted private network.
+arch:
+  - amd64
+stage: experimental
+boot: manual
+startup: application
+init: true
+timeout: 45
+backup: cold
+host_network: false
+ports:
+  "19410/tcp": null
+options:
+  private_network: false
+  upstream: ""
+  media_mib: 64
+  local_reserve_mib: 0
+  retention_hours: 24
+  forward_kib_s: 256
+  serve_kib_s: 256
+schema:
+  private_network: bool
+  upstream: "str?"
+  media_mib: int(1,4096)
+  local_reserve_mib: int(0,4096)
+  retention_hours: int(1,720)
+  forward_kib_s: int(128,1024)
+  serve_kib_s: int(128,1024)

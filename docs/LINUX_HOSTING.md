@@ -12,6 +12,51 @@ in the hypervisor. Keep live databases on a guest-local filesystem with
 file locking. Avoid SMB or NFS mounts for live profiles. This VM setup
 has yet to be verified on a NAS. There is no native NAS package.
 
+## Stage a local Home Assistant router
+
+This experimental app is for **x86-64 Home Assistant OS with Supervisor**.
+Use a disposable instance on a trusted network. The app hosts a router
+without a chat account. It cannot open a chat vault. A Supervisor install
+and in-place upgrade still need a trial.
+
+On an x86-64 Linux workstation, use a trusted development checkout with the
+[source prerequisites](../DEVELOPMENT.md). Build the two programs together and
+stage the local app in a new folder. This keeps personal router files,
+credentials and the rest of the checkout out of the container build.
+
+```sh
+cargo build --release --locked -p wbg-daemon --bin wbg --bin wbgd &&
+  python3 -B scripts/stage_home_assistant.py target/wobbegong_router
+```
+
+Copy the **contents** of `target/wobbegong_router` into
+`local_apps/wobbegong_router` using the
+[Home Assistant local app instructions](https://contributors.home-assistant.io/apps/first-app/).
+Supervisor builds the image on the host. This requires internet access
+to the Debian image and package repositories. Protect write access to
+the share as carefully as the build machine.
+
+Follow the [app setup guide](../packaging/home-assistant/router/DOCS.md).
+On first start leave **Private network** off, then record the public
+fingerprint in **Log**. To accept connections, restrict TCP 19410 to
+trusted peers before publishing the port and enabling the private bridge.
+The host port and automatic discovery are off by default. The app exposes
+media, retention, forwarding and serving limits. For hard CPU, memory and
+total disk ceilings, use a separately limited VM.
+
+For an update, stop and back up the app first. From an updated trusted
+checkout, rebuild the two programs above. Stage a new directory and specify
+a higher app version if the template version has not changed.
+
+```sh
+python3 -B scripts/stage_home_assistant.py target/router-update --version 0.1.4-dev.2
+```
+
+Replace only the staged app files in the same `local_apps` folder.
+Keep the app installed and retain its slug. Use **Check for updates**
+and upgrade in place. Verify the same fingerprint and your configured limits.
+Restore missing state from the complete backup with the original stopped.
+
 ## Choose a role
 
 Sign in as a regular user with `sudo` and a working `systemctl --user`

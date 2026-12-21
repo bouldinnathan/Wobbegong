@@ -763,7 +763,13 @@ now uses saved router limits after restart. A disposable v0.1.3 profile
 kept its identity, 38 MiB quota and 13-hour retention through migration.
 Separate edits changed only the selected limits. Missing, linked and
 malformed policies stopped startup after migration.
-NAS hardware and Home Assistant deployment and upgrade checks remain open.
+The [local Home Assistant router](LINUX_HOSTING.md#stage-a-local-home-assistant-router)
+can now be staged from a trusted Linux amd64 build. In an isolated Linux
+network, its unprivileged daemon started on loopback and reopened on a
+private bridge with the same fingerprint, a 38 MiB quota and 13-hour
+retention. A missing state folder stopped networked startup. Supervisor
+installation, an actual app upgrade with stored data and NAS hardware
+remain open.
 
 **Exit** — A router contributes before registration, survives updates, links
 later and loses remote privileges on revocation. Local counters alone earn

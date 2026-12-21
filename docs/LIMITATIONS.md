@@ -60,7 +60,8 @@ elsewhere.
   Windows lacks signed native qualification. Linux ARM64 has private
   archives only. The [Linux hosting trial](LINUX_HOSTING.md) preserved a
   router's identity, custom limits and a stored attachment through upgrade.
-  NAS hardware remains unverified. Home Assistant has no add-on. ARM64
+  NAS hardware remains unverified. The [local Home Assistant app](LINUX_HOSTING.md#stage-a-local-home-assistant-router)
+  needs Supervisor installation and upgrade checks. ARM64
   and Home Assistant support decisions remain open.
 
 ## Security and privacy limits

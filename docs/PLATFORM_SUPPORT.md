@@ -89,7 +89,7 @@ client implementations or a change to the matrix below.
 | --- | --- | --- | --- | --- |
 | Linux x86-64 | Workspace core and shared encrypted application | [Public experimental packages](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md) with signed APT and pacman updates | Desktop launcher, loopback browser UI, CLI, headless and router user services | Install, reinstall and removal in Debian and Arch test environments preserved the vault. See the [Linux release checks](PROJECT_PLAN.md#linux-v013-release-check) for the tested scope. |
 | Linux ARM64 | Linux AArch64 archive build | Private test archives only | Desktop launcher, loopback browser UI, CLI and headless user service | [Signed private candidate at `0feedecc`](ALPHA_PACKAGE_CANDIDATE.md#arm64-paired-archives) passed archive install, reinstall, service restart, vault reopen and removal on a disposable Ubuntu guest. |
-| Home Assistant | No add-on build recorded | No add-on manifest or image | No Supervisor integration | No installation, configuration, upgrade or vault preservation results |
+| Home Assistant | Linux amd64 router binaries | [Local router app staging](LINUX_HOSTING.md#stage-a-local-home-assistant-router) | Experimental Supervisor manifest and Dockerfile, account-free router only | Linux startup and state checks only. Supervisor installation and upgrade still need a trial. |
 | GrapheneOS | Shared Android build targets | Android APK awaiting GrapheneOS verification | OS-specific integration pending | Physical device verification pending |
 | Android | ARM64 and x86-64 pipeline | Internal debug-signed APK | Activity and app-private foreground engine | Android 15 x86-64 emulator passed verified invites, encrypted DMs and read receipts with a Linux loopback relay. The `52ef99a` APK passed picker lock, vault reopen, and paged saved archive search |
 | [iOS](#ios-deferral) | No cross-target job configured or run | No signed app or IPA | No | Deferred |
@@ -99,8 +99,8 @@ client implementations or a change to the matrix below.
 The [public installer](../packaging/wobbegong-secure-linux/install-release.sh)
 and [package feeds](../packaging/wobbegong-secure-linux/stage-release.py)
 target x86-64. Linux ARM64 archive tests do not cover a public package upgrade.
-Home Assistant would need its own add-on lifecycle, including preservation of
-node identity, configured limits and user storage. These are separate open
+Home Assistant still needs an in-place app upgrade preserving node
+identity, configured limits and user storage. These are separate open
 decisions under [PROD-08](PROJECT_PLAN.md#platform-decisions).
 
 ### Private package evidence
