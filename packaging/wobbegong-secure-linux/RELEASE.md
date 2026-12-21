@@ -94,8 +94,11 @@ older cached metadata. The new indexes select the new version. The first line in
 `install-command.txt` is the copyable bootstrap line for this release. Publish
 it on the install page and in the release README.
 
-For a packaging-only correction, bump `--package-release` so existing users
-receive the corrected packages through their package manager.
+Set `--version` to the local `wbg-daemon` version in the source commit's
+`Cargo.lock` and build inventory. Stable and preview staging reject a
+different label. For a packaging-only correction, keep that version and
+bump `--package-release` so existing users receive the corrected packages
+through their package manager.
 
 Keep versioned installers immutable. Publish changes with the next version
 and generate the three system roles and the portable desktop command from
@@ -132,7 +135,9 @@ python3 -B packaging/wobbegong-secure-linux/release_record.py \
 
 The verifier checks the detached signature against the expected primary
 key and compares the release identity, filenames, lengths and SHA-256
-digests. It runs offline with a temporary keyring. A key supplied in the
+digests. It also checks the commit and package revision in `build.json`
+and the local daemon version in the published inventory. It runs offline
+with a temporary keyring. A key supplied in the
 download cannot establish the publisher's identity on its own. Check for
 withdrawals and signing-key changes separately before distribution.
 

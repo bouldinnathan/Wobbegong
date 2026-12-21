@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-21T06:45:24Z",
+  "updated_at": "2026-12-21T06:49:05Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -85,7 +85,7 @@
       "milestone": "PRODUCTION",
       "title": "Complete independent security review and production hardening",
       "status": "in_progress",
-      "note": "The scoped APT query rejected a signed empty feed despite an installed package and an unrelated newer offer. Setup fixtures kept existing preferences. Live notification, direct downloads and users who miss alerts remain open. The clean rebuild of ddaabf5 differed. Licensing, independent review and recovery remain open."
+      "note": "Linux staging checks the daemon version before signing. The private 0.1.4-2 manifest and inventory agreed and rejected a different version or revision. Reproduction of ddaabf5, licensing, review, notification and recovery remain open."
     },
     {
       "id": "P-02",

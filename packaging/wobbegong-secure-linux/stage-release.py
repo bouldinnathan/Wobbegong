@@ -19,14 +19,11 @@ import arch
 import debian
 from build import git, write_archive
 from native_layout import PACKAGE_DIR, PUBLIC, installed_files
-from release_inventory import read_build
+from release_inventory import PACKAGE_VERSION as PORTABLE_VERSION, read_build
 from release_record import verify_record, write_record
 
 
 REPOSITORY = "https://github.com/bouldinnathan/Wobbegong"
-PORTABLE_VERSION = re.compile(
-    r"(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}-[1-9][0-9]{0,5}"
-)
 PORTABLE_PACKAGE = re.compile(rf"wobbegong-({PORTABLE_VERSION.pattern})-x86_64\.pkg\.tar\.zst")
 
 
@@ -296,7 +293,7 @@ def stage(args, stage_dir):
     package_version = f"{args.version}-{args.package_release}"
     if not args.portable_preview:
         offer = native_offer(package_version, previous)
-    build = read_build(args.archive, args.sbom, args.commit)
+    build = read_build(args.archive, args.sbom, args.commit, package_version)
     for warning in build.notice_warnings:
         print(f"Review before publication: {warning}", file=sys.stderr)
     payload, manifest, notices = build.payload, dict(build.manifest), build.notices

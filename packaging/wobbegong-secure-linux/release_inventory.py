@@ -27,6 +27,9 @@ SCOPE = "Cargo build packages, shipped files, embedded UI, and direct native imp
 TARGET = "x86_64-unknown-linux-gnu"
 BUILD_HOME_PATH = re.compile(rb"/(?:home|Users)/[^/\x00\r\n]+/")
 PROGRAMS = {f"bin/{name}" for name in BINARIES}
+PACKAGE_VERSION = re.compile(
+    r"(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}-[1-9][0-9]{0,5}"
+)
 
 
 @dataclass(frozen=True)
@@ -207,7 +210,32 @@ def _check_linux_abis(files, properties, imports, declared_glibc):
            "Executable glibc requirement exceeds 2.39 or differs from the build manifest")
 
 
-def _check_inventory(document, identity, commit, files, manifest):
+def _check_daemon_version(document, package_version):
+    # All three executables come from the local daemon crate. Only the
+    # packaging revision may change without changing its Cargo version.
+    version, _ = package_version.split("-")
+    matches = [item for item in document["components"]
+               if item["name"] == "wbg-daemon" or item["bom-ref"].startswith("cargo:wbg-daemon@")]
+    _check(len(matches) == 1 and matches[0]["type"] == "library"
+           and matches[0]["name"] == "wbg-daemon" and matches[0]["version"] == version
+           and matches[0]["bom-ref"] == f"cargo:wbg-daemon@{version}"
+           and not {"purl", "hashes"}.intersection(matches[0]),
+           "Package version must match the local wbg-daemon version in the build inventory")
+
+
+def check_release_metadata(build, inventory, commit, package_version):
+    """Check signed asset metadata offline, without a source checkout of the build commit."""
+    try:
+        manifest = _json(build)
+        _check(manifest["source_commit"] == commit and type(manifest["package_release"]) is int
+               and f'{manifest["release_version"]}-{manifest["package_release"]}' == package_version,
+               "Release identity differs from build.json")
+        _check_daemon_version(_json(inventory), package_version)
+    except (KeyError, TypeError, AttributeError, RecursionError) as error:
+        raise ValueError("Malformed release metadata") from error
+
+
+def _check_inventory(document, identity, commit, files, manifest, package_version):
     meta = document["metadata"]
     root = meta["component"]
     ref = "artifact:" + identity["name"]
@@ -283,7 +311,7 @@ def _check_inventory(document, identity, commit, files, manifest):
                 "wobbegong:rust-target": TARGET, "wobbegong:library-evidence": "external loader import name",
             }, "Unexpected native import")
             loaders.add(key)
-    _check(any(key.startswith("cargo:wbg-daemon@") for key in libraries), "Missing daemon component")
+    _check_daemon_version(document, package_version)
     imports = unique_fields((row["ref"], row["dependsOn"]) for row in document["dependencies"])
     _check(imports.keys() == {"payload:" + name for name in PROGRAMS}
            and all(isinstance(refs, list) and len(refs) == len(set(refs)) for refs in imports.values())
@@ -292,8 +320,9 @@ def _check_inventory(document, identity, commit, files, manifest):
     return _check_notices(files["THIRD_PARTY_NOTICES.txt"], identity, commit, libraries)
 
 
-def read_build(archive: Path, sbom: Path, commit: str) -> BuildInventory:
+def read_build(archive: Path, sbom: Path, commit: str, package_version: str) -> BuildInventory:
     _check(re.fullmatch("[0-9a-f]{40}", commit), "Expected a full source commit")
+    _check(PACKAGE_VERSION.fullmatch(package_version), "Expected a version and packaging revision")
     prefix = f"wobbegong-secure-private-{commit[:12]}-linux-x86_64"
     _check(archive.name == prefix + ".tar.gz" and sbom.name == archive.name + ".cdx.json",
            "Expected canonical Linux archive and inventory names")
@@ -305,7 +334,7 @@ def read_build(archive: Path, sbom: Path, commit: str) -> BuildInventory:
     try:
         files = _unpack(snapshot, prefix)
         manifest = _manifest(files, commit)
-        warnings = _check_inventory(_json(inventory), identity, commit, files, manifest)
+        warnings = _check_inventory(_json(inventory), identity, commit, files, manifest, package_version)
     except (KeyError, TypeError, AttributeError, RecursionError, tarfile.TarError,
             EOFError, gzip.BadGzipFile, zlib.error) as error:
         raise ValueError("Malformed Linux build archive or inventory") from error

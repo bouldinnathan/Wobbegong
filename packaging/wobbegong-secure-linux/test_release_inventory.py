@@ -93,7 +93,7 @@ class ReleaseInventoryTests(unittest.TestCase):
                    native_imports={name: (TARGET, abi.imports) for name, abi in self.abis.items()},
                    linux_abis=self.abis)
 
-    def read(self):
+    def read(self, package_version="0.1.4-1"):
         def blob(command, **kwargs):
             self.assertEqual(command[:-1], ["git", "--no-replace-objects", "cat-file", "blob"])
             self.assertEqual(kwargs["env"]["GIT_NO_LAZY_FETCH"], "1")
@@ -108,7 +108,7 @@ class ReleaseInventoryTests(unittest.TestCase):
 
         with patch("release_inventory.subprocess.check_output", side_effect=blob) as source, \
                 patch("release_inventory.read_linux_abi", side_effect=inspect) as reader:
-            build = read_build(self.archive, self.sbom, COMMIT)
+            build = read_build(self.archive, self.sbom, COMMIT, package_version)
             self.assertCountEqual([call.args[0][-1] for call in source.call_args_list], self.source)
             self.assertCountEqual([call.args[0] for call in reader.call_args_list],
                                   [self.files[name] for name in PROGRAMS])
@@ -128,6 +128,24 @@ class ReleaseInventoryTests(unittest.TestCase):
         self.assertEqual(build.notices, self.files["THIRD_PARTY_NOTICES.txt"])
         self.assertEqual(build.scope, SCOPE)
         self.assertFalse(any("fixture" in warning for warning in build.notice_warnings))
+
+    def test_only_the_packaging_revision_can_differ_from_the_daemon_build(self):
+        self.read("0.1.4-2")
+        with self.assertRaisesRegex(ValueError, "local wbg-daemon version"):
+            self.read("0.1.5-1")
+        # A registry namesake is not evidence of the installed CLI's version.
+        doc = json.loads(self.sbom.read_bytes())
+        daemon = next(item for item in doc["components"] if item["name"] == "wbg-daemon")
+        daemon["purl"] = "pkg:cargo/wbg-daemon@0.1.4"
+        daemon["hashes"] = [{"alg": "SHA-256", "content": "a" * 64}]
+        lock = f"{COMMIT}:Cargo.lock"
+        self.source[lock] += (
+            '[[package]]\nname = "wbg-daemon"\nversion = "0.1.4"\n'
+            f'source = "{CRATES_IO.removesuffix("#")}"\nchecksum = "{"a" * 64}"\n'
+        ).encode()
+        self.sbom.write_text(json.dumps(doc))
+        with self.assertRaisesRegex(ValueError, "local wbg-daemon version"):
+            self.read()
 
     def test_launcher_and_inventory_must_match_the_committed_ui(self):
         launcher = self.files["bin/wobbegong"]
@@ -274,7 +292,7 @@ class ReleaseInventoryTests(unittest.TestCase):
             self.read()
         for name in ("install-linux.sh", "build.json", "wobbegong.gpg"):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "canonical"):
-                read_build(self.archive, self.root / name, COMMIT)
+                read_build(self.archive, self.root / name, COMMIT, "0.1.4-1")
 
     def test_even_a_matching_inventory_cannot_approve_unsafe_inputs(self):
         for key, value in (("elf_glibc_minimum", "2.40"), ("experimental_remote", True),

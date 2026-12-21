@@ -1041,7 +1041,10 @@ and the invited Beta review remain separate checks.
 
 The development [Linux release tools](../packaging/wobbegong-secure-linux/RELEASE.md#verify-a-complete-linux-release)
 check the inventory before signing and bind the final assets to a specific
-source commit and package revision. Staging checks the inventory and the
+source commit and package revision. Stable and preview staging reject
+a release version that differs from the local daemon in the source
+lockfile and build inventory. A packaging-only revision can still advance.
+Staging checks the inventory and the
 launcher's ten embedded UI assets against that commit. It also compares each
 program's Linux loader, dependencies, symbol versions and relocation flags
 with its inventory. All three programs in `ddaabf5` matched, with a combined

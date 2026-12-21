@@ -9,6 +9,8 @@ import re
 import subprocess
 import tempfile
 
+from release_inventory import MAX_INVENTORY_BYTES, PACKAGE_VERSION, check_release_metadata
+
 
 def file_identity(path):
     if path.is_symlink() or not path.is_file():
@@ -21,7 +23,7 @@ def file_identity(path):
 
 def _record(folder, *, commit, package_version, epoch, archive, scope, signed):
     if (not re.fullmatch(r"[0-9a-f]{40}", commit)
-            or not re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,6}){2}-[1-9][0-9]{0,5}", package_version)
+            or not PACKAGE_VERSION.fullmatch(package_version)
             or type(epoch) is not int or epoch <= 0 or not isinstance(scope, str) or not scope):
         raise ValueError("Invalid release metadata")
     name = f"wobbegong-secure-private-{commit[:12]}-linux-x86_64.tar.gz"
@@ -35,6 +37,20 @@ def _record(folder, *, commit, package_version, epoch, archive, scope, signed):
     expected = assets | ({"release.json", "release.json.sig"} if signed else set())
     if {path.name for path in folder.iterdir()} != expected:
         raise ValueError("The release folder must contain exactly the expected files")
+    # Bind the release label to the same bytes we hash. Downloaded records
+    # can be verified without the original source checkout or running a binary.
+    metadata = {
+        "build.json": _read_small(folder / "build.json", 65536),
+        name + ".cdx.json": _read_small(folder / (name + ".cdx.json"), MAX_INVENTORY_BYTES),
+    }
+    check_release_metadata(metadata["build.json"], metadata[name + ".cdx.json"], commit, package_version)
+    identities = []
+    for asset in sorted(assets):
+        if asset in metadata:
+            raw = metadata[asset]
+            identities.append({"name": asset, "size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()})
+        else:
+            identities.append(file_identity(folder / asset))
     data = {
         "format": "wobbegong-linux-release-v1",
         "channel": "stable",
@@ -43,7 +59,7 @@ def _record(folder, *, commit, package_version, epoch, archive, scope, signed):
         "source_date_epoch": epoch,
         "input_archive": archive,
         "inventory": {"scope": scope, "aggregate": "incomplete"},
-        "assets": [file_identity(folder / name) for name in sorted(assets)],
+        "assets": identities,
     }
     return (json.dumps(data, sort_keys=True, indent=2) + "\n").encode()
 
