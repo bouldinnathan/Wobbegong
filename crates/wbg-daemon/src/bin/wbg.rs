@@ -3592,6 +3592,18 @@ fn execute_subcommand(
             _ => {}
         }
     }
+    if status == 409
+        && matches!(
+            path.as_str(),
+            "/api/v1/invites/create" | "/api/v1/invites/accept"
+        )
+    {
+        match ipc_error_code(&resp_json) {
+            "invite_route_incompatible" => eprintln!("{}", DaemonError::InviteRouteIncompatible),
+            "relay_tunnel_required" => eprintln!("{}", DaemonError::RelayTunnelRequired),
+            _ => {}
+        }
+    }
     if status == 200 && path.ends_with("/storage-estimate") && resp_json["truncated"] == true {
         eprintln!("Partial estimate. Only the newest 4096 attachment references are included.");
     }

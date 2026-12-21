@@ -24,6 +24,10 @@ pub enum DaemonError {
     #[error("Router only requires an approved router tunnel. Connect in Mesh, then retry.")]
     RelayTunnelRequired,
 
+    /// The signed contact offer cannot be reached through a router-only tunnel.
+    #[error("Ask the sender to connect to a router and create a new invite for Router only.")]
+    InviteRouteIncompatible,
+
     /// A previously sealed envelope may contain the old direct address.
     #[error("Router only paused this retry to protect your previous address.")]
     RouterOnlyHold,
@@ -282,6 +286,7 @@ impl DaemonError {
             Self::Forbidden(_) => (403, "Forbidden", "forbidden"),
             Self::RemoteTransportDisabled => (403, "Forbidden", "remote_transport_disabled"),
             Self::RelayTunnelRequired => (409, "Conflict", "relay_tunnel_required"),
+            Self::InviteRouteIncompatible => (409, "Conflict", "invite_route_incompatible"),
             Self::RouterOnlyHold => (409, "Conflict", "router_only_hold"),
             Self::DmContactBlocked => (403, "Forbidden", "dm_contact_blocked"),
             Self::AttachmentAudienceMismatch => (403, "Forbidden", "attachment_audience_mismatch"),

@@ -938,6 +938,14 @@ and the invited Beta review remain separate checks.
 
 - [x] BETA-01 Resolve selected Alpha feedback on usability, performance, accessibility and reliability. Publish known limitations for the candidate.
 - [ ] BETA-02 Run a bounded cross-platform check of invitations, encrypted DMs, offline delivery, recovery and lost-device revocation.
+
+  A Linux-hosted Android engine in Chromium and a separate Linux client
+  used a loopback router on TCP 19410. The phone checked the host fingerprint
+  and rejected a prior direct invite with guidance to request a fresh code.
+  A new code disappeared on acceptance, contact safety codes matched and
+  one DM arrived each way. Physical devices, offline delivery, recovery
+  and revocation still need a combined cross-platform check.
+
 - [ ] BETA-03 Verify operator setup, monitoring, backup, restoration and updates with an independent host. Use diagnostics that exclude private content.
 
   An isolated Linux trial with the default managed layout refused both

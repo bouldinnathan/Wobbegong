@@ -3893,7 +3893,12 @@ impl DaemonCore {
             ));
         }
         let inviter_route = PrivateRoute::from_bytes(&offer.inviter_route_bytes)?;
-        self.require_private_tunnel(&inviter_route)?;
+        // A new local connection cannot change the route in the signed offer.
+        self.require_private_tunnel(&inviter_route)
+            .map_err(|err| match err {
+                DaemonError::RelayTunnelRequired => DaemonError::InviteRouteIncompatible,
+                other => other,
+            })?;
         let inviter_id_str = prekey_bundle.identity.account_id().to_wbg0_string();
         self.check_new_contact(&inviter_id_str, &session).await?;
         if offer.mesh.as_deref() != self.roster().mesh()

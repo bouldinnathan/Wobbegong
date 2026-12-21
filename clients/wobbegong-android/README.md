@@ -31,6 +31,13 @@ build with **Router only** and a running [Linux router](../../packaging/wobbegon
    connect** only if they match. Once connected, use **INV** to exchange a
    contact invitation with a second account using the same router.
 
+Create the contact code **after** connecting. A code made in Phone only
+or Offline can contain a route that works only on the sender’s device.
+Connecting later leaves the old code unchanged. If the recipient sees
+**This code has no usable route for Router only**, the sender should
+connect, revoke the old code and generate a new one. Compare the contact
+safety codes separately before exchanging private messages.
+
 On older builds, leave **Relay host** blank at signup. Open **Chats → NET**
 to change modes or enter a router address. If **Restart now** is missing,
 return to the Android home screen and reopen Wobbegong after saving.

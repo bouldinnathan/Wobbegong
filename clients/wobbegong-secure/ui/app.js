@@ -704,6 +704,8 @@
         message = "Router only paused this retry to protect your previous IP address.";
       } else if (detail === "relay_tunnel_required") {
         message = "Router only requires a connected router. Open Mesh and routers, connect to a trusted router under Home relay, then try again.";
+      } else if (detail === "invite_route_incompatible") {
+        message = "This code has no usable route for Router only. Ask the sender to connect to a Wobbegong router and create a new invite.";
       } else if (detail === "request_sender_blocked") {
         message = "You blocked new requests from this account. To accept, unblock it in Account and Vault → New requests, then try again.";
       } else if (detail === "dm_contact_blocked") {
@@ -5090,6 +5092,9 @@
       const updated = normalizeContact(data.contact || data);
       if (updated) {
         upsertContact(updated);
+        if (activeModal === el("modal-invites") && !el("invite-section-create").classList.contains("hidden")) {
+          void loadActiveContactInvites();
+        }
         if (state.spaceInviteScope?.revoke || state.spaceInviteScope?.review) renderInspectorMembersPane();
         renderSidebar();
         renderConversationHeader();
@@ -16922,7 +16927,13 @@
     el("mesh-network").classList.toggle("hidden", !data);
     const offline = data?.active_mode === "offline";
     const routerOnly = data?.active_mode === "relay_only";
-    el("invite-router-only").classList.toggle("hidden", !routerOnly);
+    const inviteNote = el("invite-router-only");
+    inviteNote.textContent = phoneOnlyNetwork()
+      ? "Phone only is active. Before exchanging invites with another device, set up a router in Chats. Create a fresh code after connecting."
+      : offline ? "Offline is active. For another device, connect to a trusted router before creating or accepting an invite. Create a fresh code after connecting."
+      : routerOnly && !state.relayAddr ? "Router only requires a connection. Open Mesh and routers and enter a trusted router under Home relay."
+      : "";
+    inviteNote.classList.toggle("hidden", !inviteNote.textContent);
     el("mesh-peer-option").classList.toggle("hidden", routerOnly);
     el("mesh-peer-relay").disabled = routerOnly;
     if (routerOnly) el("mesh-peer-relay").checked = true;
@@ -18214,6 +18225,7 @@
       if (!isCurrent()) {
         return;
       }
+      const inactive = generatedInvite?.id && !result.invites.some(invite => invite.invite_id === generatedInvite.id);
       const rows = result.invites.map((invite) => {
         const label = "Invite " + invite.invite_id.slice(0, 12);
         const expiry = new Date(invite.expires_at_ms).toLocaleString();
@@ -18252,7 +18264,9 @@
         return row;
       });
       list.replaceChildren(...rows);
-      status.textContent = rows.length ? "" : "No active invites.";
+      if (inactive) clearGeneratedInvite();
+      status.textContent = inactive ? "That code is no longer active. Generate a new one if needed." :
+        rows.length ? "" : "No active invites.";
     } catch (_err) {
       if (isCurrent()) {
         status.textContent = "Could not load active invites.";
@@ -18295,7 +18309,7 @@
     } catch (err) {
       if (isCurrent()) {
         feedback.textContent = err.code === "dm_contact_blocked" ? "This contact is blocked. Check Removed contacts in Account and Vault or unblock DMs in Inspector → Security." :
-          err.code === "request_sender_blocked" || err.code === "relay_tunnel_required" ? err.message :
+          ["request_sender_blocked", "relay_tunnel_required", "invite_route_incompatible"].includes(err.code) ? err.message :
           err.message === "invite_revoked" ? "This invite was revoked. Ask for a new code." :
           err.status === 410 ? "This invite expired. Ask for a new code." :
           err.status === 409 ? "This invite is already in use or conflicts with a saved contact. Ask for a new code." :

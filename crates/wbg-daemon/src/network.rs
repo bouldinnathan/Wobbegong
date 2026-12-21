@@ -1826,6 +1826,25 @@ mod tests {
         let route = alice.core.allocate_active_private_route().await.unwrap();
         assert!(crate::dm_route::is_relay_tunnel_route(&route, true));
 
+        // A phone-local offer stays direct even after the recipient connects.
+        // Tell the recipient to request a fresh code without using that route.
+        let local = DaemonHandle::spawn(DaemonConfig::new(root.path().join("local")))
+            .await
+            .unwrap();
+        create(&local, "Local").await;
+        let direct = local.core.create_invite().await.unwrap();
+        local.shutdown().await;
+        assert!(matches!(
+            alice
+                .core
+                .accept_invite(AcceptInviteRequest {
+                    invite_code: direct.invite_code.clone(),
+                    alias: None,
+                })
+                .await,
+            Err(DaemonError::InviteRouteIncompatible)
+        ));
+
         let mut cfg = client(&bob_dir);
         cfg.bootstrap_relays.push(pin.clone());
         let bob = DaemonHandle::spawn(cfg).await.unwrap();
