@@ -189,9 +189,14 @@ settings.
 | Identity verification failed | Confirm the port and router fingerprint with the operator through a separate trusted channel. |
 
 The summary uses existing connection attempts. It can show one working
-router and a failed attempt to another. The reasons describe the group
-and omit individual addresses. A connected tunnel alone cannot confirm
-that another router allows return traffic or that a DM arrived.
+router and a failed attempt to another. On current development builds,
+**entry #2** means the second router in the installed signed list. Count
+from one, including your own router and any entries local rules exclude.
+Ask the publisher to check that position in the same issue of the list.
+Positions can change after renewal. Older builds may show only the reason.
+
+The summary omits individual addresses and keys. A connected tunnel alone
+cannot confirm that another router allows return traffic or that a DM arrived.
 
 ## Run a router with a private list
 

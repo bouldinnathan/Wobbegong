@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-21T01:17:29Z",
+  "updated_at": "2026-12-21T01:22:52Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Dev stops open GIFs when reduced motion turns on. Chromium verified keyboard focus, manual playback and no second saved-preview request. The headless gateway check also passed. Physical accessibility checks remain open."
+      "note": "Signed Linux v0.1.4 candidate 5ead7d1 awaits approval. Dev identifies failed routers by signed list position without exposing keys or endpoints in the summary. Seven Rust checks and Chromium passed, including an excluded earlier entry and a working DM. Independent public routers remain open."
     },
     {
       "id": "B-02",

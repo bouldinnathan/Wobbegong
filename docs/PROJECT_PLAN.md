@@ -386,7 +386,9 @@ the router identity and the client reconnected on TCP 19410.
 
 Development clients and routers show [private list diagnostics](PRIVATE_ROUTER_DIRECTORY.md#understand-a-private-connection-problem).
 The summary separates time validity, policy exclusions, live tunnels and
-recent connection failures. Local trials covered a wrong router key alongside
+recent connection failures. The client and router CLI identify failed
+entries by position in the signed list while omitting addresses and keys
+from the summary. Local trials covered a wrong router key alongside
 a working DM route, replacing the list and excluding all destinations.
 Independent public operators and availability checks are still needed.
 

@@ -1,6 +1,6 @@
 //! Local routing preferences and best-effort router selection. LAN replies
 //! are UI suggestions only. Only independently authorized pins can be dialed.
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Read};
 use std::path::Path;
 use std::sync::Arc;
@@ -445,11 +445,16 @@ impl DaemonCore {
     fn permitted_directory(&self, dir: &Path) -> Directory {
         let mut directory = router_directory::load(dir);
         let listed = directory.pins.len();
+        let mut position = 0;
         directory.pins.retain(|pin| {
-            RouteHop::from_peer_spec(pin)
-                .is_ok_and(|hop| self.overlay.mesh_router_allowed(&hop.hop_pk))
+            position += 1;
+            let allowed = RouteHop::from_peer_spec(pin)
+                .is_ok_and(|hop| self.overlay.mesh_router_allowed(&hop.hop_pk));
+            if !allowed {
+                directory.excluded_positions.push(position);
+            }
+            allowed
         });
-        directory.excluded = listed - directory.pins.len();
         if listed > 0 && directory.pins.is_empty() {
             directory.status = "excluded";
         }
@@ -472,7 +477,7 @@ impl DaemonCore {
             status: "disabled",
             pins: Vec::new(),
             remaining_seconds: None,
-            excluded: 0,
+            excluded_positions: Vec::new(),
         }
     }
 
@@ -484,9 +489,11 @@ impl DaemonCore {
         }
         let mut disconnected = Vec::new();
         let mut connected = 0_usize;
-        let mut excluded = directory.excluded;
+        let mut excluded = directory.excluded_positions.len();
         let mut self_listed = false;
-        for spec in &directory.pins {
+        // Preserve the publisher's numbering across exclusions and self entries.
+        let positions = (1..).filter(|n| !directory.excluded_positions.contains(n));
+        for (position, spec) in positions.zip(&directory.pins) {
             let Ok(hop) = RouteHop::from_peer_spec(spec) else {
                 continue;
             };
@@ -497,21 +504,22 @@ impl DaemonCore {
             } else if self.overlay.has_live_relay_tunnel(&hop).await {
                 connected += 1;
             } else {
-                disconnected.push(spec);
+                disconnected.push((position, spec));
             }
         }
         let history = self.network.diagnostics.lock().await;
-        let mut reasons = BTreeSet::new();
+        let mut failures = BTreeMap::<_, Vec<usize>>::new();
         let mut failed = 0_usize;
-        for spec in &disconnected {
+        for (position, spec) in &disconnected {
             if let Some(reason) = history.directory_failures.get(*spec) {
-                reasons.insert(*reason);
+                failures.entry(*reason).or_default().push(*position);
                 failed += 1;
             }
         }
         json!({
             "eligible": connected + disconnected.len(), "connected": connected,
-            "failed": failed, "failure_reasons": reasons, "excluded": excluded,
+            "failed": failed, "failure_reasons": failures.keys().collect::<Vec<_>>(),
+            "failure_entries": failures, "excluded": excluded,
             "self_listed": self_listed, "remaining_seconds": directory.remaining_seconds,
         })
     }
@@ -979,13 +987,39 @@ mod tests {
             json!(["relay_verification_failed"])
         );
         assert!(report["remaining_seconds"].as_u64().unwrap() > 0);
+        assert_eq!(
+            report["failure_entries"],
+            json!({"relay_verification_failed": [1]})
+        );
         assert!(!report.to_string().contains(&second.listen_addr_string()));
+        assert!(
+            !report
+                .to_string()
+                .contains(wrong.split_once('#').unwrap().1)
+        );
         assert!(read_saved_relays(&alice_dir).unwrap().is_empty());
+        // Move the bad pin behind a router excluded by policy. It is still
+        // entry 2, even though the client is permitted to try just one.
+        install_test_directory(&alice_dir, &[relay.peer_spec(), wrong]);
+        alice
+            .overlay()
+            .set_excluded_keys(vec![relay.overlay().hop_public_key()])
+            .await;
+        let status = alice.core.network_status().await.unwrap();
+        assert_eq!(status["directory_connections"]["excluded"], 1);
+        assert_eq!(
+            status["directory_connections"]["failure_entries"],
+            json!({"relay_verification_failed": [2]})
+        );
         install_test_directory(&alice_dir, &[second.peer_spec()]);
         alice.core.network.wake.notify_one();
         wait_for_relay(&alice, &second.peer_spec()).await;
         let status = alice.core.network_status().await.unwrap();
         assert_eq!(status["directory_connections"]["failed"], 0);
+        assert_eq!(
+            status["directory_connections"]["failure_entries"],
+            json!({})
+        );
         assert_eq!(
             status["directory_connections"]["failure_reasons"],
             json!([])

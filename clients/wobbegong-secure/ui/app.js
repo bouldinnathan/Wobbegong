@@ -16040,7 +16040,7 @@
 
   function routerListFailureAdvice(report) {
     const reasons = new Set(Array.isArray(report.failure_reasons) ? report.failure_reasons : []);
-    // The reasons cover the list as a whole. Never attribute a failure to one address.
+    // Only use positions in the signed list, never peer specs or free-form labels.
     const labels = [
       ["relay_verification_failed", "identity verification failed"],
       ["relay_not_router", "device is not a router"],
@@ -16048,8 +16048,14 @@
       ["relay_timeout", "connection timed out"],
       ["relay_unreachable", "host unreachable"],
       ["relay_connection_interrupted", "connection interrupted"],
-    ].filter(([code]) => reasons.has(code)).slice(0, 2).map(([, label]) => label);
-    const detail = labels.length ? " (" + labels.join(", ") + ")" : "";
+    ].filter(([code]) => reasons.has(code)).map(([code, label]) => {
+      const entries = report.failure_entries?.[code];
+      const numbers = Array.isArray(entries) ? entries.slice(0, 8)
+        .filter(n => Number.isSafeInteger(n) && n >= 1 && n <= 8).map(n => "#" + n) : [];
+      if (!numbers.length) return label;
+      return (numbers.length === 1 ? "entry " : "entries ") + numbers.join(", ") + " — " + label;
+    });
+    const detail = labels.length ? " (" + labels.join(" · ") + ")" : "";
     const advice = reasons.has("relay_verification_failed")
       ? "Confirm the host, TCP port and fingerprint with the operator through a separate trusted channel."
       : reasons.has("relay_not_router") || reasons.has("relay_connection_refused")

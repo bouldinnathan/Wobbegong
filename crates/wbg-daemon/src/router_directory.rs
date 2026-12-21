@@ -28,7 +28,8 @@ pub(crate) struct Directory {
     pub(crate) status: &'static str,
     pub(crate) pins: Vec<String>,
     pub(crate) remaining_seconds: Option<u64>,
-    pub(crate) excluded: usize,
+    // One-based positions in the signed list, before local policy applies.
+    pub(crate) excluded_positions: Vec<usize>,
 }
 
 #[derive(Deserialize)]
@@ -111,7 +112,7 @@ pub(crate) fn load(dir: &Path) -> Directory {
                 },
                 pins: list.pins,
                 remaining_seconds: Some(list.remaining_seconds),
-                excluded: 0,
+                excluded_positions: Vec::new(),
             };
         }
         Ok(None) => "absent",
@@ -123,7 +124,7 @@ pub(crate) fn load(dir: &Path) -> Directory {
         status,
         pins: Vec::new(),
         remaining_seconds: None,
-        excluded: 0,
+        excluded_positions: Vec::new(),
     }
 }
 
@@ -466,7 +467,7 @@ mod tests {
             assert_eq!(list.status, expected);
             assert!(list.pins.is_empty());
             assert_eq!(list.remaining_seconds, None);
-            assert_eq!(list.excluded, 0);
+            assert!(list.excluded_positions.is_empty());
         };
         inactive("absent");
         let specs = [RouteHop::new("192.168.1.7:19410", [7; 32]).to_peer_spec()];
@@ -474,7 +475,7 @@ mod tests {
         let ready = load(dir.path());
         assert_eq!(ready.status, "ready");
         assert_eq!(ready.pins, specs);
-        assert_eq!(ready.excluded, 0);
+        assert!(ready.excluded_positions.is_empty());
         assert!(matches!(ready.remaining_seconds, Some(1..=3600)));
         let (count, remaining) = check_router_directory(dir.path()).unwrap();
         assert_eq!(count, 1);

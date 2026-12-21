@@ -1308,7 +1308,16 @@ fn private_router_list_note(result: &Value) -> Option<String> {
                         "relay_verification_failed", "relay_not_router", "relay_connection_interrupted",
                     ] {
                         if reasons.is_some_and(|list| list.iter().any(|value| value == code)) {
-                            let _ = write!(note, "\n{}", relay_setup_guidance(code));
+                            let entries: Vec<_> = details["failure_entries"][code].as_array()
+                                .into_iter().flatten().take(8)
+                                .filter_map(Value::as_u64).filter(|n| (1..=8).contains(n))
+                                .map(|n| format!("#{n}")).collect();
+                            if !entries.is_empty() {
+                                let noun = if entries.len() == 1 { "entry" } else { "entries" };
+                                let _ = write!(note, "\nSigned list {noun} {} — {}", entries.join(", "), relay_setup_guidance(code));
+                            } else {
+                                let _ = write!(note, "\n{}", relay_setup_guidance(code));
+                            }
                             explained = true;
                         }
                     }
@@ -3622,7 +3631,10 @@ fn private_router_list_distinguishes_self_failure_and_expiry() {
     let note = private_router_list_note(&report).unwrap();
     assert!(note.contains("timed out") && !note.contains("untrusted-text"));
     report["directory_connections"]["failure_reasons"] = json!(["relay_verification_failed"]);
+    report["directory_connections"]["failure_entries"] =
+        json!({"relay_verification_failed": [2, "untrusted-text", 0, 99]});
     let note = private_router_list_note(&report).unwrap();
+    assert!(note.contains("Signed list entry #2 —") && !note.contains("untrusted-text"));
     assert!(note.contains("fingerprint") && !note.contains("timed out"));
     report["directory_status"] = json!("expired");
     report["directory_connections"] = Value::Null;
