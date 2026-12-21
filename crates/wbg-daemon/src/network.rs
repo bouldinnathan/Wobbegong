@@ -1187,6 +1187,7 @@ mod tests {
                 crate::RevokeSpaceMemberRequest {
                     member_id: contact_id.clone(),
                 },
+                None,
             )
             .await
             .unwrap();
@@ -1211,6 +1212,7 @@ mod tests {
                 crate::RevokeSpaceMemberRequest {
                     member_id: contact_id,
                 },
+                None,
             )
             .await
             .unwrap();
@@ -1542,8 +1544,28 @@ mod tests {
             member_id: contact.contact_id.clone(),
         };
         let (removed_space, stale) = &queued[0];
+        let review = core
+            .review_space_revocation(removed_space, &contact.contact_id)
+            .await
+            .unwrap();
+        let before = vault.get_space(removed_space).unwrap().unwrap();
+        // Both Spaces have the same owner, roster and epoch. Neither a
+        // different Space nor a changed verification label may be accepted.
+        for (field, value) in [
+            ("space_id", json!(queued[1].0)),
+            ("verified", json!(!contact.verified)),
+        ] {
+            let mut changed = review.clone();
+            changed[field] = value;
+            assert!(matches!(
+                core.revoke_space_member(removed_space, revoke.clone(), Some(&changed))
+                    .await,
+                Err(DaemonError::Conflict(_))
+            ));
+        }
+        assert_eq!(vault.get_space(removed_space).unwrap().unwrap(), before);
         let epoch = core
-            .revoke_space_member(removed_space, revoke)
+            .revoke_space_member(removed_space, revoke, Some(&review))
             .await
             .unwrap()
             .new_epoch;

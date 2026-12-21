@@ -2357,7 +2357,20 @@ async fn handle_ipc_connection(
             .await;
     }
 
-    let response = dispatch_json_route(&core, &parsed.method, &segments, &body.bytes, None).await;
+    // Keep the legacy direct operation on capability-authenticated host IPC
+    // only. Both paired browsers and private WebViews use the shared routes.
+    let response = match (parsed.method.as_str(), path.as_slice()) {
+        ("POST", ["api", "v1", "spaces", space_id, "revoke"]) => {
+            match parse_json_body::<RevokeSpaceMemberRequest>(&body.bytes) {
+                Ok(req) => core
+                    .revoke_space_member(space_id, req, None)
+                    .await
+                    .and_then(to_val),
+                Err(error) => Err(error),
+            }
+        }
+        _ => dispatch_json_route(&core, &parsed.method, &segments, &body.bytes, None).await,
+    };
     drop(body);
     match response {
         Ok(resp_value) => {
@@ -2909,9 +2922,31 @@ async fn dispatch_json_route(
             }
             to_val(core.invite_space_member(space_id, req).await?)
         }
-        ("POST", ["api", "v1", "spaces", space_id, "revoke"]) => {
+        ("POST", ["api", "v1", "spaces", space_id, "revoke-review"]) => {
             let req: RevokeSpaceMemberRequest = parse_json_body(body)?;
-            to_val(core.revoke_space_member(space_id, req).await?)
+            core.review_space_revocation(space_id, &req.member_id).await
+        }
+        ("POST", ["api", "v1", "spaces", space_id, "revoke-reviewed"]) => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct ReviewedRemoval {
+                member_id: String,
+                review: serde_json::Value,
+                confirm: bool,
+            }
+            let req: ReviewedRemoval = parse_json_body(body)?;
+            if !req.confirm || !req.review.is_object() {
+                return Err(DaemonError::InvalidInput(
+                    "Review and confirm this Space member removal first.".into(),
+                ));
+            }
+            let target = RevokeSpaceMemberRequest {
+                member_id: req.member_id,
+            };
+            to_val(
+                core.revoke_space_member(space_id, target, Some(&req.review))
+                    .await?,
+            )
         }
         ("POST", ["api", "v1", "spaces", space_id, "lift-revocation"]) => {
             #[derive(serde::Deserialize)]

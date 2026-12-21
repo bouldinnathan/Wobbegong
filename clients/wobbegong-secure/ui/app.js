@@ -2056,6 +2056,7 @@
 
   function openModal(modalId) {
     clearSpaceDialogs();
+    if (state.spaceInviteScope?.revoke) clearSpaceRevokeReview();
     if (activeModal === el("modal-recovery")) clearRecoveryWarning();
     if (modalId !== "modal-mesh") clearWifiScan();
     if (!activeModal) modalOpener = document.activeElement;
@@ -5041,6 +5042,7 @@
       const updated = normalizeContact(data.contact || data);
       if (updated) {
         upsertContact(updated);
+        if (state.spaceInviteScope?.revoke) renderInspectorMembersPane();
         renderSidebar();
         renderConversationHeader();
         updateSecurityInspector();
@@ -15996,6 +15998,7 @@
 
   function syncInspectorButton() {
     if (!inspectorVisible() && state.spaceInviteScope?.review) clearSpaceInviteReview();
+    if (!inspectorVisible() && state.spaceInviteScope?.revoke) clearSpaceRevokeReview();
     el("btn-toggle-inspector").setAttribute("aria-expanded", String(inspectorVisible()));
   }
 
@@ -16010,6 +16013,7 @@
 
   function setInspectorTab(tabName) {
     if (tabName !== "members" && state.spaceInviteScope?.review) clearSpaceInviteReview();
+    if (tabName !== "members" && state.spaceInviteScope?.revoke) clearSpaceRevokeReview();
     if (tabName !== "security" && state.dmBlockPrompt) cancelDmBlockPrompt();
     state.inspectorTab = tabName;
     setInspectorOpen(true);
@@ -16209,6 +16213,10 @@
       if (owner) state.spaceInviteScope = { spaceId: owner.space_id, epoch: owner.epoch };
     }
     renderSpaceExclusions(owner);
+    const removal = state.spaceInviteScope?.revoke;
+    if (removal?.review && !matchesSpaceRevoke(owner, removal.memberId, removal.review)) {
+      clearSpaceRevokeReview("The Space or contact changed. Review removal again.");
+    }
 
     const roster = el("space-members-list");
     roster.replaceChildren();
@@ -16245,12 +16253,13 @@
       const identity = id === self ? "" : contact ? " · " + shortId(id) : " · Not in your contacts";
       row.appendChild(makeEl("span", "", name + " · " + roleLabel + identity));
       if (owner && id !== self) {
-        const revoke = makeEl("button", "btn btn-xs btn-danger-outline", "Revoke");
+        const revoke = makeEl("button", "btn btn-xs btn-danger-outline", "Review removal");
         revoke.type = "button";
-        revoke.setAttribute("aria-label", "Revoke access for " + name);
+        revoke.setAttribute("aria-label", "Review removal of " + name);
+        revoke.setAttribute("aria-controls", "space-revoke-review");
         revoke.addEventListener("click", () => {
           if (roster.contains(revoke) && currentOwnedSpace(space.space_id) === owner) {
-            return revokeSpaceMember(space.space_id, id);
+            return reviewSpaceRevoke(id);
           }
         });
         row.appendChild(revoke);
@@ -16329,6 +16338,7 @@
 
   function clearSpaceInviteForm() {
     state.spaceInviteScope = null;
+    clearSpaceRevokeReview();
     renderSpaceExclusions(null);
     clearSpaceInviteCode();
     el("space-invite-contact-select").replaceChildren();
@@ -17915,23 +17925,101 @@
     }
   }
 
-  async function revokeSpaceMember(spaceId, memberId) {
-    const space = currentOwnedSpace(spaceId);
-    if (!space || memberId === space.owner_id) return;
-    const session = state.mediaSession;
+  function clearSpaceRevokeReview(message = "") {
+    const scope = state.spaceInviteScope;
+    if (scope) scope.revoke = null;
+    el("space-revoke-review").classList.add("hidden");
+    for (const id of ["recipient", "account", "space", "record-warning"]) {
+      el("space-revoke-" + id).textContent = "";
+    }
+    el("space-revoke-status").textContent = message;
+    el("space-revoke-submit").classList.remove("hidden");
+    el("space-revoke-submit").disabled = el("space-revoke-member-input").disabled = Boolean(scope?.revoking);
+  }
+
+  function matchesSpaceRevoke(space, memberId, review) {
+    const contact = state.contacts.find(c => c.contact_id === memberId);
+    return space && space.owner_id !== memberId && space.members.includes(memberId) &&
+      space.space_id === review?.space_id && space.name === review.space_name &&
+      space.epoch === review.epoch && space.owner_id === review.owner_id &&
+      space.legacy_record === review.legacy_record && memberId === review.member_id &&
+      review.alias === (contact?.alias ?? null) && review.verified === Boolean(contact?.verified) &&
+      JSON.stringify(review.members) === JSON.stringify([...space.members].sort());
+  }
+
+  function spaceRevokeVisible() {
+    return inspectorVisible() && !el("inspector-members-pane").classList.contains("hidden") && !activeModal;
+  }
+
+  async function reviewSpaceRevoke(memberId) {
+    const scope = state.spaceInviteScope;
+    const owner = scope && currentOwnedSpace(scope.spaceId);
+    if (!owner || scope.revoking || scope.epoch !== owner.epoch || !spaceRevokeVisible()) return;
+    clearSpaceRevokeReview();
+    if (memberId === owner.owner_id || !owner.members.includes(memberId)) {
+      clearSpaceRevokeReview("Choose a current member other than yourself.");
+      return;
+    }
+    clearSpaceInviteReview();
+    const input = el("space-revoke-member-input");
+    input.value = memberId;
+    const request = scope.revoke = { memberId };
+    const current = () => scope === state.spaceInviteScope && scope.revoke === request &&
+      input.value.trim() === memberId && spaceRevokeVisible();
+    const status = el("space-revoke-status");
+    status.textContent = "Checking this member…";
+    el("space-revoke-submit").disabled = true;
+    try {
+      const review = await apiRequest("POST", "/api/v1/spaces/" + encodeURIComponent(scope.spaceId) +
+        "/revoke-review", { member_id: memberId });
+      if (!current()) return;
+      if (!matchesSpaceRevoke(currentOwnedSpace(scope.spaceId), memberId, review)) {
+        clearSpaceRevokeReview("The Space or contact changed. Check the roster and review again.");
+        return;
+      }
+      request.review = review;
+      status.textContent = "";
+      el("space-revoke-recipient").textContent = review.alias === null ? "Not in your contacts" :
+        review.alias + (review.verified ? " · Verified contact" : " · Unverified contact");
+      el("space-revoke-account").textContent = review.member_id;
+      el("space-revoke-space").textContent = "Remove from “" + review.space_name + "”?";
+      el("space-revoke-record-warning").textContent = spaceRecordWarning(review.legacy_record, true);
+      el("space-revoke-submit").classList.add("hidden");
+      el("space-revoke-review").classList.remove("hidden");
+      el("space-revoke-cancel").focus();
+    } catch {
+      if (current()) clearSpaceRevokeReview("Review unavailable. Check the roster and your app version before trying again.");
+    }
+  }
+
+  async function confirmSpaceRevoke() {
+    const scope = state.spaceInviteScope;
+    if (!scope?.revoke?.review || scope.revoking || !spaceRevokeVisible()) return;
+    const { memberId, review } = scope.revoke;
+    const spaceId = scope.spaceId;
+    if (memberId !== el("space-revoke-member-input").value.trim() ||
+        !matchesSpaceRevoke(currentOwnedSpace(spaceId), memberId, review)) {
+      clearSpaceRevokeReview("The Space or contact changed. Review removal again.");
+      return;
+    }
+    scope.revoking = true;
+    clearSpaceRevokeReview("Removing member…");
+    el("space-revoke-status").focus();
     try {
       const res = await apiRequest(
         "POST",
-        "/api/v1/spaces/" + encodeURIComponent(spaceId) + "/revoke",
-        { member_id: memberId }
+        "/api/v1/spaces/" + encodeURIComponent(spaceId) + "/revoke-reviewed",
+        { member_id: memberId, review, confirm: true }
       );
-      if (session !== state.mediaSession || !currentOwnedSpace(spaceId)) return;
-      // A newer roster may already have arrived on the event stream.
-      if (space === currentOwnedSpace(spaceId)) {
-        space.epoch = Number(res.new_epoch ?? space.epoch + 1);
-        space.members = space.members.filter((id) => id !== memberId);
-        if (!space.revoked_members.includes(memberId)) space.revoked_members.push(memberId);
+      if (scope !== state.spaceInviteScope) return; // A new epoch may already have arrived.
+      const space = currentOwnedSpace(spaceId);
+      if (!space || res.space_id !== spaceId || !Number.isSafeInteger(res.new_epoch) ||
+          res.new_epoch <= review.epoch || !matchesSpaceRevoke(space, memberId, review)) {
+        throw new Error("unconfirmed");
       }
+      space.epoch = res.new_epoch;
+      space.members = space.members.filter((id) => id !== memberId);
+      if (!space.revoked_members.includes(memberId)) space.revoked_members.push(memberId);
       renderSpaceRail();
       renderSidebar();
       renderConversationHeader();
@@ -17939,9 +18027,11 @@
       updateSecurityInspector();
       showToast("Revoked access and rotated Space keys.", "success");
     } catch (err) {
-      if (session === state.mediaSession && currentOwnedSpace(spaceId)) {
-        showToast("Member revocation failed: " + err.message, "error");
-      }
+      if (scope !== state.spaceInviteScope) return;
+      scope.revoking = false;
+      clearSpaceRevokeReview(err.status === 409 ? "The Space or contact changed. Review removal again." :
+        "Removal not confirmed. Check the roster before trying again.");
+      if (err.status === 409) await Promise.allSettled([refreshSpaces(), refreshContacts(false)]);
     }
   }
 
@@ -19075,6 +19165,7 @@
         return;
       }
       const contactId = spaceInviteTarget();
+      if (scope.revoke) clearSpaceRevokeReview();
       if (!contactId) {
         showToast("Choose a contact or paste their account ID.", "error");
         return;
@@ -19158,16 +19249,17 @@
         el("modal-backdrop").classList.contains("hidden"));
     });
 
-    el("space-revoke-form").addEventListener("submit", async (ev) => {
+    el("space-revoke-form").addEventListener("submit", (ev) => {
       ev.preventDefault();
-      const scope = state.spaceInviteScope;
-      if (!scope || !currentOwnedSpace(scope.spaceId)) return;
-      const memberId = el("space-revoke-member-input").value.trim();
-      if (memberId) {
-        await revokeSpaceMember(scope.spaceId, memberId);
-        if (scope === state.spaceInviteScope) el("space-revoke-member-input").value = "";
-      }
+      if (!el("space-revoke-submit").disabled) return reviewSpaceRevoke(el("space-revoke-member-input").value.trim());
     });
+    el("space-revoke-member-input").addEventListener("input", () => clearSpaceRevokeReview());
+    el("space-revoke-cancel").addEventListener("click", () => {
+      clearSpaceRevokeReview();
+      el("space-revoke-member-input").value = "";
+      el("space-revoke-member-input").focus();
+    });
+    el("space-revoke-confirm").addEventListener("click", confirmSpaceRevoke);
 
     // Compose, Typing, Clipboard Image Paste, Drag & Drop, Consent-Gated Unfurl
     el("compose-form").addEventListener("submit", (ev) => {

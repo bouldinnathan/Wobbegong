@@ -948,50 +948,97 @@ impl DaemonCore {
         Ok(())
     }
 
-    /// Cryptographically revokes `member_id` from `space_id` by rotating to `epoch + 1`
-    /// and wrapping the new `SpaceEpochKey` strictly for the remaining active members.
+    fn revocation_target(
+        rt: &UnlockedRuntime,
+        space_id: &str,
+        member_id: &str,
+    ) -> Result<(SpaceRecord, Vec<String>)> {
+        let space = Self::active_space(rt, space_id)?;
+        if space.owner_id != rt.account_id_str {
+            return Err(DaemonError::Forbidden(
+                "Only the Space owner can remove members.".into(),
+            ));
+        }
+        if member_id.is_empty() || member_id.trim() != member_id || member_id == rt.account_id_str {
+            return Err(DaemonError::InvalidInput(
+                "Select a Space member other than the owner.".into(),
+            ));
+        }
+        let members = space.member_ids()?;
+        if !members.iter().any(|id| id == member_id) {
+            return Err(DaemonError::NotFound("Space member".into()));
+        }
+        Ok((space, members))
+    }
+
+    fn revocation_snapshot(
+        rt: &UnlockedRuntime,
+        space: &SpaceRecord,
+        member_id: &str,
+        members: &[String],
+    ) -> Result<serde_json::Value> {
+        // Removing a DM contact must not hide their Space membership or
+        // restore the former contact label during a membership review.
+        let contact = if rt.vault.dm_removed(member_id)? {
+            None
+        } else {
+            rt.vault.get_contact(member_id)?
+        };
+        let mut roster: Vec<_> = members.iter().collect();
+        roster.sort_unstable();
+        Ok(json!({
+            "space_id": space.space_id, "space_name": space.name,
+            "owner_id": space.owner_id, "epoch": space.epoch, "members": roster,
+            "legacy_record": legacy_space_record(space), "member_id": member_id,
+            "alias": contact.as_ref().map(|c| &c.alias),
+            "verified": contact.is_some_and(|c| c.verified),
+        }))
+    }
+
+    pub(crate) async fn review_space_revocation(
+        &self,
+        space_id: &str,
+        member_id: &str,
+    ) -> Result<serde_json::Value> {
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        let (space, members) = Self::revocation_target(rt, space_id, member_id)?;
+        Self::revocation_snapshot(rt, &space, member_id, &members)
+    }
+
+    /// Rotate to the next epoch for the remaining members. Only the legacy
+    /// capability-authenticated host operation may omit the owner's review.
     #[allow(clippy::too_many_lines)]
     pub(crate) async fn revoke_space_member(
         &self,
         space_id: &str,
         req: RevokeSpaceMemberRequest,
+        review: Option<&serde_json::Value>,
     ) -> Result<RevokeSpaceMemberResponse> {
-        let member_id = req.member_id.trim().to_string();
-        if member_id.is_empty() {
-            return Err(DaemonError::InvalidInput(
-                "member_id must not be empty".to_string(),
-            ));
+        let member_id = req.member_id;
+        let changed = || {
+            DaemonError::Conflict("The Space or member changed. Review the removal again.".into())
+        };
+        // Reject a stale confirmation before allocating a route. Recheck
+        // after the awaits under the same lock as the membership change.
+        if let Some(review) = review
+            && self.review_space_revocation(space_id, &member_id).await? != *review
+        {
+            return Err(changed());
         }
-
         let fresh_route = self.allocate_active_private_route().await?;
         let relay_hints = self.active_relay_hints().await;
 
         let (new_epoch, space_view, dht_items, pkg_bytes, push_targets, vault_arc) = {
             let mut guard = self.unlocked.lock().await;
             let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
+            let (mut space, mut members) = Self::revocation_target(rt, space_id, &member_id)?;
+            if let Some(review) = review
+                && Self::revocation_snapshot(rt, &space, &member_id, &members)? != *review
+            {
+                return Err(changed());
+            }
             rt.private_route = fresh_route;
-
-            let mut space = rt
-                .vault
-                .get_space(space_id)?
-                .ok_or_else(|| DaemonError::NotFound(format!("space {space_id}")))?;
-            if space.owner_id != rt.account_id_str {
-                return Err(DaemonError::Forbidden(
-                    "only the Space owner may revoke members".to_string(),
-                ));
-            }
-            if member_id == rt.account_id_str {
-                return Err(DaemonError::InvalidInput(
-                    "Space owner cannot revoke themselves".to_string(),
-                ));
-            }
-
-            let mut members = space.member_ids()?;
-            if !members.contains(&member_id) {
-                return Err(DaemonError::NotFound(format!(
-                    "member {member_id} in space {space_id}"
-                )));
-            }
             members.retain(|m| m != &member_id);
 
             let mut revoked = space.revoked_ids()?;

@@ -756,6 +756,15 @@ revocation across independent installations remain open.
 - [ ] COM-08 Select export, Markdown, wiki, gaming and Git tools from user feedback. Check recording consent, extension isolation, API, bot and federation permissions.
 - [ ] COM-09 Support personal, work and temporary identities with optional recovery. Restrict management of company accounts to their disclosed scope and prevent cross-profile leaks.
 - [ ] COM-10 Offer owner, shared and delegated governance, succession and approval for destructive actions. Resolve disconnected policy conflicts without restoring revoked access.
+
+  Development builds require the owner to [review a member removal](PRIVACY.md#development-build-after-v014--space-removal)
+  in the browser and CLI. The daemon checks the account, Space, current
+  roster and contact details again before rotating keys. Even a new
+  invitation within the same epoch invalidates an earlier review. The
+  trusted host API retains direct removal for existing integrations.
+  Shared approvals, delegation, succession and offline policy reconciliation
+  remain open.
+
 - [x] COM-11 Preserve permitted server structure, threads and history across authorized imports. Distinguish conflicting observations, source edits and gaps without counting replicas as witnesses.
 - [ ] COM-12 Show private archive, shared migration and ongoing sync separately. Require the actual author’s permission to publish outward and offer a source-app fallback.
 

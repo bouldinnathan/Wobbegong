@@ -211,6 +211,8 @@ fn send_ipc_to(
             && path.starts_with("/api/v1/spaces/")
             && (path.ends_with("/invite-review")
                 || path.ends_with("/invite-reviewed")
+                || path.ends_with("/revoke-review")
+                || path.ends_with("/revoke-reviewed")
                 || path.ends_with("/rules")
                 || path.ends_with("/remove-local")
                 || path.ends_with("/export-mine")))
@@ -1772,6 +1774,98 @@ fn review_space_invite(data_dir: &Path, sid: &str, cid: &str) -> Result<ExitCode
     Ok(ExitCode::SUCCESS)
 }
 
+fn review_space_revocation(data_dir: &Path, sid: &str, mid: &str) -> Result<ExitCode, String> {
+    const INVALID: &str = "Could not verify the Space and member. No removal requested.";
+    const UNKNOWN: &str = "Removal unconfirmed. Check 'wbg spaces list' before retrying.";
+    let valid_account = |id: &str| {
+        id.parse::<wbg_crypto::AccountId>()
+            .is_ok_and(|account| account.to_wbg0_string() == id)
+    };
+    if sid.is_empty()
+        || sid.starts_with('-')
+        || !sid
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        || !valid_account(mid)
+    {
+        return Err(
+            "Use wbg spaces revoke SPACE_ID MEMBER_ID with the full WBG0 account ID.".into(),
+        );
+    }
+    if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+        return Err(
+            "Removing a Space member requires a terminal for both input and stderr.".into(),
+        );
+    }
+    let base = format!("/api/v1/spaces/{}", percent_encode_segment(sid));
+    let post = |action: &str, body: Value, failure: &str| -> Result<Value, String> {
+        let (status, reply) =
+            send_ipc_request(data_dir, "POST", &format!("{base}/{action}"), Some(&body))
+                .map_err(|_| failure.to_owned())?;
+        match status {
+            200 => Ok(reply),
+            403 => Err("Unlock the Space owner's vault to remove a member.".into()),
+            404 => Err("Removal review unavailable. Check the Space and member IDs and update the host if necessary.".into()),
+            409 => Err("The Space or member changed. Check 'wbg spaces list' and review again.".into()),
+            _ => Err(failure.into()),
+        }
+    };
+    let review = post("revoke-review", json!({"member_id": mid}), INVALID)?;
+    let name = review["space_name"]
+        .as_str()
+        .filter(|n| !n.trim().is_empty())
+        .ok_or(INVALID)?;
+    let owner = review["owner_id"].as_str().ok_or(INVALID)?;
+    let epoch = review["epoch"].as_u64().filter(|&n| n > 0).ok_or(INVALID)?;
+    let next_epoch = epoch.checked_add(1).ok_or(INVALID)?;
+    let verified = review["verified"].as_bool().ok_or(INVALID)?;
+    let alias = match review.get("alias") {
+        Some(Value::String(alias)) => format!("{alias:?}"),
+        Some(Value::Null) if !verified => "No saved alias".to_owned(),
+        _ => return Err(INVALID.into()),
+    };
+    let members = review["members"].as_array().ok_or(INVALID)?;
+    let mut previous = "";
+    for member in members {
+        let id = member.as_str().ok_or(INVALID)?;
+        if id <= previous || !valid_account(id) {
+            return Err(INVALID.into());
+        }
+        previous = id;
+    }
+    if review["space_id"] != sid
+        || review["member_id"] != mid
+        || owner == mid
+        || !members.iter().any(|id| id == owner)
+        || !members.iter().any(|id| id == mid)
+    {
+        return Err(INVALID.into());
+    }
+    let verification = if verified { "verified" } else { "unverified" };
+    eprintln!(
+        "Remove a member from Space {name:?} ({sid:?})?\nOwner {owner}\nCurrent members: {} (epoch {epoch})\nMember {alias} ({verification})\nFull account ID {mid}",
+        members.len()
+    );
+    if space_record_flag(&review, "legacy_record").ok_or(INVALID)? {
+        eprintln!("{LEGACY_SPACE_WARNING}");
+    }
+    eprintln!(
+        "This rotates the Space keys and blocks new invitations to this account until you lift the revocation.\n\
+         Offline devices may retain access until they receive the update. This cannot erase copies saved elsewhere."
+    );
+    confirm_terminal_action("REVOKE", "Cancelled. No removal requested.")?;
+    let reply = post(
+        "revoke-reviewed",
+        json!({"member_id": mid, "review": review, "confirm": true}),
+        UNKNOWN,
+    )?;
+    if reply["space_id"] != sid || reply["new_epoch"].as_u64() != Some(next_epoch) {
+        return Err(UNKNOWN.into());
+    }
+    println!("{}", json!({"space_id": sid, "new_epoch": next_epoch}));
+    Ok(ExitCode::SUCCESS)
+}
+
 // Keep responses valid JSON for scripts. JSON already escapes ASCII
 // controls, but names can also contain C1 controls or direction overrides.
 fn terminal_json(value: &Value) -> String {
@@ -2891,22 +2985,24 @@ fn execute_subcommand(
                             Some(v) => v,
                             None => pop_positional(&mut rest, "member_id")?,
                         };
-                        let mut request = json!({ "member_id": mid });
-                        if let Some(epoch) = epoch {
-                            if !rest.is_empty()
-                                || [&sid, &mid]
-                                    .iter()
-                                    .any(|id| id.trim().is_empty() || id.starts_with('-'))
-                            {
-                                return Err("usage: wbg spaces lift-revocation SPACE_ID MEMBER_ID --epoch EPOCH".into());
+                        let Some(epoch) = epoch else {
+                            if !rest.is_empty() {
+                                return Err("Use wbg spaces revoke SPACE_ID MEMBER_ID.".into());
                             }
-                            request["expected_epoch"] = json!(epoch);
+                            return review_space_revocation(data_dir, &sid, &mid);
+                        };
+                        if !rest.is_empty()
+                            || [&sid, &mid]
+                                .iter()
+                                .any(|id| id.trim().is_empty() || id.starts_with('-'))
+                        {
+                            return Err("usage: wbg spaces lift-revocation SPACE_ID MEMBER_ID --epoch EPOCH".into());
                         }
                         let seg = percent_encode_segment(&sid);
                         (
                             "POST",
-                            format!("/api/v1/spaces/{seg}/{sub}"),
-                            Some(request),
+                            format!("/api/v1/spaces/{seg}/lift-revocation"),
+                            Some(json!({"member_id": mid, "expected_epoch": epoch})),
                             None,
                         )
                     }
@@ -3646,6 +3742,8 @@ fn usage_text() -> &'static str {
         "  spaces invite <SPACE_ID> <CONTACT_ID> [--review]\n",
         "    Terminal input prompts for review. With redirected input, invitations grant access immediately.\n",
         "    Use --review to require a terminal for input and stderr. Enter cancels.\n",
+        "  spaces revoke <SPACE_ID> <MEMBER_ID>   Owners can remove a member and rotate Space keys.\n",
+        "    Review the full account ID in a terminal. Type REVOKE to confirm or press Enter to cancel.\n",
         "  spaces lift-revocation <SPACE_ID> <MEMBER_ID> --epoch <EPOCH>\n",
         "    Use the current epoch from 'wbg spaces list'. Lifting a revocation grants no access.\n",
         "    A separate invitation can share earlier messages.\n",

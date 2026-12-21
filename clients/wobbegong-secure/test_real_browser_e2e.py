@@ -1739,12 +1739,14 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                 page_alice.locator("#btn-open-space-invite").click()
                 expect(page_alice.locator("#inspector-members-pane")).to_be_visible()
                 contact_picker = page_alice.locator("#space-invite-contact-select")
-                selected = contact_picker.select_option(label="marlin (Verified)")
+                selected = contact_picker.select_option(value=bob_id)
                 reef_rail = page_alice.get_by_title("Reef Research (Epoch #1)")
                 # Reselecting the current Space refreshes the same pane as a background event.
                 reef_rail.click()
                 expect(contact_picker).to_have_value(selected[0], timeout=1000)
                 page_alice.locator('#space-invite-form button[type="submit"]').click()
+                expect(page_alice.locator("#space-invite-account")).to_have_text(bob_id)
+                page_alice.locator("#space-invite-confirm").click()
                 expect(page_alice.locator("#space-invite-output-wrap")).to_be_visible(
                     timeout=15000
                 )
@@ -1933,8 +1935,14 @@ class RealBrowserGuiE2ETests(unittest.TestCase):
                 page_alice.locator("#btn-open-space-revoke").click()
                 expect(page_alice.locator("#inspector-members-pane")).to_be_visible()
                 page_alice.locator(
-                    "#space-members-list button", has_text="Revoke"
+                    "#space-members-list button", has_text="Review removal"
                 ).first.click()
+                expect(page_alice.locator("#space-revoke-recipient")).to_contain_text("marlin")
+                expect(page_alice.locator("#space-revoke-account")).to_have_text(bob_id)
+                expect(page_alice.locator("#space-revoke-space")).to_contain_text("Reef Research")
+                expect(page_alice.locator("#space-revoke-cancel")).to_be_focused()
+                expect(page_alice.locator("#space-epoch-badge")).to_have_text("Epoch #1")
+                page_alice.locator("#space-revoke-confirm").click()
                 expect(page_alice.locator("#space-epoch-badge")).to_have_text(
                     "Epoch #2", timeout=15000
                 )

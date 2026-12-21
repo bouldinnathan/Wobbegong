@@ -1011,6 +1011,7 @@ impl fmt::Debug for JoinSpaceRequest {
 
 /// Request body for `POST /api/v1/spaces/{space_id}/revoke`.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RevokeSpaceMemberRequest {
     /// Member `AccountId` to cryptographically evict.
     pub member_id: String,

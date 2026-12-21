@@ -572,10 +572,21 @@
             <div class="inspector-section-title">WHO CAN READ THIS SPACE</div>
             <div id="space-members-list" class="space-members-list"></div>
             <form id="space-revoke-form" class="revoke-manual-form hidden" autocomplete="off">
-              <p class="muted-note">Revoking access rotates the Space keys and blocks new invitations to this member. They may keep earlier copies.</p>
               <label class="field-label" for="space-revoke-member-input">Remove by member account ID</label>
-              <input type="text" id="space-revoke-member-input" class="field-input" placeholder="Member account ID" required>
-              <button type="submit" class="btn btn-danger btn-sm btn-block">Revoke access and rotate keys</button>
+              <input type="text" id="space-revoke-member-input" class="field-input" placeholder="Member account ID" spellcheck="false" required>
+              <button type="submit" id="space-revoke-submit" class="btn btn-danger-outline btn-sm btn-block" aria-controls="space-revoke-review">Review removal</button>
+              <p id="space-revoke-status" class="muted-note" role="status" tabindex="-1"></p>
+              <section id="space-revoke-review" class="stack-form hidden" aria-label="Review member removal">
+                <strong id="space-revoke-recipient" dir="auto"></strong>
+                <code id="space-revoke-account" class="code-break" dir="ltr"></code>
+                <p id="space-revoke-space"></p>
+                <p id="space-revoke-impact" class="muted-note">Removing this member rotates the Space keys and blocks new invitations until you allow them again. It cannot erase copies they saved.</p>
+                <p id="space-revoke-record-warning" class="space-record-warning"></p>
+                <div class="inline-row">
+                  <button type="button" id="space-revoke-cancel" class="btn btn-sm btn-secondary" aria-describedby="space-revoke-recipient space-revoke-account space-revoke-space">Cancel</button>
+                  <button type="button" id="space-revoke-confirm" class="btn btn-sm btn-danger" aria-describedby="space-revoke-recipient space-revoke-account space-revoke-space space-revoke-impact space-revoke-record-warning">Remove member</button>
+                </div>
+              </section>
             </form>
           </div>
           <section id="space-exclusions" class="inspector-card hidden" aria-labelledby="space-exclusions-title">

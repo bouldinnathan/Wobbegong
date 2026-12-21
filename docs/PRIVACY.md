@@ -412,6 +412,21 @@ access directly.
 
 ## Development build after v0.1.4 — Space removal
 
+As the Space owner, open **Inspector → Members**. Choose **Review removal**
+beside a member or paste their full account ID and choose **Review removal**.
+Check the Space, account ID and verification status. Choose **Cancel** to
+leave access unchanged or **Remove member** to confirm. An account removed
+from your DM contacts can still belong to the Space. Check the full ID when
+there is no saved contact name.
+
+In a terminal, run `wbg spaces revoke SPACE_ID MEMBER_ID`. Press Enter to
+cancel or type `REVOKE` to confirm. Redirected input cannot confirm removal.
+The browser and CLI both require a new review if the owner, Space name,
+membership, epoch or displayed contact details change before confirmation.
+An older host cannot complete a reviewed removal. The direct removal API
+remains available to programs with the host's local IPC capability. A
+paired browser cannot call it.
+
 Removing someone rotates the Space keys and blocks invitations to that
 account in this Space. The restriction survives a restart. To reconsider,
 the owner opens **Inspector → Members → Excluded from this Space**, checks

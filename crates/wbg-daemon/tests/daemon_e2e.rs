@@ -11923,7 +11923,7 @@ async fn full_blind_relay_e2ee_protocol_and_revocation_flow() {
 
     // 2. Spawn Alice, Bob, and Eve (`relay_enabled = false`) — NONE of them ever connect
     //    directly to each other; ALL traffic transits exclusively through `relay`!
-    let alice = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join("alice"), false))
+    let mut alice = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join("alice"), false))
         .await
         .unwrap();
     let bob = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join("bob"), false))
@@ -12887,12 +12887,30 @@ async fn full_blind_relay_e2ee_protocol_and_revocation_flow() {
             json!({ "contact_id": bob_id }),
         )
         .await;
+    let revoke = format!("/api/v1/spaces/{}/revoke", pct_seg(&space_id));
+    let preview = format!("{revoke}-review");
+    let commit = format!("{revoke}-reviewed");
+    let (code, earlier) = alice_api.post(&preview, json!({"member_id": bob_id})).await;
+    assert_eq!(code, 200);
     let (_, eve_sp_inv) = alice_api
         .post(
             &format!("/api/v1/spaces/{}/invite", pct_seg(&space_id)),
             json!({ "contact_id": eve_id }),
         )
         .await;
+
+    // Eve's invitation changes the audience without advancing the epoch.
+    assert_eq!(earlier["epoch"], 1);
+    assert_eq!(
+        alice_api
+            .post(
+                &commit,
+                json!({"member_id": bob_id, "review": earlier, "confirm": true})
+            )
+            .await
+            .0,
+        409
+    );
 
     let bob_join = bob_api
         .reviewed_space_join(&bob_sp_inv["space_invite_code"])
@@ -13270,12 +13288,32 @@ async fn full_blind_relay_e2ee_protocol_and_revocation_flow() {
 
     // 7. Cryptographic Member Revocation (`Epoch 1 -> Epoch 2`)!
     // Alice revokes Eve -> rotates SpaceEpochKey to Epoch 2 wrapped ONLY for `[Alice, Bob]`.
-    let (rev_code, rev_resp) = alice_api
-        .post(
-            &format!("/api/v1/spaces/{}/revoke", pct_seg(&space_id)),
-            json!({ "member_id": eve_id }),
+    let ui = alice
+        .spawn_ui_gateway("127.0.0.1:0".parse().unwrap())
+        .await
+        .unwrap();
+    let cookie = pair_ui_gateway(&alice, ui).await;
+    let post = async |path: &str, body: Value| {
+        let (code, _, bytes) =
+            ui_gateway_request(ui, "POST", path, Some(&cookie), Some(&body)).await;
+        (
+            code,
+            serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
         )
-        .await;
+    };
+    let target = json!({"member_id": eve_id});
+    assert_eq!(bob_api.post(&preview, target.clone()).await.0, 403);
+    assert_eq!(post(&revoke, target.clone()).await.0, 404);
+    let (code, review) = post(&preview, target).await;
+    assert_eq!(code, 200);
+    assert_eq!(review["member_id"], eve_id);
+    assert_eq!(review["owner_id"], alice_id);
+    assert_eq!(review["members"].as_array().unwrap().len(), 3);
+    let removal =
+        |id: &str, confirm: bool| json!({"member_id": id, "review": review, "confirm": confirm});
+    assert_eq!(post(&commit, removal(&eve_id, false)).await.0, 400);
+    assert_eq!(post(&commit, removal(&bob_id, true)).await.0, 409);
+    let (rev_code, rev_resp) = post(&commit, removal(&eve_id, true)).await;
     assert_eq!(rev_code, 200);
     assert_eq!(rev_resp["new_epoch"], 2);
 

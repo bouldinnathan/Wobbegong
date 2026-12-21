@@ -827,6 +827,7 @@ class MockWbgdHandler(http.server.BaseHTTPRequestHandler):
                 "epoch": 1,
                 "owner_id": owner_id,
                 "members": [owner_id],
+                "legacy_record": body.get("name") == "Reef Lab",
                 "channels": [],
             }
             st.spaces[space_id] = space
@@ -885,10 +886,23 @@ class MockWbgdHandler(http.server.BaseHTTPRequestHandler):
             )
             return
 
-        if path.startswith("/api/v1/spaces/") and path.endswith("/revoke"):
-            space_id = unquote(path[len("/api/v1/spaces/") : -len("/revoke")])
+        if path.startswith("/api/v1/spaces/") and path.endswith(("/revoke", "/revoke-review", "/revoke-reviewed")):
+            space_id = unquote(path.split("/")[-2])
             member_id = str(body.get("member_id", ""))
             space = st.spaces[space_id]
+            contact = st.contacts.get(member_id, {})
+            review = {
+                "space_id": space_id, "space_name": space["name"], "epoch": space["epoch"],
+                "owner_id": space["owner_id"], "members": sorted(space["members"]),
+                "member_id": member_id, "alias": contact.get("alias"), "verified": contact.get("verified", False),
+                "legacy_record": space["legacy_record"],
+            }
+            if path.endswith("/revoke-review"):
+                self._send_json(200, review)
+                return
+            if path.endswith("/revoke-reviewed") and (body.get("review") != review or body.get("confirm") is not True):
+                self._send_json(409, {"error": "conflict"})
+                return
             space["members"] = [m for m in space["members"] if m != member_id]
             space.setdefault("revoked_members", []).append(member_id)
             space["epoch"] = int(space["epoch"]) + 1
@@ -2664,6 +2678,9 @@ let nextRelayReport = null;
 const relayScheduleCalls = [];
 const seedCalls = [];
 const spaceMembershipCalls = [];
+const revokeReviewCalls = [];
+let rejectNextRevoke = false;
+let mismatchRevokeRoster = false;
 const spaceEntryCalls = [];
 const spaceRemovalCalls = [];
 const spaceExportCalls = [];
@@ -3793,7 +3810,12 @@ globalThis.window = {
         }));
       });
     }
-    if (path.startsWith("/api/v1/spaces/") && ["/invite", "/revoke", "/lift-revocation"].some(end => path.endsWith(end))) {
+    if (path.endsWith("/revoke-review")) revokeReviewCalls.push({ path, body: JSON.parse(init.body) });
+    if (path.endsWith("/revoke-reviewed") && rejectNextRevoke) {
+      rejectNextRevoke = false;
+      return Response.json({ error: "conflict" }, { status: 409 });
+    }
+    if (path.startsWith("/api/v1/spaces/") && ["/invite", "/revoke", "/revoke-reviewed", "/lift-revocation"].some(end => path.endsWith(end))) {
       spaceMembershipCalls.push({ path, body: JSON.parse(init.body) });
     }
     if (["/api/v1/spaces/join-review", "/api/v1/spaces/join", "/api/v1/spaces/dismiss"].includes(path)) {
@@ -3826,6 +3848,10 @@ globalThis.window = {
     }
     const headers = Object.assign({}, init.headers || {}, { Cookie: cookieHeader });
     const response = await globalThis.fetch(baseUrl + path, Object.assign({}, init, { headers }));
+    if (path.endsWith("/revoke-review") && mismatchRevokeRoster) {
+      const review = await response.json();
+      return Response.json({ ...review, members: [...review.members, "WBG0:unseen"] });
+    }
     if (path === "/api/v1/spaces/joined-space-local/remove-local" && response.ok) {
       return new Promise(resolve => { releaseSpaceRemoval = () => resolve(response); });
     }
@@ -3835,7 +3861,6 @@ globalThis.window = {
     }
     if (path === "/api/v1/spaces" && init.method === "GET" && response.ok) {
       const snapshot = await response.json();
-      for (const space of snapshot.spaces) if (space.name === "Reef Lab") space.legacy_record = true;
       return Response.json({ ...snapshot, invitations: pendingSpaces });
     }
     if (peerChannelMessage && path.startsWith("/api/v1/channels/") && path.endsWith("/messages") && response.ok) {
@@ -9602,7 +9627,57 @@ if (!isDeepStrictEqual(spaceMembershipCalls[0]?.body, { contact_id: bobAlertsCon
   throw new Error("Confirm must send the reviewed identity and exact Space membership snapshot");
 }
 await waitForUi(() => spaceAudience.textContent.includes("All 2 Space members"), "Missing test Space member");
-await findNodes(spaceRoster, n => n.tagName === "BUTTON")[0].click();
+const rosterReview = () => findNodes(spaceRoster, n => n.tagName === "BUTTON")[0].click();
+const revokeCancel = byId.get("space-revoke-cancel");
+const revokeConfirm = byId.get("space-revoke-confirm");
+const revokeInput = byId.get("space-revoke-member-input");
+const revokeBase = spaceMembershipCalls[0].path.slice(0, -"/invite".length);
+const expectedRemoval = { ...expectedReview, space_id: revokeBase.split("/").at(-1), space_name: "Reef Lab",
+  members: [spaceOwnerId, bobAlertsContact].sort(), member_id: bobAlertsContact, legacy_record: true };
+await rosterReview();
+if (!isDeepStrictEqual(revokeReviewCalls, [{ path: revokeBase + "/revoke-review", body: { member_id: bobAlertsContact } }]) ||
+    spaceControlHidden("space-revoke-review") || document.activeElement !== revokeCancel ||
+    !byId.get("space-revoke-recipient").textContent.includes("cara · Verified") ||
+    byId.get("space-revoke-account").textContent !== bobAlertsContact ||
+    !byId.get("space-revoke-space").textContent.includes("Reef Lab") ||
+    !byId.get("space-revoke-record-warning").textContent.includes("including removals") || spaceMembershipCalls.length !== 1) {
+  throw new Error("Review the Space, alias, verification and full account before removing a member");
+}
+await revokeCancel.click();
+await revokeConfirm.click();
+if (spaceMembershipCalls.length !== 1 || !spaceControlHidden("space-revoke-review") ||
+    byId.get("space-revoke-account").textContent || revokeInput.value) throw new Error("Cancel must discard removal authority");
+mismatchRevokeRoster = true;
+await rosterReview();
+mismatchRevokeRoster = false;
+await revokeConfirm.click();
+if (!spaceControlHidden("space-revoke-review") || spaceMembershipCalls.length !== 1) {
+  throw new Error("An unseen member invalidates removal even at the same epoch");
+}
+const manualReview = async () => {
+  revokeInput.value = bobAlertsContact;
+  await revokeInput.dispatch("input");
+  await byId.get("space-revoke-form").dispatch("submit");
+};
+await manualReview();
+revokeInput.value = spaceOwnerId;
+await revokeInput.dispatch("input");
+await revokeConfirm.click();
+if (!spaceControlHidden("space-revoke-review") || spaceMembershipCalls.length !== 1) throw new Error("Edited removal must be reviewed again");
+await manualReview();
+rejectNextRevoke = true;
+await revokeConfirm.click();
+await revokeConfirm.click();
+if (rejectNextRevoke || spaceMembershipCalls.length !== 1 || !spaceControlHidden("space-revoke-review") ||
+    !byId.get("space-revoke-status").textContent.includes("Review removal again")) {
+  throw new Error("Stale approval cannot trigger a retry or an unreviewed removal");
+}
+await manualReview();
+await revokeConfirm.click();
+if (!isDeepStrictEqual(spaceMembershipCalls[1], { path: revokeBase + "/revoke-reviewed",
+    body: { member_id: bobAlertsContact, review: expectedRemoval, confirm: true } })) {
+  throw new Error("Remove only the explicitly confirmed member using the entire review");
+}
 await waitForUi(() => excludedAction("Allow invitations again"), "Owner must see the excluded member");
 byId.get("space-invite-contact-manual").value = bobAlertsContact;
 await byId.get("space-invite-form").dispatch("submit");
