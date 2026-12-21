@@ -30,6 +30,10 @@ pub(crate) enum LinkCommand {
         invitation: String,
     },
     List,
+    Label {
+        id: String,
+        label: String,
+    },
     Status {
         id: Option<String>,
     },
@@ -113,6 +117,20 @@ fn random_key() -> Result<Key> {
 
 fn node_id(router: &Key) -> String {
     format!("router-{}", hex::encode(&router[..8]))
+}
+
+fn account_link(vault: &VaultDb, id: &str) -> Result<(Key, Key, bool)> {
+    let mut matching = vault
+        .router_links()?
+        .into_iter()
+        .filter(|(key, _, _)| node_id(key) == id);
+    let link = matching
+        .next()
+        .ok_or_else(|| DaemonError::NotFound("linked router".into()))?;
+    if matching.next().is_some() {
+        return Err(invalid());
+    }
+    Ok(link)
 }
 
 fn proof(
@@ -497,19 +515,36 @@ impl DaemonCore {
         session: &watch::Receiver<()>,
         command: LinkCommand,
     ) -> Result<Value> {
-        let links = self
-            .with_link_vault(session, |v| Ok(v.router_links()?))
-            .await?;
         let mut check = None;
         let (id, action) = match command {
             LinkCommand::Link { invitation } => {
                 return self.request_link(session, invitation).await;
             }
             LinkCommand::List => {
-                let nodes = links.into_iter().map(|(router, _, confirmed)| {
-                    json!({"id":node_id(&router), "state":if confirmed {"linked"} else {"pending"}})
+                let links = self
+                    .with_link_vault(session, |v| Ok(v.router_link_summaries()?))
+                    .await?;
+                let nodes = links.into_iter().map(|(router, confirmed, label)| {
+                    let mut entry = json!({"id":node_id(&router), "state":if confirmed {"linked"} else {"pending"}});
+                    if let Some(label) = label {
+                        entry["label"] = Value::String(label);
+                    }
+                    entry
                 }).collect::<Vec<_>>();
                 return Ok(json!({"nodes":nodes}));
+            }
+            LinkCommand::Label { id, label } => {
+                self.with_link_vault(session, |v| {
+                    let (router, controller, _) = account_link(v, &id)?;
+                    Ok(v.set_router_link_label(router, controller, &label)?)
+                })
+                .await?;
+                let state = if label.is_empty() {
+                    "cleared"
+                } else {
+                    "labeled"
+                };
+                return Ok(json!({"id":id, "state":state}));
             }
             LinkCommand::Status { id: Some(id) } => (id, Some(RouterAction::Status)),
             LinkCommand::Traffic { id } => (id, Some(RouterAction::Traffic)),
@@ -537,13 +572,9 @@ impl DaemonCore {
             LinkCommand::Forget { id } => (id, None),
             _ => return Err(invalid()),
         };
-        let mut matching = links.into_iter().filter(|(key, _, _)| node_id(key) == id);
-        let (router, controller, confirmed) = matching
-            .next()
-            .ok_or_else(|| DaemonError::NotFound("linked router".into()))?;
-        if matching.next().is_some() {
-            return Err(invalid());
-        }
+        let (router, controller, confirmed) = self
+            .with_link_vault(session, |v| account_link(v, &id))
+            .await?;
         let Some(action) = action else {
             self.with_link_vault(session, |v| Ok(v.forget_router_link(router, controller)?))
                 .await?;

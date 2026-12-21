@@ -2423,6 +2423,33 @@ async fn router_claim_requires_both_hosts_and_survives_restart_until_revoked() {
     assert_eq!(status, 200, "first claim request");
     let id = pending["id"].as_str().unwrap();
     let command = |action: &str| json!({"action":action,"id":id});
+    let label = |text: &str| json!({"action":"label","id":id,"label":text});
+    let list = json!({"action":"list"});
+    assert_eq!(
+        ui_gateway_request(ui, "POST", nodes, Some(&cookie), Some(&label("private")))
+            .await
+            .0,
+        404
+    );
+    assert_eq!(
+        api.post(nodes, label("  NAS (Étage_2).  ")).await,
+        (200, json!({"id":id,"state":"labeled"}))
+    );
+    for bad in ["  ", "hidden\n", "a\u{202e}b", "\u{3164}", &"x".repeat(41)] {
+        assert_eq!(api.post(nodes, label(bad)).await.0, 400);
+    }
+    assert_eq!(
+        api.post(nodes, list.clone()).await.1["nodes"],
+        json!([{"id":id, "state":"pending", "label":"NAS (Étage_2)."}])
+    );
+    assert_eq!(
+        api.post(nodes, label("")).await,
+        (200, json!({"id":id,"state":"cleared"}))
+    );
+    assert_eq!(
+        api.post(nodes, list.clone()).await.1["nodes"],
+        json!([{"id":id, "state":"pending"}])
+    );
     let private = (200, json!({"id":id,"state":"unavailable"}));
     assert_eq!(owner.post(host, share.clone()).await.0, 403);
     assert_eq!(
@@ -2598,12 +2625,15 @@ async fn router_claim_requires_both_hosts_and_survives_restart_until_revoked() {
         true
     );
     assert_eq!(owner.get(uploads).await.1["paused"], true);
+    // This is an account-local edit. The router can be completely offline.
+    router.shutdown().await;
+    assert_eq!(api.post(nodes, label("Spare-1")).await.0, 200);
     assert_eq!(api.post("/api/v1/account/lock", json!({})).await.0, 200);
+    assert_eq!(api.post(nodes, label("locked")).await.0, 403);
     assert_eq!(api.post(nodes, command("resume")).await.0, 403);
     assert_eq!(api.post(nodes, command("traffic")).await.0, 403);
     assert_eq!(api.post(nodes, verify(true)).await.0, 403);
     client.shutdown().await;
-    router.shutdown().await;
 
     let router = DaemonHandle::spawn(cfg).await.unwrap();
     assert_eq!(router.peer_spec(), pin);
@@ -2617,8 +2647,8 @@ async fn router_claim_requires_both_hosts_and_survives_restart_until_revoked() {
     let api = IpcTestClient::from_handle(&client);
     unlock_existing(&api).await;
     assert_eq!(
-        api.post(nodes, json!({"action":"list"})).await.1["nodes"],
-        json!([{"id":id,"state":"linked"}])
+        api.post(nodes, list.clone()).await.1["nodes"],
+        json!([{"id":id,"state":"linked","label":"Spare-1"}])
     );
     let hop = router.overlay().local_route_hop();
     tokio::time::timeout(Duration::from_secs(4), async {
@@ -2646,6 +2676,7 @@ async fn router_claim_requires_both_hosts_and_survives_restart_until_revoked() {
     assert_eq!(owner.get(traffic).await.1["sharing_seconds_left"], 0);
     assert_eq!(owner.get(uploads).await.1["paused"], true);
     assert_eq!(api.post(nodes, link).await.0, 403);
+    assert_eq!(api.post(nodes, label("stale")).await.0, 404);
     let offer = owner.post(host, issue).await.1;
     let pending = api
         .post(
@@ -2654,6 +2685,11 @@ async fn router_claim_requires_both_hosts_and_survives_restart_until_revoked() {
         )
         .await
         .1;
+    // A fresh controller for the same router must not inherit its former label.
+    assert_eq!(
+        api.post(nodes, list.clone()).await.1["nodes"],
+        json!([{"id":id,"state":"pending"}])
+    );
     assert_eq!(
         owner
             .post(host, json!({"action":"approve","code":pending["code"]}))
@@ -2674,10 +2710,12 @@ async fn router_claim_requires_both_hosts_and_survives_restart_until_revoked() {
         api.post(nodes, command("resume")).await.1["state"],
         "unavailable"
     );
+    assert_eq!(api.post(nodes, label("Revoked")).await.0, 200);
     assert_eq!(
         api.post(nodes, command("forget")).await.1["state"],
         "forgotten"
     );
+    assert_eq!(api.post(nodes, list).await.1["nodes"], json!([]));
     assert_eq!(router.peer_spec(), pin);
     client.shutdown().await;
     router.shutdown().await;
@@ -9186,18 +9224,36 @@ async fn dm_retention_is_prospective_local_and_resists_late_edits() {
     assert_eq!(api.post(RETENTION, setting(revision, 2)).await.0, 400);
     assert_eq!(api.post(RETENTION, setting(revision, 7)).await.0, 200);
     assert_eq!(api.post(RETENTION, setting(revision, 0)).await.0, 409);
-    send(&api, &contact, "permanent after cancelling").await;
+    assert!(old.get("local_expires_at_ms").is_none());
+    let timed = send(&api, &contact, "permanent after cancelling").await;
     let active = api.get(CONTACTS).await.1;
+    let seven_days = timed["local_expires_at_ms"].as_u64().unwrap();
+    assert_eq!(
+        timed["local_expiry_revision"],
+        active["dm_retention"]["revision"]
+    );
+    assert!(seven_days > active["dm_retention"]["as_of_ms"].as_u64().unwrap() + 6 * DAY);
     assert_eq!(active["dm_retention"]["days"][&contact], 7);
     let cancel = setting(&active["dm_retention"]["revision"], 0);
     assert_eq!(api.post(RETENTION, cancel).await.0, 200);
     let off = api.get(CONTACTS).await.1;
     assert_eq!(off["dm_retention"]["days"], json!({}));
+    let path = format!("/api/v1/dms/{}/messages", pct_seg(&contact));
+    let (status, history) = api.get(&path).await;
+    assert_eq!(status, 200);
+    assert!(
+        history["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m.get("local_expires_at_ms").is_none())
+    );
     let enable = setting(&off["dm_retention"]["revision"], 1);
     assert_eq!(api.post(RETENTION, enable).await.0, 200);
     send(&api, &contact, "temporary outgoing").await;
     wait_until(WAIT, || async { hits(&other, "temporary").await == 1 }).await;
     let incoming = send(&other, account, "temporary incoming").await;
+    assert!(incoming.get("local_expires_at_ms").is_none());
     wait_until(WAIT, || async { hits(&api, "temporary").await == 2 }).await;
 
     // Advance just the stopped vault's sweep clock. The peer stays online.

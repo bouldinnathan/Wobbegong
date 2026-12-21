@@ -812,6 +812,12 @@ pub struct MessageView {
     /// Only the current edited channel text is covered. Older snapshots may lack a proof.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit_verified: Option<bool>,
+    /// Device-local DM expiry. Never sent in a conversation payload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_expires_at_ms: Option<u64>,
+    /// Policy revision when this deadline was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_expiry_revision: Option<u64>,
 }
 
 /// Formats [`ReceiptState`] in canonical `PascalCase` expected by `WBG_E2E_SPEC.md` and `ui/app.js`.

@@ -122,6 +122,37 @@ You can also run `wbg nodes list` to find the saved ID. The list shows
 the last confirmed state. Use `wbg nodes status ID` for a live check,
 replacing `ID` with the complete value starting with `router-`.
 
+### Pick a saved router by number
+
+On the account computer, unlock the vault and run this in a private
+terminal with the development build.
+
+```sh
+wbg nodes manage
+```
+
+Choose a row number, check the router ID and type one action. Pressing
+Enter without a choice exits. Run the command again for another action.
+
+| Action | What happens |
+| --- | --- |
+| `label` | Give the router a private name such as `Home NAS`. Use up to 40 letters, numbers, spaces, periods, hyphens, underscores or parentheses. |
+| `status` | Contact this router to check approval, uptime and upload settings. |
+| `report` | Ask this router for activity during an authorized sharing window. |
+| `pause` or `resume` | Confirm a change to new media uploads. Message forwarding continues. A local pause or drain still applies. |
+
+Listing routers and changing a name work offline. Names belong to this
+account’s encrypted vault. Only the interactive manager displays them.
+Scripts using `wbg nodes list` still receive IDs and states. Anyone using
+the full host capability can access the labels while the vault is unlocked.
+Names need not be unique, so verify the displayed ID before changing settings.
+
+If you already know the ID, run `wbg nodes label ID`. At the label prompt
+press Enter to keep the name or type `/clear` and confirm to remove it.
+Forgetting or unlinking removes the name with the local control key.
+
+### Revoke or change router access
+
 Each link uses a separate control key in the encrypted account vault.
 The router stores its public counterpart. The router checks a fresh
 signed request for each operation. It never needs your account passphrase

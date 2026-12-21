@@ -7991,8 +7991,15 @@ impl DaemonCore {
             None
         };
 
+        let deadline = if rec.scope_kind == MessageScopeKind::Dm && !rec.deleted {
+            vault.dm_deadline(&rec.message_id)?
+        } else {
+            None
+        };
         Ok(MessageView {
             message_id: rec.message_id.clone(),
+            local_expires_at_ms: deadline.map(|(at, _)| at),
+            local_expiry_revision: deadline.map(|(_, revision)| revision),
             scope_kind: rec.scope_kind.as_str().to_string(),
             scope_id: rec.scope_id.clone(),
             thread_root_id: rec.thread_root_id.clone(),

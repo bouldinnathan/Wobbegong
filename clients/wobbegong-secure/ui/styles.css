@@ -1496,6 +1496,12 @@ body.pairing {
   font-family: var(--font-mono);
 }
 
+.msg-local-expiry {
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
 /* Honest 4-Stage Cryptographic Receipt Badges */
 .receipt-badge {
   display: inline-flex;

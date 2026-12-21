@@ -2533,7 +2533,7 @@ class FakeElement {
   contains(node) { return this === node || this.children.some((child) => child.contains?.(node)); }
   scrollIntoView(options) { this.scrolledIntoView = options; }
   querySelector(sel) {
-    if (sel === ".receipt-badge" || sel === ".msg-actions" || sel === ".msg-footer-bar") {
+    if (sel === ".receipt-badge" || sel === ".msg-actions" || sel === ".msg-footer-bar" || sel === ".msg-local-expiry") {
       return findNodes(this, node => node.classList?.contains(sel.slice(1)))[0] || null;
     }
     const key = sel === "[data-dm-retry]" ? "dmRetry" : sel === "[data-offline-dm]" ? "offlineDm" : null;
@@ -2811,7 +2811,8 @@ const videoRelayChecks = [];
 const attachmentRelayChecks = [];
 let nextRelayCheck = null;
 const relayGoalChanges = [];
-let retentionSnapshot = { revision: 0, days: {} };
+const retentionCutoff = 1700000000000;
+let retentionSnapshot = { revision: 0, days: {}, as_of_ms: retentionCutoff };
 const retentionChanges = [];
 const dmEstimateCalls = [];
 let dmEstimateOverride = null;
@@ -3860,7 +3861,7 @@ globalThis.window = {
       const days = { ...retentionSnapshot.days };
       if (request.days) days[request.contact_id] = request.days;
       else delete days[request.contact_id];
-      retentionSnapshot = { revision: request.revision + 1, days };
+      retentionSnapshot = { revision: request.revision + 1, days, as_of_ms: retentionCutoff };
       return Response.json(retentionSnapshot);
     }
     if (path === "/api/v1/contacts/relay-copy-goal" && init.method === "POST") {
@@ -4099,6 +4100,10 @@ globalThis.window = {
             abort: () => controller.error(new Error("Disconnected")),
             retentionChanged: () => controller.enqueue(new TextEncoder().encode(
               JSON.stringify({ event: "dm_retention_updated", data: retentionSnapshot }) + "\n")),
+            timedDm: (message_id, local_expires_at_ms, local_expiry_revision) => controller.enqueue(new TextEncoder().encode(
+              JSON.stringify({ event: "dm_message", data: { contact_id: bobAlertsContact, message_id,
+                sender_id: "WBG0:local_acct_01", body: "Timed note", receipt_state: "ReadByRecipient",
+                local_expires_at_ms, local_expiry_revision } }) + "\n")),
             reaction: (message_id, reactions) => controller.enqueue(new TextEncoder().encode(
               JSON.stringify({ event: "reaction_update", data: { message_id, reactions } }) + "\n")),
             channelEdit: (message_id, body, edited_at_ms, edit_verified) => controller.enqueue(new TextEncoder().encode(
@@ -6162,7 +6167,7 @@ if (clipboardWrites.length !== reportCopies + 1) throw new Error("A stale report
   if (!warning.textContent.includes("unsent") || !warning.textContent.includes("7 days") || retentionChanges.length) {
     throw new Error("Review must explain irreversible local expiry before any write");
   }
-  retentionSnapshot = { revision: 1, days: { [bobAlertsContact]: 30 } };
+  retentionSnapshot = { revision: 1, days: { [bobAlertsContact]: 30 }, as_of_ms: retentionCutoff };
   fixtureEventStream.retentionChanged();
   await waitForUi(() => days.value === "30" && confirm.disabled, "A live policy change must invalidate the review");
   await confirm.click();
@@ -6170,14 +6175,22 @@ if (clipboardWrites.length !== reportCopies + 1) throw new Error("A stale report
     throw new Error("An outdated confirmation must never replace another browser's settings");
   }
   await review(7);
-  retentionSnapshot = { revision: 2, days: { [bobAlertsContact]: 1 } };
+  retentionSnapshot = { revision: 2, days: { [bobAlertsContact]: 1 }, as_of_ms: retentionCutoff };
   await confirm.click();
   if (retentionChanges.length !== 1 || days.value !== "1" || !confirm.disabled ||
       !byId.get("dm-retention-status").textContent.includes("changed")) {
     throw new Error("A stale revision must refresh the saved duration without automatic retries");
   }
+  const deadline = id => messageCardById(id)?.querySelector(".msg-local-expiry");
+  const later = retentionCutoff + 60000;
+  fixtureEventStream.timedDm("original-timer", later, 2);
+  await waitForUi(() => deadline("original-timer")?.textContent.includes("this vault only"),
+    "An individual DM must identify its local expiry");
   await review(7);
   await confirm.click();
+  if (deadline("original-timer")?.dateTime !== new Date(later).toISOString()) {
+    throw new Error("Changing the default duration must not recalculate a saved deadline");
+  }
   if (!isDeepStrictEqual(retentionChanges[1], { account_id: "WBG0:local_acct_01", contact_id: bobAlertsContact,
       revision: 2, days: 7, confirm: true }) || badge.classList.contains("hidden") || !badge.textContent.includes("7 days")) {
     throw new Error("Only the reviewed account, DM and duration should be saved");
@@ -6194,10 +6207,21 @@ if (clipboardWrites.length !== reportCopies + 1) throw new Error("A stale report
   }
   await contactButton("cara").click();
   await badge.click();
+  fixtureEventStream.timedDm("due-timer", retentionCutoff, 3);
+  fixtureEventStream.timedDm("future-timer", later, 3);
+  await waitForUi(() => deadline("future-timer") && deadline("due-timer"), "Missing saved deadlines");
   await review(0);
   await confirm.click();
   if (retentionChanges.length !== 3 || retentionChanges[2].days !== 0 || !badge.classList.contains("hidden")) {
     throw new Error("Turning off local expiry must require fresh confirmation");
+  }
+  if (deadline("future-timer") || !deadline("due-timer")) {
+    throw new Error("Off must cancel only deadlines after the vault host's cutoff");
+  }
+  fixtureEventStream.timedDm("late-timer", later, 3);
+  await waitForUi(() => messageCardById("late-timer"), "Missing delayed DM after Off");
+  if (deadline("late-timer") || deadline("future-timer")) {
+    throw new Error("A delayed response must not restore canceled timers");
   }
 }
 

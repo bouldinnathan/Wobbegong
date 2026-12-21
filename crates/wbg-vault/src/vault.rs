@@ -176,7 +176,8 @@ CREATE TABLE IF NOT EXISTS linked_routers (
     router_pk BLOB PRIMARY KEY NOT NULL CHECK (length(router_pk) = 32),
     controller_pk BLOB UNIQUE NOT NULL CHECK (length(controller_pk) = 32),
     controller_seed BLOB NOT NULL CHECK (length(controller_seed) = 32),
-    confirmed INTEGER NOT NULL DEFAULT 0 CHECK (confirmed IN (0, 1))
+    confirmed INTEGER NOT NULL DEFAULT 0 CHECK (confirmed IN (0, 1)),
+    label TEXT CHECK (length(label) BETWEEN 1 AND 40)
 );
 
 CREATE TABLE IF NOT EXISTS call_sequence_reservations (
@@ -700,6 +701,9 @@ impl fmt::Debug for VaultDb {
 pub struct DmRetention {
     /// Durable change counter used to reject stale reviews.
     pub revision: u64,
+    /// Whole-second vault clock used to distinguish due and future timers.
+    #[serde(default)]
+    pub as_of_ms: u64,
     /// Lifetime of newly saved messages, in 24-hour days, by contact ID.
     pub days: BTreeMap<String, u8>,
 }
@@ -1287,6 +1291,60 @@ impl VaultDb {
         )?;
         let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// List the account's router keys, confirmation states and private labels.
+    /// Controller material is unnecessary for display.
+    ///
+    /// # Errors
+    /// Returns an error if the encrypted link metadata cannot be read.
+    pub fn router_link_summaries(&self) -> Result<Vec<([u8; 32], bool, Option<String>)>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare("SELECT router_pk, confirmed, label FROM linked_routers ORDER BY router_pk")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Label this exact pending or confirmed controller in the account vault
+    /// only. An empty string clears the label. Forgetting the row removes it.
+    ///
+    /// # Errors
+    /// Rejects unsafe or oversized labels, a replaced link and database failures.
+    pub fn set_router_link_label(
+        &self,
+        router: [u8; 32],
+        controller: [u8; 32],
+        input: &str,
+    ) -> Result<()> {
+        let label = input.trim();
+        // Check controls before trimming. Some invisible Hangul fillers are
+        // classified as letters, and alphabetic combining marks can be invisible.
+        let allowed = |c: char| {
+            matches!(c, ' ' | '.' | '-' | '_' | '(' | ')')
+                || (c.is_alphanumeric()
+                    && !matches!(c, '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}')
+                    && c.escape_debug().count() == 1)
+        };
+        if !input.is_empty()
+            && (label.is_empty()
+                || input
+                    .chars()
+                    .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+                || label.chars().count() > 40
+                || !label.chars().all(allowed))
+        {
+            return Err(VaultError::InvalidInput(
+                "invalid private router label".into(),
+            ));
+        }
+        if self.lock_conn()?.execute(
+            "UPDATE linked_routers SET label = NULLIF(?3, '') WHERE router_pk = ?1 AND controller_pk = ?2",
+            params![router.as_slice(), controller.as_slice(), label],
+        )? == 0 {
+            return Err(VaultError::NotFound("router link".into()));
+        }
+        Ok(())
     }
 
     /// Signs a router control request with the exact pending or confirmed link.
@@ -2660,10 +2718,40 @@ impl VaultDb {
     /// Returns an error on database read failure.
     pub fn dm_retention(&self) -> Result<DmRetention> {
         let conn = self.lock_conn()?;
-        Self::read_dm_retention(&conn)
+        Self::read_dm_retention(&conn, Self::timer_now(&conn)?)
     }
 
-    fn read_dm_retention(conn: &Connection) -> Result<DmRetention> {
+    fn timer_now(conn: &Connection) -> Result<u64> {
+        let now = conn.query_row("SELECT unixepoch() * 1000", [], |row| row.get(0))?;
+        sql_to_u64(now, "DM timer clock")
+    }
+
+    /// Return the local DM deadline and current policy revision together.
+    ///
+    /// # Errors
+    /// Returns an error if the timer or policy tables cannot be read.
+    pub fn dm_deadline(&self, message_id: &str) -> Result<Option<(u64, u64)>> {
+        let conn = self.lock_conn()?;
+        let timer: Option<(i64, i64)> = conn
+            .query_row(
+                "SELECT e.expires_at_ms, r.revision FROM dm_expirations e
+                 CROSS JOIN dm_retention_revision r
+                 WHERE e.message_id = ?1 AND r.singleton = 1",
+                [message_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        timer
+            .map(|(deadline, revision)| {
+                Ok((
+                    sql_to_u64(deadline, "DM deadline")?,
+                    sql_to_u64(revision, "DM timer revision")?,
+                ))
+            })
+            .transpose()
+    }
+
+    fn read_dm_retention(conn: &Connection, as_of_ms: u64) -> Result<DmRetention> {
         let revision = conn.query_row(
             "SELECT revision FROM dm_retention_revision WHERE singleton = 1",
             [],
@@ -2674,7 +2762,11 @@ impl VaultDb {
         let days = stmt
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
-        Ok(DmRetention { revision, days })
+        Ok(DmRetention {
+            revision,
+            as_of_ms,
+            days,
+        })
     }
 
     /// Sets a local timer prospectively. Zero cancels only future deadlines
@@ -2711,6 +2803,7 @@ impl VaultDb {
         )? {
             return Err(VaultError::NotFound("contact".into()));
         }
+        let as_of_ms = Self::timer_now(&tx)?;
         if days == 0 {
             tx.execute(
                 "DELETE FROM dm_retention WHERE contact_id = ?1",
@@ -2719,10 +2812,10 @@ impl VaultDb {
             // The insert trigger schedules whole-second deadlines. Keep due
             // rows blocking transfers until the next sweep redacts them.
             tx.execute(
-                "DELETE FROM dm_expirations WHERE expires_at_ms > unixepoch() * 1000
+                "DELETE FROM dm_expirations WHERE expires_at_ms > ?2
                  AND message_id IN
                  (SELECT message_id FROM messages WHERE scope_kind = 'dm' AND scope_id = ?1)",
-                [contact_id],
+                params![contact_id, u64_to_sql(as_of_ms, "DM timer clock")?],
             )?;
         } else {
             tx.execute(
@@ -2731,7 +2824,7 @@ impl VaultDb {
                 params![contact_id, days],
             )?;
         }
-        let saved = Self::read_dm_retention(&tx)?;
+        let saved = Self::read_dm_retention(&tx, as_of_ms)?;
         tx.commit()?;
         Ok(Some(saved))
     }
@@ -6675,6 +6768,15 @@ fn initialize_connection(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(SCHEMA_SQL)?;
     ensure_messages_edited_at_column(&tx)?;
+    if !tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('linked_routers') WHERE name = 'label')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )? {
+        tx.execute_batch(
+            "ALTER TABLE linked_routers ADD COLUMN label TEXT CHECK (length(label) BETWEEN 1 AND 40);",
+        )?;
+    }
     // Legacy rows remain NULL. Opening a vault never invents an agreement.
     if !tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('spaces') WHERE name = 'house_rules_v1')",

@@ -748,6 +748,10 @@ can see whether content is temporary, saved or provider-hosted.
 - [ ] NODE-10 Provide separately limited headless, container, NAS and Home Assistant deployment. Verify upgrades preserve node identity, configured limits and user storage.
 - [ ] NODE-11 Show private per-device contributions by service and time. Separate verified capacity, assigned work and sponsorship. Avoid double credit and allow disputes.
 
+In development builds, [pick a saved router by number](ROUTER_LINKS.md#pick-a-saved-router-by-number)
+with `wbg nodes manage`. You can give it a private local name offline.
+Viewing a live status or shared activity contacts only the selected router.
+
 NODE-11 has a [private seven-day report](ROUTER_LINKS.md#check-whether-the-router-is-doing-work)
 on each router. It separates message forwarding, mailbox activity, complete
 encrypted copies and part reads, grouped by claim state. An operator can
@@ -977,6 +981,8 @@ no credit. Keep payouts, markets and outside compute disabled.
   and reactions. The sender rechecks the deadline before forwarding.
   Turning a timer off preserves overdue deadlines until cleanup, so it
   cannot restore an expired attachment or release a queued edit.
+  Development builds show each DM’s actual local deadline. The vault
+  supplies the cutoff time for cancellations across paired browsers.
   After a missed removal, reconnecting cleared an inactive DM's cached
   search excerpt. An inventory reply delayed past deletion could no
   longer restore the filename or its actions.

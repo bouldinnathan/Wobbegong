@@ -4406,6 +4406,8 @@ fn usage_text() -> &'static str {
         "  router claim [start|status|approve|cancel]  Link this router to one account. Start is the default\n",
         "  router unclaim             Revoke the linked account here and keep the router identity\n",
         "  nodes link                 Paste a private claim invitation into a hidden terminal prompt\n",
+        "  nodes manage               Pick a saved router by number in a private terminal\n",
+        "  nodes label ID             Set a private label at the prompt. Type /clear to remove it\n",
         "  nodes list                 List this account's pending and linked routers\n",
         "  nodes status ID            Check approval, upload settings and uptime\n",
         "  nodes report [ID]          Show activity shared by one linked router. Omit ID for a single link\n",

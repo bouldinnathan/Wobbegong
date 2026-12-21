@@ -1061,10 +1061,19 @@ fn expired_dm_media_loses_access_before_cleanup_but_keeps_independent_grants() {
             .unwrap()
     };
     assert!(held(deadline) && !source("future", due));
-    vault.set_dm_retention(contact, 0, 1).unwrap().unwrap();
+    let (future_at, revision) = vault.dm_deadline("future").unwrap().unwrap();
+    let off = vault.set_dm_retention(contact, 0, 1).unwrap().unwrap();
+    assert!(deadline <= off.as_of_ms && off.as_of_ms < future_at);
+    assert_eq!(revision + 1, off.revision);
+    assert_eq!(vault.dm_deadline("future").unwrap(), None);
+    assert_eq!(
+        vault.dm_deadline("timed").unwrap(),
+        Some((deadline, off.revision))
+    );
     assert!(held(deadline) && !source("timed", deadline) && !allowed(2, deadline));
     assert!(source("future", due));
     assert_eq!(vault.expire_local_dms(due, normalize).unwrap().len(), 1);
+    assert_eq!(vault.dm_deadline("timed").unwrap(), None);
     assert!(vault.get_message("timed").unwrap().unwrap().deleted);
     assert_eq!(vault.get_message("future").unwrap().unwrap(), future);
     assert!(allowed(1, due) && !allowed(2, due));

@@ -1071,6 +1071,7 @@
       }
     }
     const scopeKind = String(raw.scope_kind || defaultScopeKind || "dm").toLowerCase();
+    const scopeId = String(raw.scope_id || raw.contact_id || raw.channel_id || defaultScopeId || "");
     const deleted = Boolean(raw.deleted || raw.tombstoned);
     let editedAtMs = null;
     if (raw.edited_at_ms !== undefined && raw.edited_at_ms !== null) {
@@ -1079,7 +1080,8 @@
     return {
       message_id: String(msgId),
       scope_kind: scopeKind,
-      scope_id: String(raw.scope_id || raw.contact_id || raw.channel_id || defaultScopeId || ""),
+      scope_id: scopeId,
+      localExpiry: !deleted && scopeKind === "dm" ? dmExpiry(raw, scopeId) : null,
       thread_root_id: raw.thread_root_id || null,
       reply_to_id: raw.reply_to_id || null,
       sender_id: String(raw.sender_id || raw.author_id || "unknown"),
@@ -1282,7 +1284,8 @@
   function mergeMessageChange(row, change) {
     if (row.deleted || row.tombstoned) return;
     if (change.deleted) {
-      Object.assign(row, { deleted: true, body: "", attachments: [], embed: null, edited_at_ms: null, edit_verified: false });
+      Object.assign(row, { deleted: true, body: "", attachments: [], embed: null, edited_at_ms: null,
+        edit_verified: false, localExpiry: null });
     } else if (!keepExistingEdit(row, change)) {
       row.body = change.body;
       row.edited_at_ms = change.edited_at_ms;
@@ -1420,6 +1423,7 @@
       list[idx] = Object.assign({}, prev, msg, {
         receipt_state: maxReceiptState(prev.receipt_state, msg.receipt_state),
         deleted: mergedDeleted,
+        localExpiry: mergedDeleted ? null : (msg.localExpiry ?? prev.localExpiry),
         edited_at_ms: mergedDeleted ? null : version.edited_at_ms,
         edit_verified: !mergedDeleted && hasVerifiedEdit(version),
         body: mergedDeleted ? "" : version.body,
@@ -3895,12 +3899,53 @@
     renderDmRetention();
   }
 
+  function dmExpiry(raw, contactId) {
+    const at = raw.local_expires_at_ms;
+    const revision = raw.local_expiry_revision;
+    if (!Number.isSafeInteger(at) || at <= 0 || !Number.isFinite(new Date(at).getTime()) ||
+        !Number.isSafeInteger(revision) || revision < 0) return null;
+    const settings = state.dmRetention;
+    // Late history or send responses must not revive an old timer after Off → On.
+    if (settings && revision < (settings.since.get(contactId) ?? settings.revision)) return null;
+    if (settings && !settings.days.has(contactId) && revision <= settings.revision && at > settings.asOf) return null;
+    return { at, revision };
+  }
+
   function applyDmRetention(snapshot) {
     if (!state.unlocked || !Number.isSafeInteger(snapshot?.revision) ||
         snapshot.revision <= (state.dmRetention?.revision ?? -1) ||
         !snapshot.days || typeof snapshot.days !== "object" || Array.isArray(snapshot.days) ||
         !Object.values(snapshot.days).every(days => [1, 7, 30].includes(days))) return;
-    state.dmRetention = { revision: snapshot.revision, days: new Map(Object.entries(snapshot.days)) };
+    const { revision } = snapshot;
+    const asOf = Number.isSafeInteger(snapshot.as_of_ms) && snapshot.as_of_ms > 0 ? snapshot.as_of_ms : 0;
+    const days = new Map(Object.entries(snapshot.days));
+    const since = new Map();
+    const previous = state.dmRetention;
+    for (const id of days.keys()) {
+      // Changing duration keeps timers. A reconnect that skipped updates
+      // may hide an Off/On cycle, so rely on the fresh history page then.
+      const continuous = previous?.days.has(id) &&
+        (!state.missedEvents || revision === previous.revision + 1);
+      since.set(id, continuous ? previous.since.get(id) : revision);
+    }
+    state.dmRetention = { revision, days, since, asOf };
+    const removed = new Set();
+    const cancel = msg => {
+      const expiry = msg?.localExpiry;
+      if (!expiry || expiry.revision > revision || expiry.at <= asOf) return;
+      if (!days.has(msg.scope_id) || expiry.revision < since.get(msg.scope_id)) {
+        msg.localExpiry = null;
+        removed.add(msg.message_id);
+      }
+    };
+    for (const [key, messages] of state.messagesByScope) {
+      if (key.startsWith("dm:")) messages.forEach(cancel);
+    }
+    for (const draft of state.composeDrafts.values()) cancel(draft.reply);
+    // Avoid rebuilding cards and interrupting playback or an active editor.
+    if (removed.size) for (const card of el("message-timeline").children) {
+      if (removed.has(card.dataset.messageId)) card.querySelector(".msg-local-expiry")?.remove();
+    }
     renderDmRetention();
   }
 
@@ -13037,6 +13082,10 @@
     }
   }
 
+  const dmExpiryTime = new Intl.DateTimeFormat(undefined, {
+    year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit",
+  });
+
   function buildMessageCard(msg, allMessages, options) {
     const inThreadDrawer = Boolean(options && options.inThreadDrawer);
     const listId = !inThreadDrawer ? "message-timeline" :
@@ -13104,6 +13153,14 @@
     }
 
     if (msg.scope_kind === "dm" && !msg.deleted) {
+      if (msg.localExpiry) {
+        const date = new Date(msg.localExpiry.at);
+        const deadline = makeEl("time", "msg-local-expiry",
+          "Auto-delete in this vault only · " + dmExpiryTime.format(date));
+        deadline.dateTime = date.toISOString();
+        deadline.title = "Local time. If the vault is locked, deletion waits until the next unlock.";
+        authorRow.appendChild(deadline);
+      }
       const badge = makeEl("span");
       const unconfirmed = setDmReceiptBadge(badge, msg);
       authorRow.appendChild(badge);

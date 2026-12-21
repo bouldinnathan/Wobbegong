@@ -359,6 +359,12 @@ It applies to both sent and received messages saved in this conversation
 after you enable it. Each 24-hour day counts from when this vault saves
 the message. A delayed delivery gets its full time here.
 
+In a development build, each timed DM shows the local date and time
+scheduled for removal from this vault. An older message can have a
+different deadline or no timer at all. The app uses the vault host’s
+clock to decide which timers are due. Your contact does not receive
+your deadline or timer settings.
+
 Changing the duration leaves existing deadlines alone. Choosing **Off**
 and confirming cancels only timers that have time left for this DM.
 Expired messages stay scheduled for removal even if the cleanup check

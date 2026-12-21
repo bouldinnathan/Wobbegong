@@ -97,7 +97,9 @@ its fingerprint with its operator. No public router is selected automatically.
 on both routers. The operator who sees **incoming** verifies the other
 router’s fingerprint, then runs `wbg router approve`. Check for **return
 forwarding available** on the outgoing side. See [two-router DMs](docs/ROUTER_LINKS.md)
-if the message or its receipt stays pending.
+if the message or its receipt stays pending. On development builds, run
+[`wbg router doctor --dm`](docs/ROUTER_LINKS.md#if-messages-only-travel-one-way)
+on each router to see what to check next.
 
 The service starts at boot. Automatic setup checks the selected network
 interface again on startup and waits if no private address is available.
@@ -105,8 +107,11 @@ Existing installations keep their settings and identity. Restrict inbound
 access to trusted LAN or VPN peers. The installer leaves firewall rules
 unchanged. See [router exposure and emergency shutdown](docs/ROUTER_LINKS.md#public-exposure-review).
 Development builds after v0.1.4 support [optional router linking](docs/ROUTER_LINKS.md#link-your-own-router)
-for checking uptime and pausing new media uploads. Contribution credit is
-still planned. A router can keep helping without an account.
+for checking uptime and pausing new media uploads. On your account
+computer, run [`wbg nodes manage`](docs/ROUTER_LINKS.md#pick-a-saved-router-by-number)
+to choose a linked router by number or give it a private name.
+Contribution credit is still planned. A router can keep helping without
+an account.
 
 Display your router's address and fingerprint to share with other users.
 
