@@ -730,8 +730,11 @@ no credit. Keep payouts, markets and outside compute disabled.
   a later worker pass. Other permitted destinations can proceed while
   the exact approved address and key are unavailable.
   [Scheduled repairs](MEDIA.md#maintain-a-relay-copy-in-the-background)
-  now show the last reported expiry and offer an explicit offline save.
-  A missing date stays unknown. A past date alone never proves deletion.
+  now show the last reported expiry and warn when a router with a complete
+  copy is winding down. The warning and expiry survived reopening the vault.
+  A check of two complete copies made no upload. Users can queue an offline
+  save or choose another destination. A missing date stays unknown.
+  A past date alone never proves deletion.
   Sponsorship, grace and coordinated handoff still need work.
 
 - [ ] STORE-15 Support separate quotas on disks, NAS and authorized cloud stores. Check actual retrieval, owner withdrawal and correlated failures, including a whole operator going offline.

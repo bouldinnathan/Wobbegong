@@ -918,6 +918,13 @@ that destination. A disconnected router can leave an older date on screen.
 A copy may disappear sooner or still be available after that date. An
 unknown date gives no assurance of continued storage.
 
+**Reported complete · Router winding down** means the router reported
+all parts but its operator is preparing to stop. The CLI shows
+`reported_complete_draining`. The schedule keeps its normal timing.
+It will not move your file to another router automatically. Save a copy
+now or use the attachment’s **Relay copy** menu to schedule a repair on
+another router you trust.
+
 Choose **Queue offline save** to try to keep a copy on this device, then
 **View queue** to follow progress. This uses your local media allowance.
 Opening the list makes no download request. The date alone never starts a

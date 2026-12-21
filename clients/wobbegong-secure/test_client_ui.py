@@ -2744,7 +2744,7 @@ const seedId = "a".repeat(32);
 let seedJobs = null;
 let holdRelaySchedules = false;
 let releaseRelaySchedules = null;
-let repairExpiry;
+let repairReport;
 const repairSaveCalls = [];
 let repairQueueReads = 0;
 const videoCopyStatusCalls = [];
@@ -3940,9 +3940,9 @@ globalThis.window = {
     if (path === "/api/v1/spaces/joined-space-local/remove-local" && response.ok) {
       return new Promise(resolve => { releaseSpaceRemoval = () => resolve(response); });
     }
-    if (path === "/api/v1/media/relay-repairs" && response.ok && repairExpiry !== undefined) {
+    if (path === "/api/v1/media/relay-repairs" && response.ok && repairReport) {
       const { jobs } = await response.json();
-      return Response.json({ jobs: jobs.map(job => ({ ...job, expires_at_ms: repairExpiry })) });
+      return Response.json({ jobs: jobs.map(job => ({ ...job, ...repairReport })) });
     }
     if (path === "/api/v1/spaces" && init.method === "GET" && response.ok) {
       const snapshot = await response.json();
@@ -8342,21 +8342,25 @@ if (relayScheduleCalls.length !== 1 ||
     relayScheduleCalls[0].body.relay_spec !== handoffDestinationSpec ||
     relayScheduleCalls[0].body.user_consented !== true ||
     !collectText(relaySchedules).includes("Reported complete") ||
+    collectText(relaySchedules).includes("winding down") ||
     !collectText(relaySchedules).includes("Expiry unknown") ||
     collectText(relaySchedules).includes(handoffDestinationSpec.split("#")[1]) || videoRequests().length !== 2) {
   throw new Error("Scheduling must preserve the exact selected relay and display a compact, honest report");
 }
 await document.dispatch("keydown", { key: "Escape" });
 await byId.get("vault-status-pill").click();
-repairExpiry = relayDeadline;
+repairReport = { last_result: "reported_complete_draining", expires_at_ms: relayDeadline };
 const scheduleDownloads = mediaDownloads.length;
+const scheduleReads = relayVerifyCalls.length;
 await byId.get("btn-manage-relay-repairs").click();
 const repairAction = text => findNodes(relaySchedules, n => n.tagName === "BUTTON" && n.textContent === text)[0];
 const saveFromRepair = repairAction("Queue offline save");
 if (!saveFromRepair || saveFromRepair.disabled || !collectText(relaySchedules).includes("Last reported expiry " + statedDate) ||
+    !collectText(relaySchedules).includes("Reported complete · Router winding down") ||
+    !collectText(relaySchedules).includes("another router") || relayVerifyCalls.length !== scheduleReads || videoRequests().length !== 2 ||
     !collectText(relaySchedules).includes("Copies can disappear sooner") || repairSaveCalls.length || repairQueueReads ||
     mediaDownloads.length !== scheduleDownloads || relayScheduleCalls.length !== 1) {
-  throw new Error("A reported deadline must offer an optional offline save without starting a transfer");
+  throw new Error("A winding-down router must show its deadline and optional save without starting a transfer");
 }
 await saveFromRepair.click();
 if (!isDeepStrictEqual(repairSaveCalls, [{ path: "/api/v1/messages/seed-read-msg-1/attachments/1/queue-offline",
@@ -8373,9 +8377,10 @@ if (!byId.get("modal-relay-repairs").classList.contains("hidden") || relaySchedu
     document.activeElement !== byId.get("btn-offline-saves") || repairSaveCalls.length !== 1 || repairQueueReads !== 1) {
   throw new Error("View queue must replace the repair dialog and retire its old controls");
 }
-repairExpiry = Date.now() - 86400000;
+repairReport = { expires_at_ms: Date.now() - 86400000 };
 await byId.get("btn-manage-relay-repairs").click();
-if (!collectText(relaySchedules).includes("Last reported expiry " + new Date(repairExpiry).toLocaleString()) ||
+if (!collectText(relaySchedules).includes("Last reported expiry " + new Date(repairReport.expires_at_ms).toLocaleString()) ||
+    collectText(relaySchedules).includes("winding down") ||
     !collectText(relaySchedules).includes("That date has passed") || repairSaveCalls.length !== 1 ||
     !byId.get("modal-vault").classList.contains("hidden") || !byId.get("offline-save-queue").classList.contains("hidden")) {
   throw new Error("Past dates must not imply a guaranteed copy or leave the previous queue open");

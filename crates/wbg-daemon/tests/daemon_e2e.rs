@@ -8913,7 +8913,8 @@ async fn partial_repair_source(
     part: wbg_crypto::EncryptedChunk,
     reading: Arc<Notify>,
     release: Arc<Semaphore>,
-    small_probes: mpsc::UnboundedSender<u32>,
+    small_calls: mpsc::UnboundedSender<(&'static str, u32)>,
+    draining_expiry: Option<u64>,
 ) -> wbg_overlay::OverlayNode {
     let relay = wbg_overlay::OverlayNode::bind_loopback(true).await.unwrap();
     let part = Arc::new(part);
@@ -8922,7 +8923,7 @@ async fn partial_repair_source(
             let part = Arc::clone(&part);
             let reading = Arc::clone(&reading);
             let release = Arc::clone(&release);
-            let small_probes = small_probes.clone();
+            let small_calls = small_calls.clone();
             Box::pin(async move {
                 match call {
                     // Both sources already hold the separate one-byte video plus its tag.
@@ -8930,12 +8931,18 @@ async fn partial_repair_source(
                         ciphertext_bytes: 17,
                         ..
                     } => {
-                        small_probes.send(part.chunk_index).unwrap();
+                        small_calls.send(("probe", part.chunk_index)).unwrap();
                         AppReply::ReplicaProbeResult {
                             availability: wbg_overlay::ReplicaAvailability::Complete,
                             present: Vec::new(),
-                            expires_at_ms: None,
-                            draining: false,
+                            expires_at_ms: draining_expiry,
+                            draining: draining_expiry.is_some(),
+                        }
+                    }
+                    AppCall::ReplicaStageChunk { .. } => {
+                        small_calls.send(("upload", part.chunk_index)).unwrap();
+                        AppReply::Error {
+                            message: "Unexpected upload".into(),
                         }
                     }
                     AppCall::ReplicaProbe { .. } => AppReply::ReplicaProbeResult {
@@ -9036,14 +9043,19 @@ async fn scheduled_repair_combines_partial_sources_and_honors_in_flight_deletion
         .unwrap();
     let reading = Arc::new(Notify::new());
     let release = Arc::new(Semaphore::new(0));
-    let (small_probes, mut checked) = mpsc::unbounded_channel();
+    let (small_calls, mut checked) = mpsc::unbounded_channel();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let expiry = u64::try_from(now.as_millis()).unwrap() + 630_000;
     let mut sources = Vec::new();
     for part in &chunks[..2] {
         let source = partial_repair_source(
             part.clone(),
             reading.clone(),
             release.clone(),
-            small_probes.clone(),
+            small_calls.clone(),
+            (part.chunk_index == 0).then_some(expiry),
         )
         .await;
         client
@@ -9056,10 +9068,6 @@ async fn scheduled_repair_combines_partial_sources_and_honors_in_flight_deletion
     let destination = wbg_overlay::OverlayNode::bind_loopback(true).await.unwrap();
     let (writes, mut received) = mpsc::unbounded_channel();
     let last_part = chunks.last().unwrap().chunk_index;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap();
-    let expiry = u64::try_from(now.as_millis()).unwrap() + 630_000;
     let probes = Arc::new(AtomicUsize::new(0));
     let probe_counter = probes.clone();
     destination
@@ -9166,7 +9174,7 @@ async fn scheduled_repair_combines_partial_sources_and_honors_in_flight_deletion
             && job_by_id(&jobs, &second["id"])["last_result"] == "reported_complete"
     })
     .await;
-    assert_eq!(checked.try_recv().unwrap(), 1);
+    assert_eq!(checked.try_recv().unwrap(), ("probe", 1));
     assert_eq!(
         job_by_id(&api.get(JOBS).await.1, &second["id"]).get("expires_at_ms"),
         Some(&Value::Null)
@@ -9178,10 +9186,18 @@ async fn scheduled_repair_combines_partial_sources_and_honors_in_flight_deletion
         (200, first.clone())
     );
     wait_until(WAIT, || async {
-        job_by_id(&api.get(JOBS).await.1, &first["id"])["last_result"] == "reported_complete"
+        job_by_id(&api.get(JOBS).await.1, &first["id"])["last_result"]
+            == "reported_complete_draining"
     })
     .await;
-    assert_eq!(checked.try_recv().unwrap(), 0);
+    assert_eq!(checked.try_recv().unwrap(), ("probe", 0));
+    let draining = job_by_id(&api.get(JOBS).await.1, &first["id"]);
+    assert_eq!(draining["expires_at_ms"], expiry);
+    assert_eq!(draining["next_check_ms"], expiry + 1_000);
+    assert!(
+        checked.is_empty(),
+        "a withdrawal warning triggered a transfer"
+    );
 
     // This wake must skip both recent successes and resume the multipart repair.
     // Count every destination write, including any late or duplicate part.
@@ -9216,6 +9232,13 @@ async fn scheduled_repair_combines_partial_sources_and_honors_in_flight_deletion
     peer.shutdown().await;
     let reopened = VaultDb::open_existing(&tmp.path().join("owner"), b"relay-repair-test").unwrap();
     let schedules = reopened.list_relay_repairs().unwrap();
+    assert!(
+        schedules
+            .iter()
+            .any(|entry| entry.id == first["id"].as_i64().unwrap()
+                && entry.last_result == "reported_complete_draining"
+                && entry.expires_at_ms == Some(expiry))
+    );
     let saved = schedules
         .iter()
         .find(|entry| entry.message_id == retained)

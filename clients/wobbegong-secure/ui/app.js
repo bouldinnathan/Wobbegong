@@ -10231,7 +10231,9 @@
       row.appendChild(makeEl("strong", "", name));
       row.appendChild(makeEl("p", "muted-note", relay));
       const next = job.next_check_ms > Date.now() ? " · Next check after " + formatTimestamp(job.next_check_ms) : "";
-      const outcome = RELAY_REPAIR_OUTCOMES[job.last_result] ?? "Unknown status";
+      const draining = job.last_result === "reported_complete_draining";
+      const outcome = draining ? "Reported complete · Router winding down" :
+        RELAY_REPAIR_OUTCOMES[job.last_result] ?? "Unknown status";
       const waiting = job.last_result === "destination_unavailable" && !next;
       row.appendChild(makeEl("p", "muted-note", waiting ? outcome +
         ". Repair stays due. In Mesh, reconnect the same address and key and allow media uploads. No other destination is used." :
@@ -10247,6 +10249,11 @@
       // access to the exact attachment again when the user requests a save.
       if (!message?.deleted && nonemptyText(job.message_id) &&
           Number.isSafeInteger(job.attachment_index) && job.attachment_index >= 0) {
+        if (draining) {
+          row.appendChild(makeEl("p", "muted-note", view.target
+            ? "Queue an offline save now or choose another router above for repair."
+            : "Queue an offline save now or schedule a repair on another router from the file in your DM."));
+        }
         const mime = message?.attachments?.[job.attachment_index]?.mime;
         row.appendChild(renderOfflineSaveOption(job.message_id, job.attachment_index, name, mime?.startsWith("video/")));
       }

@@ -831,7 +831,14 @@ impl DaemonCore {
                 .await;
             match reports.first() {
                 Some(report) if report.availability == ReplicaAvailability::Complete => {
-                    return ("reported_complete", report.expires_at_ms);
+                    // Withdrawal is advisory. A complete copy needs no upload,
+                    // and a temporary seed keeps its existing probe result.
+                    let outcome = if access.job_id.is_some() && report.draining {
+                        "reported_complete_draining"
+                    } else {
+                        "reported_complete"
+                    };
+                    return (outcome, report.expires_at_ms);
                 }
                 None => return ("destination_unchecked", None),
                 _ => {}
