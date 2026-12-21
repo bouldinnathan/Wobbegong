@@ -9571,6 +9571,78 @@ async fn saved_dm_estimate_counts_shared_payloads_once_and_respects_removal() {
     owner.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn encrypted_file_restore_requires_a_matching_live_dm() {
+    let tmp = TempDir::new().unwrap();
+    let (owner, peer, contact) = media_dm_pair(tmp.path(), "dm-file-copy-test").await;
+    let api = IpcTestClient::from_handle(&owner);
+    let raw = vec![0x54; wbg_crypto::MEDIA_CHUNK_BYTES + 123];
+    let (status, draft) = api.post("/api/v1/media/upload", json!({
+        "filename":"local-only.bin","mime":"application/octet-stream","data_b64":STANDARD.encode(&raw)
+    })).await;
+    assert_eq!(status, 200);
+    let (status, sent) = api
+        .post(
+            &format!("/api/v1/dms/{}/send", pct_seg(&contact)),
+            json!({"body":"Test backup","attachments":[draft["attachment"]]}),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let message = sent["message"]["message_id"].as_str().unwrap();
+    let id = pct_seg(message);
+    let attachment = format!("/api/v1/messages/{id}/attachments/0");
+    let file = tmp.path().join("test.wbgmedia");
+    let copy = |op: &str| {
+        Command::new(env!("CARGO_BIN_EXE_wbg"))
+            .arg("--data-dir")
+            .arg(tmp.path().join("owner"))
+            .args(["media", op, message, "0"])
+            .arg(&file)
+            .arg("--consent")
+            .output()
+            .unwrap()
+    };
+    let backup = copy("backup-file");
+    assert!(
+        backup.status.success(),
+        "{}",
+        String::from_utf8_lossy(&backup.stderr)
+    );
+    assert!(!copy("backup-file").status.success());
+    let mut bytes = std::fs::read(&file).unwrap();
+    assert_eq!(bytes.len(), b"WBGDMEDIA\x01".len() + raw.len() + 2 * 16);
+    let remove = format!("{attachment}/remove-local");
+    assert_eq!(api.post(&remove, json!({})).await.1["removed_chunks"], 2);
+    bytes[84] ^= 1;
+    std::fs::write(&file, &bytes).unwrap();
+    assert!(!copy("restore-file").status.success());
+    let export = format!("{attachment}/export");
+    let local = json!({"allow_relay":false});
+    assert_ne!(api.post(&export, local.clone()).await.0, 200);
+    bytes[84] ^= 1;
+    std::fs::write(&file, &bytes).unwrap();
+    let restored = copy("restore-file");
+    assert!(
+        restored.status.success(),
+        "{}",
+        String::from_utf8_lossy(&restored.stderr)
+    );
+    assert_eq!(
+        api.post(&export, local).await.1["data_b64"],
+        STANDARD.encode(raw)
+    );
+    assert_eq!(api.post(&remove, json!({})).await.1["removed_chunks"], 2);
+    assert_eq!(
+        api.post(&format!("/api/v1/messages/{id}/delete"), json!({}))
+            .await
+            .0,
+        200
+    );
+    assert!(!copy("restore-file").status.success());
+    peer.shutdown().await;
+    owner.shutdown().await;
+}
+
 async fn partial_repair_source(
     part: wbg_crypto::EncryptedChunk,
     reading: Arc<Notify>,

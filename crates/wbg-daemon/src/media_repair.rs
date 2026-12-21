@@ -3,6 +3,7 @@
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use tokio::{sync::watch, task::JoinHandle};
 use wbg_crypto::{
@@ -142,8 +143,21 @@ pub(crate) enum RelayCopyRoute {
 
 enum RepairSource {
     Local,
+    Backup(Vec<u8>),
     Relay(RouteHop),
     LocalOrRelay(Vec<RouteHop>),
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum FileCopyRequest {
+    Backup {
+        user_consented: bool,
+    },
+    Restore {
+        user_consented: bool,
+        ciphertext: String,
+    },
 }
 
 pub(crate) struct ReplicaRepairAccess<'a> {
@@ -368,6 +382,68 @@ impl DaemonCore {
         })
     }
 
+    /// Transfer only ordered ciphertext. The file supplies no authority,
+    /// key, file metadata, chunk geometry, message history or router address.
+    pub(crate) async fn dm_file_copy(
+        &self,
+        message_id: &str,
+        index: usize,
+        request: FileCopyRequest,
+    ) -> Result<serde_json::Value> {
+        let (consented, file) = match request {
+            FileCopyRequest::Backup { user_consented } => (user_consented, None),
+            FileCopyRequest::Restore {
+                user_consented,
+                ciphertext,
+            } => (user_consented, Some(ciphertext)),
+        };
+        let access = self
+            .manual_replica_access(message_id, index, consented, None)
+            .await?;
+        let cap = repair_capability(&access.attachment)?;
+        let size = validate_replica_extent(&access.attachment)? as usize;
+        if size > crate::ipc::MAX_DM_COPY_BYTES {
+            return Err(DaemonError::InvalidInput(
+                "attachment exceeds backup size limit".into(),
+            ));
+        }
+        let _permit = self
+            .attachment_transfer_slot
+            .try_acquire()
+            .map_err(|_| DaemonError::Conflict("another attachment transfer is running".into()))?;
+        let restore = file.is_some();
+        let source = if let Some(encoded) = file {
+            let invalid = || DaemonError::InvalidInput("invalid attachment backup".into());
+            if encoded.len() != size.div_ceil(3) * 4 {
+                return Err(invalid());
+            }
+            let bytes = STANDARD.decode(encoded).map_err(|_| invalid())?;
+            if bytes.len() != size {
+                return Err(invalid());
+            }
+            RepairSource::Backup(bytes)
+        } else {
+            RepairSource::Local
+        };
+        let handle = media_replica_handle(cap.blob_cid.as_bytes(), &cap.media_key);
+        let mut chunks = Vec::with_capacity(cap.chunk_count as usize);
+        self.read_verified_copy(source, &access, &cap, handle, Some(&mut chunks))
+            .await?;
+        if !restore {
+            let ciphertext = STANDARD.encode(chunks.concat());
+            self.check_replica_repair(&access).await?;
+            return Ok(serde_json::json!({ "ciphertext": ciphertext }));
+        }
+        // Commit under the same vault lock as the live grant check. The
+        // blockstore checks quota and swaps all chunks in one transaction.
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        self.validate_repair_access(rt, &access)?;
+        self.blockstore
+            .save_offline_attachment(cap.blob_cid.as_bytes(), &chunks)?;
+        Ok(serde_json::json!({ "available_offline": true }))
+    }
+
     pub(crate) async fn verify_relay_copy(
         &self,
         message_id: &str,
@@ -529,22 +605,30 @@ impl DaemonCore {
         let mut plaintext_digest = expected.map(|_| blake3::Hasher::new());
         let mut automatic_sources = None;
         for index in 0..cap.chunk_count {
-            let local = if matches!(source, RepairSource::Relay(_)) {
-                None
-            } else {
-                self.blockstore
-                    .get_chunk(cap.blob_cid.as_bytes(), index)?
-                    .and_then(|bytes| {
-                        decrypt_media_chunk(cap, index, &bytes)
-                            .ok()
-                            .map(|part| (bytes, Zeroizing::new(part)))
-                    })
-            };
+            let local = match &source {
+                RepairSource::Relay(_) => None,
+                RepairSource::Backup(bytes) => {
+                    let width = MEDIA_CHUNK_BYTES + TAG_BYTES;
+                    let start = index as usize * width;
+                    Some(bytes[start..(start + width).min(bytes.len())].to_vec())
+                }
+                _ => self.blockstore.get_chunk(cap.blob_cid.as_bytes(), index)?,
+            }
+            .and_then(|bytes| {
+                decrypt_media_chunk(cap, index, &bytes)
+                    .ok()
+                    .map(|part| (bytes, Zeroizing::new(part)))
+            });
             let (ciphertext, plaintext) = if let Some((bytes, part)) = local {
                 verified_local_bytes += bytes.len() as u64;
                 (bytes, part)
             } else {
                 let sources = match &source {
+                    RepairSource::Backup(_) => {
+                        return Err(DaemonError::InvalidInput(
+                            "attachment backup does not match".into(),
+                        ));
+                    }
                     RepairSource::Local => {
                         return Err(DaemonError::NotFound("complete local attachment".into()));
                     }

@@ -66,6 +66,8 @@ const PLAYER_JS: &str = include_str!("../../../clients/wobbegong-secure/ui/youtu
 const MAX_HEADER_BYTES: usize = 32 * 1024;
 const MAX_CHUNK_LINE_BYTES: usize = 4 * 1024;
 const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
+/// Leave room for base64 and request framing within the local body limit.
+pub const MAX_DM_COPY_BYTES: usize = 47 * 1024 * 1024;
 const MAX_SMALL_BODY_BYTES: usize = 128 * 1024;
 const MAX_LOCAL_CONNECTIONS: usize = 64;
 pub(crate) const LARGE_BODY_SLOTS: usize = 2;
@@ -2728,6 +2730,24 @@ async fn handle_ipc_connection(
             return write_error_response(&mut stream, &error).await;
         }
     };
+    // Keep backup file access outside the shared browser dispatcher.
+    if let ("POST", ["api", "v1", "host", "media-copy", message_id, index]) =
+        (parsed.method.as_str(), path.as_slice())
+    {
+        let request = index
+            .parse::<usize>()
+            .map_err(|_| DaemonError::InvalidInput("invalid attachment index".into()))
+            .and_then(|index| Ok((index, parse_json_body(&body.bytes)?)));
+        drop(body);
+        let result = match request {
+            Ok((index, request)) => core.dm_file_copy(message_id, index, request).await,
+            Err(error) => Err(error),
+        };
+        return match result {
+            Ok(value) => write_json_response(&mut stream, 200, "OK", &value).await,
+            Err(error) => write_error_response(&mut stream, &error).await,
+        };
+    }
     if let (
         "POST",
         [
@@ -2840,6 +2860,7 @@ impl BufferedResponses {
     fn reserve(&self, method: &str, path: &[&str]) -> Result<Option<SemaphorePermit<'_>>> {
         match (method, path) {
             ("POST", ["api", "v1", "media", "download"])
+            | ("POST", ["api", "v1", "host", "media-copy", _, _])
             | ("POST", ["api", "v1", "spaces", _, "export-mine"])
             | (
                 "POST",

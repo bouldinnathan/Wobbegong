@@ -554,6 +554,10 @@ downloading an update. Local Java checks rejected duplicate taps, a stale
 screen and attempts during another session. The signed APK, engine and
 WebView recovery and in-place installation still need a device trial.
 
+Android development builds can [share plain text to a DM](../clients/wobbegong-android/README.md#share-text-to-a-dm).
+The user chooses an empty conversation and reviews the draft before sending.
+The Android chooser and app switching still need a handset check.
+
 Chat and calls run in the foreground. Development routers can opt in
 to a [non-consuming activity check](ROUTER_LINKS.md#check-for-waiting-mail-without-collecting-it).
 The overlay library can ask one pinned private router whether the
@@ -673,7 +677,8 @@ keeps the same account through restarts, network changes and updates.
   A simulated browser reset left shared playback at the original position.
   Saved previews stayed local. A sender can pair a [smaller DM video](MEDIA.md#offer-a-smaller-video-in-a-dm)
   with the original. The receiver selected the smaller file without a
-  provider lookup or full download of the original. Adaptive renditions, device
+  provider lookup or full download of the original. Manual switching retains
+  playback position and ends sync on the previous file. Adaptive renditions, device
   codec coverage and hardware decoding remain open.
 - [x] MEDIA-04 Synchronize play, pause, seek, late join and reconnect for uploads and authorized YouTube sessions.
 - [ ] MEDIA-05 Replace periodic capture frames with endpoint-encrypted, congestion-controlled audio and video. Verify native capture, consent and reconnect.
@@ -1188,7 +1193,9 @@ and the [existing import formats](ROADMAP.md#discord-style-dataset-imports).
   detected a missing Offline preference, local-only upload setting and
   router upload restriction separately. An extra transit list and a linked
   preference also failed. The comparison cannot determine which copy is
-  newer or verify device identity. Safe transfer, freshness when the
+  newer or verify device identity. A separate [encrypted DM attachment backup](MEDIA.md#back-up-an-encrypted-dm-attachment)
+  can repair a local file only when the unlocked vault still has the live DM.
+  Full account transfer, freshness when the
   original is unavailable and replacement device enrollment remain open.
 
 - [x] EXT-04 Expose a versioned carrier API and manual encrypted import and export. Support fragments, one-way delivery, delayed acknowledgments and duplicate rejection.
@@ -1344,6 +1351,10 @@ and the invited Beta review remain separate checks.
   replacement enrollment and lost-phone revocation remain open.
 
 - [ ] BETA-03 Verify operator setup, monitoring, backup, restoration and updates with an independent host. Use diagnostics that exclude private content.
+
+  [Two-router DM diagnostics](ROUTER_LINKS.md#if-messages-only-travel-one-way)
+  show each operator what to check without sending probes or including
+  addresses, identifiers, message details or counts.
 
   An isolated Linux trial with the default managed layout refused both
   an empty state disk and a complete profile from another router. Restoring

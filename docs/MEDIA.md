@@ -233,6 +233,12 @@ the selected video. To download, keep, share or seed a particular file,
 use that file’s own card. Reusing just one version in a new message
 doesn’t send its partner. Older apps show two independent attachments.
 
+In the player, **Switch to smaller version** and **Switch to original**
+show how much data the other file contains. Switching keeps your position,
+playback speed and pause state when possible. It ends sync with the previous
+video and leaves existing offline saves alone. A switch can use mobile data,
+but it won’t start an offline save. Reopen the message if its files changed.
+
 Pairing is for direct uploads. Provider imports and saved references
 remain separate. A sender may pair different footage, so check the
 original before relying on an excerpt.
@@ -729,6 +735,36 @@ cache. Add `--from-relays` to fetch missing parts from connected relays.
 The export uses no original provider and leaves the vault's offline storage
 unchanged. It refuses to replace an existing file and prints only the byte
 count and success status.
+
+#### Back up an encrypted DM attachment
+
+Use this option in a development build to keep a spare copy on another
+disk. Run `wbg media list` to find the message ID and attachment index.
+With the vault unlocked, replace both placeholders below and choose a new
+file in a private directory. You need a complete local copy first, so use
+**Keep offline** if necessary. The backup command never contacts a router.
+
+```sh
+wbg media backup-file MESSAGE_ID ATTACHMENT_INDEX attachment.wbgmedia --consent
+```
+
+To put the file back, unlock the vault that still has the DM and select
+the same attachment. You can also use a copy on removable storage.
+
+```sh
+wbg media restore-file MESSAGE_ID ATTACHMENT_INDEX attachment.wbgmedia --consent
+```
+
+The file contains a version marker and up to 47 MiB of encrypted data.
+It reveals length and can be matched to a copy of the same encrypted data.
+It contains no media key, filename, account or message history. Wobbegong
+checks every part against the live DM and checks available storage before
+replacing the local copy. A wrong or damaged file leaves existing data
+intact. Neither command can restore a deleted or expired DM, replace a
+lost vault or enroll a new device. Deleting the message does not erase
+backup files you have saved elsewhere.
+
+#### Reclaim unused local copies
 
 To reclaim unused copies, review the count and ciphertext bytes from
 `cleanup-preview`. Then run `wbg media cleanup PREVIEW_ID --consent` with

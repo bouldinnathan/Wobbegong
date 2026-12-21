@@ -154,6 +154,8 @@ fn send_ipc_to(
     // One base64-encoded 128 KiB envelope plus JSON and HTTP headers.
     let limit = if matches!(path, dm_files::EXPORT | dm_files::IMPORT) {
         192 * 1024
+    } else if path.starts_with("/api/v1/host/media-copy/") {
+        64 * 1024 * 1024
     } else if path == DIRECTORY_PROBE_PATH {
         4096
     } else if path.starts_with("/api/v1/spaces/") && path.ends_with("/export-mine") {
@@ -680,6 +682,77 @@ fn export_archive(
         .map_err(|_| "could not finish the archive output")?;
     finish_private_export(file, output)?;
     println!("{}", json!({ "exported": true }));
+    Ok(ExitCode::SUCCESS)
+}
+
+fn encrypted_dm_copy(
+    data_dir: &Path,
+    restoring: bool,
+    args: &[String],
+) -> std::result::Result<ExitCode, String> {
+    use wbg_daemon::ipc::MAX_DM_COPY_BYTES;
+    const MAGIC: &[u8] = b"WBGDMEDIA\x01";
+    const USAGE: &str = "Usage: wbg media backup-file MESSAGE_ID ATTACHMENT_INDEX NEW_FILE --consent or wbg media restore-file MESSAGE_ID ATTACHMENT_INDEX FILE --consent";
+    let [id, index, name, consent] = args else {
+        return Err(USAGE.into());
+    };
+    if consent != "--consent" || id.is_empty() || id.starts_with('-') || name.starts_with('-') {
+        return Err(USAGE.into());
+    }
+    let index = index.parse::<usize>().map_err(|_| USAGE)?;
+    let message = percent_encode_segment(id);
+    let path = format!("/api/v1/host/media-copy/{message}/{index}");
+    let file = Path::new(name);
+    if restoring {
+        const BAD: &str =
+            "Choose a complete Wobbegong encrypted attachment backup of up to 47 MiB.";
+        let input = archive_zip::open_archive_file(file).map_err(|_| BAD)?;
+        let metadata = input.metadata().map_err(|_| BAD)?;
+        let limit = (MAX_DM_COPY_BYTES + MAGIC.len()) as u64;
+        if !metadata.is_file() || metadata.len() > limit {
+            return Err(BAD.into());
+        }
+        let mut data = Vec::new();
+        input
+            .take(limit + 1)
+            .read_to_end(&mut data)
+            .map_err(|_| BAD)?;
+        let bytes = data
+            .strip_prefix(MAGIC)
+            .filter(|part| (16..=MAX_DM_COPY_BYTES).contains(&part.len()))
+            .ok_or(BAD)?;
+        let request =
+            json!({"action":"restore", "user_consented":true, "ciphertext":STANDARD.encode(bytes)});
+        let (status, result) = send_ipc_request(data_dir, "POST", &path, Some(&request))?;
+        if status != 200 || result["available_offline"] != true {
+            return Err(format!(
+                "{}. Unlock the original DM, check the attachment index and available storage. A backup cannot bring back a deleted message.",
+                ipc_action_error("Media restore", status, &result)
+            ));
+        }
+        println!("{}", json!({"available_offline":true}));
+    } else {
+        let mut output = start_private_export(file)?;
+        let request = json!({"action":"backup", "user_consented":true});
+        let (status, result) = send_ipc_request(data_dir, "POST", &path, Some(&request))?;
+        if status != 200 {
+            return Err(format!(
+                "{}. Unlock the DM and keep the complete file offline first. Backups support up to 47 MiB of encrypted data.",
+                ipc_action_error("Media backup", status, &result)
+            ));
+        }
+        let bytes = result["ciphertext"]
+            .as_str()
+            .and_then(|value| STANDARD.decode(value).ok())
+            .filter(|data| (16..=MAX_DM_COPY_BYTES).contains(&data.len()))
+            .ok_or("Invalid encrypted attachment response.")?;
+        output
+            .write_all(MAGIC)
+            .and_then(|_| output.write_all(&bytes))
+            .map_err(|_| "Could not write the encrypted attachment.")?;
+        finish_private_export(output, file)?;
+        println!("{}", json!({"backup_saved":true}));
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -2404,7 +2477,9 @@ fn space_offer_text(offer: &Value, pending: Option<&str>) -> Option<String> {
     );
     let legacy = space_record_flag(offer, "legacy_record")?;
     if offer["channel_directory_verified"] == false {
-        text.push_str("\nChannel names will appear after this device receives the owner's signed directory.");
+        text.push_str(
+            "\nChannel names will appear after this device receives the owner's signed directory.",
+        );
     }
     if space_record_flag(offer, "record_conflict")? {
         let _ = write!(text, "\n{SPACE_CONFLICT_WARNING}");
@@ -3796,6 +3871,9 @@ fn execute_subcommand(
                             None,
                         )
                     }
+                    "backup-file" | "restore-file" => {
+                        return encrypted_dm_copy(data_dir, sub == "restore-file", &rest);
+                    }
                     "export" => {
                         let output = take_opt(&mut rest, "--output")?;
                         let allow_relay = take_flag(&mut rest, "--from-relays");
@@ -4345,6 +4423,7 @@ fn usage_text() -> &'static str {
         "  router links               Show uptime, peer activity, retries, links and return paths\n",
         "  router status              Inspect the router without selecting a chat vault\n",
         "  router doctor              Check local routing, mailbox and media status privately\n",
+        "  router doctor --dm         Diagnose two-router DM delays locally. Run on both routers\n",
         "  router verify-mailbox [--against ORIGINAL_DIR] [--expect-fingerprint SHA256:…]\n",
         "                            Inspect a stopped Linux router before startup\n",
         "  router traffic [--json]    Show seven days of local forwarding, mailbox and media activity\n",
@@ -4464,6 +4543,8 @@ fn usage_text() -> &'static str {
         "    Retrieve and verify the entire file from one connected router without saving a copy.\n",
         "  media keep-offline <MESSAGE_ID> <ATTACHMENT_INDEX> --consent\n",
         "  media export <MESSAGE_ID> <ATTACHMENT_INDEX> --output <FILE> [--from-relays]\n",
+        "  media backup-file <MESSAGE_ID> <ATTACHMENT_INDEX> <NEW_FILE> --consent  Encrypted offline copy only\n",
+        "  media restore-file <MESSAGE_ID> <ATTACHMENT_INDEX> <FILE> --consent  Requires the original live DM\n",
         "  media remove-local <MESSAGE_ID> <ATTACHMENT_INDEX> --consent\n",
         "  media cleanup-preview\n",
         "  media cleanup <PREVIEW_ID> --consent\n",
@@ -4823,11 +4904,14 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
                 );
             }
             [_, cmd, options @ ..] if cmd == "doctor" => {
-                if !options.is_empty() {
-                    return Err("Usage: wbg router doctor".into());
-                }
+                let two_router_dm = match options {
+                    [] => false,
+                    [flag] if flag == "--dm" => true,
+                    _ => return Err("Usage: wbg router doctor [--dm]".into()),
+                };
                 return Ok(doctor::router(
                     explicit.as_deref().ok_or("Missing router directory")?,
+                    two_router_dm,
                 ));
             }
             [_, cmd, ..] if matches!(cmd.as_str(), "claim" | "unclaim") => {

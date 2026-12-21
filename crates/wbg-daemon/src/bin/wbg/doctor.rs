@@ -45,6 +45,7 @@ pub(super) fn nearby_reply_note(router: &Value) -> Option<&'static str> {
 struct Report {
     lines: Vec<&'static str>,
     attention: bool,
+    two_router_dm: bool,
 }
 
 impl Report {
@@ -81,6 +82,9 @@ impl Report {
         }
         if status["relay_connections"]["saved_pins_unavailable"] == true {
             self.check("Saved router approvals are unreadable. Check the saved configuration before reconnecting. Keep the original keys.");
+        }
+        if self.two_router_dm {
+            return;
         }
         let storage = &status["media_storage"];
         if storage["configured_quota_unavailable"] == true
@@ -194,15 +198,20 @@ impl Report {
             return;
         }
         match status["listen_addr"].as_str().and_then(|s| s.parse::<SocketAddr>().ok()) {
+            Some(addr) if self.two_router_dm && addr.ip().is_loopback() => self.note("Only this computer can connect to this listener. This router can still open an outgoing connection."),
             Some(addr) if addr.ip().is_loopback() => self.check("Only this computer can connect. To serve other devices, configure the router to listen on this computer's LAN or VPN address."),
             Some(addr) if addr.ip().is_unspecified() => self.note("Listening on all interfaces for this address family. Share a reachable LAN or VPN address with trusted peers."),
             Some(_) => self.note("A listening address is configured. Check the chosen TCP port from a trusted LAN or VPN device."),
             None => self.check("Could not confirm the listening address. Check wbg router settings."),
         }
-        if let Some(note) = nearby_reply_note(router) {
+        if !self.two_router_dm
+            && let Some(note) = nearby_reply_note(router)
+        {
             self.note(note);
         }
-        if router["draining"] == true {
+        if self.two_router_dm {
+            self.dm_activity(router);
+        } else if router["draining"] == true {
             self.note(
                 "The router is draining. Check wbg router settings before expecting new traffic.",
             );
@@ -210,7 +219,7 @@ impl Report {
         if router["mailbox_directory_detached"] == true {
             self.check("Mailbox disk unavailable or changed. New queued mail is in memory only. Drain the router and let recipients reconnect before stopping. Restore the original mailbox disk before restarting.");
         }
-        if router["mailbox_pending"].as_u64().unwrap_or(0) > 0 {
+        if !self.two_router_dm && router["mailbox_pending"].as_u64().unwrap_or(0) > 0 {
             self.note("The mailbox has pending items. A stored item does not confirm delivery.");
         }
         if router["mailbox_incomplete_queues_at_startup"]
@@ -226,6 +235,9 @@ impl Report {
             self.note(
                 "Some mailbox items expired since startup. Check whether recipients can reconnect.",
             );
+        }
+        if self.two_router_dm {
+            return;
         }
         if router["media_store_detached"] == true {
             self.check("Media disk unavailable or changed. Media storage is offline. Stop the router and restore the original directory and database before restarting.");
@@ -244,6 +256,22 @@ impl Report {
             self.note("The router reports room for new media copies.");
         } else {
             self.note("Upload capacity is unavailable.");
+        }
+    }
+
+    fn dm_activity(&mut self, router: &Value) {
+        if router["draining"] == true {
+            self.check("Draining blocks new forwarding and mailbox submissions. Existing mail can still be collected. Check the maintenance plan with the operator.");
+        }
+        match router["accepted_for_forwarding_since_start"].as_u64() {
+            Some(0) => self.note("No new envelopes accepted for forwarding since startup. This can be normal after a restart. Check the sender's connection to their intended router."),
+            Some(_) => self.note("This router has accepted encrypted traffic since startup. It could belong to any conversation or service."),
+            None => self.note("Forwarding activity since startup is unavailable."),
+        }
+        match router["mailbox_pending"].as_u64() {
+            Some(0) => self.note("No mail is waiting here now. An empty mailbox cannot confirm delivery."),
+            Some(_) => self.note("Mail is waiting for collection. It may predate a restart or belong to another device. Ask the recipient to reconnect and unlock the app."),
+            None => self.note("The current mailbox backlog is unknown."),
         }
     }
 
@@ -297,6 +325,34 @@ impl Report {
         if excluded > 0 {
             self.note("Local policy or the private list excludes an incoming router. Check with the administrator if this link is expected.");
         }
+        if !self.two_router_dm {
+            return;
+        }
+        if upstream == "connected" {
+            self.note("Ask the upstream operator to run 'wbg router doctor --dm' and check for local approval of your incoming router. This outgoing tunnel alone cannot confirm the return path.");
+        }
+        if !unreadable && ready > 0 {
+            self.note("Ask the other operator to check for a connected upstream. Local approval alone cannot identify which pair of routers the clients use.");
+        } else if !unreadable
+            && upstream == "standalone"
+            && pending == 0
+            && legacy == 0
+            && excluded == 0
+        {
+            self.check("No router link is visible for a second hop. If both routers are standalone, check that the second names the first as its upstream. Connecting chat clients does not link their routers.");
+        } else if !unreadable
+            && matches!(
+                upstream,
+                "standalone" | "directory_self_only" | "directory_withdrawn"
+            )
+        {
+            self.check("No connected upstream or locally approved incoming router was reported for a two-router DM. Leave unknown requests unapproved.");
+        }
+    }
+
+    fn dm_next_steps(&mut self) {
+        self.note("On the sender's device, open Pending messages or run 'wbg doctor'. If queued, check whether strict routing requires a different trusted router.");
+        self.note("Waiting for a receipt? The recipient may be offline or the reply may be delayed. Ask whether the message arrived before sending it again.");
     }
 }
 
@@ -308,8 +364,14 @@ fn local_status(dir: &Path) -> Option<(wbg_daemon::DaemonIpcFile, Value)> {
     status.is_object().then_some((ipc, status))
 }
 
-pub(super) fn router(dir: &Path) -> ExitCode {
-    let mut report = Report::default();
+pub(super) fn router(dir: &Path, two_router_dm: bool) -> ExitCode {
+    let mut report = Report {
+        two_router_dm,
+        ..Report::default()
+    };
+    if two_router_dm {
+        report.note("Two-router DM check. Run on both routers and compare reports. No individual message can be traced here.");
+    }
     if let Some((ipc, status)) = local_status(dir) {
         report.runtime(&status);
         report.managed_router(&status);
@@ -318,8 +380,12 @@ pub(super) fn router(dir: &Path) -> ExitCode {
             // Doctor must use only the router's current local observations.
             match send_ipc_to(&ipc, "GET", "/api/v1/host/router-health", None) {
                 Ok((200, health)) => report.router_health(&health),
+                Ok((404, _)) if two_router_dm => report.check("Cannot check router links on this build. Update the running router for local return-path diagnostics."),
                 Ok((404, _)) => report.note("This router build lacks local return-path diagnostics. Update the running router to include them."),
                 _ => report.check("Could not read router link health. Check the running router service and try again."),
+            }
+            if two_router_dm {
+                report.dm_next_steps();
             }
             report.note("This local check cannot confirm outside reachability, upstream permission to forward replies or DM delivery.");
         }
@@ -405,6 +471,68 @@ mod tests {
             }
         }
         assert!(nearby_reply_note(&json!({"lan_replies": "PRIVATE"})).is_none());
+    }
+
+    #[test]
+    fn two_router_dm_diagnostics_separate_approval_and_delivery_privately() {
+        let mut status = json!({
+            "listen_addr":"192.0.2.33:19410", "relay_addr":"PRIVATE", "peer_count":9,
+            "router":{"name":"PRIVATE","accepted_for_forwarding_since_start":0,
+                      "mailbox_pending":1, "lan_replies":"port_in_use"},
+            "media_storage":{"available_bytes":0,"relay_uploads_paused":true}
+        });
+        let mut health = json!({
+            "upstream_state":"standalone", "incoming_ready":0, "incoming_needs_approval":0,
+            "incoming_update_required":0, "incoming_excluded":0, "approval_state_unreadable":false,
+            "fingerprint":"PRIVATE", "path":"/PRIVATE", "message":"PRIVATE"
+        });
+        let diagnose = |status: &Value, health: &Value| {
+            let mut report = Report {
+                two_router_dm: true,
+                ..Report::default()
+            };
+            report.runtime(status);
+            report.managed_router(status);
+            report.router_health(health);
+            report.dm_next_steps();
+            let text = report.lines.join("\n");
+            for omitted in ["PRIVATE", "192.0.2.33", "media", "UDP"] {
+                assert!(!text.contains(omitted));
+            }
+            (report.attention, text)
+        };
+        // Chat peers do not prove a router link. Old mail can survive a restart.
+        let (attention, text) = diagnose(&status, &health);
+        assert!(attention && text.contains("No router link") && text.contains("No new envelopes"));
+        assert!(text.contains("waiting for collection") && text.contains("Waiting for a receipt"));
+        health["incoming_needs_approval"] = json!(1);
+        let (attention, text) = diagnose(&status, &health);
+        assert!(
+            attention
+                && text.contains("separate trusted channel")
+                && !text.contains("No router link")
+        );
+        health["incoming_ready"] = json!(1);
+        assert!(!diagnose(&status, &health).0); // The unknown request may be unrelated.
+        health["incoming_ready"] = json!(0);
+        health["incoming_needs_approval"] = json!(0);
+        health["upstream_state"] = json!("connected");
+        status["router"]["accepted_for_forwarding_since_start"] = json!(87);
+        status["router"]["mailbox_pending"] = json!(0);
+        let (attention, text) = diagnose(&status, &health);
+        assert!(!attention && text.contains("cannot confirm the return path"));
+        assert!(text.contains("accepted encrypted traffic") && text.contains("empty mailbox"));
+        assert!(!text.contains("87"));
+        status["router"]["draining"] = json!(true);
+        let (attention, text) = diagnose(&status, &health);
+        assert!(attention && text.contains("Draining blocks"));
+        health["upstream_state"] = json!("PRIVATE");
+        health["approval_state_unreadable"] = json!(true);
+        assert!(
+            diagnose(&status, &health)
+                .1
+                .contains("Cannot confirm incoming")
+        );
     }
 
     #[test]
