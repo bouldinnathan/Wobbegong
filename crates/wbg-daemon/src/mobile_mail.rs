@@ -143,16 +143,36 @@ impl DaemonCore {
                 if matches!(
                     message,
                     AppMessage::DmRatchetFrame { .. } | AppMessage::DmReceiptAck { .. }
-                ) {
-                    self.process_unlocked_app_message(message).await;
+                ) && let Err(DaemonError::DiskFull) =
+                    self.process_unlocked_app_message(message).await
+                {
+                    // Invalid messages must not prevent later mail from opening.
+                    // A full vault, however, can be retried without a router.
+                    return Err(DaemonError::DiskFull);
                 }
             }
             Ok(())
         };
-        // A relock leaves the batch for the next unlock. Existing message IDs
-        // and authenticated receipts handle duplicates on normal collection.
-        if during_vault_session(&mut session, replay).await.is_ok() {
-            let _ = fs::remove_file(path);
+        // Leave the original bytes and deadline intact on relock or disk full.
+        // Normal duplicate handling covers already committed messages on retry.
+        match during_vault_session(&mut session, replay).await {
+            Ok(()) => {
+                let _ = fs::remove_file(path);
+            }
+            Err(DaemonError::DiskFull) => {
+                {
+                    let mut guard = self.unlocked.lock().await;
+                    let Some(rt) = guard.as_mut() else {
+                        return;
+                    };
+                    if super::require_vault_session(&session).is_err() {
+                        return;
+                    }
+                    rt.mobile_mail_disk_full = true;
+                }
+                self.emit_peer_status().await;
+            }
+            Err(_) => {}
         }
     }
 }

@@ -459,6 +459,7 @@
     relayPreviewEnabled: false,
     offlineLaunch: false,
     offlineDmCodes: false,
+    mobileMailWarningShown: false,
     network: null,
     networkUnavailable: false,
     networkTimer: null,
@@ -3553,6 +3554,7 @@
     state.mediaSession += 1;
     syncDmVideoPreference(null);
     state.offlineDmCodes = false;
+    state.mobileMailWarningShown = false;
     if (offlineDm) closeModals();
     clearOfflineSaveSubmissions();
     state.networkRequest += 1;
@@ -6001,6 +6003,10 @@
         refreshSpaces();
       }
     } else if (eventName === "peer_status") {
+      if (androidWebView && state.unlocked && data.mobile_mail_disk_full === true && !state.mobileMailWarningShown) {
+        state.mobileMailWarningShown = true;
+        showMediaQuotaNotice("mobile_mail", "Phone storage is full. Some sealed mail could not open. Free space without clearing Wobbegong data, then lock and unlock again. The copy expires eight hours after it was saved.");
+      }
       const previousCount = state.peerCount;
       const previousRelay = state.relayAddr;
       if (data.peer_count !== undefined) {

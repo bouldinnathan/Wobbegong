@@ -183,6 +183,7 @@ pub(crate) struct UnlockedRuntime {
     pub(crate) private_route: PrivateRoute,
     /// The issuer's unconsumed offers, keyed by sealed record ID.
     pub(crate) pending_invites: HashMap<[u8; 32], PendingContactInvite>,
+    mobile_mail_disk_full: bool,
     dm_alerts_revision: u64,
     dm_blocks_revision: u64,
     relay_copy_goals_revision: u64,
@@ -432,6 +433,8 @@ pub(crate) struct DaemonCore {
     /// Bounded queue of `AppMessage`s that arrived while `VaultDb` was locked, replayed on unlock.
     locked_inbound_buffer: Mutex<VecDeque<InboundAppMessage>>,
     inbound_replay_notify: Notify,
+    #[cfg(all(test, feature = "android-app"))]
+    test_inbound_dm_disk_full: AtomicBool,
     automatic_retries: Mutex<RelayRetries>,
     mesh_retries: Mutex<RelayRetries>,
     network: network::NetworkState,
@@ -579,6 +582,8 @@ impl DaemonCore {
             relay_pins: RwLock::new(()),
             locked_inbound_buffer: Mutex::new(VecDeque::new()),
             inbound_replay_notify: Notify::new(),
+            #[cfg(all(test, feature = "android-app"))]
+            test_inbound_dm_disk_full: AtomicBool::new(false),
             automatic_retries: Mutex::new(RelayRetries::default()),
             mesh_retries: Mutex::new(RelayRetries::default()),
             network,
@@ -1044,7 +1049,7 @@ impl DaemonCore {
         let peer_addrs: Vec<String> = peers.iter().map(|p| p.addr.clone()).collect();
         let (home_domain, relay_addr) = self.home_and_relay_from(&peers).await;
         let relay_connections = self.relay_connections(&peers, relay_addr.as_deref()).await;
-        DaemonEvent {
+        let mut event = DaemonEvent {
             event: "peer_status".to_string(),
             data: json!({
                 "peer_count": peer_addrs.len(),
@@ -1054,7 +1059,19 @@ impl DaemonCore {
                 "relay_addr": relay_addr,
                 "relay_connections": relay_connections,
             }),
+        };
+        // An offline replay can finish before the phone attaches its event stream.
+        if self.config.mobile_media_controls
+            && self
+                .unlocked
+                .lock()
+                .await
+                .as_ref()
+                .is_some_and(|rt| rt.mobile_mail_disk_full)
+        {
+            event.data["mobile_mail_disk_full"] = json!(true);
         }
+        event
     }
 
     async fn emit_peer_status(&self) {
@@ -1891,6 +1908,7 @@ impl DaemonCore {
             private_route,
             pending_invites: HashMap::new(),
             relay_read_groups: BTreeMap::new(),
+            mobile_mail_disk_full: false,
             dm_alerts_revision: 0,
             dm_blocks_revision: 0,
             relay_copy_goals_revision: 0,
@@ -2177,6 +2195,7 @@ impl DaemonCore {
             directory_cap,
             private_route,
             pending_invites,
+            mobile_mail_disk_full: false,
             dm_alerts_revision: 0,
             dm_blocks_revision: 0,
             relay_copy_goals_revision: 0,
@@ -6009,6 +6028,10 @@ impl DaemonCore {
                         vault: Arc::clone(&rt.vault),
                     }
                 } else {
+                    #[cfg(all(test, feature = "android-app"))]
+                    if self.test_inbound_dm_disk_full.load(Ordering::Relaxed) {
+                        return Err(DaemonError::DiskFull);
+                    }
                     let outcome = Self::decrypt_and_store_inbound_dm_locked(
                         rt,
                         contact,
@@ -6760,7 +6783,7 @@ impl DaemonCore {
             buf.push_back(inbound);
             return;
         }
-        self.process_unlocked_app_message(inbound.message).await;
+        let _ = self.process_unlocked_app_message(inbound.message).await;
     }
 
     async fn replay_locked_inbound_messages(&self) {
@@ -6783,7 +6806,7 @@ impl DaemonCore {
         }
     }
 
-    async fn process_unlocked_app_message(&self, message: AppMessage) {
+    async fn process_unlocked_app_message(&self, message: AppMessage) -> Result<()> {
         // The managed pilot admits only contact invitations and encrypted DMs.
         if self.managed_mesh()
             && !matches!(
@@ -6794,7 +6817,7 @@ impl DaemonCore {
                     | AppMessage::InviteHandshake { .. }
             )
         {
-            return;
+            return Ok(());
         }
         match message {
             AppMessage::DmRouteUpdate {
@@ -6816,9 +6839,8 @@ impl DaemonCore {
                 msg_id,
                 payload,
             } => {
-                let _ = self
-                    .handle_inbound_dm_frame(sender_id, recipient_id, &msg_id, &payload)
-                    .await;
+                self.handle_inbound_dm_frame(sender_id, recipient_id, &msg_id, &payload)
+                    .await?;
             }
             AppMessage::DmReceiptAck {
                 sender_id,
@@ -6826,9 +6848,8 @@ impl DaemonCore {
                 state,
                 proof,
             } => {
-                let _ = self
-                    .handle_inbound_dm_receipt_ack(sender_id, &msg_id, state, &proof)
-                    .await;
+                self.handle_inbound_dm_receipt_ack(sender_id, &msg_id, state, &proof)
+                    .await?;
             }
             AppMessage::SpaceInviteFrame { payload } => {
                 let _ = self.handle_space_invite_frame(&payload).await;
@@ -6903,6 +6924,7 @@ impl DaemonCore {
             }
             AppMessage::PresenceTypingFrame { .. } => {}
         }
+        Ok(())
     }
 
     // -------------------------------------------------------------------------

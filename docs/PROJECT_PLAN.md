@@ -571,7 +571,9 @@ offers **off**, **checks** and **copies**. It shows both saved and running
 permissions. With separate permission on the router and phone, the worker can
 save a batch of sealed mail for up to eight hours. It leaves the originals
 on the router. The last local check distinguishes a confirmed sealed batch
-from activity without a copy. Both use the same private alert.
+from activity without a copy. Both use the same private alert. If the
+phone runs out of space during replay, the app keeps the sealed batch
+with its original expiry and explains how to retry at the next unlock.
 In a local trial, the recipient unlocked offline and read
 the DM after the router stopped. Reconnecting collected the original
 without adding a duplicate. Background calls, physical scheduling,

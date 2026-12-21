@@ -2211,20 +2211,9 @@ mod tests {
         // Neither the sender nor the router can deliver anything at unlock.
         let phone = DaemonHandle::spawn(phone_cfg).await.unwrap();
         assert!(phone.core.unlocked.lock().await.is_none() && pending.is_file());
-        phone
-            .core
-            .unlock_account(crate::PassphraseRequest {
-                passphrase: "local fixture only".into(),
-            })
-            .await
-            .unwrap();
-        timeout(Duration::from_secs(5), async {
-            while pending.exists() {
-                sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("unlock consumed the sealed copy");
+        let unlock = || crate::PassphraseRequest {
+            passphrase: "local fixture only".into(),
+        };
         let count = |page: crate::types::MessagesListResponse| {
             page.messages
                 .iter()
@@ -2233,6 +2222,45 @@ mod tests {
                 })
                 .count()
         };
+        // Fail just this phone's incoming write without filling the host disk.
+        let mut warnings = phone.core.subscribe_events();
+        phone
+            .core
+            .test_inbound_dm_disk_full
+            .store(true, Ordering::Relaxed);
+        phone.core.unlock_account(unlock()).await.unwrap();
+        timeout(Duration::from_secs(5), async {
+            loop {
+                let event = warnings.recv().await.unwrap();
+                if event.event == "peer_status" && event.data["mobile_mail_disk_full"] == true {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("phone reported the failed write");
+        assert!(std::fs::read(&pending).unwrap() == sealed);
+        assert_eq!(count(phone.core.list_dm_messages(&bob).await.unwrap()), 0);
+        let status = phone.core.initial_peer_status_event().await;
+        assert_eq!(status.data["mobile_mail_disk_full"], true);
+        phone.core.lock_account().await;
+        let status = phone.core.initial_peer_status_event().await;
+        assert!(status.data.get("mobile_mail_disk_full").is_none());
+
+        phone
+            .core
+            .test_inbound_dm_disk_full
+            .store(false, Ordering::Relaxed);
+        phone.core.unlock_account(unlock()).await.unwrap();
+        timeout(Duration::from_secs(5), async {
+            while pending.exists() {
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("unlock consumed the sealed copy");
+        let status = phone.core.initial_peer_status_event().await;
+        assert!(status.data.get("mobile_mail_disk_full").is_none());
         assert_eq!(count(phone.core.list_dm_messages(&bob).await.unwrap()), 1);
         let mut events = phone.core.subscribe_events();
         let relay = DaemonHandle::spawn(router_cfg).await.unwrap();

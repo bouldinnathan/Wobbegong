@@ -263,8 +263,11 @@ notification-only schedule cannot silently start copying.
 
 At unlock the client checks the device and saved router again, rejects
 copies eight hours old or older, and applies the ordinary DM and receipt
-checks. The app removes the temporary file after processing. If you stop
-checks or reboot, an existing file can remain until the next unlock.
+checks. The app removes the temporary file after processing. If your phone
+runs out of storage while saving a message, the app keeps the sealed
+batch for another attempt. Free some space, then lock and unlock the
+vault before the original eight hours are up. Retrying does not extend
+that deadline. If you stop checks or reboot, an existing file can remain until the next unlock.
 Expired ciphertext may therefore stay on disk past the processing deadline.
 
 ## Development build after v0.1.4 — local passphrase changes
