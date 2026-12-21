@@ -72,10 +72,29 @@ This read-only check reports the router count or withdrawal and expiry,
 exits nonzero on failure and never probes routers.
 
 Renew before expiry. Reinstalling an identical current issue is safe.
-Even if the installed list has expired, the installer rejects an earlier
-`issued_at` or different content with the same timestamp. It compares
-only against the installed list. Deleting or manually replacing that
-file bypasses the rollback check.
+Even after expiry, the installer rejects an earlier `issued_at` or
+different content with the same timestamp.
+
+### Protect against restoring a withdrawn list
+
+After v0.1.4, the development installer records the accepted publisher,
+issue time and content digest in `router-directory.accepted`. The main
+list and `transit/` each have their own record. For an existing working
+list, run `wbg directory install "$profile" "$profile"` once after
+independently confirming that issue is still current. The command
+creates the record even when the signed list already matches. The
+read-only `check` command never creates a record.
+
+Once recorded, use **install** or **rotate** for every change. Copying
+another signed JSON file directly suspends recommendations from that
+list. If an update stops or just the JSON was lost, reinstall the same
+current issue or a newer one. If the record is damaged, restore it from
+a trusted current backup. Do not remove it to bypass an error.
+
+Back up the record, list and publisher key together. Earlier clients
+ignore the record. A full rollback of all three files or removal of the
+record defeats this local check. Confirm the current issue and publisher
+independently before using a restored profile.
 
 ## Withdraw all recommendations
 
@@ -114,8 +133,9 @@ private list. It neither changes mesh membership nor revokes separate
 router approvals. There is no public directory to update.
 
 1. Stop the client or router using the initialized profile. Back up
-   `router-directory.pub` and `router-directory.json` together in a private
-   folder outside the profile.
+   `router-directory.pub`, `router-directory.json` and the existing
+   `router-directory.accepted` together in a private folder outside the
+   profile.
 2. Verify the full **43-character public keys** of the current and replacement
    signers through trusted channels independent of the incoming files. Get a
    current list signed by the replacement with a strictly later `issued_at`.
@@ -134,14 +154,14 @@ For a [backup DM path](#use-a-backup-path-for-dms), back up the pair in
 `wbg directory rotate "$profile" "$incoming" --transit`. This changes only
 `$profile/transit`. Check it with `wbg directory check "$profile/transit"`.
 
-**If interrupted**, keep the profile stopped and verify both files. The
-list is renamed first, then the key. A mismatch disables recommendations
-from that list. If the old signer is still trusted, restore both files
-from the verified private backup and retry. If the old signer is compromised
-or the backup cannot be verified, keep the suspect files aside. Provision
-the separately verified new public key and [install the current signed
-list](#verify-and-renew-the-list) in the affected directory. Check the
-issue date independently because a fresh install loses rollback history.
+**If interrupted**, keep the profile stopped. The installer records the
+decision first, then replaces the list and finally the key. A mismatch
+disables recommendations. If the old signer is still trusted, restore
+only the old key and signed list from the verified private backup.
+Keep the latest acceptance record in place and repeat the same rotation
+using the verified replacement issue. If the previous signer or backup
+cannot be trusted, keep the suspect files aside and obtain a verified
+current set from your administrator. Check the issue date independently.
 Restart only after the intended key and list pass verification.
 
 ## Configure a client
@@ -152,10 +172,11 @@ Restart only after the intended key and list pass verification.
    `router-directory.pub` in the chosen client data directory. Use unpadded
    base64url and an optional line ending. Keep the private signing key off
    the client. A list cannot authorize its own signer.
-3. Put the signed document in `router-directory.json` in the same directory.
-   On Linux the development CLI can [verify and install it](#verify-and-renew-the-list).
+3. On Linux, [verify and install the list](#verify-and-renew-the-list)
+   with the development CLI. On earlier builds, put the signed document
+   in `router-directory.json` in the same directory as the key.
    Both files must be regular files owned by the account running the client.
-   On Linux use mode 0600. Replace files atomically when updating them.
+   On Linux use mode 0600. Use the installer for subsequent updates.
 4. Start the client and unlock the vault. For a new account, keep the
    suggested name, leave the host blank, set a passphrase and press Enter.
    **Mesh** shows the connection state. Automatic mode can try two authorized

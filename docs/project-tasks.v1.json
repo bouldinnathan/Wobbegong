@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-21T10:45:31Z",
+  "updated_at": "2026-12-21T10:52:38Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Linux 0.1.4-2 (ddaabf5) passed signed upgrades. Public feeds remain on v0.1.3 pending approval. Development desktop and portable launchers check saved withdrawals. Isolated tests blocked withdrawn versions while preserving separate preview and corrected installs. Missed notices remain open."
+      "note": "Linux 0.1.4-2 (ddaabf5) passed signed upgrades. Public feeds remain on v0.1.3 pending approval. Private router lists now reject a partially restored withdrawal or retired signer. Five directory and snapshot checks passed. Complete profile rollback still needs independent verification."
     },
     {
       "id": "B-02",

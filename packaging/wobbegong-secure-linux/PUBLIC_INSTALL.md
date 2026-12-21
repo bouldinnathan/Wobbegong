@@ -481,7 +481,8 @@ those preferences. Leave both clients stopped and run this command.
 The development CLI compares the presence and exact bytes of the client
 role, network mode, home server, saved and blocked routers, media upload
 restrictions, media limits, mesh access rules and both private router
-lists with their publisher keys. It prints no setting values. A difference
+lists with their publisher keys and last accepted issue records.
+It prints no setting values. A difference
 can mean a missing file or a change as small as a space. Keep both folders
 and check the trusted original before making a new copy.
 

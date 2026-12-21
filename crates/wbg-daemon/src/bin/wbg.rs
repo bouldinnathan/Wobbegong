@@ -4712,7 +4712,12 @@ fn stopped_vault_comparison_rejects_stale_copies_busy_or_aliased_inputs() {
         assert!(create().is_err());
         fs::remove_file(&destination).unwrap();
 
-        let selected = ["media-relay-limit", "transit/router-directory.json"];
+        let selected = [
+            "media-relay-limit",
+            "router-directory.accepted",
+            "transit/router-directory.json",
+            "transit/router-directory.accepted",
+        ];
         let excluded = ["hop.key", "daemon-ipc.json", "blocks/media", "unrelated"];
         for name in selected.into_iter().chain(excluded) {
             write_atomic_0600(&source.join(name), b"fixture").unwrap();

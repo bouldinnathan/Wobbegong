@@ -457,8 +457,13 @@ Independent public operators and availability checks are still needed.
   current issue. An interrupted key change leaves mismatched files unusable.
   A [signed withdrawal](PRIVATE_ROUTER_DIRECTORY.md#withdraw-all-recommendations)
   disconnected the last temporary router and survived a restart while a
-  separate profile stayed connected. Public operators, reachability checks
-  and distribution remain open.
+  separate profile stayed connected. In development builds, the
+  [last accepted issue](PRIVATE_ROUTER_DIRECTORY.md#protect-against-restoring-a-withdrawn-list)
+  stopped a still-valid earlier list from returning after a partial
+  restore. The transit record rejected a retired publisher without
+  affecting the primary list. The client snapshot included both records.
+  A complete rollback still needs an independent freshness check.
+  Public operators, reachability checks and distribution remain open.
 
 - [x] NET-08 [released] Schedule retries per peer with jitter. Suspend discovery offline, cancel it on shutdown and resume when connectivity returns.
 - [x] NET-09 Respect IP disclosure preferences in direct connections and NAT traversal. [Evaluate authenticated UDP alongside TCP](TRANSPORTS.md#development-daemon-transport-decision-net-09). Preserve ordering on relay fallback and handoff.

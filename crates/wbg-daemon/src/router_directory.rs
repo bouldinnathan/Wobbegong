@@ -18,6 +18,13 @@ use crate::config::open_local_setting_for_read;
 
 pub(crate) const KEY_FILE: &str = "router-directory.pub";
 pub(crate) const LIST_FILE: &str = "router-directory.json";
+pub(crate) const ISSUE_FILE: &str = "router-directory.accepted";
+pub(crate) const ISSUE_LIMIT: u64 = 512;
+const INVALID_RECORD: &str = "Cannot read the last accepted router issue. Check the private record and restore it from a trusted current backup.";
+const WRONG_ISSUE: &str = "The signed files do not match the last accepted router issue. Check the publisher and reinstall the current issue or a newer one.";
+const OLDER: &str = "The incoming list is older than an accepted issue. Request a newer list.";
+const CONFLICT: &str =
+    "Different lists have the same issue time. Ask the publisher to sign a newer issue.";
 const DOMAIN: &[u8] = b"wbg.v1.router-directory\0";
 const MAX_LIFETIME_SECS: u64 = 24 * 60 * 60;
 const MAX_ROUTERS: usize = 8;
@@ -74,11 +81,53 @@ struct VerifiedDirectory {
     remaining_seconds: u64,
 }
 
+// This is a local rollback check, never a source of trust. Verify the
+// signature first. Hash the canonical body, so harmless JSON reformatting
+// does not change identity or retain a second copy of private addresses.
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct AcceptedIssue {
+    publisher: [u8; 32],
+    issued_at: u64,
+    digest: [u8; 32],
+}
+
+impl AcceptedIssue {
+    fn from_verified(key: &[u8], body: &DirectoryBody) -> Result<Self, &'static str> {
+        Ok(Self {
+            publisher: publisher_key(key)?.to_bytes(),
+            issued_at: body.issued_at,
+            digest: *blake3::hash(&signed_bytes(body).ok_or(INVALID_RECORD)?).as_bytes(),
+        })
+    }
+
+    fn read(dir: &Path) -> Result<Option<Self>, &'static str> {
+        let file = match crate::config::open_private_local_file(&dir.join(ISSUE_FILE)) {
+            Ok(file) => file,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(INVALID_RECORD),
+        };
+        let mut contents = Vec::new();
+        file.take(ISSUE_LIMIT + 1)
+            .read_to_end(&mut contents)
+            .map_err(|_| INVALID_RECORD)?;
+        if contents.len() as u64 > ISSUE_LIMIT {
+            return Err(INVALID_RECORD);
+        }
+        serde_json::from_slice(&contents)
+            .map(Some)
+            .map_err(|_| INVALID_RECORD)
+    }
+}
+
 fn read_verified(dir: &Path) -> Result<Option<VerifiedDirectory>, &'static str> {
     let key = bounded_read(&dir.join(KEY_FILE), 128);
     let list = bounded_read(&dir.join(LIST_FILE), 4096);
     let missing = |err: &io::Error| err.kind() == io::ErrorKind::NotFound;
     if key.as_ref().is_err_and(missing) && list.as_ref().is_err_and(missing) {
+        if AcceptedIssue::read(dir)?.is_some() {
+            return Err(WRONG_ISSUE);
+        }
         return Ok(None);
     }
     let key = key.map_err(|err| if missing(&err) {
@@ -91,7 +140,13 @@ fn read_verified(dir: &Path) -> Result<Option<VerifiedDirectory>, &'static str> 
     } else {
         "Cannot read router-directory.json. Check ownership, permissions, file type and the 4096-byte limit."
     })?;
-    verify(&key, &list, current_time()?).map(Some)
+    let body = authenticate(&key, &list)?;
+    if let Some(accepted) = AcceptedIssue::read(dir)?
+        && accepted != AcceptedIssue::from_verified(&key, &body)?
+    {
+        return Err(WRONG_ISSUE);
+    }
+    validate(body, current_time()?).map(Some)
 }
 
 fn current_time() -> Result<u64, &'static str> {
@@ -146,12 +201,9 @@ fn signed_bytes(body: &DirectoryBody) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-// Verify the previous issue even when it has expired. Otherwise expiry
-// would let an older but longer-lived recommendation replace a withdrawal.
-fn authenticate(key: &[u8], list: &[u8]) -> Result<DirectoryBody, &'static str> {
+fn publisher_key(key: &[u8]) -> Result<VerifyingKey, &'static str> {
     const BAD_KEY: &str =
         "Invalid directory publisher key. Recheck the independently verified key.";
-    const BAD_SIGNATURE: &str = "The directory signature does not match the publisher key. Keep the trusted key and ask for a newly signed list.";
     let key = key.strip_suffix(b"\n").unwrap_or(key);
     let key = key.strip_suffix(b"\r").unwrap_or(key);
     let key = URL_SAFE_NO_PAD
@@ -159,7 +211,14 @@ fn authenticate(key: &[u8], list: &[u8]) -> Result<DirectoryBody, &'static str> 
         .map_err(|_| BAD_KEY)?
         .try_into()
         .map_err(|_| BAD_KEY)?;
-    let verifier = VerifyingKey::from_bytes(&key).map_err(|_| BAD_KEY)?;
+    VerifyingKey::from_bytes(&key).map_err(|_| BAD_KEY)
+}
+
+// Verify the previous issue even when it has expired. Otherwise expiry
+// would let an older but longer-lived recommendation replace a withdrawal.
+fn authenticate(key: &[u8], list: &[u8]) -> Result<DirectoryBody, &'static str> {
+    const BAD_SIGNATURE: &str = "The directory signature does not match the publisher key. Keep the trusted key and ask for a newly signed list.";
+    let verifier = publisher_key(key)?;
     let SignedDirectory {
         directory,
         signature,
@@ -177,6 +236,7 @@ fn authenticate(key: &[u8], list: &[u8]) -> Result<DirectoryBody, &'static str> 
     Ok(directory)
 }
 
+#[cfg(test)]
 fn verify(key: &[u8], list: &[u8], now: u64) -> Result<VerifiedDirectory, &'static str> {
     validate(authenticate(key, list)?, now)
 }
@@ -338,6 +398,23 @@ fn update_directory(
         key.as_slice()
     };
     let next = authenticate(next_key, &incoming)?;
+    let candidate = AcceptedIssue::from_verified(next_key, &next)?;
+    let accepted = AcceptedIssue::read(profile)?;
+    if let Some(last) = &accepted {
+        // During a stopped rotation a retry may already have recorded the
+        // new signer. A restored old pair alone cannot authorize new issues.
+        if last.publisher != publisher_key(&key)?.to_bytes()
+            && !(rotation.is_some() && last.publisher == candidate.publisher)
+        {
+            return Err(WRONG_ISSUE);
+        }
+        if candidate.issued_at < last.issued_at {
+            return Err(OLDER);
+        }
+        if candidate.issued_at == last.issued_at && candidate != *last {
+            return Err(CONFLICT);
+        }
+    }
     let target = profile.join(LIST_FILE);
     let previous = match bounded_read(&target, 4096) {
         Ok(bytes) => Some(authenticate(&key, &bytes).map_err(|_| PREVIOUS)?),
@@ -349,19 +426,16 @@ fn update_directory(
             return Err("The replacement publisher must sign a strictly newer issue.");
         }
         if next.issued_at < old.issued_at {
-            return Err(
-                "The incoming list is older than the installed issue. Request a newer list.",
-            );
+            return Err(OLDER);
         }
         if next.issued_at == old.issued_at && next != *old {
-            return Err(
-                "Different lists have the same issue time. Ask the publisher to sign a newer issue.",
-            );
+            return Err(CONFLICT);
         }
     }
     let unchanged = previous.as_ref() == Some(&next);
     validate(next, current_time()?)?;
-    if unchanged {
+    let recorded = accepted.as_ref() == Some(&candidate);
+    if unchanged && recorded {
         return Ok(false);
     }
     let stage = |bytes: &[u8]| {
@@ -370,17 +444,29 @@ fn update_directory(
         file.as_file().sync_all().map_err(|_| WRITE)?;
         Ok::<_, &'static str>(file)
     };
-    let staged = stage(&incoming)?;
+    let staged = (!unchanged).then(|| stage(&incoming)).transpose()?;
     let staged_key = rotation.map(|_| stage(next_key)).transpose()?;
-    if previous.is_none() {
-        staged.persist_noclobber(&target).map_err(|_| WRITE)?;
-    } else {
-        staged.persist(&target).map_err(|_| WRITE)?;
+    // Persist the decision first. A crash can suspend recommendations,
+    // but cannot re-enable a withdrawn list while the record is intact.
+    if !recorded {
+        let bytes = serde_json::to_vec(&candidate).map_err(|_| WRITE)?;
+        stage(&bytes)?
+            .persist(profile.join(ISSUE_FILE))
+            .map_err(|_| WRITE)?;
+        folder.sync_all().map_err(|_| INTERRUPTED)?;
     }
+    let Some(staged) = staged else {
+        return Ok(false);
+    };
+    if previous.is_none() {
+        staged.persist_noclobber(&target).map_err(|_| INTERRUPTED)?;
+    } else {
+        staged.persist(&target).map_err(|_| INTERRUPTED)?;
+    }
+    folder.sync_all().map_err(|_| INTERRUPTED)?;
     if let Some(replacement) = staged_key {
         // A crash before the second rename leaves a mismatched pair.
         // Both normal loading and ordinary renewal reject that pair.
-        folder.sync_all().map_err(|_| INTERRUPTED)?;
         replacement
             .persist(profile.join(KEY_FILE))
             .map_err(|_| INTERRUPTED)?;
@@ -562,7 +648,8 @@ mod tests {
         let mut withdrawal = body(&[]);
         withdrawal.issued_at = next.issued_at + 1;
         withdrawal.withdraw_all = true;
-        stage(&sign_with(&signer, &withdrawal).1);
+        let notice = sign_with(&signer, &withdrawal).1;
+        stage(&notice);
         assert_eq!(install_router_directory(profile, issue), Ok(true));
         assert_eq!(check_router_directory(profile).unwrap().0, 0);
         stage(&current);
@@ -571,6 +658,30 @@ mod tests {
         assert_eq!(withdrawn.status, "withdrawn");
         assert!(withdrawn.pins.is_empty());
         assert!(matches!(withdrawn.remaining_seconds, Some(1..=3600)));
+        // A partial restore must not reactivate the older recommendations,
+        // even after restarting the client or losing the JSON altogether.
+        let target = profile.join(LIST_FILE);
+        crate::config::write_atomic_0600(&target, &current).unwrap();
+        assert_eq!(load(profile).status, "invalid");
+        assert_eq!(check_router_directory(profile), Err(WRONG_ISSUE));
+        assert_eq!(install_router_directory(profile, issue), Err(OLDER));
+        std::fs::remove_file(&target).unwrap();
+        assert_eq!(install_router_directory(profile, issue), Err(OLDER));
+        next.issued_at = withdrawal.issued_at;
+        stage(&sign_with(&signer, &next).1);
+        assert_eq!(install_router_directory(profile, issue), Err(CONFLICT));
+        stage(&notice);
+        assert_eq!(install_router_directory(profile, issue), Ok(true));
+        assert_eq!(load(profile).status, "withdrawn");
+        let record = profile.join(ISSUE_FILE);
+        let saved = std::fs::read(&record).unwrap();
+        crate::config::write_atomic_0600(&record, b"partial").unwrap();
+        assert_eq!(load(profile).status, "invalid");
+        assert_eq!(
+            install_router_directory(profile, issue),
+            Err(INVALID_RECORD)
+        );
+        crate::config::write_atomic_0600(&record, &saved).unwrap();
         next.issued_at = withdrawal.issued_at + 1;
         stage(&sign_with(&signer, &next).1);
         assert_eq!(install_router_directory(profile, issue), Ok(true));
@@ -637,6 +748,16 @@ mod tests {
         write_atomic_0600(&issue.join(LIST_FILE), &sign_with(&old, &details).1).unwrap();
         assert!(install_router_directory(profile, issue).is_err());
         assert_eq!(std::fs::read(profile.join(LIST_FILE)).unwrap(), current);
+        // Restoring the old key with its original list still cannot
+        // authorize a fresh, later issue from the retired signer.
+        write_atomic_0600(&transit.join(KEY_FILE), old_key.as_bytes()).unwrap();
+        write_atomic_0600(&transit.join(LIST_FILE), &expired).unwrap();
+        assert_eq!(load(&transit).status, "invalid");
+        assert_eq!(install_router_directory(&transit, issue), Err(WRONG_ISSUE));
+        assert_eq!(load(profile).status, "ready");
+        write_atomic_0600(&issue.join(LIST_FILE), &current).unwrap();
+        rotate(&old_key, &new_key).unwrap();
+        assert_eq!(load(&transit).status, "ready");
     }
 
     #[test]

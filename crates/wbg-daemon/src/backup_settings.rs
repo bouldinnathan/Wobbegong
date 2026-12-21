@@ -39,6 +39,7 @@ const CLIENT: &[(&str, u64)] = &[
 const DIRECTORY: &[(&str, u64)] = &[
     (router_directory::KEY_FILE, 128),
     (router_directory::LIST_FILE, 4096),
+    (router_directory::ISSUE_FILE, router_directory::ISSUE_LIMIT),
 ];
 
 fn unsafe_settings() -> DaemonError {
