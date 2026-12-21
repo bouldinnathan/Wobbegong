@@ -785,9 +785,15 @@ and verify on a trusted connected machine.
 ### Schedule one restart
 
 Development builds after v0.1.4 can schedule a restart **after you update
-the package**. Scheduling installs nothing. Run the command on the host as
-the Linux user running the service. The systemd user service must be running.
+the public package** with APT or pacman. Scheduling installs nothing. Run
+the command as the Linux user running the active systemd user service.
 Omit `--profile`, `--data-dir` and `--service-vault`.
+
+The CLI checks that the installed executables match the package version and
+records the exact package revision. At the deadline it checks both again
+before requesting a restart. **Older timers skip these checks.** After
+installing a build with these checks, cancel any old timer and schedule a
+new one using the commands below.
 
 Pick a quiet time. A restart interrupts active transfers and router
 forwarding. For headless, `--lock-vault` confirms that the restart will
@@ -802,6 +808,14 @@ Choose a whole number of minutes from `1` to `1440`. Run `wbg updates` to
 see pending restarts. Each role can have one pending timer. The timer disappears
 if the systemd user manager stops or the host reboots. If you stop the
 service before the timer runs, systemd leaves it stopped.
+
+If `wbg updates` reports a failed restart, check the service with
+`systemctl --user status wobbegong-router.service` or
+`systemctl --user status wobbegong-headless.service`. Leave a working
+service running. [Repair the package](#repair-an-installed-linux-package)
+if needed, then schedule a fresh restart for the installed revision.
+The checks cannot prevent changes during the restart or guarantee startup
+with local unit overrides, service settings or runtime failures.
 
 ## Remove Wobbegong
 

@@ -1,6 +1,7 @@
 //! Read-only package status and explicit one-shot Linux user service restarts.
 
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -222,6 +223,7 @@ fn report(name: &str, directory: Option<&Path>) {
 }
 
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
+const CHECK_PACKAGE: &str = "Restart withheld. Check or repair the installed Wobbegong package, then schedule a new restart.";
 const RESTART_HELP: &str = "Use wbg updates restart router MINUTES, wbg updates restart headless MINUTES --lock-vault, or wbg updates cancel router|headless.";
 
 fn user_manager(program: &str, args: &[&str]) -> Option<String> {
@@ -238,6 +240,81 @@ fn user_manager(program: &str, args: &[&str]) -> Option<String> {
         .ok()?;
     output.status.success().then_some(())?;
     String::from_utf8(output.stdout).ok()
+}
+
+fn installed_record() -> Option<String> {
+    let os = fs::read_to_string("/etc/os-release").ok()?;
+    match field(&os, "ID=")?.trim_matches(['"', '\'']) {
+        "ubuntu" | "debian" => query(
+            "/usr/bin/dpkg-query",
+            &[
+                "-W",
+                "-f=${db:Status-Status} ${db:Status-Eflag} ${Version}",
+                "wobbegong",
+            ],
+        ),
+        "arch" | "manjaro" if !Path::new("/var/lib/pacman/db.lck").try_exists().ok()? => {
+            query("/usr/bin/pacman", &["-Q", "wobbegong"])
+        }
+        _ => None,
+    }
+}
+
+fn installed_binary_version(name: &str) -> Option<String> {
+    let path = format!("/usr/bin/{name}");
+    let meta = fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file()
+        || meta.len() == 0
+        || meta.uid() != 0
+        || meta.mode() & 0o022 != 0
+        || meta.mode() & 0o111 == 0
+    {
+        return None;
+    }
+    query(
+        "/usr/bin/timeout",
+        &["--kill-after=1s", "5s", &path, "--version"],
+    )
+}
+
+fn checked_revision<'a>(
+    record: &'a str,
+    expected: Option<&str>,
+    inspect: impl Fn(&str) -> Option<String>,
+) -> Option<&'a str> {
+    let record = record.strip_suffix('\n').unwrap_or(record);
+    let revision = record
+        .strip_prefix("installed ok ")
+        .or_else(|| record.strip_prefix("wobbegong "))?;
+    let release = revision.strip_prefix(BUILD_VERSION)?.strip_prefix('-')?;
+    if !(1..=6).contains(&release.len())
+        || release.starts_with('0')
+        || !release.bytes().all(|b| b.is_ascii_digit())
+        || expected.is_some_and(|saved| saved != revision)
+    {
+        return None;
+    }
+    // A package can be recorded as installed while a binary is missing,
+    // damaged, or belongs to another build. Probe without opening a vault.
+    let build = wbg_daemon::build_version_label();
+    for name in ["wbg", "wbgd", "wobbegong"] {
+        if inspect(name)?.trim_end() != format!("{name} {build}") {
+            return None;
+        }
+    }
+    Some(revision)
+}
+
+fn restart_failed(role: &str) -> bool {
+    user_manager(
+        SYSTEMCTL,
+        &[
+            "show",
+            "--property=ActiveState",
+            &format!("wobbegong-restart-{role}.service"),
+        ],
+    )
+    .is_some_and(|info| field(&info, "ActiveState=") == Some("failed"))
 }
 
 fn restart_pending(role: &str) -> Option<bool> {
@@ -283,7 +360,30 @@ fn restart_request<'a>(
     }
 }
 
+// The transient service runs the packaged CLI again at the deadline. If
+// the CLI itself is missing, systemd fails the job without stopping the host.
+fn scheduled_restart(args: &[String]) -> Result<(), &'static str> {
+    let (role, revision) = match args {
+        [role, revision] if role == "router" => (role, revision),
+        [role, revision, lock] if role == "headless" && lock == "--lock-vault" => (role, revision),
+        _ => return Err(RESTART_HELP),
+    };
+    user_manager(SYSTEMCTL, &["daemon-reload"])
+        .ok_or("Could not reload user service definitions.")?;
+    let record = installed_record().ok_or(CHECK_PACKAGE)?;
+    checked_revision(&record, Some(revision), installed_binary_version).ok_or(CHECK_PACKAGE)?;
+    user_manager(
+        SYSTEMCTL,
+        &["try-restart", &format!("wobbegong-{role}.service")],
+    )
+    .ok_or("Service restart failed. Check the running service and wbg updates.")?;
+    Ok(())
+}
+
 pub(super) fn manage_restart(action: &str, args: &[String]) -> Result<(), &'static str> {
+    if action == "run-scheduled" {
+        return scheduled_restart(args);
+    }
     let (role, delay) = restart_request(action, args)?;
     let pending = restart_pending(role)
         .ok_or("Cannot read restart status. Check your systemd user session.")?;
@@ -307,28 +407,36 @@ pub(super) fn manage_restart(action: &str, args: &[String]) -> Result<(), &'stat
     let service = format!("wobbegong-{role}.service");
     user_manager(SYSTEMCTL, &["is-active", "--quiet", &service])
         .ok_or("The selected user service must already be running.")?;
-    user_manager(SYSTEMCTL, &["daemon-reload"])
-        .ok_or("Could not reload user service definitions.")?;
-    // Fixed unit names prevent duplicates. A deliberate stop before the
-    // deadline must not be undone, even if it happens after scheduling.
-    user_manager(
-        "/usr/bin/systemd-run",
-        &[
-            "--collect",
-            "--quiet",
-            "--unit",
-            &timer,
-            &format!("--on-active={minutes}min"),
-            "--timer-property=AccuracySec=1s",
-            "--timer-property=RemainAfterElapse=no",
-            SYSTEMCTL,
-            "--user",
-            "--no-ask-password",
-            "try-restart",
-            &service,
-        ],
-    )
-    .ok_or("Could not schedule a restart. Check your systemd user session and wbg updates.")?;
+    let record = installed_record().ok_or(CHECK_PACKAGE)?;
+    let revision =
+        checked_revision(&record, None, installed_binary_version).ok_or(CHECK_PACKAGE)?;
+    // Keep failed one-shot jobs visible until a new request replaces them.
+    // Never reset the router or headless service's own failure state.
+    if restart_failed(role) {
+        user_manager(SYSTEMCTL, &["reset-failed", &format!("{timer}.service")])
+            .ok_or("Could not clear the old restart job. Check wbg updates.")?;
+    }
+    let delay = format!("--on-active={minutes}min");
+    let mut options = vec![
+        "--quiet",
+        "--unit",
+        &timer,
+        &delay,
+        "--timer-property=AccuracySec=1s",
+        "--timer-property=RemainAfterElapse=no",
+        "--property=Type=oneshot",
+        "--property=TimeoutStartSec=120s",
+        "/usr/bin/wbg",
+        "updates",
+        "run-scheduled",
+        role,
+        revision,
+    ];
+    if role == "headless" {
+        options.push("--lock-vault");
+    }
+    user_manager("/usr/bin/systemd-run", &options)
+        .ok_or("Could not schedule a restart. Check your systemd user session and wbg updates.")?;
     println!(
         "One {role} restart scheduled in {minutes} min. Cancel with wbg updates cancel {role}."
     );
@@ -342,9 +450,14 @@ pub(super) fn manage_restart(action: &str, args: &[String]) -> Result<(), &'stat
 
 pub(super) fn show(config: &DaemonConfig) {
     schedule();
+    let mut failed = false;
     for role in ["router", "headless"] {
         let status = match restart_pending(role) {
             Some(true) => "pending",
+            _ if restart_failed(role) => {
+                failed = true;
+                "failed. Check the service, repair the package if needed and schedule again."
+            }
             Some(false) => "none",
             None => "unknown",
         };
@@ -366,6 +479,10 @@ pub(super) fn show(config: &DaemonConfig) {
         }
     }
     report("Running router", default_router_directory().as_deref());
+    if failed {
+        println!("Keep working services running until you have checked the installation.");
+        return;
+    }
     println!(
         "\nFinish calls and transfers before restarting. Restarting the client locks its vault.\n\
          Desktop — quit and reopen Wobbegong, then unlock.\n\
@@ -399,6 +516,49 @@ mod tests {
         );
         assert_eq!(parse("restart", &["router", "1440"]).unwrap().1, Some(1440));
         assert_eq!(parse("cancel", &["headless"]).unwrap().1, None);
+        assert!(scheduled_restart(&["headless".into(), "1.0.0-1".into()]).is_err());
+        assert!(scheduled_restart(&["other.service".into(), "1.0.0-1".into()]).is_err());
+
+        let release = format!("{BUILD_VERSION}-1");
+        let expected = Some(release.as_str());
+        let healthy = |name: &str| Some(format!("{name} {}\n", wbg_daemon::build_version_label()));
+        for record in [
+            format!("installed ok {release}"),
+            format!("wobbegong {release}\n"),
+        ] {
+            assert_eq!(checked_revision(&record, None, healthy), expected);
+            assert_eq!(checked_revision(&record, expected, healthy), expected);
+            assert!(
+                checked_revision(&record, expected, |name| {
+                    if name == "wbgd" { None } else { healthy(name) }
+                })
+                .is_none()
+            );
+            assert!(
+                checked_revision(&record, expected, |name| {
+                    if name == "wobbegong" {
+                        Some("wobbegong 0.0.0".into())
+                    } else {
+                        healthy(name)
+                    }
+                })
+                .is_none()
+            );
+        }
+        for record in [
+            format!("unpacked ok {release}"),
+            format!("installed reinstreq {release}"),
+            format!("installed ok {BUILD_VERSION}-2"),
+            format!("wobbegong {BUILD_VERSION}-2"),
+            format!("wobbegong {release}\nother 1"),
+        ] {
+            assert!(
+                checked_revision(&record, expected, |_| panic!(
+                    "package check must run first"
+                ))
+                .is_none()
+            );
+        }
     }
 
     #[test]

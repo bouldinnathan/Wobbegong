@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-21T00:20:02Z",
+  "updated_at": "2026-12-21T00:23:11Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -85,7 +85,7 @@
       "milestone": "PRODUCTION",
       "title": "Complete independent security review and production hardening",
       "status": "in_progress",
-      "note": "Regenerated the 220-entry Linux registry notice index with upstream license files for rc-zip and rc-zip-sync. Seven workspace declarations and independent review remain open. Existing release and staged artifacts are unchanged."
+      "note": "Dev scheduled restarts recheck APT or pacman revision and executable versions. Local fixture rejected damaged, unconfigured and changed builds. Ubuntu guest confirmed package status format. No actual service restart, migration recovery or independent review."
     },
     {
       "id": "P-02",

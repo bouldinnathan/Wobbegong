@@ -816,9 +816,11 @@ identified affected installs and a newer offer without downloading a
 package. Neither portable channel is public. In isolated APT and pacman checks,
 [package repair](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#repair-an-installed-linux-package)
 withheld restart guidance when the installed version was wrong or a required
-executable was missing. Recovery after a vault migration or interrupted
-package transaction, wider withdrawal and user notification remain open
-under PROD-04.
+executable was missing. Newly [scheduled restarts](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#schedule-one-restart)
+recheck the installed revision and executable versions before requesting
+a restart. Existing timers need cancellation and rescheduling to gain this
+check. Recovery after a vault migration or interrupted package transaction,
+wider withdrawal and user notification remain open under PROD-04.
 
 ### Platform decisions
 
