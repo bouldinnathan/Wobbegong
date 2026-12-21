@@ -1,9 +1,10 @@
 # Send direct messages through two Wobbegong routers
 
-These commands require Linux v0.1.3 or later. Update both routers and
-clients before using them. Desktop clients can stay on their own routers.
-Only one router needs to accept a connection from the other. Keep the network
-on a trusted LAN or VPN during the trial.
+This guide covers the experimental Linux package **0.1.4-3** from
+`100fcc32`. Update and restart both routers and both clients to use all
+the commands below. Keep routers on a **trusted LAN or VPN only**.
+Desktop clients can stay on their own routers. Only one router needs to
+accept a connection from the other.
 
 Suppose Alice runs the first router. Bob selects Alice’s router as his
 upstream during setup and checks Alice’s fingerprint. Bob’s router opens the
@@ -37,12 +38,11 @@ doesn't need a port forward, a second upstream or another account.
 
 Open [Wobbegong Router Settings](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#choose-how-this-computer-helps)
 to control automatic startup and new media copies on the router computer.
-This menu is available in development builds after v0.1.4.
 
 The installed Linux service uses its own state folder, normally
-`~/.local/state/wobbegong-router`. Development builds after v0.1.4 also
-use this folder for `wbgd --relay` unless you specify `--data-dir`.
-They ignore personal vault selection and `WBG_DATA_DIR` in router mode.
+`~/.local/state/wobbegong-router`. The `wbgd --relay` command uses this
+folder unless you specify `--data-dir`. Router mode ignores personal vault
+selection and `WBG_DATA_DIR`.
 Use the installer for boot startup and automatic upstream reconnection.
 Running the manual command alone starts a local listener.
 
@@ -53,8 +53,8 @@ limits](#resource-limits-and-remaining-risks) apply independently.
 Chat clients no longer serve their vault's directory cache to other
 nodes, even when unlocked.
 
-On a development build, inspect the installed router and pause acceptance
-of new media copies without interrupting DM forwarding.
+Inspect the installed router and pause acceptance of new media copies
+without interrupting DM forwarding.
 
 ```sh
 wbg router status
@@ -76,9 +76,8 @@ launches from switching the purpose of a folder.
 
 ## Link your own router
 
-This optional feature requires development builds after v0.1.4 on both
-computers. It lets one unlocked account check uptime and pause or resume
-new media uploads. The router can keep running without an account.
+Linking is optional. It lets one unlocked account check uptime and pause
+or resume new media uploads. The router can keep running without an account.
 Linking does not award credit, copy messages, open another port or let
 the account delete files, change routes or stop the service.
 
@@ -125,7 +124,7 @@ replacing `ID` with the complete value starting with `router-`.
 ### Pick a saved router by number
 
 On the account computer, unlock the vault and run this in a private
-terminal with the development build.
+terminal.
 
 ```sh
 wbg nodes manage
@@ -178,8 +177,8 @@ the router identity, local settings, mail and hosted files.
 
 ## Change router limits
 
-In development builds after v0.1.4, run `wbg router settings` as the user
-who installed the router and type `limits`. Press Enter to keep a value.
+As the user who installed the router, run `wbg router settings` and
+type `limits`. Press Enter to keep a value.
 After saving, the menu offers to restart a running router.
 For APT and pacman installations, starting or restarting here checks the
 installed build and [saved withdrawals](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-a-system-package-notice).
@@ -250,8 +249,8 @@ all traffic on your connection or usage across the network.
 
 ## Drain a router before stopping it
 
-In development builds after v0.1.4, use **Wobbegong Router Settings**
-on the router computer. Choose `pause` to stop taking new media copies
+Open **Wobbegong Router Settings** on the router computer.
+Choose `pause` to stop taking new media copies
 while continuing to forward messages. Choose `drain` to stop accepting
 new forwards, mailbox deposits, media uploads and directory registrations.
 Existing uploads can finish. Recipients can still collect queued mail and
@@ -270,7 +269,7 @@ expire. An empty queue does not prove delivery or transfer to another router.
 Hosted media is counted separately and stays available until expiry or
 withdrawal. The router remains running.
 
-In development builds, a reader checking a complete hosted copy can see
+A reader checking a complete hosted copy can see
 **Router winding down** while the router drains. The warning travels
 with the existing copy report. It sends no separate alert and grants
 no permission to move or erase a file. Missing, partial and expired
@@ -292,7 +291,7 @@ identity and copies held elsewhere alone.
 
 ## Check whether the router is doing work
 
-On a development build, run `wbg router doctor` as the managed router’s
+Run `wbg router doctor` as the managed router’s
 Linux user. It reads local daemon, link and upload status and suggests
 next steps. On the sending client, use `wbg doctor` for the selected
 desktop vault or default headless vault. Use `wbg --service-vault doctor`
@@ -303,7 +302,7 @@ They can still reveal link state and pending delivery. They make no
 external probes and cannot confirm inbound reachability or DM delivery.
 
 If a nearby search misses a router, check **Nearby discovery** in
-`wbg router doctor` or `wbg router settings`. On development builds,
+`wbg router doctor` or `wbg router settings`. In `wbg router status`,
 `router.lan_replies` reports whether the local UDP socket is listening.
 If UDP 19410 is busy or the socket fails, the router retries every 15
 seconds. You can still enter the host and its TCP port, then verify the
@@ -325,7 +324,7 @@ and ask senders to check pending DMs before resending.
 
 ### Check for waiting mail without collecting it
 
-On development builds after v0.1.4, run `wbg router settings` on the
+For the optional Android development trial, run `wbg router settings` on the
 installed Linux router and choose **mailbox**. Choose **checks** for a
 yes/no notification or **copies** to also let a phone save sealed mail.
 Choose **off** to stop both. Off is the default and leaves ordinary delivery
@@ -385,7 +384,7 @@ available for ordinary collection.
 
 ### If messages only travel one way
 
-First run `wbg doctor` on the sending computer. In development builds it
+First run `wbg doctor` on the sending computer. It
 distinguishes **queued locally** from **waiting for a receipt**. If every
 pending DM has already left the local queue, an old forwarding failure
 no longer triggers a repair warning. Ask the recipient whether it arrived
@@ -393,7 +392,7 @@ before resending. A missing receipt can be a return-path problem.
 After a router key changes, the new key needs its own forwarding result
 even if the address stays the same.
 
-On current development builds, run this on **both** router computers.
+Run this on **both** router computers.
 
 ```sh
 wbg router doctor --dm
@@ -433,14 +432,14 @@ A recipient receipt is still the way to confirm delivery.
 
 Two homes can both use, for example, `192.168.1.10:19410` for different
 Wobbegong routers. Older clients can show a working link yet leave an
-invitation or DM pending in this case. On development builds after
-v0.1.4, update both **clients** and verify the routers have distinct
+invitation or DM pending in this case. Update both **clients** to
+0.1.4-3 and verify the routers have distinct
 keys and an approved link. Each client asks its own router for the
 other key's existing session. It never tries the other home's private
 address on your LAN. Keep the second router pointed at the first
 router's reachable upstream address. No change to either LAN is needed.
 
-The development build adds a summary to `wbg router links`. It includes
+The summary in `wbg router links` includes
 connections already open the first time you check. It counts each connected
 client or router once, even if connected in both directions. An active peer
 had forwarding traffic in the last 60 seconds. A connected peer sending
@@ -455,8 +454,8 @@ Uptime and reconnect attempts reset when the process restarts. The attempt
 count covers existing tunnels reconnecting. Initial connections to a pinned
 upstream and retries from a private list have separate status messages.
 
-To see forwarding, mailbox and encrypted media activity, run this on the router computer
-with a development build after v0.1.4.
+To see forwarding, mailbox and encrypted media activity, run this on the
+router computer.
 
 ```sh
 wbg router traffic
@@ -503,8 +502,8 @@ identifiers and grants no credit.
 
 ### Share one hour of router activity
 
-Sharing is off by default. Both computers need development builds after
-v0.1.4 and an [approved link](#link-your-own-router).
+Sharing is off by default. The two computers need an
+[approved link](#link-your-own-router).
 
 1. **On the router**, run `wbg router traffic share` in a private terminal
    and type `yes`. Counters start at zero for the currently approved account.
@@ -540,7 +539,7 @@ when activity occurred, and the account can keep the results.
 
 ### Verify a file on one linked router
 
-In a development build, use a private terminal on the unlocked account
+Use a private terminal on the unlocked account
 computer during an active sharing window. Choose the full router ID from
 `wbg nodes list`, the DM message ID and the attachment number starting at
 zero. For example, use `0` for the first attachment.
@@ -569,7 +568,7 @@ is waiting on this device. A DM waiting for confirmation may already have
 arrived. Ask the recipient whether they saw it before resending. Pending
 messages retry automatically. A forwarding check only describes a path.
 
-After restarting a development client, unlock the vault and let it connect
+After restarting the client, unlock the vault and let it connect
 to a trusted router. Either step can happen first. When both are ready,
 the client gives locally queued DMs and pending delivery and read receipts
 an early retry. Messages already forwarded or stored remotely keep their
@@ -584,7 +583,7 @@ normal wait for a receipt. Existing blocks and routing restrictions apply.
 | Strict routing held a DM | Both ends had only the same eligible router for that send. Choose a different trusted router for one end and have the operators check the link and its return approval. |
 | No permitted route | Check both links, network mode and approvals. Leave strict mode enabled if you require two routers. |
 
-In development builds, **Pending messages**, **Network diagnostics** and
+**Pending messages**, **Network diagnostics** and
 `wbg doctor` can identify a send held by the two-router rule. One local
 connection is enough when the other person uses a different router and
 the two routers can forward to each other. Connecting twice to the same
@@ -597,7 +596,7 @@ Bob can use a hostname and a different port to reach Alice’s router while
 Alice uses its local address. Forwarding uses the live connection to the
 verified router. A changed key needs a separate identity check.
 
-In development builds, entering a new host such as `router.example` uses
+Entering a new host such as `router.example` uses
 TCP 19410. A router invitation with a key and no port uses the same
 default. For any other port, include it explicitly, as in
 `router.example:8080` or `[2001:db8::5]:8080`. The editable **Home relay**
@@ -607,7 +606,7 @@ and does not trigger a separate peer connection.
 
 ### Add a backup without switching routers
 
-In development builds after v0.1.4, unlock the client and open **Mesh →
+Unlock the client and open **Mesh →
 Connect another router**. Enter the host and confirm its fingerprint, or
 paste the operator’s verified invitation. Wobbegong keeps the working
 primary and adds the new router after the existing saved choices. If
@@ -634,7 +633,7 @@ again. Adding a backup does not link the two routers to each other.
 
 ## Change a client’s trust in a router
 
-In the development build, unlock your client and open **Mesh**. These
+Unlock your client and open **Mesh**. These
 controls apply to this profile. They do not change the operator’s settings.
 
 | Action | What happens |
@@ -665,7 +664,7 @@ if only preapproved identities should participate.
 
 ## Limit requests to your account
 
-In a development build, run `wbg requests` on the unlocked client to see
+Run `wbg requests` on the unlocked client to see
 your request limits and blocked senders. By default, the client accepts
 up to 10 unsolicited requests in a rolling hour and 50 in a rolling day.
 The limits cover first contacts and pending invitations to new Spaces.
@@ -704,12 +703,11 @@ For a custom installation, put `--data-dir /path/to/router-state` before
 
 ## Public exposure review
 
-**Decision on 2026-12-20 — keep routers on trusted LANs and VPNs.**
-The Linux v0.1.3 packages and the development build at `7ccb22e` have
-limits for individual resources. Neither has been qualified for unrestricted
-internet traffic. Leave automatic public recommendations off. Operators
-control their own firewall, VPN access and port forwarding. This review
-made no network changes.
+**Keep routers on trusted LANs and VPNs.**
+Linux 0.1.4-3 has limits for individual resources. It has not been
+qualified for unrestricted internet traffic. Leave automatic public
+recommendations off. Operators control their own firewall, VPN access
+and port forwarding. The December 20, 2026 review made no network changes.
 
 ### What is reachable
 
@@ -735,7 +733,7 @@ router session to carry traffic back. It does not regulate who can submit
 on a separate connection. Ordinary profiles accept anonymous submissions.
 Message text and receipt proofs stay sealed in transit.
 
-The development [restricted profiles](PRIVATE_ROUTER_DIRECTORY.md#restrict-a-profile-to-specific-routers-and-devices)
+[Restricted profiles](PRIVATE_ROUTER_DIRECTORY.md#restrict-a-profile-to-specific-routers-and-devices)
 disable gossip and LAN discovery and authenticate individual submissions.
 They expose a stable device identity to the first router. A signed
 recommendation list by itself controls selection only.

@@ -6,29 +6,35 @@ and make every deliberate disclosure visible and scoped. Encryption is not
 anonymity: IP addresses, account identifiers, timing, traffic volume, packet
 size, service relationships, and endpoint behavior can still be identifying.
 
-## What Linux v0.1.3 ships
+<a id="what-linux-v013-ships"></a>
 
-The [experimental Linux packages](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.3)
-support encrypted DMs on a trusted LAN or VPN. Independent review is still
-open. Use disposable conversations while evaluating the software.
+## What Linux v0.1.4 ships
+
+The [experimental Linux release](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.4)
+uses revision `0.1.4-3` from `100fcc32a20d` for signed native packages
+and the portable desktop. Use a trusted LAN or VPN and non-sensitive
+conversations. Independent review is still open. Earlier candidates with
+the same version name lack some of these protections.
 
 | Area | Behavior and limits |
 | --- | --- |
 | Browser access | Pairing uses a one-use ticket or code, an HTTP-only cookie and a second credential scoped to the tab's origin. Session storage must be available. A fresh tab may require pairing again. Keep the UI on loopback. |
 | Routing | Desktop and headless clients reconnect to approved routers after unlock. Automatic mode can look for nearby routers on UDP 19410. A host without a port uses TCP 19410. Check the first fingerprint independently. Routers see peer addresses, timing and traffic sizes. Keep listeners on trusted networks. |
 | Contact verification | Compare safety codes separately. The default lets you send to unverified contacts with a warning. Requiring verified contacts blocks new outgoing DMs and attachments to unverified contacts. Changing this setting does not recall a message already submitted. Direct calls are disabled in the packages. |
-| Delivery | A relay can queue encrypted frames. A recipient receipt confirms delivery. The relay can evict old frames at 512 per destination, 1,024 destinations or 64 MiB overall. After 30 days without an enqueue to a destination, the entire idle queue expires. A busy queue has no individual 30-day deadline. |
+| Delivery | **Stored remotely** means a router reported saving encrypted mail. Only a recipient receipt confirms delivery. The router can evict old frames at 512 per destination, 1,024 destinations or 64 MiB overall. After 30 days without an enqueue to a destination, the entire idle queue expires. A busy queue has no individual 30-day deadline. |
 | Directory | A relay limits descriptors and signed values to 16,384 rows and 64 MiB of encoded payload, with 1,024 rows and 4 MiB per owner or writer key. Empty registrations last one hour. New signed writes renew a 30-day lease. Identical retries do not renew it. Existing entries get 30 days on migration. Database overhead is separate. |
 | Disk use | The client defaults to 256 MiB of encrypted attachment blocks. The managed router defaults to 64 MiB of blocks with 24-hour retention for new copies. Text, directory data, mailboxes, temporary files and database overhead use additional space. Removing a local copy leaves independently stored copies intact. |
 | Playback and repair | Uploaded videos can fetch three requested parts at once through a browser service worker. If a read stalls, a second permitted router can see the same opaque handle and part number. Cancelling a request cannot erase what a router already saw. Playback can buffer data locally. Saving a full offline copy is optional. Repair uses an available source and a chosen connected relay. A scheduled repair cannot recreate the last lost copy. |
 | Queued saves | Choosing **Queue offline save** lets encrypted parts persist on this device through a lock or restart. The encrypted vault holds the message reference and progress. Unlocking resumes requests for missing parts. Cancelling removes unfinished parts for that job. Completed copies require separate removal. |
-| Recovery | Restart locks the vault. A browser account needs its original vault files and passphrase. The separate native device recovery tools cannot restore a browser account. There is no operator password reset. |
+| Local deletion | [DM timers](#local-dm-timers) start off. When enabled, they can delete unread and unsent messages from this vault across paired browsers. Copies on other devices, routers or backups may remain. |
+| Recovery | Restart locks the vault. Keep the original vault files and passphrase. A stopped-vault snapshot can be checked, but the app has no snapshot restore command or operator password reset. |
+| Updates | Online update checks reveal the requesting IP and timing to the distribution service. Signed update restrictions can persist in the Linux user's installer state outside the chat vault. A portable installation can also leave browser data on the host. |
 
-See the [v0.1.3 media guide](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.3/docs/MEDIA.md)
-and [Linux instructions](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.3/packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md).
-The remaining sections describe design goals, experiments and policy limits.
+See the [media guide](MEDIA.md) and [Linux instructions](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md).
+The Android trial and the longer-term [privacy principles](#privacy-principles)
+have separate scopes.
 
-## Discovery and router links in v0.1.3
+## Discovery and router links
 
 With automatic discovery enabled, an unlocked client with no configured
 routers can ask the local network for nearby routers. Other devices may see
@@ -54,7 +60,7 @@ contact identity, increasing sequence and expiry. New announcements last
 use the original signature and sequence checks. No public router list
 or shared contact directory is required.
 
-## Development build after v0.1.3 — offline DM storage
+## Offline DM storage
 
 A sender can request confirmation that the destination router saved an
 encrypted message to disk. A fresh ticket ties the reply to one attempt.
@@ -70,13 +76,13 @@ fragmented transfers and memory-only mailboxes may provide no confirmation.
 The sender keeps retrying until the recipient confirms delivery. Only an
 authenticated receipt from the recipient can mark a message delivered or read.
 
-In development builds after v0.1.4, a new DM stays unread while an app
+A new DM stays unread while an app
 dialog covers the chat. Closing the dialog lets the visible conversation
 send a Read receipt. A hidden tab, a different chat or a closed phone
 conversation pane keeps that acknowledgment on hold. Read means the app
 displayed the conversation. It cannot tell whether someone read the words.
 
-## Development build after v0.1.3 — private router lists
+## Private router lists
 
 In [private directory mode](PRIVATE_ROUTER_DIRECTORY.md#run-a-router-with-a-private-list)
 each router profile uses its own locally provisioned signer, list, identity
@@ -87,7 +93,7 @@ can share those details. A connection can outlive removal from the list
 until the next local refresh. Keep group listeners on a trusted network.
 Account and device membership checks remain separate work.
 
-## Development build after v0.1.4 — restricted profiles
+## Restricted profiles
 
 [Device allowlists](PRIVATE_ROUTER_DIRECTORY.md#restrict-a-profile-to-specific-routers-and-devices)
 change what the first router can observe. A restricted profile proves its
@@ -110,7 +116,7 @@ and automatic directory replication are disabled. Each member still needs
 to check the contact's safety code. Rules take effect on each machine
 when its own copy changes. Never reuse an identity between groups.
 
-## Development build after v0.1.4 — optional middle routers
+## Optional middle routers
 
 A [separate signed list](PRIVATE_ROUTER_DIRECTORY.md#use-a-backup-path-for-dms)
 can authorize a third router when the two usual routers have no direct
@@ -122,7 +128,7 @@ no contact names, message text or callback address. Replies follow the
 same connections. An affirmative answer describes a momentary path.
 It cannot confirm storage or delivery.
 
-## Development build after v0.1.4 — router media permissions
+## Router media permissions
 
 You can [stop uploads to a router](MEDIA.md#stop-uploads-to-a-router)
 without disconnecting. Wobbegong saves the endpoint and public key in
@@ -132,7 +138,7 @@ sizes, and serve existing media. Other people in the conversation can
 still upload their own copies. To avoid using that router entirely,
 choose **Block key** in **Mesh and routers**.
 
-## Development build after v0.1.4 — forwarding limits
+## Forwarding limits
 
 Relays keep a short in-memory record of sealed frame fingerprints to
 discard duplicate traffic. A relay can recognize identical ciphertext
@@ -141,7 +147,7 @@ forward, the relay discards entries at least ten seconds old. All entries
 disappear on shutdown. It contains no destination, account name or message text. It
 is never written to the mailbox or logs. Fresh retries use new envelopes.
 
-## Development build after v0.1.4 — optional router control
+## Optional router control
 
 A [router claim](ROUTER_LINKS.md#link-your-own-router) creates a new
 control key in the account's encrypted vault for that router alone. The
@@ -161,7 +167,7 @@ router's approval in place. A backup may contain a copy of the key.
 
 ## Browser layout
 
-In development builds after v0.1.4, open **Account and Vault → Browser
+Open **Account and Vault → Browser
 layout**. **Simple** gives chats more room by starting with the desktop
 Inspector closed. Select **Inspector** to see threads, members or security.
 Expand **Account identity and public key** or **Technical connection
@@ -190,7 +196,7 @@ permissions, router approvals, privacy controls or network and storage settings.
 
 ### Unread conversations
 
-In development builds after v0.1.4, choose **Unread** in Direct Messages
+Choose **Unread** in Direct Messages
 or a Space to see unread conversations in the open account. The list
 shows names and counts. Opening it does not fetch message previews or
 send read receipts. Opening a row or closing the list over a chat can
@@ -204,7 +210,7 @@ other accounts are outside this list.
 
 ### Automatic DM video saving
 
-In development builds after v0.1.4, [automatic saving](MEDIA.md#video-transfer-and-playback)
+[Automatic saving](MEDIA.md#video-transfer-and-playback)
 applies to one vault in one browser at the app’s current address and port.
 A new vault starts with automatic saving off, even if someone enabled it
 in an older build in this browser. The encrypted vault holds a random
@@ -215,7 +221,9 @@ can see saved preferences. The label grants no account access.
 Disabling automatic saving stops new saves. Cancel any active save in the
 player and manage existing copies separately. Manual saves still work.
 
-## Development build after v0.1.4 — quiet hours
+<a id="development-build-after-v014--quiet-hours"></a>
+
+## Quiet hours
 
 In **Account and Vault → Quiet hours**, enable the schedule, choose the
 start and end times, then select **Save quiet hours**. The suggested
@@ -270,7 +278,7 @@ vault before the original eight hours are up. Retrying does not extend
 that deadline. If you stop checks or reboot, an existing file can remain until the next unlock.
 Expired ciphertext may therefore stay on disk past the processing deadline.
 
-## Development build after v0.1.4 — local passphrase changes
+## Local passphrase changes
 
 The Linux [passphrase command](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#change-a-vault-passphrase)
 requires a stopped daemon and the current passphrase. It re-encrypts a
@@ -284,7 +292,7 @@ Changing the passphrase does not revoke a compromised identity.
 
 ## Replies in Space threads
 
-In development builds after v0.1.4, choose **Thread** on a channel message.
+Choose **Thread** on a channel message.
 Everyone in the Space can read replies. Each thread keeps its own unsent
 text in the current tab. Switching threads or channels leaves the draft
 where you wrote it. A delayed send clears only the text you submitted.
@@ -296,7 +304,7 @@ loaded history. The app shows any replies you still have permission to read.
 
 ## Edited and deleted messages
 
-In development builds after v0.1.4, a live edit updates the quoted text
+A live edit updates the quoted text
 in a reply draft. Deleting the original removes the quote and leaves your
 unsent text intact. When a search result changes or a change arrives during
 a search, the browser keeps your query and prompts you to search again.
@@ -352,14 +360,14 @@ that older versions discarded before recording the deletion.
 
 ### Local DM timers
 
-In development builds after v0.1.4, open a DM and choose **Inspector →
+Open a DM and choose **Inspector →
 Security → Auto-delete in this vault**. Choose **1 day**, **7 days** or
 **30 days**, then review and confirm the change. The timer starts off.
 It applies to both sent and received messages saved in this conversation
 after you enable it. Each 24-hour day counts from when this vault saves
 the message. A delayed delivery gets its full time here.
 
-In a development build, each timed DM shows the local date and time
+Each timed DM shows the local date and time
 scheduled for removal from this vault. An older message can have a
 different deadline or no timer at all. The app uses the vault host’s
 clock to decide which timers are due. Your contact does not receive
@@ -399,7 +407,7 @@ restore older history.
 
 ### Delete for me
 
-In development builds after v0.1.4, choose **Delete for me** on a DM
+Choose **Delete for me** on a DM
 you received. Confirm to clear its text, reactions and attachments from
 the current vault. You can also [use a private terminal](../crates/wbg-daemon/README.md#delete-a-received-dm-from-this-vault).
 If the message has changed, review it again before deleting.
@@ -418,7 +426,7 @@ unchanged, so it can still contain expired messages.
 
 ## Before joining a Space
 
-In development builds after v0.1.4, open **Space invitations** in Chats.
+Open **Space invitations** in Chats.
 Choose **Review** next to a pending invitation. If someone gave you a
 code, open **Spaces & channels**, paste it and select **Review invitation**.
 Check the owner’s full account ID with someone you trust. An invitation’s
@@ -434,7 +442,7 @@ Another invitation may arrive. Blocking requests from that owner clears
 their pending invitations and prevents new ones.
 
 **Before acceptance**, the owner has already sent an encrypted key and
-listed your account as a member. The development client verifies the
+listed your account as a member. The client verifies the
 signed roster and keeps the invitation unopened in the encrypted vault.
 It does not join channels, fetch history, adopt the invitation’s routes or
 open that key during review. Older clients can open invitations for Spaces
@@ -487,7 +495,7 @@ new invitation. A signed removal still takes effect without that list.
 
 Older versions could use one network record for several Spaces from the
 same owner. This can hide updates, including a member's removal.
-Development builds warn about older records in the audience, rules and
+The client warns about older records in the audience, rules and
 invitation reviews. The warning means there is a risk, even if this
 device knows of only one Space from that owner.
 
@@ -504,7 +512,7 @@ This cannot recover updates that never reached the device.
 
 ### Check an original Space post
 
-In a development build, open **Signed post** next to a new Space message.
+Open **Signed post** next to a new Space message.
 Wobbegong checked the original author's account signature over the Space,
 channel, message and account IDs, display name at posting, reply and thread
 links, timestamp, text, attachment details and link preview. The author
@@ -525,7 +533,7 @@ exports, snapshots or copies held by others.
 
 ### Check an edited Space post
 
-In a development build, open **Signed edit** beside a post to see what
+Open **Signed edit** beside a post to see what
 Wobbegong checked. The account that signed the change approved that text
 for this message, channel and edit time. The signature does not verify the
 account holder’s real name, original post, attachments or reactions. The
@@ -545,7 +553,7 @@ copies retained by other people.
 
 ### When Space history is missing
 
-An updated development client checks the latest known history before
+The client checks the latest known history before
 replaying older posts or publishing a replacement snapshot. If a router
 cannot supply the snapshot, some earlier posts can stay hidden. You can
 still write locally. Keep the original device and reconnect to the
@@ -560,7 +568,7 @@ screenshots or independent copies.
 
 ## Save your own Space posts
 
-In development builds, open **Space rules**, acknowledge the plaintext
+Open **Space rules**, acknowledge the plaintext
 warning and select **Download my posts** on the desktop or in a paired
 browser. Your browser saves `wobbegong-space-posts.json` on the device
 you are using.
@@ -594,7 +602,7 @@ the Space. Removing it never creates an export.
 
 ## Remove a Space from this vault
 
-In development builds, members can open **Space rules**, review the Space
+Members can open **Space rules**, review the Space
 name and channel count, tick the acknowledgment and choose **Remove from
 this vault**. From a terminal, run `wbg spaces remove-local SPACE_ID` and
 check the printed details. Press Enter to cancel or type `REMOVE` to confirm.
@@ -613,12 +621,12 @@ history remain. A cached update or a repeat of the old invitation cannot
 automatically restore this Space. Old confirmations stop working, including
 after a restart. You can still deliberately review and
 accept a valid pasted invitation. Rejoining can restore history that other
-members made available. Ask the owner to [remove your account](#development-build-after-v014--space-removal)
+members made available. Ask the owner to [remove your account](#space-removal)
 to end membership and rotate the keys.
 
 ## Review a Space invitation
 
-In a development build after v0.1.4, open **Inspector → Members** in
+Open **Inspector → Members** in
 the browser or Android trial.
 Select a contact or paste a saved contact’s account ID. Choose **Review
 invite** to check the Space, verification status and recipient. Expand
@@ -633,7 +641,7 @@ record warning along with the recipient’s ID, name and verification status
 before granting access. If the review is unavailable, update the host
 and reload the app. There is no direct grant route in the paired UI.
 
-In development builds after v0.1.4, `wbg spaces invite SPACE_ID CONTACT_ID`
+`wbg spaces invite SPACE_ID CONTACT_ID`
 shows a review by default in an interactive terminal. Check the Space and
 recipient, then type `add` to grant access or `reissue` to resend an existing
 member’s invitation. Press Enter to cancel. The same access and history
@@ -649,7 +657,9 @@ Restore a removed contact before inviting them again.
 The review catches outdated or mismatched requests. An authorized session
 can still request and submit a current review. Only pair browsers you trust.
 
-## Development build after v0.1.4 — Space removal
+<a id="development-build-after-v014--space-removal"></a>
+
+## Space removal
 
 As the Space owner, open **Inspector → Members**. Choose **Review removal**
 beside a member or paste their full account ID and choose **Review removal**.
@@ -701,7 +711,7 @@ It cannot reconstruct references erased by earlier builds or retract
 plaintext, keys or messages someone already copied. An offline device needs
 to receive the removal before it can enforce it.
 
-## Development build after v0.1.4 — temporary DM sharing
+## Temporary DM sharing
 
 [Temporary sharing](MEDIA.md#share-a-local-original-temporarily) gives one
 desktop permission to offer an existing encrypted DM file to one connected
@@ -719,7 +729,9 @@ ignore hints older than two minutes and require a matching DM with a
 verified, unblocked contact. The hint grants no access and triggers no
 network lookup, storage credit or automatic download.
 
-## Development build after v0.1.4 — blocking a contact
+<a id="development-build-after-v014--blocking-a-contact"></a>
+
+## Blocking a contact
 
 In a direct chat, open **Inspector → Security → Block DMs** and confirm.
 The encrypted vault keeps the block across restarts. Muting only silences
@@ -748,7 +760,9 @@ return the contact to the list. The block stays in place. If you want to
 resume contact, review any pending messages first, then choose **Unblock
 DMs** in **Inspector → Security**.
 
-## Development build after v0.1.4 — private DM reports
+<a id="development-build-after-v014--private-dm-reports"></a>
+
+## Private DM reports
 
 For a received DM, choose **Report** to preview its sender ID, message ID
 and edit indicator. **Include message text** starts off each time. Review
@@ -762,7 +776,7 @@ Closing, locking, editing or deleting clears the preview. Copies already on
 the clipboard, synced to another device or shared elsewhere can remain.
 Reporting does not block the contact.
 
-## Development build after v0.1.4 — local traffic history
+## Local traffic history
 
 The router keeps [daily activity totals](ROUTER_LINKS.md#check-whether-the-router-is-doing-work)
 for seven UTC days, split between linked and unclaimed operation. The

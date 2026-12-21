@@ -1,9 +1,10 @@
 # Host a headless client or router on Linux
 
-Use a trusted x86-64 host running Ubuntu 24.04, Debian 13, Arch Linux or
-Manjaro. Ubuntu 26.04 needs the [development installer](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md).
-This guide uses the signed Linux packages. Wobbegong
-is experimental. Avoid sensitive conversations.
+The experimental Linux package **0.1.4-3** from `100fcc32` supports
+Ubuntu 24.04 and 26.04, Debian 13, Arch Linux and Manjaro on x86-64.
+Use the [signed Linux packages](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md)
+on a trusted host. Restrict router access to a **trusted LAN or VPN only**.
+Avoid sensitive conversations.
 
 On a NAS that supports virtual machines, create a Linux guest with its own
 private network address and persistent virtual disk. For independent CPU,
@@ -14,7 +15,8 @@ has yet to be verified on a NAS. There is no native NAS package.
 
 ## Stage a local Home Assistant router
 
-This experimental app is for **x86-64 Home Assistant OS with Supervisor**.
+This separate, source-built experiment is for **x86-64 Home Assistant OS
+with Supervisor**. It is outside the signed Linux package.
 Use a disposable instance on a trusted network. The app hosts a router
 without a chat account. It cannot open a chat vault. A Supervisor install
 and in-place upgrade still need a trial.
@@ -117,7 +119,8 @@ Bubblewrap with `--bind-fd`, `--ro-bind-fd` and `--disable-userns`, and
 permission to create user namespaces. Leave system security settings intact
 if preflight fails.
 
-Run from a trusted development checkout as a regular user. For a local
+The launcher script requires a trusted source checkout in addition to
+the installed package. Run it as a regular user. For a local
 trial use the command as written. To accept trusted LAN connections,
 replace `127.0.0.1` with **this host's private IPv4 address** before the
 first run. Restrict inbound TCP at the firewall. Discovery is off and
@@ -170,9 +173,9 @@ encrypted attachment retrieved by a fresh client with the uploader offline.
 ### Change the isolated router's limits
 
 Use the matching `wbg` and `wbgd` from one package. With v0.1.3 and the
-staged v0.1.4, the launcher uses the quota and retention from `init`.
-After upgrading to a development build with `wbg router limits`, **start
-the isolated router once before editing limits**. The updated launcher
+earlier private v0.1.4 candidates, the launcher used the quota and
+retention from `init`. After upgrading to 0.1.4-3, **start the isolated
+router once before editing limits**. The updated launcher
 keeps the original quota and retention in `router/router-limits.json`.
 If you already saved a policy, that file takes precedence. The outer
 `settings.json` then stores only the address and port.
@@ -218,7 +221,7 @@ Restore the matching package and the complete stopped profile.
    Arch and Manjaro upgrade the whole system. Confirm the original data
    disks are mounted and the profile and `hop.key` are present before
    starting. Keep your recorded fingerprint separate from both directories.
-   In development builds, [inspect the stopped mailbox](#check-hosted-data-after-restoring-a-router)
+   [Inspect the stopped mailbox](#check-hosted-data-after-restoring-a-router)
    before starting a restored router.
 4. Run `systemctl --user daemon-reload && systemctl --user start "$unit"`.
    Check `wbg updates`, unlock the headless vault and compare the recorded
@@ -235,9 +238,8 @@ and next expiry from `wbg router status`.
 Have the recipient disconnect and wait for **Stored remotely** on a new
 test DM. Stop the sender too. Back up the stopped router as described above.
 
-**Before the first restart**, development builds after staged v0.1.4 can
-check the restored mailbox. Run this as the router owner, while the router
-is stopped. Leave the original backup untouched.
+**Before the first restart**, check the restored mailbox. Run this as the
+router owner while the router is stopped. Leave the original backup untouched.
 
 ```sh
 wbg router verify-mailbox
@@ -290,8 +292,8 @@ and aggregate counts. A queue can hold messages, receipts and retries.
   files or creating missing markers to silence an error.
 
 After restoring the router, compare the saved fingerprint, limits, copy
-count and expiry before allowing either client back online. On development
-builds, run `wbg router doctor` before restarting again. If it reports
+count and expiry before allowing either client back online. Run
+`wbg router doctor` before restarting again. If it reports
 **Mailbox recovery was incomplete at startup**, keep the original backup
 untouched. A queue contained data the router could not load. It keeps
 usable entries up to the first unreadable frame, subject to the usual
@@ -300,14 +302,14 @@ compaction. It cannot establish whether all the original entries survived.
 
 Start only the recipient. Check that the queued message appears once. On the earlier
 attachment, [verify the full copy](MEDIA.md#verify-a-full-relay-copy) from
-the restored router. This development check reads every part from that
+the restored router. This check reads every part from that
 router even when another copy exists. Bring the sender back online and
 check for **Delivered** or **Read**. A successful read checks one file
 at that moment. It cannot prove that every hosted file survived.
 
 ### When a router cannot verify its identity
 
-Development builds after v0.1.4 refuse to replace a missing `hop.key`
+The router refuses to replace a missing `hop.key`
 when the router role, identity record or old stores are still present.
 On first startup or upgrade the daemon records the current public key in
 `router-identity.pub` beside the private key. The managed service at the
@@ -336,7 +338,7 @@ the restore. Never create an empty database or delete a marker to force
 startup. After restarting, [check hosted data](#check-hosted-data-after-restoring-a-router)
 and verify that pause, drain and account settings are still correct.
 
-In development builds after v0.1.4 the first successful startup records
+The first successful startup of 0.1.4-3 records
 the database ID in `router-blockstore.id` beside `hop.key`. The managed
 service at the default location keeps another copy in the same configuration
 directory as `router-identity.pub`. The database records its ID and the
@@ -352,7 +354,7 @@ and all configuration records are gone can still look like a new install.
 
 ### If the media disk changes while running
 
-On a development Linux router, **Media disk unavailable or changed** in
+On Linux, **Media disk unavailable or changed** in
 `wbg router doctor` means the router lost access to its original
 `blocks/` directory or `blocks.db` file. It stops reading, storing and
 confirming media copies. Database-backed controls such as drain can
@@ -381,7 +383,7 @@ profile and matching configuration together. Do not create an empty
 directory or move marker files between disks to get past the check.
 After restoring, [check a queued DM](#check-hosted-data-after-restoring-a-router).
 
-Development builds after v0.1.4 record the router's media store ID in
+The router records its media store ID in
 `mailboxes/router-mailbox.id` and beside `hop.key` in `router-mailbox.id`.
 The default managed service keeps another copy in its configuration
 directory. A missing or mismatched mailbox marker stops an enrolled
@@ -395,7 +397,7 @@ Stop the service before changing mounts.
 
 ### If the mailbox disk changes while running
 
-Development Linux routers hold the original directory open and use
+Linux routers hold the original directory open and use
 `/proc/self/fd` for mailbox files. Keep procfs available inside the
 router container. If the original path disappears, becomes inaccessible
 or points elsewhere, the router stops writing queues and confirming new

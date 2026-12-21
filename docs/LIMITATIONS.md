@@ -1,12 +1,12 @@
 # Public limitations
 
 **Use Wobbegong for non-sensitive trials with people you know.** The
-[public Linux v0.1.3 release](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.3)
+[public Linux v0.1.4 release](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.4)
 supports encrypted direct messages (DMs). Independent security review is
 still open. Keep another way to reach your contact and keep original files
 elsewhere.
 
-1. [Install the desktop client](../README.md) on x86-64 Ubuntu 24.04,
+1. [Install the desktop client](../README.md) on x86-64 Ubuntu 24.04 or 26.04,
    Debian 13, Arch Linux or Manjaro. Use a trusted LAN or VPN. Your desktop
    needs no inbound port.
 2. Enter a known router's host. Compare its fingerprint with the operator
@@ -22,21 +22,21 @@ elsewhere.
 
 ## Which build does this describe?
 
-| Build | What has been checked |
+| Build | Distribution and evidence |
 | --- | --- |
-| [Public Linux v0.1.3](PROJECT_PLAN.md#linux-v013-release-check) · `0d8c678fa27c` | Signed APT and pacman packages, nearby router suggestions, approved two-router delivery and diagnostics. An isolated Manjaro trial delivered six DMs in order across an outage and a rejected key change. Delivery and read receipts worked both ways. |
-| [Signed, staged Linux 0.1.4-2](PROJECT_PLAN.md#linux-v014-candidate) · `ddaabf539f60` | A disposable Manjaro upgrade preserved router identities and client history. The latest edit arrived after an outage. A DM marked **Stored remotely** arrived once after the mailbox router restarted and the recipient returned. The public installer still targets v0.1.3. |
-| [Development after the candidate](PROJECT_PLAN.md) | Features including restricted device profiles, linking your own router, local `wbg doctor` checks and contact blocking are outside both builds. Development instructions may require newer binaries. |
+| [Public Linux v0.1.4](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.4) · `0.1.4-3` · `100fcc32a20d` | Signed APT and pacman packages and a signed portable desktop. Includes restricted device profiles, router linking, local `wbg doctor` checks and contact blocking. Earlier guest results cover their respective builds only. |
+| [Earlier Linux candidate 0.1.4-2](PROJECT_PLAN.md#linux-v014-candidate) · `ddaabf539f60` | A disposable Manjaro upgrade preserved router identities and client history. The latest edit arrived after an outage. A DM marked **Stored remotely** arrived once after the mailbox router restarted and the recipient returned. |
+| [Previous Linux v0.1.3](PROJECT_PLAN.md#linux-v013-release-check) · `0d8c678fa27c` | An isolated Manjaro trial delivered six DMs in order across an outage and a rejected key change. Delivery and read receipts worked both ways. |
 
 ## Product and platform limits
 
-- **DM edits during an outage** — Public Linux v0.1.3 and the superseded
+- **DM edits during an outage** — Linux v0.1.3 and the superseded
   private build `0.1.4-1` can still send a queued edit after its
   original was deleted. If an edit arrives first, the recipient can
   see only the original text when it arrives later. On these builds,
   wait for recipient delivery before editing and send important corrections
   as a new message. Deletion cannot recall content already sent.
-  The replacement `0.1.4-2` includes both
+  Both `0.1.4-2` and `0.1.4-3` include the
   [DM edit fixes](PRIVACY.md#edited-and-deleted-messages).
 
 - [Headless clients](../README.md#headless-client) use the same locked
@@ -47,12 +47,15 @@ elsewhere.
   nearby discovery. There is no default public router list.
   [Public exposure](ROUTER_LINKS.md#public-exposure-review) awaits
   independent operators and sustained-load evidence.
-- [Scheduled updates](../README.md#updates) are optional. Arch and Manjaro
+- [Scheduled package updates](../README.md#updates) are optional. Arch and Manjaro
   upgrade the whole system. Restart running programs to use new binaries.
+  The [portable desktop](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#portable-desktop)
+  requires manual updates in the same directory.
   Successful guest upgrades do not establish safe rollback after failure.
 - The two-person desktop trial on physical Linux devices remains open.
-  Firefox Snap could not pair automatically on an Ubuntu 26.04 guest,
-  outside the installer list. The development fix needs live confirmation.
+  An earlier Ubuntu 26.04 guest running headless Firefox Snap could not
+  open a local test page or pair automatically. Graphical pairing still
+  needs confirmation. Keep the launcher open for [manual pairing](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#manual-browser-pairing).
 - [GrapheneOS and Android](PLATFORM_SUPPORT.md#current-matrix) need
   real-phone checks of enrollment, delivery, background notifications,
   battery use, updates, recovery and lost-device revocation. Emulator
@@ -69,7 +72,7 @@ elsewhere.
 - Recipients and compromised devices can copy plaintext. Routers and
   providers may observe addresses, timing, sizes and relationships.
   Deletion cannot guarantee erasure from other devices, backups or
-  legally retained copies. See [release privacy limits](PRIVACY.md#what-linux-v013-ships).
+  legally retained copies. See [release privacy limits](PRIVACY.md#what-linux-v014-ships).
 - The plaintext local prototype and experimental native messaging
   components are separate from the encrypted Linux client. Their tests
   cannot establish the released client's confidentiality or authorize a
@@ -81,11 +84,11 @@ elsewhere.
 
 ## Communication, media, and integration limits
 
-- **Multiple Spaces with the same owner** — In v0.1.3 and the staged
-  v0.1.4 build, two Spaces from one owner can write membership updates
+- **Multiple Spaces with the same owner** — In v0.1.3 and the earlier
+  v0.1.4 candidates, two Spaces from one owner can write membership updates
   to the same network record. A device can then miss channel updates or
   a removal. Avoid relying on separate Spaces from the same owner in
-  those builds. Development builds give each newly created Space a
+  those builds. Revision `0.1.4-3` gives each newly created Space a
   separate record. Older Spaces keep their original records and show a
   warning. If an active Space already uses an invitation's record,
   [review and dismissal](PRIVACY.md#older-spaces-and-missed-updates)
@@ -97,7 +100,7 @@ elsewhere.
   64 MiB overall. If a router adds no mail for a destination for 30 days,
   that destination's entire queue expires. Reachability and available
   capacity matter.
-- [Uploaded media](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.3/docs/MEDIA.md)
+- [Uploaded media](MEDIA.md)
   can buffer locally during playback. Saving a full encrypted copy is
   optional. Queued saves can leave partial data through a restart.
   Repair needs a surviving, authorized source.
@@ -108,9 +111,9 @@ elsewhere.
   exports. It excludes private chats and cannot reconstruct missing history
   or keep a live server synchronized.
 - Direct calls are disabled in public packages pending independent review.
-  In development, [voice channel controls](../clients/wobbegong-secure/README.md#voice-channels-and-gaming-shortcuts)
+  [Voice channel controls](../clients/wobbegong-secure/README.md#voice-channels-and-gaming-shortcuts)
   apply to your device. Older builds share the Space key with every member.
-  On updated development clients, [Space call media](MEDIA.md#space-call-audience)
+  On updated clients, [Space call media](MEDIA.md#space-call-audience)
   needs a fresh join confirmation. Anyone in the Space can join, and
   devices may see different rosters while a change is in transit. A lost
   leave notice can delay exclusion for up to 90 seconds after the last

@@ -5,9 +5,9 @@ installed Linux client, invite one friend, talk in both directions, close
 the app and resume the same conversation. Send one message while the other
 person is offline. It should arrive once and stay visible after restart.
 
-[Linux v0.1.3](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.3)
-includes signed APT and pacman updates, nearby router suggestions,
-approved two-router delivery and network diagnostics. Start on a trusted LAN
+[Linux v0.1.4](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.4)
+includes signed APT, pacman and portable updates, router invitations,
+DM delivery diagnostics and recovery tools. Start on a trusted LAN
 or VPN. Keep the browser interface on loopback. Use a known relay and
 non-sensitive messages during the experimental trial. No public port,
 paid service, shared storage or automatic discovery is needed for this path.
@@ -38,11 +38,29 @@ requests when resolved. Keep device addresses, codes and keys out of this table.
 | PROD-01 PROD-05 | Owner | Independent review and incident owners | Identify the independent security reviewers and who will own signing, security reports and incident response before production. |
 | DAY-06 | Engineering | Browser account device recovery | Integrate device-bound enrollment with the regular client. A fresh browser can recover access on the original host, but the native Linux recovery tools use a separate profile. |
 
-### Linux v0.1.4 candidate
+### Linux v0.1.4 release
 
-**Publication deferred.** This round targets `dev` only. Signed Linux packages `0.1.4-2` from
+The public Linux package is **0.1.4-3** from
+[`100fcc32`](https://github.com/bouldinnathan/Wobbegong/commit/100fcc32a20d156ca53b10bb11367a7585b7bb99).
+It supersedes both private candidates. The signed release record covers
+the installer and packages. The stable system and portable notices
+require renewal within 30 days. See the [release guide](../packaging/wobbegong-secure-linux/RELEASE.md)
+and [install and update commands](../README.md#updates).
+
+The public installer installed the stable portable desktop in a fresh
+temporary profile on Manjaro. A separate pacman database offered the
+upgrade from `0.1.3-1` to `0.1.4-3`. The live APT package matched the signed
+index and its extracted executable reported the release commit. Both signed
+notices expire on 2027-01-20 at 18:06 UTC. The checks did not upgrade a
+running host or repeat the earlier guest trials.
+
+<a id="linux-v014-candidate"></a>
+
+#### Earlier private candidates
+
+Signed Linux packages `0.1.4-2` from
 [`ddaabf539f6022071d5e4616296a42e980c44c7e`](https://github.com/bouldinnathan/Wobbegong/commit/ddaabf539f6022071d5e4616296a42e980c44c7e)
-replace the private `0.1.4-1` candidate. Five focused checks covered
+replaced the private `0.1.4-1` candidate. Five focused checks covered
 [queued deletions and out-of-order edits](LIMITATIONS.md#product-and-platform-limits).
 The DM trial used pacman on disposable x86-64 Manjaro with four isolated
 networks.
@@ -64,9 +82,6 @@ on TCP 19410 and the specified 41 MiB limit and 17-hour retention.
 The package checks and `dpkg --audit` passed. Uninstalling left the
 router data in place. This trial used a disposable Linux namespace,
 without a desktop, systemd session or public network.
-
-The public release and package feeds remain on v0.1.3. The development
-changes described below are separate from the signed candidate.
 
 ### Linux v0.1.3 release check
 
@@ -120,8 +135,8 @@ Four checks remain open in the release view.
   handoff file in Firefox Snap's shared directory. Headless Firefox Snap 155
   reached neither the pairing page nor a plain local test page. A graphical
   Ubuntu session and two physical devices still need verification. Ubuntu
-  26.04 requires the development installer. Development builds include
-  [local browser diagnostics](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-local-status-in-a-development-build).
+  26.04 is supported by the v0.1.4 installer, which includes
+  [local browser diagnostics](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-local-status).
 - **DAY-06** — Restart, unlock and saved history passed. The
   [open-vault passphrase check](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-before-locking-your-last-open-vault)
   helps protect a user's last working session. An unlock with a valid
@@ -355,7 +370,7 @@ verifies the replacement. Leave real firewalls and user conversations alone.
 
 ### Round 2 — Delivery status and recovery (target v0.1.4)
 
-- [x] NET-24 Show queued locally, forwarded, stored remotely, delivered and read as distinct DM states. Require a storage acknowledgment for remote storage and authenticated recipient receipts for delivery and read. Explain when no route exists or a router is incompatible and suggest the next action.
+- [x] NET-24 [released] Show queued locally, forwarded, stored remotely, delivered and read as distinct DM states. Require a storage acknowledgment for remote storage and authenticated recipient receipts for delivery and read. Explain when no route exists or a router is incompatible and suggest the next action.
 - [x] NET-25 [released] Add Network Diagnostics showing connected routers, who initiated each link, which directions can forward, pending DM counts, retries, last success and failure reasons. Distinguish waiting for a path from waiting for a receipt. Exclude message contents, keys, tokens and private contact details.
 
 Reuse the receipt rules in REL-06 and the router counters in NODE-03 and
@@ -384,8 +399,8 @@ new inbound TCP connections were blocked. Each upstream approved a return
 path. Withdrawing one list disconnected that helper while the other group
 kept its route. User and device membership controls are tracked separately.
 
-- [x] NET-26 Route encrypted DMs and receipts across at least three approved routers. Choose a healthy path automatically and fail over when a middle router disappears. Preserve ordering, avoid duplicates and queue when no permitted route remains.
-- [x] NET-27 Prevent routing loops and excessive forwarding. Limit hops, repeated traffic, queue size and forwarding rate. Check a cyclic mesh and confirm ordinary traffic can still pass without exposing message contents.
+- [x] NET-26 [released] Route encrypted DMs and receipts across at least three approved routers. Choose a healthy path automatically and fail over when a middle router disappears. Preserve ordering, avoid duplicates and queue when no permitted route remains.
+- [x] NET-27 [released] Prevent routing loops and excessive forwarding. Limit hops, repeated traffic, queue size and forwarding rate. Check a cyclic mesh and confirm ordinary traffic can still pass without exposing message contents.
 
 The development build rejects repeated router identities, including aliases,
 and immediate reversals on a live link. Each forwarded frame must be
@@ -402,7 +417,7 @@ when that router stopped. With both middle routers down, two DMs queued.
 Restarting the backup woke both before the scheduled retry and delivered
 them once in order. An offline DM showed remote storage until the
 recipient returned and confirmed delivery. This was a local development
-trial. The published v0.1.3 and staged v0.1.4 use the two-router path.
+trial. The v0.1.3 release and the two earlier v0.1.4 candidates used the two-router path.
 
 The [private profile guide](PRIVATE_ROUTER_DIRECTORY.md#restrict-a-profile-to-specific-routers-and-devices)
 describes the development build's router and device controls. A block
@@ -469,8 +484,8 @@ the router identity and the client reconnected on TCP 19410.
   TCP 8080. New hosts and pinned invitations without ports use TCP 19410.
   A failed Home selection no longer falls back to a peer connection.
 
-- [x] NET-03 Separate disconnect, forget, block and verified key replacement. Keep old trust and queued data if replacement fails.
-- [x] NET-04 Include a pinned address in router invitations. Refuse mismatches and unknown unattended hosts until approved.
+- [x] NET-03 [released] Separate disconnect, forget, block and verified key replacement. Keep old trust and queued data if replacement fails.
+- [x] NET-04 [released] Include a pinned address in router invitations. Refuse mismatches and unknown unattended hosts until approved.
 - [x] NET-05 Enforce connection-bound permissions. Expire and withdraw public handles and explain residual metadata visible to operators.
 - [x] NET-06 [released] Separate discovery, key verification and admission. Bound peer selection and let optional LAN discovery fail without blocking other routes.
 - [ ] NET-07 Publish a signed, expiring list of ready-to-use routers from independent operators. Include verified identities and addresses. Check availability, rotate keys and remove revoked or expired entries. Keep the first-router path usable without the list. Development builds provide [offline signing and local validation](PRIVATE_ROUTER_DIRECTORY.md#prepare-a-private-list-offline) for private lists only.
@@ -513,7 +528,7 @@ Independent public operators and sustained availability checks are still needed.
 - [x] NET-12 [released] In automatic mode, connect two fresh installs through a healthy recommended router by pressing Enter. Verify its identity before use. Try another approved operator on failure. If none qualify, keep local routing available, show the reason and retry later.
 - [x] NET-13 Start a router independently, then discover more routers through authenticated introductions. Join a second private mesh without sharing routes between groups. Make first-discovery celebrations optional.
 - [x] NET-14 Support outbound-only helpers and isolated LANs without port forwarding. Mark reachability separately and keep private traffic off unapproved paths.
-- [x] NET-15 Let recipients set hourly and daily limits on unsolicited requests. Bound relay traffic separately. Preserve valid personal invitations and explicit blocks without public identity tracking.
+- [x] NET-15 [released] Let recipients set hourly and daily limits on unsolicited requests. Bound relay traffic separately. Preserve valid personal invitations and explicit blocks without public identity tracking.
 - [x] NET-16 Give each mesh its own router and node allowlists and blocklists based on verified identity. Blocks take precedence. Close blocked sessions and enforce the same rules on incoming and outgoing connections, saved peers, discovery and retries. Check that a change of IP address cannot bypass a block.
 - [x] NET-17 Pilot an optional private mesh for a company or group. Enroll approved routers, devices and users through a trusted invitation or managed profile. Reject outsiders by default. Enforce membership at endpoints and routers for messages, invitations, forwarding and storage in both directions. Support revocation and keep personal profiles separate.
 - [x] NET-18 Verify private isolation with two company members and an outside node. Check internal delivery, outside contact in both directions, a public route suggested by a member, a revoked device and a restart. When all private routers fail, queue messages or show an error. Never contact public discovery, publish private records, bridge meshes or fall back to public routes.
@@ -745,15 +760,15 @@ can see whether content is temporary, saved or provider-hosted.
 
 ## NODE | 5. Manage the nodes you run
 
-- [x] NODE-01 Separate temporary forwarding, bounded mailboxes, expiring directory records and optional contributions from personal vaults.
-- [x] NODE-02 Honor the desktop contribution settings. Give an unclaimed router a suggested name, join a trusted network at boot and forward a real encrypted envelope after reconnect.
-- [x] NODE-03 Show inbound reachability, active and idle peers, uptime, last success and retry state. Count connections already open at startup.
-- [x] NODE-04 Enforce operator bandwidth, disk and retention limits. Provide pause, drain, stop and withdrawal controls.
-- [x] NODE-05 Claim a router or headless service with a short-lived code or QR invitation. Confirm both ends and reject replay or a second owner.
-- [x] NODE-06 List linked nodes with limited controls. Revoke lost devices or unlink without sharing messaging keys or replacing node identity.
-- [x] NODE-07 Track accepted, forwarded, delivered and expired traffic separately. Bound the history of eligible work before a claim.
+- [x] NODE-01 [released] Separate temporary forwarding, bounded mailboxes, expiring directory records and optional contributions from personal vaults.
+- [x] NODE-02 [released] Honor the desktop contribution settings. Give an unclaimed router a suggested name, join a trusted network at boot and forward a real encrypted envelope after reconnect.
+- [x] NODE-03 [released] Show inbound reachability, active and idle peers, uptime, last success and retry state. Count connections already open at startup.
+- [x] NODE-04 [released] Enforce operator bandwidth, disk and retention limits. Provide pause, drain, stop and withdrawal controls.
+- [x] NODE-05 [released] Claim a router or headless service with a short-lived code or QR invitation. Confirm both ends and reject replay or a second owner.
+- [x] NODE-06 [released] List linked nodes with limited controls. Revoke lost devices or unlink without sharing messaging keys or replacing node identity.
+- [x] NODE-07 [released] Track accepted, forwarded, delivered and expired traffic separately. Bound the history of eligible work before a claim.
 - [ ] NODE-08 Verify independent receipts and credit eligible history once. Reject duplicates and self-generated work. Label unverifiable or expired activity.
-- [x] NODE-09 Enable bounded assistance on eligible devices. Scale defaults to free space, bandwidth and power. Explain each role and let users adjust limits or opt out. Keep paid work, computing and firewall changes off.
+- [x] NODE-09 [released] Enable bounded assistance on eligible devices. Scale defaults to free space, bandwidth and power. Explain each role and let users adjust limits or opt out. Keep paid work, computing and firewall changes off.
 - [ ] NODE-10 Provide separately limited headless, container, NAS and Home Assistant deployment. Verify upgrades preserve node identity, configured limits and user storage.
 - [ ] NODE-11 Show private per-device contributions by service and time. Separate verified capacity, assigned work and sponsorship. Avoid double credit and allow disputes.
 
@@ -834,8 +849,8 @@ no credit. Keep payouts, markets and outside compute disabled.
 
 ## STORE | 6. Distributed storage and reuse
 
-- [x] STORE-01 Show total disk use by media, vault overhead, mailboxes, directory and other files. The 256 MiB default covers encrypted media blocks only.
-- [x] STORE-02 Enforce reservations during concurrent transfers, full disks and quota changes. Clean up after restart without losing pinned copies or messages.
+- [x] STORE-01 [released] Show total disk use by media, vault overhead, mailboxes, directory and other files. The 256 MiB default covers encrypted media blocks only.
+- [x] STORE-02 [released] Enforce reservations during concurrent transfers, full disks and quota changes. Clean up after restart without losing pinned copies or messages.
 - [x] STORE-03 Grant authorized recipients access to reusable encrypted objects. Preserve separate encryption when audiences cannot share access.
 - [x] STORE-04 Require seeding consent and private availability announcements. Enforce operator limits, withdrawal, expiration and deletion scope.
 
@@ -1010,7 +1025,7 @@ when a peer leaves. Follow the [shared storage decisions](DISCORD_COMMUNITY_BETA
 
 ## COM | 7. Communities and Discord
 
-- [x] COM-01 Unify invitations, visual safety-code checks, blocking, reporting and removal. Explain recovery choices during signup. Development builds offer [contact blocking](PRIVACY.md#development-build-after-v014--blocking-a-contact), [private report previews](PRIVACY.md#development-build-after-v014--private-dm-reports) and [reversible removal](PRIVACY.md#remove-or-restore-a-contact). Restoring keeps the block. Reports require manual sharing.
+- [x] COM-01 [released] Unify invitations, visual safety-code checks, blocking, reporting and removal. Explain recovery choices during signup. Development builds offer [contact blocking](PRIVACY.md#development-build-after-v014--blocking-a-contact), [private report previews](PRIVACY.md#development-build-after-v014--private-dm-reports) and [reversible removal](PRIVACY.md#remove-or-restore-a-contact). Restoring keeps the block. Reports require manual sharing.
 - [ ] COM-02 List active sessions and devices. Contain compromise, rotate credentials, end sessions, warn trusted contacts and show revocation progress.
 
 The host can [list and revoke browser sessions](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#if-a-paired-browser-is-lost-or-untrusted).
@@ -1129,7 +1144,7 @@ installations remain open.
   the text was missing. The Android system picker, later changes to rules,
   earlier-post choices and the remaining policy controls are open.
 
-- [x] COM-06 Preview selected Discord channels, omissions and duplicate counts. Resume interrupted imports and preserve observed versions and deletions.
+- [x] COM-06 [released] Preview selected Discord channels, omissions and duplicate counts. Resume interrupted imports and preserve observed versions and deletions.
 - [ ] COM-07 Verify a permitted ongoing source and each viewer’s eligibility. Pause on uncertainty and revoke stale access. Exclude Discord DMs and private groups.
 - [ ] COM-08 Select export, Markdown, wiki, gaming and Git tools from user feedback. Check recording consent, extension isolation, API, bot and federation permissions.
 - [ ] COM-09 Support personal, work and temporary identities with optional recovery. Restrict management of company accounts to their disclosed scope and prevent cross-profile leaks.
@@ -1182,8 +1197,8 @@ and the [existing import formats](ROADMAP.md#discord-style-dataset-imports).
 
 ## EXT | 8. Platforms, interface and integrations
 
-- [x] EXT-01 Extend signed Linux installs to more distributions through one bootstrap. Add portable and unattended profiles. Development builds include [read-only diagnostics](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-local-status-in-a-development-build) and [package repair](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#repair-an-installed-linux-package). Isolated pacman and APT transactions restored a missing CLI.
-- [x] EXT-02 Provide signed release channels, restart scheduling and verified peer or offline updates. Require separate consent for whole-system upgrades and preserve compatible recovery state.
+- [x] EXT-01 [released] Extend signed Linux installs to more distributions through one bootstrap. Add portable and unattended profiles. Linux v0.1.4 includes [read-only diagnostics](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-local-status) and [package repair](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#repair-an-installed-linux-package). Isolated pacman and APT transactions restored a missing CLI.
+- [x] EXT-02 [released] Provide signed release channels, restart scheduling and verified peer or offline updates. Require separate consent for whole-system upgrades and preserve compatible recovery state.
 - [ ] EXT-03 Transfer selected settings and encrypted backups across devices without reviving deleted content, cloning node identities or exposing recovery secrets.
 
   [Browser settings transfer](../clients/wobbegong-secure/README.md#transfer-browser-settings)
@@ -1351,9 +1366,9 @@ PROD-08 and PROD-06. A platform decision does not establish support.
 
 ## BETA | 8. Invited Beta (v0.9)
 
-The [known limitations](LIMITATIONS.md) separate the public Linux release,
-the signed v0.1.4 candidate and later development work. The selected
-feedback fixes on `dev` include router setup and DM diagnostics, keyboard
+The [known limitations](LIMITATIONS.md) distinguish the public Linux release
+from separate platform trials. The v0.1.4 fixes include router setup
+and DM diagnostics, keyboard
 navigation through dialogs and less background work in hidden tabs.
 Chromium checked focus, reduced motion and phone layout. The gateway
 check covered suspended video status polling, resuming route diagnostics
@@ -1458,9 +1473,9 @@ build time. The development builder now passes the commit timestamp to Cargo.
 Independent reproduction of a signed release remains open.
 The [release verifier](../packaging/wobbegong-secure-linux/RELEASE.md#compare-a-separate-source-build)
 can compare a new archive and inventory against a signed release record.
-The public and staged releases predate this record and remain unchanged.
+Linux 0.1.4-3 is the first public release with this record.
 
-The development [portable installer](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#signed-portable-channels)
+The [portable installer](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#signed-portable-channels)
 starts the signed desktop offline with a disposable profile before it
 switches versions. A signed test build that failed at startup left the
 previous version and data intact. A corrected revision installed, and a
@@ -1477,7 +1492,7 @@ New [portable launchers](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#i
 check the saved restriction offline. The isolated launcher refused
 a paused stable version and a linked or malformed record. Preview and
 a corrected stable revision opened with their separate profiles intact.
-Neither portable channel is public.
+The stable portable channel is public. Preview remains private.
 In isolated APT and pacman checks,
 [package repair](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#repair-an-installed-linux-package)
 withheld restart guidance when the installed version was wrong or a required
@@ -1508,7 +1523,7 @@ Pacman also cleared its file listing. Both clients rejected bad signatures.
 APT retained its previous index on failure. The pause requires a successful
 refresh and leaves running and downloaded copies alone. No live feed changed.
 
-The development [system notice check](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-a-system-package-notice)
+The [system notice check](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-a-system-package-notice)
 compares a signed notice with the exact installed package revision. In
 isolated APT and pacman simulations it rejected a portable-only notice,
 a different signer, tampering and expiry. A corrected offer warned a
@@ -1517,8 +1532,8 @@ clear the warning. No package, privilege request or service change was
 needed. This login’s development installer now rejects affected packages
 during setup, repair and offline transfers. An isolated Manjaro pacman
 transaction refused a withdrawn upgrade and a same-version repair while
-accepting a corrected revision. The check is manual and the public feed
-has no system notices. System update timers still depend on fresh feeds.
+accepting a corrected revision. Signed system notices are available
+for manual checks. System update timers still depend on fresh feeds.
 The development CLI checks the same saved restriction before recommending,
 scheduling or requesting a restart. A disposable package and service fixture
 recorded a withdrawal after scheduling. The CLI warned about the installed

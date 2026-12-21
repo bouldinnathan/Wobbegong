@@ -1,16 +1,16 @@
 # Wobbegong
 
-Encrypted chat for Ubuntu 24.04, Debian 13, Arch Linux and Manjaro on x86-64.
+Encrypted chat for Ubuntu 24.04 and 26.04, Debian 13, Arch Linux and Manjaro on x86-64.
 This experimental release has not had an independent security review.
 Avoid sensitive conversations. [Security policy](SECURITY.md)
 
-Paste this in a desktop terminal as your regular user to install **v0.1.3**.
+Paste this in a desktop terminal as your regular user to install **v0.1.4**.
 You need `curl` and `sudo`. [Missing a tool?](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#fix-missing-tools)
 Arch and Manjaro prompt before upgrading the entire system. Scheduled
-updates are a separate choice.
+updates are a separate choice. [Already installed?](#updates) · [No administrator access?](#portable-linux-desktop)
 
 ```sh
-(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.3/install-linux.sh -o "$wbg_install" && printf "%s  %s\n" 04082b503a82221523ed4bb7e0dfa81d5847bbfa2e36044254de810b316f11bf "$wbg_install" | sha256sum -c - && sh "$wbg_install" --desktop)
+(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.4/install-linux.sh -o "$wbg_install" && printf "%s  %s\n" 3dd29bad9efd7d4bace35bbbb8f790dab3601decd9daae0989a63dd072afac58 "$wbg_install" | sha256sum -c - && sh "$wbg_install" --desktop)
 ```
 
 Keep the suggested name or choose your own, then set a vault passphrase.
@@ -24,7 +24,7 @@ launcher open and run `/usr/bin/wbg ui url` in a second terminal.
 Compare contact safety codes through another channel. **Require verified
 contacts** blocks sending new messages and attachments until you verify.
 Direct calls are disabled pending independent review.
-[What the release stores and shares](docs/PRIVACY.md#what-linux-v013-ships) ·
+[What the release stores and shares](docs/PRIVACY.md#what-linux-v014-ships) ·
 [Known limits by build](docs/LIMITATIONS.md#which-build-does-this-describe)
 
 ## Connect to a relay
@@ -41,7 +41,7 @@ Leave the field blank to create a local account. After unlock, automatic
 mode can show nearby routers for review. Use **Mesh → Only routers I choose**
 to disable discovery. No public list or inbound desktop port is needed.
 To skip reconnecting, use **Open offline** from the desktop
-entry or launch `/usr/bin/wobbegong --offline` after quitting the app.
+entry or launch `/usr/bin/wbg desktop --offline` after quitting the app.
 
 ## Headless client
 
@@ -49,7 +49,7 @@ Close the desktop app if it has this vault open. Sign in to the Linux host
 as the user who will run the service, then paste this command.
 
 ```sh
-(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.3/install-linux.sh -o "$wbg_install" && printf "%s  %s\n" 04082b503a82221523ed4bb7e0dfa81d5847bbfa2e36044254de810b316f11bf "$wbg_install" | sha256sum -c - && sh "$wbg_install" --headless)
+(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.4/install-linux.sh -o "$wbg_install" && printf "%s  %s\n" 3dd29bad9efd7d4bace35bbbb8f790dab3601decd9daae0989a63dd072afac58 "$wbg_install" | sha256sum -c - && sh "$wbg_install" --headless)
 ```
 
 As the service user, run this on a fresh installation. This also corrects
@@ -79,7 +79,7 @@ If you lose a paired browser, [review or end its access from the host](packaging
 Paste this on the router host as the user who will run the service.
 
 ```sh
-(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.3/install-linux.sh -o "$wbg_install" && printf "%s  %s\n" 04082b503a82221523ed4bb7e0dfa81d5847bbfa2e36044254de810b316f11bf "$wbg_install" | sha256sum -c - && sh "$wbg_install" --router)
+(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.4/install-linux.sh -o "$wbg_install" && printf "%s  %s\n" 3dd29bad9efd7d4bace35bbbb8f790dab3601decd9daae0989a63dd072afac58 "$wbg_install" | sha256sum -c - && sh "$wbg_install" --router)
 ```
 
 **First router? Press Enter at both router questions.** The installer
@@ -97,7 +97,7 @@ its fingerprint with its operator. No public router is selected automatically.
 on both routers. The operator who sees **incoming** verifies the other
 router’s fingerprint, then runs `wbg router approve`. Check for **return
 forwarding available** on the outgoing side. See [two-router DMs](docs/ROUTER_LINKS.md)
-if the message or its receipt stays pending. On development builds, run
+if the message or its receipt stays pending. Run
 [`wbg router doctor --dm`](docs/ROUTER_LINKS.md#if-messages-only-travel-one-way)
 on each router to see what to check next.
 
@@ -106,7 +106,7 @@ interface again on startup and waits if no private address is available.
 Existing installations keep their settings and identity. Restrict inbound
 access to trusted LAN or VPN peers. The installer leaves firewall rules
 unchanged. See [router exposure and emergency shutdown](docs/ROUTER_LINKS.md#public-exposure-review).
-Development builds after v0.1.4 support [optional router linking](docs/ROUTER_LINKS.md#link-your-own-router)
+Use [optional router linking](docs/ROUTER_LINKS.md#link-your-own-router)
 for checking uptime and pausing new media uploads. On your account
 computer, run [`wbg nodes manage`](docs/ROUTER_LINKS.md#pick-a-saved-router-by-number)
 to choose a linked router by number or give it a private name.
@@ -119,14 +119,14 @@ Display your router's address and fingerprint to share with other users.
 /usr/bin/wbg router fingerprint
 ```
 
-On development builds after v0.1.4, run `wbg router invite` or choose
+Run `wbg router invite` or choose
 **Mesh → Copy router invitation** beside a saved, connected router.
 Share the single line privately. The other person can choose **Use an
 invitation** and paste it without typing a key. See the
 [invitation guide](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#share-a-router-invitation).
 
-Those builds also add **Wobbegong Router Settings** to the Linux applications
-menu. Run `wbg router settings` to pause new media copies while forwarding
+Open **Wobbegong Router Settings** from the Linux applications menu
+or run `wbg router settings` to pause new media copies while forwarding
 messages, or to stop the router and disable automatic startup. See
 [router controls](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#choose-how-this-computer-helps).
 
@@ -135,13 +135,29 @@ See the [Linux guide](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md)
 for startup, pairing and upgrade details. The [Linux hosting guide](docs/LINUX_HOSTING.md)
 covers separate service limits, backups, NAS-hosted VMs and an experimental
 rootless router container.
-For automated provisioning, the development installer also supports
+For automated provisioning, the installer also supports
 [unattended setup](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#unattended-setup)
 with explicit permission for full system upgrades on Arch and Manjaro.
 
+## Portable Linux desktop
+
+Use this option for a separate desktop without administrator access. It needs
+x86-64 Linux with glibc 2.39 or newer, libgcc, Python 3.9+, curl, flock,
+GnuPG and zstd. It installs under `~/Wobbegong-portable`, opens a separate
+vault and leaves system packages and services alone.
+
+```sh
+(for tool in curl sha256sum mktemp; do command -v "$tool" >/dev/null || { echo "Install $tool first, then retry." >&2; exit 1; }; done; wbg_install=$(mktemp) && trap 'rm -f "$wbg_install"' EXIT && curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.4/install-linux.sh -o "$wbg_install" && printf "%s  %s\n" 3dd29bad9efd7d4bace35bbbb8f790dab3601decd9daae0989a63dd072afac58 "$wbg_install" | sha256sum -c - && sh "$wbg_install" --portable 0.1.4-3 && "$HOME/Wobbegong-portable/current/start")
+```
+
+Reopen with `"$HOME/Wobbegong-portable/current/start"`. Keep the `data/`
+folder private. To update, close the app and use the latest portable
+command on this page or [check the signed stable channel](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#signed-portable-channels).
+Portable updates are manual.
+
 ## Updates
 
-Run `wbg updates` to see automatic update settings, the last scheduled
+The current Linux package is **0.1.4-3**. Run `wbg updates` to see automatic update settings, the last scheduled
 result when available and which running processes need a restart.
 
 If you installed from the former release repository, rerun the command for
@@ -152,20 +168,20 @@ Wobbegong feed to `unattended-upgrades`. Arch and Manjaro schedule
 `pacman -Syu` at about 04:00 local time when enabled. That upgrades the
 **entire host**.
 Running Wobbegong processes use the new files on their next restart.
-Close and reopen the desktop app from the menu. For an installed service,
-run `systemctl --user daemon-reload` and then restart the service you use
-with `systemctl --user restart wobbegong-headless.service` or
-`systemctl --user restart wobbegong-router.service`. Unlock the headless
-vault again. Verify the installed client with `/usr/bin/wobbegong --version`.
-Development builds after v0.1.4 can [schedule or cancel one service restart](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#schedule-one-restart).
-The development installer can prepare and verify offline updates for
+After updating, close and reopen the desktop app. For a router, run
+`wbg updates restart router now` as the service user. Forwarding pauses briefly.
+For headless, run `wbg updates restart headless now --lock-vault` and unlock
+the vault again. You can also [schedule or cancel a restart](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#schedule-one-restart).
+Check the installed client with `/usr/bin/wobbegong --version`.
+The installer can prepare and verify offline updates for
 [APT](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#offline-apt-update)
 and the [portable desktop](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#offline-portable-update).
 
 | OS or install type | Download | Install | Update |
 | --- | --- | --- | --- |
-| Ubuntu 24.04 or Debian 13, x86-64 | Included in the command | [Desktop](#wobbegong), [headless](#headless-client) or [router](#router) | `sudo apt-get update && sudo apt-get install --only-upgrade wobbegong` |
+| Ubuntu 24.04, Ubuntu 26.04 or Debian 13, x86-64 | Included in the command | [Desktop](#wobbegong), [headless](#headless-client) or [router](#router) | `sudo apt-get update && sudo apt-get install --only-upgrade wobbegong` |
 | Arch or Manjaro, x86-64 | Included in the command | [Desktop](#wobbegong), [headless](#headless-client) or [router](#router) | `sudo pacman -Syu` |
+| Portable Linux, x86-64 | Included in the command | [Portable desktop](#portable-linux-desktop) | Close the app and repeat the [portable command](#portable-linux-desktop). |
 
 Ubuntu and Debian manual update.
 
@@ -183,7 +199,7 @@ Disable Wobbegong's automatic update setting on Ubuntu or Debian with
 `sudo rm -f /etc/apt/apt.conf.d/52wobbegong-updates`. On Arch or Manjaro, run
 `sudo systemctl disable --now wobbegong-arch-updates.timer`.
 
-[Official release downloads](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.3)
+[Official release downloads](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.4)
 · [Source and binary terms](LICENSE_POLICY.md)
 
 ## Removal
@@ -213,7 +229,7 @@ holds the original vault and list known vaults without unlocking them.
 Look for the folder containing both `vault.db` and its matching `vault.salt`.
 Close the running app before switching folders. With Zenity installed, use
 **Choose existing vault** from the application menu or run
-`/usr/bin/wobbegong --offline --choose-vault`. Select the folder and enter
+`/usr/bin/wbg desktop --choose-vault`. Select the folder and enter
 your original passphrase. See [more ways to find a vault](DEVELOPMENT.md#find-your-vault-after-reinstall)
 for named profiles, moved folders and incomplete files.
 

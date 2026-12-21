@@ -1,11 +1,18 @@
 # Linux release packages
 
-The next release installs the Linux build as `wobbegong` on Ubuntu
+Linux v0.1.4 installs package `wobbegong` revision `0.1.4-3` on Ubuntu
 24.04 and 26.04, Debian 13, Arch Linux and Manjaro on x86-64. The package contains the desktop
 launcher and the two systemd user services. The `--headless` and `--router`
 bootstrap options select which service to start at boot. A fresh router can
 use the suggested private address or a fixed local IP. It accepts a verified
 upstream or starts independently.
+
+The [v0.1.4 release](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.4)
+uses source commit `100fcc32a20d156ca53b10bb11367a7585b7bb99`. It includes
+signed APT and pacman feeds, signed stable system and portable notices,
+and a signed [release record](#verify-a-complete-linux-release). The
+private `0.1.4-1` and `0.1.4-2` candidates used different sources.
+Keep the version, revision and source commit together when checking a build.
 
 ## Prepare a release
 
@@ -46,12 +53,19 @@ Also [select the stable portable index](#signed-portable-channels).
 If that channel has never issued a notice, replace its entire
 `--previous-portable-index` line with `--initial-portable-notice \`.
 
+Set `wbg_version` to the source version and `wbg_package_release` to the
+numeric package revision. For example, v0.1.4 used `0.1.4` and `3`, giving
+`wbg_package_version=0.1.4-3`. Always pass the revision explicitly because
+omitting it defaults to `1`. A new publication needs a higher version or
+revision than the previous offer and any withdrawal.
+
 ```sh
 python3 -B packaging/wobbegong-secure-linux/stage-release.py \
   --previous-native-index "${wbg_native_index:?Select the latest signed system notice}" \
   --previous-portable-index "${wbg_portable_index:?Select the latest signed stable portable notice}" \
   --archive "$wbg_archive" --sbom "$wbg_archive.cdx.json" \
   --commit "$wbg_source_commit" --version "$wbg_version" \
+  --package-release "${wbg_package_release:?Set the numeric package revision}" \
   --arch-build-root "$wbg_arch_root" \
   --license-file "$wbg_license" --signing-key "$wbg_release_fingerprint" \
   --output-dir "$wbg_release_output"
@@ -93,8 +107,9 @@ changing the mapping.
 
 Upload the whole `release/` directory, including `release.json` and
 `release.json.sig`, as assets of the GitHub release at `v$wbg_version`.
-Commit the contents of `feed/` to the `packages` branch of the distribution
-repository. When updating the branch, copy the new feed over the old one so
+Commit the contents of `feed/` to the `packages` branch of
+[`bouldinnathan/Wobbegong`](https://github.com/bouldinnathan/Wobbegong/tree/packages).
+When updating the branch, copy the new feed over the old one so
 versioned package files and APT by-hash indexes stay available to clients with
 older cached metadata. The new indexes select the new version. The first line in
 `install-command.txt` is the copyable bootstrap line for this release. Publish
@@ -126,10 +141,11 @@ copies the script unchanged into the next release.
 
 For stable builds staged with this version of the tool, download all ten
 assets into an empty directory. Exclude GitHub's generated source archives.
-The public v0.1.3 and both staged v0.1.4 revisions predate this record.
+Linux `0.1.4-3` is the first public release with this record. Linux v0.1.3
+and the two earlier private v0.1.4 candidates predate it.
 Run the following from a trusted source checkout using the previously
 approved publisher fingerprint, full source commit and package version.
-The package version includes the revision, for example `0.1.5-1`.
+The package version includes the revision, for example `0.1.4-3`.
 
 ```sh
 python3 -B packaging/wobbegong-secure-linux/release_record.py \
@@ -237,7 +253,7 @@ python3 -B packaging/wobbegong-secure-linux/stage-release.py \
 Verify the signed result. With approval, update only those two files in
 one commit. Renew the portable notice separately. A login that has checked
 the signed system notice retains its highest withdrawn revision. The
-development installer enforces that restriction for native setup, repair
+v0.1.4 installer enforces that restriction for native setup, repair
 and offline transfers by that login. Continue to withdraw affected packages
 from both native indexes. Automatic update jobs and direct package manager
 commands use the system feeds independently.
@@ -248,9 +264,9 @@ Standard staging also writes `feed/portable/stable/index.json` and its
 detached signature `index.json.sig`. The index names the current package
 version, size and SHA-256 digest. Stable uses the existing signed package
 under `feed/arch/x86_64/` and `feed/wobbegong.gpg`. The generated release
-command still pins an exact version. With a trusted installer that supports
-channels, users can instead run `sh install-release.sh --portable stable`
-to install or update on demand.
+command still pins an exact version. For on-demand updates, follow the
+[signed portable channel instructions](PUBLIC_INSTALL.md#signed-portable-channels)
+using the verified release installer and `--portable stable`.
 
 Set `wbg_portable_index` to the latest approved `portable/stable/index.json`
 or `portable/preview/index.json` for the channel you are staging. Keep
@@ -277,6 +293,7 @@ python3 -B packaging/wobbegong-secure-linux/stage-release.py \
   --previous-portable-index "${wbg_portable_index:?Select the latest signed preview notice}" \
   --archive "$wbg_archive" --sbom "$wbg_archive.cdx.json" \
   --commit "$wbg_source_commit" --version "$wbg_version" \
+  --package-release "${wbg_package_release:?Set the numeric preview package revision}" \
   --arch-build-root "$wbg_arch_root" --license-file "$wbg_license" \
   --output-dir "$wbg_preview_output"
 ```
@@ -285,7 +302,7 @@ Publish only the contents of `feed/portable/preview/` at the matching
 path on the packages branch. This directory holds its own key, package,
 index and both detached signatures. Keep previous versioned files.
 Preview staging produces no system feed or release instructions. Users
-opt in with `sh install-release.sh --portable-preview "$wbg_preview_fingerprint"`.
+opt in with `--portable-preview "$wbg_preview_fingerprint"` on the verified installer.
 Use the separate preview directory and keep real accounts out of preview.
 
 ### Renew a portable index

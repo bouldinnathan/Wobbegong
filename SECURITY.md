@@ -11,14 +11,16 @@ There is no supported production release or security-maintenance branch.
 | Version | Security support |
 | --- | --- |
 | Current source snapshot | Development fixes only |
-| [Linux v0.1.3](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.3) | Current experimental packages for trusted networks. No production support commitment. |
-| Linux v0.1.0 through v0.1.2 | Superseded. Update and restart before pairing another browser. |
+| [Linux v0.1.4](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.4) | Current experimental release for trusted networks. Use signed revision `0.1.4-3` from `100fcc32a20d`. |
+| Linux v0.1.0 through v0.1.3 and earlier v0.1.4 candidates | Superseded. Update and restart before pairing another browser. |
 
-### Linux v0.1.3 boundaries
+### Linux v0.1.4 boundaries
 
-Use the [signed APT or pacman feed](README.md#updates).
+Use the [signed APT or pacman feed](README.md#updates) for installed packages.
+Update the [portable desktop](packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#portable-desktop)
+manually in its existing directory. Keep the data directory private.
 Restart the app or service after updating. Pair the browser again if prompted.
-The local gateway now requires a separate origin credential alongside its
+The local gateway requires a separate origin credential alongside its
 cookie. A different loopback port cannot authorize a request with the cookie
 alone. A compromised browser, local account or unlocked endpoint can still
 expose content. Never forward the browser port to a public interface.
@@ -33,7 +35,7 @@ session handling awaits independent review. Keep the original vault files
 and passphrase safe. The release does not offer browser account recovery
 from another device.
 
-See [v0.1.3 privacy and storage limits](docs/PRIVACY.md#what-linux-v013-ships)
+See [v0.1.4 privacy and storage limits](docs/PRIVACY.md#what-linux-v014-ships)
 for discovery, receipt semantics, storage limits, media repair and streaming.
 
 The repository may change formats and APIs without migration compatibility

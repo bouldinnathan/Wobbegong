@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-21T15:34:09Z",
+  "updated_at": "2026-12-21T18:09:48Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "On dev, signatures follow original Space posts and edits through late joins. A three-router trial moved scheduled storage after two routers stopped. Guided private groups, DM routing advice, Android draft protection and smaller-video fallback passed local checks. Linux 0.1.4-2 remains unpublished. Hardware, device recovery, independent review and Android signing remain open."
+      "note": "Linux 0.1.4-3 from 100fcc32 shipped through GitHub, APT, pacman and the portable channel. It includes DM delivery diagnostics, router controls and private group improvements. Earlier checks covered signed Space edits, scheduled storage repair and smaller video fallback. Hardware, device recovery, independent review and Android signing remain open."
     },
     {
       "id": "B-02",
@@ -85,7 +85,7 @@
       "milestone": "PRODUCTION",
       "title": "Complete independent security review and production hardening",
       "status": "in_progress",
-      "note": "Development portable offers and renewals retain withdrawals. A login that missed a pause rejected the old online and offline packages and accepted the fix. No public portable channel yet."
+      "note": "The public 0.1.4-3 Linux release includes signed system and stable portable notices and a signed release record. Renew or replace both notices before 2027-01-20 at 18:06 UTC. Preview remains private. Independent review and production hardening remain open."
     },
     {
       "id": "P-02",

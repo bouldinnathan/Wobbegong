@@ -7,15 +7,38 @@ page. Each command downloads the installer and checks its digest before
 running it. Run only the command for your role. If it stops, see
 [Fix missing tools](#fix-missing-tools).
 
-**Ubuntu 26.04 x86-64** needs the development installer after v0.1.4.
-The v0.1.3 download still stops at its distribution check. From a trusted
-development checkout, run one command for your role.
+This guide covers [Linux v0.1.4](https://github.com/bouldinnathan/Wobbegong/releases/tag/v0.1.4),
+package **`0.1.4-3`**, for x86-64 Ubuntu 24.04 and 26.04, Debian 13,
+Arch Linux and Manjaro. The earlier `0.1.4-1` and `0.1.4-2` packages were
+private candidates. The v0.1.3 installer does not recognize Ubuntu 26.04.
+
+## Save the installer for optional commands
+
+The one-line commands on the install page need no checkout. For options such
+as package repair, portable setup and update notices, save the same
+installer once as your regular user. This step only downloads and checks
+the script. It leaves an existing folder alone.
+
+```sh
+(
+  mkdir -m 700 "$HOME/wbg-install-0.1.4" &&
+  cd "$HOME/wbg-install-0.1.4" &&
+  curl --proto '=https' --tlsv1.2 -fsSL https://github.com/bouldinnathan/Wobbegong/releases/download/v0.1.4/install-linux.sh -o installer.tmp &&
+  printf '%s  %s\n' 3dd29bad9efd7d4bace35bbbb8f790dab3601decd9daae0989a63dd072afac58 installer.tmp | sha256sum -c - &&
+  mv installer.tmp install-linux.sh
+)
+```
+
+Continue only after `installer.tmp: OK` and a successful rename. If the
+download fails, keep the old folder aside and retry in a fresh folder
+with the same name. Never run `installer.tmp`. If you
+already installed your role, skip this table. Otherwise choose one role.
 
 | Role | Command |
 | --- | --- |
-| Desktop | `sh packaging/wobbegong-secure-linux/install-release.sh --desktop` |
-| Headless | `sh packaging/wobbegong-secure-linux/install-release.sh --headless` |
-| Router | `sh packaging/wobbegong-secure-linux/install-release.sh --router` |
+| Desktop | `sh "$HOME/wbg-install-0.1.4/install-linux.sh" --desktop` |
+| Headless | `sh "$HOME/wbg-install-0.1.4/install-linux.sh" --headless` |
+| Router | `sh "$HOME/wbg-install-0.1.4/install-linux.sh" --router` |
 
 These commands install the signed stable package. If Firefox Snap opens
 without connecting, keep Wobbegong running and use
@@ -28,7 +51,7 @@ the package alone does not enable either service.
 
 | Role | Default behavior |
 | --- | --- |
-| Desktop | In development packages after v0.1.4, the menu runs `/usr/bin/wbg desktop`. **Choose existing vault** adds `--choose-vault`. **Open offline** uses `/usr/bin/wbg desktop --offline` to skip automatic connections for this launch. |
+| Desktop | The menu runs `/usr/bin/wbg desktop`. **Choose existing vault** adds `--choose-vault`. **Open offline** uses `/usr/bin/wbg desktop --offline` to skip automatic connections for this launch. |
 | Headless | `wobbegong-headless.service` uses the same pinned relay policy with `--no-open` and a loopback browser interface on port **28421**. The optional files `~/.config/wobbegong/headless-vault.path` and `~/.config/wobbegong/headless.env` select the vault and override service defaults respectively. |
 | Router | `wobbegong-router.service` runs `/usr/bin/wbgd --managed-router --relay --allow-pinned-remote-relays` with the address and upstream in `~/.config/wobbegong/router.env`. It needs no account. The defaults are **64 MiB** for media and **24 hours** for new copies. Message queues have separate limits. |
 
@@ -38,14 +61,13 @@ router suggestion still needs your approval.
 
 ## Unattended setup
 
-The development installer after staged v0.1.4 supports `--unattended`.
-Run it from the root of a trusted development checkout as your login user.
+Run the [saved installer](#save-the-installer-for-optional-commands) as your login user.
 Package setup requires existing authorization for `sudo -n`. Router and
 headless services also need a running systemd user session. Never pipe
 answers or supply passwords, passphrases or pairing codes to the installer.
 
 ```sh
-sh packaging/wobbegong-secure-linux/install-release.sh --router --unattended
+sh "$HOME/wbg-install-0.1.4/install-linux.sh" --router --unattended
 ```
 
 Choose exactly one role. A new `--router` starts independently on the
@@ -61,8 +83,8 @@ the whole host with `--noconfirm`. It does not enable daily upgrades.
 On all supported systems, update preferences stay unchanged unless you
 add `--manual-updates` or `--auto-updates`.
 
-In development builds after v0.1.4, setup refuses to change a customized
-or linked Wobbegong update file. To keep your policy, omit both update
+Setup refuses to change a customized or linked Wobbegong update file.
+To keep your policy, omit both update
 flags or press Enter at the interactive update prompt. You can also run
 `--repair` without changing that policy.
 
@@ -74,8 +96,7 @@ Use interactive setup to select another port.
 
 ## Portable desktop
 
-**Development only.** The published installer lacks `--portable`. Run the
-command below from the root of a trusted development checkout as your
+Run the [saved installer](#save-the-installer-for-optional-commands) as your
 regular user. You need x86-64 Linux with glibc 2.39 or later, libgcc, curl,
 flock, gpg, zstd and Python 3.9 or later. Choose a private directory under a
 trusted parent on a local filesystem that allows executable files.
@@ -84,7 +105,7 @@ The installer puts the files in `$HOME/Wobbegong-portable` by default.
 The command after `&&` opens the app.
 
 ```sh
-sh packaging/wobbegong-secure-linux/install-release.sh --portable 0.1.3-1 && "$HOME/Wobbegong-portable/current/start"
+sh "$HOME/wbg-install-0.1.4/install-linux.sh" --portable 0.1.4-3 && "$HOME/Wobbegong-portable/current/start"
 ```
 
 To reopen, run `"$HOME/Wobbegong-portable/current/start"`. To use a different
@@ -120,13 +141,11 @@ previous program directory stays on disk. Launch only through
 
 ### Signed portable channels
 
-**Development only.** The public v0.1.3 feed has no signed channel index.
-Use the exact version above until a channel is announced. Once available,
-close the app and run the following from a trusted checkout to install or
-update the stable desktop.
+For the latest signed stable version, close the app and run the following
+to install or update the portable desktop.
 
 ```sh
-sh packaging/wobbegong-secure-linux/install-release.sh --portable stable
+sh "$HOME/wbg-install-0.1.4/install-linux.sh" --portable stable
 ```
 
 The command checks a time-limited index against the trusted release key,
@@ -136,14 +155,15 @@ update. Check the system clock and try again when the publisher has a
 current index. You can still use your installed version. Reopen it with
 `"$HOME/Wobbegong-portable/current/start"`.
 
-**Preview is a separate test installation.** Only use it if you have
-verified the preview publisher's entire 40-character uppercase OpenPGP
+**Preview is a separate test installation.** Only use it if a preview
+has been announced and you have verified the preview publisher's entire
+40-character uppercase OpenPGP
 fingerprint through a separate trusted channel. That publisher can supply
 programs that run with your user permissions. Use a separate login or a
 disposable machine to isolate untrusted software.
 
 ```sh
-printf 'Verified preview publisher fingerprint? ' && read -r signer && sh packaging/wobbegong-secure-linux/install-release.sh --portable-preview "$signer"
+printf 'Verified preview publisher fingerprint? ' && read -r signer && sh "$HOME/wbg-install-0.1.4/install-linux.sh" --portable-preview "$signer"
 ```
 
 Start preview with `"$HOME/Wobbegong-preview/current/start"` and create
@@ -154,17 +174,16 @@ enables a background update service.
 
 ### Check a portable update notice
 
-**Development only.** Once the publisher enables the channel, leave the
-portable desktop open and run the check from a trusted checkout.
+You can leave the portable desktop open during this check.
 
 ```sh
-sh packaging/wobbegong-secure-linux/install-release.sh --check-portable stable
+sh "$HOME/wbg-install-0.1.4/install-linux.sh" --check-portable stable
 ```
 
 For a preview installation, use its independently verified publisher.
 
 ```sh
-printf 'Verified preview publisher fingerprint? ' && read -r signer && sh packaging/wobbegong-secure-linux/install-release.sh --check-portable-preview "$signer"
+printf 'Verified preview publisher fingerprint? ' && read -r signer && sh "$HOME/wbg-install-0.1.4/install-linux.sh" --check-portable-preview "$signer"
 ```
 
 For a custom installation, append the absolute directory containing
@@ -187,7 +206,7 @@ publisher's advisory before reopening an affected version. Install the
 newer signed revision when it is available. The installer leaves the
 current program in place and does not shut it down.
 
-The development installer remembers the highest paused revision per
+The installer remembers the highest paused revision per
 channel and signing key in `${XDG_STATE_HOME:-$HOME/.local/state}/wobbegong-installer`.
 The next corrected offer also warns you if you missed the pause and
 your installed version is affected. Once this login has seen either
@@ -195,7 +214,7 @@ notice, exact-version and offline portable updates also refuse withdrawn
 revisions. The notice itself expires after 30 days. The saved restriction
 remains in effect.
 
-New development installations also check this record when you run
+Portable installations made with this installer also check this record when you run
 `current/start` or `current/start --no-open`. The check runs offline
 and uses Python 3.9 or later. It applies only to the installed channel
 and publisher. If the installer is still working, wait and try again.
@@ -211,17 +230,18 @@ miss a pause. APT and pacman have separate update paths.
 
 ### Offline portable update
 
-Use the same development installer on both computers. The destination
-needs an existing portable installation and the tools above except curl.
+Use the same [verified installer](#save-the-installer-for-optional-commands)
+on both computers. The destination needs an existing portable installation
+and the tools above except curl.
 Choose a **newer** package version from a trusted release announcement.
 Enter the full package version, including its final revision number. The
-current public version is `0.1.3-1`. If you already have that version,
+current public version is `0.1.4-3`. If you already have that version,
 wait for a newer approved release.
 
 On a connected Linux machine, use a new folder.
 
 ```sh
-printf 'Approved package version? ' && read -r version && sh packaging/wobbegong-secure-linux/install-release.sh --prepare-portable "$version" "$HOME/wbg-portable-transfer"
+printf 'Approved package version? ' && read -r version && sh "$HOME/wbg-install-0.1.4/install-linux.sh" --prepare-portable "$version" "$HOME/wbg-portable-transfer"
 ```
 
 Copy the folder to the other computer's home directory. It contains the
@@ -230,7 +250,7 @@ On the offline machine, run its own trusted installer with the same version.
 For a custom location append your installation's absolute path.
 
 ```sh
-printf 'Approved package version? ' && read -r version && sh packaging/wobbegong-secure-linux/install-release.sh --portable-offline "$version" "$HOME/wbg-portable-transfer"
+printf 'Approved package version? ' && read -r version && sh "$HOME/wbg-install-0.1.4/install-linux.sh" --portable-offline "$version" "$HOME/wbg-portable-transfer"
 ```
 
 The installer checks the signer against its built-in fingerprint, verifies
@@ -248,7 +268,7 @@ Chrome, Chromium, Brave and Firefox can open the desktop window. You do not
 need Thunderbird, Signal or any specific browser. Reopen the app from the menu
 after a package upgrade.
 
-In development packages after v0.1.4, all three desktop menu actions
+All three desktop menu actions
 run the [local package check](#check-before-a-service-starts) before
 opening a vault. Interactive setup uses the same launcher when the
 installed package includes it. If the menu opens no window, run
@@ -269,7 +289,7 @@ For a profile named `work`, run this in a private terminal.
 wbg --profile work vault list --selected
 ```
 
-In development packages, if the folder looks right and the vault is
+If the folder looks right and the vault is
 **found**, open it with the normal package and router checks.
 
 ```sh
@@ -305,14 +325,14 @@ On **New account**, keep the suggested name or change it, enter a
 passphrase and choose **Create account**. Save the passphrase privately.
 The router field is optional.
 
-Development builds show only the address when you paste a complete
+The app shows only the address when you paste a complete
 router invitation. **Change port** keeps the key. Editing the host
 requires its own invitation or an explicit switch to **Use a host**.
 If you switch to **Existing vault** or edit your name or passphrase
 during a router check, submit the form again when ready. Leaving the
 form cannot cancel account creation once the host has received it.
 
-In development builds after v0.1.4, choose only one vault option.
+Choose only one vault option.
 Use `--profile work` for a named profile, `--data-dir "/path/to/vault"`
 for a specific folder or `wbg --service-vault status` for an explicitly
 selected service vault. Put the option before the command. Repeating
@@ -336,13 +356,13 @@ one-time code only on that page within five minutes. Allow browser session
 storage. A new tab may need a fresh code. For remote access, tunnel the
 loopback port over SSH. Never forward the browser interface publicly.
 
-If a code expires, run the access-code command again. The development
+If a code expires, run the access-code command again. The
 pairing page returns keyboard focus to the empty field and describes the
 error there. If the browser limit is reached, disconnect an unused browser
 first. Run `wbg ui sessions` on the host to check the list. Use the same
 vault options as above.
 
-The development pairing page uses your browser's preferred supported
+The pairing page uses your browser's preferred supported
 language, English or Spanish. Other languages fall back to English.
 Instructions, errors and the opening page use text built into Wobbegong.
 The commands and one-time code work the same way in both languages.
@@ -353,7 +373,7 @@ account vault and passphrase. Another device cannot reset them.
 
 ### Check before locking your last open vault
 
-In development builds after v0.1.4, open **Account and Vault → Check
+Open **Account and Vault → Check
 passphrase**. The field clears after each attempt. You can also run the
 following command as the user running Wobbegong. Type the passphrase
 at the hidden prompt.
@@ -369,7 +389,7 @@ to reopen the same account, and a paired browser cannot replace them.
 
 ### Make a stopped chat snapshot
 
-Linux development builds after v0.1.4 can save a verified copy of the
+You can save a verified copy of the
 encrypted chat database, its salt and [selected client settings](#compare-saved-client-settings).
 Use **encrypted storage you control**. The database includes account
 keys and message history. Some settings, including router addresses,
@@ -410,7 +430,7 @@ original or safely roll a live account back. There is no restore command.
 
 ### Check a stopped vault backup
 
-In Linux development builds after v0.1.4, first [check your passphrase](#check-before-locking-your-last-open-vault)
+First [check your passphrase](#check-before-locking-your-last-open-vault)
 while your last working session is open. Use `wbg vault list` to find the
 profile. **Found** only means the basic files look present.
 
@@ -472,7 +492,7 @@ folders owned by your Linux login, without symbolic or hard links.
 ```
 
 Enter the original account ID and the backup passphrase at the hidden
-prompts. The development command verifies the backup and compares the
+prompts. The command verifies the backup and compares the
 encrypted database and salt byte for byte. For a chat snapshot it compares
 `snapshot.salt` with the original `vault.salt`. It leaves both
 folders untouched and does not change which vault opens next.
@@ -504,7 +524,7 @@ those preferences. Leave both clients stopped and run this command.
 )
 ```
 
-The development CLI compares the presence and exact bytes of the client
+The CLI compares the presence and exact bytes of the client
 role, network mode, home server, saved and blocked routers, media upload
 restrictions, media limits, mesh access rules and both private router
 lists with their publisher keys and last accepted issue records.
@@ -550,7 +570,7 @@ over 64 MiB including encryption tags can prevent the scan from finishing.
 
 ### Change a vault passphrase
 
-In Linux development builds after v0.1.4, [check the current passphrase](#check-before-locking-your-last-open-vault)
+[Check the current passphrase](#check-before-locking-your-last-open-vault)
 before closing the desktop or stopping the headless service. Leave room for
 an encrypted copy of `vault.db` and its temporary journal. Use the same
 Linux user and vault selection as usual. For the default desktop vault run
@@ -607,7 +627,7 @@ on loopback. A router runs independently and needs no browser code.
 
 ## Switch to a replacement browser
 
-Development builds after v0.1.4 can disconnect an old browser while checking
+You can disconnect an old browser while checking
 that its replacement is connected to the same unlocked vault. Keep both
 windows open. Pair the new browser and check that you can read your history.
 Find the **Browser session** ID in **Account and Vault** in each window.
@@ -624,7 +644,7 @@ selected a service vault, add `--service-vault` after `wbg` in both commands.
 )
 ```
 
-In development builds, `wbg ui sessions` shows each browser's ID, pairing
+`wbg ui sessions` shows each browser's ID, pairing
 age and access. Look for `"live": true` on the new ID before switching.
 That browser is receiving updates for the current vault session. This
 cannot identify the person using it.
@@ -647,7 +667,7 @@ depends on this host and its vault. It cannot recover a lost host.
 
 ### Keep one trusted browser connected
 
-Development builds after v0.1.4 let you disconnect every other paired
+You can disconnect every other paired
 browser at once. If you have no trusted browser or suspect compromise,
 use [lockdown](#if-a-paired-browser-is-lost-or-untrusted) instead.
 
@@ -682,12 +702,11 @@ before locking your last open vault. Choose the action that fits your situation.
   keep working. Check the list again. Revocation removes the ID entirely.
 - **Disconnect every browser.** If you cannot identify the browser or a code
   may have leaked, `wbg ui revoke-access` ends all sessions and cancels unused
-  codes. The vault keeps its current lock state. Development builds report
+  codes. The vault keeps its current lock state. The command reports
   how many sessions and codes were revoked. If the host cannot report
   counts or the command cannot confirm success, run `wbg ui sessions`
   for the same vault and check for remaining sessions and unused codes.
-- **Disconnect everyone and lock this vault.** In development builds after
-  staged v0.1.4, the owner-only `wbg ui lockdown` revokes every session and
+- **Disconnect everyone and lock this vault.** The owner-only `wbg ui lockdown` revokes every session and
   pending manual and desktop pairing code, then locks the vault. Check the
   revocation counts and lock confirmation. On older builds, run
   `wbg ui revoke-access` followed by `wbg account lock` and check both results.
@@ -697,8 +716,8 @@ To reconnect after lockdown, generate a fresh code on the host with
 
 ### Replace a lost browser on the original host
 
-Development builds after staged v0.1.4 offer a single step if you have the
-original vault and can pair a trusted replacement now. Check your passphrase
+Use this option if you have the original vault and can pair a trusted
+replacement now. Check your passphrase
 before you disconnect your last working browser. Run these commands privately
 as the vault owner. Keep the same vault options on both commands.
 
@@ -734,14 +753,15 @@ clears them. The operating system may still keep a copy of the warning
 on its clipboard. Use a different trusted device if the host itself may
 be compromised.
 
-After securing your vault, development builds also offer **Draft DM**
+After securing your vault, you can choose **Draft DM**
 beside each verified, unblocked contact. Review the recipient and wording
 in the conversation. Choose **Send** yourself. An existing draft or
 unfinished send is kept intact. Opening the chat can mark messages read.
 If someone else still has access to your account, use another trusted
 channel and compare safety codes before relying on a DM.
 
-## Check local status in a development build
+<a id="check-local-status-in-a-development-build"></a>
+## Check local status
 
 Run one command as the user running Wobbegong.
 
@@ -766,12 +786,11 @@ messages are pending. It cannot confirm inbound reachability or DM delivery.
 
 ## Repair an installed Linux package
 
-The development installer adds `--repair`. The published v0.1.3 installer
-and the staged v0.1.4 installer predate this option. From a trusted
-development checkout, run this command as your regular login user.
+Use the [saved v0.1.4 installer](#save-the-installer-for-optional-commands)
+as your regular login user. The v0.1.3 installer lacks `--repair`.
 
 ```sh
-sh packaging/wobbegong-secure-linux/install-release.sh --repair
+sh "$HOME/wbg-install-0.1.4/install-linux.sh" --repair
 ```
 
 Use this when package files are missing or damaged. Repair requires an
@@ -816,7 +835,7 @@ account to write to that folder. If the drive is full, free space
 elsewhere on the same drive. Wait for any package update to finish.
 Then retry unlocking the same vault with the same passphrase.
 
-Development builds after v0.1.4 apply vault schema updates and startup
+Wobbegong applies vault schema updates and startup
 cleanup together. A failed database transaction can be retried. This
 protection covers the encrypted vault database only. It does not repair an
 incomplete package installation or bring back previously deleted data.
@@ -879,7 +898,7 @@ Enable **Require verified contacts** to block new DMs and attachments to
 unverified contacts. The public build disables direct calls pending review.
 The original v0.1.2 launchers disabled additional relay discovery.
 
-If two contacts have the same display name, development builds show the
+If two contacts have the same display name, the app shows the
 selected account’s short ID and verification status during verification,
 search, sharing and delivery retries. Check all 60 safety digits with the
 person over a separate trusted channel for each new account. A familiar
@@ -908,9 +927,8 @@ forwarding router is unavailable. Otherwise the app warns about reduced
 privacy on a single router. These settings cover the mesh. Opening external
 content or fetching media has separate privacy implications.
 
-**Router only** is available in development builds after v0.1.4. Use it
-to avoid connecting directly to contacts. Open **Mesh**, select **Router
-only**, save and restart the client. Approve your router by checking its
+Use **Router only** to avoid connecting directly to contacts. Open **Mesh**,
+select **Router only**, save and restart the client. Approve your router by checking its
 fingerprint. It can still see your IP address. The client disables LAN
 discovery and accepts mesh traffic through its approved router tunnels.
 No inbound port forwarding is needed on the client.
@@ -979,13 +997,13 @@ To connect an independent router to another one later, run
 After checking its fingerprint, copy the full returned address and key into
 the `WBG_ROUTER_BOOTSTRAP` line in `~/.config/wobbegong/router.env`,
 replacing `none`. If you set `XDG_CONFIG_HOME`, use that directory in place
-of `~/.config`. For a running development package after v0.1.4, use
+of `~/.config`. For a running v0.1.4 router, use
 `wbg updates restart router now`. Earlier packages use
 `systemctl --user restart wobbegong-router.service` without the withdrawal check.
 
 ## Choose how this computer helps
 
-Development packages after v0.1.4 include **Wobbegong Router Settings** in
+The Linux packages include **Wobbegong Router Settings** in
 the applications menu. On the router computer, open it as the user who
 installed the router, or run this in a terminal.
 
@@ -1022,17 +1040,17 @@ archive installed by `install-router.sh` has its own update path.
 
 The menu shows only the applicable choices. Pause and drain both survive
 restart. Use `refresh` to check queued work before stopping. Draining keeps
-hosted copies. Read the [drain and withdrawal guide](https://github.com/bouldinnathan/Wobbegong/blob/dev/docs/ROUTER_LINKS.md#drain-a-router-before-stopping-it)
+hosted copies. Read the [drain and withdrawal guide](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.4/docs/ROUTER_LINKS.md#drain-a-router-before-stopping-it)
 before removing any copies. Running the updated installer again preserves a previously
 disabled, configured router. A standalone first router waits for peers.
 An upstream connection is useful only after the other operator has
-[approved the return path](https://github.com/bouldinnathan/Wobbegong/blob/dev/docs/ROUTER_LINKS.md).
+[approved the return path](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.4/docs/ROUTER_LINKS.md).
 The suggested router name comes from its saved public identity. It
 doesn't identify an owner or earn account credit. To manage your own
-router from an unlocked account, follow [Link your own router](https://github.com/bouldinnathan/Wobbegong/blob/dev/docs/ROUTER_LINKS.md#link-your-own-router).
+router from an unlocked account, follow [Link your own router](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.4/docs/ROUTER_LINKS.md#link-your-own-router).
 The optional link requires approval on both computers.
 
-### Automatic limits in development builds after v0.1.4
+### Automatic limits
 
 Without saved router limits, Linux checks local link speed and power at
 startup. Forwarding messages and serving stored data each get a separate
@@ -1062,12 +1080,11 @@ wbg router limits --media-mib 128 && systemctl --user restart wobbegong-router.s
 Restarting briefly interrupts forwarding and starts a stopped service.
 If you want the router to stay off, save the limits without restarting.
 Existing data and expiry dates stay intact. See the
-[router limits guide](https://github.com/bouldinnathan/Wobbegong/blob/dev/docs/ROUTER_LINKS.md#change-router-limits)
+[router limits guide](https://github.com/bouldinnathan/Wobbegong/blob/v0.1.4/docs/ROUTER_LINKS.md#change-router-limits)
 for defaults, reserved space and bandwidth allowances.
 
 ## Share a router invitation
 
-The following shortcuts require the development build after v0.1.4.
 On the installed router, run this as the user who installed it.
 
 ```sh
@@ -1143,7 +1160,7 @@ Run `wbg updates` to check automatic updates, the last scheduled run when
 available, and installed and running versions. This command only reads
 status. A successful system update can leave an older process running.
 
-In development builds after v0.1.4, Ubuntu and Debian show separate
+Ubuntu and Debian show separate
 results for refreshing package lists and installing updates. A schedule
 can be on even when the last job failed. If the refresh failed, inspect
 `systemctl status apt-daily.service` locally and resolve any errors from
@@ -1157,7 +1174,7 @@ If switching from the old package repository, use the current install
 command for the same role. A failed refresh or rejected package restores
 the previous feed settings. Setup preserves your router identity and vault.
 
-In development builds after v0.1.4, Ubuntu and Debian setup also checks
+Ubuntu and Debian setup also checks
 the refreshed Wobbegong feed for a signed offer at least as new as your
 installed package. If you see **No valid Wobbegong offer**, keep your
 data and check the publisher's security advisory before trying again.
@@ -1165,7 +1182,7 @@ An empty listing alone cannot tell you why the package is unavailable.
 Setup checks the installed revision before changing automatic update
 settings or starting a service.
 
-On Arch and Manjaro, rerunning the development installer also requires
+On Arch and Manjaro, rerunning the installer also requires
 the same or a newer Wobbegong revision. If pacman cannot find a matching
 target, keep your installed version and check the feed before retrying.
 Setup verifies the installed package before enabling services or changing
@@ -1176,22 +1193,19 @@ Arch and Manjaro use `sudo pacman -Syu`, which upgrades the entire system.
 Afterward, check the installed revision with `dpkg-query -W wobbegong`
 or `pacman -Q wobbegong` respectively. A successful system upgrade can
 leave Wobbegong unchanged. Confirm the intended revision before restarting.
-In development builds after v0.1.4, use the [checked restart commands](#schedule-one-restart)
-after upgrading. On the published v0.1.3 package, confirm the upgrade
-succeeded before restarting a running service with
-`systemctl --user restart wobbegong-headless.service` or
-`systemctl --user restart wobbegong-router.service`. The headless vault
+For v0.1.4 the package revision should read `0.1.4-3`. Reopen the desktop
+from its menu. For services, run `systemctl --user daemon-reload` and use
+the [checked restart commands](#schedule-one-restart). The headless vault
 starts locked. [Pair the browser again](#pair-a-headless-client) and
 enter your vault passphrase.
 
 ### Check a system package notice
 
-**Development only.** The public v0.1.3 feed has no system notice. Once
-the publisher enables notices, run this command as your login user from a
-trusted checkout. It applies to APT and pacman installs, including routers.
+Run the [saved installer](#save-the-installer-for-optional-commands) as your
+login user. This check applies to APT and pacman installs, including routers.
 
 ```sh
-sh packaging/wobbegong-secure-linux/install-release.sh --check-system
+sh "$HOME/wbg-install-0.1.4/install-linux.sh" --check-system
 ```
 
 The check reads the installed package revision, then contacts GitHub for
@@ -1212,7 +1226,7 @@ under `$XDG_STATE_HOME/wobbegong-installer` (default
 are separate. A corrected notice can warn you even if you missed the
 pause.
 
-Once this login has seen a system withdrawal, the development installer
+Once this login has seen a system withdrawal, the installer
 requires a package **newer than the last withdrawn revision**. This
 applies to setup, unattended setup, repair, preparing an offline transfer
 and installing one. Each machine uses its own saved notices. Run the check
@@ -1222,7 +1236,7 @@ saved restriction.
 
 Run `wbg updates` to check the installed system package against that
 saved restriction without connecting to GitHub. If the package is
-affected, the development CLI shows the installed revision and withholds
+affected, the CLI shows the installed revision and withholds
 restart instructions. Check the advisory and obtain a corrected signed
 package. If the record is busy or unreadable, wait for setup or the notice
 check to finish and check the private directory’s permissions.
@@ -1235,7 +1249,7 @@ notice cannot verify files already on disk.
 
 ### Check before a service starts
 
-In development packages after v0.1.4, the router and headless user
+The router and headless user
 services run this local check before starting, including at boot and
 when you start them with `systemctl --user`. To check manually, run
 
@@ -1269,22 +1283,22 @@ even if the start command succeeded. A skipped service can be inactive.
 
 ### Offline APT update
 
-The development installer after v0.1.4 can update an offline Ubuntu 24.04,
+The installer can update an offline Ubuntu 24.04,
 Ubuntu 26.04 or Debian 13 machine. It must already have an older Wobbegong package from
 the official feed, the installed publisher key and all required dependencies.
 Arch and Manjaro need a full system update with `sudo pacman -Syu`.
 
 Confirm the exact package version independently from the approved release.
 Use the same version in both commands. The public release example below
-uses `0.1.3-1`. Run each command from a trusted checkout on that machine,
-without any role flags.
+uses `0.1.4-3`. Each computer needs its own [verified installer](#save-the-installer-for-optional-commands).
+Run these commands without any role flags.
 
 **On a connected Linux machine**, choose a new folder that does not exist
 yet. This fetches only the current stable APT package and signed feed
 indexes. It needs no `sudo`.
 
 ```sh
-sh packaging/wobbegong-secure-linux/install-release.sh --prepare-offline 0.1.3-1 "$HOME/wbg-transfer"
+sh "$HOME/wbg-install-0.1.4/install-linux.sh" --prepare-offline 0.1.4-3 "$HOME/wbg-transfer"
 ```
 
 Copy only the `wbg-transfer` folder to the receiving user's home directory.
@@ -1295,7 +1309,7 @@ publisher key. The installer verifies the signed feed and package locally
 and requires a version newer than the installed one.
 
 ```sh
-sh packaging/wobbegong-secure-linux/install-release.sh --offline-update 0.1.3-1 "$HOME/wbg-transfer"
+sh "$HOME/wbg-install-0.1.4/install-linux.sh" --offline-update 0.1.4-3 "$HOME/wbg-transfer"
 ```
 
 The update uses temporary APT lists, keeps service settings and automatic
@@ -1306,7 +1320,7 @@ and verify on a trusted connected machine.
 
 ### Schedule one restart
 
-Development builds after v0.1.4 can schedule a restart **after you update
+You can schedule a restart **after you update
 the public package** with APT or pacman. Scheduling installs nothing. Run
 the command as the Linux user running the active systemd user service.
 Omit `--profile`, `--data-dir` and `--service-vault`.
@@ -1337,9 +1351,9 @@ before requesting an immediate restart.
 Choose a whole number of minutes from `1` to `1440`. Run `wbg updates` to
 see pending restarts. Each role can have one pending timer. The timer disappears
 if the systemd user manager stops or the host reboots. If you stop the
-service before the timer runs, systemd leaves it stopped. In development
-builds after v0.1.4, Wobbegong also checks that a previously running
-service is active after the restart. A skipped start counts as a failure.
+service before the timer runs, systemd leaves it stopped. Wobbegong also
+checks that a previously running service is active after the restart.
+A skipped start counts as a failure.
 
 If `wbg updates` reports a failed restart, check the service with
 `systemctl --user status wobbegong-router.service` or

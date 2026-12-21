@@ -1,12 +1,14 @@
 # Platform support
 
-The [public installer](../README.md) ships experimental Linux x86-64 packages
-for Ubuntu 24.04, Debian 13, Arch Linux and Manjaro. The [current matrix](#current-matrix)
-distinguishes those packages from private builds and deferred platforms.
-Independent production security review remains open.
+The [public Linux v0.1.4 installer](../README.md) supports x86-64 Ubuntu
+24.04 and 26.04, Debian 13, Arch Linux and Manjaro. Signed APT and pacman
+packages and the [portable desktop](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#portable-desktop)
+use revision `0.1.4-3` from `100fcc32a20d`. The portable desktop requires
+glibc 2.39 or newer and manual updates. All builds remain experimental.
+See the [current matrix](#current-matrix) for other platforms.
+Independent security review remains open.
 
-The [development installer](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md)
-also accepts Ubuntu 26.04 on x86-64. A disposable guest installed the
+Earlier Ubuntu 26.04 checks used a disposable guest that installed the
 signed v0.1.3 APT package and started both user services without prompts.
 After restart the headless client was locked and the router kept its
 identity. The v0.1.3 desktop created a private file accessible across Snap
@@ -87,7 +89,7 @@ client implementations or a change to the matrix below.
 
 | Target | Portable Rust libraries | Installable client | Native integration | Device-tested |
 | --- | --- | --- | --- | --- |
-| Linux x86-64 | Workspace core and shared encrypted application | [Public experimental packages](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md) with signed APT and pacman updates | Desktop launcher, loopback browser UI, CLI, headless and router user services | Install, reinstall and removal in Debian and Arch test environments preserved the vault. See the [Linux release checks](PROJECT_PLAN.md#linux-v013-release-check) for the tested scope. |
+| Linux x86-64 | Workspace core and shared encrypted application | [Public experimental packages](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md) with signed APT and pacman updates, or a signed portable desktop | Desktop launcher, loopback browser UI and CLI. Native packages also provide headless and router user services. | Earlier Debian and Arch test installations preserved the vault through reinstall and removal. See [results by build](LIMITATIONS.md#which-build-does-this-describe). |
 | Linux ARM64 | Linux AArch64 archive build | Private test archives only | Desktop launcher, loopback browser UI, CLI and headless user service | [Signed private candidate at `0feedecc`](ALPHA_PACKAGE_CANDIDATE.md#arm64-paired-archives) passed archive install, reinstall, service restart, vault reopen and removal on a disposable Ubuntu guest. |
 | Home Assistant | Linux amd64 router binaries | [Local router app staging](LINUX_HOSTING.md#stage-a-local-home-assistant-router) | Experimental Supervisor manifest and Dockerfile, account-free router only | Linux startup and state checks only. Supervisor installation and upgrade still need a trial. |
 | GrapheneOS | Shared Android build targets | Android APK awaiting GrapheneOS verification | OS-specific integration pending | Physical device verification pending |
