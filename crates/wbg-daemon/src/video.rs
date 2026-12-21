@@ -847,9 +847,9 @@ impl DaemonCore {
         ciphertext_bytes: u64,
     ) -> Vec<RelayObservation> {
         let mut reports = Vec::with_capacity(relays.len());
-        // One stalled host with many ports must not consume every slot
-        // before another permitted host gets a chance to answer.
-        let probes = stream::iter(crate::service::distinct_hosts_first(relays).map(
+        // Give another group or host a chance before the deadline, even
+        // if the first operator's routers occupy several addresses.
+        let probes = stream::iter(self.ordered_media_probes(relays).await.into_iter().map(
             |(index, hop)| async move {
                 let reply = self
                     .overlay

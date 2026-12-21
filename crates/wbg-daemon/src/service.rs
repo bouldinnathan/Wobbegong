@@ -93,7 +93,6 @@ use crate::video::{MediaChunkCache, playable_video_type};
 #[path = "media_placement.rs"]
 mod media_placement;
 use media_placement::UploadPlacement;
-pub(crate) use media_placement::distinct_hosts_first;
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "dm_files.rs"]
@@ -180,6 +179,8 @@ pub(crate) struct UnlockedRuntime {
     dm_blocks_revision: u64,
     relay_copy_goals_revision: u64,
     relay_placements_revision: u64,
+    // Advisory only. Never query the vault for each chunk of a video.
+    relay_read_groups: BTreeMap<String, u8>,
     pub(crate) draft_audiences: HashMap<[u8; 32], (MessageScopeKind, String)>,
     /// Known Space co-members (`account_id -> KnownPeerEndpoint`).
     pub(crate) known_endpoints: BTreeMap<String, KnownPeerEndpoint>,
@@ -1804,6 +1805,7 @@ impl DaemonCore {
             directory_cap,
             private_route,
             pending_invites: HashMap::new(),
+            relay_read_groups: BTreeMap::new(),
             dm_alerts_revision: 0,
             dm_blocks_revision: 0,
             relay_copy_goals_revision: 0,
@@ -2061,6 +2063,9 @@ impl DaemonCore {
 
         let runtime = UnlockedRuntime {
             members: Arc::clone(&self.members),
+            // An unreadable preference must not block recovery. Settings
+            // and automatic uploads still check the saved table directly.
+            relay_read_groups: vault.relay_storage_groups().unwrap_or_default(),
             vault,
             session_lifetime: watch::channel(()).0,
             discord_archives_changed: watch::channel(()).0,

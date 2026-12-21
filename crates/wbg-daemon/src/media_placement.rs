@@ -1,5 +1,5 @@
-//! Placement for newly encrypted attachments. No part of a router choice
-//! leaves this device. Existing replicas and explicit repair grants are separate.
+//! Local storage preferences. Grouping changes the order of eligible
+//! routers and never adds a source or grants permission to store a copy.
 use super::*;
 use crate::types::{RelayPlacementRequest, RelayPlacementsSnapshot};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -16,18 +16,63 @@ pub(super) fn advertised_host(hop: &RouteHop) -> String {
 
 // Retain the input indices so an out-of-order reply always describes
 // the correct router. Keep the first eligible router and every fallback.
-pub(crate) fn distinct_hosts_first(
-    relays: Vec<RouteHop>,
-) -> impl Iterator<Item = (usize, RouteHop)> {
+pub(super) fn storage_order<T: std::borrow::Borrow<RouteHop>>(
+    relays: impl IntoIterator<Item = T>,
+    groups: &BTreeMap<String, u8>,
+) -> Vec<(usize, T)> {
     let mut hosts = BTreeSet::new();
-    let (first, others): (Vec<_>, Vec<_>) = relays
-        .into_iter()
-        .enumerate()
-        .partition(|(_, hop)| hosts.insert(advertised_host(hop)));
-    first.into_iter().chain(others)
+    let relays = relays.into_iter().enumerate();
+    if groups.is_empty() {
+        let (mut first, others): (Vec<_>, Vec<_>) =
+            relays.partition(|(_, hop)| hosts.insert(advertised_host(hop.borrow())));
+        first.extend(others);
+        return first;
+    }
+
+    // Prefer a fresh group, then a fresh host. An unlabelled router
+    // remains eligible without claiming it is independent.
+    let mut candidates: Vec<_> = relays
+        .map(|(index, item)| {
+            let hop = item.borrow();
+            let group = groups.get(&URL_SAFE_NO_PAD.encode(hop.hop_pk)).copied();
+            (advertised_host(hop), group, (index, item))
+        })
+        .collect();
+    let mut seen = BTreeSet::new();
+    let mut ordered = Vec::with_capacity(candidates.len());
+    while let Some((index, _)) =
+        candidates
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, (host, group, _))| {
+                (
+                    group.is_some_and(|id| seen.contains(&id)),
+                    hosts.contains(host),
+                )
+            })
+    {
+        let (host, group, item) = candidates.remove(index);
+        hosts.insert(host);
+        if let Some(id) = group {
+            seen.insert(id);
+        }
+        ordered.push(item);
+    }
+    ordered
 }
 
 impl DaemonCore {
+    pub(crate) async fn ordered_media_probes(
+        &self,
+        relays: Vec<RouteHop>,
+    ) -> Vec<(usize, RouteHop)> {
+        let guard = self.unlocked.lock().await;
+        let Some(rt) = guard.as_ref() else {
+            return Vec::new();
+        };
+        storage_order(relays, &rt.relay_read_groups)
+    }
+
     pub(crate) async fn set_relay_placement(
         &self,
         request: RelayPlacementRequest,
@@ -53,6 +98,7 @@ impl DaemonCore {
                 }
                 let placements = rt.vault.relay_placements()?;
                 storage_groups = rt.vault.set_relay_storage_group(&key, group)?;
+                rt.relay_read_groups.clone_from(&storage_groups);
                 placements
             }
             RelayPlacementRequest::Default { contact_id } => {
@@ -161,49 +207,12 @@ impl UploadPlacement {
             && n > 1
             && usize::from(n) < relays.len()
         {
-            if self.storage_groups.is_empty() {
-                *relays = distinct_hosts_first(std::mem::take(relays))
-                    .take(usize::from(n))
-                    .map(|(_, hop)| hop)
-                    .collect();
-                return;
-            }
-            // Keep the first eligible router. Try a fresh group before a
-            // repeated one, then prefer a different advertised host. A key
-            // with no group remains eligible without a claim of independence.
-            let mut candidates: Vec<_> = relays
-                .drain(..)
-                .map(|hop| {
-                    let group = self
-                        .storage_groups
-                        .get(&URL_SAFE_NO_PAD.encode(hop.hop_pk))
-                        .copied();
-                    (advertised_host(&hop), group, hop)
-                })
+            *relays = storage_order(std::mem::take(relays), &self.storage_groups)
+                .into_iter()
+                .take(usize::from(n))
+                .map(|(_, hop)| hop)
                 .collect();
-            let mut groups = BTreeSet::new();
-            let mut hosts = BTreeSet::new();
-            while relays.len() < usize::from(n) {
-                let Some((index, _)) =
-                    candidates
-                        .iter()
-                        .enumerate()
-                        .min_by_key(|(_, (host, group, _))| {
-                            (
-                                group.is_some_and(|id| groups.contains(&id)),
-                                hosts.contains(host),
-                            )
-                        })
-                else {
-                    break;
-                };
-                let (host, group, hop) = candidates.remove(index);
-                hosts.insert(host);
-                if let Some(id) = group {
-                    groups.insert(id);
-                }
-                relays.push(hop);
-            }
+            return;
         }
         if let Some(n) = limit {
             relays.truncate(usize::from(n));

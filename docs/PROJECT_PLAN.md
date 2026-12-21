@@ -719,8 +719,8 @@ no credit. Keep payouts, markets and outside compute disabled.
   A three-account check budgeted four copies for three references to two
   encrypted files. Including a 10% reserve, the estimate fell from 75 to
   57 bytes when one contact was removed. Blocking kept the history in
-  scope. Locking stopped estimation. The browser and CLI flag partial estimates beyond 4,096
-  references. Actual placement, overhead measurement, sponsorship and
+  scope. Locking stopped estimation. The browser and CLI flag partial
+  estimates beyond 4,096 references. Actual placement, overhead measurement, sponsorship and
   allocation remain open.
 
 - [ ] STORE-13 Select independent replicas or erasure coding per conversation. [Per-DM goals and manual availability checks](MEDIA.md#encrypted-media-storage) show one reported copy out of three requested. Distinguish independent protection from reports by distinct keys.
@@ -742,7 +742,10 @@ no credit. Keep payouts, markets and outside compute disabled.
   cleared offline. Grouping two routers with complete copies added a
   warning without another upload or probe. Clearing one label removed
   the warning. Both checks kept the reported count at two of three.
-  The labels cannot establish operator independence.
+  When four addresses in one group stalled, the fifth router answered
+  the availability check and supplied the requested video part. A read
+  restricted to a different router still failed. The labels cannot
+  establish operator independence.
 
 - [ ] STORE-14 Start repair on confirmed removal or critical loss. Handle temporary outages, grace, sponsorship and export before expiry without resurrecting erased data.
 

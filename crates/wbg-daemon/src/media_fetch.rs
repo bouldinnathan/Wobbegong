@@ -125,7 +125,14 @@ impl SourceHealth {
         });
     }
 
-    fn order(&mut self, relays: &mut [&RouteHop], handle: [u8; 32], count: u32, index: u32) {
+    fn order(
+        &mut self,
+        relays: &mut [&RouteHop],
+        handle: [u8; 32],
+        count: u32,
+        index: u32,
+        groups: &BTreeMap<String, u8>,
+    ) {
         self.recent
             .retain(|_, (time, _)| time.elapsed() < OBSERVATION_TTL);
         self.expire_hints();
@@ -134,7 +141,6 @@ impl SourceHealth {
             return;
         }
         relays.rotate_left(index as usize % relays.len());
-        let mut seen = BTreeSet::new();
         let mut ranked = Vec::with_capacity(relays.len());
         for &hop in relays.iter() {
             let source = (handle, hop.hop_pk);
@@ -151,14 +157,17 @@ impl SourceHealth {
                 holder.is_none(),
                 verified != Some(true),
             );
-            // Keep both read slots off the same stalled host when an equally
-            // ranked alternative exists. Keep all other ports as fallbacks.
-            let repeat = !seen.insert((rank, media_placement::advertised_host(hop)));
-            ranked.push((rank, repeat, hop));
+            ranked.push((rank, hop));
         }
-        ranked.sort_by_key(|&(rank, repeat, _)| (rank, repeat));
-        for (slot, (_, _, hop)) in relays.iter_mut().zip(ranked) {
-            *slot = hop;
+        // Only break ties. Group labels never override a verified read
+        // or an availability hint, and never remove a fallback.
+        ranked.sort_by_key(|&(rank, _)| rank);
+        let mut slots = relays.iter_mut();
+        for tier in ranked.chunk_by(|a, b| a.0 == b.0) {
+            let ordered = media_placement::storage_order(tier.iter().map(|&(_, hop)| hop), groups);
+            for ((_, hop), slot) in ordered.into_iter().zip(slots.by_ref()) {
+                *slot = hop;
+            }
         }
     }
 }
@@ -182,8 +191,13 @@ impl DaemonCore {
             {
                 let mut guard = self.unlocked.lock().await;
                 let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
-                rt.media_sources
-                    .order(&mut candidates, handle, cap.chunk_count, index);
+                rt.media_sources.order(
+                    &mut candidates,
+                    handle,
+                    cap.chunk_count,
+                    index,
+                    &rt.relay_read_groups,
+                );
             }
             let mut candidates = candidates.into_iter().peekable();
             let mut tried = BTreeSet::new();
@@ -285,7 +299,7 @@ fn availability_hints_prioritize_rare_parts_and_distinct_current_holders() {
         health.observe(handle, c.hop_pk, 10, Complete, vec![]);
         health.observe(handle, c.hop_pk, 10, Partial, invalid);
         let mut sources = [&b, &c, &a];
-        health.order(&mut sources, handle, 10, 8);
+        health.order(&mut sources, handle, 10, 8, &BTreeMap::new());
         assert_eq!(sources, [&a, &c, &b]);
     }
     health.hints.get_mut(&(handle, a.hop_pk)).unwrap().0 = Instant::now() - OBSERVATION_TTL;
@@ -297,10 +311,11 @@ fn availability_hints_prioritize_rare_parts_and_distinct_current_holders() {
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn media_range_fails_over_without_expanding_consent() {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
     let root = tempfile::tempdir().unwrap();
     let mut config = DaemonConfig::new(root.path());
-    // The default transport permits only 127.0.0.1. Use a second numeric
-    // loopback address for the other host, with no automatic discovery.
+    // Use only pinned numeric loopback addresses, with no automatic discovery.
     config.allow_pinned_remote_relays = true;
     config.automatic_relay_discovery = false;
     config.mobile_media_controls = true;
@@ -320,7 +335,7 @@ async fn media_range_fails_over_without_expanding_consent() {
     let mut hops = Vec::new();
     let (reads, mut requests) = tokio::sync::mpsc::unbounded_channel();
     let release = Arc::new(tokio::sync::Notify::new());
-    for (number, host) in [1, 1, 2, 2, 1, 1].into_iter().enumerate() {
+    for (number, host) in [1, 1, 2, 2, 1, 1, 3, 4, 5].into_iter().enumerate() {
         let server = OverlayNode::bind(OverlayConfig {
             listen_addr: ([127, 0, 0, host], 0).into(),
             relay_enabled: true,
@@ -338,7 +353,7 @@ async fn media_range_fails_over_without_expanding_consent() {
                 let release = Arc::clone(&release);
                 Box::pin(async move {
                     if let AppCall::ReplicaProbe { .. } = call {
-                        if host == 1 {
+                        if host != 2 {
                             tokio::time::sleep(ATTEMPT_TIMEOUT).await;
                         }
                         return AppReply::ReplicaProbeResult {
@@ -351,7 +366,7 @@ async fn media_range_fails_over_without_expanding_consent() {
                     if let AppCall::ReplicaGetChunk { chunk_index, .. } = call {
                         let _ = reads.send(number);
                         match number {
-                            0 | 1 => tokio::time::sleep(ATTEMPT_TIMEOUT).await,
+                            0 | 1 | 6..=8 => tokio::time::sleep(ATTEMPT_TIMEOUT).await,
                             3 => data[0] ^= 1,
                             4 => {
                                 release.notified().await;
@@ -380,10 +395,11 @@ async fn media_range_fails_over_without_expanding_consent() {
         hops.push(server.local_route_hop());
         servers.push(server);
     }
-    // Keep the original four playback sources. For the availability check,
-    // put four distinct ports of the stalled host before the healthy host.
-    let mut probe_hops = hops.split_off(4);
-    probe_hops.extend_from_slice(&hops[..3]);
+    // Both checks put a healthy answer fifth. The first four are either
+    // different ports of one host or different hosts of one operator.
+    let probe_hops = [4, 5, 0, 1, 2].map(|i| hops[i].clone());
+    let grouped = [6, 7, 8, 0, 2].map(|i| hops[i].clone());
+    hops.truncate(4);
     tokio::time::timeout(Duration::from_secs(3), async {
         let allowed = || async { Ok(()) };
         let (_, part) = core
@@ -441,12 +457,47 @@ async fn media_range_fails_over_without_expanding_consent() {
     })
     .await
     .expect("a missing copy still permits a serial fallback");
-    let reports = core
-        .probe_relay_availability(probe_hops, handle, chunks[0].ciphertext.len() as u64)
-        .await;
-    assert_eq!(reports.len(), 1);
-    assert_eq!(reports[0].index, 4);
-    assert_eq!(reports[0].availability, ReplicaAvailability::Complete);
+    // Apply labels in the current session. Clear the earlier successful
+    // read so it cannot put the healthy router first on its own.
+    core.update_mobile_conditions(true);
+    core.unlocked.lock().await.as_mut().unwrap().media_sources = SourceHealth::default();
+    for (i, hop) in grouped.iter().enumerate() {
+        core.set_relay_placement(crate::types::RelayPlacementRequest::StorageGroup {
+            key: URL_SAFE_NO_PAD.encode(hop.hop_pk),
+            group: if i == 4 { 2 } else { 1 },
+        })
+        .await
+        .unwrap();
+    }
+    let (_, part) = tokio::time::timeout(
+        Duration::from_secs(3),
+        core.fetch_authenticated_media_chunk(&grouped, handle, 0, &cap, || async { Ok(()) }),
+    )
+    .await
+    .expect("one operator must not occupy both read slots")
+    .unwrap();
+    assert_eq!(part.as_slice(), b"verified video part");
+    assert_eq!(requests.try_recv(), Ok(6));
+    assert_eq!(requests.try_recv(), Ok(2));
+    // A label must not add the healthy key to a restricted source list.
+    assert!(matches!(
+        core.fetch_authenticated_media_chunk(&hops[3..], handle, 0, &cap, || async { Ok(()) })
+            .await,
+        Err(DaemonError::NotFound(_))
+    ));
+    assert_eq!(requests.try_recv(), Ok(3));
+    assert!(requests.is_empty());
+
+    let bytes = chunks[0].ciphertext.len() as u64;
+    let (same_host, same_group) = tokio::join!(
+        core.probe_relay_availability(probe_hops.into(), handle, bytes),
+        core.probe_relay_availability(grouped.into(), handle, bytes),
+    );
+    for reports in [same_host, same_group] {
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].index, 4);
+        assert_eq!(reports[0].availability, ReplicaAvailability::Complete);
+    }
     assert!(
         requests.is_empty(),
         "availability checks must not fetch data"

@@ -483,6 +483,13 @@ both home devices can still receive copies. An explicit DM selection
 always keeps the order you chose. To exclude a router, use the
 [upload controls](#stop-uploads-to-a-router).
 
+Availability checks use the same preference. If four addresses in one
+group stop answering, a router in another group can still answer before
+the check times out. Playback and recovery prefer another group when
+sources have equal recent read results and availability reports. They
+keep every permitted fallback. A check of a specific router still uses
+only that router.
+
 The encrypted vault stores up to 128 labels by router key. A label applies
 across conversations in this vault. It follows a key to a new address.
 Label changes can interrupt a DM upload in progress. They make no network
