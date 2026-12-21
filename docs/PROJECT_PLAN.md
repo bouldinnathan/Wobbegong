@@ -560,6 +560,9 @@ WebView recovery and in-place installation still need a device trial.
 Android development builds can [share plain text to a DM](../clients/wobbegong-android/README.md#share-text-to-a-dm).
 The user chooses an empty conversation and reviews the draft before sending.
 The Android chooser and app switching still need a handset check.
+When a new system file picker would clear drafts, development builds ask
+before leaving the app. This includes drafts in other conversations.
+Reusing an existing selection does not open a new system picker.
 
 Chat and calls run in the foreground. Development routers can opt in
 to a [non-consuming activity check](ROUTER_LINKS.md#check-for-waiting-mail-without-collecting-it).

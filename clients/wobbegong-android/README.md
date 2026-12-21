@@ -499,8 +499,14 @@ in VNC and other screen captures.
 [Android secure windows](https://developer.android.com/reference/android/view/WindowManager.LayoutParams#FLAG_SECURE)
 
 To attach files or preview a Discord export, open the file picker in
-Wobbegong and choose the files in Android. Wobbegong locks while the picker
-is open. Unlock when you return, reopen the same file picker, and choose
+Wobbegong and choose the files in Android. Opening the system picker locks
+Wobbegong and discards unsent drafts across all chats, even if you cancel
+in Android. Development builds warn before leaving if you have unfinished
+messages, edits, thread replies or staged attachments. Choose **Keep editing**
+to stay in chat. When composing a message, pick files first and type your
+message after you return.
+
+Unlock when you return, reopen the same file picker, and choose
 **Use files**. **Choose other files** replaces the selection and **Discard**
 clears it. The selection is held in memory until used or until you leave the
 app again. The normal draft or archive preview opens after confirmation.

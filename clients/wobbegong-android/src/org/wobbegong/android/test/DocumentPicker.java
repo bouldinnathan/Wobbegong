@@ -8,10 +8,14 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfo;
 import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Process;
+import android.view.WindowManager;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient.FileChooserParams;
 import android.webkit.WebView;
+import android.widget.Button;
 import android.widget.Toast;
 import java.util.Arrays;
 import java.util.function.BooleanSupplier;
@@ -23,6 +27,8 @@ final class DocumentPicker {
 
     private final Activity activity;
     private final Runnable lockClient;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final DraftCheck draftCheck = new DraftCheck();
     private Request openRequest;
     private Selection selected;
     private AlertDialog confirmation;
@@ -36,15 +42,18 @@ final class DocumentPicker {
     boolean choose(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params,
                    BooleanSupplier isCurrentView) {
         int mode = params.getMode();
-        if (openRequest != null || confirmation != null || !isCurrentView.getAsBoolean()
+        if (openRequest != null || confirmation != null || draftCheck.busy() || !isCurrentView.getAsBoolean()
                 || (mode != FileChooserParams.MODE_OPEN && mode != FileChooserParams.MODE_OPEN_MULTIPLE)
                 || params.isCaptureEnabled()) {
             return false;
         }
         Request request = new Request(params);
+        String page = view.getUrl();
+        BooleanSupplier current = () -> !activity.isFinishing() && !activity.isDestroyed()
+            && isCurrentView.getAsBoolean() && page != null && page.equals(view.getUrl());
         Selection previous = selected;
+        browserReply = callback;
         if (previous != null && previous.request.matches(request)) {
-            browserReply = callback;
             confirmation = new AlertDialog.Builder(activity)
                 .setTitle("Use the files selected in Android?")
                 .setMessage("The selected files will open in this Wobbegong window.")
@@ -58,11 +67,10 @@ final class DocumentPicker {
                     }
                 })
                 .setNeutralButton("Choose other files", (dialog, which) -> {
-                    selected = null;
-                    reply(null);
-                    if (isCurrentView.getAsBoolean()) {
-                        launch(request);
-                    }
+                    if (confirmation != dialog) return;
+                    confirmation = null;
+                    // Keep the previous selection if the user stays to edit.
+                    reviewLaunch(view, request, current);
                 })
                 .setNegativeButton("Discard", (dialog, which) -> selected = null)
                 .create();
@@ -74,15 +82,86 @@ final class DocumentPicker {
             });
             confirmation.show();
         } else {
-            // The launching view is destroyed while the system picker is open.
-            callback.onReceiveValue(null);
-            view.post(() -> {
-                if (isCurrentView.getAsBoolean()) {
-                    launch(request);
-                }
-            });
+            reviewLaunch(view, request, current);
         }
         return true;
+    }
+
+    // Only the first answer for the live request can permit a launch. A
+    // missing listener, timeout or malformed answer requires a warning.
+    static final class DraftCheck {
+        enum Action { IGNORE, WARN, OPEN }
+        private Object pending;
+
+        boolean busy() { return pending != null; }
+        void cancel() { pending = null; }
+        Object begin() {
+            pending = new Object();
+            return pending;
+        }
+
+        Action finish(Object token, boolean current, String result) {
+            if (token != pending || token == null) return Action.IGNORE;
+            cancel();
+            if (!current) return Action.IGNORE;
+            return "true".equals(result) ? Action.OPEN : Action.WARN;
+        }
+    }
+
+    private void reviewLaunch(WebView view, Request request, BooleanSupplier current) {
+        Object token = draftCheck.begin();
+        // Close the browser chooser before asking about drafts. The actual
+        // system picker destroys this view, even if the user later cancels.
+        reply(null);
+        main.post(() -> {
+            if (token != draftCheck.pending) return;
+            if (!current.getAsBoolean()) {
+                draftCheck.cancel();
+                return;
+            }
+            Runnable timeout = () -> finishCheck(token, request, current, null);
+            main.postDelayed(timeout, 1500);
+            try {
+                view.evaluateJavascript("!document.dispatchEvent(new Event('wbg-android-picker-ready',{cancelable:true}))",
+                    result -> {
+                        main.removeCallbacks(timeout);
+                        finishCheck(token, request, current, result);
+                    });
+            } catch (RuntimeException | LinkageError unavailable) {
+                main.removeCallbacks(timeout);
+                timeout.run();
+            }
+        });
+    }
+
+    private void finishCheck(Object token, Request request, BooleanSupplier current, String result) {
+        DraftCheck.Action action = draftCheck.finish(token, current.getAsBoolean(), result);
+        if (action == DraftCheck.Action.IGNORE) return;
+        if (action == DraftCheck.Action.OPEN) {
+            launch(request);
+            return;
+        }
+        AlertDialog warning = new AlertDialog.Builder(activity)
+            .setTitle("Discard unsent drafts?")
+            .setMessage("Opening Android’s file picker locks your vault and clears unsent drafts "
+                + "in all chats, even if you cancel the picker. Choose files before writing your message.")
+            .setNegativeButton("Keep editing", null)
+            .setPositiveButton("Discard drafts and choose files", (dialog, which) -> {
+                if (confirmation != dialog || !current.getAsBoolean()) return;
+                confirmation = null;
+                launch(request);
+            })
+            .create();
+        warning.setOnDismissListener(dialog -> {
+            if (confirmation == dialog) confirmation = null;
+        });
+        confirmation = warning;
+        warning.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        warning.show();
+        warning.getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
+        Button keep = warning.getButton(AlertDialog.BUTTON_NEGATIVE);
+        keep.setFocusableInTouchMode(true);
+        keep.requestFocus();
     }
 
     boolean isOpen() {
@@ -90,6 +169,7 @@ final class DocumentPicker {
     }
 
     void onPause() {
+        draftCheck.cancel();
         if (!isOpen()) {
             selected = null;
         }

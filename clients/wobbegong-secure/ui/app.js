@@ -9108,6 +9108,24 @@
   // conversation before it passes any text across the WebView boundary.
   let androidShareTarget = null;
 
+  // Leaving for the system picker destroys the entire WebView, including
+  // drafts in conversations other than the one currently on screen. Pass
+  // only a readiness bit to Android. Never export the drafts themselves.
+  function canLeaveForAndroidPicker() {
+    if (!state.unlocked || document.hidden || state.messageEdit || voiceNote ||
+        state.stagedAttachments.length || el("compose-input").value ||
+        el("thread-compose-input").value) return false;
+    for (const [key, draft] of state.composeDrafts) {
+      // The active textarea is authoritative until the next chat switch.
+      if ((key !== state.composeDraftKey && draft.text) || draft.reply || draft.embed ||
+          draft.sending || draft.dmSendAttempt) return false;
+    }
+    for (const draft of state.threadDrafts.values()) {
+      if (draft.text || draft.sending) return false;
+    }
+    return true;
+  }
+
   function emptyAndroidDm(request) {
     if (!androidWebView || typeof request !== "string" || !/^[a-f0-9]{32}$/.test(request) ||
         !state.streamConnected || document.visibilityState !== "visible" ||
@@ -20757,6 +20775,9 @@
     });
     document.addEventListener("click", closeEmojiPicker);
     if (androidWebView) {
+      document.addEventListener("wbg-android-picker-ready", event => {
+        if (event.cancelable && canLeaveForAndroidPicker()) event.preventDefault();
+      });
       document.addEventListener("wbg-android-share-check", (event) => {
         androidShareTarget = event.cancelable ? emptyAndroidDm(event.detail?.request) : null;
         if (androidShareTarget) event.preventDefault();

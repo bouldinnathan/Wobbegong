@@ -4582,9 +4582,17 @@ if (process.argv.includes("--android-wifi")) {
   };
   const selectChat = alias => findNodes(byId.get("contacts-list"),
     node => node.tagName === "BUTTON" && collectText(node).includes(alias))[0].click();
+  const pickerReady = async () => {
+    let ready = false;
+    await document.dispatch("wbg-android-picker-ready", {
+      cancelable: true, preventDefault() { ready = true; },
+    });
+    return ready;
+  };
   await waitForUi(() => byId.get("stream-status-label").textContent === "NDJSON Live",
     "A shared draft requires an up-to-date event stream");
   await selectChat("Ada");
+  if (!await pickerReady()) throw new Error("A clean composer should open Android's picker directly");
   if (!await share("check")) throw new Error("An empty open DM should accept a draft check");
   await selectChat("Bea");
   if (await share("text", "For Ada") || compose.value) throw new Error("Never share to a different recipient");
@@ -4594,6 +4602,14 @@ if (process.argv.includes("--android-wifi")) {
       await share("text", "Replace me") || compose.value !== shared || posts.length) {
     throw new Error("Add shared text once without sending, typing or replacing the draft");
   }
+  if (await pickerReady() || compose.value !== shared) throw new Error("Protect the open draft before leaving");
+  await selectChat("Ada");
+  if (compose.value || await pickerReady()) throw new Error("The picker must protect drafts in other conversations too");
+  await selectChat("Bea");
+  if (compose.value !== shared) throw new Error("Declining the picker must leave the offscreen draft intact");
+  compose.value = "";
+  await compose.dispatch("input");
+  if (!await pickerReady()) throw new Error("Clearing the only draft must release the picker guard");
   process.exit(0);
 }
 

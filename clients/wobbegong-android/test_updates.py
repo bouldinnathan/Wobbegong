@@ -158,6 +158,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.wobbegong.android.test.AppUpdates.Policy;
 import org.wobbegong.android.test.DocumentExport.Source;
+import org.wobbegong.android.test.DocumentPicker.DraftCheck;
 import org.wobbegong.android.test.MainActivity.ClientForeground;
 import org.wobbegong.android.test.MainActivity.TransferPolicy;
 import org.wobbegong.android.test.MainActivity.TransferSample;
@@ -551,6 +552,22 @@ public class Check {
         assert socket.sent.size() == 0;
     }
 
+    private static void pickerDrafts() {
+        DraftCheck check = new DraftCheck();
+        Object paused = check.begin();
+        check.cancel();
+        Object current = check.begin();
+        assert check.finish(paused, true, "true") == DraftCheck.Action.IGNORE && check.busy();
+        assert check.finish(current, true, "true") == DraftCheck.Action.OPEN && !check.busy();
+        assert check.finish(current, true, "true") == DraftCheck.Action.IGNORE;
+        assert check.finish(check.begin(), false, "true") == DraftCheck.Action.IGNORE;
+        for (String reply : new String[] {"false", null, "null", "1", "\"true\""}) {
+            Object pending = check.begin();
+            assert check.finish(pending, true, reply) == DraftCheck.Action.WARN;
+            assert check.finish(pending, true, "true") == DraftCheck.Action.IGNORE;
+        }
+    }
+
     private static void shareDraft() {
         String limit = new String(new char[4096]).replace('\0', 'x');
         assert Draft.from(limit, 0) != null;
@@ -575,6 +592,7 @@ public class Check {
 
     public static void main(String[] args) throws Exception {
         foregroundHandoff();
+        pickerDrafts();
         shareDraft();
         documentExports();
         wifiReplies();
