@@ -489,7 +489,7 @@
     mediaFetchInFlight: new Set(),
     videoExport: null,
     localMediaPreviewAttempts: new WeakSet(),
-    relayRestoreInFlight: new Set(),
+    relayRestoreInFlight: new Map(), // Attachment path → verification source, or "" during a copy.
     relayRecoveryNotes: new Map(),
     relayCheckInFlight: new Set(),
     relayCopyReports: new Map(),
@@ -9448,20 +9448,31 @@
     }
   }
 
+  function relayElapsed(ms) {
+    return ms < 1000 ? ms + " ms" : (ms / 1000).toFixed(1) + " s";
+  }
+
   function relayRecoveryNote(recovery) {
     if (!recovery || ![recovery.verified_local_bytes, recovery.verified_remote_bytes,
       recovery.recovery_ms, recovery.replication_ms, recovery.acknowledged_copy_bytes]
       .every((value) => Number.isSafeInteger(value) && value >= 0)) {
       return "";
     }
-    const elapsed = (ms) => ms < 1000 ? ms + " ms" : (ms / 1000).toFixed(1) + " s";
     return `Verified ${formatByteSize(recovery.verified_local_bytes)} on this device and ` +
-      `${formatByteSize(recovery.verified_remote_bytes)} from relays in ${elapsed(recovery.recovery_ms)}. ` +
-      `Copy took ${elapsed(recovery.replication_ms)} with ${formatByteSize(recovery.acknowledged_copy_bytes)} ` +
+      `${formatByteSize(recovery.verified_remote_bytes)} from relays in ${relayElapsed(recovery.recovery_ms)}. ` +
+      `Copy took ${relayElapsed(recovery.replication_ms)} with ${formatByteSize(recovery.acknowledged_copy_bytes)} ` +
       "of payload acknowledged. This does not prove new storage or earn credit.";
   }
 
-  function renderRelayCopyRestore(messageId, attachmentIndex, hasDeviceCopy, filename, contactId) {
+  function relayVerificationNote(report, spec) {
+    const { verified_remote_bytes: bytes, recovery_ms: ms } = report;
+    if (report.storage_service !== "unverified" || !Number.isSafeInteger(bytes) || bytes <= 0 ||
+        !Number.isSafeInteger(ms) || ms < 0) return "The full read could not be confirmed.";
+    return `Verified ${formatByteSize(bytes)} of encrypted data from ${relayDisplayName(spec)} in ${relayElapsed(ms)}. ` +
+      "No copy saved. This check does not guarantee retention or earn credit.";
+  }
+
+  function renderRelayCopyRestore(messageId, attachmentIndex, hasDeviceCopy, filename, contactId, totalBytes, isCurrent) {
     const attachment = relayAttachmentPath(messageId, attachmentIndex);
     const path = attachment + "/";
     const notes = state.relayRecoveryNotes;
@@ -9477,6 +9488,15 @@
     const source = makeEl("select", "field-input field-input-sm");
     source.setAttribute("aria-label", "Copy source");
     details.appendChild(source);
+    const verify = makeEl("button", "btn btn-xs btn-secondary hidden", "Verify full copy");
+    verify.type = "button";
+    verify.disabled = true;
+    const readNotice = makeEl("p", "muted-note hidden",
+      `Reads the whole file (${formatByteSize(totalBytes)} plus encryption overhead). The selected router sees the request. ` +
+      "No copy saved, retention guarantee or credit.");
+    verify.setAttribute("aria-description", readNotice.textContent);
+    details.appendChild(verify);
+    details.appendChild(readNotice);
     const destination = makeEl("select", "field-input field-input-sm");
     destination.setAttribute("aria-label", "Relay destination");
     details.appendChild(destination);
@@ -9495,7 +9515,7 @@
       addOption(select, spec, relayDisplayName(spec) + availability);
     };
     const updateSources = () => {
-      const chosen = source.value;
+      const chosen = state.relayRestoreInFlight.get(path) || source.value;
       source.replaceChildren();
       if (hasDeviceCopy) {
         addOption(source, "device", "This device");
@@ -9523,10 +9543,16 @@
     };
     const updateRestoreButton = () => {
       const busy = state.relayRestoreInFlight.has(path);
+      const verifying = Boolean(state.relayRestoreInFlight.get(path));
+      const canVerify = state.relayConnections?.restore_targets?.includes(source.value);
+      verify.classList.toggle("hidden", !canVerify);
+      readNotice.classList.toggle("hidden", !canVerify);
+      verify.disabled = busy || !canVerify;
+      verify.textContent = verifying ? "Verifying full copy…" : "Verify full copy";
       source.disabled = busy;
       destination.disabled = busy || !source.value;
       button.disabled = busy || !source.value || !destination.value;
-      button.textContent = busy ? "Copying encrypted attachment…" :
+      button.textContent = busy && !verifying ? "Copying encrypted attachment…" :
         source.value === "device" ? "Restore relay copy" :
           source.value === "auto" ? "Repair relay copy" : "Copy between relays";
     };
@@ -9548,37 +9574,47 @@
       clearNote();
       updateRestoreButton();
     });
-    button.addEventListener("click", async () => {
+    const runAction = async (verifyOnly) => {
       const selectedSource = source.value;
       const selected = destination.value;
-      if (!state.unlocked || button.disabled || state.relayRestoreInFlight.has(path)) {
-        return;
-      }
-      const targets = relayUploadTargets();
-      if (selected === "all" ? selectedSource !== "device" || !targets.length : !targets.includes(selected)) {
-        refreshPicker();
-        showToast("Choose an eligible destination. " + MEDIA_UPLOAD_GUIDANCE, "error");
+      if ((verifyOnly ? verify : button).disabled || state.relayRestoreInFlight.has(path) ||
+          notes !== state.relayRecoveryNotes || !details.isConnected || !isCurrent()) {
         return;
       }
       const autoSource = selectedSource === "auto";
       const handoff = !autoSource && selectedSource !== "device";
-      const action = autoSource ? "repair-relay-copy" : handoff ? "handoff-relay-copy" :
+      if ((verifyOnly || handoff) && !state.relayConnections?.restore_targets?.includes(selectedSource)) {
+        refreshPicker();
+        showToast("Choose a connected source relay.", "error");
+        return;
+      }
+      const targets = relayUploadTargets();
+      if (!verifyOnly && (selected === "all" ? selectedSource !== "device" || !targets.length : !targets.includes(selected))) {
+        refreshPicker();
+        showToast("Choose an eligible destination. " + MEDIA_UPLOAD_GUIDANCE, "error");
+        return;
+      }
+      const action = verifyOnly ? "verify-relay-copy" : autoSource ? "repair-relay-copy" : handoff ? "handoff-relay-copy" :
         selected === "all" ? "restore-relay-copy" : "restore-relay-copy-to";
-      const request = { user_consented: true, include_details: true };
-      if (handoff) {
+      const request = { user_consented: true };
+      if (!verifyOnly) request.include_details = true;
+      if (verifyOnly) {
+        request.source_relay = selectedSource;
+      } else if (handoff) {
         request.source_relay = selectedSource;
         request.destination_relay = selected;
       } else if (selected !== "all") {
         request.relay_spec = selected;
       }
       const session = state.mediaSession;
+      const current = () => state.mediaSession === session && notes === state.relayRecoveryNotes && isCurrent();
       clearNote();
-      state.relayRestoreInFlight.add(path);
+      state.relayRestoreInFlight.set(path, verifyOnly ? selectedSource : "");
       updateRestoreButton();
       try {
         const report = await apiRequest("POST", path + action, request);
-        if (state.mediaSession === session && notes === state.relayRecoveryNotes) {
-          const summary = relayRecoveryNote(report.recovery);
+        if (current()) {
+          const summary = verifyOnly ? relayVerificationNote(report, selectedSource) : relayRecoveryNote(report.recovery);
           if (summary) {
             if (notes.size >= MAX_RELAY_COPY_REPORTS) {
               notes.delete(notes.keys().next().value);
@@ -9586,6 +9622,7 @@
             notes.set(path, summary);
             note.textContent = summary;
           }
+          if (verifyOnly) return;
           const stored = report.replicas_stored;
           if (stored > 0) {
             const confirmation = `Relay copy confirmed by ${stored} ${stored === 1 ? "relay" : "relays"}.`;
@@ -9596,9 +9633,12 @@
           }
         }
       } catch (err) {
-        if (state.mediaSession === session && notes === state.relayRecoveryNotes) {
+        if (current()) {
           showToast(mediaReadBusy(err) ? err.message :
             err.code === "relay_key_mismatch" ? "A selected relay is unavailable or its key changed. Choose a connected relay." :
+            verifyOnly && (err.status === 409 || err.status === 503) ? "The relay or transfer is unavailable. Try again shortly." :
+            verifyOnly && err.status === 408 ? "The full read timed out. Keep your local copy and try again on a faster connection." :
+            verifyOnly ? "Could not verify the entire file from this relay. Check the attachment or choose another relay." :
             err.status === 403 ? "This copy is not allowed. " + MEDIA_UPLOAD_GUIDANCE :
             err.status === 404 && autoSource ? "No complete, verified copy was available on this device or another relay." :
             err.status === 404 && handoff ? "The source relay did not provide a complete, verified copy." :
@@ -9616,7 +9656,9 @@
           }
         }
       }
-    });
+    };
+    verify.addEventListener("click", () => runAction(true));
+    button.addEventListener("click", () => runAction(false));
     details.appendChild(button);
     const schedule = makeEl("button", "btn btn-xs btn-secondary", "Schedule repair…");
     schedule.type = "button";
@@ -9736,7 +9778,8 @@
         card.appendChild(share);
       }
       const hasDeviceCopy = message.sender_id === state.account?.account_id || decrypted?.availableOffline;
-      card.appendChild(renderRelayCopyRestore(message.message_id, attachmentIndex, hasDeviceCopy, filename, message.scope_id));
+      card.appendChild(renderRelayCopyRestore(message.message_id, attachmentIndex, hasDeviceCopy,
+        filename, message.scope_id, totalBytes, isCurrent));
     }
 
     if (mime.startsWith("video/") && el("watch-video").canPlayType?.(mime) === "") {

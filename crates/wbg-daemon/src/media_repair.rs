@@ -1,4 +1,4 @@
-//! Restore a relay replica from an authorized DM's device or relay copy.
+//! Verify and restore replicas of authorized DM attachments.
 
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -70,6 +70,20 @@ pub(crate) struct RestoreRelayCopyToRequest {
 pub(crate) struct ScheduleRelayRepairRequest {
     user_consented: bool,
     relay_spec: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct VerifyRelayCopyRequest {
+    user_consented: bool,
+    source_relay: String,
+}
+
+#[derive(Serialize)]
+pub(crate) struct VerifiedRelayRead {
+    verified_remote_bytes: u64,
+    recovery_ms: u128,
+    storage_service: &'static str,
 }
 
 #[derive(Deserialize)]
@@ -273,6 +287,66 @@ impl DaemonCore {
         Ok(sources)
     }
 
+    async fn manual_replica_access<'a>(
+        &self,
+        message_id: &'a str,
+        index: usize,
+        user_consented: bool,
+        expected_lock_generation: Option<u64>,
+    ) -> Result<ReplicaRepairAccess<'a>> {
+        if !user_consented {
+            return Err(DaemonError::ConsentRequired);
+        }
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        if let Some(generation) = expected_lock_generation
+            && *self.subscribe_vault_locks().borrow() != generation
+        {
+            return Err(DaemonError::VaultLocked);
+        }
+        Ok(ReplicaRepairAccess {
+            vault: Arc::downgrade(&rt.vault),
+            message_id,
+            index,
+            attachment: dm_attachment(rt, message_id, index)?.1,
+            job_id: None,
+            seed_id: None,
+        })
+    }
+
+    pub(crate) async fn verify_relay_copy(
+        &self,
+        message_id: &str,
+        index: usize,
+        request: VerifyRelayCopyRequest,
+    ) -> Result<VerifiedRelayRead> {
+        let access = self
+            .manual_replica_access(message_id, index, request.user_consented, None)
+            .await?;
+        let relay = connected_relay(&self.client_routers().await, &request.source_relay)?;
+        let _permit = self
+            .attachment_transfer_slot
+            .try_acquire()
+            .map_err(|_| DaemonError::Conflict("another attachment transfer is running".into()))?;
+        let cap = repair_capability(&access.attachment)?;
+        let handle = media_replica_handle(cap.blob_cid.as_bytes(), &cap.media_key);
+        // No local fallback, second source, retained chunks or upload phase.
+        // Bound the complete read inside the CLI's one-minute response timeout.
+        let started = Instant::now();
+        let (_, verified_remote_bytes) = tokio::time::timeout(
+            Duration::from_secs(55),
+            self.read_verified_copy(RepairSource::Relay(relay), &access, &cap, handle, None),
+        )
+        .await
+        .map_err(|_| DaemonError::RequestTimeout)??;
+        self.check_replica_repair(&access).await?;
+        Ok(VerifiedRelayRead {
+            verified_remote_bytes,
+            recovery_ms: started.elapsed().as_millis(),
+            storage_service: "unverified",
+        })
+    }
+
     pub(crate) async fn restore_relay_copy(
         &self,
         message_id: &str,
@@ -281,29 +355,16 @@ impl DaemonCore {
         route: RelayCopyRoute,
         include_details: bool,
     ) -> Result<RelayRepairReport> {
-        if !user_consented {
-            return Err(DaemonError::ConsentRequired);
-        }
-        let access = {
-            let guard = self.unlocked.lock().await;
-            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
-            if let RelayCopyRoute::BetweenRelays {
-                expected_vault_lock_generation: Some(generation),
+        let generation = match &route {
+            RelayCopyRoute::BetweenRelays {
+                expected_vault_lock_generation,
                 ..
-            } = &route
-                && *self.subscribe_vault_locks().borrow() != *generation
-            {
-                return Err(DaemonError::VaultLocked);
-            }
-            ReplicaRepairAccess {
-                vault: Arc::downgrade(&rt.vault),
-                message_id,
-                index,
-                attachment: dm_attachment(rt, message_id, index)?.1,
-                job_id: None,
-                seed_id: None,
-            }
+            } => *expected_vault_lock_generation,
+            _ => None,
         };
+        let access = self
+            .manual_replica_access(message_id, index, user_consented, generation)
+            .await?;
         let relays = self.client_routers().await;
         let (source, destinations) = match route {
             RelayCopyRoute::Local(None) => {
@@ -373,6 +434,34 @@ impl DaemonCore {
         // validate_replica_extent caps the single in-flight buffer at 64 MiB.
         // Retain only ciphertext until both ordered digests have passed.
         let started = Instant::now();
+        let mut chunks = Vec::with_capacity(cap.chunk_count as usize);
+        let (verified_local_bytes, verified_remote_bytes) = self
+            .read_verified_copy(source, access, cap, handle, Some(&mut chunks))
+            .await?;
+        let recovered = Instant::now();
+        let replication = self
+            .replicate_media_chunks(handle, &chunks, destinations, Some(access))
+            .await?;
+        let recovery = RecoveryDetails {
+            verified_local_bytes,
+            verified_remote_bytes,
+            recovery_ms: recovered.duration_since(started).as_millis(),
+            replication_ms: recovered.elapsed().as_millis(),
+            acknowledged_copy_bytes: (verified_local_bytes + verified_remote_bytes)
+                .saturating_mul(replication.replicas_stored as u64),
+            storage_service: "unverified",
+        };
+        Ok((replication, recovery))
+    }
+
+    async fn read_verified_copy(
+        &self,
+        source: RepairSource,
+        access: &ReplicaRepairAccess<'_>,
+        cap: &AttachmentCapability,
+        handle: [u8; 32],
+        mut retained: Option<&mut Vec<Vec<u8>>>,
+    ) -> Result<(u64, u64)> {
         let mut verified_local_bytes = 0_u64;
         let mut verified_remote_bytes = 0_u64;
         let expected = access
@@ -384,7 +473,6 @@ impl DaemonCore {
             .transpose()?;
         let mut ciphertext_digest = blake3::Hasher::new();
         let mut plaintext_digest = expected.map(|_| blake3::Hasher::new());
-        let mut chunks = Vec::with_capacity(cap.chunk_count as usize);
         let mut automatic_sources = None;
         for index in 0..cap.chunk_count {
             let local = if matches!(source, RepairSource::Relay(_)) {
@@ -427,7 +515,9 @@ impl DaemonCore {
             if let Some(digest) = &mut plaintext_digest {
                 digest.update(&plaintext);
             }
-            chunks.push(ciphertext);
+            if let Some(chunks) = &mut retained {
+                chunks.push(ciphertext);
+            }
             tokio::task::yield_now().await;
         }
         if ciphertext_digest.finalize().as_bytes() != cap.blob_cid.as_bytes()
@@ -437,20 +527,7 @@ impl DaemonCore {
                 "attachment digest mismatch".into(),
             ));
         }
-        let recovered = Instant::now();
-        let replication = self
-            .replicate_media_chunks(handle, &chunks, destinations, Some(access))
-            .await?;
-        let recovery = RecoveryDetails {
-            verified_local_bytes,
-            verified_remote_bytes,
-            recovery_ms: recovered.duration_since(started).as_millis(),
-            replication_ms: recovered.elapsed().as_millis(),
-            acknowledged_copy_bytes: (verified_local_bytes + verified_remote_bytes)
-                .saturating_mul(replication.replicas_stored as u64),
-            storage_service: "unverified",
-        };
-        Ok((replication, recovery))
+        Ok((verified_local_bytes, verified_remote_bytes))
     }
 
     pub(crate) async fn schedule_relay_repair(

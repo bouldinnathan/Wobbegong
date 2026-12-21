@@ -667,6 +667,34 @@ The automatic limit applies to new uploads, provider imports, and freshly
 encrypted DM shares. Existing copies keep their retention. Space history
 uses a separate placement path that respects the same router exclusions.
 
+#### Verify a full relay copy
+
+In development builds after v0.1.4, use **Relay copy** on a DM attachment.
+Choose one connected relay as the source and select **Verify full copy**.
+You can leave the destination blank. This reads the whole file over the
+network, even when a local copy exists. **Check relay copies** only asks
+for availability reports.
+
+On a headless host, find the message ID and attachment index with
+`wbg media list`. Copy the exact source from `relay_connections.restore_targets`
+in `wbg status`.
+
+```sh
+wbg media verify-relay-copy MESSAGE_ID ATTACHMENT_INDEX \
+  --from 'SOURCE_HOST:PORT#KEY' --consent
+```
+
+The selected router sees the opaque file handle, the requested parts and
+their timing. The daemon uses no other source. It authenticates each part,
+checks the whole file and discards the data without saving or uploading
+a copy. The read stops after 55 seconds. A timeout can mean the connection
+was slow. Keep your local copy if you are unsure.
+
+Success reports the encrypted bytes read (`verified_remote_bytes`) and
+elapsed milliseconds (`recovery_ms`). This shows the file could be read
+at that time. Future retention and operator independence remain unknown.
+`storage_service` stays `unverified` and the read earns no credit.
+
 #### Copy between relays
 
 To copy an attachment from a departing relay, open **Relay copy** on the DM

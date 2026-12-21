@@ -2475,6 +2475,7 @@ fn execute_subcommand(
                     "check-relays"
                     | "keep-offline"
                     | "remove-local"
+                    | "verify-relay-copy"
                     | "restore-relay-copy"
                     | "handoff-relay-copy"
                     | "repair-relay-copy"
@@ -2528,6 +2529,21 @@ fn execute_subcommand(
                                 body["operation_id"] = json!(id);
                             }
                             body
+                        } else if sub == "verify-relay-copy" {
+                            match take_opt(&mut rest, "--from")? {
+                                Some(source)
+                                    if consent
+                                        && rest.is_empty()
+                                        && !message_id.is_empty()
+                                        && !message_id.starts_with("--")
+                                        && matches!(wbg_overlay::parse_peer_spec(&source), Ok((_, Some(_))))
+                                        && wbg_daemon::normalize_relay_endpoint(&source)
+                                            .is_ok_and(|(spec, _)| spec.eq_ignore_ascii_case(&source)) =>
+                                {
+                                    json!({ "user_consented": true, "source_relay": source })
+                                }
+                                _ => return Err("usage: wbg media verify-relay-copy MESSAGE_ID ATTACHMENT_INDEX --from HOST:PORT#KEY --consent".into()),
+                            }
                         } else if sub == "handoff-relay-copy" {
                             let from = take_opt(&mut rest, "--from")?;
                             let to = take_opt(&mut rest, "--to")?;
@@ -2873,6 +2889,8 @@ fn usage_text() -> &'static str {
         "  media list [CONTACT_ID] [--filename TEXT] [--after ROW_ID:INDEX]\n",
         "  media list-local [--filename TEXT] [--after ROW_ID:INDEX]\n",
         "  media check-relays <MESSAGE_ID> <ATTACHMENT_INDEX> [--details]\n",
+        "  media verify-relay-copy <MESSAGE_ID> <ATTACHMENT_INDEX> --from HOST:PORT#KEY --consent\n",
+        "    Retrieve and verify the entire file from one connected router without saving a copy.\n",
         "  media keep-offline <MESSAGE_ID> <ATTACHMENT_INDEX> --consent\n",
         "  media export <MESSAGE_ID> <ATTACHMENT_INDEX> --output <FILE> [--from-relays]\n",
         "  media remove-local <MESSAGE_ID> <ATTACHMENT_INDEX> --consent\n",

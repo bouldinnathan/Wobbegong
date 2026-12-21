@@ -2617,6 +2617,8 @@ const acceptInviteCalls = [];
 let finishDelayedInvite = null;
 const removeLocalCalls = [];
 const relayRestoreCalls = [];
+const relayVerifyCalls = [];
+let finishRelayVerify = null;
 let nextRelayReport = null;
 const relayScheduleCalls = [];
 const seedCalls = [];
@@ -3474,6 +3476,14 @@ globalThis.window = {
     }
     if (path.endsWith("/remove-local")) {
       removeLocalCalls.push(path);
+    }
+    if (path.endsWith("/verify-relay-copy")) {
+      relayVerifyCalls.push({ path, method: init.method, body: JSON.parse(init.body || "{}") });
+      return new Promise(resolve => {
+        finishRelayVerify = () => resolve(Response.json({
+          verified_remote_bytes: 19, recovery_ms: 140, storage_service: "unverified",
+        }));
+      });
     }
     if (/\/(restore-relay-copy(-to)?|handoff-relay-copy|repair-relay-copy)$/.test(path)) {
       relayRestoreCalls.push({ path, body: JSON.parse(init.body || "{}") });
@@ -7407,6 +7417,16 @@ if (!relayDestination.children.some((option) => option.value === chosenSpec)) {
   if (containsOption(relayDestination, "all") || !restoreRelay.disabled || !containsOption(readSource, handoffDestinationSpec)) {
     throw new Error("All-relay restore must be unavailable when every active router denies uploads");
   }
+  readSource.value = handoffDestinationSpec;
+  await readSource.dispatch("change");
+  const verifyOnly = findNodes(restoreDetails, node => node.textContent === "Verify full copy")[0];
+  if (!verifyOnly || verifyOnly.disabled || verifyOnly.classList.contains("hidden") ||
+      !restoreRelay.disabled || relayVerifyCalls.length) {
+    throw new Error("A read must remain available without upload permission and wait for a separate click");
+  }
+  readSource.value = "device";
+  await readSource.dispatch("change");
+  if (!verifyOnly.classList.contains("hidden")) throw new Error("A local copy cannot verify a router");
   await mediaButton("Allow media uploads").click();
   await mediaButton("Allow media uploads").click();
   if (mediaRouterActions.length !== 4 || mediaRouterActions[2].body.peer_spec !== handoffDestinationSpec ||
@@ -7452,9 +7472,11 @@ const copyBetweenRelays = findNodes(attachmentCard("session.webm"), (node) =>
 const handoffDetails = copyBetweenRelays?.parentNode;
 const source = findNodes(handoffDetails, (node) => node.getAttribute("aria-label") === "Copy source")[0];
 const destination = findNodes(handoffDetails, (node) => node.getAttribute("aria-label") === "Relay destination")[0];
+const verifyFull = findNodes(handoffDetails, node => node.textContent === "Verify full copy")[0];
 handoffDetails.open = true;
 await handoffDetails.dispatch("toggle");
-if (!copyBetweenRelays.disabled || source.children.some((option) => option.value === "device")) {
+if (!copyBetweenRelays.disabled || !verifyFull?.classList.contains("hidden") ||
+    source.children.some((option) => option.value === "device")) {
   throw new Error("A session-only attachment must wait for a source relay");
 }
 if (!source.children.find((option) => option.value === chosenSpec)?.textContent.includes("Unchecked") ||
@@ -7467,8 +7489,37 @@ if (!copyBetweenRelays.disabled ||
     destination.children.some((option) => option.value === chosenSpec || option.value === "all")) {
   throw new Error("A handoff must require a distinct destination");
 }
+{
+  const notice = verifyFull.getAttribute("aria-description") || "";
+  if (verifyFull.disabled || verifyFull.classList.contains("hidden") || relayVerifyCalls.length ||
+      !notice.includes("whole file (3 B") || !notice.includes("router sees the request")) {
+    throw new Error("Selecting a source must explain the full read and wait for consent");
+  }
+  const downloads = mediaDownloads.length;
+  const verifying = verifyFull.click();
+  if (!source.disabled || !destination.disabled || !verifyFull.disabled || !finishRelayVerify) {
+    throw new Error("Verification must hold the selected source until it finishes");
+  }
+  await verifyFull.click();
+  finishRelayVerify();
+  await verifying;
+  const read = relayVerifyCalls[0];
+  const result = collectText(attachmentCard("session.webm"));
+  if (relayVerifyCalls.length !== 1 || read.method !== "POST" ||
+      read.path !== "/api/v1/messages/seed-read-msg-1/attachments/1/verify-relay-copy" ||
+      Object.keys(read.body).length !== 2 || read.body.source_relay !== chosenSpec || read.body.user_consented !== true ||
+      !result.includes("Verified 19 B of encrypted data") || !result.includes("140 ms") ||
+      !result.includes("does not guarantee retention or earn credit") || verifyFull.disabled ||
+      relayRestoreCalls.length !== 2 || relayScheduleCalls.length || mediaDownloads.length !== downloads ||
+      videoRequests().length !== 2) {
+    throw new Error("Verify only the chosen relay with no repair, browser download or credit claim");
+  }
+}
 destination.value = handoffDestinationSpec;
 await destination.dispatch("change");
+if (collectText(attachmentCard("session.webm")).includes("Verified 19 B")) {
+  throw new Error("Changing the handoff must clear the previous retrieval result");
+}
 nextRelayReport = {
   replicas_stored: 1, relays_attempted: 1,
   recovery: { verified_local_bytes: 0, verified_remote_bytes: 2048, recovery_ms: 230,

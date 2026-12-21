@@ -542,6 +542,13 @@ no credit. Keep payouts, markets and outside compute disabled.
 - [x] STORE-07 Prioritize rare blocks and resume missing ranges using a sparse block map. Stage and verify individual chunks before enabling unordered uploads.
 - [x] STORE-08 Extend scheduled repair to independent hosts with bounded memory and final integrity checks. Replace lost replicas and honor deletions.
 - [ ] STORE-09 Measure recovery, redundancy costs and verified storage service separately from cached availability. Apply the agreed personal storage rules.
+
+  Development builds can [verify a full relay copy](MEDIA.md#verify-a-full-relay-copy).
+  An explicit read measures recovery from one pinned source without using
+  a device copy, an alternate router or persistent cache space. The result
+  proves retrieval at that time. Independent service checks and accounting
+  for redundancy and personal allowances remain open.
+
 - [x] STORE-10 Demonstrate Alice reusing Bob’s authorized GIF without contacting the provider. Deny unauthorized retrieval and explain when the last copy disappears.
 - [ ] STORE-11 Offer local, mesh-only, hybrid and ephemeral history. Keep mesh-only content and previews off persistent endpoint storage. Explain offline and key-loss risks.
 - [ ] STORE-12 Allow voluntary personal or pooled sponsorship. Count physical replica or coding cost once, plus overhead and a configurable 10% reserve. Separate sponsorship from earned work.

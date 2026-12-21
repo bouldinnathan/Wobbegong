@@ -2947,6 +2947,7 @@ async fn dispatch_json_route(
                 "attachments",
                 index,
                 action @ ("restore-relay-copy"
+                | "verify-relay-copy"
                 | "seed"
                 | "restore-relay-copy-to"
                 | "handoff-relay-copy"
@@ -2957,6 +2958,12 @@ async fn dispatch_json_route(
             let index = index
                 .parse::<usize>()
                 .map_err(|_| DaemonError::InvalidInput("invalid attachment index".into()))?;
+            if *action == "verify-relay-copy" {
+                return to_val(
+                    core.verify_relay_copy(msg_id, index, parse_json_body(body)?)
+                        .await?,
+                );
+            }
             if *action == "seed" {
                 let id = core
                     .start_media_seed(msg_id, index, parse_json_body(body)?)

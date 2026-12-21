@@ -6731,6 +6731,47 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
         replacement.listen_addr_string(),
         full_spec.split_once('#').unwrap().1,
     );
+    let verify_path = format!("{message_media}/24/verify-relay-copy");
+    let verify_request =
+        |spec: &str, consent: bool| json!({"user_consented": consent, "source_relay": spec});
+    // The sender has a good local copy and a good relay. Neither can stand in
+    // for the selected empty router, even when its address has a familiar key.
+    for (spec, consent, expected) in [
+        (&full_spec, false, 403),
+        (&wrong_key_spec, true, 409),
+        (&replacement_spec, true, 404),
+    ] {
+        assert_eq!(
+            sender_api
+                .post(&verify_path, verify_request(spec, consent))
+                .await
+                .0,
+            expected
+        );
+    }
+    // The recipient has room for the whole file. Verification must leave it free.
+    let (status, verified) = recipient_api
+        .post(&verify_path, verify_request(&full_spec, true))
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        verified,
+        json!({
+            "verified_remote_bytes": used,
+            "recovery_ms": verified["recovery_ms"].as_u64().unwrap(),
+            "storage_service": "unverified",
+        })
+    );
+    assert_eq!(recipient_blocks.used_bytes().unwrap(), 0);
+    assert_eq!(
+        replacement_api.get("/api/v1/status").await.1["media_storage"]["used_bytes"],
+        0
+    );
+    let repair_jobs_path = "/api/v1/media/relay-repairs";
+    assert_eq!(
+        recipient_api.get(repair_jobs_path).await,
+        (200, json!({"jobs": []}))
+    );
     assert_eq!(
         sender_api
             .post(&targeted_path, target_request(&wrong_key_spec))
@@ -7187,7 +7228,6 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
     let handoff_path = format!("{message_media}/24/handoff-relay-copy");
     let repair_path = format!("{message_media}/24/repair-relay-copy");
     let schedule_path = format!("{message_media}/24/schedule-relay-repair");
-    let repair_jobs_path = "/api/v1/media/relay-repairs";
     let source_spec = relay.peer_spec();
     let request = |source: &str, destination: &str, consent: bool| {
         json!({
@@ -7280,6 +7320,13 @@ async fn media_quota_is_local_and_full_cache_allows_session_playback() {
             .await
             .0,
         200
+    );
+    assert_eq!(
+        recipient_api
+            .post(&verify_path, verify_request(&corrupted_spec, true))
+            .await
+            .0,
+        404
     );
     assert_eq!(
         recipient_api
