@@ -269,9 +269,35 @@ For a profile named `work`, run this in a private terminal.
 wbg --profile work vault list --selected
 ```
 
-If the folder looks right and the vault is **found**, open it with
-`wobbegong --profile work`. A **missing** result means you may be about
-to create a new account. Check the name and folder first.
+In development packages, if the folder looks right and the vault is
+**found**, open it with the normal package and router checks.
+
+```sh
+wbg --profile work desktop
+```
+
+A typo stops the launch. To make a separate account, use a new profile
+name and explicitly request **New account**.
+
+```sh
+wbg --profile work desktop --new
+```
+
+Run this only for first setup. Next time omit `--new`. Both commands
+accept `--offline` to skip network connections for that launch. Your
+usual desktop choice stays unchanged. If you interrupt setup, check
+the selected folder again. Keep any files there. If you never created an
+account and the folder contains partial files, choose a new unused name.
+
+Named launches use a fresh local browser port, a separate Chromium
+profile per vault or a private Firefox window. You may need to set
+browser preferences again. If neither browser opens, use a separate
+browser profile and the local address shown in the terminal. For
+manual pairing, include `--profile work` before `ui`.
+
+On older builds, `wobbegong --profile work` can open an existing
+profile or offer signup when the vault is missing. Check the folder
+first. This direct launcher bypasses the package startup check.
 
 Each vault holds one account. To start a separate one, choose an unused
 profile name, check that its folder is empty, then open that profile.

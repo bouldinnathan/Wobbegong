@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::Notify;
 use wbg_daemon::{
-    DaemonConfig, DaemonError, DaemonHandle, parse_media_quota_mib, parse_media_relay_limit,
-    parse_vault_profile, read_headless_vault_selection,
+    DaemonConfig, DaemonError, DaemonHandle, VaultStatus, parse_media_quota_mib,
+    parse_media_relay_limit, parse_vault_profile, read_headless_vault_selection,
 };
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -35,6 +35,7 @@ struct DesktopOptions {
     config: DaemonConfig,
     use_saved_media_quota: bool,
     profile: Option<String>,
+    expected_profile: Option<VaultStatus>,
     choose_vault: bool,
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     automatic_vault_search: bool,
@@ -51,6 +52,56 @@ enum CliAction {
     Run(DesktopOptions),
 }
 
+fn check_named_profile(
+    config: &mut DaemonConfig,
+    expected: VaultStatus,
+) -> Result<(), &'static str> {
+    // Never offer the folder picker or reuse a different account for a named launch.
+    if let Some(error) = config.vault_selection_error() {
+        return Err(error);
+    }
+    let dir = &config.data_dir;
+    let browser = dir.join("ui-window");
+    for path in [
+        dir.parent().ok_or("Missing profile folder.")?,
+        dir,
+        &browser,
+    ] {
+        match std::fs::symlink_metadata(path) {
+            Ok(info) if info.is_dir() => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            _ => return Err("Check the profile and browser folders. Linked folders are unsafe."),
+        }
+    }
+    let found = config.vault_status();
+    if found == VaultStatus::Found && expected == VaultStatus::Missing {
+        return Err("This account already exists. Omit --new to open it.");
+    }
+    if found == VaultStatus::Missing {
+        if expected == VaultStatus::Found {
+            return Err(
+                "No vault found for this profile. Check wbg vault list. Use --new only for a separate account.",
+            );
+        }
+        // Missing vault files do not prove a fresh profile. An old hop key,
+        // router settings or browser session must never seed another account.
+        let empty = match std::fs::read_dir(dir) {
+            Ok(mut entries) => entries.next().is_none(),
+            Err(error) => error.kind() == io::ErrorKind::NotFound,
+        };
+        return if empty {
+            Ok(())
+        } else {
+            Err(
+                "This profile folder is not empty. Keep its files and run wbg --profile NAME vault list --selected. If you never created an account, retry --new with a different unused name.",
+            )
+        };
+    }
+    config.select_existing_vault(dir.clone()).map_err(
+        |_| "This profile is incomplete or unavailable. Keep its files and check wbg vault list.",
+    )
+}
+
 #[allow(clippy::too_many_lines)]
 fn parse_cli_args<I>(args: I) -> std::result::Result<CliAction, &'static str>
 where
@@ -60,6 +111,7 @@ where
     let mut quota_bytes = None;
     let mut media_relay_limit = None;
     let mut profile: Option<String> = None;
+    let mut expected_profile = None;
     let mut choose_vault = false;
     let mut service_vault_file = None;
     let mut listen_addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
@@ -114,6 +166,15 @@ where
             }
             "--choose-vault" => {
                 choose_vault = true;
+            }
+            "--existing-profile" | "--new-profile"
+                if cfg!(target_os = "linux") && expected_profile.is_none() =>
+            {
+                expected_profile = Some(if arg == "--new-profile" {
+                    VaultStatus::Missing
+                } else {
+                    VaultStatus::Found
+                });
             }
             "--service-vault-file" => {
                 let path = iter
@@ -210,6 +271,9 @@ where
     if choose_vault && !open_window {
         return Err("--choose-vault requires desktop mode");
     }
+    if expected_profile.is_some() && profile.is_none() {
+        return Err("Choose one named profile with --profile NAME.");
+    }
     let service_vault = if let Some(file) = service_vault_file {
         if open_window || !file.is_absolute() {
             return Err("--service-vault-file requires headless mode and an absolute file path");
@@ -233,6 +297,14 @@ where
     } else {
         DaemonConfig::with_discovered_vault(explicit_data_dir, profile.as_deref())
     };
+    if let Some(expected) = expected_profile {
+        check_named_profile(&mut config, expected)?;
+        // Avoid reusing the ordinary desktop's browser origin.
+        if explicit_ui_port.is_some_and(|port| port != 0) {
+            return Err("Use an automatic browser port for a separate desktop account.");
+        }
+        explicit_ui_port = Some(0);
+    }
     config.media_relay_limit = media_relay_limit;
     config.listen_addr = listen_addr;
     config.reconnect_saved_relays = !offline;
@@ -247,6 +319,7 @@ where
         config,
         use_saved_media_quota: quota_bytes.is_none(),
         profile,
+        expected_profile,
         choose_vault,
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         automatic_vault_search,
@@ -264,6 +337,8 @@ fn usage_text() -> &'static str {
         "Launches the self-contained Wobbegong E2EE desktop app (embedded WBG0 daemon + UI).\n\n",
         "Options:\n",
         "  --profile <NAME>          Isolated local account profile (e.g. --profile work)\n",
+        "  --existing-profile        Linux: require a complete --profile vault\n",
+        "  --new-profile             Linux: require an unused or empty --profile folder\n",
         "  --data-dir <DIR>          Override encrypted vault directory\n",
         "  --choose-vault            Pick an existing vault folder on Linux or Windows\n",
         "  --media-quota-mib <MiB>   Override the saved block limit (default: 256)\n",
@@ -393,13 +468,14 @@ fn try_launch_desktop_window(
     ui_url: &str,
     data_dir: &Path,
     handle: &DaemonHandle,
+    private_window: bool,
 ) -> Option<Child> {
     if !has_graphical_session() {
         return None;
     }
 
     #[cfg(not(target_os = "linux"))]
-    let _ = (data_dir, handle);
+    let _ = (data_dir, handle, private_window);
 
     #[cfg(target_os = "linux")]
     {
@@ -407,7 +483,8 @@ fn try_launch_desktop_window(
         let private_url = handle.desktop_launch_url().ok();
         let launch_url = private_url.as_deref().unwrap_or(ui_url);
         let app_arg = format!("--app={launch_url}");
-        let profile_arg = format!("--user-data-dir={}", window_profile_dir.display());
+        let mut profile_arg = std::ffi::OsString::from("--user-data-dir=");
+        profile_arg.push(window_profile_dir);
         for candidate in [
             "chromium",
             "chromium-browser",
@@ -433,14 +510,25 @@ fn try_launch_desktop_window(
         } else {
             private_url
         };
+        let window = if private_window {
+            "--private-window"
+        } else {
+            "--new-window"
+        };
         if Command::new("firefox")
-            .args(["--new-window", firefox_url.as_deref().unwrap_or(ui_url)])
+            .args([window, firefox_url.as_deref().unwrap_or(ui_url)])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .is_ok()
         {
+            return None;
+        }
+        if private_window {
+            eprintln!(
+                "No private app window opened. Use a separate browser profile and pair at the local address above."
+            );
             return None;
         }
         let _ = Command::new("xdg-open")
@@ -599,6 +687,15 @@ async fn main() -> ExitCode {
                 }
             };
 
+            // Recheck after the daemon has acquired the profile directory lock.
+            if opts
+                .expected_profile
+                .is_some_and(|expected| DaemonConfig::new(&data_dir).vault_status() != expected)
+            {
+                eprintln!("wobbegong error: the selected profile changed. Check wbg vault list.");
+                handle.shutdown().await;
+                return ExitCode::from(1);
+            }
             let Ok(ui_addr) = bind_ui_with_fallback(&mut handle, opts.explicit_ui_port).await
             else {
                 eprintln!("wobbegong error: failed to bind 127.0.0.1 UI gateway");
@@ -617,6 +714,7 @@ async fn main() -> ExitCode {
             let profile = opts
                 .profile
                 .as_deref()
+                .filter(|_| opts.expected_profile.is_none() || io::stdout().is_terminal())
                 .map(|name| format!(" (requested profile: {name})"))
                 .unwrap_or_default();
             println!("Wobbegong E2EE ready at {ui_url}{profile} — press Ctrl+C to lock and exit.");
@@ -634,7 +732,12 @@ async fn main() -> ExitCode {
 
             let window_closed = Arc::new(Notify::new());
             if open_window
-                && let Some(child) = try_launch_desktop_window(&ui_url, &data_dir, &handle)
+                && let Some(child) = try_launch_desktop_window(
+                    &ui_url,
+                    &data_dir,
+                    &handle,
+                    opts.expected_profile.is_some(),
+                )
                 && !opts.keep_alive
             {
                 spawn_window_exit_monitor(

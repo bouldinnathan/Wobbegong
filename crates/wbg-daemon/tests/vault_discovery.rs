@@ -1123,6 +1123,36 @@ fn named_vault_uses_the_same_account_in_desktop_headless_and_cli() {
             "Use --body",
         );
     }
+    #[cfg(target_os = "linux")]
+    {
+        assert_headless_needs_selection(
+            root,
+            DESKTOP,
+            &["--profile=field-notes", "--existing-profile"],
+            "No vault found",
+        );
+        assert!(!profile_dir.exists());
+        fs::create_dir_all(&profile_dir).unwrap();
+        let leftover = profile_dir.join("leftover");
+        fs::write(&leftover, b"unrelated state").unwrap();
+        assert_headless_needs_selection(
+            root,
+            DESKTOP,
+            &["--profile=field-notes", "--new-profile"],
+            "not empty",
+        );
+        assert_eq!(fs::read(&leftover).unwrap(), b"unrelated state");
+        let partial = profile_dir.join("vault.db");
+        fs::rename(leftover, &partial).unwrap();
+        assert_headless_needs_selection(
+            root,
+            DESKTOP,
+            &["--profile=field-notes", "--new-profile"],
+            "incomplete",
+        );
+        assert_eq!(fs::read(&partial).unwrap(), b"unrelated state");
+        fs::remove_file(partial).unwrap();
+    }
     let desktop = start(
         DESKTOP,
         root,
@@ -1133,6 +1163,8 @@ fn named_vault_uses_the_same_account_in_desktop_headless_and_cli() {
             "0",
             "--profile",
             "Field-Notes",
+            #[cfg(target_os = "linux")]
+            "--new-profile",
         ],
     );
     assert_eq!(status(root, &profile_dir)["vault_status"], "missing");
@@ -1164,6 +1196,13 @@ fn named_vault_uses_the_same_account_in_desktop_headless_and_cli() {
         "Choose one vault",
     );
     assert_eq!(status(root, &profile_dir)["unlocked"], true);
+    #[cfg(target_os = "linux")]
+    assert_headless_needs_selection(
+        root,
+        DESKTOP,
+        &["--profile=field-notes", "--new-profile"],
+        "already exists",
+    );
     drop(desktop);
 
     let incomplete = b"partial copy of the default vault";
@@ -1224,6 +1263,26 @@ fn named_vault_uses_the_same_account_in_desktop_headless_and_cli() {
     .expect("create a second named vault");
     drop(other_daemon);
 
+    #[cfg(target_os = "linux")]
+    {
+        // Give the second stopped account the same name under a different
+        // search root. Neither account should win or be overwritten.
+        let home = root.join("other-home");
+        let duplicate = home.join(".local/share/wobbegong/profiles/field-notes");
+        fs::create_dir_all(duplicate.parent().unwrap()).unwrap();
+        fs::rename(&other_dir, &duplicate).unwrap();
+        assert_launcher_needs_selection(
+            command(DESKTOP, root).env("HOME", home).args([
+                "--offline",
+                "--no-open",
+                "--profile=field-notes",
+                "--existing-profile",
+            ]),
+            "multiple local vaults",
+        );
+        fs::rename(duplicate, &other_dir).unwrap();
+    }
+
     let inventory = request(root, None, &["vault", "list"]).expect("list without a daemon");
     assert_eq!(
         inventory["vaults"],
@@ -1261,6 +1320,8 @@ fn named_vault_uses_the_same_account_in_desktop_headless_and_cli() {
         "0",
         "--profile",
         "Field-Notes",
+        #[cfg(target_os = "linux")]
+        "--existing-profile",
     ]));
     let index = ui_request(addr, "/", "", None);
     assert!(index.contains("Connect this browser"));

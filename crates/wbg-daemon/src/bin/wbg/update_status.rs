@@ -511,15 +511,37 @@ fn check_activation() -> Result<CheckedPackage, &'static str> {
     check_package(&installed_record(Duration::from_secs(15))?, None)
 }
 
-fn desktop_flags(args: &[String]) -> Result<&'static [&'static str], &'static str> {
-    match args {
-        [] => Ok(&["--allow-pinned-remote-relays"]),
-        [action] if action == "--choose-vault" => {
-            Ok(&["--allow-pinned-remote-relays", "--choose-vault"])
+fn desktop_flags(profile: Option<&str>, args: &[String]) -> Result<Vec<String>, &'static str> {
+    const USAGE: &str = "Use wbg desktop [--choose-vault|--offline] or wbg --profile NAME desktop [--new] [--offline].";
+    let mut offline = false;
+    let mut new = false;
+    for flag in args {
+        match flag.as_str() {
+            "--choose-vault" if profile.is_none() && args.len() == 1 => {
+                return Ok(vec!["--allow-pinned-remote-relays".into(), flag.clone()]);
+            }
+            "--offline" if !offline => offline = true,
+            "--new" if profile.is_some() && !new => new = true,
+            _ => return Err(USAGE),
         }
-        [action] if action == "--offline" => Ok(&["--offline"]),
-        _ => Err("Use wbg desktop, wbg desktop --choose-vault or wbg desktop --offline."),
     }
+    let mut flags = vec![if offline {
+        "--offline".to_owned()
+    } else {
+        "--allow-pinned-remote-relays".to_owned()
+    }];
+    if let Some(name) = profile {
+        // Keep the validated profile name in a single argument, even when
+        // it starts with a hyphen. Old launchers reject the intent flag.
+        flags.push(format!("--profile={name}"));
+        let intent = if new {
+            "--new-profile"
+        } else {
+            "--existing-profile"
+        };
+        flags.push(intent.to_owned());
+    }
+    Ok(flags)
 }
 
 fn desktop_problem(reason: &'static str) -> String {
@@ -552,9 +574,12 @@ fn desktop_problem(reason: &'static str) -> String {
     reason.to_owned()
 }
 
-pub(super) fn launch_desktop(args: &[String]) -> Result<std::process::ExitCode, String> {
+pub(super) fn launch_desktop(
+    profile: Option<&str>,
+    args: &[String],
+) -> Result<std::process::ExitCode, String> {
     use std::os::unix::process::CommandExt;
-    let flags = desktop_flags(args)?;
+    let flags = desktop_flags(profile, args)?;
     // The notice lock remains held until exec closes it. Do not hold it for
     // the lifetime of a chat, and never fall back to a program on PATH.
     let package = check_activation().map_err(desktop_problem)?;
@@ -722,9 +747,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn packaged_desktop_only_accepts_the_three_menu_actions() {
-        let flags =
-            |args: &[&str]| desktop_flags(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    fn packaged_desktop_preserves_menu_actions_and_restricts_named_profiles() {
+        let parse = |profile: Option<&str>, args: &[&str]| {
+            desktop_flags(
+                profile,
+                &args.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            )
+        };
+        let flags = |args: &[&str]| parse(None, args);
         assert_eq!(flags(&[]).unwrap(), ["--allow-pinned-remote-relays"]);
         assert_eq!(
             flags(&["--choose-vault"]).unwrap(),
@@ -733,6 +763,30 @@ mod tests {
         assert_eq!(flags(&["--offline"]).unwrap(), ["--offline"]);
         assert!(flags(&["--offline", "--allow-pinned-remote-relays"]).is_err());
         assert!(flags(&["--data-dir", "/tmp"]).is_err());
+        assert!(flags(&["--new"]).is_err());
+        let named = |args: &[&str]| parse(Some("work"), args);
+        assert_eq!(
+            named(&[]).unwrap(),
+            [
+                "--allow-pinned-remote-relays",
+                "--profile=work",
+                "--existing-profile"
+            ]
+        );
+        assert_eq!(
+            named(&["--new", "--offline"]).unwrap(),
+            ["--offline", "--profile=work", "--new-profile"]
+        );
+        for invalid in [
+            &["--choose-vault"][..],
+            &["--new", "--new"],
+            &["--profile=other"],
+            &["--data-dir", "/tmp"],
+            &["--service-vault"],
+            &["--allow-pinned-remote-relays"],
+        ] {
+            assert!(named(invalid).is_err());
+        }
     }
 
     #[test]

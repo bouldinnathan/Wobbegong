@@ -4269,6 +4269,10 @@ fn usage_text() -> &'static str {
         "    Use --transit for the profile's separate list of intermediary routers.\n",
         "  storage usage            Measure local profile disk use by category in bytes\n",
         "  desktop [--choose-vault|--offline]  Check and open the installed Linux desktop app\n",
+        "  --profile NAME desktop [--new] [--offline]  Open a separate Linux desktop account\n",
+        "    Use --new only for an unused profile. Finish signup in the app. To reopen, omit --new.\n",
+        "    After interrupted setup, run wbg --profile NAME vault list --selected. Keep partial files.\n",
+        "    If you never created an account, retry with a different unused name.\n",
         "  updates                  Show Linux update settings, versions and restart instructions\n",
         "  updates check-activation  Check the installed Linux package and saved withdrawals locally\n",
         "  updates restart router WHEN                 Restart now or after 1–1440 minutes\n",
@@ -4698,13 +4702,6 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
         return router_settings::run();
     }
     #[cfg(target_os = "linux")]
-    if let [group, flags @ ..] = args.as_slice()
-        && group == "desktop"
-    {
-        // Do not select a vault or look up IPC credentials before this check.
-        return update_status::launch_desktop(flags);
-    }
-    #[cfg(target_os = "linux")]
     if let [group, action, rest @ ..] = args.as_slice()
         && group == "updates"
     {
@@ -4756,6 +4753,17 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
     }
     if args.first().is_some_and(|arg| is_vault_selector(arg)) {
         return Err(CHOOSE_ONE.into());
+    }
+    #[cfg(target_os = "linux")]
+    if let [group, flags @ ..] = args.as_slice()
+        && group == "desktop"
+    {
+        // Only parse the selector before the package check. Do not resolve
+        // a vault, consult service settings or look up IPC credentials here.
+        if explicit.is_some() || service_vault {
+            return Err("Use wbg --profile NAME desktop or wbg desktop --choose-vault.".into());
+        }
+        return update_status::launch_desktop(profile.as_deref(), flags);
     }
     // Older callers also put --data-dir after these commands. Never search
     // message bodies or other free-form arguments for a vault to open.
