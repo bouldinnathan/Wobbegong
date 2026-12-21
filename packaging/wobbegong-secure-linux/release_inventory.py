@@ -1,5 +1,6 @@
-"""Bind Linux staging to one build archive and its exact CycloneDX sidecar."""
+"""Check Linux build archives and their exact CycloneDX sidecars."""
 
+import argparse
 from dataclasses import dataclass
 import gzip
 import hashlib
@@ -20,7 +21,7 @@ from package_manifest import (
     MAX_INVENTORY_BYTES, read_bounded, unique_fields,
 )
 from packaged_ui import UI_FILES, ui_digest, verify_embedded_ui
-from package_sbom import CRATES_IO, normalize_spdx_expression, read_linux_abi
+from package_sbom import CRATES_IO, normalize_spdx_expression, read_linux_abi, sbom_path
 
 
 SCOPE = "Cargo build packages, shipped files, embedded UI, and direct native imports"
@@ -338,6 +339,10 @@ def _check_inventory(document, identity, commit, files, manifest, package_versio
 
 
 def read_build(archive: Path, sbom: Path, commit: str, package_version: str) -> BuildInventory:
+    return _read_build_snapshot(archive, sbom, commit, package_version)[0]
+
+
+def _read_build_snapshot(archive, sbom, commit, package_version):
     _check(re.fullmatch("[0-9a-f]{40}", commit), "Expected a full source commit")
     _check(PACKAGE_VERSION.fullmatch(package_version), "Expected a version and packaging revision")
     prefix = f"wobbegong-secure-private-{commit[:12]}-linux-x86_64"
@@ -355,5 +360,60 @@ def read_build(archive: Path, sbom: Path, commit: str, package_version: str) -> 
     except (KeyError, TypeError, AttributeError, RecursionError, tarfile.TarError,
             EOFError, gzip.BadGzipFile, zlib.error) as error:
         raise ValueError("Malformed Linux build archive or inventory") from error
-    return BuildInventory({name: files[name] for name in sorted(PROGRAMS)}, manifest,
-                          files["THIRD_PARTY_NOTICES.txt"], inventory, identity, SCOPE, warnings)
+    build = BuildInventory({name: files[name] for name in sorted(PROGRAMS)}, manifest,
+                           files["THIRD_PARTY_NOTICES.txt"], inventory, identity, SCOPE, warnings)
+    return build, snapshot
+
+
+def compare_builds(archive: Path, rebuilt_archive: Path, commit: str, package_version: str) -> None:
+    """Compare the exact snapshots validated for staging, without reopening their paths."""
+    try:
+        first, second = sbom_path(archive), sbom_path(rebuilt_archive)
+        aliased = archive.samefile(rebuilt_archive) or first.samefile(second)
+    except (OSError, ValueError):
+        raise ValueError("Provide two readable archives with adjacent .cdx.json inventories.") from None
+    _check(not aliased, "Use separate files for both archives and both inventories.")
+
+    def checked(path, sidecar, label):
+        try:
+            build, snapshot = _read_build_snapshot(path, sidecar, commit, package_version)
+        except (OSError, ValueError, OverflowError):
+            # Input paths, metadata and external tool output can contain private data.
+            raise ValueError(f"Cannot validate the {label} archive and inventory. "
+                             "Check the commit, version, local Git objects and readelf.") from None
+        return snapshot, build.sbom_bytes
+
+    original, inventory = checked(archive, first, "original")
+    rebuilt, other_inventory = checked(rebuilt_archive, second, "rebuilt")
+    if original != rebuilt:
+        # Validation checked every fixed member name and digest against the archive.
+        def members(data):
+            entries = _json(data)["metadata"]["component"]["components"]
+            return {entry["name"]: _digest(entry) for entry in entries
+                    if entry["bom-ref"].startswith("payload:")}
+
+        left, right = members(inventory), members(other_inventory)
+        changed = sorted(name for name in LINUX_ARCHIVE_FILES if left[name] != right[name])
+        if changed:
+            raise ValueError("Archive contents differ in " + ", ".join(changed) + ".")
+        raise ValueError("Archive bytes differ despite identical file contents. "
+                         "Check packaging metadata and compression.")
+    _check(inventory == other_inventory, "Archives match but the CycloneDX inventory bytes differ.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Compare two Linux builds offline before signing.")
+    parser.add_argument("--archive", required=True, type=Path)
+    parser.add_argument("--rebuilt-archive", required=True, type=Path)
+    parser.add_argument("--commit", required=True, help="Full source commit ID")
+    parser.add_argument("--package-version", required=True, help="Version and revision, e.g. 0.1.4-2")
+    args = parser.parse_args()
+    try:
+        compare_builds(**vars(args))
+    except ValueError as error:
+        parser.exit(1, f"{error}\n")
+    print("The validated archives and dependency inventories match byte for byte.")
+
+
+if __name__ == "__main__":
+    main()

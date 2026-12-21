@@ -35,6 +35,8 @@ python3 -B packaging/wobbegong-secure-linux/build.py --platform linux \
   --target-dir "$wbg_build_target" --output-dir "$wbg_release_archive_dir"
 ```
 
+Before signing, you can [compare two clean Linux builds offline](#compare-two-builds-before-signing).
+
 For a stable release, set `wbg_native_index` to the latest published
 `native/stable/index.json` in a trusted local snapshot of the packages
 branch. Its signature must be beside it. [Check the history](#system-package-notices)
@@ -151,6 +153,26 @@ stage twice with the same inputs, source checkout, packaging tools and Arch
 root. Compare the `.deb` and `.pkg.tar.zst` bytes. Signatures and feed
 timestamps can differ. This comparison covers packaging an existing archive.
 Rebuilding its binaries independently from source is a separate check.
+
+### Compare two builds before signing
+
+Build twice at the same commit using the [separate build setup](#compare-a-separate-source-build)
+below. Keep each `.tar.gz` beside its `.tar.gz.cdx.json` in a separate
+output directory. From a trusted checkout containing that commit, run
+
+```sh
+python3 -B packaging/wobbegong-secure-linux/release_inventory.py \
+  --archive "${wbg_archive:?Set the original Linux archive path}" \
+  --rebuilt-archive "${wbg_rebuilt_archive:?Set the second Linux archive path}" \
+  --commit "${wbg_source_commit:?Set the full source commit}" \
+  --package-version "${wbg_package_version:?Set the version and revision}"
+```
+
+This optional check needs local Git objects and `readelf`. It runs no
+packaged program and needs no signing key. It rejects shared files and
+validates each archive and inventory before comparing their bytes. On a
+mismatch, investigate the named files, archive metadata or inventory before
+staging. Matching copies alone cannot establish that two builds took place.
 
 ### Compare a separate source build
 

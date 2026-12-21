@@ -15,7 +15,7 @@ from build import archive_entry, write_archive
 from package_manifest import LINUX_ARCHIVE_FILES
 from package_sbom import CRATES_IO, LinuxAbi, render_third_party_notices, write_sbom
 from packaged_ui import UI_FILES
-from release_inventory import PROGRAMS, SCOPE, TARGET, check_public_layout, read_build
+from release_inventory import PROGRAMS, SCOPE, TARGET, check_public_layout, compare_builds, read_build
 
 
 COMMIT = "ab" * 20
@@ -87,6 +87,9 @@ class ReleaseInventoryTests(unittest.TestCase):
         ).encode()
         write_archive(self.archive, PREFIX, {name: (data, 0o755 if name in PROGRAMS else 0o644)
                                             for name, data in self.files.items()}, False)
+        self.write_inventory()
+
+    def write_inventory(self):
         self.sbom.unlink(missing_ok=True)
         write_sbom(self.archive, self.archive.name, COMMIT, self.builds,
                    root=self.root, ui_assets=self.assets, payload=self.files,
@@ -128,6 +131,53 @@ class ReleaseInventoryTests(unittest.TestCase):
         self.assertEqual(build.notices, self.files["THIRD_PARTY_NOTICES.txt"])
         self.assertEqual(build.scope, SCOPE)
         self.assertFalse(any("fixture" in warning for warning in build.notice_warnings))
+
+    def test_pre_signing_comparison_checks_distinct_validated_snapshots(self):
+        other = self.root / "second"
+        other.mkdir()
+        archive, inventory = other / self.archive.name, other / self.sbom.name
+        archive.write_bytes(self.archive.read_bytes())
+        inventory.write_bytes(self.sbom.read_bytes())
+
+        def compare():
+            compare_builds(archive, self.archive, COMMIT, "0.1.4-2")
+
+        programs = {self.files[name]: abi for name, abi in self.abis.items()}
+        self.enterContext(patch("release_inventory._source_blob",
+                                side_effect=lambda commit, path: self.source[f"{commit}:{path}"]))
+        self.enterContext(patch("release_inventory.read_linux_abi",
+                                side_effect=lambda binary, reader: programs[binary]))
+        compare()
+        for new, old in ((archive, self.archive), (inventory, self.sbom)):
+            new.unlink()
+            new.hardlink_to(old)
+            with self.assertRaisesRegex(ValueError, "separate files"):
+                compare()
+            new.unlink()
+            new.write_bytes(old.read_bytes())
+
+        self.sbom.write_bytes(inventory.read_bytes() + b"\n")
+        with self.assertRaisesRegex(ValueError, "inventory bytes differ"):
+            compare()
+        self.sbom.write_bytes(b'{"private":"not for display"}')
+        with self.assertRaisesRegex(ValueError, "validate the rebuilt") as error:
+            compare()
+        self.assertNotIn(str(self.root), str(error.exception))
+        self.assertNotIn("private", str(error.exception))
+
+        changed = bytearray(archive.read_bytes())
+        changed[4] ^= 1  # gzip timestamp only
+        self.archive.write_bytes(changed)
+        self.write_inventory()
+        with self.assertRaisesRegex(ValueError, "identical file contents"):
+            compare()
+        self.files["bin/wbg"] += b"new compiler output"
+        programs[self.files["bin/wbg"]] = self.abis["bin/wbg"]
+        self.manifest["rustc"] = "rustc 1.92.0"
+        self.files["THIRD_PARTY_NOTICES.txt"] += b"\n"
+        self.write_fixture()
+        with self.assertRaisesRegex(ValueError, "THIRD_PARTY_NOTICES.txt, bin/wbg, build.json"):
+            compare()
 
     def test_public_launchers_must_match_the_archive_commit(self):
         inputs = {

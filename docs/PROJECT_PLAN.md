@@ -1293,14 +1293,15 @@ entries left no missing third-party text. Seven workspace crates still
 lack a Cargo license declaration. The license and update trust reviews
 remain open.
 
-**The Linux source rebuild did not match.** An offline rebuild of
-`ddaabf5` on the same x86-64 host used a clean checkout, a fresh Cargo
-target and matching internal paths. Both signed package formats contained
-the original three executables. All three rebuilt binaries differed,
-changing the archive and inventory. One difference was the OpenSSL build
-time. The development builder now passes the commit timestamp to Cargo.
-The pinned OpenSSL metadata generator produced the same date with two
-different caller timestamps. A matching full rebuild is still unproven.
+**Two clean Linux builds of `d93be4b` matched.** Each offline build used a
+fresh Cargo target and output directory with the same internal paths,
+source checkout and toolchain on one x86-64 host. The
+[pre-signing check](../packaging/wobbegong-secure-linux/RELEASE.md#compare-two-builds-before-signing)
+validated both archives and CycloneDX inventories and found them identical
+byte for byte, including all three executables. The earlier `ddaabf5`
+rebuild differed in all three binaries. One difference was the OpenSSL
+build time. The development builder now passes the commit timestamp to Cargo.
+Independent reproduction of a signed release remains open.
 The [release verifier](../packaging/wobbegong-secure-linux/RELEASE.md#compare-a-separate-source-build)
 can compare a new archive and inventory against a signed release record.
 The public and staged releases predate this record and remain unchanged.
