@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-21T07:21:28Z",
+  "updated_at": "2026-12-21T07:25:52Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -71,7 +71,7 @@
       "milestone": "BETA",
       "title": "Fix Alpha feedback and finish selected media and community flows",
       "status": "in_progress",
-      "note": "Linux 0.1.4-2 (ddaabf5) passed signed upgrades. Public feeds remain on v0.1.3 pending approval. The Linux-hosted Android engine opened the same vault with two damaged limits. Chromium saved both replacements across restart. Existing over-limit media survived. Handset checks and enrollment remain open."
+      "note": "Linux 0.1.4-2 (ddaabf5) passed signed upgrades. Public feeds remain on v0.1.3 pending approval. Development browsers clear private views after a missed lock without dropping pairing. Saved Commons searches can skip unavailable copies and confirm a later match without provider contact. Independent device revocation remains open."
     },
     {
       "id": "B-02",

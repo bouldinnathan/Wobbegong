@@ -4894,6 +4894,8 @@
     }
     const controller = new AbortController();
     state.eventAbortController = controller;
+    const session = state.mediaSession;
+    const current = () => state.eventAbortController === controller && state.unlocked && state.mediaSession === session;
 
     (async () => {
       try {
@@ -4910,10 +4912,16 @@
           redirect: "error",
           signal: controller.signal,
         });
-        if (resp.status === 401) {
+        if (resp.status === 401 || resp.status === 403) {
           const error = await resp.json().catch(() => null);
-          if (state.eventAbortController === controller && error?.error === "browser_access_required") {
+          if (!current()) return;
+          if (resp.status === 401 && error?.error === "browser_access_required") {
             returnToBrowserPairing("/pair");
+            return;
+          }
+          // A lock during the connection gap has no live event to deliver.
+          if (resp.status === 403 && error?.error === "vault_locked") {
+            clearBrowserVault();
             return;
           }
         }
@@ -4922,9 +4930,9 @@
         }
         // The daemon has subscribed by now. Reload local snapshots before
         // applying queued messages, while reading vault lock notices immediately.
-        const current = () => state.eventAbortController === controller && state.unlocked;
+        if (!current()) return;
         // An estimate made during reconnection can miss changes in other DMs.
-        if (current()) clearDmStorageEstimate();
+        clearDmStorageEstimate();
         const pendingEvents = [];
         const scope = currentScope();
         const snapshots = [refreshContacts(), refreshDmUnreadCounts()];

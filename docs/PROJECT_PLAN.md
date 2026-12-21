@@ -777,6 +777,9 @@ when a peer leaves. Follow the [shared storage decisions](DISCORD_COMMUNITY_BETA
 
 The host can [list and revoke browser sessions](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#if-a-paired-browser-is-lost-or-untrusted).
 Development builds show both live event streams and current vault access.
+If the browser missed a lock while disconnected, a locked response on
+reconnect clears its private view and drafts. The browser stays paired.
+A late response from an older session cannot close a newly unlocked one.
 Two idle browsers could have different access after one unlocked the vault.
 The owner can also check for unused pairing and desktop launch codes.
 Revoked IDs disappear from the list.

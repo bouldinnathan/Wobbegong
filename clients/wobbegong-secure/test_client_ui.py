@@ -2854,6 +2854,8 @@ let testCallRoom = null;
 let holdCallRoster = false;
 let releaseCallRoster = null;
 let fixtureEventStream = null;
+let holdLockedReconnect = false;
+let releaseLockedReconnect = null;
 let holdNextSpacesSnapshot = false;
 let releaseSpacesSnapshot = null;
 let holdNextVaultStatus = false;
@@ -2985,6 +2987,12 @@ globalThis.window = {
     winListeners.get(type).push(fn);
   },
   async fetch(path, init = {}) {
+    if (path === "/api/v1/events" && holdLockedReconnect) {
+      // The owner locks during the gap. Even an aborted request may finish late.
+      return new Promise(resolve => {
+        releaseLockedReconnect = () => resolve(Response.json({ error: "vault_locked" }, { status: 403 }));
+      });
+    }
     if (path.endsWith("/delete-for-me") && ++localDeleteAttempts === 1) {
       return Response.json({ error: "message_changed" }, { status: 409 });
     }
@@ -10684,6 +10692,40 @@ await waitForUi(() => messageCardById("owner-moderation-sample"), "Reopen the or
 await openFixtureThread("owner-moderation-sample");
 if (threadInput.value) throw new Error("Unlock must not restore an offscreen thread draft");
 await byId.get("rail-dm-home").click();
+for (const stale of [false, true]) {
+  await contactButton("navigator").click();
+  mainComposer.value = "Private draft during reconnect";
+  await mainComposer.dispatch("input");
+  holdLockedReconnect = true;
+  releaseLockedReconnect = null;
+  fixtureEventStream.abort();
+  await waitForUi(() => releaseLockedReconnect, "The browser must attempt to reconnect", 2500);
+  if (stale) {
+    await byId.get("btn-quick-lock").click();
+  } else {
+    const missed = await alertsFixturePost("/api/v1/account/lock", {});
+    if (!missed.ok) throw new Error("The owner must lock during the event stream gap");
+    releaseLockedReconnect();
+  }
+  await waitForUi(() => document.body.classList.contains("vault-locked"),
+    "A locked reconnect must clear the vault even when the live lock event was missed");
+  if (mainComposer.value || collectText(byId.get("contacts-list")).includes("cara") ||
+      browserNavigations.length || lockedBrowserSession.textContent !== "Browser session 1234abcd5678ef90") {
+    throw new Error("A lock must clear private content and keep this browser paired");
+  }
+  holdLockedReconnect = false;
+  byId.get("gate-unlock-passphrase").value = "strong-passphrase-99";
+  await byId.get("gate-unlock-form").dispatch("submit");
+  await waitForUi(() => byId.get("stream-status-label").textContent === "NDJSON Live",
+    "A fresh unlock must reconnect the paired browser", 2500);
+  if (stale) {
+    releaseLockedReconnect();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    if (document.body.classList.contains("vault-locked") || byId.get("stream-status-label").textContent !== "NDJSON Live") {
+      throw new Error("A stale locked response must not clear a newer unlocked view");
+    }
+  }
+}
 await byId.get("vault-status-pill").click();
 const disconnectBrowser = byId.get("btn-vault-disconnect-browser");
 if (disconnectBrowser.classList.contains("hidden") || browserDisconnects.length) {
@@ -10760,7 +10802,7 @@ process.exit(0);
         ]
         for extra in (["--android-wifi"], []):
             proc = subprocess.run(
-                [*harness_args, *extra], capture_output=True, text=True, timeout=15.0, check=False,
+                [*harness_args, *extra], capture_output=True, text=True, timeout=20.0, check=False,
             )
             self.assertEqual(proc.returncode, 0, f"STDOUT: {proc.stdout}\nSTDERR: {proc.stderr}")
 
