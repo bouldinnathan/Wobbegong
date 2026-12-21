@@ -1133,7 +1133,10 @@ separate native v1 carrier still needs production integration and review.
   enforcing membership revocations. DM receipts update the badge and
   delivery actions in place. A gateway check preserved the same message
   and media cards across a hidden tab, another chat’s receipt and a visible
-  delivery confirmation. This check did not measure power savings.
+  delivery confirmation. Reactions now update individual controls in
+  conversations and threads. The same check preserved playback cards
+  and keyboard focus while deferring hidden reaction updates. It did
+  not measure power savings.
   Message edits keep focus and selection
   during live updates. Chromium checked keyboard editing in a channel and
   thread, and touch targets at a 390-pixel viewport. Simulated composition

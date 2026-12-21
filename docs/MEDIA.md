@@ -245,10 +245,11 @@ the same attachment and restores the playback position, speed and playing
 or paused state. A brief interruption clears on its own. In the saved
 video picker, **Retry playback** on a local copy reads only this device.
 A decoding error can indicate an unsupported codec or a damaged file.
-Changing routers may not help. When the browser rejects a source or format,
-the player explains the error and offers a separate **Fetch full file**
-action with the size for a streamed attachment. A local-only preview stays
-local. The app never switches to a full-file download on its own.
+Changing routers may not help. If the browser cannot tell a missing source
+from an unsupported format, you can retry the same stream. This can help
+if the router went offline before the first video data arrived. **Fetch
+full file** is a separate action that shows the file size. A local-only
+preview stays local. The app never switches to a full-file download on its own.
 
 Once the complete file opens, the player uses its verified browser copy
 and resumes at the current position. That copy stays playable for the session

@@ -531,6 +531,8 @@
 
     messageEdit: null,
     openEmojiPickerMsgId: null,
+    deferredReactions: new Set(),
+    deferredChannel: null,
     highlightedMessageId: null,
 
     composeDrafts: new Map(),
@@ -1176,9 +1178,9 @@
     if (!state.openEmojiPickerMsgId) {
       return false;
     }
+    const msg = findMessageById(state.openEmojiPickerMsgId);
     state.openEmojiPickerMsgId = null;
-    renderTimeline();
-    renderThreadDrawer();
+    if (msg) refreshReactionCards(msg);
     return true;
   }
 
@@ -1213,14 +1215,21 @@
       return;
     }
     const key = scopeKey(scope.kind, scope.id);
-    if (scope.kind === "channel" && state.unreadScopes.has(key)) {
-      clearUnreadForScope(key);
-      renderSpaceRail();
-      renderSidebar();
-      renderThreadDrawer();
-    }
-    if (scope.kind === "channel" || history.deferredMessages) renderTimeline();
-    if (scope.kind === "dm") {
+    if (scope.kind === "channel") {
+      const unread = state.unreadScopes.has(key);
+      if (unread) {
+        clearUnreadForScope(key);
+        renderSpaceRail();
+        renderSidebar();
+      }
+      if (unread || state.deferredChannel === scope.id ||
+          el("message-timeline").dataset.view !== JSON.stringify(["channel", scope.id, null])) {
+        state.deferredChannel = null;
+        renderThreadDrawer();
+        renderTimeline();
+      }
+    } else {
+      if (history.deferredMessages) renderTimeline();
       await acknowledgeUnreadDmMessages(scope.id, state.messagesByScope.get(key) || []);
     }
   }
@@ -3480,6 +3489,8 @@
     state.activeThreadRootId = null;
     state.messageEdit = null;
     state.openEmojiPickerMsgId = null;
+    state.deferredReactions.clear();
+    state.deferredChannel = null;
     state.highlightedMessageId = null;
     state.composeDrafts.clear();
     state.composeDraftKey = null;
@@ -5652,10 +5663,13 @@
         if (isActiveScope) {
           renderTimeline();
           renderThreadDrawer();
-        } else if (isBrandNew && msg.sender_id !== state.account?.account_id) {
-          incrementUnreadForScope(scopeKey("channel", msg.scope_id));
-          renderSpaceRail();
-          renderSidebar();
+        } else {
+          if (state.navMode === "space" && state.activeChannelId === msg.scope_id) state.deferredChannel = msg.scope_id;
+          if (isBrandNew && msg.sender_id !== state.account?.account_id) {
+            incrementUnreadForScope(scopeKey("channel", msg.scope_id));
+            renderSpaceRail();
+            renderSidebar();
+          }
         }
         if (isBrandNew) {
           maybeNotifyIncomingMessage(msg, isActiveScope);
@@ -5672,10 +5686,9 @@
       recordIncomingTyping(data);
     } else if (eventName === "reaction_update") {
       const target = findMessageById(data.message_id);
-      if (target) {
+      if (state.unlocked && target && !target.deleted) {
         target.reactions = data.reactions || {};
-        renderTimeline();
-        renderThreadDrawer();
+        refreshReactionCards(target);
       }
     } else if (eventName === "message_deleted") {
       applyMessageChange(data, true);
@@ -9665,12 +9678,12 @@
       }
       if (code === 3) {
         playbackNotice(session, "This browser could not decode the video. The codec may be unsupported or the file damaged.", false, canStream);
-      } else if (code === 4) {
+      } else if (code === 4 && canStream) {
         // Browsers can also report an unavailable source as unsupported.
         playbackNotice(session, session.localOnly
-          ? "This browser could not open the saved copy. Check its format or codec. Only this device was used."
-          : "The video source is unavailable or this browser cannot play its format or codec.",
-          false, canStream);
+          ? "This browser could not open the saved copy. Check its format or codec. Retry reads only this device."
+          : "The source may be unavailable or the format unsupported. Retry the stream before fetching the full file.",
+          true, true);
       } else if (!canStream) {
         playbackNotice(session, "This browser could not play the complete video. Check the file format and codec.");
       } else if (session.localOnly) {
@@ -12478,67 +12491,24 @@
     }
 
     const footer = makeEl("div", "msg-footer-bar");
-    const reactions = normalizeReactions(msg.reactions);
-    for (const r of reactions) {
-      const chip = makeEl(
-        "button",
-        "reaction-chip" + choose(r.reactedByMe, " active", ""),
-        r.emoji + " " + r.count
-      );
-      chip.type = "button";
-      chip.addEventListener("click", () => {
-        toggleReaction(msg.message_id, r.emoji, r.reactedByMe);
-      });
-      footer.appendChild(chip);
-    }
-
-    for (const emoji of QUICK_EMOJIS) {
-      const alreadyShown = reactions.some((r) => r.emoji === emoji);
-      if (!alreadyShown) {
-        const addChip = makeEl("button", "reaction-chip", "+ " + emoji);
-        addChip.type = "button";
-        addChip.title = "React with " + emoji;
-        addChip.addEventListener("click", () => {
-          toggleReaction(msg.message_id, emoji, false);
-        });
-        footer.appendChild(addChip);
-      }
-    }
-
     const pickerAnchor = makeEl("div", "emoji-picker-anchor");
     const pickerBtn = makeEl("button", "reaction-picker-btn", "+");
     pickerBtn.type = "button";
     pickerBtn.title = "Open 16-emoji reaction picker";
+    pickerBtn.setAttribute("aria-label", "Choose a reaction");
     pickerBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      state.openEmojiPickerMsgId = choose(
-        state.openEmojiPickerMsgId === msg.message_id,
-        null,
-        msg.message_id
-      );
-      renderTimeline();
-      renderThreadDrawer();
+      if (!pickerBtn.isConnected || !state.unlocked) return;
+      const alreadyOpen = state.openEmojiPickerMsgId === msg.message_id;
+      closeEmojiPicker();
+      if (!alreadyOpen) {
+        state.openEmojiPickerMsgId = msg.message_id;
+        refreshReactionCards(msg);
+      }
     });
     pickerAnchor.appendChild(pickerBtn);
-
-    if (state.openEmojiPickerMsgId === msg.message_id) {
-      const popover = makeEl("div", "emoji-picker-popover");
-      for (const emoji of ALL_REACTION_EMOJIS) {
-        const existingReaction = reactions.find((r) => r.emoji === emoji);
-        const reactedByMe = Boolean(existingReaction && existingReaction.reactedByMe);
-        const emojiBtn = makeEl("button", "emoji-option-btn", emoji);
-        emojiBtn.type = "button";
-        emojiBtn.title = "Toggle " + emoji;
-        emojiBtn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          state.openEmojiPickerMsgId = null;
-          toggleReaction(msg.message_id, emoji, reactedByMe);
-        });
-        popover.appendChild(emojiBtn);
-      }
-      pickerAnchor.appendChild(popover);
-    }
     footer.appendChild(pickerAnchor);
+    renderReactionControls(footer, msg);
 
     if (options.threadCount) {
       footer.appendChild(threadLink(msg.scope_id, msg.message_id, options.threadCount));
@@ -12546,6 +12516,88 @@
 
     card.appendChild(footer);
     return card;
+  }
+
+  // Keep the media, editor, thread link and focused reaction button attached.
+  // The same root can be visible in both the channel and the thread drawer.
+  function refreshReactionCards(msg = null) {
+    const scope = currentScope();
+    const pending = state.deferredReactions;
+    if (!state.unlocked || !scope) return pending.clear();
+    if (msg) {
+      if (msg.deleted || msg.scope_kind !== scope.kind || msg.scope_id !== scope.id) return;
+      pending.add(msg.message_id);
+    }
+    if (document.hidden || !pending.size) return;
+    const updates = new Map();
+    if (msg && pending.size === 1) {
+      updates.set(msg.message_id, msg);
+    } else {
+      for (const item of state.messagesByScope.get(scopeKey(scope.kind, scope.id)) || []) {
+        if (!item.deleted && pending.has(item.message_id)) updates.set(item.message_id, item);
+      }
+    }
+    pending.clear();
+    const lists = ["message-timeline"];
+    if (scope.kind === "channel" && state.activeThreadRootId) lists.push("thread-root-container", "thread-replies-list");
+    for (const id of lists) {
+      for (const card of el(id).children) {
+        const item = updates.get(card.dataset.messageId);
+        if (!item) continue;
+        const footer = card.querySelector(".msg-footer-bar");
+        if (footer) renderReactionControls(footer, item);
+      }
+    }
+  }
+
+  function renderReactionControls(footer, msg) {
+    const children = Array.from(footer.children);
+    const anchor = children.find(node => node.classList.contains("emoji-picker-anchor"));
+    const [picker, popover] = anchor.children;
+    const reactions = new Map(normalizeReactions(msg.reactions).map(r => [r.emoji, r]));
+    const chips = new Map(children.filter(node => node.classList.contains("reaction-chip"))
+      .map(node => [node.dataset.emoji, node]));
+    const button = (emoji, option) => {
+      const btn = makeEl("button", option ? "emoji-option-btn" : "reaction-chip", emoji);
+      btn.type = "button";
+      btn.dataset.emoji = emoji;
+      btn.title = "Toggle " + emoji;
+      btn.addEventListener("click", event => {
+        if (!btn.isConnected) return;
+        if (option) event.stopPropagation();
+        const request = toggleReaction(msg, emoji, btn.getAttribute("aria-pressed") === "true");
+        if (option) closeEmojiPicker();
+        return request;
+      });
+      return btn;
+    };
+    for (const emoji of new Set([...reactions.keys(), ...QUICK_EMOJIS])) {
+      const r = reactions.get(emoji);
+      const chip = chips.get(emoji) || footer.insertBefore(button(emoji, false), anchor);
+      chips.delete(emoji);
+      const text = r ? emoji + " " + r.count : "+ " + emoji;
+      if (chip.textContent !== text) chip.textContent = text;
+      chip.classList.toggle("active", Boolean(r?.reactedByMe));
+      chip.setAttribute("aria-pressed", String(Boolean(r?.reactedByMe)));
+    }
+    for (const chip of chips.values()) {
+      if (chip === document.activeElement) picker.focus({ preventScroll: true });
+      chip.remove();
+    }
+    const open = state.openEmojiPickerMsgId === msg.message_id;
+    picker.setAttribute("aria-expanded", String(open));
+    if (!open) {
+      if (popover?.contains(document.activeElement)) picker.focus({ preventScroll: true });
+      popover?.remove();
+      return;
+    }
+    const options = popover || anchor.appendChild(makeEl("div", "emoji-picker-popover"));
+    if (!popover) {
+      for (const emoji of ALL_REACTION_EMOJIS) options.appendChild(button(emoji, true));
+    }
+    for (const option of options.children) {
+      option.setAttribute("aria-pressed", String(Boolean(reactions.get(option.dataset.emoji)?.reactedByMe)));
+    }
   }
 
   function renderDmHistoryControls(history) {
@@ -19112,21 +19164,29 @@
     }
   }
 
-  async function toggleReaction(messageId, emoji, remove) {
+  async function toggleReaction(msg, emoji, remove) {
+    const session = state.mediaSession;
+    const scope = currentScope();
+    const messageId = msg.message_id;
+    const target = findMessageById(messageId);
+    if (!state.unlocked || !target || target.deleted || scope?.kind !== msg.scope_kind ||
+        scope.id !== msg.scope_id || target.scope_id !== msg.scope_id || target.scope_kind !== msg.scope_kind ||
+        (scope.kind === "dm" ? dmBlocked(scope.id) || dmRemoved(scope.id) : !hasSpaceChannel(scope.id))) return;
+    const previous = target.reactions;
     try {
       const res = await apiRequest(
         "POST",
         "/api/v1/messages/" + encodeURIComponent(messageId) + "/react",
         { emoji, remove: Boolean(remove) }
       );
-      const target = findMessageById(messageId);
-      if (target && res.reactions !== undefined) {
+      // A newer live event may already have superseded this POST response.
+      if (session === state.mediaSession && state.unlocked && target === findMessageById(messageId) &&
+          !target.deleted && target.reactions === previous && res.reactions !== undefined) {
         target.reactions = res.reactions;
+        refreshReactionCards(target);
       }
-      renderTimeline();
-      renderThreadDrawer();
     } catch (err) {
-      showToast("Reaction failed: " + err.message, "error");
+      if (session === state.mediaSession && state.unlocked) showToast("Reaction failed: " + err.message, "error");
     }
   }
 
@@ -20779,6 +20839,7 @@
         renderCallCamera();
         if (!state.network || !state.relayAddr || needsNetworkPoll()) void refreshNetwork("poll");
         resumeDmReceipts();
+        refreshReactionCards();
         void markVisibleConversationRead();
         void refreshDmUnreadCounts();
       }

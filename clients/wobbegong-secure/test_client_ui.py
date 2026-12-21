@@ -2521,7 +2521,7 @@ class FakeElement {
   contains(node) { return this === node || this.children.some((child) => child.contains?.(node)); }
   scrollIntoView(options) { this.scrolledIntoView = options; }
   querySelector(sel) {
-    if (sel === ".receipt-badge" || sel === ".msg-actions") {
+    if (sel === ".receipt-badge" || sel === ".msg-actions" || sel === ".msg-footer-bar") {
       return findNodes(this, node => node.classList?.contains(sel.slice(1)))[0] || null;
     }
     const key = sel === "[data-dm-retry]" ? "dmRetry" : sel === "[data-offline-dm]" ? "offlineDm" : null;
@@ -4065,9 +4065,12 @@ globalThis.window = {
             abort: () => controller.error(new Error("Disconnected")),
             retentionChanged: () => controller.enqueue(new TextEncoder().encode(
               JSON.stringify({ event: "dm_retention_updated", data: retentionSnapshot }) + "\n")),
-            channelPost: (channel_id) => controller.enqueue(new TextEncoder().encode(
+            reaction: (message_id, reactions) => controller.enqueue(new TextEncoder().encode(
+              JSON.stringify({ event: "reaction_update", data: { message_id, reactions } }) + "\n")),
+            channelPost: (channel_id, thread_root_id) => controller.enqueue(new TextEncoder().encode(
               JSON.stringify({ event: "channel_message", data: { channel_id, message: {
-                message_id: "unread-channel-post", sender_id: "WBG0:host_01", body: "Hidden channel body",
+                message_id: thread_root_id ? "reaction-reply" : "unread-channel-post", thread_root_id,
+                sender_id: "WBG0:host_01", body: "Hidden channel body",
               } } }) + "\n")),
             invitationsChanged: () => controller.enqueue(new TextEncoder().encode(
               JSON.stringify({ event: "space_invitations_changed", data: {} }) + "\n")),
@@ -5421,20 +5424,26 @@ const sendPendingReceipt = async (state, message_id = "seed-pending-dm") => {
 const beforeHiddenReceipt = pendingCard();
 const mediaCard = () => dmTimeline.children.find(card => card.dataset.messageId === "seed-read-msg-1");
 const beforeHiddenMedia = mediaCard();
+const reactionChip = (card, emoji) => findNodes(card, node => node.classList?.contains("reaction-chip") &&
+  node.dataset.emoji === emoji)[0];
+const hiddenChip = reactionChip(beforeHiddenMedia, "👍");
 document.hidden = true;
 await document.dispatch("visibilitychange");
+fixtureEventStream.reaction("seed-read-msg-1", { "👍": ["peer"] });
+fixtureEventStream.reaction("seed-read-msg-1", { "👍": ["peer", "another"] });
 await sendPendingReceipt("StoredRemotely");
 await waitForUi(() => hasBadge(pendingDmsList, "Stored remotely"), "A hidden tab must still process receipts");
 if (pendingCard() !== beforeHiddenReceipt || !hasBadge(pendingCard(), "Forwarding attempted") ||
-    !beforeHiddenMedia || mediaCard() !== beforeHiddenMedia) {
-  throw new Error("A receipt must not redraw the hidden conversation");
+    !beforeHiddenMedia || mediaCard() !== beforeHiddenMedia || hiddenChip.textContent !== "+ 👍") {
+  throw new Error("Receipts and reactions must not redraw the hidden conversation");
 }
 document.hidden = false;
 await document.dispatch("visibilitychange");
 await waitForUi(() => hasBadge(pendingCard(), "Stored remotely") && hasBadge(pendingDmsList, "Stored remotely"),
   "A storage acknowledgement must survive a stale pending page");
-if (pendingCard() !== beforeHiddenReceipt || mediaCard() !== beforeHiddenMedia || readCalls.length) {
-  throw new Error("Returning without unread messages must update receipts without replacing cards or sending reads");
+if (pendingCard() !== beforeHiddenReceipt || mediaCard() !== beforeHiddenMedia || readCalls.length ||
+    reactionChip(mediaCard(), "👍") !== hiddenChip || hiddenChip.textContent !== "👍 2") {
+  throw new Error("Returning must update reactions and receipts without replacing cards or sending reads");
 }
 if (!collectText(pendingDmsList).includes("expire") || !collectText(pendingDmsList).includes("Delivery is still unconfirmed") ||
     !collectText(pendingCard()).includes("Retry delivery") || pendingDmActions("Retry delivery").length !== 1) {
@@ -7226,15 +7235,20 @@ if (localVideo.src !== "/media/video/" + archivedCommonsEntry.message_id + "/2/l
 const localRetry = byId.get("btn-saved-video-retry");
 const localRoute = localVideo.src;
 const downloadsBeforeRetry = mediaDownloads.length;
-localVideo.error = { code: 2 };
-await localVideo.dispatch("error");
-if (localRetry.classList.contains("hidden")) throw new Error("A failed saved stream should offer a retry");
-await localRetry.click();
-localVideo.error = null;
-await localVideo.dispatch("loadedmetadata");
-if (savedVideoPlayer.children[0].src !== localRoute || mediaDownloads.length !== downloadsBeforeRetry ||
-    commonsRequests.length !== providerBeforeOfflineSearch) {
-  throw new Error("Retrying a saved video must stay local without a full download or provider request");
+for (const code of [2, 4]) {
+  localVideo.src = "";
+  localVideo.error = { code };
+  await localVideo.dispatch("error");
+  if (localVideo.src || localRetry.classList.contains("hidden")) {
+    throw new Error("A failed saved stream must wait for an explicit retry");
+  }
+  await localRetry.click();
+  localVideo.error = null;
+  await localVideo.dispatch("loadedmetadata");
+  if (savedVideoPlayer.children[0].src !== localRoute || mediaDownloads.length !== downloadsBeforeRetry ||
+      commonsRequests.length !== providerBeforeOfflineSearch) {
+    throw new Error("Retrying a saved video must stay local without a full download or provider request");
+  }
 }
 await byId.get("btn-close-saved-video").click();
 if (localVideo.src || !localVideo.paused || savedVideoPlayer.children.length ||
@@ -8188,13 +8202,20 @@ if (videoRelayChecks.length || checkVideoRelays.classList.contains("hidden")) {
   if (!/decode/i.test(streamNote.textContent) || !retry.classList.contains("hidden") || videoRequests().length) {
     throw new Error("A decode error must explain the problem without retrying the stream or downloading the file");
   }
+  sessionPlayer.src = "";
   sessionPlayer.error = { code: 4 };
   await sessionPlayer.dispatch("error");
-  if (!/format|codec/i.test(streamNote.textContent) || !retry.classList.contains("hidden") ||
+  if (!/format|codec/i.test(streamNote.textContent) || retry.classList.contains("hidden") || sessionPlayer.src ||
       full.classList.contains("hidden") || full.textContent !== "Fetch full file (3 B)" || videoRequests().length) {
-    throw new Error("A format error should offer a sized full-file choice without retrying or downloading");
+    throw new Error("An ambiguous source error must offer a retry and a separate sized download without starting either");
   }
+  await retry.click();
   sessionPlayer.error = null;
+  await sessionPlayer.dispatch("loadedmetadata");
+  if (sessionPlayer.src !== route || !retry.classList.contains("hidden") ||
+      !full.classList.contains("hidden") || videoRequests().length) {
+    throw new Error("Retry after a source error must reopen only the original range stream");
+  }
   sessionPlayer.pause();
   sessionPlayer.currentTime = 0;
   sessionPlayer.playbackRate = 1;
@@ -8362,6 +8383,13 @@ if (videoRequests().length !== 1 || videoSaveRetries.length !== 3 || sessionPlay
     keepOffline.textContent !== "Retry saving offline") {
   throw new Error("Retrying the full-file save must reuse the staged bytes and leave playback open");
 }
+sessionPlayer.error = { code: 4 };
+await sessionPlayer.dispatch("error");
+if (!byId.get("btn-watch-retry-stream").classList.contains("hidden") ||
+    !byId.get("btn-watch-open-full").classList.contains("hidden") || sessionPlayer.src !== fullFileSource) {
+  throw new Error("An unsupported complete file must not offer a stream retry or another full download");
+}
+sessionPlayer.error = null;
 await globalThis.document.dispatch("keydown", { key: "Escape" });
 saveDmVideos.checked = true;
 await saveDmVideos.dispatch("change");
@@ -10969,6 +10997,36 @@ threadInput.value = "Reply only to the other member";
 await threadInput.dispatch("input");
 await openFixtureThread(otherRoot.dataset.messageId);
 if (threadInput.value) throw new Error("A second thread in the same channel must open with a blank draft");
+{
+  const rootId = otherRoot.dataset.messageId;
+  fixtureEventStream.channelPost("joined-space-code-general", rootId);
+  const replies = byId.get("thread-replies-list");
+  await waitForUi(() => replies.children[0]?.dataset.messageId === "reaction-reply", "Missing reaction test reply");
+  const timelineRoot = messageCardById(rootId);
+  const drawerRoot = byId.get("thread-root-container").children[0];
+  const reply = replies.children[0];
+  const chip = reactionChip(drawerRoot, "👍");
+  chip.focus();
+  await chip.click();
+  await waitForUi(() => reactionChip(timelineRoot, "👍").textContent === "👍 1" &&
+    chip.getAttribute("aria-pressed") === "true", "A local reaction must update the root in both views");
+  fixtureEventStream.reaction("seed-read-msg-1", { "⚡": ["peer"] });
+  fixtureEventStream.reaction("reaction-reply", { "🎉": ["peer"] });
+  await waitForUi(() => reactionChip(reply, "🎉").textContent === "🎉 1", "Missing thread reaction");
+  if (messageCardById(rootId) !== timelineRoot || replies.children[0] !== reply ||
+      byId.get("thread-root-container").children[0] !== drawerRoot || document.activeElement !== chip ||
+      reactionChip(drawerRoot, "👍") !== chip || !chip.isConnected) {
+    throw new Error("A reaction in this thread or another chat must preserve cards and keyboard focus");
+  }
+  const picker = findNodes(drawerRoot, node => node.classList?.contains("reaction-picker-btn"))[0];
+  await picker.click();
+  const option = findNodes(drawerRoot, node => node.classList?.contains("emoji-option-btn"))[0];
+  option.focus();
+  await document.dispatch("keydown", { key: "Escape" });
+  if (option.isConnected || document.activeElement !== picker || !picker.isConnected || messageCardById(rootId) !== timelineRoot) {
+    throw new Error("Closing a reaction picker should restore its button without rebuilding either view");
+  }
+}
 await openFixtureThread("member-moderation-sample");
 if (threadInput.value !== "Reply only to the other member") {
   throw new Error("Returning to a thread must restore its unsent reply");
