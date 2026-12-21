@@ -643,7 +643,10 @@ revocation across independent installations remain open.
   changes when disconnected or missing ownership information. Only the
   owner can add or remove members. The browser asks the owner to
   [review the recipient](PRIVACY.md#review-a-space-invitation) before granting
-  access. The daemon rejects a changed roster even within the same epoch.
+  access. Interactive terminal invitations now show the full account ID
+  and require a typed decision. Use `--review` to prevent direct grants
+  when input is redirected. The daemon rejects a changed roster even
+  within the same epoch.
   [Thread drafts](PRIVACY.md#replies-in-space-threads)
   stay with their original conversation during delayed sends. Replies remain
   reachable when the original post is deleted or missing. Organization

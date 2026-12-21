@@ -176,10 +176,13 @@ fn send_ipc_to(
         .and_then(|s| s.parse::<u16>().ok())
         .ok_or_else(|| "invalid HTTP status code".to_string())?;
 
-    // Older hosts may return plain text. Browser access errors use fixed guidance
+    // Older hosts may return plain text. Access errors use fixed guidance
     // based on status only, never response content or session identifiers.
     if (path == UI_LOCKDOWN_PATH && status_code == 404)
         || (matches!(path, UI_HANDOFF_PATH | UI_REVOKE_OTHERS_PATH) && status_code != 200)
+        || (status_code != 200
+            && path.starts_with("/api/v1/spaces/")
+            && (path.ends_with("/invite-review") || path.ends_with("/invite-reviewed")))
     {
         return Ok((status_code, Value::Null));
     }
@@ -1543,6 +1546,107 @@ fn request_limits_body(args: &[String]) -> Result<Option<Value>, String> {
     }
 }
 
+fn review_space_invite(data_dir: &Path, sid: &str, cid: &str) -> Result<ExitCode, String> {
+    use std::io::BufRead as _;
+    const INVALID: &str = "Could not verify the Space and recipient. No invitation sent.";
+    const UNKNOWN: &str = "Invitation unconfirmed. Check 'wbg spaces list' before retrying.";
+    const CANCELLED: &str = "Cancelled. No invitation sent.";
+    if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+        return Err("Space invite review requires a terminal for both input and stderr.".into());
+    }
+    let base = format!("/api/v1/spaces/{}", percent_encode_segment(sid));
+    let post = |action: &str, body: Value, failure: &str| -> Result<Value, String> {
+        let (status, reply) =
+            send_ipc_request(data_dir, "POST", &format!("{base}/{action}"), Some(&body))
+                .map_err(|_| failure.to_owned())?;
+        match status {
+            200 => Ok(reply),
+            403 => Err("Check that the Space owner's vault is unlocked and the contact is eligible for an invitation.".into()),
+            404 => Err("Invite review unavailable. Check the Space and contact IDs and update the host if necessary.".into()),
+            409 => Err("The Space or recipient changed. Refresh the member and contact lists and review again.".into()),
+            _ => Err(failure.into()),
+        }
+    };
+    let preview = post("invite-review", json!({"contact_id": cid}), INVALID)?;
+    let review = &preview["review"];
+    let name = preview["space_name"].as_str().ok_or(INVALID)?;
+    let owner = review["owner_id"].as_str().ok_or(INVALID)?;
+    let epoch = review["epoch"].as_u64().filter(|&n| n > 0).ok_or(INVALID)?;
+    let alias = review["alias"].as_str().ok_or(INVALID)?;
+    let verified = review["verified"].as_bool().ok_or(INVALID)?;
+    let mut members = BTreeSet::new();
+    for member in review["members"].as_array().ok_or(INVALID)? {
+        let id = member.as_str().ok_or(INVALID)?;
+        if id.trim().is_empty() || !members.insert(id) {
+            return Err(INVALID.into());
+        }
+    }
+    if preview["space_id"] != sid
+        || preview["contact_id"] != cid
+        || review["space_id"] != sid
+        || review["contact_id"] != cid
+        || name.trim().is_empty()
+        || !members.contains(owner)
+    {
+        return Err(INVALID.into());
+    }
+
+    // Quoted debug strings escape control characters and bidi overrides.
+    eprintln!(
+        "Space {name:?} ({sid:?})\nCurrent members: {}",
+        members.len()
+    );
+    let verification = if verified { "verified" } else { "unverified" };
+    eprintln!("Recipient {alias:?} ({verification})\nFull account ID {cid:?}");
+    let action = if members.contains(cid) {
+        eprintln!(
+            "Already a member. Reissuing immediately resends access, including earlier messages."
+        );
+        "reissue"
+    } else {
+        eprintln!(
+            "Adding this contact immediately grants access to all channels and threads and may reveal earlier messages, even if you never copy the code."
+        );
+        "add"
+    };
+    eprint!("Type '{action}' to confirm or press Enter to cancel. ");
+    io::stderr().flush().map_err(|_| CANCELLED)?;
+    let mut answer = String::new();
+    io::stdin()
+        .lock()
+        .take(16)
+        .read_line(&mut answer)
+        .map_err(|_| CANCELLED)?;
+    if answer
+        .strip_suffix("\r\n")
+        .or_else(|| answer.strip_suffix('\n'))
+        != Some(action)
+    {
+        return Err(CANCELLED.into());
+    }
+    let reply = post(
+        "invite-reviewed",
+        json!({"contact_id": cid, "review": review}),
+        UNKNOWN,
+    )?;
+    if reply.as_object().is_none_or(|fields| fields.len() != 2)
+        || reply["epoch"].as_u64() != Some(epoch)
+        || !reply["space_invite_code"]
+            .as_str()
+            .and_then(|code| code.strip_prefix("WBG0:"))
+            .is_some_and(|code| {
+                !code.is_empty()
+                    && code
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            })
+    {
+        return Err(UNKNOWN.into());
+    }
+    println!("{reply:#}");
+    Ok(ExitCode::SUCCESS)
+}
+
 fn valid_browser_session_id(id: &str) -> bool {
     id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
@@ -2250,14 +2354,28 @@ fn execute_subcommand(
                         )
                     }
                     "invite" => {
+                        let review = take_flag(&mut rest, "--review");
+                        let contact = take_opt(&mut rest, "--contact-id")?;
                         let sid = match take_opt(&mut rest, "--space-id")? {
                             Some(v) => v,
                             None => pop_positional(&mut rest, "space_id")?,
                         };
-                        let cid = match take_opt(&mut rest, "--contact-id")? {
+                        let cid = match contact {
                             Some(v) => v,
                             None => pop_positional(&mut rest, "contact_id")?,
                         };
+                        if !rest.is_empty()
+                            || [&sid, &cid]
+                                .iter()
+                                .any(|id| id.trim().is_empty() || id.starts_with('-'))
+                        {
+                            return Err(
+                                "Use wbg spaces invite SPACE_ID CONTACT_ID [--review].".into()
+                            );
+                        }
+                        if review || io::stdin().is_terminal() {
+                            return review_space_invite(data_dir, &sid, &cid);
+                        }
                         let seg = percent_encode_segment(&sid);
                         (
                             "POST",
@@ -2992,6 +3110,9 @@ fn usage_text() -> &'static str {
         "    Transfer the whole directory or one encrypted line. Import a code only through redirected input.\n",
         "    Exporting a queued text DM does not confirm delivery. Import the returned receipt to confirm it.\n",
         "  spaces <create|list|channel|invite|join|revoke|lift-revocation>\n",
+        "  spaces invite <SPACE_ID> <CONTACT_ID> [--review]\n",
+        "    Terminal input prompts for review. With redirected input, invitations grant access immediately.\n",
+        "    Use --review to require a terminal for input and stderr. Enter cancels.\n",
         "  spaces lift-revocation <SPACE_ID> <MEMBER_ID> --epoch <EPOCH>\n",
         "    Use the current epoch from 'wbg spaces list'. Lifting a revocation grants no access.\n",
         "    A separate invitation can share earlier messages.\n",

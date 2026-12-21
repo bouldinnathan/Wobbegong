@@ -250,8 +250,19 @@ The recipient may see earlier messages even if you never copy the invite
 code. **Reissue invite** resends access to an existing member. If someone
 else changes the roster during review, refresh and review again. The
 daemon also checks the contact’s name and verification status before
-accepting the reviewed invitation. The terminal command `wbg spaces invite`
-and older clients can still issue invitations directly.
+accepting the reviewed invitation.
+
+In development builds after v0.1.4, `wbg spaces invite SPACE_ID CONTACT_ID`
+shows a review by default in an interactive terminal. Check the Space and
+recipient, then type `add` to grant access or `reissue` to resend an existing
+member’s invitation. Press Enter to cancel. The same access and history
+rules apply. Keep the returned code private and out of logs.
+
+Use `wbg spaces invite SPACE_ID CONTACT_ID --review` to require review.
+It stops without granting access if an interactive terminal is unavailable
+or the host lacks review support. **Without `--review`, piped or unattended
+commands can grant access immediately.** Older clients can also grant
+access directly.
 
 ## Development build after v0.1.4 — Space removal
 

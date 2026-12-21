@@ -351,6 +351,67 @@ impl DaemonCore {
         })
     }
 
+    fn invitation_space(rt: &UnlockedRuntime, space_id: &str) -> Result<SpaceRecord> {
+        let space = rt
+            .vault
+            .get_space(space_id)?
+            .ok_or_else(|| DaemonError::NotFound(format!("space {space_id}")))?;
+        if space.owner_id != rt.account_id_str {
+            return Err(DaemonError::Forbidden(
+                "only the Space owner may issue Space member invites".into(),
+            ));
+        }
+        Self::ensure_active_space_member(&space, &rt.account_id_str)?;
+        Ok(space)
+    }
+
+    fn check_space_exclusion(space: &SpaceRecord, contact_id: &str) -> Result<()> {
+        if space.revoked_ids()?.iter().any(|id| id == contact_id) {
+            return Err(DaemonError::Forbidden(
+                "allow invitations again for this removed member before sending an invite".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Read a single local snapshot without allocating a route, creating a
+    /// code, publishing a roster or retrieving the entire address book.
+    pub(crate) async fn review_space_invitation(
+        &self,
+        space_id: &str,
+        contact_id: &str,
+    ) -> Result<serde_json::Value> {
+        if contact_id.is_empty() || contact_id.trim() != contact_id {
+            return Err(DaemonError::InvalidInput("expected a contact ID".into()));
+        }
+        let guard = self.unlocked.lock().await;
+        let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+        let space = Self::invitation_space(rt, space_id)?;
+        Self::check_space_exclusion(&space, contact_id)?;
+        if rt.vault.dm_removed(contact_id)? {
+            return Err(DaemonError::Forbidden(
+                "restore the contact before inviting them".into(),
+            ));
+        }
+        let contact = rt
+            .vault
+            .get_contact(contact_id)?
+            .ok_or_else(|| DaemonError::NotFound("contact".into()))?;
+        let review = crate::types::SpaceInviteReview {
+            space_id: Some(space.space_id.clone()),
+            contact_id: Some(contact.contact_id.clone()),
+            owner_id: space.owner_id.clone(),
+            epoch: space.epoch,
+            members: space.member_ids()?,
+            alias: contact.alias.clone(),
+            verified: contact.verified,
+        };
+        Ok(json!({
+            "space_id": space.space_id, "space_name": space.name,
+            "contact_id": contact.contact_id, "review": review,
+        }))
+    }
+
     /// Invites a known contact into `space_id`, wrapping the active `SpaceEpochKey` for them.
     #[allow(clippy::too_many_lines)]
     pub(crate) async fn invite_space_member(
@@ -372,16 +433,7 @@ impl DaemonCore {
             let mut guard = self.unlocked.lock().await;
             let rt = guard.as_mut().ok_or(DaemonError::VaultLocked)?;
 
-            let mut space = rt
-                .vault
-                .get_space(space_id)?
-                .ok_or_else(|| DaemonError::NotFound(format!("space {space_id}")))?;
-            if space.owner_id != rt.account_id_str {
-                return Err(DaemonError::Forbidden(
-                    "only the Space owner may issue Space member invites".to_string(),
-                ));
-            }
-            Self::ensure_active_space_member(&space, &rt.account_id_str)?;
+            let mut space = Self::invitation_space(rt, space_id)?;
             let mut members = space.member_ids()?;
             let contact = rt.vault.get_contact(&contact_id)?;
             if let Some(mut review) = req.review {
@@ -390,7 +442,15 @@ impl DaemonCore {
                 let mut current = members.clone();
                 current.sort_unstable();
                 review.members.sort_unstable();
-                if review.owner_id != space.owner_id
+                if review
+                    .space_id
+                    .as_ref()
+                    .is_some_and(|id| id != &space.space_id)
+                    || review
+                        .contact_id
+                        .as_ref()
+                        .is_some_and(|id| id != &contact_id)
+                    || review.owner_id != space.owner_id
                     || review.epoch != space.epoch
                     || review.members != current
                     || contact
@@ -403,12 +463,7 @@ impl DaemonCore {
                     ));
                 }
             }
-            if space.revoked_ids()?.contains(&contact_id) {
-                return Err(DaemonError::Forbidden(
-                    "allow invitations again for this removed member before sending an invite"
-                        .into(),
-                ));
-            }
+            Self::check_space_exclusion(&space, &contact_id)?;
 
             let contact =
                 contact.ok_or_else(|| DaemonError::NotFound(format!("contact {contact_id}")))?;

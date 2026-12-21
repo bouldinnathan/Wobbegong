@@ -1252,6 +1252,10 @@ mod tests {
         .unwrap();
         let member = &contact.contact_id;
         assert!(matches!(
+            core.review_space_invitation(removed_space, member).await,
+            Err(DaemonError::Forbidden(_))
+        ));
+        assert!(matches!(
             core.invite_space_member(removed_space, invite()).await,
             Err(DaemonError::Forbidden(_))
         ));
@@ -1290,32 +1294,68 @@ mod tests {
         let before = vault.get_space(removed_space).unwrap().unwrap();
         assert!(before.revoked_ids().unwrap().is_empty());
         assert!(!before.member_ids().unwrap().contains(member));
-        let reviewed = |verified| InviteSpaceMemberRequest {
-            review: Some(crate::types::SpaceInviteReview {
-                owner_id: lifted.owner_id.clone(),
-                epoch: lifted.epoch,
-                members: lifted.members.clone(),
-                alias: contact.alias.clone(),
-                verified,
-            }),
+        let snapshot = core
+            .review_space_invitation(removed_space, member)
+            .await
+            .unwrap();
+        assert!(
+            snapshot
+                == json!({
+                    "space_id": removed_space, "space_name": lifted.name, "contact_id": member,
+                    "review": {
+                        "space_id": removed_space, "contact_id": member,
+                        "owner_id": lifted.owner_id, "epoch": lifted.epoch, "members": lifted.members,
+                        "alias": contact.alias, "verified": contact.verified,
+                    }
+                })
+        );
+        assert_eq!(vault.get_space(removed_space).unwrap().unwrap(), before);
+        let prefix = format!("space-inv:{removed_space}:");
+        assert!(
+            !vault
+                .list_outbox_entries()
+                .unwrap()
+                .iter()
+                .any(|e| e.entry_id.starts_with(&prefix))
+        );
+        let from_review = |review| InviteSpaceMemberRequest {
+            review: Some(serde_json::from_value(review).unwrap()),
             ..invite()
         };
-        assert!(matches!(
-            core.invite_space_member(removed_space, reviewed(!contact.verified))
-                .await,
-            Err(DaemonError::Conflict(_))
-        ));
-        core.invite_space_member(removed_space, reviewed(contact.verified))
+        for (field, value) in [
+            ("verified", json!(!contact.verified)),
+            ("contact_id", json!(lifted.owner_id)),
+            ("space_id", json!(queued[1].0)),
+        ] {
+            let mut changed = snapshot["review"].clone();
+            changed[field] = value;
+            assert!(matches!(
+                core.invite_space_member(removed_space, from_review(changed))
+                    .await,
+                Err(DaemonError::Conflict(_))
+            ));
+        }
+        let reviewed = from_review(snapshot["review"].clone());
+        core.invite_space_member(removed_space, reviewed.clone())
             .await
             .unwrap();
         let after = vault.get_space(removed_space).unwrap().unwrap();
         assert!(after.member_ids().unwrap().contains(member));
         assert_eq!(after.epoch, lifted.epoch);
         assert!(matches!(
-            core.invite_space_member(removed_space, reviewed(contact.verified))
-                .await,
+            core.invite_space_member(removed_space, reviewed).await,
             Err(DaemonError::Conflict(_))
         ));
+        let reissue = core
+            .review_space_invitation(removed_space, member)
+            .await
+            .unwrap();
+        assert!(
+            reissue["review"]["members"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(member))
+        );
         drop(vault);
         restarted.shutdown().await;
     }

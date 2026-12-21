@@ -907,9 +907,16 @@ pub struct InviteSpaceMemberRequest {
 }
 
 /// Space audience and recipient details displayed before an invitation.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpaceInviteReview {
+    /// A host-generated review is bound to the Space and account the owner saw.
+    /// Earlier browser snapshots did not include these two fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<String>,
+    /// Recipient account in the host's review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contact_id: Option<String>,
     /// Owner's account ID.
     pub owner_id: String,
     /// Active Space key epoch.

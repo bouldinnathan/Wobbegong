@@ -2797,8 +2797,37 @@ async fn dispatch_json_route(
             let req: CreateChannelRequest = parse_json_body(body)?;
             to_val(core.create_channel(space_id, req).await?)
         }
-        ("POST", ["api", "v1", "spaces", space_id, "invite"]) => {
+        ("POST", ["api", "v1", "spaces", space_id, "invite-review"]) => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct ReviewRecipient {
+                contact_id: String,
+            }
+            let req: ReviewRecipient = parse_json_body(body)?;
+            core.review_space_invitation(space_id, &req.contact_id)
+                .await
+        }
+        (
+            "POST",
+            [
+                "api",
+                "v1",
+                "spaces",
+                space_id,
+                action @ ("invite" | "invite-reviewed"),
+            ],
+        ) => {
             let req: InviteSpaceMemberRequest = parse_json_body(body)?;
+            if *action == "invite-reviewed"
+                && !req
+                    .review
+                    .as_ref()
+                    .is_some_and(|review| review.space_id.is_some() && review.contact_id.is_some())
+            {
+                return Err(DaemonError::InvalidInput(
+                    "review this Space invitation first".into(),
+                ));
+            }
             to_val(core.invite_space_member(space_id, req).await?)
         }
         ("POST", ["api", "v1", "spaces", space_id, "revoke"]) => {
