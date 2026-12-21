@@ -257,7 +257,7 @@ fn report(name: &str, directory: Option<&Path>) {
 
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
 const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
-const CHECK_PACKAGE: &str = "Restart withheld. Check or repair the installed Wobbegong package, then schedule a new restart.";
+const CHECK_PACKAGE: &str = "Could not verify the installed Wobbegong package. Use the matching /usr/bin/wbg or repair the package before trying again.";
 const RESTART_HELP: &str = "Use wbg updates restart router WHEN, wbg updates restart headless WHEN --lock-vault, or wbg updates cancel router|headless. Use now or a delay in minutes for WHEN.";
 
 fn installer_state_home() -> Option<PathBuf> {
@@ -358,10 +358,16 @@ fn checked_revision<'a>(
     Some(revision)
 }
 
-struct CheckedPackage {
+pub(super) struct CheckedPackage {
     revision: String,
     // Hold the shared directory lock through the service request.
     _notice_lock: Option<fs::File>,
+}
+
+pub(super) fn check_installed_package(
+    expected: Option<&str>,
+) -> Result<CheckedPackage, &'static str> {
+    check_package(&installed_record().ok_or(CHECK_PACKAGE)?, expected)
 }
 
 fn check_package(record: &str, expected: Option<&str>) -> Result<CheckedPackage, &'static str> {
@@ -453,7 +459,7 @@ fn scheduled_restart(args: &[String]) -> Result<(), &'static str> {
 }
 
 fn guarded_restart(role: &str, expected: Option<&str>) -> Result<(), &'static str> {
-    let _package = check_package(&installed_record().ok_or(CHECK_PACKAGE)?, expected)?;
+    let _package = check_installed_package(expected)?;
     user_manager(SYSTEMCTL, &["daemon-reload"])
         .ok_or("Could not reload user service definitions.")?;
     user_manager(
@@ -503,7 +509,7 @@ pub(super) fn manage_restart(action: &str, args: &[String]) -> Result<(), &'stat
         }
         return Ok(());
     };
-    let package = check_package(&installed_record().ok_or(CHECK_PACKAGE)?, None)?;
+    let package = check_installed_package(None)?;
     // Keep failed one-shot jobs visible until a new request replaces them.
     // Never reset the router or headless service's own failure state.
     if restart_failed(role) {

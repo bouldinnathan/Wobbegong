@@ -803,7 +803,9 @@ To connect an independent router to another one later, run
 After checking its fingerprint, copy the full returned address and key into
 the `WBG_ROUTER_BOOTSTRAP` line in `~/.config/wobbegong/router.env`,
 replacing `none`. If you set `XDG_CONFIG_HOME`, use that directory in place
-of `~/.config`. Run `systemctl --user restart wobbegong-router.service`.
+of `~/.config`. For a running development package after v0.1.4, use
+`wbg updates restart router now`. Earlier packages use
+`systemctl --user restart wobbegong-router.service` without the withdrawal check.
 
 ## Choose how this computer helps
 
@@ -832,6 +834,14 @@ or stop the system service.
 | `cancel` | End a drain and restore the previous media pause setting. |
 | `limits` | Edit storage, retention and separate rates for forwarding and serving stored data. Press Enter to keep a value. After saving, you can restart a running router to apply the changes. |
 | `refresh` | Show the current status again. |
+
+For APT and pacman installations, **on** and the restart offered after
+**limits** check the installed package and this login’s
+[saved system withdrawals](#check-a-system-package-notice). If the check
+fails, the menu makes no startup or restart request. You can still save
+limits or stop the router. This check makes no network request. It does
+not cover automatic startup at boot, direct `systemctl` commands or the
+separate user archive installed by `install-router.sh`.
 
 The menu shows only the applicable choices. Pause and drain both survive
 restart. Use `refresh` to check queued work before stopping. Draining keeps

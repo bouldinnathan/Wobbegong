@@ -1175,7 +1175,11 @@ The development CLI checks the same saved restriction before recommending,
 scheduling or requesting a restart. A disposable package and service fixture
 recorded a withdrawal after scheduling. The CLI warned about the installed
 revision, withheld immediate and delayed restarts and requested exactly
-one restart for a newer revision.
+one restart for a newer revision. In Router Settings, a withdrawn package
+could still be stopped and new limits saved. Neither starting it nor
+restarting it after a save reached the service manager. A corrected
+package and the separate user archive could both start. Boot activation
+and direct service commands remain outside these checks.
 
 Development [APT setup](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#updates)
 requires a current or newer revision in the refreshed Wobbegong feed.

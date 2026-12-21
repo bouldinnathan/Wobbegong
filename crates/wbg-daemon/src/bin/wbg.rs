@@ -1401,9 +1401,7 @@ fn router_limits_command(data_dir: &Path, args: &[String]) -> Result<ExitCode, S
         eprintln!("Saved. Restart the managed router using this directory to apply the limits.");
         #[cfg(target_os = "linux")]
         if default_router_directory().as_deref() == Some(data_dir) {
-            eprintln!(
-                "For the installed router, run systemctl --user try-restart wobbegong-router.service"
-            );
+            eprintln!("For an APT or pacman router, run wbg updates restart router now");
         }
     }
     println!("{}", json!(limits));

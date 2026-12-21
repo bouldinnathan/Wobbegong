@@ -14,12 +14,15 @@ use super::{
 const UNIT: &str = "wobbegong-router.service";
 const UPLOADS: &str = "/api/v1/host/relay-uploads";
 
-fn configured() -> bool {
-    let root = env::var_os("XDG_CONFIG_HOME")
+fn config_root() -> Option<PathBuf> {
+    env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
-    root.is_some_and(|p| p.join("wobbegong/router.env").is_file())
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+}
+
+fn configured() -> bool {
+    config_root().is_some_and(|p| p.join("wobbegong/router.env").is_file())
 }
 
 fn systemctl(args: &[&str]) -> Option<String> {
@@ -146,9 +149,51 @@ fn ask(prompt: &str) -> Result<String, String> {
     Ok(input.trim().to_ascii_lowercase())
 }
 
+// install-router.sh uses the same unit name for a separate, per-user
+// archive. A missing package record alone is never proof of that layout.
+fn private_router_service() -> bool {
+    let (Some(config), Some(home)) = (config_root(), env::var_os("HOME")) else {
+        return false;
+    };
+    let unit = config.join("systemd/user").join(UNIT);
+    let daemon = PathBuf::from(home).join(".local/wobbegong-router/bin/wbgd");
+    if !unit.is_file() || !daemon.is_file() || daemon.canonicalize().as_ref().ok() != Some(&daemon)
+    {
+        return false;
+    }
+    let Some(fields) = systemctl(&["show", "--property=FragmentPath,ExecStart,NeedDaemonReload"])
+    else {
+        return false;
+    };
+    let fragment = format!("FragmentPath={}", unit.display());
+    let command = format!("ExecStart={{ path={} ;", daemon.display());
+    fields.lines().any(|line| line == "NeedDaemonReload=no")
+        && fields.lines().any(|line| line == fragment)
+        && fields.lines().any(|line| line.starts_with(&command))
+}
+
+fn activate(args: &[&str]) -> Result<bool, &'static str> {
+    // Keep the withdrawal record locked until the service request finishes.
+    let _package = if private_router_service() {
+        None
+    } else {
+        Some(super::update_status::check_installed_package(None)?)
+    };
+    Ok(systemctl(args).is_some())
+}
+
 fn change_service(enable: bool) {
-    let verb = if enable { "enable" } else { "disable" };
-    let changed = systemctl(&[verb, "--now"]).is_some();
+    let changed = if enable {
+        match activate(&["enable", "--now"]) {
+            Ok(changed) => changed,
+            Err(reason) => {
+                println!("No startup change requested. {reason}");
+                return;
+            }
+        }
+    } else {
+        systemctl(&["disable", "--now"]).is_some()
+    };
     let verified = inspect_service().is_some_and(|state| {
         if enable {
             state.enabled && state.active
@@ -224,12 +269,12 @@ fn change_limits(dir: &Path) -> Result<(), String> {
             "y" | "yes"
         )
     {
-        if systemctl(&["try-restart"]).is_some()
-            && inspect_service().is_some_and(|state| state.active)
-        {
-            println!("Router restarted.");
-        } else {
-            println!("Could not confirm restart. Check systemctl --user status {UNIT}.");
+        match activate(&["try-restart"]) {
+            Err(reason) => println!("Limits saved. No restart requested. {reason}"),
+            Ok(true) if inspect_service().is_some_and(|state| state.active) => {
+                println!("Router restarted.");
+            }
+            Ok(_) => println!("Could not confirm restart. Check systemctl --user status {UNIT}."),
         }
     }
     Ok(())

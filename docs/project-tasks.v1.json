@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-21T07:56:42Z",
+  "updated_at": "2026-12-21T07:59:51Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -85,7 +85,7 @@
       "milestone": "PRODUCTION",
       "title": "Complete independent security review and production hardening",
       "status": "in_progress",
-      "note": "The development installer and wbg updates respect saved Linux withdrawals. An isolated CLI trial blocked immediate and pending restarts after a withdrawal and accepted a corrected revision once. No public notice is active. System automatic updates still require fresh signed feeds. Independent review, notification, licensing and reproduction remain open."
+      "note": "Linux Router Settings and wbg updates check saved system withdrawals. An isolated panel trial blocked starting and restarting a withdrawn package, kept saved limits and allowed stopping, a corrected package and the private user archive. Boot activation and raw systemctl remain outside this check. No public notice is active."
     },
     {
       "id": "P-02",

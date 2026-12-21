@@ -150,6 +150,10 @@ the router identity, local settings, mail and hosted files.
 In development builds after v0.1.4, run `wbg router settings` as the user
 who installed the router and type `limits`. Press Enter to keep a value.
 After saving, the menu offers to restart a running router.
+For APT and pacman installations, starting or restarting here checks the
+installed build and [saved withdrawals](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-a-system-package-notice).
+If the check fails, your new limits stay saved and the running router
+keeps its current limits. You can still stop it with `off`.
 
 For scripts, `wbg router limits` prints the settings for the next start.
 The managed router uses the owner-only file `router-limits.json` in its
