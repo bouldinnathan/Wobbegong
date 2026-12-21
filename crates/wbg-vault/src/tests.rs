@@ -323,7 +323,8 @@ fn sqlcipher_raw_disk_file_contains_zero_plaintext_canaries() {
 #[cfg(target_os = "linux")]
 #[test]
 fn offline_verification_checks_all_pages_without_changing_the_vault() {
-    use std::os::unix::fs::PermissionsExt;
+    use crate::vault::SNAPSHOT_SALT_FILENAME;
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     let dir = TempDir::new().unwrap();
     let path = dir.path();
@@ -405,6 +406,52 @@ fn offline_verification_checks_all_pages_without_changing_the_vault() {
     assert_eq!(visited, 1);
     assert!(!truncated, "deleted attachment was included");
     assert!(snapshot() == before, "account matching changed the profile");
+
+    // Only the stopped verifier may use a snapshot. Restoring the ordinary
+    // salt alongside it or losing the database must never enable writes.
+    let saved = path.join(SNAPSHOT_SALT_FILENAME);
+    let check_inactive = || {
+        let files = snapshot();
+        assert_eq!(VaultDb::inspect_files(path), VaultFiles::Invalid);
+        assert!(!VaultDb::exists(path));
+        assert!(VaultDb::open(path, passphrase).is_err());
+        assert!(VaultDb::open_existing(path, passphrase).is_err());
+        assert!(VaultDb::create_new(path, passphrase).is_err());
+        assert!(
+            VaultDb::create_initialized(path, passphrase, &sample_account("New", 1), &[]).is_err()
+        );
+        assert!(VaultDb::change_passphrase_offline(path, passphrase, b"replacement").is_err());
+        assert!(snapshot() == files, "a live operation changed the snapshot");
+    };
+    assert_eq!(
+        VaultDb::offline_salt_filename(path).unwrap(),
+        VAULT_SALT_FILENAME
+    );
+    fs::rename(&salt_path, &saved).unwrap();
+    assert_eq!(
+        VaultDb::offline_salt_filename(path).unwrap(),
+        SNAPSHOT_SALT_FILENAME
+    );
+    verify().unwrap();
+    check_inactive();
+    fs::write(&salt_path, salt).unwrap();
+    assert!(verify().is_err());
+    check_inactive();
+    fs::remove_file(&salt_path).unwrap();
+    let alias = path.join("alias");
+    fs::rename(&db, &alias).unwrap();
+    assert!(VaultDb::offline_salt_filename(path).is_err());
+    check_inactive();
+    fs::rename(&alias, &db).unwrap();
+    fs::hard_link(&saved, &alias).unwrap();
+    assert!(VaultDb::offline_salt_filename(path).is_err());
+    fs::remove_file(&saved).unwrap();
+    symlink(&alias, &saved).unwrap();
+    assert!(VaultDb::offline_salt_filename(path).is_err());
+    fs::remove_file(&saved).unwrap();
+    fs::rename(&alias, &salt_path).unwrap();
+    assert!(snapshot() == before);
+
     for suffix in ["-journal", "-wal", "-shm"] {
         let journal = path.join(format!("{VAULT_DB_FILENAME}{suffix}"));
         fs::write(&journal, b"pending").unwrap();

@@ -111,6 +111,7 @@
     "crates/wbg-daemon/src/transit_tests.rs",
     "crates/wbg-daemon/src/types.rs",
     "crates/wbg-daemon/src/unfurl.rs",
+    "crates/wbg-daemon/src/vault_snapshot.rs",
     "crates/wbg-daemon/src/video.rs",
     "crates/wbg-daemon/src/youtube.rs",
     "crates/wbg-daemon/tests/daemon_e2e.rs",

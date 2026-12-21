@@ -861,6 +861,43 @@ fn read_hidden_passphrase(prompt: &str) -> Result<Zeroizing<String>, String> {
 }
 
 #[cfg(target_os = "linux")]
+fn snapshot_vault_command(original: &Path, destination: &Path) -> Result<ExitCode, String> {
+    if !io::stdin().is_terminal() {
+        return Err("Use a private interactive terminal. Piped passphrases are disabled.".into());
+    }
+    eprintln!(
+        "Use encrypted storage you control. The encrypted database contains account keys and history. Some settings can reveal router addresses. Media files and the node key are excluded. A snapshot cannot enroll a new device."
+    );
+    let passphrase = read_hidden_passphrase("Original vault passphrase (hidden) ")?;
+    if !valid_passphrase_input(&passphrase) {
+        return Err("Enter a nonempty passphrase of at most 4096 bytes.".into());
+    }
+    wbg_daemon::config::create_vault_snapshot(original, destination, passphrase.as_bytes())
+        .map_err(|error| match error {
+            DaemonError::DataDirInUse => "This vault is in use. Close Wobbegong and stop its headless service before copying it.",
+            DaemonError::InvalidVaultLock | DaemonError::InvalidVault =>
+                "Choose a stopped original vault with its private daemon.lock, vault.db and vault.salt files.",
+            DaemonError::InvalidPassphrase => "Could not unlock the original vault. Check its passphrase.",
+            DaemonError::Conflict(reason) if reason == "snapshot destination exists" =>
+                "The destination already exists. Choose a new folder name. No existing files were replaced.",
+            DaemonError::Conflict(reason) if reason == "snapshot sync uncertain" =>
+                "The snapshot was written but storage could not confirm it was saved. Keep the original and verify the new folder after reconnecting the drive.",
+            DaemonError::InvalidInput(reason) if reason == "pending vault journal" =>
+                "A vault journal is present. Reopen the original and close it normally. Never delete a journal.",
+            DaemonError::InvalidInput(reason) if reason == "unsafe client settings" =>
+                "Could not safely copy the saved client settings. Check ownership, permissions and links. Keep the original.",
+            DaemonError::InvalidInput(reason) if reason == "unsafe snapshot destination" || reason == "invalid backup directory" || reason == "unsafe vault comparison" =>
+                "Choose paths without links. Use a new folder outside the original, under an existing private directory owned by this Linux user.",
+            DaemonError::DiskFull => "Not enough space for the snapshot. Keep the original and choose a drive with more space.",
+            _ => "Could not create and verify the snapshot. Keep the original. Check the vault folder, permissions, storage space and supported filesystem.",
+        })?;
+    println!(
+        "Snapshot saved and verified against the stopped original. Keep the original vault and passphrase. Do not launch a snapshot or rename its files."
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(target_os = "linux")]
 fn verify_vault_command(dir: &Path, options: &[String]) -> Result<ExitCode, String> {
     let mut options = options.to_vec();
     let original = take_opt(&mut options, "--compare-current")?;
@@ -882,9 +919,8 @@ fn verify_vault_command(dir: &Path, options: &[String]) -> Result<ExitCode, Stri
     if !io::stdin().is_terminal() {
         return Err("Use a private interactive terminal. Piped passphrases are disabled.".into());
     }
-    if original.is_none() && wbg_vault::VaultDb::inspect_files(dir) != wbg_vault::VaultFiles::Found
-    {
-        return Err("No complete vault found. Choose the folder containing the matching vault.db and vault.salt files.".into());
+    if original.is_none() && wbg_vault::VaultDb::offline_salt_filename(dir).is_err() {
+        return Err("No complete backup found. Choose the folder with vault.db and exactly one matching salt file (vault.salt or snapshot.salt).".into());
     }
     let expected = if match_account {
         let input = rpassword::prompt_password(
@@ -970,19 +1006,19 @@ fn verify_vault_command(dir: &Path, options: &[String]) -> Result<ExitCode, Stri
             "Could not read the backup media store safely. Check for links, incomplete copies or an unsupported format. Keep the original.",
         DaemonError::InvalidInput(reason) if reason == "inconsistent DM attachment metadata" =>
             "The backup contains inconsistent or unsupported DM attachment details. Keep all copies. The media check could not finish.",
-        DaemonError::InvalidPassphrase => "Could not unlock this copy. Check the backup passphrase and matching vault.db and vault.salt. Keep the original files.",
+        DaemonError::InvalidPassphrase => "Could not unlock this copy. Check the backup passphrase and matching database and salt. Keep the original files.",
         _ => "Could not verify the encrypted database and account. Keep all copies and check the backup source and app version.",
     })?;
     if client_settings {
         println!(
-            "The backup's vault.db and vault.salt exactly match the original supplied for this check. Never run both copies."
+            "The backup's encrypted database and salt exactly match the original supplied for this check. Never run both copies."
         );
         println!(
             "Selected saved client settings match byte for byte. Other profile files were not compared."
         );
     } else if original.is_some() {
         println!(
-            "The backup's vault.db and vault.salt exactly match the original supplied for this check. Other profile files were not compared. Never run both copies."
+            "The backup's encrypted database and salt exactly match the original supplied for this check. Other profile files were not compared. Never run both copies."
         );
     }
     Ok(print_vault_verification(report, match_account))
@@ -3836,6 +3872,7 @@ fn usage_text() -> &'static str {
         "  vault list                List local vault files without starting the daemon\n",
         "  vault list --selected     Inspect the vault selected by the launcher\n",
         "  vault list --under <DIR>  Search a chosen folder and nearby subfolders\n",
+        "  vault snapshot ORIGINAL NEW_DIR  Copy and verify a stopped Linux chat vault and selected settings, excluding media files\n",
         "  vault verify <DIR> [--compare-current ORIGINAL [--client-settings]] [--match-account] [--local-dm-media]  Check a stopped Linux backup read-only\n",
         "    --compare-current ORIGINAL  Compare vault.db and vault.salt with a separate stopped original folder\n",
         "    --client-settings       With --compare-current, also compare selected saved client settings byte for byte\n",
@@ -4321,6 +4358,17 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
     }
     if args.first().is_some_and(|arg| arg == "vault") {
         let (inventory, scan_complete) = match args.as_slice() {
+            [_, action, source, destination] if action == "snapshot"
+                && [source, destination].iter().all(|p| !p.is_empty() && !p.starts_with("--"))
+                && explicit.is_none() && profile.is_none() => {
+                #[cfg(target_os = "linux")]
+                return snapshot_vault_command(Path::new(source), Path::new(destination));
+                #[cfg(not(target_os = "linux"))]
+                return Err("Offline chat snapshots are available on Linux.".into());
+            }
+            [_, action, ..] if action == "snapshot" => {
+                return Err("Usage: wbg vault snapshot ORIGINAL NEW_DIR. Choose both folders explicitly. Enter the passphrase only at the hidden prompt.".into());
+            }
             [_, action, dir, options @ ..] if action == "verify"
                 && !dir.is_empty() && !dir.starts_with("--")
                 && explicit.is_none() && profile.is_none() => {
@@ -4363,7 +4411,7 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
                 return Ok(ExitCode::SUCCESS);
             }
             _ => return Err(
-                "usage: wbg vault list [--selected | --under DIR], wbg vault verify DIR [--compare-current ORIGINAL [--client-settings]] [--match-account] [--local-dm-media], wbg vault remember DIR, or wbg vault forget (see wbg --help)"
+                "usage: wbg vault list [--selected | --under DIR], wbg vault snapshot ORIGINAL NEW_DIR, wbg vault verify DIR [--compare-current ORIGINAL [--client-settings]] [--match-account] [--local-dm-media], wbg vault remember DIR, or wbg vault forget (see wbg --help)"
                     .into(),
             ),
         };
@@ -4510,6 +4558,68 @@ fn stopped_vault_comparison_rejects_stale_copies_busy_or_aliased_inputs() {
     }
     for name in [VAULT_DB_FILENAME, VAULT_SALT_FILENAME] {
         fs::copy(source.join(name), backup.join(name)).unwrap();
+    }
+    {
+        use std::os::unix::fs::MetadataExt;
+        use wbg_daemon::config::create_vault_snapshot;
+        let destination = root.path().join("snapshot");
+        let create = || create_vault_snapshot(&source, &destination, passphrase);
+        let lock = fs::File::open(source.join("daemon.lock")).unwrap();
+        lock.try_lock().unwrap();
+        assert!(matches!(create(), Err(DaemonError::DataDirInUse)));
+        drop(lock);
+        assert!(create_vault_snapshot(&source, &destination, b"wrong").is_err());
+        assert!(create_vault_snapshot(&source, &source.join("inside"), passphrase).is_err());
+        let link = source.join("network-preferences.json");
+        symlink(source.join("vault.db"), &link).unwrap();
+        assert!(create().is_err());
+        fs::remove_file(link).unwrap();
+        assert!(!destination.exists());
+        symlink(&backup, &destination).unwrap();
+        assert!(create().is_err());
+        fs::remove_file(&destination).unwrap();
+
+        let selected = ["media-relay-limit", "transit/router-directory.json"];
+        let excluded = ["hop.key", "daemon-ipc.json", "blocks/media", "unrelated"];
+        for name in selected.into_iter().chain(excluded) {
+            write_atomic_0600(&source.join(name), b"fixture").unwrap();
+        }
+        create().unwrap();
+        assert!(matches!(create(), Err(DaemonError::Conflict(_))));
+        assert_eq!(fs::metadata(&destination).unwrap().mode() & 0o777, 0o700);
+        assert!(!destination.join(VAULT_SALT_FILENAME).exists());
+        assert_eq!(
+            VaultDb::inspect_files(&destination),
+            wbg_vault::VaultFiles::Invalid
+        );
+        assert!(remember_default_vault(&destination).is_err());
+        for name in selected {
+            let path = destination.join(name);
+            assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+            assert_eq!(fs::read(path).unwrap(), b"fixture");
+        }
+        assert!(excluded.iter().all(|name| !destination.join(name).exists()));
+        verify_vault_copy_with_client_settings(
+            &destination,
+            &source,
+            passphrase,
+            Some(&account),
+            false,
+        )
+        .unwrap();
+        assert!(
+            create_vault_snapshot(&destination, &root.path().join("clone"), passphrase).is_err()
+        );
+        assert!(!fs::read_dir(root.path()).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".wbg-incomplete-")
+        }));
+        for name in selected.into_iter().chain(excluded) {
+            fs::remove_file(source.join(name)).unwrap();
+        }
     }
     let snapshot = || {
         fs::read_dir(&backup)

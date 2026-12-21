@@ -1930,6 +1930,11 @@ pub(crate) fn open_profile_blockstore(
 #[cfg(target_os = "linux")]
 #[path = "backup_settings.rs"]
 mod backup_settings;
+#[cfg(target_os = "linux")]
+#[path = "vault_snapshot.rs"]
+mod vault_snapshot;
+#[cfg(target_os = "linux")]
+pub use vault_snapshot::create_vault_snapshot;
 
 // A link back to the original directory is not a separate backup.
 #[cfg(target_os = "linux")]
@@ -2091,36 +2096,62 @@ fn compare_stopped_vaults(
     check_media: bool,
     check_settings: bool,
 ) -> Result<Option<OfflineMediaReport>> {
+    let backup = checked_vault_directory(backup)?;
+    let original = checked_vault_directory(original)?;
+    let backup_lock = lock_vault_copy(&backup)?;
+    let original_lock = lock_vault_copy(&original)?;
+    compare_leased_vaults(
+        (&backup, &backup_lock),
+        (&original, &original_lock),
+        passphrase,
+        expected,
+        check_media,
+        check_settings,
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn checked_vault_directory(path: &Path) -> Result<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = backup_directory(path)?;
+    let meta = fs::symlink_metadata(&dir)?;
+    if meta.uid() != rustix::process::geteuid().as_raw() || meta.mode() & 0o022 != 0 {
+        return Err(DaemonError::InvalidInput("unsafe vault comparison".into()));
+    }
+    Ok(dir)
+}
+
+#[cfg(target_os = "linux")]
+fn compare_leased_vaults(
+    (backup, backup_lock): (&Path, &File),
+    (original, original_lock): (&Path, &File),
+    passphrase: &[u8],
+    expected: Option<&wbg_crypto::AccountId>,
+    check_media: bool,
+    check_settings: bool,
+) -> Result<Option<OfflineMediaReport>> {
     use std::os::unix::fs::MetadataExt;
     use wbg_vault::{VAULT_DB_FILENAME, VAULT_SALT_FILENAME};
-
     let invalid = || DaemonError::InvalidInput("unsafe vault comparison".into());
-    let checked_dir = |path: &Path| -> Result<PathBuf> {
-        let dir = backup_directory(path)?;
-        let meta = fs::symlink_metadata(&dir)?;
-        if meta.uid() != rustix::process::geteuid().as_raw() || meta.mode() & 0o022 != 0 {
-            return Err(invalid());
-        }
-        Ok(dir)
-    };
-    let backup = checked_dir(backup)?;
-    let original = checked_dir(original)?;
     let identity = |meta: &fs::Metadata| (meta.dev(), meta.ino());
-    if identity(&fs::metadata(&backup)?) == identity(&fs::metadata(&original)?) {
+    if identity(&fs::metadata(backup)?) == identity(&fs::metadata(original)?) {
         return Err(invalid());
     }
     // The two leases are nonblocking and held across verification and the
     // final metadata check. Do not create a lock file in either directory.
-    let backup_lock = lock_vault_copy(&backup)?;
-    let original_lock = lock_vault_copy(&original)?;
+    let salt = VaultDb::offline_salt_filename(backup).map_err(|_| invalid())?;
     let mut seen = HashSet::new();
     let mut files = Vec::new();
-    for (dir, lease) in [(&backup, &backup_lock), (&original, &original_lock)] {
+    for (dir, lease, salt) in [
+        (backup, backup_lock, salt),
+        (original, original_lock, VAULT_SALT_FILENAME),
+    ] {
         wbg_vault::vault::require_no_sidecars(dir)?;
         if !seen.insert(identity(&lease.metadata()?)) {
             return Err(invalid());
         }
-        for name in [VAULT_DB_FILENAME, VAULT_SALT_FILENAME] {
+        for name in [VAULT_DB_FILENAME, salt] {
             let path = dir.join(name);
             let file = open_private_local_file(&path).map_err(|_| invalid())?;
             let meta = file.metadata()?;
@@ -2130,15 +2161,15 @@ fn compare_stopped_vaults(
             files.push((path, file, meta));
         }
     }
-    if VaultDb::inspect_files(&original) != VaultFiles::Found {
+    if VaultDb::inspect_files(original) != VaultFiles::Found {
         return Err(invalid());
     }
     let report = if check_media {
         Some(crate::media_inventory::verify_offline_media(
-            &backup, passphrase, expected,
+            backup, passphrase, expected,
         )?)
     } else {
-        verify_stopped_account(&backup, passphrase, expected)?;
+        verify_stopped_account(backup, passphrase, expected)?;
         None
     };
     let mut left = vec![0; 64 * 1024];
@@ -2161,7 +2192,7 @@ fn compare_stopped_vaults(
         }
     }
     if check_settings && matches {
-        backup_settings::compare(&backup, &original)?;
+        backup_settings::compare(backup, original)?;
     }
     // A replacement, appended data or a non-cooperating writer must not
     // turn an earlier prefix match into a positive result.
@@ -2177,13 +2208,16 @@ fn compare_stopped_vaults(
             return Err(invalid());
         }
     }
-    for (dir, lease) in [(&backup, &backup_lock), (&original, &original_lock)] {
-        checked_dir(dir)?;
+    for (dir, lease) in [(backup, backup_lock), (original, original_lock)] {
+        checked_vault_directory(dir)?;
         let lock = fs::symlink_metadata(dir.join(DAEMON_LOCK_FILENAME))?;
         if !is_regular_local_file(&lock) || identity(&lease.metadata()?) != identity(&lock) {
             return Err(invalid());
         }
         wbg_vault::vault::require_no_sidecars(dir)?;
+    }
+    if VaultDb::offline_salt_filename(backup).map_err(|_| invalid())? != salt {
+        return Err(invalid());
     }
     if !matches {
         return Err(DaemonError::Conflict("stopped vault files differ".into()));
@@ -2225,6 +2259,12 @@ pub(crate) fn lock_initialized_profile(dir: &Path) -> Result<File> {
 }
 
 fn lock_data_dir(dir: &Path, create: bool) -> Result<File> {
+    #[cfg(target_os = "linux")]
+    if !matches!(fs::symlink_metadata(dir.join(wbg_vault::vault::SNAPSHOT_SALT_FILENAME)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound)
+    {
+        return Err(DaemonError::InvalidVault);
+    }
     let path = dir.join(DAEMON_LOCK_FILENAME);
     // The file stays in place so all contenders lock the same inode.
     #[cfg(unix)]

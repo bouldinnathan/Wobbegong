@@ -935,7 +935,13 @@ and the [existing import formats](ROADMAP.md#discord-style-dataset-imports).
   copies the selected theme, accent, layout and quiet hours. The
   receiving browser previews each change and can skip any of them.
   Leave layout unchecked when copying to older builds. Linux development
-  builds can [check a stopped vault copy](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-a-stopped-vault-backup)
+  builds can [create a chat snapshot](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#make-a-stopped-chat-snapshot).
+  A stopped chat and its selected settings matched the staged copy.
+  Overwriting the snapshot, selecting it for login and launching it all
+  failed. The snapshot contains sensitive account data. It excludes the
+  node key, IPC credentials and attachment store. There is no automatic
+  restore or replacement enrollment.
+  You can [check a stopped vault copy](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#check-a-stopped-vault-backup)
   without selecting or migrating it. The optional `--match-account` check
   rejected another account’s backup with the same passphrase. Neither
   ID appeared in the output. Even without an ID from the original client,

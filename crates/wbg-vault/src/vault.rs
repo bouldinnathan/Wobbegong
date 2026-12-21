@@ -37,6 +37,9 @@ pub const VAULT_DB_FILENAME: &str = "vault.db";
 /// Default filename for the 16-byte `Argon2id` salt inside a vault directory.
 pub const VAULT_SALT_FILENAME: &str = "vault.salt";
 
+/// Recognized by Linux offline verification only. Its presence prevents live use.
+pub const SNAPSHOT_SALT_FILENAME: &str = "snapshot.salt";
+
 /// Maximum saved Discord channels in one vault.
 pub const DISCORD_ARCHIVE_CHANNEL_LIMIT: i64 = 32;
 /// Maximum combined serialized payload bytes for saved Discord channels.
@@ -613,12 +616,24 @@ impl fmt::Debug for VaultDb {
 }
 
 impl VaultDb {
+    fn require_live_directory(dir: &Path) -> Result<()> {
+        if vault_file_metadata(&dir.join(SNAPSHOT_SALT_FILENAME))?.is_some() {
+            return Err(VaultError::CorruptVault(
+                "a stopped snapshot cannot be used as a live vault".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Checks the named vault files and setup marker without opening a database.
     #[must_use]
     pub fn inspect_files(dir: &Path) -> VaultFiles {
+        if Self::require_live_directory(dir).is_err() {
+            return VaultFiles::Invalid;
+        }
         let db = dir.join(VAULT_DB_FILENAME);
         let salt = dir.join(VAULT_SALT_FILENAME);
-        let (mut db, salt) = match (open_vault_reader(&db), open_vault_reader(&salt)) {
+        let (db, salt) = match (open_vault_reader(&db), open_vault_reader(&salt)) {
             (Ok(None), Ok(None)) => {
                 return if read_setup_salt(dir).is_ok() {
                     VaultFiles::Missing
@@ -635,29 +650,29 @@ impl VaultDb {
             }
             _ => return VaultFiles::Invalid,
         };
-        let page_bytes = u64::from(VAULT_PAGE_BYTES);
-        if !db.metadata().is_ok_and(|metadata| {
-            metadata.len() >= page_bytes && metadata.len().is_multiple_of(page_bytes)
-        }) || read_salt(salt).is_err()
-        {
-            return VaultFiles::Invalid;
-        }
-
-        let mut header = [0; 16];
-        if db.read_exact(&mut header).is_ok()
-            && &header != b"SQLite format 3\0"
-            && header != [0; 16]
-        {
+        if Self::plausible_database(db) && read_salt(salt).is_ok() {
             VaultFiles::Found
         } else {
             VaultFiles::Invalid
         }
     }
 
-    /// Returns `true` if both `vault.db` and `vault.salt` exist in `dir`.
+    fn plausible_database(mut db: fs::File) -> bool {
+        let page_bytes = u64::from(VAULT_PAGE_BYTES);
+        let mut header = [0; 16];
+        db.metadata().is_ok_and(|metadata| {
+            metadata.len() >= page_bytes && metadata.len().is_multiple_of(page_bytes)
+        }) && db.read_exact(&mut header).is_ok()
+            && &header != b"SQLite format 3\0"
+            && header != [0; 16]
+    }
+
+    /// Returns `true` if both live vault files exist and there is no snapshot salt.
     #[must_use]
     pub fn exists(dir: &Path) -> bool {
-        dir.join(VAULT_DB_FILENAME).is_file() && dir.join(VAULT_SALT_FILENAME).is_file()
+        Self::require_live_directory(dir).is_ok()
+            && dir.join(VAULT_DB_FILENAME).is_file()
+            && dir.join(VAULT_SALT_FILENAME).is_file()
     }
 
     /// Opens an existing `SQLCipher` vault in `dir` or initializes a new one if
@@ -672,6 +687,7 @@ impl VaultDb {
     /// [`VaultError::CorruptVault`] if `vault.salt` is missing/malformed for an
     /// existing `vault.db`, or I/O / `SQLCipher` errors.
     pub fn open(dir: &Path, passphrase: &[u8]) -> Result<Self> {
+        Self::require_live_directory(dir)?;
         fs::create_dir_all(dir)?;
         set_dir_permissions_0700(dir)?;
 
@@ -828,6 +844,46 @@ impl VaultDb {
         }
     }
 
+    /// Identifies the single salt for an offline copy after basic file checks.
+    /// This does not authenticate the account or check for pending journals.
+    ///
+    /// # Errors
+    /// Rejects linked paths, missing or malformed files and mixed salt names.
+    #[cfg(target_os = "linux")]
+    pub fn offline_salt_filename(dir: &Path) -> Result<&'static str> {
+        Self::offline_salt(dir).map(|(name, _)| name)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn offline_salt(dir: &Path) -> Result<(&'static str, [u8; VAULT_SALT_LEN])> {
+        use std::os::unix::fs::MetadataExt;
+
+        let invalid = || VaultError::CorruptVault("incomplete or invalid offline vault".into());
+        if dir.as_os_str().is_empty() {
+            return Err(invalid());
+        }
+        let mut path = PathBuf::new();
+        for part in std::path::absolute(dir)?.components() {
+            path.push(part);
+            if !fs::symlink_metadata(&path)?.is_dir() {
+                return Err(invalid());
+            }
+        }
+        let db = open_vault_reader(&path.join(VAULT_DB_FILENAME))?;
+        let live = open_vault_reader(&path.join(VAULT_SALT_FILENAME))?;
+        let snapshot = open_vault_reader(&path.join(SNAPSHOT_SALT_FILENAME))?;
+        let (name, salt) = match (live, snapshot) {
+            (Some(salt), None) => (VAULT_SALT_FILENAME, salt),
+            (None, Some(salt)) => (SNAPSHOT_SALT_FILENAME, salt),
+            (None, None) if db.is_none() => return Err(VaultError::NotInitialized),
+            _ => return Err(invalid()),
+        };
+        if salt.metadata()?.nlink() != 1 || !db.is_some_and(Self::plausible_database) {
+            return Err(invalid());
+        }
+        Ok((name, read_salt(salt)?))
+    }
+
     /// Checks a stopped vault's account record and database integrity without
     /// migrating, repairing or activating it. The caller must hold the exclusive
     /// daemon directory lease with all live connections closed throughout.
@@ -923,10 +979,9 @@ impl VaultDb {
         passphrase: &[u8],
         expected: Option<&wbg_crypto::AccountId>,
     ) -> Result<Connection> {
-        Self::require_existing_files(dir)?;
+        let (_, salt) = Self::offline_salt(dir)?;
         let dir = fs::canonicalize(dir)?;
         require_no_sidecars(&dir)?;
-        let salt = read_exact_salt(&dir.join(VAULT_SALT_FILENAME))?;
         let key = format_sqlcipher_raw_key(&*derive_vault_key(passphrase, &salt)?);
         let conn = open_offline_connection(
             &dir.join(VAULT_DB_FILENAME),
@@ -959,6 +1014,7 @@ impl VaultDb {
             return Err(VaultError::InvalidInput("choose a new passphrase".into()));
         }
         let dir = fs::canonicalize(dir)?;
+        Self::require_live_directory(&dir)?;
         let db = dir.join(VAULT_DB_FILENAME);
         let salt_path = dir.join(VAULT_SALT_FILENAME);
         let salt = read_exact_salt(&salt_path)?;
@@ -1004,6 +1060,7 @@ impl VaultDb {
         verify_offline_pages(&checked)?;
         checked.close().map_err(|(_, err)| err)?;
         fs::File::open(&staged)?.sync_all()?;
+        Self::require_live_directory(&dir)?;
         require_no_sidecars(&dir)?;
         let after = vault_file_metadata(&db)?.ok_or(VaultError::NotInitialized)?;
         if (

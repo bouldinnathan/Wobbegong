@@ -1,4 +1,4 @@
-//! Compare only named client preferences. Never enumerate a backup or
+//! Copy and compare only named client preferences. Never enumerate a backup or
 //! follow instructions, addresses or filenames found inside it.
 
 use super::{
@@ -8,16 +8,21 @@ use super::{
     SERVER_CONFIG_FILENAME,
 };
 use crate::{DaemonError, Result, mesh_access, router_directory};
-use rustix::fs::{Mode, OFlags, open, openat};
+use rustix::fs::{Mode, OFlags, mkdirat, open, openat};
 use rustix::io::Errno;
 use std::collections::HashSet;
 use std::fs::{File, Metadata};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use zeroize::Zeroizing;
 
-type SavedSetting = Option<Zeroizing<Vec<u8>>>;
+#[derive(PartialEq)]
+struct SavedSetting {
+    transit: bool,
+    name: &'static str,
+    bytes: Zeroizing<Vec<u8>>,
+}
 
 const CLIENT: &[(&str, u64)] = &[
     (PROFILE_ROLE_FILENAME, 16),
@@ -82,22 +87,16 @@ impl Inputs {
             Err(_) => return Err(unsafe_settings()),
         };
         let mut settings = Vec::new();
-        for (folder, files) in [
-            (Some(&root), CLIENT),
-            (Some(&root), DIRECTORY),
-            (transit.as_ref(), DIRECTORY),
+        for (folder, files, in_transit) in [
+            (Some(&root), CLIENT, false),
+            (Some(&root), DIRECTORY, false),
+            (transit.as_ref(), DIRECTORY, true),
         ] {
+            let Some(folder) = folder else { continue };
             for &(name, limit) in files {
-                let Some(folder) = folder else {
-                    settings.push(None);
-                    continue;
-                };
                 let file = match openat(folder, name, flags, Mode::empty()) {
                     Ok(fd) => File::from(fd),
-                    Err(Errno::NOENT) => {
-                        settings.push(None);
-                        continue;
-                    }
+                    Err(Errno::NOENT) => continue,
                     Err(_) => return Err(unsafe_settings()),
                 };
                 self.retain(file.try_clone()?, false)?;
@@ -112,26 +111,91 @@ impl Inputs {
                 {
                     return Err(unsafe_settings());
                 }
-                settings.push(Some(bytes));
+                settings.push(SavedSetting {
+                    transit: in_transit,
+                    name,
+                    bytes,
+                });
             }
         }
         Ok(settings)
     }
+
+    fn check_unchanged(&self) -> Result<()> {
+        for (file, before) in &self.opened {
+            let after = file.metadata()?;
+            if before.ctime() != after.ctime()
+                || before.ctime_nsec() != after.ctime_nsec()
+                || before.len() != after.len()
+                || before.modified()? != after.modified()?
+            {
+                return Err(unsafe_settings());
+            }
+        }
+        Ok(())
+    }
+}
+
+// The caller holds both daemon leases, supplies fresh private staging,
+// rechecks the completed snapshot and syncs its root before publication.
+pub(super) fn copy_to_staging(original: &Path, staging: &Path) -> Result<()> {
+    let mut inputs = Inputs::default();
+    let settings = inputs.read(original)?;
+    let private_dir = |dir: File| -> Result<File> {
+        let meta = dir.metadata()?;
+        if meta.uid() != rustix::process::geteuid().as_raw()
+            || meta.mode() & 0o077 != 0
+            || inputs.seen.contains(&(meta.dev(), meta.ino()))
+        {
+            return Err(unsafe_settings());
+        }
+        dir.try_lock().map_err(|_| unsafe_settings())?;
+        Ok(dir)
+    };
+    let safe = OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOCTTY;
+    let directory = safe | OFlags::RDONLY | OFlags::DIRECTORY;
+    let root = private_dir(File::from(
+        open(staging, directory, Mode::empty()).map_err(|_| unsafe_settings())?,
+    ))?;
+    let transit = if settings.iter().any(|entry| entry.transit) {
+        mkdirat(&root, "transit", Mode::RWXU).map_err(std::io::Error::from)?;
+        Some(private_dir(File::from(
+            openat(&root, "transit", directory, Mode::empty()).map_err(|_| unsafe_settings())?,
+        ))?)
+    } else {
+        None
+    };
+    for entry in settings {
+        let parent = if entry.transit {
+            transit.as_ref().ok_or_else(unsafe_settings)?
+        } else {
+            &root
+        };
+        let mut file = File::from(
+            openat(
+                parent,
+                entry.name,
+                safe | OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
+                Mode::RUSR | Mode::WUSR,
+            )
+            .map_err(std::io::Error::from)?,
+        );
+        if !super::is_regular_local_file(&file.metadata()?) {
+            return Err(unsafe_settings());
+        }
+        file.write_all(&entry.bytes)?;
+        file.sync_all()?;
+    }
+    if let Some(transit) = transit {
+        transit.sync_all()?;
+    }
+    inputs.check_unchanged()
 }
 
 pub(super) fn compare(backup: &Path, original: &Path) -> Result<()> {
     let mut inputs = Inputs::default();
     let same = inputs.read(backup)? == inputs.read(original)?;
-    for (file, before) in &inputs.opened {
-        let after = file.metadata()?;
-        if before.ctime() != after.ctime()
-            || before.ctime_nsec() != after.ctime_nsec()
-            || before.len() != after.len()
-            || before.modified()? != after.modified()?
-        {
-            return Err(unsafe_settings());
-        }
-    }
+    inputs.check_unchanged()?;
     if !same {
         return Err(DaemonError::Conflict(
             "stopped client settings differ".into(),

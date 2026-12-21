@@ -280,6 +280,44 @@ the correct passphrase. Avoid restarting, updating or locking the app.
 The check only verifies the open vault. You still need its original files
 to reopen the same account, and a paired browser cannot replace them.
 
+### Make a stopped chat snapshot
+
+Linux development builds after v0.1.4 can save a verified copy of the
+encrypted chat database, its salt and [selected client settings](#compare-saved-client-settings).
+Use **encrypted storage you control**. The database includes account
+keys and message history. Some settings, including router addresses,
+are readable without the vault passphrase. A snapshot can retain messages
+you delete later. It excludes the attachment store, the node key, browser
+sessions and temporary IPC credentials.
+
+1. [Check the passphrase](#check-before-locking-your-last-open-vault)
+   while your account is open. Find the original folder with `wbg vault list`.
+2. Close Wobbegong. If that vault runs as a headless service, stop it with
+   `systemctl --user stop wobbegong-headless.service`.
+3. Enter the original folder and a **new** destination, such as
+   `/media/secure/backups/chat-01`. Its parent must already exist, belong
+   to you and prevent other users from writing there. Use a Linux filesystem
+   with private permissions, locking and atomic directory renames. Do not
+   use links or save inside the original vault.
+
+```sh
+printf 'Original vault folder: ' && IFS= read -r original && [ -n "$original" ] &&
+  printf 'New snapshot folder: ' && IFS= read -r backup && [ -n "$backup" ] &&
+  wbg vault snapshot "$original" "$backup"
+```
+
+Enter the passphrase at the hidden prompt. The command checks the original,
+copies the files privately and compares the result before publishing it
+under the requested name. It refuses to replace an existing destination.
+If interrupted, a hidden `.wbg-incomplete-*` folder can contain private
+data. Protect it as you would the original. Use a new name for a fresh copy.
+
+Keep the original and its passphrase. You can [verify the snapshot](#check-a-stopped-vault-backup)
+later. Its `snapshot.salt` and private `daemon.lock` are intentional. The
+launcher may list this folder as invalid. Never rename the files to launch
+it. A snapshot cannot enroll another device, prove freshness without the
+original or safely roll a live account back. There is no restore command.
+
 ### Check a stopped vault backup
 
 In Linux development builds after v0.1.4, first [check your passphrase](#check-before-locking-your-last-open-vault)
@@ -291,8 +329,10 @@ To check which account the backup belongs to, open **Inspector → Security
 **Account ID** to copy the full ID. Keep it privately for the check.
 Taking the ID from the backup itself would miss a mix-up.
 
-Close Wobbegong and stop the headless service for that vault before
-copying it. Keep the whole profile together on encrypted storage. Include
+For a [chat snapshot](#make-a-stopped-chat-snapshot), use the folder as
+created. For a full manual copy including local media, close Wobbegong
+and stop the headless service for that vault before copying it. Keep
+the whole profile together on encrypted storage. Include
 `vault.db`, `vault.salt` and the original private `daemon.lock`. Preserve
 ownership and permissions. Exclude temporary IPC credentials such as
 `daemon-ipc.json`. Keep the original safe.
@@ -343,7 +383,8 @@ folders owned by your Linux login, without symbolic or hard links.
 
 Enter the original account ID and the backup passphrase at the hidden
 prompts. The development command verifies the backup and compares the
-encrypted `vault.db` and `vault.salt` files byte for byte. It leaves both
+encrypted database and salt byte for byte. For a chat snapshot it compares
+`snapshot.salt` with the original `vault.salt`. It leaves both
 folders untouched and does not change which vault opens next.
 
 - **Match** means those two files are identical to the original you
@@ -355,7 +396,7 @@ folders untouched and does not change which vault opens next.
   any pending journals. Keep the original and make a fresh stopped copy
   once the problem is resolved.
 
-To check the backup's saved DM files too, add `--local-dm-media`. This
+To check a full backup's saved DM files too, add `--local-dm-media`. This
 checks the files referenced by the backup separately. Never run both
 copies as independent clients.
 
