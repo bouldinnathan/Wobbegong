@@ -650,7 +650,10 @@ on each router. It separates message forwarding, mailbox activity, complete
 encrypted copies and part reads, grouped by claim state. An operator can
 [share live totals for one hour](ROUTER_LINKS.md#share-one-hour-of-router-activity)
 with the linked account. Its counters start at zero and stop on unlink,
-restart, expiry or local cancellation. These counts cannot verify capacity
+restart, expiry or local cancellation. On the account computer,
+`wbg nodes report` shows one router’s shared activity and time left.
+It requires a choice for multiple saved links and shows no counts
+outside the sharing window. These counts cannot verify capacity
 or award credit. Independent receipts, sponsorship and disputes remain open.
 
 NODE-09 covers Linux computers explicitly set up as managed routers.

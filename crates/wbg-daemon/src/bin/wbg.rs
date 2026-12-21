@@ -3974,6 +3974,7 @@ fn usage_text() -> &'static str {
         "  nodes link                 Paste a private claim invitation into a hidden terminal prompt\n",
         "  nodes list                 List this account's pending and linked routers\n",
         "  nodes status ID            Check approval, upload settings and uptime\n",
+        "  nodes report [ID]          Show activity shared by one linked router. Omit ID for a single link\n",
         "  nodes traffic ID           Read live totals while the router owner permits sharing\n",
         "  nodes pause|resume ID      Pause or resume new media uploads on a linked router\n",
         "  nodes unlink ID            Ask the router to revoke this account's control\n",

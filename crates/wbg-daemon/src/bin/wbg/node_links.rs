@@ -15,7 +15,7 @@ const CLAIM: &str = "/api/v1/host/router-claim";
 const NODES: &str = "/api/v1/host/nodes";
 const BAD_REPLY: &str = "Unexpected reply. Check the link status before retrying.";
 const CLAIM_USAGE: &str = "Use wbg router claim [start|status|approve|cancel] or wbg router unclaim. Enter codes only at the prompt.";
-const NODES_USAGE: &str = "Use wbg nodes link, list, status ID, traffic ID, pause ID, resume ID, unlink ID or forget ID. Enter invitations only at the prompt.";
+const NODES_USAGE: &str = "Use wbg nodes link, list, status ID, report [ID], traffic ID, pause ID, resume ID, unlink ID or forget ID. Enter invitations only at the prompt.";
 
 fn require_terminal() -> Result<(), String> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
@@ -230,9 +230,64 @@ fn link(dir: &Path) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn only_router(reply: &Value) -> Result<&str, &'static str> {
+    match reply["nodes"].as_array().ok_or(BAD_REPLY)?.as_slice() {
+        [] => Err("No saved routers for this account. Link your own router with wbg nodes link."),
+        [node] if matches!(node["state"].as_str(), Some("linked" | "pending")) => node["id"]
+            .as_str()
+            .filter(|id| valid_id(id))
+            .ok_or(BAD_REPLY),
+        [_] => Err(BAD_REPLY),
+        _ => Err(
+            "Several routers are saved. Run wbg nodes list, then wbg nodes report ID for one router.",
+        ),
+    }
+}
+
+fn print_shared_traffic(elapsed: u64, traffic: &Value) {
+    println!(
+        "Linked router activity over the last {}m {}s",
+        elapsed / 60,
+        elapsed % 60
+    );
+    println!(
+        "Forwarded envelopes      {} ({} bytes)",
+        traffic["forwarded"], traffic["forwarded_bytes"]
+    );
+    println!(
+        "Mailbox collections      {} envelopes",
+        traffic["mailbox_collected"]
+    );
+    println!(
+        "Encrypted copies saved   {} ({} bytes)",
+        traffic["replicas_stored"], traffic["replica_bytes_stored"]
+    );
+    println!(
+        "Encrypted parts read     {} ({} bytes)",
+        traffic["replica_chunks_read"], traffic["replica_bytes_read"]
+    );
+    println!(
+        "Sharing ends in at most {}m {}s.",
+        (3600 - elapsed) / 60,
+        (3600 - elapsed) % 60
+    );
+    println!(
+        "These router-wide counts overlap and include retries. They do not prove delivery or earn credit."
+    );
+}
+
 pub(super) fn account(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
+    let saved;
+    let report = args.first().is_some_and(|arg| arg == "report");
     let (action, id) = match args {
         [action] if action == "link" => return link(dir),
+        [_] if report => {
+            // Resolve only against this local vault. Never poll every router
+            // or choose arbitrarily between a pending link and a live one.
+            saved = post(dir, NODES, json!({ "action": "list" }))?;
+            ("traffic", only_router(&saved)?)
+        }
+        [_, id] if report && valid_id(id) => ("traffic", id.as_str()),
         [action] if action == "list" => {
             let reply = post(dir, NODES, json!({ "action": "list" }))?;
             let mut nodes = Vec::new();
@@ -297,6 +352,10 @@ pub(super) fn account(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
             ] {
                 traffic[key] = json!(reply["traffic"][key].as_u64().ok_or(BAD_REPLY)?);
             }
+            if report {
+                print_shared_traffic(elapsed, &traffic);
+                return Ok(ExitCode::SUCCESS);
+            }
             output["traffic"] = traffic;
             output["elapsed_seconds"] = json!(elapsed);
             output["verified_for_credit"] = json!(false);
@@ -313,7 +372,9 @@ pub(super) fn account(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
         (_, "pending" | "unavailable") => false,
         _ => return Err(BAD_REPLY.into()),
     };
-    println!("{output}");
+    if !report {
+        println!("{output}");
+    }
     if !confirmed {
         match state {
             "pending" => eprintln!(
@@ -332,4 +393,15 @@ pub(super) fn account(dir: &Path, args: &[String]) -> Result<ExitCode, String> {
         return Ok(ExitCode::FAILURE);
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[test]
+fn report_needs_one_unambiguous_link() {
+    let id = "router-0123456789abcdef";
+    let linked = json!({"id":id, "state":"linked"});
+    let pending = json!({"id":"router-0000111122223333", "state":"pending"});
+    assert_eq!(only_router(&json!({"nodes":[linked]})), Ok(id));
+    assert!(only_router(&json!({"nodes":[]})).is_err());
+    assert!(only_router(&json!({"nodes":[linked, pending]})).is_err());
+    assert!(only_router(&json!({"nodes":[{"id":"unexpected", "state":"linked"}]})).is_err());
 }

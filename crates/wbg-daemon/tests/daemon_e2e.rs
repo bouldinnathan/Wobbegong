@@ -2449,8 +2449,35 @@ async fn router_claim_requires_both_hosts_and_survives_restart_until_revoked() {
         "linked"
     );
     // Linking alone gives no access to the host's history or even idle totals.
+    let check_report = async |sharing: bool| {
+        let profile = profile.clone();
+        let out = tokio::task::spawn_blocking(move || {
+            Command::new(env!("CARGO_BIN_EXE_wbg"))
+                .arg("--data-dir")
+                .arg(profile)
+                .args(["nodes", "report"])
+                .output()
+                .unwrap()
+        })
+        .await
+        .unwrap();
+        assert_eq!(out.status.success(), sharing);
+        let text = String::from_utf8(out.stdout).unwrap();
+        if sharing {
+            assert!(
+                text.contains("Forwarded envelopes") && text.contains("Encrypted copies saved")
+            );
+            assert!(text.contains("do not prove delivery or earn credit"));
+            assert!(!text.contains(id) && !text.contains(&pin));
+        } else {
+            assert!(text.is_empty());
+            assert!(String::from_utf8_lossy(&out.stderr).contains("wbg router traffic share"));
+        }
+    };
     assert_eq!(api.post(nodes, command("traffic")).await, private);
+    check_report(false).await;
     assert_eq!(owner.post(host, share.clone()).await, sharing);
+    check_report(true).await;
     let left = owner.get(traffic).await.1["sharing_seconds_left"]
         .as_u64()
         .unwrap();
@@ -2474,6 +2501,7 @@ async fn router_claim_requires_both_hosts_and_survives_restart_until_revoked() {
         (200, json!({"state":"private","sharing_seconds_left":0}))
     );
     assert_eq!(api.post(nodes, command("traffic")).await, private);
+    check_report(false).await;
     assert_eq!(owner.post(host, share.clone()).await, sharing);
     assert_eq!(
         api.post(nodes, command("pause")).await.1["uploads_paused"],
