@@ -1314,16 +1314,13 @@
   }
 
   function computeActiveDomainLabel() {
-    if (state.homeDomain) {
-      return state.homeDomain;
-    }
-    if (state.relayAddr) {
-      return stripDefaultRelayPort(state.relayAddr);
-    }
-    if (state.connectedPeers.length > 0) {
-      return stripDefaultRelayPort(state.connectedPeers[0]);
-    }
-    return "";
+    return state.homeDomain || stripDefaultRelayPort(state.relayAddr);
+  }
+
+  function homeRelayEndpoint() {
+    // Home labels omit legacy port 8080. A newly typed host uses 19410.
+    const label = computeActiveDomainLabel();
+    return !label || /:\d+$/.test(label) ? label : label + ":8080";
   }
 
   function computeLocalHandleAddress() {
@@ -2138,7 +2135,7 @@
     backdrop.classList.remove("hidden");
     activeModal = el(modalId);
     if (modalId === "modal-mesh") {
-      el("server-domain-input").value = computeActiveDomainLabel();
+      el("server-domain-input").value = homeRelayEndpoint();
     }
     for (const id of MODAL_IDS) {
       const card = el(id);
@@ -3323,8 +3320,8 @@
     if (Array.isArray(status.peers)) {
       state.connectedPeers = status.peers.map(String);
     }
-    if (status.home_domain !== undefined && status.home_domain !== null && String(status.home_domain).trim()) {
-      state.homeDomain = String(status.home_domain).trim();
+    if (status.home_domain !== undefined) {
+      state.homeDomain = String(status.home_domain ?? "").trim();
     }
     if (status.relay_addr !== undefined) {
       state.relayAddr = String(status.relay_addr ?? "").trim();
@@ -5137,8 +5134,8 @@
       if (data.listen_addr) {
         state.listenAddr = String(data.listen_addr);
       }
-      if (data.home_domain) {
-        state.homeDomain = String(data.home_domain);
+      if (data.home_domain !== undefined) {
+        state.homeDomain = String(data.home_domain ?? "").trim();
       }
       if (data.relay_addr !== undefined) {
         state.relayAddr = String(data.relay_addr ?? "");
@@ -17370,6 +17367,15 @@
     return { host: port ? address.slice(0, port.index) : address, port: port?.[1] || "19410" };
   }
 
+  function looksLikeRelayInvitation(raw) {
+    const parts = /^([^#\s]+)#[^#\s]+$/.exec(raw);
+    if (!parts || /^WBG0:/i.test(raw)) return false;
+    const { host, port } = relayHostAndPort(parts[1]);
+    // Leave exact address and key verification to the daemon.
+    return /^(?:[a-z0-9_][a-z0-9._-]*|\[[a-f0-9:.]+\])$/i.test(host) &&
+      Number(port) > 0 && Number(port) <= 65535 && parts[1] !== host + ":";
+  }
+
   // Keep enrollment and relay selection on the same proof and recovery path.
   function bindRelayForm(formId, inputId, submit, signup = false) {
     const form = el(formId);
@@ -17409,9 +17415,9 @@
     const invite = action("Use an invitation", () => {
       invitation = !invitation;
       invite.textContent = invitation ? "Use a host" : "Use an invitation";
-      input.placeholder = invitation ? "host:port#public_key" : placeholder;
+      input.placeholder = invitation ? "host#public_key or host:port#public_key" : placeholder;
       note.textContent = invitation ?
-        "Paste the operator’s full relay address and public key. Contact invites are separate." : "";
+        "Paste the operator’s router invitation. The default is TCP 19410. Contact invites are separate." : "";
       input.focus();
       input.select();
     });
@@ -17439,8 +17445,8 @@
       event.preventDefault();
       if (busy) return;
       const raw = signup && androidWebView && !state.relayPreviewEnabled ? "" : input.value.trim();
-      if (invitation && !/^[^#\s]+:[0-9]+#[^#\s]+$/.test(raw)) {
-        note.textContent = "Use the full host:port#public_key from the operator, or choose Use a host.";
+      if (invitation && !looksLikeRelayInvitation(raw)) {
+        note.textContent = "Use host#public_key or host:port#public_key from the operator, or choose Use a host.";
         input.focus();
         return;
       }
@@ -17615,43 +17621,18 @@
     if (!cleaned) {
       return;
     }
-    try {
-      const res = await apiRequest("POST", "/api/v1/server/select", { domain: cleaned });
-      if (!applyStatusFields(res)) {
-        return;
-      }
-      if (!state.homeDomain) {
-        state.homeDomain = stripDefaultRelayPort(cleaned);
-      }
-      renderTopRibbon();
-      renderMeshModalList();
-      renderLocalAccountFooter();
-      updateSecurityInspector();
-      showToast("Switched active server domain to " + computeActiveDomainLabel(), "success");
-    } catch (err) {
-      if (err && err.status === 404) {
-        const sockAddr = choose(cleaned.indexOf(":") >= 0, cleaned, cleaned + ":8080");
-        const fallbackRes = await apiRequest("POST", "/api/v1/peers/connect", {
-          addr: sockAddr,
-          relay: true,
-        });
-        state.homeDomain = stripDefaultRelayPort(cleaned);
-        if (Array.isArray(fallbackRes.peers)) {
-          state.connectedPeers = fallbackRes.peers.map(String);
-          state.peerCount = state.connectedPeers.length;
-        } else {
-          state.connectedPeers.push(sockAddr);
-          state.peerCount += 1;
-        }
-        renderTopRibbon();
-        renderMeshModalList();
-        renderLocalAccountFooter();
-        updateSecurityInspector();
-        showToast("Connected relay domain: " + state.homeDomain, "success");
-        return;
-      }
-      throw err;
+    const res = await apiRequest("POST", "/api/v1/server/select", { domain: cleaned });
+    if (!applyStatusFields(res)) {
+      return;
     }
+    if (!state.homeDomain) {
+      state.homeDomain = stripDefaultRelayPort(cleaned);
+    }
+    renderTopRibbon();
+    renderMeshModalList();
+    renderLocalAccountFooter();
+    updateSecurityInspector();
+    showToast("Switched active server domain to " + computeActiveDomainLabel(), "success");
   }
 
   async function resolveContactByHandle(rawAddress, rawAlias) {

@@ -4016,6 +4016,7 @@ if (process.argv.includes("--android-wifi")) {
   const address = "192.168.1.3:19410";
   const pin = address + "#" + "k".repeat(43);
   const urls = [], posts = [];
+  let retryPin;
   const status = { unlocked: true, vault_exists: true, relay_preview_enabled: true,
     account: { account_id: "WBG0:test", alias: "Tester" }, relay_connections: { entries: [] } };
   window.navigator = { userAgent: "WobbegongAndroidTest" };
@@ -4040,6 +4041,12 @@ if (process.argv.includes("--android-wifi")) {
     if (path === "/api/v1/status") return Response.json(status);
     if (path === "/api/v1/network") return Response.json({ ...networkFixture,
       active_mode: "relay_only", mode: "relay_only", android_wifi_scan_allowed: true });
+    if (retryPin && path === "/api/v1/server/preview") {
+      return Response.json({ peer_spec: retryPin, needs_approval: false });
+    }
+    if (retryPin && path === "/api/v1/server/select") {
+      return Response.json({ error: "not_found" }, { status: 404 });
+    }
     if (path === "/api/v1/server/preview") return Response.json({
       address, peer_spec: pin, needs_approval: true, fingerprint: "SHA256:" + "a".repeat(43) });
     if (path === "/api/v1/server/select") return Response.json({ ...status, relay_addr: address });
@@ -4105,6 +4112,43 @@ if (process.argv.includes("--android-wifi")) {
   if (posts.length !== 2 || posts[1][0] !== "/api/v1/server/select" || posts[1][1].domain !== pin ||
       !section.classList.contains("hidden") || hints.children.length) {
     throw new Error("Only the reviewed pin may be selected, and further discovery must stop");
+  }
+
+  const input = byId.get("server-domain-input");
+  const submit = () => byId.get("server-domain-form").dispatch("submit");
+  const reopen = async (home_domain, relay_addr) => {
+    Object.assign(status, { home_domain, relay_addr, peers: ["127.0.0.1:12345"] });
+    await byId.get("capability-override-form").dispatch("submit");
+    await byId.get("mesh-status-pill").click();
+    posts.length = 0;
+  };
+  await reopen(null, null);
+  if (input.value) throw new Error("A direct peer must never be suggested as Home");
+  await reopen("[2001:db8::5]:20123", address);
+  if (input.value !== "[2001:db8::5]:20123") throw new Error("Keep the selected Home port");
+  await reopen("[2001:db8::5]", address);
+  const oldHome = "[2001:db8::5]:8080";
+  if (input.value !== oldHome) throw new Error("Restore the legacy port before previewing Home");
+  const expectSelection = async (typed, approved) => {
+    retryPin = approved;
+    await submit();
+    if (posts.length !== 2 || posts[0][0] !== "/api/v1/server/preview" || posts[0][1].domain !== typed ||
+        posts[1][0] !== "/api/v1/server/select" || posts[1][1].domain !== approved ||
+        byId.get("mesh-modal-domain").textContent !== "[2001:db8::5]") {
+      throw new Error("A failed Home selection must retain the reviewed pin and never try another connection");
+    }
+    posts.length = 0;
+  };
+  await expectSelection(oldHome, oldHome + "#" + "a".repeat(43));
+  await findNodes(byId.get("server-domain-input-actions"), n => n.textContent === "Use an invitation")[0].click();
+  for (const invalid of ["host", "WBG0:contact", "host:bad#key", "host#"]) {
+    input.value = invalid;
+    await submit();
+  }
+  if (posts.length) throw new Error("Malformed and contact invitations must not contact a router");
+  for (const host of ["relay.test", "2001:db8::6"]) {
+    input.value = host + "#" + "k".repeat(43);
+    await expectSelection(input.value, (host.includes(":") ? "[" + host + "]" : host) + ":19410#" + "k".repeat(43));
   }
   process.exit(0);
 }
@@ -4499,6 +4543,9 @@ if (!collectText(byId.get("toast-container")).includes("The saved relay list is 
 relayPinsFull = false;
 damagedRelayPins = true;
 await byId.get("mesh-status-pill").click();
+if (byId.get("server-domain-input").value !== "relay.thedead.dog:8080") {
+  throw new Error("Mesh must reopen the selected Home endpoint even when the primary is different");
+}
 await waitForUi(() => relayReconnect.textContent.includes("Restore a valid relays.json"),
   "Opening Mesh should explain why new connections are paused");
 if (byId.get("mesh-peers-list").children[0].textContent !== "relay.thedead.dog:8080 · Primary relay") {

@@ -413,6 +413,11 @@ the router identity and the client reconnected on TCP 19410.
 
 - [x] NET-01 [released] Persist offline mode and routing privacy choices. Block silent single-relay fallback in strict mode and label degraded routes otherwise.
 - [x] NET-02 [released] Add retry, change port, invitation and offline choices. Show lock, approval, direct or relayed connections, pending messages and recovery.
+
+  In development builds, opening Mesh keeps the saved Home port, including
+  TCP 8080. New hosts and pinned invitations without ports use TCP 19410.
+  A failed Home selection no longer falls back to a peer connection.
+
 - [x] NET-03 Separate disconnect, forget, block and verified key replacement. Keep old trust and queued data if replacement fails.
 - [x] NET-04 Include a pinned address in router invitations. Refuse mismatches and unknown unattended hosts until approved.
 - [x] NET-05 Enforce connection-bound permissions. Expire and withdraw public handles and explain residual metadata visible to operators.

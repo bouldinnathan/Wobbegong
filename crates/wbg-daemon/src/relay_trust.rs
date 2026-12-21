@@ -16,10 +16,13 @@ pub const ROUTER_PORT: u16 = 19410;
 
 fn setup_endpoint(raw: &str) -> Result<String> {
     let raw = raw.trim();
-    let endpoint = if raw.parse::<std::net::Ipv6Addr>().is_ok() {
-        format!("[{raw}]:{ROUTER_PORT}")
-    } else if !raw.contains('#') && (!raw.contains(':') || raw.ends_with(']')) {
-        format!("{raw}:{ROUTER_PORT}")
+    // Only the address determines the port. Preserve the complete pin
+    // suffix for validation, including malformed or repeated separators.
+    let (address, suffix) = raw.split_at(raw.find('#').unwrap_or(raw.len()));
+    let endpoint = if address.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{address}]:{ROUTER_PORT}{suffix}")
+    } else if !address.contains(':') || address.ends_with(']') {
+        format!("{address}:{ROUTER_PORT}{suffix}")
     } else {
         raw.to_owned()
     };
@@ -179,6 +182,22 @@ mod tests {
         assert_eq!(setup_endpoint("10.0.0.5").unwrap(), "10.0.0.5:19410");
         assert_eq!(setup_endpoint("::1").unwrap(), "[::1]:19410");
         assert_eq!(setup_endpoint("[::1]:8080").unwrap(), "[::1]:8080");
+        let tmp = tempfile::tempdir().unwrap();
+        for (host, expected) in [
+            ("Relay.Example", "relay.example:19410"),
+            ("10.0.0.5", "10.0.0.5:19410"),
+            ("::1", "[::1]:19410"),
+            ("[::1]", "[::1]:19410"),
+            ("[::1]:8080", "[::1]:8080"),
+        ] {
+            let pinned = RouteHop::new(host, [7; 32]).to_peer_spec();
+            assert_eq!(
+                connection_pin(tmp.path(), &pinned).unwrap().unwrap(),
+                RouteHop::new(expected, [7; 32]).to_peer_spec()
+            );
+        }
+        assert!(setup_endpoint("relay.example#").is_err());
+        assert!(setup_endpoint("relay.example#bad#extra").is_err());
         assert!(setup_endpoint("example.org:0").is_err());
         assert!(setup_endpoint("https://example.org").is_err());
     }

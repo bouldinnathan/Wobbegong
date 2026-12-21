@@ -412,6 +412,14 @@ Bob can use a hostname and a different port to reach Alice’s router while
 Alice uses its local address. Forwarding uses the live connection to the
 verified router. A changed key needs a separate identity check.
 
+In development builds, entering a new host such as `router.example` uses
+TCP 19410. A router invitation with a key and no port uses the same
+default. For any other port, include it explicitly, as in
+`router.example:8080` or `[2001:db8::5]:8080`. The editable **Home relay**
+field keeps that port when you reopen Mesh, even when the account label
+omits it. A failed Home selection leaves the previous choice in place
+and does not trigger a separate peer connection.
+
 ## Change a client’s trust in a router
 
 In the development build, unlock your client and open **Mesh**. These
