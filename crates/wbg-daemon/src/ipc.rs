@@ -2671,6 +2671,10 @@ async fn dispatch_json_route(
             let req: ConnectPeerRequest = parse_json_body(body)?;
             to_val(core.connect_peer(req).await?)
         }
+        ("POST", ["api", "v1", "peers", "add-relay"]) => {
+            let req: RelayPinRequest = parse_json_body(body)?;
+            to_val(core.add_relay(req).await?)
+        }
         (
             "POST",
             [

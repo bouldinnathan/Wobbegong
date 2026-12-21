@@ -70,7 +70,7 @@ impl DaemonCore {
         // development. Do not run general peer discovery to resolve a name.
         if local && connect_local && !self.network.relay_only() {
             let peer = self
-                .connect_with_saved_relay_key(&spec, Some(true), false)
+                .connect_with_saved_relay_key(&spec, Some(true), RelayChoice::Lookup)
                 .await?;
             return Ok(peer.to_route_hop());
         }

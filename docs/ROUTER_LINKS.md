@@ -420,6 +420,33 @@ field keeps that port when you reopen Mesh, even when the account label
 omits it. A failed Home selection leaves the previous choice in place
 and does not trigger a separate peer connection.
 
+### Add a backup without switching routers
+
+In development builds after v0.1.4, unlock the client and open **Mesh →
+Connect another router**. Enter the host and confirm its fingerprint, or
+paste the operator’s verified invitation. Wobbegong keeps the working
+primary and adds the new router after the existing saved choices. If
+there is no working primary, an available router takes that role.
+The **Home relay** setting stays the same.
+
+To do this from a private terminal on the client, run the command below.
+Enter a hostname or IP address at the prompt. Add the port if it differs
+from TCP 19410. For a service with an explicitly selected vault, put
+`--service-vault` before `peers`.
+
+```sh
+printf 'Backup Wobbegong router: ' && IFS= read -r router && [ -n "$router" ] && wbg peers add-relay "$router"
+```
+
+**Make primary** changes your return route for this run. Selecting a
+different **Home relay** or using `wbg peers connect HOST --relay` can
+also switch the route. If the new router has no link to your contact’s
+router, a message can arrive but its delivery receipt can get stuck.
+Choose **Make primary** on the previous working router and check
+**Pending messages**. Allow time for retries before sending another
+copy. Ask both operators to check `wbg router links` before switching
+again. Adding a backup does not link the two routers to each other.
+
 ## Change a client’s trust in a router
 
 In the development build, unlock your client and open **Mesh**. These

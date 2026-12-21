@@ -365,6 +365,13 @@ enum OutboxPass {
     Rebind,
 }
 
+#[derive(Clone, Copy)]
+enum RelayChoice<'a> {
+    Primary,
+    Backup(&'a watch::Receiver<()>),
+    Lookup,
+}
+
 /// Shared headless daemon state coordinating overlay, DHT, `BlockStore`, and `VaultDb`.
 pub(crate) struct DaemonCore {
     handle_publish_lock: Mutex<()>,
@@ -1815,7 +1822,7 @@ impl DaemonCore {
         if let Some((dial_addr, _)) = requested_home {
             let _ = tokio::time::timeout(
                 Duration::from_secs(4),
-                self.connect_peer_inner(&dial_addr, Some(true), true, true),
+                self.connect_peer_inner(&dial_addr, Some(true), RelayChoice::Primary),
             )
             .await;
         }
@@ -2932,14 +2939,25 @@ impl DaemonCore {
         &self,
         req: ConnectPeerRequest,
     ) -> Result<ConnectPeerResponse> {
-        self.connect_peer_inner(&req.addr, req.relay, true, true)
+        self.connect_peer_inner(&req.addr, req.relay, RelayChoice::Primary)
+            .await
+    }
+
+    pub(crate) async fn add_relay(&self, req: RelayPinRequest) -> Result<ConnectPeerResponse> {
+        if self.config.relay_enabled {
+            return Err(DaemonError::Forbidden(
+                "adding a backup relay requires client mode".into(),
+            ));
+        }
+        let session = self.vault_session().await?;
+        self.connect_peer_inner(&req.peer_spec, Some(true), RelayChoice::Backup(&session))
             .await
     }
 
     pub(crate) async fn select_server(&self, req: SelectServerRequest) -> Result<StatusResponse> {
         let (dial_addr, display_domain) = normalize_relay_endpoint(req.domain.trim())?;
         let _ = self
-            .connect_peer_inner(&dial_addr, Some(true), true, true)
+            .connect_peer_inner(&dial_addr, Some(true), RelayChoice::Primary)
             .await?;
         save_home_domain(&self.config.data_dir, &display_domain)?;
         *self.home_domain.lock().await = Some(display_domain);
@@ -3125,8 +3143,7 @@ impl DaemonCore {
         &self,
         raw_addr: &str,
         relay_override: Option<bool>,
-        remember_selection: bool,
-        make_primary: bool,
+        choice: RelayChoice<'_>,
     ) -> Result<ConnectPeerResponse> {
         let (dial_addr, _display_domain) = normalize_relay_endpoint(raw_addr.trim())?;
         if self.config.private_router_directory
@@ -3136,19 +3153,27 @@ impl DaemonCore {
             return Err(DaemonError::RemoteTransportDisabled);
         }
 
-        // Keep pin selection and persistence together while allowing automatic readers to dial
-        // independently. Release the guard before publishing or running another discovery round.
-        let connect =
-            self.connect_with_saved_relay_key(&dial_addr, relay_override, remember_selection);
-        let peer_entry = if remember_selection {
+        // Keep pin selection and persistence together. Release the guard
+        // before publishing or running another discovery round.
+        let peer_entry = {
             let _pins = self.relay_pins.write().await;
-            connect.await?
-        } else {
-            let _pins = self.relay_pins.read().await;
-            connect.await?
+            if let RelayChoice::Backup(session) = choice {
+                require_vault_session(session)?;
+                if parse_peer_spec(&dial_addr)?.1.is_none() {
+                    return Err(DaemonError::InvalidInput(
+                        "confirm the relay fingerprint first".into(),
+                    ));
+                }
+            }
+            self.connect_with_saved_relay_key(&dial_addr, relay_override, choice)
+                .await?
         };
-        self.finish_peer_connection(peer_entry, relay_override, make_primary)
-            .await
+        self.finish_peer_connection(
+            peer_entry,
+            relay_override,
+            matches!(choice, RelayChoice::Primary),
+        )
+        .await
     }
 
     async fn finish_peer_connection(
@@ -3186,9 +3211,10 @@ impl DaemonCore {
         &self,
         dial_addr: &str,
         relay_override: Option<bool>,
-        remember_selection: bool,
+        choice: RelayChoice<'_>,
     ) -> Result<PeerEntry> {
         let saved = read_saved_relays(&self.config.data_dir)?;
+        let remember_selection = !matches!(choice, RelayChoice::Lookup);
         if self.network.saved_only()
             && !remember_selection
             && saved_relay_at(&saved, &parse_peer_spec(dial_addr)?.0).is_none()
@@ -3213,7 +3239,14 @@ impl DaemonCore {
             crate::mesh_access::check(&self.overlay, Some(&entry.hop_x25519_pk))?;
             if select_relay && entry.relay_capable {
                 let pin = entry.to_route_hop().to_peer_spec();
-                save_connected_relay(&self.config.data_dir, &pin)?;
+                // An additional storage or standby connection must not
+                // silently move the return route now or after restart.
+                if let RelayChoice::Backup(session) = choice {
+                    require_vault_session(session)?;
+                    append_saved_relay(&self.config.data_dir, &pin)?;
+                } else {
+                    save_connected_relay(&self.config.data_dir, &pin)?;
+                }
             }
             Ok(())
         };

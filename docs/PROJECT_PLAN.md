@@ -276,6 +276,15 @@ targets. Publishing a signed update still requires owner approval.
   available. Locally queued DMs and pending receipts can resume early.
   A message already forwarded or stored keeps its normal retry schedule.
 
+  In development builds, [adding a backup](ROUTER_LINKS.md#add-a-backup-without-switching-routers)
+  preserves the primary return address and the saved router order.
+  Selecting a different Home or choosing **Make primary** still switches
+  the route. An unlinked primary can leave a receipt waiting even if
+  the message arrived. After two unlinked additions and one outage, the
+  original router carried a single DM each way with delivery and read
+  receipts. Chromium checked cancellation, first-use approval and an
+  intentional primary switch.
+
 - [x] NET-22 [released] Negotiate forwarding support with older routers. Preserve compatible routes and queued messages. If a required feature is missing, identify which router needs an update without silently changing trust or privacy settings.
 - [x] NET-23 [released] Pass the six-step, two-router check in `./watch_coverage --plan`. Confirm encrypted DMs and receipts both ways, one copy after an outage and automatic recovery after both routers restart. Each client must use only its own router.
 - [x] NET-28 [released] Repeat the two-router DM check on installed packages across separate networks. Router B dials a verified hostname and forwarded port for router A while A's client uses its LAN address and TCP 19410. Require messages and receipts both ways with no inbound port on B. Keep messages queued on a key mismatch.

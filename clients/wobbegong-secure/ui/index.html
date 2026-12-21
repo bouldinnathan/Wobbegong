@@ -1156,14 +1156,17 @@
 
         <div class="modal-section" id="mesh-peer-connect">
           <h4>Connect another router<span id="mesh-peer-option"> or peer</span></h4>
+          <p id="mesh-backup-help" class="muted-note">Your first router becomes primary. Additional routers stay on standby while your primary is connected. Home stays the same. Before choosing <strong>Make primary</strong>, check that your contacts can reach the new router so replies and receipts can get back to you.</p>
           <form id="mesh-connect-form" class="stack-form" autocomplete="off">
             <label class="field-label" for="mesh-peer-addr">Host or IP address</label>
-            <input type="text" id="mesh-peer-addr" class="field-input" placeholder="Host or host:port" required>
+            <input type="text" id="mesh-peer-addr" class="field-input" placeholder="Host, host:port or router invitation"
+                   aria-describedby="mesh-backup-help mesh-peer-pin-note" autocapitalize="none" spellcheck="false" required>
+            <span id="mesh-peer-pin-note" class="muted-note" role="status"></span>
             <label class="checkbox-row">
               <input type="checkbox" id="mesh-peer-relay" checked>
-              <span>Connect as a relay for encrypted traffic</span>
+              <span>Use as a router for encrypted traffic</span>
             </label>
-            <button type="submit" class="btn btn-primary btn-sm">Connect</button>
+            <button type="submit" id="mesh-peer-submit" class="btn btn-primary btn-sm">Connect</button>
           </form>
         </div>
 

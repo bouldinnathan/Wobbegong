@@ -880,6 +880,76 @@ async fn saved_relays_recover_without_replacing_the_working_primary() {
 }
 
 #[tokio::test]
+async fn adding_a_relay_preserves_the_live_and_saved_primary() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("client");
+    let mut config = fast_daemon_config(&dir, false);
+    config.automatic_relay_discovery = false;
+    let client = DaemonHandle::spawn(config).await.unwrap();
+    let home = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join("home"), true))
+        .await
+        .unwrap();
+    let extra = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join("extra"), true))
+        .await
+        .unwrap();
+    let api = IpcTestClient::from_handle(&client);
+    let path = "/api/v1/peers/add-relay";
+    let pin = json!({"peer_spec":extra.peer_spec()});
+    assert_eq!(api.post(path, pin.clone()).await.1["error"], "vault_locked");
+    assert_eq!(
+        api.post(
+            "/api/v1/account/create",
+            json!({"alias":"Reef", "passphrase":"reef-test-passphrase"})
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(
+        api.post("/api/v1/server/select", json!({"domain":home.peer_spec()}))
+            .await
+            .0,
+        200
+    );
+    let before = api.get("/api/v1/status").await.1;
+    assert_eq!(
+        api.post(path, json!({"peer_spec":extra.listen_addr_string()}))
+            .await
+            .0,
+        400
+    );
+    assert_eq!(wbg_daemon::load_saved_relays(&dir), [home.peer_spec()]);
+
+    let cli_dir = dir.clone();
+    let spec = extra.peer_spec();
+    let added = tokio::task::spawn_blocking(move || {
+        run_wbg_cli(
+            env!("CARGO_BIN_EXE_wbg"),
+            &cli_dir,
+            &["peers", "add-relay", &spec],
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(added["connected"], true);
+    assert_eq!(api.post(path, pin.clone()).await.0, 200);
+    let after = api.get("/api/v1/status").await.1;
+    assert_eq!(after["relay_addr"], home.listen_addr_string());
+    assert_eq!(after["home_domain"], before["home_domain"]);
+    assert_eq!(after["peer_count"], 2);
+    assert_eq!(
+        wbg_daemon::load_saved_relays(&dir),
+        [home.peer_spec(), extra.peer_spec()]
+    );
+    let (code, switched) = api.post("/api/v1/peers/prefer", pin).await;
+    assert_eq!(code, 200);
+    assert_eq!(switched["relay_addr"], extra.listen_addr_string());
+    client.shutdown().await;
+    extra.shutdown().await;
+    home.shutdown().await;
+}
+
+#[tokio::test]
 async fn manually_reconnects_only_the_selected_saved_relay() {
     let tmp = TempDir::new().unwrap();
     let primary = DaemonHandle::spawn(fast_daemon_config(&tmp.path().join("primary"), true))

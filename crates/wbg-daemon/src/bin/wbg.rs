@@ -2596,12 +2596,16 @@ fn execute_subcommand(
                             None,
                         )
                     }
-                    "connect" => {
-                        let relay = take_flag(&mut rest, "--relay");
+                    "connect" | "add-relay" => {
+                        let add_relay = sub == "add-relay";
+                        let relay = add_relay || take_flag(&mut rest, "--relay");
                         let addr = match take_opt(&mut rest, "--addr")? {
                             Some(v) => v,
                             None => pop_positional(&mut rest, "addr")?,
                         };
+                        if add_relay && !rest.is_empty() {
+                            return Err("Usage: wbg peers add-relay HOST[:PORT]".into());
+                        }
                         // Without --relay the peer can still negotiate relay service.
                         // Never turn a pipe into first-use approval, even on loopback.
                         let addr = if !io::stdin().is_terminal() || addr.contains('#') {
@@ -2628,17 +2632,17 @@ fn execute_subcommand(
                         } else {
                             addr
                         };
-                        let payload = if relay {
-                            json!({ "addr": addr, "relay": true })
+                        let (path, payload) = if add_relay {
+                            ("/api/v1/peers/add-relay", json!({ "peer_spec": addr }))
+                        } else if relay {
+                            (
+                                "/api/v1/peers/connect",
+                                json!({ "addr": addr, "relay": true }),
+                            )
                         } else {
-                            json!({ "addr": addr })
+                            ("/api/v1/peers/connect", json!({ "addr": addr }))
                         };
-                        (
-                            "POST",
-                            "/api/v1/peers/connect".to_string(),
-                            Some(payload),
-                            None,
-                        )
+                        ("POST", path.to_string(), Some(payload), None)
                     }
                     _ => {
                         return Err(
@@ -3721,7 +3725,8 @@ fn usage_text() -> &'static str {
         "    Either zero stops unsolicited first contacts and new space invitations.\n",
         "  requests block ACCOUNT_ID    Decline new invitations from this account\n",
         "  requests unblock ACCOUNT_ID  Remove a sender block\n",
-        "  peers connect <ADDR> [--relay]\n",
+        "  peers add-relay <HOST[:PORT]>  Add a trusted router and keep a working primary\n",
+        "  peers connect <ADDR> [--relay]  Connect and make a negotiated relay primary\n",
         "    Unattended connections require an invitation or an address with a saved key.\n",
         "  relay trust <HOST[:PORT]>  Inspect and approve an upstream relay for router setup\n",
         "  relay invite               Print this profile's router invitation (HOST:PORT#KEY)\n",

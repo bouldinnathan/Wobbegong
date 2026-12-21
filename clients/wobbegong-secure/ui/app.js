@@ -2082,6 +2082,7 @@
 
   function openModal(modalId) {
     clearSpaceDialogs();
+    if (activeModal === el("modal-mesh")) clearMeshPeerInput();
     if (state.spaceInviteScope) clearSpaceInviteReview();
     if (state.spaceInviteScope?.revoke) clearSpaceRevokeReview();
     if (activeModal === el("modal-recovery")) clearRecoveryWarning();
@@ -2987,6 +2988,7 @@
 
   function closeModals() {
     clearSpaceDialogs();
+    if (activeModal === el("modal-mesh")) clearMeshPeerInput();
     clearRecoveryWarning();
     clearWifiScan();
     const opener = modalOpener;
@@ -3142,6 +3144,7 @@
 
   function purgeUnlockedClientState() {
     coveredScope = null;
+    clearMeshPeerInput();
     clearSpaceDialogs();
     setSpaceInvitations([]);
     clearRecoveryWarning();
@@ -17518,9 +17521,22 @@
     });
   }
 
+  // Show only the address of a pasted invitation. The original pin stays in
+  // memory for verification until the address is edited or Mesh closes.
+  let meshPeerInvitation = "";
+  let meshPeerAttempt = 0;
+
+  function clearMeshPeerInput() {
+    meshPeerAttempt++;
+    meshPeerInvitation = "";
+    el("mesh-peer-addr").value = "";
+    el("mesh-peer-pin-note").textContent = "";
+    el("mesh-peer-submit").disabled = false;
+  }
+
   // The preview performs a proof-only handshake. Admission uses the exact
   // returned pin so a DNS or key change during the prompt cannot switch peers.
-  async function approvedRelay(raw, awaitingApproval, scan = null) {
+  async function approvedRelay(raw, awaitingApproval, scan = null, current = null) {
     const host = String(raw || "").trim();
     if (!host || !state.relayPreviewEnabled) return host;
     const session = state.mediaSession;
@@ -17536,7 +17552,7 @@
       }
       throw error;
     }
-    if (scan && !currentWifiScan(scan)) return null;
+    if ((current && !current()) || (scan && !currentWifiScan(scan))) return null;
     const changed = !preview.peer_spec ||
       (preview.previous_fingerprint && preview.previous_fingerprint !== preview.fingerprint);
     if (!changed && !preview.needs_approval) return preview.peer_spec;
@@ -19053,27 +19069,56 @@
     });
     bindRelayForm("server-domain-form", "server-domain-input", selectServerDomain);
 
+    const peerInput = el("mesh-peer-addr");
+    peerInput.addEventListener("input", () => {
+      const raw = peerInput.value.trim();
+      meshPeerInvitation = looksLikeRelayInvitation(raw) && /#[A-Za-z0-9_-]{43}$/.test(raw) ? raw : "";
+      if (meshPeerInvitation) peerInput.value = raw.split("#")[0];
+      el("mesh-peer-pin-note").textContent = meshPeerInvitation
+        ? "Invitation key included. Editing the address clears it." : "";
+    });
     el("mesh-connect-form").addEventListener("submit", async (ev) => {
       ev.preventDefault();
-      const addr = el("mesh-peer-addr").value.trim();
-      const relay = state.network?.active_mode === "relay_only" || el("mesh-peer-relay").checked;
+      const button = el("mesh-peer-submit");
+      const address = peerInput.value.trim();
+      if (!address || button.disabled || !state.unlocked || activeModal !== el("modal-mesh")) return;
+      const invitation = meshPeerInvitation;
+      const addr = invitation && invitation.split("#")[0] === address ? invitation : address;
+      const asRouter = () => state.network?.active_mode === "relay_only" || el("mesh-peer-relay").checked;
+      const relay = asRouter();
+      const session = state.mediaSession;
+      const attempt = ++meshPeerAttempt;
+      const current = () => attempt === meshPeerAttempt && session === state.mediaSession && state.unlocked &&
+        activeModal === el("modal-mesh") && asRouter() === relay &&
+        peerInput.value.trim() === address && meshPeerInvitation === invitation;
+      button.disabled = true;
       try {
-        const target = relay ? await approvedRelay(addr) : addr;
-        if (!target) return;
-        const res = await apiRequest("POST", "/api/v1/peers/connect", { addr: target, relay });
-        if (Array.isArray(res.peers)) {
-          state.connectedPeers = res.peers.map(String);
-          state.peerCount = state.connectedPeers.length;
-        } else {
-          state.connectedPeers.push(addr);
-          state.peerCount += 1;
+        const target = relay ? await approvedRelay(addr, undefined, null, current) : addr;
+        if (!target || !current()) return;
+        if (relay && !looksLikeRelayInvitation(target)) {
+          showToast("This session can’t look up the router key. Paste a router invitation from the operator.", "error");
+          return;
         }
-        el("mesh-peer-addr").value = "";
+        const res = relay
+          ? await apiRequest("POST", "/api/v1/peers/add-relay", { peer_spec: target })
+          : await apiRequest("POST", "/api/v1/peers/connect", { addr: target, relay: false });
+        if (!current()) return;
+        if (Array.isArray(res.peers)) {
+          state.connectedPeers = res.peers.map(peer => String(peer).split("#")[0]);
+          state.peerCount = state.connectedPeers.length;
+        }
+        clearMeshPeerInput();
         renderTopRibbon();
         renderMeshModalList();
-        showToast("Connected overlay hop: " + addr.split("#")[0], "success");
+        if (relay) void refreshMeshRelayStatus();
+        showToast((relay ? "Router connected · " : "Peer connected · ") + target.split("#")[0], "success");
       } catch (err) {
-        showToast("Peer connect failed: " + err.message, "error");
+        if (!current()) return;
+        showToast(relay && [404, 405].includes(err.status)
+          ? "Update Wobbegong on this device to add a standby router."
+          : "Couldn’t connect. " + err.message, "error");
+      } finally {
+        if (attempt === meshPeerAttempt) button.disabled = false;
       }
     });
 
