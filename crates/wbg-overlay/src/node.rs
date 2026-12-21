@@ -673,7 +673,8 @@ pub struct RouterActivity {
     last_inbound_bind_seconds_ago: Option<u64>,
     last_outbound_bind_seconds_ago: Option<u64>,
     last_tunnel_write_seconds_ago: Option<u64>,
-    reconnecting_tunnels: usize,
+    /// Permitted outbound tunnels currently waiting for reconnection.
+    pub reconnecting_tunnels: usize,
     reconnect_attempts_since_start: u64,
 }
 
@@ -2306,6 +2307,15 @@ impl OverlayNode {
             reconnecting_tunnels,
             reconnect_attempts_since_start: self.state.reconnect_attempts.load(Ordering::Relaxed),
         }
+    }
+
+    /// Check the local forwarding policy for a previously observed inbound
+    /// router. Makes no connection and does not grant permission.
+    pub async fn inbound_router_approved(&self, hop: &RouteHop) -> bool {
+        let Some(addr) = numeric_relay_socket(&hop.addr) else {
+            return false;
+        };
+        self.state.inbound_router_allowed(addr, &hop.hop_pk).await
     }
 
     /// Router roles proven on live streams, including those awaiting approval.

@@ -408,6 +408,9 @@ recent connection failures. The client and router CLI identify failed
 entries by position in the signed list while omitting addresses and keys
 from the summary. Local trials covered a wrong router key alongside
 a working DM route, replacing the list and excluding all destinations.
+The [local router check](ROUTER_LINKS.md#if-messages-only-travel-one-way)
+looks for live upstream tunnels and identifies incoming links waiting
+for approval. It does not contact peers or change permissions.
 Independent public operators and availability checks are still needed.
 
   The Linux development CLI can [rotate a private list signer](PRIVATE_ROUTER_DIRECTORY.md#rotate-a-private-directory-signer)

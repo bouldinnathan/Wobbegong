@@ -1288,6 +1288,107 @@ impl DaemonCore {
         .map_err(|_| DaemonError::Io)?
     }
 
+    // Doctor may inspect live writers but must not reapply a directory,
+    // attempt an upstream connection or ask peers about return paths.
+    async fn router_upstream_state(
+        &self,
+        directory: Option<&crate::router_directory::Directory>,
+    ) -> &'static str {
+        if let Some(list) = directory {
+            return match list.status {
+                "withdrawn" => "directory_withdrawn",
+                "expired" => "directory_expired",
+                "absent" => "awaiting_directory",
+                "excluded" => "directory_excluded",
+                "ready" => {
+                    let report = self.directory_connections(list).await;
+                    if report["connected"].as_u64().unwrap_or(0) > 0 {
+                        "connected"
+                    } else if report["eligible"] != 0 {
+                        "awaiting_directory"
+                    } else if report["excluded"] != 0 {
+                        "directory_excluded"
+                    } else {
+                        "directory_self_only"
+                    }
+                }
+                _ => "directory_invalid",
+            };
+        }
+        if self.config.managed_router
+            && let Some(pin) = self.config.bootstrap_relays.first()
+        {
+            let Ok(hop) = RouteHop::from_peer_spec(pin) else {
+                return "awaiting_upstream";
+            };
+            return if !self.overlay.mesh_router_allowed(&hop.hop_pk) {
+                "policy_blocked"
+            } else if self.overlay.has_live_relay_tunnel(&hop).await {
+                "connected"
+            } else {
+                "awaiting_upstream"
+            };
+        }
+        for hop in self.overlay.relay_peers().await {
+            if self.overlay.has_live_relay_tunnel(&hop).await {
+                return "connected";
+            }
+        }
+        if !self.config.bootstrap_relays.is_empty()
+            || self.overlay.router_activity().await.reconnecting_tunnels > 0
+        {
+            return "awaiting_upstream";
+        }
+        "standalone"
+    }
+
+    pub(crate) async fn router_health(&self) -> Result<serde_json::Value> {
+        if !self.config.relay_enabled {
+            return Err(DaemonError::Forbidden("router mode required".into()));
+        }
+        let _guard = self.relay_pins.read().await;
+        let directory = self
+            .config
+            .private_router_directory
+            .then(|| self.recommendations());
+        let saved = crate::config::read_inbound_routers(&self.config.data_dir);
+        let mut unreadable = saved.is_err();
+        let (mut ready, mut pending, mut excluded) = (0usize, 0usize, 0usize);
+        for hop in self.overlay.inbound_router_links().await {
+            if directory
+                .as_ref()
+                .is_some_and(|list| !list.pins.contains(&hop.to_peer_spec()))
+                || !self.overlay.mesh_router_allowed(&hop.hop_pk)
+            {
+                excluded += 1;
+                continue;
+            }
+            if let Ok(pins) = &saved {
+                let approved = pins.contains(&hop);
+                if approved != self.overlay.inbound_router_approved(&hop).await {
+                    // A file restored during this session may differ from
+                    // the policy in memory. Do not pass either off as live.
+                    unreadable = true;
+                } else if approved {
+                    ready += 1;
+                } else {
+                    pending += 1;
+                }
+            }
+        }
+        let legacy = self.overlay.legacy_router_links().await.len();
+        drop(_guard);
+        let upstream = self.router_upstream_state(directory.as_ref()).await;
+        Ok(json!({
+            "upstream_state": upstream,
+            "incoming_ready": ready,
+            "incoming_needs_approval": pending,
+            "incoming_update_required": legacy,
+            "incoming_excluded": excluded,
+            "approval_state_unreadable": unreadable,
+        }))
+    }
+
     pub(crate) async fn router_links(
         &self,
         change: Option<(String, bool)>,

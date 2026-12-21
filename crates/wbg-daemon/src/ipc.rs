@@ -2197,6 +2197,13 @@ async fn handle_ipc_connection(
             Err(err) => write_error_response(&mut stream, &err).await,
         };
     }
+    if parsed.method == "GET" && path.as_slice() == ["api", "v1", "host", "router-health"] {
+        drop(body);
+        return match core.router_health().await {
+            Ok(health) => write_json_response(&mut stream, 200, "OK", &health).await,
+            Err(err) => write_error_response(&mut stream, &err).await,
+        };
+    }
     if path.as_slice() == ["api", "v1", "host", "router-links"] {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]

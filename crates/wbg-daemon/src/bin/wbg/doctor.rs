@@ -165,11 +165,6 @@ impl Report {
             Some(_) => self.note("A listening address is configured. Check the chosen TCP port from a trusted LAN or VPN device."),
             None => self.check("Could not confirm the listening address. Check wbg router settings."),
         }
-        if status["relay_addr"].as_str().is_some_and(|s| !s.is_empty()) {
-            self.note("An upstream router is connected.");
-        } else {
-            self.note("No upstream connection reported. This is normal for the first router. Check wbg router links if you expect another router.");
-        }
         if router["draining"] == true {
             self.note(
                 "The router is draining. Check wbg router settings before expecting new traffic.",
@@ -201,6 +196,58 @@ impl Report {
             self.note("Upload capacity is unavailable.");
         }
     }
+
+    fn router_health(&mut self, health: &Value) {
+        const UNKNOWN: &str = "Router link status is incomplete. Check that the CLI and running router are up to date.";
+        let (
+            Some(upstream),
+            Some(ready),
+            Some(pending),
+            Some(legacy),
+            Some(excluded),
+            Some(unreadable),
+        ) = (
+            health["upstream_state"].as_str(),
+            health["incoming_ready"].as_u64(),
+            health["incoming_needs_approval"].as_u64(),
+            health["incoming_update_required"].as_u64(),
+            health["incoming_excluded"].as_u64(),
+            health["approval_state_unreadable"].as_bool(),
+        )
+        else {
+            self.check(UNKNOWN);
+            return;
+        };
+        match upstream {
+            "standalone" => self.note("No upstream configured. This is normal for the first router."),
+            "connected" => self.note("An upstream router tunnel is connected."),
+            "awaiting_upstream" => self.check("The configured upstream is disconnected. Check its address, TCP port and approved fingerprint with the operator."),
+            "policy_blocked" => self.check("Local mesh policy blocks the configured upstream. Check the intended router with the administrator."),
+            "awaiting_directory" => self.check("Waiting for an upstream from the private router list. Check that the list is installed and its routers are available."),
+            "directory_excluded" => self.check("Local rules exclude the listed upstreams. Ask the administrator to check the permitted routers."),
+            "directory_self_only" => self.note("The private list offers only this router. Another listed router is needed for an upstream connection."),
+            "directory_expired" => self.check("The private router list expired. Check the clock and request a current signed list."),
+            "directory_invalid" => self.check("The private router list cannot be verified. Check the clock, file permissions and publisher key."),
+            "directory_withdrawn" => self.note("The publisher withdrew the private router list. Ask the publisher before expecting a new upstream."),
+            _ => self.check(UNKNOWN),
+        }
+        if unreadable {
+            self.check("Cannot confirm incoming router approvals. Check the original approval file and permissions. If restored, compare the saved settings before restarting.");
+        } else {
+            if ready > 0 {
+                self.note("An incoming router has local approval for return forwarding.");
+            }
+            if pending > 0 {
+                self.note("An incoming router needs approval for return forwarding. If expected, run 'wbg router links' privately and compare its fingerprint with the operator over a separate trusted channel before approving.");
+            }
+        }
+        if legacy > 0 {
+            self.note("An incoming router needs an update for return forwarding. Ask its operator to update, restart and verify the upstream pin.");
+        }
+        if excluded > 0 {
+            self.note("Local policy or the private list excludes an incoming router. Check with the administrator if this link is expected.");
+        }
+    }
 }
 
 fn local_status(dir: &Path) -> Option<(wbg_daemon::DaemonIpcFile, Value)> {
@@ -213,9 +260,19 @@ fn local_status(dir: &Path) -> Option<(wbg_daemon::DaemonIpcFile, Value)> {
 
 pub(super) fn router(dir: &Path) -> ExitCode {
     let mut report = Report::default();
-    if let Some((_, status)) = local_status(dir) {
+    if let Some((ipc, status)) = local_status(dir) {
         report.runtime(&status);
         report.managed_router(&status);
+        if status["router"].is_object() {
+            // The separate router-links endpoint actively checks return paths.
+            // Doctor must use only the router's current local observations.
+            match send_ipc_to(&ipc, "GET", "/api/v1/host/router-health", None) {
+                Ok((200, health)) => report.router_health(&health),
+                Ok((404, _)) => report.note("This router build lacks local return-path diagnostics. Update the running router to include them."),
+                _ => report.check("Could not read router link health. Check the running router service and try again."),
+            }
+            report.note("This local check cannot confirm outside reachability, upstream permission to forward replies or DM delivery.");
+        }
     } else {
         report.check("Could not reach the local router. Check the selected directory or run systemctl --user status wobbegong-router.service privately.");
     }
@@ -286,6 +343,7 @@ mod tests {
         let mut report = Report::default();
         report.runtime(&status);
         report.managed_router(&status);
+        assert!(!report.lines.join("\n").contains("upstream router"));
         report.routing(&status, &network);
         let text = report.lines.join("\n");
         assert!(report.attention && text.contains("needs approval") && text.contains("No room"));
@@ -294,6 +352,32 @@ mod tests {
         let mut recovered = Report::default();
         recovered.routing(&status, &network);
         assert!(!recovered.attention);
+
+        let mut health = json!({
+            "upstream_state": "standalone", "incoming_ready": 0,
+            "incoming_needs_approval": 0, "incoming_update_required": 0,
+            "incoming_excluded": 0, "approval_state_unreadable": false,
+            "address": "PRIVATE", "fingerprint": "PRIVATE"
+        });
+        let mut first = Report::default();
+        first.router_health(&health);
+        assert!(!first.attention && first.lines.join("\n").contains("first router"));
+        health["upstream_state"] = json!("awaiting_upstream");
+        health["incoming_needs_approval"] = json!(1);
+        let mut waiting = Report::default();
+        waiting.router_health(&health);
+        let text = waiting.lines.join("\n");
+        assert!(
+            waiting.attention && text.contains("disconnected") && text.contains("needs approval")
+        );
+        assert!(text.contains("separate trusted channel") && !text.contains("PRIVATE"));
+        health["approval_state_unreadable"] = json!(true);
+        health["upstream_state"] = json!("PRIVATE");
+        let mut unreadable = Report::default();
+        unreadable.router_health(&health);
+        let text = unreadable.lines.join("\n");
+        assert!(unreadable.attention && text.contains("Cannot confirm incoming router approvals"));
+        assert!(!text.contains("needs approval") && !text.contains("PRIVATE"));
 
         let mut pairing = json!({
             "desktop_pending": true, "paired": true, "live": true,

@@ -202,6 +202,7 @@ fn send_ipc_to(
         return Ok((status_code, refusal));
     }
     if (path == UI_LOCKDOWN_PATH && status_code == 404)
+        || (path == "/api/v1/host/router-health" && status_code != 200)
         || (matches!(path, UI_HANDOFF_PATH | UI_REVOKE_OTHERS_PATH) && status_code != 200)
         || (status_code != 200
             && path.starts_with("/api/v1/messages/")

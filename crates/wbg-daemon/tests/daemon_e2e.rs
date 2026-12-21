@@ -2511,6 +2511,18 @@ async fn two_router_dms_and_receipts_recover_once_after_outage_and_restart() {
     let hub_api = IpcTestClient::from_handle(&hub);
     let links = "/api/v1/host/router-links";
     let fingerprint = wbg_daemon::relay_trust::fingerprint(&b_hop.hop_pk);
+    let health = "/api/v1/host/router-health";
+    assert_eq!(a.get(health).await.0, 403);
+    let leaf_api = IpcTestClient::from_data_dir(&leaf_dir);
+    assert_eq!(leaf_api.get(health).await.1["upstream_state"], "connected");
+    let mut summary = json!({
+        "upstream_state": "standalone", "incoming_ready": 0,
+        "incoming_needs_approval": 1, "incoming_update_required": 0,
+        "incoming_excluded": 0, "approval_state_unreadable": false,
+    });
+    // Before a link probe or approval, only a local connection is known.
+    assert_eq!(hub_api.get(health).await, (200, summary.clone()));
+    assert!(!hub_dir.join("inbound-routers.json").exists());
     let (code, pending) = hub_api.get(links).await;
     assert_eq!(code, 200);
     assert_eq!(pending["links"].as_array().unwrap().len(), 1);
@@ -2531,6 +2543,9 @@ async fn two_router_dms_and_receipts_recover_once_after_outage_and_restart() {
     })
     .await;
     assert!(hub.overlay().relay_peers().await.is_empty());
+    summary["incoming_ready"] = json!(1);
+    summary["incoming_needs_approval"] = json!(0);
+    assert_eq!(hub_api.get(health).await, (200, summary.clone()));
     let mut events = a.subscribe_ndjson().await;
     let (code, invite) = a.post("/api/v1/invites/create", json!({})).await;
     assert_eq!(code, 200);
@@ -2628,6 +2643,7 @@ async fn two_router_dms_and_receipts_recover_once_after_outage_and_restart() {
     assert!(failure >= last_success);
     let (leaf, restored) = start_leaf_router(&leaf_dir, leaf_addr, &hub_pin).await;
     assert_eq!(restored, leaf_pin);
+    assert_eq!(hub_api.get(health).await, (200, summary));
     wait_until(Duration::from_secs(3), || async {
         entries.iter().all(|id| {
             vault

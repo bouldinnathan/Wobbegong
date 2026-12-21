@@ -260,6 +260,29 @@ These read-only reports use fixed messages without personal identifiers.
 They can still reveal link state and pending delivery. They make no
 external probes and cannot confirm inbound reachability or DM delivery.
 
+### If messages only travel one way
+
+On development builds after v0.1.4, run this on **both** router computers.
+
+```sh
+wbg router doctor
+```
+
+| Finding | What to check |
+| --- | --- |
+| No upstream configured | Normal for the first router. The second router should point to the first. |
+| Configured upstream disconnected | On the second router, check the first router's address, TCP port and verified fingerprint. A saved address alone never proves a live connection. |
+| Upstream tunnel connected | The second router has a live connection. Check the first router for return forwarding permission. |
+| Incoming router needs approval | If you expected it, run `wbg router links` privately. Compare its fingerprint with the other operator over a trusted channel. Only then use `wbg router approve`. Leave unknown requests alone. |
+| Cannot confirm incoming approvals | Check the original approval file, ownership and permissions. A restored file may differ from the running policy. Review both before restarting. |
+| Private list expired, unverified or restricted | Ask the list publisher or administrator for help. Keep your private network rules in place. |
+
+An unapproved incoming connection alone does not fail the check. An
+expected upstream that is down does. Run `wbg router links` to ask a live
+upstream about its return permissions. That command contacts connected
+routers and displays addresses and fingerprints. Keep its output private.
+A recipient receipt is still the way to confirm delivery.
+
 The development build adds a summary to `wbg router links`. It includes
 connections already open the first time you check. It counts each connected
 client or router once, even if connected in both directions. An active peer
