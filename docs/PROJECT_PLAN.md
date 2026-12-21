@@ -876,7 +876,12 @@ and the [existing import formats](ROADMAP.md#discord-style-dataset-imports).
   A read-only trial counted two references to one file once, distinguished
   an absent file from a damaged middle part and refused linked databases
   and pending journals. The files and their modification times stayed intact.
-  Freshness, safe transfer and replacement device enrollment remain open.
+  The optional [comparison with a stopped original](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#compare-a-backup-with-the-original-vault)
+  matched the two encrypted core files before a local DM deletion,
+  caught the difference afterward and matched a fresh copy. A pending
+  journal on the original stopped the check. The comparison cannot
+  determine which copy is newer. Safe transfer, freshness when the
+  original is unavailable and replacement device enrollment remain open.
 
 - [x] EXT-04 Expose a versioned carrier API and manual encrypted import and export. Support fragments, one-way delivery, delayed acknowledgments and duplicate rejection.
 

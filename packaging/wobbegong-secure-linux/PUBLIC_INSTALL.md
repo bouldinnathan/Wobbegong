@@ -318,6 +318,41 @@ Never start a second live copy of a profile.
 If a journal is present, keep it with the backup and make a new copy after
 a clean shutdown of the original. Never delete the journal to force a pass.
 
+### Compare a backup with the original vault
+
+An older copy can pass the account check and still contain deleted
+messages. If you have the trusted original, stop Wobbegong on both
+copies, including any headless service. Keep the original stopped from
+the time you make the backup through the comparison. Use two separate
+folders owned by your Linux login, without symbolic or hard links.
+
+```sh
+(
+  printf 'Original vault folder: ' && IFS= read -r original && [ -n "$original" ] &&
+  printf 'Backup folder: ' && IFS= read -r backup && [ -n "$backup" ] &&
+  wbg vault verify "$backup" --compare-current "$original" --match-account
+)
+```
+
+Enter the original account ID and the backup passphrase at the hidden
+prompts. The development command verifies the backup and compares the
+encrypted `vault.db` and `vault.salt` files byte for byte. It leaves both
+folders untouched and does not change which vault opens next.
+
+- **Match** means those two files are identical to the original you
+  chose. It cannot establish that you supplied the latest original.
+- **Different** means keep both copies and check which folder you used.
+  The command cannot tell which is newer. If you used the original after
+  copying it, even opening it may have changed the database.
+- **Unable to verify** means check the ownership, locks, permissions and
+  any pending journals. Keep the original and make a fresh stopped copy
+  once the problem is resolved.
+
+To check the backup's saved DM files too, add `--local-dm-media`. This
+checks the files referenced by the backup separately. Other settings,
+keys and device enrollment remain outside the comparison. Never run both
+copies as independent clients.
+
 ### Check saved DM files in a backup
 
 The database check alone skips attachments. To include files saved on

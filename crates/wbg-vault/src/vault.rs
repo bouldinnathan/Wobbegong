@@ -5602,8 +5602,13 @@ impl VaultDb {
 // Internal SQLCipher unlock & conversion helpers
 // -----------------------------------------------------------------------------
 
+/// Reject a journal, shared memory or WAL file beside a stopped vault.
+/// The caller must hold its directory lease throughout the offline operation.
+///
+/// # Errors
+/// Returns an error if any sidecar exists or cannot be checked safely.
 #[cfg(target_os = "linux")]
-fn require_no_sidecars(dir: &Path) -> Result<()> {
+pub fn require_no_sidecars(dir: &Path) -> Result<()> {
     for suffix in ["-journal", "-shm", "-wal"] {
         if vault_file_metadata(&dir.join(format!("{VAULT_DB_FILENAME}{suffix}")))?.is_some() {
             return Err(VaultError::InvalidInput("pending vault journal".into()));

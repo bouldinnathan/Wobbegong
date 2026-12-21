@@ -862,15 +862,24 @@ fn read_hidden_passphrase(prompt: &str) -> Result<Zeroizing<String>, String> {
 
 #[cfg(target_os = "linux")]
 fn verify_vault_command(dir: &Path, options: &[String]) -> Result<ExitCode, String> {
-    let match_account = options.iter().any(|flag| flag == "--match-account");
-    let media = options.iter().any(|flag| flag == "--local-dm-media");
-    if options.len() != usize::from(match_account) + usize::from(media) {
-        return Err("Use --match-account and --local-dm-media at most once each after the backup directory.".into());
+    let mut options = options.to_vec();
+    let original = take_opt(&mut options, "--compare-current")?;
+    if original
+        .as_ref()
+        .is_some_and(|dir| dir.is_empty() || dir.starts_with("--"))
+    {
+        return Err("Give the original vault folder after --compare-current.".into());
+    }
+    let match_account = take_flag(&mut options, "--match-account");
+    let media = take_flag(&mut options, "--local-dm-media");
+    if !options.is_empty() {
+        return Err("Use --compare-current ORIGINAL, --match-account and --local-dm-media at most once each after the backup directory.".into());
     }
     if !io::stdin().is_terminal() {
         return Err("Use a private interactive terminal. Piped passphrases are disabled.".into());
     }
-    if wbg_vault::VaultDb::inspect_files(dir) != wbg_vault::VaultFiles::Found {
+    if original.is_none() && wbg_vault::VaultDb::inspect_files(dir) != wbg_vault::VaultFiles::Found
+    {
         return Err("No complete vault found. Choose the folder containing the matching vault.db and vault.salt files.".into());
     }
     let expected = if match_account {
@@ -892,7 +901,15 @@ fn verify_vault_command(dir: &Path, options: &[String]) -> Result<ExitCode, Stri
     if !valid_passphrase_input(&passphrase) {
         return Err("Enter a nonempty passphrase of at most 4096 bytes.".into());
     }
-    let checked = if media {
+    let checked = if let Some(source) = &original {
+        wbg_daemon::config::verify_vault_copy_against_original(
+            dir,
+            Path::new(source),
+            passphrase.as_bytes(),
+            expected.as_ref(),
+            media,
+        )
+    } else if media {
         wbg_daemon::config::verify_vault_copy_with_media(
             dir,
             passphrase.as_bytes(),
@@ -907,7 +924,18 @@ fn verify_vault_command(dir: &Path, options: &[String]) -> Result<ExitCode, Stri
         )
         .map(|()| None)
     };
+    if matches!(&checked, Err(DaemonError::Conflict(reason)) if reason == "stopped vault files differ")
+    {
+        eprintln!(
+            "The backup and original differ in vault.db or vault.salt. This cannot tell which is newer. Keep both copies and check the folders."
+        );
+        return Ok(ExitCode::FAILURE);
+    }
     let report = checked.map_err(|error| match error {
+        DaemonError::DataDirInUse if original.is_some() => "A vault is in use. Close Wobbegong and stop the service for both folders before comparing them.",
+        DaemonError::InvalidVaultLock if original.is_some() => "Both folders need their own private daemon.lock file belonging to this Linux user.",
+        DaemonError::InvalidInput(reason) if reason == "unsafe vault comparison" =>
+            "Choose two different stopped vault folders owned by this Linux user. Check private file permissions, links and files that may have changed.",
         DaemonError::DataDirInUse => "This vault is in use. Choose a separate copy made while Wobbegong was stopped.",
         DaemonError::InvalidVaultLock => "Cannot lock this backup. Check that it includes the original private daemon.lock file and belongs to this Linux user.",
         DaemonError::InvalidInput(reason) if reason == "pending vault journal" =>
@@ -925,6 +953,24 @@ fn verify_vault_command(dir: &Path, options: &[String]) -> Result<ExitCode, Stri
         DaemonError::InvalidPassphrase => "Could not unlock this copy. Check the backup passphrase and matching vault.db and vault.salt. Keep the original files.",
         _ => "Could not verify the encrypted database and account. Keep all copies and check the backup source and app version.",
     })?;
+    Ok(print_vault_verification(
+        report,
+        match_account,
+        original.is_some(),
+    ))
+}
+
+#[cfg(target_os = "linux")]
+fn print_vault_verification(
+    report: Option<wbg_daemon::config::OfflineMediaReport>,
+    match_account: bool,
+    compared: bool,
+) -> ExitCode {
+    if compared {
+        println!(
+            "The backup's vault.db and vault.salt exactly match the original supplied for this check. Other profile files were not compared. Never run both copies."
+        );
+    }
     if match_account {
         println!("The backup matches the expected account ID.");
     }
@@ -958,14 +1004,14 @@ fn verify_vault_command(dir: &Path, options: &[String]) -> Result<ExitCode, Stri
             eprintln!(
                 "The local attachment check is incomplete. Keep the original and all backup copies."
             );
-            return Ok(ExitCode::FAILURE);
+            return ExitCode::FAILURE;
         }
-        return Ok(ExitCode::SUCCESS);
+        return ExitCode::SUCCESS;
     }
     println!(
         "Encrypted database integrity and account check passed. This does not check attachments, backup age or device recovery."
     );
-    Ok(ExitCode::SUCCESS)
+    ExitCode::SUCCESS
 }
 
 #[cfg(target_os = "linux")]
@@ -3766,7 +3812,8 @@ fn usage_text() -> &'static str {
         "  vault list                List local vault files without starting the daemon\n",
         "  vault list --selected     Inspect the vault selected by the launcher\n",
         "  vault list --under <DIR>  Search a chosen folder and nearby subfolders\n",
-        "  vault verify <DIR> [--match-account] [--local-dm-media]  Check a stopped Linux backup read-only\n",
+        "  vault verify <DIR> [--compare-current ORIGINAL] [--match-account] [--local-dm-media]  Check a stopped Linux backup read-only\n",
+        "    --compare-current ORIGINAL  Compare vault.db and vault.salt with a separate stopped original folder\n",
         "    --match-account         Privately enter the original WBG0 account ID to confirm the backup matches\n",
         "    --local-dm-media        Check saved DM files offline, up to 4,096 references and 256 MiB\n",
         "  vault remember <DIR>     Use an existing vault folder by default\n",
@@ -4258,7 +4305,7 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
                 return Err("Offline vault verification is available on Linux.".into());
             }
             [_, action, ..] if action == "verify" => {
-                return Err("Usage: wbg vault verify DIR [--match-account] [--local-dm-media]. Choose the backup directory explicitly. Enter the account ID and passphrase only at hidden prompts.".into());
+                return Err("Usage: wbg vault verify DIR [--compare-current ORIGINAL] [--match-account] [--local-dm-media]. Choose the backup directory explicitly. Enter the account ID and passphrase only at hidden prompts.".into());
             }
             [_, list] if list == "list" => {
                 (DaemonConfig::list_local_vaults(explicit, profile.as_deref()), None)
@@ -4291,7 +4338,7 @@ fn run_cli(mut args: Vec<String>) -> std::result::Result<ExitCode, String> {
                 return Ok(ExitCode::SUCCESS);
             }
             _ => return Err(
-                "usage: wbg vault list [--selected | --under DIR], wbg vault verify DIR [--match-account], wbg vault remember DIR, or wbg vault forget (see wbg --help)"
+                "usage: wbg vault list [--selected | --under DIR], wbg vault verify DIR [--compare-current ORIGINAL] [--match-account] [--local-dm-media], wbg vault remember DIR, or wbg vault forget (see wbg --help)"
                     .into(),
             ),
         };
@@ -4397,6 +4444,86 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn stopped_vault_comparison_rejects_stale_copies_busy_or_aliased_inputs() {
+    use std::os::unix::fs::symlink;
+    use wbg_daemon::config::{verify_vault_copy_against_original, write_atomic_0600};
+    use wbg_vault::{LocalAccountRecord, VAULT_DB_FILENAME, VAULT_SALT_FILENAME, VaultDb};
+
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    let backup = root.path().join("backup");
+    let account = wbg_crypto::AccountId([17; 32]);
+    let passphrase = b"disposable comparison";
+    let owner = LocalAccountRecord {
+        account_id: account.to_wbg0_string(),
+        alias: "fixture".into(),
+        identity_seed_or_keys_blob: vec![1],
+        route_secret_blob: vec![2],
+        local_seq_floor: 1,
+        created_at_ms: 1,
+    };
+    drop(VaultDb::create_initialized(&source, passphrase, &owner, &[]).unwrap());
+    for dir in [&source, &backup] {
+        write_atomic_0600(&dir.join("daemon.lock"), &[]).unwrap();
+    }
+    for name in [VAULT_DB_FILENAME, VAULT_SALT_FILENAME] {
+        fs::copy(source.join(name), backup.join(name)).unwrap();
+    }
+    let snapshot = || {
+        fs::read_dir(&backup)
+            .unwrap()
+            .map(|entry| {
+                let file = entry.unwrap();
+                (
+                    file.file_name(),
+                    (
+                        file.metadata().unwrap().modified().unwrap(),
+                        fs::read(file.path()).unwrap(),
+                    ),
+                )
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    let before = snapshot();
+    let compare = |original: &Path| {
+        verify_vault_copy_against_original(&backup, original, passphrase, Some(&account), true)
+    };
+    assert_eq!(compare(&source).unwrap().unwrap().references, 0);
+    assert!(compare(&backup).is_err());
+    let alias = root.path().join("linked");
+    symlink(&source, &alias).unwrap();
+    assert!(compare(&alias).is_err());
+    fs::remove_file(&alias).unwrap();
+    for dir in [&source, &backup] {
+        let lease = fs::File::open(dir.join("daemon.lock")).unwrap();
+        lease.try_lock().unwrap();
+        assert!(matches!(compare(&source), Err(DaemonError::DataDirInUse)));
+        drop(lease);
+        let journal = dir.join("vault.db-wal");
+        fs::write(&journal, b"pending").unwrap();
+        assert!(
+            matches!(compare(&source), Err(DaemonError::InvalidInput(reason)) if reason == "pending vault journal")
+        );
+        fs::remove_file(journal).unwrap();
+        fs::hard_link(dir.join(VAULT_SALT_FILENAME), &alias).unwrap();
+        assert!(compare(&source).is_err());
+        fs::remove_file(&alias).unwrap();
+    }
+    // The pre-deletion copy is still valid and belongs to the right account.
+    // Only the full comparison can distinguish it from the stopped source.
+    let vault = VaultDb::open_existing(&source, passphrase).unwrap();
+    vault
+        .apply_tombstone("old", &owner.account_id, 2, |_, _| None)
+        .unwrap();
+    drop(vault);
+    assert!(
+        matches!(compare(&source), Err(DaemonError::Conflict(reason)) if reason == "stopped vault files differ")
+    );
+    assert!(snapshot() == before);
 }
 
 #[test]

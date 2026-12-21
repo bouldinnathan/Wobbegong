@@ -1961,6 +1961,128 @@ fn lock_vault_copy(dir: &Path) -> Result<File> {
     lock_profile_file(file)
 }
 
+/// Verifies a Linux backup and requires a byte-for-byte match of both
+/// `vault.db` and `vault.salt` with a separately named, stopped original.
+/// Optional local DM media verification applies only to the backup. This
+/// neither activates a copy nor establishes which profile is newer.
+///
+/// # Errors
+/// Rejects busy, unsafe, changing or aliased inputs, pending journals,
+/// differing files and any failure of the requested backup checks.
+#[cfg(target_os = "linux")]
+pub fn verify_vault_copy_against_original(
+    backup: &Path,
+    original: &Path,
+    passphrase: &[u8],
+    expected: Option<&wbg_crypto::AccountId>,
+    check_media: bool,
+) -> Result<Option<OfflineMediaReport>> {
+    use std::os::unix::fs::MetadataExt;
+    use wbg_vault::{VAULT_DB_FILENAME, VAULT_SALT_FILENAME};
+
+    let invalid = || DaemonError::InvalidInput("unsafe vault comparison".into());
+    let checked_dir = |path: &Path| -> Result<PathBuf> {
+        if path.as_os_str().is_empty() {
+            return Err(invalid());
+        }
+        let mut dir = PathBuf::new();
+        for component in std::path::absolute(path)?.components() {
+            dir.push(component);
+            if !fs::symlink_metadata(&dir)?.is_dir() {
+                return Err(invalid());
+            }
+        }
+        let meta = fs::symlink_metadata(&dir)?;
+        if meta.uid() != rustix::process::geteuid().as_raw() || meta.mode() & 0o022 != 0 {
+            return Err(invalid());
+        }
+        Ok(dir)
+    };
+    let backup = checked_dir(backup)?;
+    let original = checked_dir(original)?;
+    let identity = |meta: &fs::Metadata| (meta.dev(), meta.ino());
+    if identity(&fs::metadata(&backup)?) == identity(&fs::metadata(&original)?) {
+        return Err(invalid());
+    }
+    // The two leases are nonblocking and held across verification and the
+    // final metadata check. Do not create a lock file in either directory.
+    let backup_lock = lock_vault_copy(&backup)?;
+    let original_lock = lock_vault_copy(&original)?;
+    let mut seen = HashSet::new();
+    let mut files = Vec::new();
+    for (dir, lease) in [(&backup, &backup_lock), (&original, &original_lock)] {
+        wbg_vault::vault::require_no_sidecars(dir)?;
+        if !seen.insert(identity(&lease.metadata()?)) {
+            return Err(invalid());
+        }
+        for name in [VAULT_DB_FILENAME, VAULT_SALT_FILENAME] {
+            let path = dir.join(name);
+            let file = open_private_local_file(&path).map_err(|_| invalid())?;
+            let meta = file.metadata()?;
+            if !seen.insert(identity(&meta)) {
+                return Err(invalid());
+            }
+            files.push((path, file, meta));
+        }
+    }
+    if VaultDb::inspect_files(&original) != VaultFiles::Found {
+        return Err(invalid());
+    }
+    let report = if check_media {
+        Some(crate::media_inventory::verify_offline_media(
+            &backup, passphrase, expected,
+        )?)
+    } else {
+        VaultDb::verify_offline_with_account(&backup, passphrase, expected)?;
+        None
+    };
+    let mut left = vec![0; 64 * 1024];
+    let mut right = vec![0; left.len()];
+    let mut matches = true;
+    let (copy, source) = files.split_at(2);
+    for ((_, a, a_meta), (_, b, b_meta)) in copy.iter().zip(source) {
+        if a_meta.len() != b_meta.len() {
+            matches = false;
+            break;
+        }
+        let (mut a, mut b) = (a, b);
+        let mut remaining = a_meta.len();
+        while remaining != 0 {
+            let n = usize::try_from(remaining.min(left.len() as u64)).map_err(|_| invalid())?;
+            a.read_exact(&mut left[..n])?;
+            b.read_exact(&mut right[..n])?;
+            matches &= left[..n] == right[..n];
+            remaining -= n as u64;
+        }
+    }
+    // A replacement, appended data or a non-cooperating writer must not
+    // turn an earlier prefix match into a positive result.
+    for (path, _, before) in files {
+        let after = fs::symlink_metadata(path)?;
+        if !is_regular_local_file(&after)
+            || identity(&before) != identity(&after)
+            || before.len() != after.len()
+            || before.ctime() != after.ctime()
+            || before.ctime_nsec() != after.ctime_nsec()
+            || before.modified()? != after.modified()?
+        {
+            return Err(invalid());
+        }
+    }
+    for (dir, lease) in [(&backup, &backup_lock), (&original, &original_lock)] {
+        checked_dir(dir)?;
+        let lock = fs::symlink_metadata(dir.join(DAEMON_LOCK_FILENAME))?;
+        if !is_regular_local_file(&lock) || identity(&lease.metadata()?) != identity(&lock) {
+            return Err(invalid());
+        }
+        wbg_vault::vault::require_no_sidecars(dir)?;
+    }
+    if !matches {
+        return Err(DaemonError::Conflict("stopped vault files differ".into()));
+    }
+    Ok(report)
+}
+
 /// Changes the local vault passphrase while the daemon is stopped.
 ///
 /// # Errors
