@@ -1,7 +1,7 @@
 //! Local, unlocked-vault inventory of attachment copies and saved references.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -12,18 +12,26 @@ use wbg_vault::{MessageScopeKind, VaultError};
 
 use crate::commons_media::{MediaKind, saved_commons_page, saved_commons_source_matches};
 use crate::error::{DaemonError, Result};
-use crate::media_repair::dm_attachment;
+use crate::media_repair::{dm_attachment, validate_replica_extent};
 use crate::replicas::TAG_BYTES;
 use crate::service::{
     DaemonCore, UnlockedRuntime, is_saved_image_type, media_draft_release_token,
-    parse_wbg0_or_hex_32,
+    parse_wbg0_or_hex_32, saved_media_handle,
 };
-use crate::types::CommonsMediaSource;
+use crate::types::{AttachmentRef, CommonsMediaSource};
 use crate::video::playable_video_type;
 
 const PAGE_SIZE: u32 = 24;
 const LOCAL_COPY_SCAN_ROWS: u32 = PAGE_SIZE * 8;
 const CLEANUP_BATCH_SIZE: usize = 128;
+const ESTIMATE_REFERENCES: u32 = 4096;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DmStorageEstimateRequest {
+    copies: u8,
+    reserve_percent: u8,
+}
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 struct InventoryCursor {
@@ -164,6 +172,59 @@ impl DaemonCore {
         tokio::task::spawn_blocking(move || core.read_local_media_page(request))
             .await
             .map_err(|_| DaemonError::Io)?
+    }
+
+    /// Plan from local attachment metadata only. Count the same encrypted
+    /// payload once even if it appears under several filenames or encodings.
+    pub(crate) async fn estimate_dm_storage(
+        self: &Arc<Self>,
+        contact_id: &str,
+        request: DmStorageEstimateRequest,
+    ) -> Result<serde_json::Value> {
+        let DmStorageEstimateRequest {
+            copies,
+            reserve_percent,
+        } = request;
+        if !(1..=32).contains(&copies) || reserve_percent > 100 {
+            return Err(DaemonError::InvalidInput(
+                "Choose 1 to 32 copies and a reserve from 0 to 100 percent.".into(),
+            ));
+        }
+        let core = Arc::clone(self);
+        let contact_id = contact_id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let guard = core.unlocked.blocking_lock();
+            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            let mut references = 0u32;
+            let mut files = HashMap::new();
+            let invalid = || VaultError::InvalidInput("inconsistent DM attachment metadata".into());
+            let truncated = rt.vault.visit_dm_attachments(&contact_id, ESTIMATE_REFERENCES, |raw| {
+                let att: AttachmentRef = serde_json::from_str(raw).map_err(|_| invalid())?;
+                let handle = saved_media_handle(&att.blob_cid, &att.media_key).ok_or_else(invalid)?;
+                let extent = validate_replica_extent(&att).map_err(|_| invalid())?;
+                let sizes = (att.total_bytes, extent);
+                if files.insert(handle, sizes).is_some_and(|prior| prior != sizes) {
+                    return Err(invalid());
+                }
+                references += 1;
+                Ok(())
+            })?;
+            // Each validated copy is at most 64 MiB. Even 4,096 distinct
+            // files at 32 copies plus 100% reserve fit exact JS integers.
+            let plaintext_bytes: u64 = files.values().map(|pair| pair.0).sum();
+            let ciphertext_bytes: u64 = files.values().map(|pair| pair.1).sum();
+            let replica_bytes = ciphertext_bytes * u64::from(copies);
+            let reserve_bytes = (replica_bytes * u64::from(reserve_percent)).div_ceil(100);
+            Ok(serde_json::json!({
+                "copies": copies, "reserve_percent": reserve_percent,
+                "references": references, "unique_files": files.len(), "truncated": truncated,
+                "plaintext_bytes": plaintext_bytes, "encryption_bytes": ciphertext_bytes - plaintext_bytes,
+                "ciphertext_bytes": ciphertext_bytes, "replica_bytes": replica_bytes,
+                "reserve_bytes": reserve_bytes, "total_bytes": replica_bytes + reserve_bytes,
+            }))
+        })
+        .await
+        .map_err(|_| DaemonError::Io)?
     }
 
     pub(crate) async fn list_dm_media(

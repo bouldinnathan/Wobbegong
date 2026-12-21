@@ -1166,6 +1166,8 @@
     const attachments = target?.attachments || [];
     if (target) mergeMessageChange(target, change);
     if (deleted) {
+      if ((data.scope_kind || target?.scope_kind) === "dm" &&
+          (data.scope_id || target?.scope_id) === state.activeContactId) clearDmStorageEstimate();
       clearDeletedReferences(new Map([[id, attachments]]));
       refreshPendingDms(id);
       if (data.scope_kind === "dm" || target?.scope_kind === "dm") void refreshDmUnreadCounts();
@@ -1235,6 +1237,10 @@
     }
     state.messagesByScope.set(key, list);
     const current = idx >= 0 ? list[idx] : msg;
+    if (msg.scope_kind === "dm" && msg.scope_id === state.activeContactId &&
+        ((!historyRemovals && msg.attachments?.length) || (msg.deleted && previousAttachments.length))) {
+      clearDmStorageEstimate();
+    }
     if (msg.deleted) {
       if (historyRemovals) historyRemovals.set(msg.message_id, previousAttachments);
       else clearDeletedReferences(new Map([[msg.message_id, previousAttachments]]));
@@ -3140,6 +3146,7 @@
     renderRemovedContacts();
     state.relayCopyGoals = null;
     state.relayGoalUpdate = null;
+    renderRelayCopyGoal();
     state.relayPlacements = null;
     state.placementUpdate = null;
     renderRelayPlacement();
@@ -3268,6 +3275,7 @@
         if (relayRepairView || offlineDm || activeModal === el("modal-spaces") ||
             activeModal === el("modal-space-rules")) closeModals();
         setSpaceInvitations([]);
+        clearDmStorageEstimate();
         clearDmSeedHints();
         dmSeedNotes.clear();
         clearOfflineSaveSubmissions();
@@ -3659,9 +3667,11 @@
     const input = el("dm-relay-copy-goal");
     const scope = currentScope();
     const id = state.unlocked && scope?.kind === "dm" && state.relayCopyGoals ? scope.id : "";
-    form.classList.toggle("hidden", !id);
+    el("dm-relay-copy-controls").classList.toggle("hidden", !id);
     const value = id ? String(state.relayCopyGoals.goals.get(id) || 0) : "";
     if (form.dataset.contactId !== id || form.dataset.savedCopies !== value) {
+      if (form.dataset.contactId !== id) el("dm-storage-reserve").value = "10";
+      clearDmStorageEstimate();
       form.dataset.contactId = id;
       form.dataset.savedCopies = value;
       input.value = value;
@@ -3669,6 +3679,73 @@
     }
     input.disabled = !id || Boolean(state.relayGoalUpdate);
     el("dm-relay-copy-save").disabled = input.disabled;
+    el("dm-storage-estimate").disabled = input.disabled || Boolean(dmEstimateRequest);
+    el("dm-storage-reserve").disabled = input.disabled;
+  }
+
+  let dmEstimateRequest = null;
+
+  function clearDmStorageEstimate() {
+    dmEstimateRequest = null;
+    el("dm-storage-result").replaceChildren();
+    el("dm-storage-estimate").disabled = el("dm-relay-copy-goal").disabled;
+  }
+
+  async function estimateDmStorage(event) {
+    event.preventDefault();
+    const scope = currentScope();
+    const goal = el("dm-relay-copy-goal");
+    const reserve = el("dm-storage-reserve");
+    if (dmEstimateRequest || !state.unlocked || !state.relayCopyGoals || state.relayGoalUpdate ||
+        scope?.kind !== "dm" || scope.id !== el("dm-relay-copy-form").dataset.contactId) return;
+    const result = el("dm-storage-result");
+    const status = text => result.replaceChildren(makeEl("span", "", text));
+    const copies = Number(goal.value);
+    const percent = Number(reserve.value);
+    if (!/^\d{1,2}$/.test(goal.value) || copies < 1 || copies > 32) {
+      return status("Enter a goal from 1 to 32 above. You can estimate without saving.");
+    }
+    if (!/^\d{1,3}$/.test(reserve.value) || percent > 100) {
+      return status("Choose a whole reserve percentage from 0 to 100.");
+    }
+    const request = dmEstimateRequest = { copies, reserve_percent: percent };
+    const session = state.mediaSession;
+    const current = () => dmEstimateRequest === request && state.unlocked && state.mediaSession === session &&
+      state.navMode === "dm" && state.activeContactId === scope.id &&
+      Number(goal.value) === copies && Number(reserve.value) === percent;
+    el("dm-storage-estimate").disabled = true;
+    status("Estimating from local attachments…");
+    try {
+      const data = await apiRequest("POST", "/api/v1/dms/" + encodeURIComponent(scope.id) + "/storage-estimate", request);
+      if (!current()) return;
+      const { references, unique_files: files, plaintext_bytes: plain, encryption_bytes: tags,
+        ciphertext_bytes: encrypted, replica_bytes: replicas, reserve_bytes: extra, total_bytes: total } = data;
+      if (data.copies !== copies || data.reserve_percent !== percent || typeof data.truncated !== "boolean" ||
+          ![references, files, plain, tags, encrypted, replicas, extra, total].every(n => Number.isSafeInteger(n) && n >= 0) ||
+          files > references || references > 4096 || plain + tags !== encrypted || encrypted * copies !== replicas ||
+          Math.ceil(replicas * percent / 100) !== extra || replicas + extra !== total) {
+        return status("Incomplete estimate. Try again.");
+      }
+      result.replaceChildren();
+      if (data.truncated) result.appendChild(makeEl("strong", "estimate-warning",
+        "Partial estimate · Only the newest 4,096 attachment references are included."));
+      result.appendChild(makeEl("strong", "", formatByteSize(total) + " total for " + copies +
+        (copies === 1 ? " copy" : " copies") + " with " + percent + "% reserve"));
+      result.appendChild(makeEl("div", "", files + (files === 1 ? " distinct file" : " distinct files") +
+        " across " + references + (references === 1 ? " attachment." : " attachments.")));
+      result.appendChild(makeEl("div", "", formatByteSize(plain) + " of files + " + formatByteSize(tags) +
+        " of encryption tags per copy."));
+      result.appendChild(makeEl("div", "", formatByteSize(replicas) + " encrypted + " +
+        formatByteSize(extra) + " reserve. Excludes database and disk overhead."));
+    } catch (err) {
+      if (current()) status(err.status === 400 ? "Could not verify the attachment sizes in this DM." :
+        "Estimate unavailable. Check that Wobbegong is up to date and try again.");
+    } finally {
+      if (dmEstimateRequest === request) {
+        dmEstimateRequest = null;
+        el("dm-storage-estimate").disabled = goal.disabled;
+      }
+    }
   }
 
   async function saveRelayCopyGoal(event) {
@@ -3684,6 +3761,7 @@
       return;
     }
     const update = { contact_id: scope.id, copies: Number(value) };
+    clearDmStorageEstimate();
     state.relayGoalUpdate = update;
     renderRelayCopyGoal();
     feedback.textContent = "Saving…";
@@ -18515,6 +18593,9 @@
     el("offline-dm-import").addEventListener("click", () => exchangeOfflineDm(true));
     el("offline-dm-copy").addEventListener("click", copyOfflineDm);
     el("dm-relay-copy-form").addEventListener("submit", saveRelayCopyGoal);
+    el("dm-storage-estimate-form").addEventListener("submit", estimateDmStorage);
+    el("dm-storage-reserve").addEventListener("input", clearDmStorageEstimate);
+    el("dm-relay-copy-goal").addEventListener("input", clearDmStorageEstimate);
     el("dm-placement-mode").addEventListener("change", event => {
       if (!state.placementDraft || state.placementUpdate) return;
       state.placementDraft.mode = event.target.value;

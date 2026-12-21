@@ -2646,6 +2646,10 @@ const videoRelayChecks = [];
 const attachmentRelayChecks = [];
 let nextRelayCheck = null;
 const relayGoalChanges = [];
+const dmEstimateCalls = [];
+let truncateDmEstimate = false;
+let holdDmEstimate = false;
+let releaseDmEstimate = null;
 const placementChanges = [];
 const attachmentShareCalls = [];
 const watchSyncCalls = [];
@@ -3604,6 +3608,17 @@ globalThis.window = {
     }
     if (path === "/api/v1/contacts/relay-copy-goal" && init.method === "POST") {
       relayGoalChanges.push(JSON.parse(init.body));
+    }
+    if (path.endsWith("/storage-estimate")) {
+      const body = JSON.parse(init.body);
+      dmEstimateCalls.push({ path, method: init.method, body });
+      const replicas = body.copies * 112;
+      const reserve = Math.ceil(replicas * body.reserve_percent / 100);
+      const estimate = Response.json({ ...body, references: truncateDmEstimate ? 4096 : 4, unique_files: 2,
+        plaintext_bytes: 80, encryption_bytes: 32, ciphertext_bytes: 112, replica_bytes: replicas,
+        reserve_bytes: reserve, total_bytes: replicas + reserve, truncated: truncateDmEstimate });
+      if (holdDmEstimate) return new Promise(resolve => { releaseDmEstimate = () => resolve(estimate); });
+      return estimate;
     }
     if (path === "/api/v1/contacts/relay-placement" && init.method === "POST") {
       placementChanges.push(JSON.parse(init.body));
@@ -7368,9 +7383,44 @@ if (!collectText(attachmentCard("offline.webm")).includes("Earliest reported exp
   throw new Error("A summary-only expiry must be visible on the attachment without fetching or renewing it");
 }
 const checksBeforeGoal = attachmentRelayChecks.length + videoRelayChecks.length;
+const previewDmStorage = () => byId.get("dm-storage-estimate-form").dispatch("submit");
+const dmReserve = byId.get("dm-storage-reserve");
+const dmEstimate = () => collectText(byId.get("dm-storage-result")).trim();
+const uploadsBeforeEstimate = mediaUploads.length;
+goalInput.value = "0";
+await previewDmStorage();
+if (!dmEstimate().includes("1 to 32") || dmEstimateCalls.length) {
+  throw new Error("An unset goal cannot silently pick a number of copies");
+}
 goalInput.value = "3";
+await goalInput.dispatch("input");
+if (dmEstimate() || dmReserve.value !== "10") throw new Error("Enter a new goal to clear the old preview");
+await previewDmStorage();
+if (!isDeepStrictEqual(dmEstimateCalls, [{ path: "/api/v1/dms/" + encodeURIComponent(bobAlertsContact) + "/storage-estimate",
+    method: "POST", body: { copies: 3, reserve_percent: 10 } }]) ||
+    !["370 B total for 3 copies", "2 distinct files across 4 attachments", "32 B of encryption tags",
+      "336 B encrypted", "34 B reserve"].every(part => dmEstimate().includes(part)) ||
+    dmEstimate().includes("Partial estimate") || relayGoalChanges.length || mediaUploads.length !== uploadsBeforeEstimate ||
+    relayVerifyCalls.length || seedCalls.length || mediaDownloads.length !== downloadsBeforeGoal ||
+    attachmentRelayChecks.length + videoRelayChecks.length !== checksBeforeGoal) {
+  throw new Error("Estimate repeated DM files once without saving the goal, checking routers or moving files");
+}
+dmReserve.value = "2.5";
+await dmReserve.dispatch("input");
+if (dmEstimate()) throw new Error("Changing reserve must clear the previous result");
+await previewDmStorage();
+if (dmEstimateCalls.length !== 1 || !dmEstimate().includes("0 to 100")) throw new Error("Require a whole reserve percent");
+dmReserve.value = "0";
+await dmReserve.dispatch("input");
+truncateDmEstimate = true;
+await previewDmStorage();
+truncateDmEstimate = false;
+if (!dmEstimate().startsWith("Partial estimate") || !dmEstimate().includes("4,096") ||
+    !dmEstimate().includes("336 B total") || dmEstimateCalls.at(-1).body.reserve_percent !== 0) {
+  throw new Error("A capped estimate with no spare capacity must visibly warn about the excluded history");
+}
 await goalForm.dispatch("submit");
-if (relayGoalChanges.length !== 1 || relayGoalChanges[0].contact_id !== bobAlertsContact ||
+if (dmEstimate() || relayGoalChanges.length !== 1 || relayGoalChanges[0].contact_id !== bobAlertsContact ||
     relayGoalChanges[0].copies !== 3 || attachmentRelayChecks.length + videoRelayChecks.length !== checksBeforeGoal ||
     mediaDownloads.length !== downloadsBeforeGoal || relayRestoreCalls.length || relayScheduleCalls.length) {
   throw new Error("Saving a DM copy goal must not check, fetch, copy or schedule the attachment");
@@ -8215,7 +8265,16 @@ if (findSharedVideo.classList.contains("hidden") || !followSharedVideo.classList
   throw new Error("A hosted link must open through its own consent flow");
 }
 await emitSharedVideo(1008, "playback");
+goalInput.value = "2";
+await goalInput.dispatch("input");
+holdDmEstimate = true;
+const previousDmEstimate = previewDmStorage();
+await waitForUi(() => releaseDmEstimate, "Expected a local storage request before switching DMs");
 await contactButton("navigator").click();
+holdDmEstimate = false;
+releaseDmEstimate();
+await previousDmEstimate;
+if (dmEstimate() || dmReserve.value !== "10") throw new Error("A late storage estimate cannot follow a user across DMs");
 if (![findSharedVideo, followSharedVideo].every((button) => button.classList.contains("hidden")) ||
     watchActivityTimeouts.size) {
   throw new Error("Leaving the DM must clear its live video activity");

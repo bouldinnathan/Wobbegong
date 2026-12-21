@@ -592,10 +592,11 @@ no credit. Keep payouts, markets and outside compute disabled.
 - [ ] STORE-11 Offer local, mesh-only, hybrid and ephemeral history. Keep mesh-only content and previews off persistent endpoint storage. Explain offline and key-loss risks.
 - [ ] STORE-12 Allow voluntary personal or pooled sponsorship. Count physical replica or coding cost once, plus overhead and a configurable 10% reserve. Separate sponsorship from earned work.
 
-  The development [per-file estimate](MEDIA.md#encrypted-media-storage)
-  uses the encrypted size and saved DM goal, with an adjustable 10% reserve.
-  Changing the estimate stays local. Actual allocation, deduplicated
-  charges, overhead measurement and sponsorship remain open.
+  Development builds [estimate a DM](MEDIA.md#estimate-storage-for-a-dm)
+  or a single file locally. Four references to two encrypted files counted
+  once per file, with three copies and a 10% reserve. The browser and CLI
+  flag partial estimates beyond 4,096 references. Actual allocation,
+  deduplicated charges, overhead measurement and sponsorship remain open.
 
 - [ ] STORE-13 Select independent replicas or erasure coding per conversation. [Per-DM goals and manual availability checks](MEDIA.md#encrypted-media-storage) show one reported copy out of three requested. Distinguish independent protection from reports by distinct keys.
 

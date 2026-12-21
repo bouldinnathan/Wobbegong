@@ -2709,6 +2709,34 @@ fn execute_subcommand(
                         (method, "/api/v1/host/relay-uploads".into(), body, None)
                     }
                     "compact" => return media_compact_command(data_dir, &rest),
+                    "estimate-dm" => {
+                        const USAGE: &str = "Use wbg media estimate-dm CONTACT_ID --copies 1..32 [--reserve-percent 0..100].";
+                        let copies = take_opt(&mut rest, "--copies")?
+                            .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+                            .and_then(|s| s.parse::<u8>().ok())
+                            .filter(|n| (1..=32).contains(n))
+                            .ok_or(USAGE)?;
+                        let reserve_percent = match take_opt(&mut rest, "--reserve-percent")? {
+                            None => 10,
+                            Some(s) if s.bytes().all(|b| b.is_ascii_digit()) => {
+                                s.parse::<u8>().ok().filter(|&n| n <= 100).ok_or(USAGE)?
+                            }
+                            _ => return Err(USAGE.into()),
+                        };
+                        let [contact] = rest.as_slice() else {
+                            return Err(USAGE.into());
+                        };
+                        if contact.trim().is_empty() || contact.starts_with('-') {
+                            return Err(USAGE.into());
+                        }
+                        let seg = percent_encode_segment(contact);
+                        (
+                            "POST",
+                            format!("/api/v1/dms/{seg}/storage-estimate"),
+                            Some(json!({ "copies": copies, "reserve_percent": reserve_percent })),
+                            None,
+                        )
+                    }
                     "upload" => {
                         let file_path = take_opt(&mut rest, "--file")?;
                         let explicit_b64 = take_opt(&mut rest, "--data-b64")?;
@@ -3139,6 +3167,9 @@ fn execute_subcommand(
         }
     }
 
+    if status == 200 && path.ends_with("/storage-estimate") && resp_json["truncated"] == true {
+        eprintln!("Partial estimate. Only the newest 4096 attachment references are included.");
+    }
     let formatted = if path == "/api/v1/spaces" {
         space_json(&resp_json)
     } else {
@@ -3307,6 +3338,9 @@ fn usage_text() -> &'static str {
         "  react <MESSAGE_ID> <EMOJI> [--remove]\n",
         "  delete <MESSAGE_ID>\n",
         "  media <upload|download>\n",
+        "  media estimate-dm <CONTACT_ID> --copies 1..32 [--reserve-percent 0..100]\n",
+        "    Estimate encrypted attachment storage with a 10% reserve by default.\n",
+        "    Uses local records only. No uploads, reservations or setting changes.\n",
         "  media limit [MIB|default]  Read, save, or clear the host limit for next startup\n",
         "  media limit apply           Apply the saved media cap to the running daemon\n",
         "  media relay-limit [0-32|default]  Save the relay attempt limit for new attachments\n",

@@ -326,6 +326,32 @@ same file can use the same copy, so avoid adding their estimates together.
 No capacity or credit is granted. Detailed DM checks expose the encrypted
 size of one copy as `ciphertext_bytes` in the terminal.
 
+### Estimate storage for a DM
+
+In development builds, open a DM and choose **Inspector → Security**.
+Enter 1–32 under **Relay copy goal for this DM** and choose **Estimate this
+DM**. You can try different goals without saving. The reserve defaults to
+10% and accepts whole percentages from 0 to 100.
+
+To try three copies from the terminal, replace `CONTACT_ID` with the
+contact's ID. Add `--reserve-percent 20` to try a 20% reserve.
+
+```sh
+wbg media estimate-dm CONTACT_ID --copies 3
+```
+
+The estimate reads the attachment records saved for this DM. Reusing the
+same encrypted file counts once. Uploading the same original again with
+new encryption can count twice. For example, four references to two files
+totaling 131,097 bytes plus 64 bytes of encryption tags need 131,161 bytes
+per copy. Three copies plus a 10% reserve take 432,832 bytes, rounding the
+reserve up once.
+
+Beyond 4,096 references, the result is marked partial and includes only
+the newest saved references. Deleted messages are excluded. This local
+snapshot does not check availability, contact routers, upload anything,
+allocate space or award credit. It excludes disk and database overhead.
+
 ### Choose where new DM files go
 
 In development builds, open the conversation and choose **Inspector →

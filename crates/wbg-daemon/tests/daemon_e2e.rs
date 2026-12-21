@@ -8551,6 +8551,54 @@ async fn scheduled_repair_combines_partial_sources_and_honors_in_flight_deletion
     let (_, small_cap) = wbg_crypto::encrypt_media(&[8], "video/webm").unwrap();
     let small = send_video_reference(&api, &contact, &small_cap).await;
 
+    // Plan before connecting any storage router. Three references to the
+    // same encrypted video cost one copy, even with a changed plaintext
+    // digest. The one-byte file adds one more authenticated chunk.
+    let estimate = format!("/api/v1/dms/{}/storage-estimate", pct_seg(&contact));
+    let plan = json!({"copies": 3, "reserve_percent": 10});
+    let plaintext = video.len() + 1;
+    let encrypted = plaintext + 4 * 16;
+    let reserve = (3 * encrypted).div_ceil(10);
+    let expected = json!({
+        "copies": 3, "reserve_percent": 10, "references": 4, "unique_files": 2,
+        "plaintext_bytes": plaintext, "encryption_bytes": 64, "ciphertext_bytes": encrypted,
+        "replica_bytes": 3 * encrypted, "reserve_bytes": reserve, "total_bytes": 3 * encrypted + reserve,
+        "truncated": false,
+    });
+    assert_eq!(
+        api.post(&estimate, plan.clone()).await,
+        (200, expected.clone())
+    );
+    let owner_dir = tmp.path().join("owner");
+    let target = contact.clone();
+    let cli_plan = tokio::task::spawn_blocking(move || {
+        run_wbg_cli(
+            env!("CARGO_BIN_EXE_wbg"),
+            &owner_dir,
+            &["media", "estimate-dm", &target, "--copies", "3"],
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(cli_plan, expected);
+    assert_eq!(
+        api.post("/api/v1/dms/unknown/storage-estimate", plan.clone())
+            .await
+            .0,
+        404
+    );
+    for (copies, percent) in [(0, 10), (33, 10), (3, 101)] {
+        assert_eq!(
+            api.post(
+                &estimate,
+                json!({"copies": copies, "reserve_percent": percent})
+            )
+            .await
+            .0,
+            400
+        );
+    }
+
     // No single source has a complete copy. Only the client holds the tail.
     BlockStore::open_default(&tmp.path().join("owner/blocks"))
         .unwrap()
@@ -8675,6 +8723,9 @@ async fn scheduled_repair_combines_partial_sources_and_honors_in_flight_deletion
     assert_eq!(api.post(&delete, json!({})).await.0, 200);
     assert_eq!(api.get(JOBS).await.1["jobs"].as_array().unwrap().len(), 2);
     release.close();
+    let mut after_delete = expected;
+    after_delete["references"] = json!(3);
+    assert_eq!(api.post(&estimate, plan).await, (200, after_delete));
 
     wait_until(WAIT, || async {
         let jobs = api.get(JOBS).await.1;

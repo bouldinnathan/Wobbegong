@@ -3728,6 +3728,54 @@ impl VaultDb {
         Ok(out)
     }
 
+    /// Visit live references in one DM, newest saved messages first. The
+    /// callback borrows one attachment at a time and must not re-enter the
+    /// vault. Returns true if more references exist beyond the limit.
+    ///
+    /// # Errors
+    /// Returns an error for an unknown or removed contact, malformed data,
+    /// a database failure or a rejected reference.
+    pub fn visit_dm_attachments(
+        &self,
+        contact_id: &str,
+        limit: u32,
+        mut visit: impl FnMut(&str) -> Result<()>,
+    ) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        if Self::read_dm_removed(&conn, contact_id)?
+            || !conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM contacts WHERE contact_id = ?1)",
+                [contact_id],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            return Err(VaultError::NotFound("DM contact".into()));
+        }
+        let mut stmt = conn.prepare(
+            "SELECT a.value, a.type
+             FROM messages m CROSS JOIN json_each(m.attachments_json) a
+             WHERE m.scope_kind = 'dm' AND m.scope_id = ?1 AND m.deleted = 0
+               AND m.sender_id IN (m.scope_id, (SELECT account_id FROM local_account WHERE singleton_id = 1))
+               AND m.attachments_json NOT IN ('', '[]')
+             ORDER BY m.rowid DESC, a.key ASC LIMIT ?2",
+        )?;
+        let mut rows = stmt.query(params![contact_id, i64::from(limit) + 1])?;
+        for _ in 0..limit {
+            let Some(row) = rows.next()? else {
+                return Ok(false);
+            };
+            if row.get_ref(1)?.as_str().ok() != Some("object") {
+                return Err(VaultError::InvalidInput("unreadable DM attachment".into()));
+            }
+            visit(
+                row.get_ref(0)?
+                    .as_str()
+                    .map_err(|_| VaultError::InvalidInput("unreadable DM attachment".into()))?,
+            )?;
+        }
+        Ok(rows.next()?.is_some())
+    }
+
     /// Check retained attachments belonging to other conversations, including
     /// queued messages. The predicate borrows the encoded CID and media key
     /// directly from the row and must not re-enter the vault.

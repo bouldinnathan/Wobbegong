@@ -1993,10 +1993,27 @@ body.pairing {
   border: 1px solid var(--border-subtle);
 }
 
+#dm-relay-copy-controls .inline-row,
 #dm-block-panel .inline-row {
   flex-wrap: wrap;
 }
 
+#dm-relay-copy-controls .field-input {
+  flex: 1 1 4.5rem;
+  min-width: 4.5rem;
+}
+#dm-storage-estimate-form {
+  border-top: 1px solid var(--border-strong);
+  padding-top: 6px;
+}
+#dm-storage-result strong {
+  display: block;
+  color: var(--text-primary);
+}
+#dm-storage-result .estimate-warning {
+  color: var(--text-warning);
+}
+#dm-relay-copy-controls .muted-note,
 #dm-placement .muted-note,
 #dm-block-panel .muted-note {
   color: var(--text-secondary);
@@ -2004,6 +2021,7 @@ body.pairing {
 }
 
 #local-identity-details :focus-visible,
+#dm-relay-copy-controls :focus-visible,
 #dm-placement :focus-visible,
 #dm-block-panel :focus-visible {
   outline: 2px solid var(--text-info);
