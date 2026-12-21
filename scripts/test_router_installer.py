@@ -44,9 +44,10 @@ if [ -f "$HOME/migration" ]; then
             esac
             exit 0 ;;
         'pacman -Q wobbegong')
-            [ "$failure" != missing ] || exit 1
+            case "$failure" in missing|database) exit 1 ;; esac
             if grep -q '^sudo pacman -Syu ' "$HOME/calls"; then
                 case "$failure" in
+                    missing-record) exit 1 ;;
                     downgrade) echo 'wobbegong 0.1.2-1'; exit 0 ;;
                     success) echo 'wobbegong 0.1.4-1'; exit 0 ;;
                 esac
@@ -85,6 +86,12 @@ case "${0##*/} $*" in
     'dpkg-query -W -f=${db:Status-Status} ${db:Status-Eflag} ${Version} wobbegong')
         grep -q '^sudo .*install -y wobbegong=0\.1\.3-1$' "$HOME/calls" || exit 1
         echo 'installed ok 0.1.3-1' ;;
+    'pacman -Q wobbegong')
+        grep -q '^sudo .*pacman -Syu ' "$HOME/calls" || exit 1
+        echo 'wobbegong 0.1.3-1' ;;
+    'pacman -Qq')
+        [ "${failure:-}" != database ] || exit 1
+        echo pacman ;;
     'systemctl --user is-enabled '*)
         if [ -f "$HOME/unit-state" ]; then cat "$HOME/unit-state"; exit 1; fi
         echo not-found; exit 1 ;;
@@ -324,6 +331,9 @@ class RouterInstallerTests(unittest.TestCase):
         self.assertEqual(len(transactions), 1)
         self.assertIn("--noconfirm", transactions[0])
         self.assertIn("wobbegong/wobbegong", transactions[0])
+        self.assertIn("pacman -Qq\n", calls)
+        self.assertEqual(calls.count("pacman -Q wobbegong\n"), 2)
+        self.assertGreater(calls.rindex("pacman -Q wobbegong"), calls.index("pacman -Syu"))
         self.assertNotRegex(calls, r"(?m)^sudo .*wobbegong-arch-updates\.(timer|service)")
 
     def test_feed_migration_is_reversible_until_the_package_installs(self):
@@ -391,7 +401,9 @@ class RouterInstallerTests(unittest.TestCase):
                               ("missing-record", "wrong-version", "missing-wbgd", "incomplete"))
                 faults = (("missing", "decline", "new-key-failure") if arch else
                           ("missing", "older", "signature", "interrupted")) + incomplete + ("success",)
-            elif not arch:
+            elif arch:
+                faults += ("database", "missing-record", "downgrade")
+            else:
                 faults += ("empty", "older", "wrong-version")
             for fault in faults:
                 with self.subTest(arch=arch, fault=fault):
@@ -405,7 +417,7 @@ class RouterInstallerTests(unittest.TestCase):
                     (root / "pacman.conf").write_text(saved[root / "pacman.conf"])
                     ok = fault == "success"
                     committed = ok or fault in incomplete
-                    options = ["--manual-updates"] if fault == "empty" else []
+                    options = ["--manual-updates"] if not repair and fault in ("empty", "downgrade", "missing-record") else []
                     self.sandbox("/installer", role, *options, answers="y\n\n" if arch and fault != "decline" else "\n",
                                  expected=0 if ok else 1, missing_wbgd=fault == "missing-wbgd")
                     calls = (self.home / "calls").read_text()
@@ -424,6 +436,13 @@ class RouterInstallerTests(unittest.TestCase):
                         self.assertEqual(path.read_text(), content + extra)
                     if repair:
                         self.assert_repair_calls(calls, arch, fault)
+                    elif arch and fault == "database":
+                        self.assertIn("Check the pacman database", self.output)
+                        self.assertNotIn("sudo ", calls)
+                        self.assertNotIn("curl ", calls)
+                    elif arch and fault in ("missing-record", "downgrade"):
+                        self.assertIn("before restarting", self.output)
+                        self.assertNotRegex(calls, r"loginctl|daemon-reload|(?:enable|disable) --now|sudo .*wobbegong-arch-updates")
                     elif ok:
                         self.assertIn(f"enable --now wobbegong-{role[2:]}.service", calls)
                         if not arch:
@@ -439,6 +458,11 @@ class RouterInstallerTests(unittest.TestCase):
                             else:
                                 self.assertIn("security advisory", self.output)
                                 self.assertNotIn("sudo apt-get install", calls)
+                    if arch and not repair and fault in ("success", "downgrade", "missing-record"):
+                        self.assertIn("sudo pacman -Syu --needed wobbegong/wobbegong>=0.1.3-1\n", calls)
+                        if fault != "missing-record":
+                            current = "0.1.2-1" if fault == "downgrade" else "0.1.4-1"
+                            self.assertIn(f"vercmp {current} 0.1.3-1", calls)
                     if fault != "new-key-failure":
                         self.assertNotIn("pacman-key --add", calls)
                     if fault in ("key", "mixed"):

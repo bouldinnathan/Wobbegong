@@ -2,7 +2,7 @@
   "schema": "wobbegong-progress-v1",
   "goal": "Ship a usable encrypted Wobbegong Alpha, learn from human use, then promote Beta and production builds deliberately.",
   "baseline_task_count": 10,
-  "updated_at": "2026-12-21T06:56:16Z",
+  "updated_at": "2026-12-21T06:56:55Z",
   "milestones": [
     {
       "id": "ALPHA",
@@ -85,7 +85,7 @@
       "milestone": "PRODUCTION",
       "title": "Complete independent security review and production hardening",
       "status": "in_progress",
-      "note": "Linux staging checks the daemon version before signing. The private 0.1.4-2 manifest and inventory agreed and rejected a different version or revision. Reproduction of ddaabf5, licensing, review, notification and recovery remain open."
+      "note": "Arch and Manjaro repeat setup now refuses older Wobbegong packages. Isolated pacman accepted an upgrade and an equal version and rejected the downgrade. Live feeds unchanged. Reproduction of ddaabf5, licensing, independent review, notification and recovery remain open."
     },
     {
       "id": "P-02",

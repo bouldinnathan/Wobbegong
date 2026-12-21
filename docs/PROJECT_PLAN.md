@@ -1134,6 +1134,11 @@ An isolated Debian 13 package database had Wobbegong installed and a
 newer revision listed in another feed. Setup's scoped query rejected
 the empty signed Wobbegong feed. Installer fixtures checked rollback
 and withheld service activation after a missing or mismatched offer.
+In isolated Manjaro, the previous setup command downgraded a staged
+`0.1.4-2` installation to `0.1.3-1` from an older signed feed. The
+development installer’s version constraint refused the downgrade,
+accepted the forward upgrade and kept an equal revision. Setup checks
+the installed revision before changing services or update preferences.
 
 Development builds commit [vault migration and cleanup](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#if-the-vault-wont-open-after-an-update)
 together. A forced failure at the final cleanup statement left both the

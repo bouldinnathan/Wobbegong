@@ -744,7 +744,10 @@ read_installed_version() {
             esac ;;
         pacman)
             record=$(pacman -Q wobbegong 2>/dev/null) || return 0
-            case "$record" in "wobbegong "?*) package_revision=${record#wobbegong } ;; esac ;;
+            case "$record" in
+                "wobbegong "?*) package_revision=${record#wobbegong } ;;
+                *) die 'Could not confirm the installed package version. Check pacman before restarting.' ;;
+            esac ;;
     esac
     case "$package_revision" in -*|*[[:space:]]*) die 'Could not confirm the installed package version. Check the package before restarting.' ;; esac
 }
@@ -797,6 +800,20 @@ fi
 if [ "$manager" = apt ] || [ "$mode" = repair ]; then
     read_installed_version
     installed=$package_revision
+elif [ "$mode" != offline ]; then
+    read_installed_version
+    installed=$package_revision
+    if [ -n "$installed" ]; then
+        valid_package_revision "$installed" ||
+            die 'Unrecognized Wobbegong revision. Check the installed package before running setup.'
+    else
+        # A failed named query alone cannot distinguish an absent package
+        # from a broken local database. Require a readable, nonempty list.
+        names=$(pacman -Qq 2>/dev/null) &&
+            printf '%s\n' "$names" | awk 'NF != 1 || $1 == "wobbegong" { exit 1 }' ||
+            die 'Could not confirm a fresh installation. Check the pacman database before running setup.'
+        unset names
+    fi
 fi
 
 install_apt_wobbegong() {
@@ -870,8 +887,7 @@ for name in wobbegong wbg wbgd; do
         *) printf 'An earlier %s command may take precedence. Use /usr/bin/%s for this package.\n' "$name" "$name" ;;
     esac
 done
-verify_package_repair() {
-    # The transaction has committed. Keep the signed feed available for a retry.
+verify_installed_revision() {
     advice='Keep running services open. Check the installed package before restarting.'
     read_installed_version
     current=$package_revision
@@ -880,9 +896,17 @@ verify_package_repair() {
         apt)
             [ "$current" = "$candidate" ] || die "APT did not install the requested version. $advice" ;;
         pacman)
+            if [ "$mode" != repair ]; then
+                valid_package_revision "$current" || die "Unrecognized installed Wobbegong revision. $advice"
+            fi
+            [ -n "$installed" ] || return 0
             order=$(vercmp "$current" "$installed") || die "Could not compare pacman versions. $advice"
-            case "$order" in 0|1) ;; *) die "Could not confirm a same-version or newer repair. $advice" ;; esac ;;
+            case "$order" in 0|1) ;; *) die "Could not confirm a same-version or newer package. $advice" ;; esac ;;
     esac
+}
+verify_package_repair() {
+    # The transaction has committed. Keep the signed feed available for a retry.
+    verify_installed_revision
     for binary in /usr/bin/wobbegong /usr/bin/wbg /usr/bin/wbgd; do
         [ -f "$binary" ] && [ ! -L "$binary" ] && [ -s "$binary" ] && [ -x "$binary" ] ||
             die "Repair did not restore a usable executable at $binary. $advice"
@@ -1349,15 +1373,15 @@ else
         remember_file /etc/pacman.conf
         printf '\nInclude = /etc/pacman.d/wobbegong.conf\n' | run_privileged tee -a /etc/pacman.conf >/dev/null
     fi
-    if [ "$mode" = repair ]; then
-        set -- "wobbegong/wobbegong>=$installed"
-    else
-        set -- --needed wobbegong/wobbegong
-    fi
+    # --needed skips an equal version but an explicit target can downgrade.
+    set -- wobbegong/wobbegong
+    if [ -n "$installed" ]; then set -- "$1>=$installed"; fi
+    if [ "$mode" != repair ]; then set -- --needed "$@"; fi
     if [ "$unattended" = yes ]; then set -- --noconfirm "$@"; fi
     if ! run_privileged pacman -Syu "$@"; then
         die 'Upgrade interrupted. Finish a full system upgrade before installing packages.'
     fi
+    if [ "$mode" != repair ]; then verify_installed_revision; fi
     commit_feed
     if [ "$automatic" = yes ]; then
         run_privileged tee /etc/systemd/system/wobbegong-arch-updates.service >/dev/null <<'EOF'

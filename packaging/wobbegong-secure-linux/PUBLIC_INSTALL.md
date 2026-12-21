@@ -926,6 +926,12 @@ An empty listing alone cannot tell you why the package is unavailable.
 Setup checks the installed revision before changing automatic update
 settings or starting a service.
 
+On Arch and Manjaro, rerunning the development installer also requires
+the same or a newer Wobbegong revision. If pacman cannot find a matching
+target, keep your installed version and check the feed before retrying.
+Setup verifies the installed package before enabling services or changing
+automatic updates. The full system upgrade still requires your consent.
+
 Ubuntu and Debian use `sudo apt-get update && sudo apt-get install --only-upgrade wobbegong`.
 Arch and Manjaro use `sudo pacman -Syu`, which upgrades the entire system.
 Afterward, check the installed revision with `dpkg-query -W wobbegong`
