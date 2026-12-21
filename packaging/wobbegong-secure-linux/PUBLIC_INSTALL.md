@@ -184,8 +184,10 @@ current program in place and does not shut it down.
 
 The development installer remembers the highest paused revision per
 channel and signing key in `${XDG_STATE_HOME:-$HOME/.local/state}/wobbegong-installer`.
-Once this login has received a valid pause notice, the same restriction
-applies to exact-version and offline portable updates. Keep those files
+The next corrected offer also warns you if you missed the pause and
+your installed version is affected. Once this login has seen either
+notice, exact-version and offline portable updates also refuse withdrawn
+revisions. Keep those files
 when moving the installation. The notice itself expires after 30 days.
 The saved restriction remains in effect.
 

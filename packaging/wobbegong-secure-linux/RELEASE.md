@@ -40,10 +40,14 @@ For a stable release, set `wbg_native_index` to the latest published
 branch. Its signature must be beside it. [Check the history](#system-package-notices)
 first. For the very first notice only, replace the entire
 `--previous-native-index` line with `--initial-native-notice \`.
+Also [select the stable portable index](#signed-portable-channels).
+If that channel has never issued a notice, replace its entire
+`--previous-portable-index` line with `--initial-portable-notice \`.
 
 ```sh
 python3 -B packaging/wobbegong-secure-linux/stage-release.py \
   --previous-native-index "${wbg_native_index:?Select the latest signed system notice}" \
+  --previous-portable-index "${wbg_portable_index:?Select the latest signed stable portable notice}" \
   --archive "$wbg_archive" --sbom "$wbg_archive.cdx.json" \
   --commit "$wbg_source_commit" --version "$wbg_version" \
   --arch-build-root "$wbg_arch_root" \
@@ -226,6 +230,19 @@ command still pins an exact version. With a trusted installer that supports
 channels, users can instead run `sh install-release.sh --portable stable`
 to install or update on demand.
 
+Set `wbg_portable_index` to the latest approved `portable/stable/index.json`
+or `portable/preview/index.json` for the channel you are staging. Keep
+its adjacent signature. Confirm the packages commit and last withdrawal
+independently. A signature alone cannot tell you which notice is newest.
+Keep expired indexes for this purpose. Recover missing history before
+signing. Only the first notice for a channel can use
+`--initial-portable-notice` in place of the previous index argument.
+
+A pause must cover at least the last offer or pause on that channel.
+Each new offer must be newer, and retains the last withdrawn revision
+in `through`. Check that value against the advisory before publication.
+The system, stable portable and preview histories are separate.
+
 For preview, use a **dedicated preview-only OpenPGP key**. Confirm its
 full uppercase primary fingerprint independently with the publisher
 before sharing it. The feed cannot establish trust in its own key. Keep
@@ -235,6 +252,7 @@ subkey does not qualify. Stage from the intended build in a new directory.
 ```sh
 python3 -B packaging/wobbegong-secure-linux/stage-release.py \
   --portable-preview --signing-key "$wbg_preview_fingerprint" \
+  --previous-portable-index "${wbg_portable_index:?Select the latest signed preview notice}" \
   --archive "$wbg_archive" --sbom "$wbg_archive.cdx.json" \
   --commit "$wbg_source_commit" --version "$wbg_version" \
   --arch-build-root "$wbg_arch_root" --license-file "$wbg_license" \
@@ -260,13 +278,16 @@ have valid signatures.
 ```sh
 python3 -B packaging/wobbegong-secure-linux/stage-release.py \
   --renew-portable-index "$wbg_stable_package" \
+  --previous-portable-index "${wbg_portable_index:?Select the latest signed stable portable notice}" \
   --signing-key "$wbg_release_fingerprint" --output-dir "$wbg_renewal_output"
 ```
 
 For preview renewal add `--portable-preview`, use the preview package and
-preview fingerprint, and choose a new output directory. Renewal verifies
-the original package signature against the selected channel's primary
-key. Publish just `index.json` and `index.json.sig` together under
+preview fingerprint, select the latest preview notice and choose a new
+output directory. Renewal verifies the package and index signatures,
+version, size and digest. It preserves any withdrawal. If the latest
+notice is a pause, [renew the pause](#pause-a-portable-channel) instead.
+Publish just `index.json` and `index.json.sig` together under
 `portable/stable/` or `portable/preview/` in one packages-branch update.
 Leave the package, its signature, the key and versioned installers in
 place. If a key changes, distribute the new fingerprint independently
@@ -277,13 +298,15 @@ and update the trusted installer for a stable key change.
 If a stable build is unsafe and the publisher key is still trusted, stop
 release automation. Identify the highest affected package revision, such as
 `0.1.6-1`. Check the signing clock and [select the latest system notice](#system-package-notices).
-For the first notice only, substitute `--initial-native-notice` as above.
+Also [select the stable portable notice](#signed-portable-channels).
+Use the first-notice options above only for feeds without any prior notice.
 Stage the withdrawal in a new directory.
 
 ```sh
 python3 -B packaging/wobbegong-secure-linux/stage-release.py \
   --pause-stable-through "${wbg_last_affected:?Set the last affected version and revision}" \
   --previous-native-index "${wbg_native_index:?Select the latest signed system notice}" \
+  --previous-portable-index "${wbg_portable_index:?Select the latest signed stable portable notice}" \
   --signing-key "${wbg_release_fingerprint:?Set the stable publisher fingerprint}" \
   --output-dir "${wbg_pause_output:?Choose a new staging directory}"
 ```
@@ -319,12 +342,13 @@ Check the signing clock and use an empty output location that does not exist yet
 ```sh
 python3 -B packaging/wobbegong-secure-linux/stage-release.py \
   --pause-portable-through "${wbg_last_affected:?Set the last affected version and revision}" \
+  --previous-portable-index "${wbg_portable_index:?Select the latest signed portable notice for this channel}" \
   --signing-key "${wbg_release_fingerprint:?Set the stable publisher fingerprint}" \
   --output-dir "${wbg_pause_output:?Choose a new staging directory}"
 ```
 
 For preview, add `--portable-preview` and use the dedicated preview
-fingerprint. Check the channel, architecture, `through` and dates in
+fingerprint and preview index. Check the channel, architecture, `through` and dates in
 `feed/portable/CHANNEL/index.json`. Verify its detached signature with the
 approved key. After release approval, replace just the index and signature
 together in the affected channel. Confirm a clean client sees the pause

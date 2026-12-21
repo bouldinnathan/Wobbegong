@@ -141,7 +141,8 @@ class StableWithdrawal(unittest.TestCase):
         output = self.root / "pause"
 
         def stage(*extra, key=stable, version="0.1.6-1"):
-            self.stage(output, "--pause-stable-through", version, "--initial-native-notice", *extra, key=key)
+            self.stage(output, "--pause-stable-through", version, "--initial-native-notice",
+                       "--initial-portable-notice", *extra, key=key)
 
         with patch.object(sys, "stderr", io.StringIO()), self.assertRaises(SystemExit):
             self.stage(output, "--pause-stable-through", "0.1.6-1")
@@ -202,7 +203,8 @@ class StableWithdrawal(unittest.TestCase):
         load = self.tools["read_native_index"]
         offer = self.tools["native_offer"]
         self.assertIsNone(offer("0.1.6-1", {})["through"])
-        self.stage(self.root / "pause", "--pause-stable-through", "0.1.6-9", "--initial-native-notice")
+        self.stage(self.root / "pause", "--pause-stable-through", "0.1.6-9", "--initial-native-notice",
+                   "--initial-portable-notice")
         feed = self.root / "pause/feed"
         previous = feed / "native/stable/index.json"
         paused = load(previous, self.stable, int(time.time()))
@@ -210,7 +212,7 @@ class StableWithdrawal(unittest.TestCase):
             offer("0.1.6-9", paused)
         with self.assertRaises(SystemExit):
             self.stage(self.root / "lower", "--pause-stable-through", "0.1.6-8",
-                       "--previous-native-index", str(previous))
+                       "--previous-native-index", str(previous), "--initial-portable-notice")
         corrected = offer("0.1.6-10", paused)
         old = self.root / "old"
         self.tools["_write_index"](old, "stable", self.stable, now - 32 * 86400, corrected)
@@ -226,7 +228,8 @@ class StableWithdrawal(unittest.TestCase):
         with self.assertRaises(SystemExit):
             offer("0.1.6-9", current)
         preview = signer("preview")
-        self.stage(self.root / "preview", "--pause-portable-through", "0.1.7-2", "--portable-preview", key=preview)
+        self.stage(self.root / "preview", "--pause-portable-through", "0.1.7-2", "--portable-preview",
+                   "--initial-portable-notice", key=preview)
         self.assertFalse((self.root / "preview/feed/native").exists())
         with self.assertRaises(SystemExit):
             load(feed / "portable/stable/index.json", self.stable, int(time.time()))
@@ -237,6 +240,38 @@ class StableWithdrawal(unittest.TestCase):
         prior.write_bytes(prior.read_bytes().replace(b"0.1.6-9", b"0.1.6-1"))
         with self.assertRaises(SystemExit):
             self.stage(self.root / "tampered", "--renew-native-index", str(prior))
+
+
+    def test_portable_renewal_preserves_the_signed_package_and_channel_withdrawals(self):
+        now = int(time.time())
+        read = self.tools["read_notice"]
+        issue = self.tools["portable_index"]
+        self.stage(self.root / "pause", "--pause-portable-through", "0.1.6-9", "--initial-portable-notice")
+        notice = self.root / "pause/feed/portable/stable/index.json"
+        paused = read(notice, self.stable, now + 60, "portable", "stable")
+        with self.assertRaises(SystemExit):
+            read(notice, self.stable, now + 60, "portable", "preview")
+        with self.assertRaises(SystemExit):
+            self.stage(self.root / "lower", "--pause-portable-through", "0.1.6-8",
+                       "--previous-portable-index", str(notice))
+        old = signed_package(self.root, "0.1.6-9", self.stable)
+        with self.assertRaises(SystemExit):
+            issue(self.root / "reject", old, "stable", self.stable, now, paused)
+        package = signed_package(self.root, "0.1.6-10", self.stable)
+        issue(self.root / "fix", package, "stable", self.stable, now, paused)
+        previous = self.root / "fix/index.json"
+        output = self.root / "renew"
+        def renew():
+            self.stage(output, "--renew-portable-index", str(package), "--previous-portable-index", str(previous))
+        renew()
+        fresh = output / "feed/portable/stable/index.json"
+        self.assertEqual(read(fresh, self.stable, int(time.time()), "portable", "stable")["through"], "0.1.6-9")
+        # Even another signed package with the same filename is not a metadata renewal.
+        output = self.root / "swapped"
+        signed_package(self.root, "0.1.6-10", self.stable, "changed")
+        with self.assertRaisesRegex(SystemExit, "exact package"):
+            renew()
+        self.assertFalse(output.exists())
 
 
 @unittest.skipUnless(shutil.which("bwrap"), "requires Bubblewrap network isolation")
@@ -360,13 +395,13 @@ class PortableChannels(unittest.TestCase):
         intact()
         update = signed_package(arch, "0.1.6-1", stable, broken=True)
 
-        def issue(channel="stable", key=stable, issued=now, *, paused=False):
+        def issue(channel="stable", key=stable, issued=now, *, paused=False, previous=None):
             for name in ("index.json", "index.json.sig"):
                 (stable_dir / name).unlink()
             if paused:
                 stage["portable_pause"](stable_dir, "0.1.6-1", channel, key, issued)
             else:
-                portable_index(stable_dir, update, channel, key, issued)
+                portable_index(stable_dir, update, channel, key, issued, previous)
 
         issue(key=preview)
         check(1, "publisher verification")
@@ -419,8 +454,14 @@ class PortableChannels(unittest.TestCase):
         install("--portable-preview", preview, reject="Already installed")
         intact()
         update = signed_package(arch, "0.1.6-2", stable)
-        issue()
+        # A login that skipped the pause learns the floor from the corrected offer.
+        state = home / ".local/state/wobbegong-installer"
+        state.rename(home / "first-login-state")
+        issue(previous={"through": "0.1.6-1"})
         check(3, *affected, "Newer signed offer", "0.1.6-2")
+        install("--portable", "0.1.6-1", reject="Portable updates paused")
+        install("--portable-offline", "0.1.6-1", "/feed/arch/x86_64", reject="Portable updates paused")
+        check(0, "matches the signed offer", args=("--check-portable-preview", preview))
         install("--portable", "stable")
         check(0, "matches the signed offer", installed="0.1.6-2")
 

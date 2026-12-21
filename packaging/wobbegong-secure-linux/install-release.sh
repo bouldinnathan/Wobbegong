@@ -199,7 +199,7 @@ try:
         raise ValueError
     paused = index.get("schema") == f"wobbegong-{kind}-pause-v1"
     fields = {"schema", "channel", "architecture", "issued_at", "expires_at"}
-    if paused or system:
+    if paused or system or "through" in index:
         fields.add("through")
     if not paused:
         fields.update({"version"} if system else {"version", "size", "sha256"})
@@ -213,12 +213,12 @@ try:
     through = index.get("through")
     if not paused:
         offered = version(index["version"])
-        if system and through is not None and offered <= version(through):
+        if (through is not None or (not system and "through" in index)) and offered <= version(through):
             raise ValueError
         if not system and (not re.fullmatch("[0-9a-f]{64}", index["sha256"]) or type(index["size"]) is not int
                            or not 0 < index["size"] <= 134217728):
             raise ValueError
-    # A corrected system offer also warns logins that missed the pause.
+    # A corrected offer also warns logins that missed the pause.
     # Never persist a restriction until the entire notice has been validated.
     if (paused or through is not None) and version(through) > (version(floor) if floor else ()):
         try:
