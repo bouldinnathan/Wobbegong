@@ -2265,8 +2265,16 @@ async fn handle_ipc_connection(
             )
             .await;
         }
-        ui.pairing.revoke();
-        return write_json_response(&mut stream, 200, "OK", &json!({ "revoked": true })).await;
+        let (sessions, codes) = ui.pairing.revoke();
+        return write_json_response(
+            &mut stream,
+            200,
+            "OK",
+            &json!({
+                "revoked": true, "sessions_revoked": sessions, "codes_cancelled": codes,
+            }),
+        )
+        .await;
     }
 
     if parsed.method == "POST"

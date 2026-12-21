@@ -616,7 +616,10 @@ before locking your last open vault. Choose the action that fits your situation.
   keep working. Check the list again. Revocation removes the ID entirely.
 - **Disconnect every browser.** If you cannot identify the browser or a code
   may have leaked, `wbg ui revoke-access` ends all sessions and cancels unused
-  codes. The vault keeps its current lock state.
+  codes. The vault keeps its current lock state. Development builds report
+  how many sessions and codes were revoked. If the host cannot report
+  counts or the command cannot confirm success, run `wbg ui sessions`
+  for the same vault and check for remaining sessions and unused codes.
 - **Disconnect everyone and lock this vault.** In development builds after
   staged v0.1.4, the owner-only `wbg ui lockdown` revokes every session and
   pending manual and desktop pairing code, then locks the vault. Check the

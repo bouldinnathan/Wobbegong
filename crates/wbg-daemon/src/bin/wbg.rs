@@ -2704,7 +2704,26 @@ fn execute_subcommand(
                     return Ok(ExitCode::SUCCESS);
                 }
                 if path == "/api/v1/ui/revoke-access" {
-                    println!("Headless browser access revoked.");
+                    const UNKNOWN: &str = "Could not confirm browser revocation. Check 'wbg ui sessions' on this host with the same vault selection.";
+                    if reply["revoked"].as_bool() != Some(true) {
+                        return Err(UNKNOWN.into());
+                    }
+                    match (reply.get("sessions_revoked"), reply.get("codes_cancelled")) {
+                        (None, None) => println!(
+                            "Browser access revoked. This host does not report counts. Check 'wbg ui sessions' with the same vault selection."
+                        ),
+                        (Some(sessions), Some(codes)) => {
+                            let sessions = sessions.as_u64().ok_or(UNKNOWN)?;
+                            let codes = codes.as_u64().ok_or(UNKNOWN)?;
+                            println!(
+                                "Browser sessions revoked: {sessions}. Unused codes cancelled: {codes}."
+                            );
+                        }
+                        _ => return Err(UNKNOWN.into()),
+                    }
+                    println!(
+                        "This affects only browser access to this vault. Its lock state and account keys are unchanged."
+                    );
                     return Ok(ExitCode::SUCCESS);
                 }
                 if path == "/api/v1/ui/sessions" {
@@ -3933,7 +3952,7 @@ fn usage_text() -> &'static str {
         "  ui revoke-session <ID>   Disconnect one headless browser\n",
         "  ui revoke-others --keep ID  Disconnect all other browsers and cancel unused pairing and launch codes\n",
         "    Use the session ID from Account and Vault in a connected, unlocked browser you trust. If none is trusted, use ui lockdown.\n",
-        "  ui revoke-access         Revoke headless browser sessions and unused codes\n",
+        "  ui revoke-access         Revoke browser sessions and unused codes without changing the vault lock state\n",
         "  ui lockdown              Revoke all browser sessions and unused codes and lock this vault\n",
         "  vault list                List local vault files without starting the daemon\n",
         "  vault list --selected     Inspect the vault selected by the launcher\n",

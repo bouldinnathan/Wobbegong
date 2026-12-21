@@ -314,7 +314,9 @@ session. If you cannot identify it or a pairing code may have leaked,
 revoke all access.
 
 - `wbg ui revoke-access` ends all browser sessions and cancels unused pairing
-  codes. It leaves the vault's lock state unchanged.
+  codes. It leaves the vault's lock state unchanged. Development builds
+  confirm revocation and show both counts when the host supplies them.
+  Check `wbg ui sessions` for the same vault if the result is unclear.
 - In development builds after staged v0.1.4, the owner-only `wbg ui lockdown`
   revokes all sessions and pending manual and desktop pairing codes, then
   locks this vault. Check the reported counts and lock confirmation.

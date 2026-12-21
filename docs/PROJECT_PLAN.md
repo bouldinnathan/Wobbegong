@@ -857,6 +857,9 @@ In development builds, [browser handoff](../packaging/wobbegong-secure-linux/PUB
 requires an active replacement connection to the same unlocked vault.
 Two separate browser profiles confirmed that the old one returned to pairing
 and the replacement kept access. This still requires the original host.
+The host confirmed that `wbg ui revoke-access` disconnected two browser
+profiles and cancelled one pending code. Both returned to pairing while
+the host stayed unlocked. A repeat reported zero sessions and zero codes.
 Development builds also add `wbg ui lockdown` for this vault. The owner receives
 counts of disconnected browsers and cancelled tickets plus a lock
 confirmation. Linux also supports [offline passphrase changes](../packaging/wobbegong-secure-linux/PUBLIC_INSTALL.md#change-a-vault-passphrase).
