@@ -4000,6 +4000,7 @@
   function clearSpaceDialogs() {
     clearSpaceReview();
     el("join-space-code").value = "";
+    clearSpacePostExport();
     spaceRulesView = null;
     clearSpaceRemoval();
     el("space-rules-name").textContent = "";
@@ -4120,6 +4121,73 @@
       activeSearchSpace()?.space_id === view.id;
   }
 
+  function clearSpacePostExport() {
+    spaceRulesView?.exportRequest?.abort();
+    el("space-post-export").classList.add("hidden");
+    el("space-export-plain").checked = false;
+    el("space-export-plain").disabled = false;
+    el("space-export-mine").disabled = true;
+    el("space-export-status").textContent = "";
+  }
+
+  function canExportSpacePosts(view) {
+    if (androidWebView || !currentSpaceRules(view) || view.removing) return false;
+    const space = activeSearchSpace();
+    return view.rulesLoaded && space.epoch === view.epoch && space.members.includes(view.account);
+  }
+
+  function spacePostFile({ format, version, posts, omitted_unconfirmed }) {
+    const validNumber = n => Number.isSafeInteger(n) && n >= 0;
+    if (format !== "wobbegong-space-posts" || version !== 1 || !validNumber(omitted_unconfirmed) ||
+        !Array.isArray(posts) || posts.length > 10000) throw new Error("invalid_post_export");
+    const encoder = new TextEncoder();
+    let remaining = 8 * 1024 * 1024;
+    // Build a fresh file so new response fields never silently become public.
+    const rows = posts.map(({ created_at_ms, edited_at_ms, text }) => {
+      if (!validNumber(created_at_ms) || !(edited_at_ms === null || validNumber(edited_at_ms)) ||
+          typeof text !== "string" || text.length > remaining) throw new Error("invalid_post_export");
+      remaining -= encoder.encode(text).byteLength;
+      if (remaining < 0) throw new Error("invalid_post_export");
+      return { created_at_ms, edited_at_ms, text };
+    });
+    return { format, version, posts: rows, omitted_unconfirmed };
+  }
+
+  async function exportSpacePosts() {
+    const view = spaceRulesView;
+    const consent = el("space-export-plain");
+    const button = el("space-export-mine");
+    if (!canExportSpacePosts(view) || view.exportRequest || !consent.checked || button.disabled) return;
+    const request = view.exportRequest = new AbortController();
+    const status = el("space-export-status");
+    consent.disabled = button.disabled = true;
+    status.textContent = "Preparing your posts…";
+    try {
+      const result = await apiRequest("POST", "/api/v1/spaces/" + encodeURIComponent(view.id) + "/export-mine",
+        { user_consented: true }, request.signal);
+      if (request.signal.aborted || !canExportSpacePosts(view)) return;
+      const file = spacePostFile(result);
+      const count = file.posts.length;
+      if (count) downloadJsonFile(file, "wobbegong-space-posts.json");
+      const omitted = file.omitted_unconfirmed;
+      status.textContent = (count ? "Download requested for " + count + (count === 1 ? " post." : " posts.") :
+        "No eligible posts to download.") + " " + omitted +
+        (omitted === 1 ? " unconfirmed post omitted." : " unconfirmed posts omitted.") +
+        (count && view.review ? " Check the file before removing this Space." : "");
+    } catch (err) {
+      if (request.signal.aborted || !canExportSpacePosts(view)) return;
+      status.textContent = err.status === 409 ? "Too large to download. The limit is 10,000 posts or 8 MiB of text." :
+        [403, 404].includes(err.status) ? "Export unavailable. Check your access to this Space." :
+        "Could not prepare your posts. Try again.";
+    } finally {
+      view.exportRequest = null;
+      if (!request.signal.aborted && currentSpaceRules(view)) {
+        consent.disabled = false;
+        consent.checked = false;
+      }
+    }
+  }
+
   function matchesSpaceRemoval(view) {
     if (!currentSpaceRules(view) || !view.review) return false;
     const space = activeSearchSpace();
@@ -4136,6 +4204,7 @@
     if (!matchesSpaceRemoval(view) || view.removing || !el("space-remove-understood").checked ||
         el("space-remove-confirm").disabled) return;
     view.removing = true;
+    clearSpacePostExport();
     const revision = state.spaceRemovalRevision;
     el("space-remove-understood").disabled = true;
     el("space-remove-confirm").disabled = true;
@@ -4162,7 +4231,9 @@
     const space = activeSearchSpace();
     if (!state.unlocked || !space) return;
     openModal("modal-space-rules");
-    const view = spaceRulesView = { id: space.space_id, account: state.account?.account_id, session: state.mediaSession };
+    const view = spaceRulesView = {
+      id: space.space_id, epoch: space.epoch, account: state.account?.account_id, session: state.mediaSession,
+    };
     el("space-rules-name").textContent = space.name;
     const status = el("space-rules-status");
     status.textContent = "Loading rules…";
@@ -4174,6 +4245,8 @@
       const recorded = Number.isSafeInteger(accepted) && accepted > 0 && Number.isFinite(new Date(accepted).getTime());
       status.textContent = "Rules version " + version + (recorded
         ? " · Accepted on " + new Date(accepted).toLocaleString() : " · No acceptance recorded for this version.");
+      view.rulesLoaded = true;
+      if (canExportSpacePosts(view)) el("space-post-export").classList.remove("hidden");
       if (!review || (!recorded && accepted !== null)) return;
       view.accepted = accepted;
       view.review = review;
@@ -15306,6 +15379,21 @@
     }
   }
 
+  function downloadJsonFile(data, filename) {
+    const link = makeEl("a", "hidden");
+    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2) + "\n"],
+      { type: "application/json" }));
+    try {
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+    } finally {
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  }
+
   async function exportSavedDiscordArchive() {
     const button = el("btn-export-discord-archive");
     const channel = discordArchive;
@@ -15328,18 +15416,7 @@
         return;
       }
       const archive = { format: DISCORD_SNAPSHOT_FORMAT, version: 1, archive: saved };
-      const link = makeEl("a", "hidden");
-      const url = URL.createObjectURL(new Blob([JSON.stringify(archive, null, 2) + "\n"],
-        { type: "application/json" }));
-      try {
-        link.href = url;
-        link.download = "wobbegong-discord-" + saved.guild_id + "-" + saved.channel_id + ".json";
-        document.body.appendChild(link);
-        link.click();
-      } finally {
-        link.remove();
-        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-      }
+      downloadJsonFile(archive, "wobbegong-discord-" + saved.guild_id + "-" + saved.channel_id + ".json");
     } catch (err) {
       if (isCurrent()) {
         const busy = err.code === "local_request_busy";
@@ -15966,6 +16043,7 @@
   }
 
   function renderInspectorMembersPane() {
+    if (spaceRulesView?.rulesLoaded && !canExportSpacePosts(spaceRulesView)) clearSpacePostExport();
     if (spaceRulesView?.review && !spaceRulesView.removing && !matchesSpaceRemoval(spaceRulesView)) {
       clearSpaceRemoval("This Space changed. Reopen Space rules to review it again.");
     }
@@ -18306,6 +18384,11 @@
     el("btn-open-space-modal").addEventListener("click", () => openModal("modal-spaces"));
     el("btn-space-invitations").addEventListener("click", () => openModal("modal-spaces"));
     el("btn-space-rules").addEventListener("click", openSpaceRules);
+    el("space-export-plain").addEventListener("change", () => {
+      el("space-export-mine").disabled = !canExportSpacePosts(spaceRulesView) ||
+        !!spaceRulesView.exportRequest || !el("space-export-plain").checked;
+    });
+    el("space-export-mine").addEventListener("click", exportSpacePosts);
     el("space-remove-understood").addEventListener("change", () => {
       el("space-remove-confirm").disabled = !matchesSpaceRemoval(spaceRulesView) ||
         spaceRulesView.removing || !el("space-remove-understood").checked;

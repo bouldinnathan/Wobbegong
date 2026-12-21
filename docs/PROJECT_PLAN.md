@@ -725,8 +725,10 @@ revocation across independent installations remain open.
   sends. A restart left the Space closed. Earlier approval could neither
   restore it nor remove it after a fresh rejoin. The owner still controls
   their roster and grants the wrapped key before local review.
-  Owner-defined terms, changes to rules, earlier-post choices and the
-  remaining policy controls are open.
+  A separate [personal export](PRIVACY.md#save-your-own-space-posts)
+  saves current text written in this vault and counts unconfirmed posts
+  attributed to the account. Owner-defined terms, changes to rules,
+  earlier-post choices and the remaining policy controls are open.
 
 - [x] COM-06 Preview selected Discord channels, omissions and duplicate counts. Resume interrupted imports and preserve observed versions and deletions.
 - [ ] COM-07 Verify a permitted ongoing source and each viewer’s eligibility. Pause on uncertainty and revoke stale access. Exclude Discord DMs and private groups.

@@ -61,6 +61,22 @@ Typing `REMOVE` deletes local channel history and keys. The command
 requires an interactive terminal. Contact the owner separately to leave
 their roster.
 
+## Export your Space posts
+
+With your vault unlocked, run `wbg spaces list` and replace `SPACE_ID`
+below. Choose a new filename. The output is **unencrypted** and remains
+readable after you lock the vault or remove the Space.
+
+```sh
+wbg spaces export-mine SPACE_ID --output my-posts.json --consent
+```
+
+The command refuses to overwrite a file. It prints counts and saves
+only [eligible text and timestamps](../../docs/PRIVACY.md#save-your-own-space-posts)
+in chronological order. `omitted_unconfirmed` counts posts attributed to
+you without a local record of authorship. You cannot restore a Space
+from this personal copy.
+
 ## Router forwarding limits
 
 In development builds, both `wbgd --relay` and managed routers limit

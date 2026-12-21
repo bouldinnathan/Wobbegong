@@ -150,6 +150,9 @@ fn send_ipc_to(
     // One base64-encoded 128 KiB envelope plus JSON and HTTP headers.
     let limit = if matches!(path, dm_files::EXPORT | dm_files::IMPORT) {
         192 * 1024
+    } else if path.starts_with("/api/v1/spaces/") && path.ends_with("/export-mine") {
+        // Up to six JSON bytes per text byte, plus timestamps and headers.
+        50 * 1024 * 1024
     } else {
         u64::MAX
     };
@@ -158,6 +161,9 @@ fn send_ipc_to(
         .read_to_end(&mut raw_resp)
         .map_err(|_| "failed reading IPC response".to_string())?;
     if raw_resp.len() as u64 > limit {
+        if path.ends_with("/export-mine") {
+            return Err("The daemon returned an oversized Space export.".into());
+        }
         return Err("The daemon returned an oversized DM file response.".into());
     }
 
@@ -186,6 +192,7 @@ fn send_ipc_to(
                 || path.ends_with("/invite-reviewed")
                 || path.ends_with("/rules")
                 || path.ends_with("/remove-local")
+                || path.ends_with("/export-mine")
                 || matches!(
                     path,
                     "/api/v1/spaces/join-review" | "/api/v1/spaces/join" | "/api/v1/spaces/dismiss"
@@ -1745,6 +1752,94 @@ fn show_space_rules(data_dir: &Path, args: &[String]) -> Result<ExitCode, String
     Ok(ExitCode::SUCCESS)
 }
 
+fn export_my_space_posts(data_dir: &Path, mut args: Vec<String>) -> Result<ExitCode, String> {
+    const USAGE: &str = "Use wbg spaces export-mine SPACE_ID --output NEW_FILE --consent. This saves unencrypted text outside the vault.";
+    const INVALID: &str = "Unexpected Space export. No output file saved.";
+    const TOO_LARGE: &str =
+        "Space export exceeds 10,000 posts or 8 MiB of text. No output file saved.";
+    let filename = take_opt(&mut args, "--output")?
+        .filter(|s| !s.trim().is_empty() && !s.starts_with('-'))
+        .ok_or(USAGE)?;
+    if !take_flag(&mut args, "--consent") {
+        return Err(USAGE.into());
+    }
+    let [sid] = args.as_slice() else {
+        return Err(USAGE.into());
+    };
+    if sid.trim().is_empty() || sid.starts_with('-') {
+        return Err(USAGE.into());
+    }
+    eprintln!(
+        "This plaintext file will remain after you lock the vault or remove this Space. Keep it private."
+    );
+    eprintln!(
+        "Only your locally confirmed text is included. Unconfirmed older or remote posts, files and media are skipped."
+    );
+    let output = Path::new(&filename);
+    let mut file = start_private_export(output)?;
+    let path = format!("/api/v1/spaces/{}/export-mine", percent_encode_segment(sid));
+    let (status, export) = send_ipc_request(
+        data_dir,
+        "POST",
+        &path,
+        Some(&json!({"user_consented": true})),
+    )?;
+    match status {
+        200 => {}
+        403 => {
+            return Err(
+                "Unlock the correct vault and check that you still have access to this Space."
+                    .into(),
+            );
+        }
+        404 => return Err("Space export unavailable. Check the Space ID and host version.".into()),
+        409 => return Err(TOO_LARGE.into()),
+        _ => return Err("Could not export Space posts. No output file saved.".into()),
+    }
+    // Reject unexpected metadata at both levels before writing any plaintext.
+    if export.as_object().is_none_or(|fields| fields.len() != 4)
+        || export["format"] != "wobbegong-space-posts"
+        || export["version"].as_u64() != Some(1)
+    {
+        return Err(INVALID.into());
+    }
+    let omitted = export["omitted_unconfirmed"].as_u64().ok_or(INVALID)?;
+    let posts = export["posts"].as_array().ok_or(INVALID)?;
+    if posts.len() > 10_000 {
+        return Err(TOO_LARGE.into());
+    }
+    let mut previous = 0;
+    let mut remaining: usize = 8 * 1024 * 1024;
+    for post in posts {
+        let created = post["created_at_ms"].as_u64().ok_or(INVALID)?;
+        let edited = post.get("edited_at_ms").ok_or(INVALID)?;
+        let text = post["text"].as_str().ok_or(INVALID)?;
+        if post.as_object().is_none_or(|fields| fields.len() != 3)
+            || !(edited.is_null() || edited.is_u64())
+            || created < previous
+        {
+            return Err(INVALID.into());
+        }
+        previous = created;
+        remaining = remaining.checked_sub(text.len()).ok_or(TOO_LARGE)?;
+    }
+    {
+        let mut writer = io::BufWriter::new(&mut file);
+        serde_json::to_writer(&mut writer, &export)
+            .map_err(|_| "Could not write the Space export.")?;
+        writer
+            .write_all(b"\n")
+            .and_then(|()| writer.flush())
+            .map_err(|_| "Could not finish the Space export.")?;
+    }
+    finish_private_export(file, output)?;
+    println!(
+        "{}",
+        json!({"exported": posts.len(), "omitted_unconfirmed": omitted})
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
 fn remove_local_space(data_dir: &Path, args: &[String]) -> Result<ExitCode, String> {
     const USAGE: &str =
         "Use wbg spaces remove-local SPACE_ID. Choose the ID from 'wbg spaces list'.";
@@ -2591,7 +2686,7 @@ fn execute_subcommand(
             "spaces" => {
                 let sub = pop_positional(
                     &mut rest,
-                    "create|list|channel|invite|join|dismiss|rules|remove-local|revoke|lift-revocation",
+                    "create|list|channel|invite|join|dismiss|rules|export-mine|remove-local|revoke|lift-revocation",
                 )?;
                 match sub.as_str() {
                     "create" => {
@@ -2660,6 +2755,7 @@ fn execute_subcommand(
                         return space_offer_command(data_dir, rest, sub == "dismiss");
                     }
                     "rules" => return show_space_rules(data_dir, &rest),
+                    "export-mine" => return export_my_space_posts(data_dir, rest),
                     "remove-local" => return remove_local_space(data_dir, &rest),
                     "revoke" | "lift-revocation" => {
                         let epoch = if sub == "lift-revocation" {
@@ -3409,13 +3505,16 @@ fn usage_text() -> &'static str {
         "    On Linux, verify the contact first. Select Mesh > Offline with strict mode off and restart both clients.\n",
         "    Transfer the whole directory or one encrypted line. Import a code only through redirected input.\n",
         "    Exporting a queued text DM does not confirm delivery. Import the returned receipt to confirm it.\n",
-        "  spaces <create|list|channel|invite|join|dismiss|rules|remove-local|revoke|lift-revocation>\n",
+        "  spaces <create|list|channel|invite|join|dismiss|rules|export-mine|remove-local|revoke|lift-revocation>\n",
         "  spaces list             Show Spaces and pending invitations\n",
         "  spaces join [CODE | --pending SPACE_ID] [--review]\n",
         "    Omit CODE for a hidden paste kept out of shell history. --review only shows the offer.\n",
         "    Read all rules, then type 'join' in the terminal to agree. Enter cancels.\n",
         "  spaces dismiss <SPACE_ID>   Review and type 'dismiss' to remove a pending invitation\n",
         "  spaces rules <SPACE_ID>     Show the rules and any recorded acceptance\n",
+        "  spaces export-mine <SPACE_ID> --output <NEW_FILE> --consent\n",
+        "    Save your locally confirmed text as plaintext JSON before removing a Space.\n",
+        "    Skips unconfirmed older or remote posts and all attachments. Protect this file separately.\n",
         "  spaces remove-local <SPACE_ID>   Members can remove channel history and keys from this vault.\n",
         "    Review in a terminal and type REMOVE. Earlier posts, other copies and membership remain.\n",
         "    Contact the owner separately to be removed from the member list.\n",

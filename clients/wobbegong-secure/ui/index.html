@@ -1301,6 +1301,18 @@
         <strong id="space-rules-name" class="code-break" dir="auto"></strong>
         <p id="space-rules-status" class="muted-note" role="status"></p>
         <ol id="space-rules-list" class="space-rules-list"></ol>
+        <section id="space-post-export" class="stack-form hidden" aria-labelledby="space-export-title">
+          <h4 id="space-export-title">Save my posts</h4>
+          <p id="space-export-scope">Save text and dates for posts this vault can confirm you wrote here. Media is excluded. Older posts and edits made elsewhere may be missing.</p>
+          <p id="space-export-warning">Anyone with the JSON file can read it, even after you lock this vault or remove the Space.</p>
+          <label class="checkbox-row">
+            <input id="space-export-plain" type="checkbox" autocomplete="off" aria-describedby="space-export-warning">
+            I want to save an unencrypted copy.
+          </label>
+          <button id="space-export-mine" type="button" class="btn btn-secondary" disabled
+                  aria-describedby="space-export-scope space-export-warning">Download my posts</button>
+          <p id="space-export-status" class="muted-note" role="status"></p>
+        </section>
         <section id="space-local-removal" class="stack-form hidden" aria-labelledby="space-remove-title">
           <h4 id="space-remove-title">Remove this Space locally</h4>
           <strong id="space-remove-target" class="code-break" dir="auto"></strong>

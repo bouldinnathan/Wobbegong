@@ -1799,6 +1799,97 @@ fn isolated_blockstore_enforces_chunk_size_total_quota_and_cid_integrity() {
 }
 
 #[test]
+fn channel_export_requires_local_origin_through_edits_and_removal() {
+    let vault = VaultDb::open_in_memory(b"local-channel").unwrap();
+    populate_canary_vault(&vault);
+    let post = |id, text| sample_message(id, MessageScopeKind::Channel, "chan-ops", text);
+    let export = || {
+        let mut posts = Vec::new();
+        let skipped = vault
+            .visit_local_channel_posts("space-alpha", |created, edited, body| {
+                posts.push((created, edited, body.to_owned()));
+                Ok(())
+            })
+            .unwrap();
+        (posts, skipped)
+    };
+
+    // A synchronized post can name this account. Neither a duplicate
+    // local insert nor a later local edit may certify its origin.
+    let legacy = post("legacy", "unconfirmed");
+    let author = &legacy.sender_id;
+    let time = legacy.created_at_ms;
+    vault.put_message(&legacy).unwrap();
+    assert!(vault.put_local_channel_message(&legacy).is_err());
+    vault
+        .edit_local_channel_message("legacy", author, "updated", time + 2)
+        .unwrap();
+    let mut other = post("other", "someone else");
+    other.sender_id = "WBG0:bob_id".into();
+    assert!(vault.put_local_channel_message(&other).is_err());
+    assert!(vault.get_message("other").unwrap().is_none());
+    let dm = sample_message("dm", MessageScopeKind::Dm, "chan-ops", "private");
+    assert!(vault.put_local_channel_message(&dm).is_err());
+    vault.put_message(&other).unwrap();
+    vault.put_local_channel_message(&post("empty", "")).unwrap();
+    assert_eq!(export(), (vec![], 1));
+
+    let mut later = post("a", "later");
+    later.created_at_ms += 1;
+    vault.put_local_channel_message(&later).unwrap();
+    vault
+        .put_local_channel_message(&post("b", "earlier"))
+        .unwrap();
+    vault.record_carrier_acceptance("a").unwrap();
+    vault
+        .edit_local_channel_message("b", author, "local", time + 3)
+        .unwrap();
+    assert_eq!(
+        export(),
+        (
+            vec![
+                (time, Some(time + 3), "local".to_owned()),
+                (time + 1, None, "later".to_owned())
+            ],
+            1
+        )
+    );
+    let stopped = vault.visit_local_channel_posts("space-alpha", |_, _, body| {
+        assert_eq!(body, "local");
+        Err(VaultError::InvalidInput("export limit".into()))
+    });
+    assert!(matches!(stopped, Err(VaultError::InvalidInput(_))));
+    vault.edit_message("b", author, "remote", time + 4).unwrap();
+    later.body = "overwritten".into();
+    vault.put_message(&later).unwrap();
+    assert_eq!(export(), (vec![], 3));
+
+    vault
+        .put_local_channel_message(&post("gone", "remove"))
+        .unwrap();
+    vault
+        .apply_tombstone("gone", author, time + 5, |_, _| None)
+        .unwrap();
+    vault
+        .apply_tombstone("before", author, time + 6, |_, _| None)
+        .unwrap();
+    assert!(
+        vault
+            .put_local_channel_message(&post("before", "late"))
+            .is_err()
+    );
+    assert!(vault.get_message("before").unwrap().is_none());
+    assert_eq!(export(), (vec![], 3));
+    vault
+        .put_local_channel_message(&post("active", "mine"))
+        .unwrap();
+    vault
+        .record_space_revocation("space-alpha", 1, |_, _| None)
+        .unwrap();
+    assert_eq!(export(), (vec![], 0));
+}
+
+#[test]
 fn message_edit_checks_author_and_refuses_tombstoned_messages() {
     let src_dir = TempDir::new().unwrap();
     let vault = VaultDb::create_new(src_dir.path(), b"edit-vault-pass").unwrap();

@@ -15543,6 +15543,11 @@ async fn space_history_sync_message_editing_and_ephemeral_typing() {
         .await;
     assert_eq!(del_ch2_code, 200);
 
+    let mine = format!("/api/v1/spaces/{}/export-mine", pct_seg(&space_id));
+    let consent = json!({"user_consented": true});
+    assert_eq!(alice_c.post(&mine, json!({})).await.0, 403);
+    assert_eq!(charlie_c.post(&mine, consent.clone()).await.0, 404);
+
     // Ephemeral Channel Typing Indicator (Bob -> Alice).
     let (typ_ch_code, _) = bob_c
         .post(
@@ -15604,6 +15609,53 @@ async fn space_history_sync_message_editing_and_ephemeral_typing() {
     assert_eq!(synced_2["deleted"], true);
     assert_eq!(synced_2["body"], "");
     assert!(synced_2["edited_at_ms"].is_null());
+
+    // Only Alice's local text survives this export. No reaction, earlier
+    // version, attachment key, deleted post or late joiner's copy belongs.
+    let expected = json!({
+        "format": "wobbegong-space-posts", "version": 1, "omitted_unconfirmed": 0,
+        "posts": [{"created_at_ms":first_msg_resp["message"]["created_at_ms"],
+                   "edited_at_ms": ch1_edit_ts, "text": "Early message synced & edited for Charlie (v2)"}],
+    });
+    assert_eq!(
+        alice_c.post(&mine, consent.clone()).await,
+        (200, expected.clone())
+    );
+    for api in [&bob_c, &charlie_c] {
+        let (code, export) = api.post(&mine, consent.clone()).await;
+        assert_eq!(code, 200);
+        assert_eq!(export["posts"], json!([]));
+    }
+    let output = tmp.path().join("posts.json");
+    let data = alice_dir.clone();
+    let sid = space_id.clone();
+    tokio::task::spawn_blocking(move || {
+        let cli = env!("CARGO_BIN_EXE_wbg");
+        let args = [
+            "spaces",
+            "export-mine",
+            &sid,
+            "--output",
+            output.to_str().unwrap(),
+            "--consent",
+        ];
+        assert_eq!(
+            run_wbg_cli(cli, &data, &args),
+            json!({"exported":1,"omitted_unconfirmed":0})
+        );
+        let bytes = std::fs::read(&output).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), expected);
+        let retry = Command::new(cli)
+            .arg("--data-dir")
+            .arg(&data)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!retry.status.success());
+        assert_eq!(std::fs::read(output).unwrap(), bytes);
+    })
+    .await
+    .unwrap();
 
     // 5. Shut down Alice & Relay so delivery is unreachable, send typing from Bob, then inspect
     //    Bob's encrypted SQLCipher vault directly to prove ZERO typing rows exist in `outbox_journal`!

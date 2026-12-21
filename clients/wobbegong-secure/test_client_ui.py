@@ -2644,6 +2644,9 @@ const seedCalls = [];
 const spaceMembershipCalls = [];
 const spaceEntryCalls = [];
 const spaceRemovalCalls = [];
+const spaceExportCalls = [];
+let finishSpaceExport = null;
+let lastJsonDownload = null;
 let releaseSpaceRemoval = null;
 const localSpaceReview = { account_id: "WBG0:local_acct_01", owner_id: "WBG0:host_01",
   space_id: "joined-space-local", space_name: "Joined Mesh Guild", epoch: 3, channel_count: 2, accepted_at_ms: null };
@@ -2789,7 +2792,10 @@ globalThis.Image = class {
     if (name === "src") this.sourceUrl = "";
   }
 };
-globalThis.URL.createObjectURL = () => "blob:wbg-mock-" + Math.random().toString(16).slice(2);
+globalThis.URL.createObjectURL = blob => {
+  if (blob?.type === "application/json") lastJsonDownload = blob;
+  return "blob:wbg-mock-" + Math.random().toString(16).slice(2);
+};
 globalThis.URL.revokeObjectURL = (url) => revokedObjectUrls.push(url);
 
 let browserAccessRevoked = false;
@@ -3777,6 +3783,10 @@ globalThis.window = {
       }
       pendingSpaces = pendingSpaces.filter(offer => offer.space_id !== body.pending_space_id);
       if (path.endsWith("/dismiss")) return Response.json({ dismissed: true });
+    }
+    if (path.startsWith("/api/v1/spaces/") && path.endsWith("/export-mine")) {
+      spaceExportCalls.push({ path, method: init.method, body: JSON.parse(init.body) });
+      return new Promise(resolve => { finishSpaceExport = resolve; });
     }
     if (path.startsWith("/api/v1/spaces/") && path.endsWith("/rules")) {
       const accepted_at_ms = path.includes("/joined-space-code/") ? 1730000000000 : null;
@@ -9522,6 +9532,28 @@ if (!manualSpaceInvite.classList.contains("manual-code-copy") || !fullSpaceInvit
 }
 const acknowledgeRemoval = byId.get("space-remove-understood");
 const removeSpace = byId.get("space-remove-confirm");
+const exportPlain = byId.get("space-export-plain");
+const exportMine = byId.get("space-export-mine");
+const postExportStatus = byId.get("space-export-status");
+const myPosts = { format: "wobbegong-space-posts", version: 1, omitted_unconfirmed: 2,
+  posts: [{ created_at_ms: 123, edited_at_ms: null, text: "Original post" },
+    { created_at_ms: 456, edited_at_ms: 457, text: "Edited ✨" }] };
+const startPostExport = () => {
+  finishSpaceExport = null;
+  const pending = exportMine.click();
+  if (!finishSpaceExport || !exportMine.disabled) throw new Error("Expected one pending post export");
+  return pending;
+};
+const allowPostExport = async () => {
+  if (spaceControlHidden("space-post-export") || exportPlain.checked || !exportMine.disabled) {
+    throw new Error("An export needs fresh consent from either the owner or member");
+  }
+  const before = spaceExportCalls.length;
+  await exportMine.click();
+  exportPlain.checked = true;
+  await exportPlain.dispatch("change");
+  if (spaceExportCalls.length !== before || exportMine.disabled) throw new Error("Consent alone cannot start a download");
+};
 const checkSpaceRules = async accepted => {
   await byId.get("btn-space-rules").click();
   const status = byId.get("space-rules-status").textContent;
@@ -9534,6 +9566,33 @@ const checkSpaceRules = async accepted => {
   }
   await removeSpace.click();
   if (spaceRemovalCalls.length) throw new Error("Opening rules must never consent to removal");
+  await allowPostExport();
+  const downloads = savedDownloadNames.length;
+  const pending = startPostExport();
+  const path = accepted ? "/api/v1/spaces/joined-space-code/export-mine" :
+    spaceMembershipCalls[0].path.replace("/invite", "/export-mine");
+  if (!isDeepStrictEqual(spaceExportCalls.at(-1), { path, method: "POST", body: { user_consented: true } })) {
+    throw new Error("Export only the current Space with explicit consent");
+  }
+  if (accepted) await byId.get("modal-backdrop").click();
+  finishSpaceExport(Response.json({ ...myPosts, space_id: "private-space",
+    posts: myPosts.posts.map(post => ({ ...post, sender_id: spaceOwnerId, media_key: "omit" })) }));
+  await pending;
+  if (exportPlain.checked || !exportMine.disabled || acknowledgeRemoval.checked || !removeSpace.disabled ||
+      savedDownloadNames.length !== downloads + (accepted ? 0 : 1)) {
+    throw new Error("A closed dialog must discard late exports and export consent cannot authorize removal");
+  }
+  if (accepted) return;
+  if (savedDownloadNames.at(-1) !== "wobbegong-space-posts.json" ||
+      !isDeepStrictEqual(JSON.parse(await lastJsonDownload.text()), myPosts) ||
+      !postExportStatus.textContent.includes("2 posts") || !postExportStatus.textContent.includes("2 unconfirmed")) {
+    throw new Error("Export must save only text, dates and counts under a fixed filename");
+  }
+  await allowPostExport();
+  const malformed = startPostExport();
+  finishSpaceExport(Response.json({ ...myPosts, posts: [{ ...myPosts.posts[0], text: { key: "omit" } }] }));
+  await malformed;
+  if (savedDownloadNames.length !== downloads + 1) throw new Error("Malformed text must fail without a download");
   await byId.get("modal-backdrop").click();
 };
 await checkSpaceRules(false);
@@ -9799,9 +9858,15 @@ if (spaceRemovalCalls.length !== 1 || !spaceControlHidden("space-local-removal")
 }
 await byId.get("modal-backdrop").click();
 await confirmSpaceLoss();
+const downloadsBeforeRemoval = savedDownloadNames.length;
+await allowPostExport();
+const staleExport = startPostExport();
 const removalReply = removeSpace.click();
 await waitForUi(() => releaseSpaceRemoval && !visibleSpace("Joined Mesh Guild"),
   "The removal event must clear the active Space before the request returns");
+finishSpaceExport(Response.json(myPosts));
+await staleExport;
+if (savedDownloadNames.length !== downloadsBeforeRemoval) throw new Error("A removed Space cannot finish an export");
 releaseSpaceRemoval();
 await removalReply;
 if (spaceRemovalCalls.length !== 2 || !spaceRemovalCalls.every(call => isDeepStrictEqual(call, {

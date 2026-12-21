@@ -2259,14 +2259,14 @@ body.pairing {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
-#space-local-removal {
+:is(#space-post-export, #space-local-removal) {
   border-top: 1px solid var(--border-strong);
   padding-top: 12px;
 }
-#space-local-removal :is(h4, p) {
+:is(#space-post-export, #space-local-removal) :is(h4, p) {
   margin: 0;
 }
-#space-local-removal :is(.checkbox-row, button) {
+:is(#space-post-export, #space-local-removal) :is(.checkbox-row, button) {
   min-height: 40px;
   white-space: normal;
 }

@@ -710,6 +710,50 @@ impl DaemonCore {
         Self::rules_snapshot(rt, &space)
     }
 
+    /// Export current locally authored text only. Full message records
+    /// contain attachment keys, identifiers and other private metadata.
+    pub(crate) async fn export_own_space_posts(
+        self: &Arc<Self>,
+        id: &str,
+    ) -> Result<serde_json::Value> {
+        const MAX_POSTS: usize = 10_000;
+        const MAX_TEXT_BYTES: usize = 8 * 1024 * 1024;
+        let core = Arc::clone(self);
+        let locks = self.subscribe_vault_locks();
+        let id = id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let guard = core.unlocked.blocking_lock();
+            let rt = guard.as_ref().ok_or(DaemonError::VaultLocked)?;
+            if locks.has_changed().unwrap_or(true) {
+                return Err(DaemonError::VaultLocked);
+            }
+            Self::active_space(rt, &id)?;
+            let mut posts = Vec::new();
+            let mut remaining = MAX_TEXT_BYTES;
+            let mut too_large = false;
+            let omitted = rt.vault.visit_local_channel_posts(&id, |created, edited, text| {
+                if posts.len() >= MAX_POSTS || text.len() > remaining {
+                    too_large = true;
+                    return Err(VaultError::InvalidInput("Space export limit exceeded".into()));
+                }
+                remaining -= text.len();
+                posts.push(json!({"text": text, "created_at_ms": created, "edited_at_ms": edited}));
+                Ok(())
+            });
+            if too_large {
+                return Err(DaemonError::Conflict(
+                    "This export exceeds 10,000 posts or 8 MiB of text. No partial file was created.".into(),
+                ));
+            }
+            let mut result = json!({
+                "format": "wobbegong-space-posts", "version": 1,
+                "omitted_unconfirmed": omitted?,
+            });
+            result["posts"] = serde_json::Value::Array(posts);
+            Ok(result)
+        }).await.map_err(|_| DaemonError::Io)?
+    }
+
     fn rules_snapshot(rt: &UnlockedRuntime, space: &SpaceRecord) -> Result<serde_json::Value> {
         let id = &space.space_id;
         let accepted = rt
@@ -1578,7 +1622,7 @@ impl DaemonCore {
                 created_at_ms: now_ms,
                 edited_at_ms: None,
             };
-            rt.vault.put_message(&rec)?;
+            rt.vault.put_local_channel_message(&rec)?;
             rt.finish_attachment_drafts(&req.attachments);
             let access = SpaceAccess::capture(&rt.vault, &space.space_id)?;
             let targets = Self::collect_member_routes(rt, &space, true)?;
@@ -2427,9 +2471,23 @@ impl DaemonCore {
             );
             let sig = rt.identity.sign(&transcript).to_vec();
 
-            let applied =
-                rt.vault
-                    .edit_message(message_id, &rt.account_id_str, &req.body, edited_at_ms)?;
+            let applied = match msg.scope_kind {
+                MessageScopeKind::Dm => rt.vault.edit_message(
+                    message_id,
+                    &rt.account_id_str,
+                    &req.body,
+                    edited_at_ms,
+                )?,
+                MessageScopeKind::Channel => {
+                    Self::active_channel_space(rt, &scope_id)?;
+                    rt.vault.edit_local_channel_message(
+                        message_id,
+                        &rt.account_id_str,
+                        &req.body,
+                        edited_at_ms,
+                    )?
+                }
+            };
             if !applied {
                 return Err(DaemonError::Conflict(
                     "message could not be edited".to_string(),

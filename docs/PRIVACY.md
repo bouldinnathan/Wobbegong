@@ -301,6 +301,32 @@ under development.
 For a [terminal walkthrough](../crates/wbg-daemon/README.md#review-a-space-before-joining),
 run `wbg spaces list`. Keep invitation codes private.
 
+## Save your own Space posts
+
+In development builds, open **Space rules**, acknowledge the plaintext
+warning and select **Download my posts** on the desktop or in a paired
+browser. Your browser saves `wobbegong-space-posts.json` on the device
+you are using. The native Android app does not yet offer this export.
+You can also [save from the terminal](../crates/wbg-daemon/README.md#export-your-space-posts).
+
+**Keep the file private.** It includes the current text you wrote and
+creation and edit times. That text can contain personal information, links
+or codes you pasted. It stays readable after locking the vault, removing
+the Space or deleting a post. The export makes no request to a router.
+
+Only active members, including the owner, can export. The vault marks
+new posts composed here and keeps that mark through your local edits.
+A name or account ID in shared history cannot establish that this vault
+wrote the text. The export counts skipped posts attributed to you for
+which local origin is unconfirmed. These can include posts from older
+builds, restored history or text changed by a remote update.
+
+Deleted posts, attachment-only messages, files, reactions and other
+people's posts are excluded. No author IDs, attachment keys or reply
+metadata are added. The export stops without a partial file above 10,000
+eligible posts or 8 MiB of text. Save what you need before removing
+the Space. Removing it never creates an export.
+
 ## Remove a Space from this vault
 
 In development builds, members can open **Space rules**, review the Space

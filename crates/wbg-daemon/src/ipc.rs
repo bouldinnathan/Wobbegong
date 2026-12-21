@@ -2830,6 +2830,19 @@ async fn dispatch_json_route(
             Ok(serde_json::json!({ "dismissed": true }))
         }
         ("GET", ["api", "v1", "spaces", space_id, "rules"]) => core.space_rules(space_id).await,
+        ("POST", ["api", "v1", "spaces", space_id, "export-mine"]) => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct SpaceTextExport {
+                #[serde(default)]
+                user_consented: bool,
+            }
+            let req: SpaceTextExport = parse_json_body(body)?;
+            if !req.user_consented {
+                return Err(DaemonError::ConsentRequired);
+            }
+            core.export_own_space_posts(space_id).await
+        }
         ("POST", ["api", "v1", "spaces", space_id, "remove-local"]) => {
             #[derive(serde::Deserialize)]
             #[serde(deny_unknown_fields)]

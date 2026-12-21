@@ -376,6 +376,14 @@ CREATE INDEX IF NOT EXISTS idx_messages_dm_search_time ON messages(created_at_ms
 CREATE INDEX IF NOT EXISTS idx_messages_channel_search
     ON messages(scope_id, created_at_ms DESC, message_id DESC)
     WHERE scope_kind = 'channel' AND deleted = 0 AND body <> '';
+CREATE INDEX IF NOT EXISTS idx_channel_posts_by_sender
+    ON messages(sender_id, created_at_ms, message_id)
+    WHERE scope_kind = 'channel' AND deleted = 0 AND body <> '';
+-- A sender ID in a synchronized snapshot cannot establish local origin.
+-- Existing messages deliberately receive no marker during migration.
+CREATE TABLE IF NOT EXISTS local_channel_posts (
+    message_id TEXT PRIMARY KEY NOT NULL REFERENCES messages(message_id) ON DELETE CASCADE
+) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_messages_pending_dm
     ON messages(sender_id, created_at_ms DESC, message_id DESC)
     WHERE scope_kind = 'dm' AND deleted = 0 AND receipt_state IN ('queued_local', 'accepted_by_carrier');
@@ -3448,6 +3456,78 @@ impl VaultDb {
         Ok(stored)
     }
 
+    /// Save a newly composed channel post and its local origin atomically.
+    /// Synchronized messages must use [`Self::put_message`] instead.
+    ///
+    /// # Errors
+    /// Rejects a reused or tombstoned ID, a different author or scope, and database errors.
+    pub fn put_local_channel_message(&self, msg: &MessageRecord) -> Result<bool> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::require_new_message_id(&tx, &msg.message_id)?;
+        if msg.scope_kind != MessageScopeKind::Channel || !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM local_account WHERE singleton_id = 1 AND account_id = ?1)",
+            [&msg.sender_id],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Err(VaultError::InvalidInput("expected a local channel post".into()));
+        }
+        if !Self::write_message(&tx, msg)? {
+            return Err(VaultError::Tombstoned(msg.message_id.clone()));
+        }
+        tx.execute(
+            "INSERT INTO local_channel_posts (message_id) VALUES (?1)",
+            [&msg.message_id],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Visit locally authored text in chronological order after the caller
+    /// authorizes Space access. Return the count of otherwise matching posts
+    /// skipped because their origin is unknown. Do not re-enter this vault
+    /// from the callback.
+    ///
+    /// # Errors
+    /// Stops immediately on a read error or an error returned by the visitor.
+    pub fn visit_local_channel_posts(
+        &self,
+        space_id: &str,
+        mut visit: impl FnMut(u64, Option<u64>, &str) -> Result<()>,
+    ) -> Result<u64> {
+        let conn = self.lock_conn()?;
+        // Walk one author's ordered index so SQLite need not sort all the
+        // message bodies before the caller can enforce its export budget.
+        let mut stmt = conn.prepare(
+            "SELECT m.created_at_ms, m.edited_at_ms, CASE WHEN p.message_id IS NOT NULL THEN m.body END
+             FROM messages m INDEXED BY idx_channel_posts_by_sender
+             LEFT JOIN local_channel_posts p ON p.message_id = m.message_id
+             WHERE m.sender_id = (SELECT account_id FROM local_account WHERE singleton_id = 1)
+               AND m.scope_kind = 'channel' AND m.deleted = 0 AND m.body <> ''
+               AND EXISTS (SELECT 1 FROM channels c WHERE c.channel_id = m.scope_id AND c.space_id = ?1)
+             ORDER BY m.created_at_ms, m.message_id",
+        )?;
+        let mut rows = stmt.query([space_id])?;
+        let mut skipped = 0;
+        while let Some(row) = rows.next()? {
+            let Some(body) = row
+                .get_ref(2)?
+                .as_str_or_null()
+                .map_err(|_| VaultError::CorruptVault("invalid channel post text".into()))?
+            else {
+                skipped += 1;
+                continue;
+            };
+            let created = sql_to_u64(row.get(0)?, "created_at_ms")?;
+            let edited = row
+                .get::<_, Option<i64>>(1)?
+                .map(|t| sql_to_u64(t, "edited_at_ms"))
+                .transpose()?;
+            visit(created, edited, body)?;
+        }
+        Ok(skipped)
+    }
+
     #[allow(clippy::too_many_lines)]
     fn write_message(conn: &Connection, msg: &MessageRecord) -> Result<bool> {
         let created_at = u64_to_sql(msg.created_at_ms, "created_at_ms")?;
@@ -3578,6 +3658,32 @@ impl VaultDb {
         new_body: &str,
         edited_at_ms: u64,
     ) -> Result<bool> {
+        self.edit_message_inner(message_id, sender_id, new_body, edited_at_ms, false)
+    }
+
+    /// Apply a local edit without upgrading an unconfirmed post to local origin.
+    ///
+    /// # Errors
+    /// As for [`Self::edit_message`]. The post must belong to the local account
+    /// and be a channel message.
+    pub fn edit_local_channel_message(
+        &self,
+        message_id: &str,
+        sender_id: &str,
+        new_body: &str,
+        edited_at_ms: u64,
+    ) -> Result<bool> {
+        self.edit_message_inner(message_id, sender_id, new_body, edited_at_ms, true)
+    }
+
+    fn edit_message_inner(
+        &self,
+        message_id: &str,
+        sender_id: &str,
+        new_body: &str,
+        edited_at_ms: u64,
+        local_channel: bool,
+    ) -> Result<bool> {
         let edit_sql = u64_to_sql(edited_at_ms, "edited_at_ms")?;
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -3626,10 +3732,25 @@ impl VaultDb {
             }
         }
 
+        // The trigger invalidates every changed body or timestamp. Only an
+        // explicit local edit can restore a marker that was already present.
+        let keep_origin = local_channel && tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM local_channel_posts WHERE message_id = ?1)
+             FROM messages m JOIN local_account a ON a.singleton_id = 1 AND a.account_id = m.sender_id
+             WHERE m.message_id = ?1 AND m.scope_kind = 'channel'",
+            [message_id],
+            |row| row.get::<_, bool>(0),
+        ).optional()?.ok_or_else(|| VaultError::InvalidInput("expected a local channel post".into()))?;
         tx.execute(
             "UPDATE messages SET body = ?1, edited_at_ms = ?2 WHERE message_id = ?3 AND deleted = 0",
             params![new_body, edit_sql, message_id],
         )?;
+        if keep_origin {
+            tx.execute(
+                "INSERT INTO local_channel_posts (message_id) VALUES (?1)",
+                [message_id],
+            )?;
+        }
         tx.commit()?;
         Ok(true)
     }
@@ -5492,6 +5613,18 @@ fn initialize_connection(conn: &Connection) -> Result<()> {
     conn.pragma_update(None, "synchronous", "FULL")?;
     conn.execute_batch(SCHEMA_SQL)?;
     ensure_messages_edited_at_column(conn)?;
+    // Install after migrating vaults that predate message edits.
+    conn.execute_batch(
+        "CREATE TRIGGER IF NOT EXISTS invalidate_local_channel_post
+         AFTER UPDATE OF body, created_at_ms, edited_at_ms, sender_id, scope_kind, scope_id, deleted ON messages
+         WHEN OLD.scope_kind = 'channel' AND (
+              NEW.body IS NOT OLD.body OR NEW.created_at_ms IS NOT OLD.created_at_ms
+              OR NEW.edited_at_ms IS NOT OLD.edited_at_ms OR NEW.sender_id IS NOT OLD.sender_id
+              OR NEW.scope_kind IS NOT OLD.scope_kind OR NEW.scope_id IS NOT OLD.scope_id OR NEW.deleted = 1)
+         BEGIN
+            DELETE FROM local_channel_posts WHERE message_id = OLD.message_id;
+         END;",
+    )?;
     if !conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('relay_repairs') WHERE name = 'expires_at_ms')",
         [],
